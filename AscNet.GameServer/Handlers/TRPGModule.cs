@@ -2,6 +2,7 @@
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.Table.V2.share.condition;
+using AscNet.Table.V2.share.fuben;
 using AscNet.Table.V2.share.trpg;
 using AscNet.Table.V2.share.trpg.secondmain;
 using MessagePack;
@@ -85,6 +86,16 @@ namespace AscNet.GameServer.Handlers
         public List<int> TargetList { get; set; } = new();
         public List<int> StageList { get; set; } = new();
     }
+
+    /// <summary>XTRPGManager.NotifyTRPGDailyResetData: live-session daily reset of endurance, buffs, boss attempts and shop limits.</summary>
+    [MessagePackObject(true)]
+    public class NotifyTRPGDailyResetData
+    {
+        public NotifyTRPGData.NotifyTRPGDataBaseInfo BaseInfo { get; set; }
+        public NotifyTRPGData.NotifyTRPGDataBossInfo BossInfo { get; set; }
+        public List<TRPGCharacterData> Characters { get; set; } = new();
+        public List<NotifyTRPGData.NotifyTRPGDataShopInfo> ShopInfos { get; set; } = new();
+    }
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider declaring as nullable.
     #endregion
 
@@ -97,19 +108,71 @@ namespace AscNet.GameServer.Handlers
             RewardAlreadyGet = 20104061, PageStatusNotChange = 20104068, ConditionNotPass = 20104069;
         private const int FunctionTypeCommitItem = 3, FunctionTypeFinishStage = 4, FunctionTypeExamine = 5,
             TargetTypeGainRole = 2, TargetTypeFinishStage = 3, TargetTypeGainItem = 4, TargetTypeCommitItem = 5, TargetTypeFunction = 7;
-        private const int ConditionTrpgTarget = 10119, ConditionStagePassed = 10105;
+        private const int ConditionTrpgTarget = 10119, ConditionStagePassed = 10105, TrpgStageType = 33;
 
         private static List<TRPGTargetLinkTable> TargetLinks => TableReaderV2.Parse<TRPGTargetLinkTable>();
         private static List<TRPGTargetTable> Targets => TableReaderV2.Parse<TRPGTargetTable>();
         private static List<TRPGSecondMainStageTable> SecondMainStages => TableReaderV2.Parse<TRPGSecondMainStageTable>();
 
+        internal static void ReconcileDailyReset(Session session)
+        {
+            long today = TrpgTalents.Period;
+            TrpgState state = session.player.Trpg;
+            TrpgShopBossState shopBoss = session.player.TrpgShopBoss;
+            bool crossed = (state.EndurancePeriod != 0 && state.EndurancePeriod != today)
+                || (shopBoss.ShopDay != 0 && shopBoss.ShopDay != today)
+                || (shopBoss.BossChallengeDay != 0 && shopBoss.BossChallengeDay != today)
+                || state.Roles.Any(role => role.Buffs.Any(buff => buff.Period != today));
+            if (!crossed) return;
+
+            state.Endurance = TrpgExplore.MaxEndurance;
+            state.EndurancePeriod = today;
+            foreach (TrpgRoleState role in state.Roles)
+                role.Buffs.RemoveAll(buff => buff.Period != today);
+            RollShopDay(shopBoss);
+            if (shopBoss.BossChallengeDay != today)
+            {
+                shopBoss.BossChallengeCount = 0;
+                shopBoss.BossChallengeDay = today;
+            }
+            session.player.SaveChecked();
+            session.SendPush(new NotifyTRPGDailyResetData
+            {
+                BaseInfo = TrpgExplore.BaseInfo(session),
+                BossInfo = TrpgBossLogin(session),
+                Characters = TrpgTalents.Characters(session),
+                ShopInfos = TrpgShopLogin(session)
+            });
+        }
+
+        internal static void ApplyPreFight(Session session, StageTable? stage, PreFightResponse.PreFightResponseFightData fightData)
+        {
+            if (stage?.Type != TrpgStageType) return;
+            ReconcileDailyReset(session);
+            foreach (int eventId in TrpgTalents.FightBuffEventIds(session))
+                if (!fightData.EventIds.Contains(eventId))
+                    fightData.EventIds.Add(eventId);
+        }
+
         internal static NotifyTRPGData BuildLoginData(Session session)
         {
             TrpgState state = session.player.Trpg;
+            TrpgShopBossState shopBoss = session.player.TrpgShopBoss;
+            long today = TrpgTalents.Period;
+            bool dirty = false;
+            foreach (TrpgRoleState role in state.Roles)
+                if (role.Buffs.RemoveAll(buff => buff.Period != today) > 0)
+                    dirty = true;
+            if (shopBoss.BossChallengeDay != today)
+            {
+                shopBoss.BossChallengeCount = 0;
+                shopBoss.BossChallengeDay = today;
+                dirty = true;
+            }
             // Chapter stages cleared before the TRPG layer persisted targets still owe their synced targets.
             List<int> owed = MarkTargets(state, TableReaderV2.Parse<TRPGSyncStageTable>().Where(x => IsStagePassed(session, x.Id)).SelectMany(x => x.SyncTargetIds.Where(id => id > 0)));
             owed.AddRange(MarkDerivedTargets(session));
-            if (owed.Count > 0) session.player.SaveChecked();
+            if (owed.Count > 0 || dirty) session.player.SaveChecked();
             return new()
             {
                 // Lowest Id is the opening chain (Fake Ascension: 10001), the same chain a fresh player starts on.
@@ -230,6 +293,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGFunctionFinishRequest")]
         public static void TRPGFunctionFinishRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGFunctionFinishRequest request = packet.Deserialize<TRPGFunctionFinishRequest>();
             TrpgState state = session.player.Trpg;
             TRPGFunctionTable? function = TableReaderV2.Parse<TRPGFunctionTable>().Find(x => x.Id == request.FunctionId);

@@ -267,16 +267,14 @@ public static class MaintainerActionModule
         return changed;
     }
 
-    /// <summary>Applies daily/weekly rollovers of the board login created, pushing the client's reset notifies.</summary>
+    /// <summary>Initializes the board mid-session upon unlock and applies daily/weekly rollovers, pushing reset notifies.</summary>
     public static void EnsureResets(Session session)
     {
         MaintainerActionConfigTable? cfg = ActiveConfig();
         if (cfg is null || !FeatureAvailable(session)) return;
         MaintainerActionState s = session.player.MaintainerAction;
-        // Login (BuildNotify) creates the first board; a player who unlocks the mode mid-session receives it on next login.
-        if (s.ConfigId == 0) return;
         long now = Clock().ToUnixTimeSeconds();
-        bool newBoard = s.ConfigId != cfg.Id || s.Week != TaskModule.CurrentWeeklyResetPeriod(now);
+        bool newBoard = s.ConfigId == 0 || s.ConfigId != cfg.Id || s.Week != TaskModule.CurrentWeeklyResetPeriod(now);
         if (!newBoard && s.Day == TaskModule.CurrentDailyResetPeriod(now)) return;
         Mutate(session, state =>
         {

@@ -6,6 +6,7 @@ using AscNet.Table.V2.share.guildwar;
 using AscNet.Table.V2.share.fuben;
 using AscNet.Table.V2.share.character;
 using MessagePack;
+using MongoDB.Driver;
 
 namespace AscNet.GameServer.Handlers;
 
@@ -160,10 +161,17 @@ internal static partial class GuildWarModule
         {
             if (member.Id == 0) continue;
             GuildWarFightNpcData npc = BuildSupportNpc(mutation, member.PlayerId, member.Id);
+            Player? owner = member.PlayerId == SupportActor(mutation)
+                ? mutation.ActorSession.player
+                : Player.collection.Find(x => x.PlayerData.Id == member.PlayerId).FirstOrDefault();
+            Dictionary<int, int> skillPlus = member.RobotId > 0 || owner is null
+                ? new Dictionary<int, int>()
+                : FightModule.BuildCharacterSkillPlus(owner, npc.Character);
             role.NpcData.Add(member.Pos - 1, new
             {
                 npc.Character, npc.Equips, npc.Partner, IsRobot = member.RobotId > 0, member.RobotId, IsNpc = false,
                 CharacterCareer = TableReaderV2.Parse<CharacterTable>().Single(row => row.Id == npc.Character.Id).Career,
+                CharacterSkillPlus = skillPlus,
                 MagicIds = new Dictionary<int, int>()
             });
         }

@@ -2,6 +2,7 @@ using AscNet.Common.Database;
 using AscNet.Common.Util;
 using AscNet.Common.MsgPack;
 using AscNet.Table.V2.share.fuben;
+using AscNet.Table.V2.share.fuben.prequel;
 using AscNet.Table.V2.share.movie;
 using MessagePack;
 
@@ -180,11 +181,32 @@ namespace AscNet.GameServer.Handlers
             if (session.player.AutoFightRecords.Any(x => x.StageId == request.StageId))
                 return AutoFightAlreadyRunning;
 
+            long now = Clock().ToUnixTimeSeconds();
+            long today = TaskModule.CurrentDailyResetPeriod(now);
+            long passTimesToday = datum.RefreshTime > 0
+                ? (TaskModule.CurrentDailyResetPeriod(datum.RefreshTime) == today ? datum.PassTimesToday : 0)
+                : datum.PassTimesToday;
+
+            // Consult Prequel cover challenge counters (Cover.ChallengeStage shares daily PassTimesToday across its cover's challenge stages).
+            List<CoverTable> covers = TableReaderV2.Parse<CoverTable>();
+            CoverTable? prequelCover = covers.FirstOrDefault(x => x.ChallengeStage == request.StageId);
+            long dailyUsed = passTimesToday;
+            if (prequelCover is not null)
+            {
+                dailyUsed = covers
+                    .Where(x => x.CoverId == prequelCover.CoverId && x.ChallengeStage > 0)
+                    .Select(x => x.ChallengeStage)
+                    .Distinct()
+                    .Sum(id => session.stage.Stages.TryGetValue((uint)id, out StageDatum? s) && s is not null
+                        ? (s.RefreshTime > 0 ? (TaskModule.CurrentDailyResetPeriod(s.RefreshTime) == today ? s.PassTimesToday : 0) : s.PassTimesToday)
+                        : 0);
+            }
+
             // XUiNewAutoFightDialog: remaining = MaxChallengeNums - PassTimesToday, capped by AutoFight.Limit when positive.
             long allowed = config.Limit;
             if (stage.MaxChallengeNums is > 0)
             {
-                allowed = stage.MaxChallengeNums.Value - datum.PassTimesToday;
+                allowed = stage.MaxChallengeNums.Value - dailyUsed;
                 if (config.Limit > 0)
                     allowed = Math.Min(allowed, config.Limit);
             }
@@ -202,16 +224,20 @@ namespace AscNet.GameServer.Handlers
                 StageId = request.StageId,
                 CardIds = datum.LastCardIds.ToList(),
                 Times = request.Times,
-                CompleteTime = Clock().ToUnixTimeSeconds() + datum.LastRecordTime * request.Times
+                CompleteTime = now + datum.LastRecordTime * request.Times
             };
             NotifyItemDataList items = new();
             if (cost > 0)
                 items.ItemDataList.Add(session.inventory.Do(Inventory.ActionPoint, -(int)cost));
+            datum.PassTimesToday = passTimesToday + request.Times;
+            datum.RefreshTime = now;
             session.player.AutoFightRecords.Add(record);
             session.player.SaveChecked();
+            session.stage.Save();
             session.inventory.Save();
             if (cost > 0 && RepeatChallengeModule.IsStage((uint)request.StageId))
                 RepeatChallengeModule.AddSerumSpentProgress(session, request.StageId, checked((int)cost));
+            session.SendPush(new NotifyStageData { StageList = [datum] });
             if (items.ItemDataList.Count > 0)
                 session.SendPush(items);
             return 0;

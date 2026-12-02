@@ -886,6 +886,7 @@ namespace AscNet.GameServer.Handlers
                 rsp.FightData.EventIds.AddRange(GeneralSkillFightEventIds(req.PreFightData.GeneralSkill, deployedCharacters));
             }
             TowerModule.ApplyPreFight(session, req.PreFightData, rsp.FightData);
+            TRPGModule.ApplyPreFight(session, stageTable, rsp.FightData);
 
 
             bool isBossInshotFight = BossInshotModule.ApplyPreFight(session, req.PreFightData, rsp, out int bossInshotCode);
@@ -1104,6 +1105,9 @@ namespace AscNet.GameServer.Handlers
         // character's matching-type skills. Trial robots send {} (retail captures).
         internal static Dictionary<int, int> BuildCharacterSkillPlus(Session session, CharacterData character) =>
             AscNet.GameServer.Game.CharacterPower.GetAssignmentLevels(session, character);
+
+        internal static Dictionary<int, int> BuildCharacterSkillPlus(Player player, CharacterData character) =>
+            AscNet.GameServer.Game.CharacterPower.GetAssignmentLevels(player, character);
 
         // Server-side MagicIds retail sends beside observation effects: the persisted liberation-ball
         // MagicList (Config HigherLiberateLvMagicId 199954|199956|199955), every capture matches it.
@@ -2707,6 +2711,8 @@ namespace AscNet.GameServer.Handlers
                         return;
                     }
                     session.log.Warn($"Recovered failed fight settlement with malformed optional telemetry for stage {stageId}.");
+                    if (stageId <= int.MaxValue)
+                        TRPGModule.OnPunishFightSettled(session, (int)stageId, isWin: false);
                     ClearFailedFightSettle(session);
                     session.SendResponse(BuildFailedFightSettleResponse(stageId, req), packet.Id);
                     return;
@@ -3086,7 +3092,8 @@ namespace AscNet.GameServer.Handlers
                 stageAchievement,
                 bestCardIds,
                 isQuickClear,
-                previousStageData);
+                previousStageData,
+                challengeCount);
             // Keep Arcade progress unpublished until the preceding document saves have succeeded.
             if (!isTowerStage)
                 session.stage.AddStage(stageData);
@@ -3126,6 +3133,8 @@ namespace AscNet.GameServer.Handlers
                 TRPGModule.OnStageCleared(session, req.Result.StageId);
                 TrpgMaze.OnStageWon(session, checked((int)req.Result.StageId));
             }
+            if (req.Result.StageId <= int.MaxValue)
+                TRPGModule.OnPunishFightSettled(session, (int)req.Result.StageId, isSuccessfulSettle);
             TRPGBossFightResult? trpgBossResult = TRPGModule.RecordBossSettle(session, req.Result);
             if (MainLineChapterIdsByStageId.Value.TryGetValue(responseStageId, out int mainLineChapterId))
             {
@@ -3379,17 +3388,24 @@ namespace AscNet.GameServer.Handlers
             long achievement,
             List<long> bestCardIds,
             bool isQuickClear,
-            StageDatum? previousStageData)
+            StageDatum? previousStageData,
+            int challengeCount = 1)
         {
-            long now = DateTimeOffset.Now.ToUnixTimeSeconds();
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long today = TaskModule.CurrentDailyResetPeriod(now);
+            long previousToday = previousStageData is not null
+                && previousStageData.RefreshTime > 0
+                && TaskModule.CurrentDailyResetPeriod(previousStageData.RefreshTime) == today
+                ? previousStageData.PassTimesToday
+                : 0;
             return new StageDatum
             {
                 StageId = stageId,
                 StarsMark = starsMark,
                 Achievement = achievement,
                 Passed = true,
-                PassTimesToday = previousStageData?.PassTimesToday ?? 0,
-                PassTimesTotal = (previousStageData?.PassTimesTotal ?? 0) + (isQuickClear ? 0 : 1),
+                PassTimesToday = isQuickClear ? previousToday : previousToday + Math.Max(1, challengeCount),
+                PassTimesTotal = (previousStageData?.PassTimesTotal ?? 0) + (isQuickClear ? 0 : Math.Max(1, challengeCount)),
                 BuyCount = previousStageData?.BuyCount ?? 0,
                 Score = previousStageData?.Score ?? 0,
                 LastPassTime = isQuickClear ? (previousStageData?.LastPassTime ?? 0) : now,

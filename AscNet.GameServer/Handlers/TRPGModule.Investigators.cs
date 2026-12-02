@@ -79,7 +79,7 @@ namespace AscNet.GameServer.Handlers
         internal const int AttributeCount = 3, AttributeMax = 10, MinRoll = 1;
         // TRPGBuff.EffectType (XTRPGConfigs.TRPGBuffEffectType) and the Type rows whose meaning the buff text states.
         private const int EffectPositive = 2, EffectNegative = 3;
-        private const int BuffAttributeAdd = 2, BuffRollFloor = 4, BuffCapacity = 10, BuffAttributeSub = 11;
+        private const int BuffFightEvent = 1, BuffAttributeAdd = 2, BuffRollFloor = 4, BuffCapacity = 10, BuffAttributeSub = 11;
 
         internal static List<TRPGRoleTable> Roles => TableReaderV2.Parse<TRPGRoleTable>();
         private static List<TRPGBuffTable> Buffs => TableReaderV2.Parse<TRPGBuffTable>();
@@ -113,6 +113,13 @@ namespace AscNet.GameServer.Handlers
 
         internal static int ItemCapacityAdd(Session session) =>
             ActiveBuffs(session).Where(x => x.Type == BuffCapacity).Sum(x => x.Params.FirstOrDefault());
+
+        internal static List<int> FightBuffEventIds(Session session) =>
+            ActiveBuffs(session)
+                .Where(x => x.Type == BuffFightEvent && x.Params.Count > 0 && x.Params[0] > 0)
+                .Select(x => x.Params[0])
+                .Distinct()
+                .ToList();
 
         internal static int UsedPoints(Player player) =>
             player.Trpg.Roles.Sum(state => Roles.Find(x => x.Id == state.Id) is { } role
@@ -164,6 +171,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGActivateTalentRequest")]
         public static void TRPGActivateTalentRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGActivateTalentRequest request = packet.Deserialize<TRPGActivateTalentRequest>();
             TRPGActivateTalentResponse response = new();
             TRPGRoleTable? role = TrpgTalents.Roles.Find(x => x.Id == request.CharacterId);
@@ -223,6 +231,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGUseItemRequest")]
         public static void TRPGUseItemRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGUseItemRequest request = packet.Deserialize<TRPGUseItemRequest>();
             TRPGUseItemResponse response = new();
             TRPGItemTable? item = TrpgItems.Config(request.ItemId);

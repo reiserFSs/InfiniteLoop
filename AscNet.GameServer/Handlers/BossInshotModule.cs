@@ -990,6 +990,7 @@ internal static class BossInshotModule
             }
         }
 
+        state.AuthorizedTimeIds = AuthorizedTimeIds(activity, state, DateTimeOffset.UtcNow);
         session.player.BossInshot = state;
         try
         {
