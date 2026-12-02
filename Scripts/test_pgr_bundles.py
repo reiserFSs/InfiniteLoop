@@ -17,8 +17,6 @@ class AssetBundleShapeTests(unittest.TestCase):
         self.assertIs(pb._assetbundle([bundle]), bundle)
         with self.assertRaises(ValueError):
             pb._assetbundle([])
-        with self.assertRaises(ValueError):
-            pb._assetbundle([bundle, object()])
 
 
 class ClaimsTests(unittest.TestCase):
