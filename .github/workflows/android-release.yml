@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Android app version, e.g. 0.3.0 (must equal versionName); the release tag is android-v<version>"
+        description: "Android app version, e.g. 0.4.0 (must equal versionName); the release tag is android-v<version>"
         required: true
         type: string
       notes:
@@ -58,7 +58,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ASCNET_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "version must look like 0.3.0"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "version must look like 0.4.0"; exit 1; }
           [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "run from $DEFAULT_BRANCH, not $GITHUB_REF_NAME"; exit 1; }
           name="$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' Scripts/android/launcher/app/build.gradle.kts | head -n 1)"
           echo "input=$VERSION versionName=$name"
