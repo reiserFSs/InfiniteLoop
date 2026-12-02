@@ -31,8 +31,8 @@ Edit a package in this file, then restart the server (no client update needed):
   from persisted counts and purchase times. Monthly/sign-in reward duration is
   independent of these sales timestamps.
 - `DailyRewardDays`, where present, defines the static daily-mail term. The
-  adopted descriptions of Voyage Eternal and Radiant Crusade explicitly say
-  "Get 1 reward per day by mail over 10 days"; both now configure 10 days.
+  10-day mail packs Pleasant Pond (`2062`) and Nudge and Poke (`2068`) say
+  "Get 1 reward per day by mail over 10 days" and configure 10 days.
   This is not a captured remaining-day value. Other packages continue to use
   the existing duration table, monthly rules or sign-in reward sequence.
 
@@ -43,29 +43,47 @@ fields. `ConvertSwitch` follows the current base price, so a price edit cannot
 leave the old captured price on the client. No production code reads decoded
 traffic, research dumps or installed client files.
 
-## Client artwork compatibility
+## Client artwork compatibility and 4.9.0 Limited Supply Packs
 
 AscNet policy (not retail behavior; issue #72). The 4.9 client resolves a
 package's `Icon` through `XPurchaseConfigs.GetIconPathByIconName`, a plain
 lookup in `PurchaseIconAssetPath` (imported verbatim into
 `Resources/table/client/purchase/PurchaseIconAssetPath.tsv`; provenance in
-`manifest.json`, `Scripts/import_purchase_icons_4_9.py`). Sixteen icon names
-the catalog used name artwork the 4.9 bundle registry no longer holds:
-`UIv405_2`–`UIv405_15` (`UiPurchaseV405/IconEv58Pay001`–`014`), `UIv405_1`
-(`IconLibaoFiveDay`, present only in a stale resource-scope bundle copy the
-client does not use) and `UIMonthly1`/`UIMonthly2` (`IconPayMonth001`/`002`).
-Passing an unresolvable path to the native loader corrupts pooled RawImages
-and later cards render white. Reward-item icons cannot be used: the client
-only displays table `AssetPath`s and no key maps to those items' icons, and
-covers of other events or packs would picture contents the package lacks.
-All sixteen therefore use one neutral cover, `Pay6`
-(`UiPurchase/IconPay6.png`, a plain card with no day count, character, item
-or event backdrop), which resolves in the 4.9 registry and has the same path in
-the EN, CN, TW, KR and JP tables. This supersedes the earlier conclusion that
-a client-side resolver was required: `Scripts/patch_local_store.py --catalog`
-is no longer needed for these ids. Server check
-`--store-purchases-only` fails if any catalog `Icon` is missing from the table
-or names artwork listed as absent from the registry.
+`manifest.json`, `Scripts/import_purchase_icons_4_9.py`). Sixteen legacy icon
+names the catalog originally used name artwork the 4.9 bundle registry no
+longer holds: `UIv405_2`–`UIv405_15` (`UiPurchaseV405/IconEv58Pay001`–`014`),
+`UIv405_1` (`IconLibaoFiveDay`, present only in a stale resource-scope bundle
+copy the client does not use) and `UIMonthly1`/`UIMonthly2`
+(`IconPayMonth001`/`002`). Passing an unresolvable path to the native loader
+corrupts pooled RawImages and later cards render white.
+
+Instead of keeping `Pay6` placeholders on supply packs, the server-owned
+catalog in `Resources/Configs/client_purchases.json` now ships the official
+4.9.0 EN Limited Supply Packs (derived from the official 4.9.0 EN Packs Info
+notice `Resources/Configs/Notices/4.9.0/client/notice/html/6aeb01abf1b4a12e73c7b65c.html`
+and `PurchaseIconAssetPath.tsv`, with reward item IDs verified against
+`Resources/table/share/item/Item.tsv`):
+
+- Version Resource Packs (`2063`–`2064`, `2069`–`2072`): Fortunaster R&D
+  Ticket Special Offer / Discounted R&D Ticket (`UIv409_5`–`UIv409_6`,
+  `IconEv62Pay005`–`006`), Deployment Support Black Box, Victory Support Black
+  Box, Weapon Research Resonance Support Bundle, and Special Agent Support
+  Black Box (`UIv409_11`–`UIv409_14`, `IconEv62Pay001`–`004`).
+- Colors of Youth Packs (`2059`–`2062`): Faded Bracelet, Carbonated Afternoon,
+  Bells and Breeze, and Pleasant Pond (`UIv409_1`–`UIv409_4`,
+  `IconEv62Pay007`–`010`).
+- Stay Connected Packs (`2065`–`2068`): Scratched Disk, Network Neighborhood,
+  Oceanic Revel, and Nudge and Poke (`UIv409_7`–`UIv409_10`,
+  `IconEv62Pay011`–`014`).
+- Evergreen covers for the remaining non-versioned entries: `10007` (7-Day
+  Boon) uses `UioWeek` (`IconLibaoWeek.png`); Serum Monthly Pass (`90291`/`201`)
+  uses `Card` (`IconLibaoMonthcard.png`); Weapon R&D Monthly Pass
+  (`90292`/`202`) uses `UioCDMouth2` (`IconConsumeMonth.png`).
+
+`Scripts/patch_local_store.py --catalog` is not needed for these ids. Server
+check `--store-purchases-only` fails if any catalog `Icon` is missing from
+`PurchaseIconAssetPath.tsv`, names artwork absent from the 4.9 registry, or
+uses a `Pay6` placeholder.
 
 Server checks: `dotnet run --project AscNet.Test -- --store-purchases-only`.
 Client checks (requires `lupa`, plus the patch script dependencies):
