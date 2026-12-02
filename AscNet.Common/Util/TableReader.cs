@@ -41,6 +41,8 @@ namespace AscNet.Common.Util
     public static class TableReaderV2
     {
         private static readonly ConcurrentDictionary<Type, object> cache = new();
+        private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> indexCache = new();
+        private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> lookupCache = new();
         // ponytail: global cold-load gate; use per-table gates if concurrent cold loads become a throughput bottleneck.
         private static readonly object coldLoadGate = new();
         private static readonly Logger c = new(typeof(TableReaderV2), nameof(TableReaderV2), LogLevel.DEBUG, LogLevel.DEBUG);
@@ -71,6 +73,69 @@ namespace AscNet.Common.Util
                 }
 
                 return result;
+            }
+        }
+
+        public static IReadOnlyDictionary<TKey, T> GetOrBuildIndex<T, TKey>(
+            string indexName,
+            Func<T, TKey> keySelector)
+            where T : ITable
+            where TKey : notnull
+        {
+            var cacheKey = (typeof(T), indexName, typeof(TKey));
+            if (indexCache.TryGetValue(cacheKey, out object? cached))
+                return (IReadOnlyDictionary<TKey, T>)cached;
+
+            List<T> rows = Parse<T>();
+            Dictionary<TKey, T> index = new(rows.Count);
+            foreach (T row in rows)
+                index.TryAdd(keySelector(row), row);
+
+            return cache.ContainsKey(typeof(T))
+                ? (IReadOnlyDictionary<TKey, T>)indexCache.GetOrAdd(cacheKey, index)
+                : index;
+        }
+
+        public static IReadOnlyDictionary<TKey, IReadOnlyList<T>> GetOrBuildLookup<T, TKey>(
+            string indexName,
+            Func<T, TKey> keySelector)
+            where T : ITable
+            where TKey : notnull
+        {
+            var cacheKey = (typeof(T), indexName, typeof(TKey));
+            if (lookupCache.TryGetValue(cacheKey, out object? cached))
+                return (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)cached;
+
+            List<T> rows = Parse<T>();
+            Dictionary<TKey, List<T>> grouped = new();
+            foreach (T row in rows)
+            {
+                TKey key = keySelector(row);
+                if (!grouped.TryGetValue(key, out List<T>? list))
+                {
+                    list = new List<T>();
+                    grouped[key] = list;
+                }
+                list.Add(row);
+            }
+
+            Dictionary<TKey, IReadOnlyList<T>> lookup = new(grouped.Count);
+            foreach (KeyValuePair<TKey, List<T>> pair in grouped)
+                lookup[pair.Key] = pair.Value;
+
+            return cache.ContainsKey(typeof(T))
+                ? (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)lookupCache.GetOrAdd(cacheKey, lookup)
+                : lookup;
+        }
+
+        public static void ClearCache()
+        {
+            lock (coldLoadGate)
+            {
+                cache.Clear();
+                regionCache.Clear();
+                indexCache.Clear();
+                lookupCache.Clear();
             }
         }
 

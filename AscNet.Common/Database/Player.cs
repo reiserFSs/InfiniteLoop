@@ -343,6 +343,8 @@ namespace AscNet.Common.Database
                 Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
                 new CreateIndexOptions { Name = "stages_uid", Unique = true }));
             BossInshotRankEntry.EnsureIndexes();
+            TransfiniteTowerRankEntry.EnsureIndexes();
+            SameColorGameRankEntry.EnsureIndexes();
         }
 
         private static void EnsureUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model)
