@@ -270,8 +270,8 @@ def payload(source) -> bytes:
 
 def _assetbundle(value):
     if isinstance(value, list):
-        if len(value) != 1:
-            raise ValueError(f"expected one AssetBundle object, got {len(value)}")
+        if not value:
+            raise ValueError("empty AssetBundle object list")
         return value[0]
     return value
 
