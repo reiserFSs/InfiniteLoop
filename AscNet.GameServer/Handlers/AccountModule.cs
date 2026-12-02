@@ -262,6 +262,7 @@ namespace AscNet.GameServer.Handlers
                     player.Save();
 
                 session.player = player;
+                session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
                 session.character = Character.FromUid(player.PlayerData.Id, player.GatherRewards);
                 session.stage = Stage.FromUid(player.PlayerData.Id);
                 session.inventory = Inventory.FromUid(player.PlayerData.Id);
@@ -358,6 +359,8 @@ namespace AscNet.GameServer.Handlers
                         player.Save();
                 }
 
+                if (session.player is null)
+                    session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
                 session.player = player;
                 session.ContinuePushSequenceFrom(request.LastMsgSeqNo);
                 session.SendResponse(new ReconnectResponse
@@ -535,7 +538,7 @@ namespace AscNet.GameServer.Handlers
         
         internal static void SendLoginState(Session session)
         {
-            session.SendPush(BuildNotifyLogin(session));
+            SendNotifyLogin(session, BuildNotifyLogin(session));
         }
 
         private static TimeLimitCtrlConfigList MakeTimeLimitControl(long id, long startTime, long endTime)
@@ -741,6 +744,14 @@ namespace AscNet.GameServer.Handlers
                     IsDailyRewardGet = player.PurchaseDailyPasses.GetValueOrDefault((uint)package.Id)?.LastClaimDay == PayModule.PurchaseDay()
                 })
                 .ToList();
+        }
+
+        private static void SendNotifyLogin(Session session, NotifyLogin payload)
+        {
+            if (session.IsAndroidClient)
+                session.SendPush("NotifyLogin", AndroidNotifyLoginSerializer.Serialize(payload, isAndroid: true));
+            else
+                session.SendPush(payload);
         }
 
         private static NotifyLogin BuildNotifyLogin(Session session) =>
@@ -1377,7 +1388,7 @@ namespace AscNet.GameServer.Handlers
             NotifyPurchaseRecommendConfig purchaseRecommendConfig = BuildPurchaseRecommendConfig();
             // Seed the manual before NotifyLogin fires login-complete; the late full push refreshes Lotto/Purchase after cache initialization.
             session.SendPush(WheelchairManualModule.BuildPayload(session, DateTimeOffset.UtcNow));
-            session.SendPush(notifyLogin);
+            SendNotifyLogin(session, notifyLogin);
             if (headTimeout is not null)
                 session.SendPush(headTimeout);
             session.SendPush(notifyPayInfo);

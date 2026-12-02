@@ -101,15 +101,16 @@ namespace AscNet.SDKServer.Controllers
                 {
                     Account? account = Account.FromToken(token);
 
-                    if (account is null && ctx.Request.Path != "/api/Login/Login-cn"
+                    bool androidGate = ClientRegions.IsAndroidGatePath(ctx.Request.Path.Value);
+                    if (!androidGate && account is null && ctx.Request.Path != "/api/Login/Login-cn"
                         && !string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase))
                         account = GateFallbackAccount();
 
-                    if (account is null)
+                    if (account is null || (androidGate && account.Uid != userId))
                         return InvalidLoginToken();
 
                     Player player = Player.FromPlayerId(account.Uid);
-                    ClientRegions.Remember(player.Token, ClientRegions.FromGatePath(ctx.Request.Path.Value));
+                    ClientRegions.Remember(player.Token, ClientRegions.FromGatePath(ctx.Request.Path.Value), androidGate);
 
                     LoginGate gate = new()
                     {
@@ -132,6 +133,8 @@ namespace AscNet.SDKServer.Controllers
             // the client has (ClientRegions).
             foreach (string gateRegion in ClientRegions.GateRegions)
                 app.MapGet($"/api/Login/Login-{gateRegion}", HandleGateLogin);
+            foreach (string gateRegion in ClientRegions.AndroidGateRegions)
+                app.MapGet($"/api/Login/Login-{gateRegion}-android", HandleGateLogin);
         }
 
         // Engineering limit, not a retail protocol constant: the runner sends only username/password,
