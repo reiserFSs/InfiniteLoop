@@ -11,6 +11,7 @@ end
 local Panel
 Panel = XAscNetPanel.New{
     name = "AscNetGmMenu", title = "GM", tag = "[GM menu]", translate = translate,
+    edgeLabel = "GM", edge = "right",
     translateRefreshed = function(value)
         for _, prefix in ipairs({"当前服务器", "已启动时间", "用户名", "客户端版本", "原版本", "现版本", "未登录"}) do
             value = value:gsub(prefix, function() return translate(prefix) end)

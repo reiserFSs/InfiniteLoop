@@ -32,7 +32,7 @@ end
 
 function XAscNetPanel.New(opts)
     local Panel = {}
-    local root, body, title, status, current, top, building, scroll, initialized
+    local root, window, handle, body, title, status, current, top, building, scroll, initialized
     local stack = {}
     local function translate(value)
         value = tostring(value or "")
@@ -143,11 +143,31 @@ function XAscNetPanel.New(opts)
         scaler.referenceResolution = U.Vector2(1920, 1080)
         scaler.matchWidthOrHeight = 0.5
         go:AddComponent(typeof(UI.GraphicRaycaster))
-        local window, windowRect = object("Window", rect)
-        windowRect.anchorMin = U.Vector2(0.5, 0.5)
-        windowRect.anchorMax = U.Vector2(0.5, 0.5)
+        local windowRect
+        window, windowRect = object("Window", rect)
+        if opts.edge == "right" then
+            windowRect.anchorMin = U.Vector2(1, 0.5)
+            windowRect.anchorMax = U.Vector2(1, 0.5)
+            windowRect.pivot = U.Vector2(1, 0.5)
+        else
+            windowRect.anchorMin = U.Vector2(0.5, 0.5)
+            windowRect.anchorMax = U.Vector2(0.5, 0.5)
+        end
         windowRect.sizeDelta = U.Vector2(1180, 920)
         image(window, U.Color(0.035, 0.045, 0.065, 0.98))
+        if opts.edgeLabel then
+            local component, handleRect = button(rect, "EdgeHandle", function() Panel.Open() end)
+            handle = component.gameObject
+            handleRect.anchorMin = U.Vector2(1, 0.5)
+            handleRect.anchorMax = U.Vector2(1, 0.5)
+            handleRect.pivot = U.Vector2(1, 0.5)
+            handleRect.sizeDelta = U.Vector2(64, 180)
+            handleRect.anchoredPosition = U.Vector2(0, 0)
+            local label = handle.transform:Find("TxtName"):GetComponent(typeof(UI.Text))
+            label.text = translate(opts.edgeLabel)
+            label.alignment = U.TextAnchor.MiddleCenter
+            handle:SetActive(false)
+        end
         local titleRect
         title, titleRect = text(windowRect, "Path", opts.title, 25)
         titleRect.anchorMin = U.Vector2(0, 1); titleRect.anchorMax = U.Vector2(1, 1)
@@ -268,21 +288,31 @@ function XAscNetPanel.New(opts)
         end)
     end
     function Panel.IsOpen()
-        return root ~= nil and root.activeSelf
+        return root ~= nil and (not handle or window.activeSelf)
     end
     function Panel.Close()
-        if root then root:SetActive(false) end
+        if not root then return end
+        if handle then
+            window:SetActive(false)
+            handle:SetActive(true)
+        else
+            root:SetActive(false)
+        end
     end
     function Panel.Open()
         if Panel.IsOpen() then return end
         if not root then
             if not safe(create) then
                 if root then U.Object.Destroy(root) end
-                root, current, top, building, status = nil, nil, nil, nil, nil
+                root, window, handle, current, top, building, status = nil, nil, nil, nil, nil, nil, nil
                 return
             end
         end
         root:SetActive(true)
+        if handle then
+            handle:SetActive(false)
+            window:SetActive(true)
+        end
         Panel.SetStatus("")
         if not initialized or opts.rebuild then
             initialized = true
