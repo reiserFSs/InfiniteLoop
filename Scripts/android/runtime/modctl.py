@@ -4,7 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 
 PACKAGES = {
@@ -15,6 +19,10 @@ PACKAGES = {
     "com.kurogame.haru.kuro",
 }
 STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix"
+BUNDLE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/bundles"
+SOURCE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/source"
+DETECTOR_SHARED = "/sdcard/Download/InfiniteLoop/moddetect-aarch64"
+DETECTOR_EXECUTABLE = "/data/local/tmp/infinite-loop-moddetect"
 
 
 def target_root(package_name: str) -> str:
@@ -41,8 +49,7 @@ def install_script(package_name: str) -> str:
     return (
         "set -eu; "
         f"test -d '{STAGING}'; "
-        f"rm -rf '{backup}'; "
-        f"if [ -d '{root}' ]; then mv '{root}' '{backup}'; fi; "
+        f"if [ ! -d '{backup}' ] && [ -d '{root}' ]; then mv '{root}' '{backup}'; else rm -rf '{root}'; fi; "
         f"mkdir -p '{root}'; "
         f"cp -R '{STAGING}/.' '{root}/'"
     )
@@ -58,6 +65,97 @@ def remove_script(package_name: str) -> str:
     )
 
 
+def bundle_target(package_name: str, bundle_name: str) -> str:
+    if package_name not in PACKAGES:
+        raise ValueError(f"unsupported package: {package_name}")
+    if not re.fullmatch(r"[0-9a-f]{16}\.uab", bundle_name):
+        raise ValueError(f"invalid bundle name: {bundle_name}")
+    return f"/sdcard/Android/data/{package_name}/files/document/matrix/{bundle_name}"
+
+
+def stopped_script(package_name: str) -> str:
+    if package_name not in PACKAGES:
+        raise ValueError(f"unsupported package: {package_name}")
+    return (
+        f"if pidof '{package_name}' >/dev/null 2>&1; then "
+        "echo 'Close PGR before changing MODs.' >&2; exit 20; fi; "
+    )
+
+
+def detector_script(package_name: str) -> str:
+    if package_name not in PACKAGES:
+        raise ValueError(f"unsupported package: {package_name}")
+    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
+    cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
+    return (
+        "set -eu; " + stopped_script(package_name)
+        + f"test -f '{DETECTOR_SHARED}'; "
+        + f"cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
+        + f"chmod 0755 '{DETECTOR_EXECUTABLE}'; "
+        + f"'{DETECTOR_EXECUTABLE}' '{root}' '{cache}'"
+    )
+
+
+def detected_bundle(output: str) -> str:
+    matches = [
+        line.strip()
+        for line in output.splitlines()
+        if re.fullmatch(r"[0-9a-f]{16}\.uab", line.strip())
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"invalid detector output: {output.strip()!r}")
+    return matches[0]
+
+
+def install_bundle_script(package_name: str, bundle_name: str) -> str:
+    source = f"{BUNDLE_STAGING}/{bundle_name}"
+    target = bundle_target(package_name, bundle_name)
+    backup = target + ".ascnet-backup"
+    temporary = target + ".ascnet-tmp"
+    rollback = target + ".ascnet-rollback"
+    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
+    cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
+    return (
+        "set -eu; " + stopped_script(package_name)
+        + f"test -f '{source}'; "
+        f"test -f '{target}'; "
+        f"test -x '{DETECTOR_EXECUTABLE}'; "
+        f"rm -f '{temporary}' '{rollback}'; "
+        f"cp -f '{source}' '{temporary}'; "
+        f"'{DETECTOR_EXECUTABLE}' --verify '{temporary}'; "
+        f"cp -p '{target}' '{rollback}'; "
+        f"trap \"code=\\$?; rm -f '{temporary}'; "
+        f"if [ \\$code -ne 0 ] && [ -f '{rollback}' ]; then mv -f '{rollback}' '{target}'; "
+        f"else rm -f '{rollback}'; fi; exit \\$code\" EXIT; "
+        f"if [ ! -f '{backup}' ]; then cp -p '{target}' '{backup}'; fi; "
+        f"mv -f '{temporary}' '{target}'; "
+        f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
+        f"rm -f '{rollback}'; trap - EXIT"
+    )
+
+
+def stage_bundle_script(package_name: str, bundle_name: str) -> str:
+    target = bundle_target(package_name, bundle_name)
+    backup = target + ".ascnet-backup"
+    staged = f"{SOURCE_STAGING}/{bundle_name}"
+    return (
+        "set -eu; " + stopped_script(package_name)
+        + f"test -f '{target}'; "
+        f"mkdir -p '{SOURCE_STAGING}'; "
+        f"if [ -f '{backup}' ]; then cp -f '{backup}' '{staged}'; else cp -f '{target}' '{staged}'; fi"
+    )
+
+
+def remove_bundle_script(package_name: str, bundle_name: str) -> str:
+    target = bundle_target(package_name, bundle_name)
+    backup = target + ".ascnet-backup"
+    return (
+        "set -eu; " + stopped_script(package_name)
+        + f"test -f '{backup}'; "
+        f"mv -f '{backup}' '{target}'"
+    )
+
+
 class RishClient:
     def __init__(self, executable: str):
         self.executable = executable
@@ -65,16 +163,27 @@ class RishClient:
     def run(self, script: str) -> str:
         env = os.environ.copy()
         env["RISH_APPLICATION_ID"] = "com.termux"
-        result = subprocess.run(
-            [self.executable, "-c", script],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=env,
-        )
+        try:
+            result = subprocess.run(
+                [self.executable, "-c", script],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"rish timed out after {error.timeout}s; stdout: {error.stdout!r}; stderr: {error.stderr!r}") from error
+        if result.stderr:
+            print(result.stderr, file=sys.stderr, end="")
         if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or f"rish exited with {result.returncode}")
-        return result.stdout.strip()
+            details = [f"rish exit {result.returncode}"]
+            if result.stdout.strip():
+                details.append("stdout:\n" + result.stdout.strip())
+            if result.stderr.strip():
+                details.append("stderr:\n" + result.stderr.strip())
+            raise RuntimeError("\n".join(details))
+        return "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
 
 
 def main() -> int:
@@ -85,8 +194,16 @@ def main() -> int:
     probe.add_argument("--package", required=True)
     install = subcommands.add_parser("install")
     install.add_argument("--package", required=True)
+    install.add_argument("--bundle")
     remove = subcommands.add_parser("remove")
     remove.add_argument("--package", required=True)
+    remove.add_argument("--bundle")
+    stage = subcommands.add_parser("stage")
+    stage.add_argument("--package", required=True)
+    stage.add_argument("--bundle", required=True)
+    discover = subcommands.add_parser("discover")
+    discover.add_argument("--package", required=True)
+    discover.add_argument("--plain", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -95,12 +212,30 @@ def main() -> int:
             print(json.dumps({"ok": True, "package": args.package, "output": output}))
             return 0
         if args.command == "install":
-            RishClient(args.rish).run(install_script(args.package))
-            print(json.dumps({"ok": True, "package": args.package, "installed": True}))
+            script = install_bundle_script(args.package, args.bundle) if args.bundle else install_script(args.package)
+            RishClient(args.rish).run(script)
+            print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": True}))
             return 0
         if args.command == "remove":
-            RishClient(args.rish).run(remove_script(args.package))
-            print(json.dumps({"ok": True, "package": args.package, "installed": False}))
+            script = remove_bundle_script(args.package, args.bundle) if args.bundle else remove_script(args.package)
+            RishClient(args.rish).run(script)
+            print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": False}))
+            return 0
+        if args.command == "stage":
+            RishClient(args.rish).run(stage_bundle_script(args.package, args.bundle))
+            print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "staged": True}))
+            return 0
+        if args.command == "discover":
+            detector = Path(__file__).with_name("moddetect-aarch64")
+            if not detector.is_file():
+                raise ValueError(f"MOD detector missing: {detector}")
+            Path(DETECTOR_SHARED).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(detector, DETECTOR_SHARED)
+            bundle_name = detected_bundle(RishClient(args.rish).run(detector_script(args.package)))
+            if args.plain:
+                print(bundle_name)
+            else:
+                print(json.dumps({"ok": True, "package": args.package, "bundle": bundle_name}))
             return 0
     except (OSError, RuntimeError, ValueError) as error:
         print(json.dumps({"ok": False, "error": str(error)}))

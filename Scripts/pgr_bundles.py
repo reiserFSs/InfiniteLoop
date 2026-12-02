@@ -189,6 +189,9 @@ class Bundle:
             _, off = _cstr(head, off)
         file_size, info_comp, info_plain, flags = struct.unpack_from(">QIII", head, off)
         header_size = off + 20
+        self.header_fields = off
+        self.flags = flags
+        self.header_size = header_size
         if file_size != size or not info_comp or flags & 0x80:
             raise ValueError("unsupported UnityFS layout")
         self.context = None
@@ -213,6 +216,7 @@ class Bundle:
             except Exception:  # noqa: BLE001 - try next alignment skip
                 continue
             self.cursor = _align16(start + skip + info_comp) if self.context or flags & 0x200 else start + skip + info_comp
+            self.info_offset = start + skip
             break
         else:
             raise ValueError("cannot locate UnityFS directory")

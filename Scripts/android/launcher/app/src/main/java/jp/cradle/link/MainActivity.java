@@ -1,7 +1,9 @@
 package jp.cradle.link;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.VpnService;
 import android.net.Uri;
@@ -17,6 +19,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,8 +35,11 @@ public final class MainActivity extends Activity {
     private static final int TERMUX_STOP_PERMISSION_REQUEST = 12;
     private static final int LOG_FOLDER_REQUEST = 13;
     private static final int EXPORT_LOG_REQUEST = 14;
+    private static final int TERMUX_MOD_PERMISSION_REQUEST = 15;
+    private static final int TERMUX_UPDATE_PERMISSION_REQUEST = 16;
     private static final String TERMUX_PACKAGE = "com.termux";
     private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
+    private static final String SETUP_PATH = "/data/data/com.termux/files/home/.local/share/infinite-loop/setup.sh";
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
     private static final int[] SERVICE_PORTS = {27017, 8080, 2335, 18084};
@@ -55,7 +61,14 @@ public final class MainActivity extends Activity {
     private TextView errorState;
     private ProgressBar progress;
     private Button start;
+    private Button updateRuntime;
+    private int updatePhase;
     private Button vpn;
+    private Switch gmToggle;
+    private Switch luaToggle;
+    private Button applyMods;
+    private TextView modState;
+    private ModSelection pendingModSelection;
     private int selectedRegionIndex = 1;
     private boolean visible;
     private boolean probing;
@@ -83,6 +96,7 @@ public final class MainActivity extends Activity {
             selectedRegionIndex = savedInstanceState.getInt("region", 1);
             startDeadline = savedInstanceState.getLong("startDeadline");
             stopping = savedInstanceState.getBoolean("stopping");
+            updatePhase = savedInstanceState.getInt("updatePhase");
         }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -124,6 +138,11 @@ public final class MainActivity extends Activity {
         start.setOnClickListener(view -> runTermuxStack(onlineServices > 0));
         root.addView(start);
 
+        updateRuntime = new Button(this);
+        updateRuntime.setText("UPDATE RUNTIME");
+        updateRuntime.setOnClickListener(view -> requestRuntimeUpdate());
+        root.addView(updateRuntime);
+
         Button check = new Button(this);
         check.setText("Refresh");
         check.setOnClickListener(view -> checkServices());
@@ -140,6 +159,29 @@ public final class MainActivity extends Activity {
         });
         root.addView(vpn);
 
+        SharedPreferences modPreferences = getSharedPreferences("client-mods", MODE_PRIVATE);
+        gmToggle = new Switch(this);
+        gmToggle.setText("GM Menu");
+        gmToggle.setChecked(modPreferences.getBoolean("gm", true));
+        root.addView(gmToggle);
+        luaToggle = new Switch(this);
+        luaToggle.setText("Lua Mods");
+        luaToggle.setChecked(modPreferences.getBoolean("lua", false));
+        root.addView(luaToggle);
+        View.OnClickListener saveModSelection = view -> {
+            modPreferences.edit().putBoolean("gm", gmToggle.isChecked()).putBoolean("lua", luaToggle.isChecked()).apply();
+            showModSelection();
+        };
+        gmToggle.setOnClickListener(saveModSelection);
+        luaToggle.setOnClickListener(saveModSelection);
+        applyMods = new Button(this);
+        applyMods.setText("Apply Mods");
+        applyMods.setOnClickListener(view -> runTermuxMods(new ModSelection(gmToggle.isChecked(), luaToggle.isChecked())));
+        root.addView(applyMods);
+        modState = text("", 14);
+        root.addView(modState);
+        showModSelection();
+
         Button exportLogs = new Button(this);
         exportLogs.setText("Export Logs");
         exportLogs.setOnClickListener(view -> chooseLogExport());
@@ -150,6 +192,11 @@ public final class MainActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
         updateClientState();
+        if (updatePhase != 0) {
+            progress.setIndeterminate(true);
+            refreshServerButton();
+        }
+        handleTermuxResult(getIntent());
     }
 
     private TextView text(String value, int size) {
@@ -192,6 +239,13 @@ public final class MainActivity extends Activity {
         if (onlineServices != online) record("Services: " + online + "/" + SERVICE_PORTS.length + " online");
         onlineServices = online;
         int total = SERVICE_PORTS.length;
+        if (updatePhase == 1) {
+            if (online == 0) { dispatchRuntimeUpdate(); return; }
+            updatePhase = 2;
+            runTermuxStack(true);
+            if (startDeadline == 0) finishRuntimeUpdate(false, "Could not stop server");
+            return;
+        }
         boolean ready = online == total;
         boolean finished = startDeadline != 0 && (stopping ? online == 0 : ready);
         boolean timedOut = startDeadline != 0 && !finished && SystemClock.elapsedRealtime() >= startDeadline;
@@ -199,6 +253,16 @@ public final class MainActivity extends Activity {
             reportError(stopping ? "SERVER_STOP_TIMEOUT" : "SERVER_START_TIMEOUT", details.replace('\n', ';'));
         }
         if (finished || timedOut) startDeadline = 0;
+        if (updatePhase == 2 && (finished || timedOut)) {
+            if (timedOut) finishRuntimeUpdate(false, "Server stop timed out");
+            else dispatchRuntimeUpdate();
+            return;
+        }
+        if (updatePhase == 3) {
+            state.setText("Updating runtime…");
+            serviceState.setText(details);
+            return;
+        }
         String label = timedOut ? "Timed out" : startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
             : ready ? "Running" : online == 0 ? "Stopped" : "Services";
         state.setText(label + " · " + online + "/" + total + " online");
@@ -209,7 +273,9 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshServerButton() {
-        start.setEnabled(startDeadline == 0);
+        start.setEnabled(startDeadline == 0 && updatePhase == 0);
+        updateRuntime.setEnabled(startDeadline == 0 && updatePhase == 0);
+        applyMods.setEnabled(updatePhase == 0);
         start.setText(startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
             : onlineServices > 0 ? "Stop Server" : "Start Server");
     }
@@ -286,13 +352,184 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void requestRuntimeUpdate() {
+        if (updatePhase != 0 || startDeadline != 0) return;
+        if (!installed(TERMUX_PACKAGE)) {
+            reportError("TERMUX_MISSING", "Termux not installed");
+            return;
+        }
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {TERMUX_RUN_PERMISSION}, TERMUX_UPDATE_PERMISSION_REQUEST);
+            return;
+        }
+        updatePhase = 1;
+        progress.setIndeterminate(true);
+        state.setText("Checking server…");
+        refreshServerButton();
+        checkServices();
+    }
+
+    private void dispatchRuntimeUpdate() {
+        updatePhase = 3;
+        startDeadline = 0;
+        state.setText("Updating runtime…");
+        refreshServerButton();
+        Intent command = new Intent("com.termux.RUN_COMMAND");
+        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
+        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", ModSelection.runtimeUpdateArguments());
+        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        Intent result = new Intent(this, MainActivity.class);
+        result.setAction("jp.cradle.link.UPDATE_RESULT");
+        PendingIntent pending = PendingIntent.getActivity(this, (int) (SystemClock.elapsedRealtime() & 0x7fffffff),
+            result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pending);
+        try {
+            if (startForegroundService(command) == null) finishRuntimeUpdate(false, "Termux service not found");
+        } catch (SecurityException | IllegalStateException exception) {
+            finishRuntimeUpdate(false, exception.toString());
+        }
+    }
+
+    private void finishRuntimeUpdate(boolean success, String detail) {
+        updatePhase = 0;
+        startDeadline = 0;
+        progress.setIndeterminate(false);
+        refreshServerButton();
+        if (success) {
+            errorState.setVisibility(View.GONE);
+            state.setText("Runtime updated");
+            record("Runtime update completed");
+        } else {
+            state.setText("Update failed");
+            reportError("UPDATE_FAILED", detail + " · Export Logs");
+        }
+        if (ModSelection.restartAfterRuntimeUpdate(success)) runTermuxStack(false);
+        else if (success) checkServices();
+    }
+
+    private void showModSelection() {
+        if (modState == null) return;
+        modState.setText("GM " + (gmToggle.isChecked() ? "ON" : "OFF")
+            + " · Lua " + (luaToggle.isChecked() ? "ON" : "OFF"));
+    }
+
+    private void runTermuxMods(ModSelection selection) {
+        if ((selection.gm || selection.lua)
+            && (onlineServices != SERVICE_PORTS.length || !GameProxyVpnService.isConnected())) {
+            reportError("MOD_SERVER", "Start Server and VPN before applying MODs");
+            return;
+        }
+        RegionProfile region = selectedRegion();
+        if (!installed(region.packageName)) {
+            reportError("MOD_CLIENT", region.name + " client not installed");
+            return;
+        }
+        if (!installed(TERMUX_PACKAGE)) {
+            reportError("TERMUX_MISSING", "Termux not installed");
+            return;
+        }
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            pendingModSelection = selection;
+            requestPermissions(new String[] {TERMUX_RUN_PERMISSION}, TERMUX_MOD_PERMISSION_REQUEST);
+            return;
+        }
+
+        String[] arguments = selection.setupArguments(SETUP_PATH, region.packageName);
+        Intent command = new Intent("com.termux.RUN_COMMAND");
+        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
+        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments);
+        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop MODs");
+        command.putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", "Builds and applies the selected client MODs.");
+        Intent result = new Intent(this, MainActivity.class);
+        result.setAction("jp.cradle.link.MOD_RESULT");
+        int requestCode = (int) (SystemClock.elapsedRealtime() & 0x7fffffff);
+        PendingIntent pendingResult = PendingIntent.getActivity(
+            this,
+            requestCode,
+            result,
+            PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingResult);
+        try {
+            if (startForegroundService(command) == null) {
+                reportError("TERMUX_SERVICE", "Termux service not found");
+                return;
+            }
+            applyMods.setEnabled(false);
+            modState.setText(selection.gm || selection.lua ? "Building and applying…" : "Restoring original…");
+            record("Client MOD command requested");
+        } catch (SecurityException exception) {
+            applyMods.setEnabled(true);
+            reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
+        } catch (IllegalStateException exception) {
+            applyMods.setEnabled(true);
+            reportError("TERMUX_START_BLOCKED", exception.getClass().getSimpleName());
+        }
+    }
+
+    private void handleTermuxResult(Intent intent) {
+        if (intent == null) return;
+        if ("jp.cradle.link.UPDATE_RESULT".equals(intent.getAction())) {
+            intent.setAction(null);
+            Bundle result = intent.getBundleExtra("result");
+            boolean success = result != null && result.getInt("exitCode", -1) == 0
+                && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
+            String detail = result == null ? "Termux returned no result" : result.getString("stderr", "");
+            if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
+            finishRuntimeUpdate(success, detail);
+            intent.removeExtra("result");
+            return;
+        }
+        if (!"jp.cradle.link.MOD_RESULT".equals(intent.getAction())) return;
+        intent.setAction(null);
+        applyMods.setEnabled(true);
+        Bundle result = intent.getBundleExtra("result");
+        if (result == null) return;
+        int exitCode = result.getInt("exitCode", -1);
+        int errorCode = result.getInt("err", Activity.RESULT_OK);
+        String stderr = result.getString("stderr", "").trim();
+        String errorMessage = result.getString("errmsg", "").trim();
+        if (exitCode == 0 && errorCode == Activity.RESULT_OK) {
+            errorState.setVisibility(View.GONE);
+            modState.setText("Applied · restart PGR");
+            record("Client MOD command completed");
+        } else {
+            String detail = !stderr.isEmpty() ? stderr : (!errorMessage.isEmpty() ? errorMessage : "exit " + exitCode);
+            int newline = detail.lastIndexOf('\n');
+            reportError("MOD_APPLY", newline >= 0 ? detail.substring(newline + 1) : detail);
+        }
+        intent.removeExtra("result");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleTermuxResult(intent);
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if ((requestCode == TERMUX_PERMISSION_REQUEST || requestCode == TERMUX_STOP_PERMISSION_REQUEST) && grantResults.length == 1
             && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             runTermuxStack(requestCode == TERMUX_STOP_PERMISSION_REQUEST);
+        } else if (requestCode == TERMUX_UPDATE_PERMISSION_REQUEST && grantResults.length == 1
+            && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            requestRuntimeUpdate();
+        } else if (requestCode == TERMUX_UPDATE_PERMISSION_REQUEST) {
+            reportError("TERMUX_PERMISSION", "Permission not granted");
+        } else if (requestCode == TERMUX_MOD_PERMISSION_REQUEST && grantResults.length == 1
+            && grantResults[0] == PackageManager.PERMISSION_GRANTED && pendingModSelection != null) {
+            ModSelection selection = pendingModSelection;
+            pendingModSelection = null;
+            runTermuxMods(selection);
         } else if (requestCode == TERMUX_PERMISSION_REQUEST || requestCode == TERMUX_STOP_PERMISSION_REQUEST) {
+            reportError("TERMUX_PERMISSION", "Permission not granted");
+        } else if (requestCode == TERMUX_MOD_PERMISSION_REQUEST) {
+            pendingModSelection = null;
             reportError("TERMUX_PERMISSION", "Permission not granted");
         }
     }
@@ -403,6 +640,7 @@ public final class MainActivity extends Activity {
         outState.putInt("region", selectedRegionIndex);
         outState.putLong("startDeadline", startDeadline);
         outState.putBoolean("stopping", stopping);
+        outState.putInt("updatePhase", updatePhase);
         super.onSaveInstanceState(outState);
     }
 

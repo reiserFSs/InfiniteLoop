@@ -378,6 +378,9 @@ AscNet.Launcher/target/
 AscNet.Patch/target/
 AscNet.Patch/VersionShim/bin/
 AscNet.Patch/VersionShim/obj/
+Scripts/android/moddetect/target/
+.codebase-memory/
+.serena/
 
 # macOS metadata
 .DS_Store

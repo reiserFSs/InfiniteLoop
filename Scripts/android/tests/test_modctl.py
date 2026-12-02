@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -6,7 +7,19 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "runtime"))
 
-from modctl import RishClient, install_script, probe_script, remove_script, target_root
+from modctl import (
+    RishClient,
+    bundle_target,
+    install_bundle_script,
+    install_script,
+    probe_script,
+    remove_bundle_script,
+    remove_script,
+    detected_bundle,
+    detector_script,
+    stage_bundle_script,
+    target_root,
+)
 
 
 class ModControlTests(unittest.TestCase):
@@ -47,6 +60,19 @@ class ModControlTests(unittest.TestCase):
         self.assertEqual(args[0], [client.executable, "-c", "id"])
         self.assertEqual(kwargs["env"]["RISH_APPLICATION_ID"], "com.termux")
 
+    def test_rish_failure_keeps_exit_stdout_and_stderr(self):
+        client = RishClient("rish")
+        with patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 20
+            run.return_value.stdout = "phase=stage status=running\n"
+            run.return_value.stderr = "Close PGR before changing MODs.\n"
+            with self.assertRaises(RuntimeError) as raised:
+                client.run("id")
+        message = str(raised.exception)
+        self.assertIn("exit 20", message)
+        self.assertIn("phase=stage", message)
+        self.assertIn("Close PGR", message)
+
     def test_install_and_remove_use_one_generation_backup(self):
         package_name = "com.herogame.gplay.punishing.grayraven.jp"
         install = install_script(package_name)
@@ -55,6 +81,80 @@ class ModControlTests(unittest.TestCase):
         self.assertIn("Matrix.ascnet-backup", install)
         self.assertIn("Matrix.ascnet-backup", remove)
         self.assertIn("mv", remove)
+        self.assertNotIn("rm -rf '/sdcard/Android/data/com.herogame.gplay.punishing.grayraven.jp/files/Lua/Matrix.ascnet-backup'", install)
+
+    def test_bundle_install_preserves_original_until_remove(self):
+        package_name = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle_name = "e6b53fac297abd1a.uab"
+        target = bundle_target(package_name, bundle_name)
+        install = install_bundle_script(package_name, bundle_name)
+        remove = remove_bundle_script(package_name, bundle_name)
+        self.assertIn(f"/mod-staging/bundles/{bundle_name}", install)
+        self.assertIn(f"pidof '{package_name}'", install)
+        self.assertIn(f"if [ ! -f '{target}.ascnet-backup' ]", install)
+        self.assertIn(f"mv -f '{target}.ascnet-backup' '{target}'", remove)
+        self.assertIn(f"pidof '{package_name}'", remove)
+        with self.assertRaises(ValueError):
+            bundle_target(package_name, "../bad.uab")
+
+    def test_bundle_stage_prefers_original_backup(self):
+        package_name = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle_name = "e6b53fac297abd1a.uab"
+        script = stage_bundle_script(package_name, bundle_name)
+        self.assertIn(f"pidof '{package_name}'", script)
+        self.assertIn(".ascnet-backup' ]; then cp -f", script)
+        self.assertIn("mod-staging/source/e6b53fac297abd1a.uab", script)
+
+    def test_detector_uses_selected_package_and_validates_output(self):
+        package_name = "com.herogame.gplay.punishing.grayraven.jp"
+        script = detector_script(package_name)
+        self.assertIn(f"/Android/data/{package_name}/files/document/matrix", script)
+        self.assertIn("/data/local/tmp/infinite-loop-moddetect", script)
+        self.assertEqual("e6b53fac297abd1a.uab", detected_bundle("e6b53fac297abd1a.uab\n"))
+        self.assertEqual(
+            "e6b53fac297abd1a.uab",
+            detected_bundle(
+                "On Android 14+, app_process cannot load writable dex.\n"
+                "Attempting to remove the write permission...\n"
+                "e6b53fac297abd1a.uab\n"
+            ),
+        )
+        with self.assertRaises(ValueError):
+            detected_bundle("../bad.uab\n")
+
+    def test_detector_covers_each_region(self):
+        for package in ("com.kurogame.punishing.grayraven.en", "com.herogame.gplay.punishing.grayraven.jp", "com.kurogame.punishing.grayraven.tw", "com.kurogame.punishing.grayraven.kr", "com.kurogame.haru.kuro"):
+            with self.subTest(package=package):
+                self.assertIn(f"/Android/data/{package}/files/document/matrix", detector_script(package))
+
+    def test_rish_timeout_has_context(self):
+        with patch("modctl.subprocess.run", side_effect=subprocess.TimeoutExpired("rish", 300)):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                RishClient("rish").run("id")
+
+    def test_rish_success_combines_android_warning_and_child_output(self):
+        client = RishClient("rish")
+        with patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "Android 14 dex warning\n"
+            run.return_value.stderr = "e6b53fac297abd1a.uab\n"
+            output = client.run("id")
+        self.assertIn("Android 14 dex warning", output)
+        self.assertIn("e6b53fac297abd1a.uab", output)
+
+    def test_install_validates_temporary_bundle_before_rename(self):
+        script = install_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
+        self.assertIn("--verify", script)
+        self.assertIn(".ascnet-tmp", script)
+        self.assertIn(".ascnet-rollback", script)
+        self.assertIn("code=\\$?", script)
+        self.assertIn("mv -f", script)
+        self.assertLess(script.index("--verify"), script.rindex("mv "))
+
+    def test_remove_restores_backup_with_one_atomic_rename(self):
+        script = remove_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
+        self.assertNotIn("rm -f '/sdcard/Android/data", script)
+        self.assertIn("mv -f", script)
 
 
 if __name__ == "__main__":
