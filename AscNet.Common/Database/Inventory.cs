@@ -146,9 +146,18 @@ namespace AscNet.Common.Database
                 }));
             }
 
-            collection.InsertOne(inventory);
-
-            return inventory;
+            try
+            {
+                collection.InsertOne(inventory);
+                return inventory;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Inventory? existing = collection.Find(x => x.Uid == uid).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public Item Do(int itemId, int amount)

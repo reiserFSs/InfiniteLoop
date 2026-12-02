@@ -1055,9 +1055,18 @@ namespace AscNet.Common.Database
             // Lucia havers by default
             character.AddCharacter(1021001);
 
-            collection.InsertOne(character);
-
-            return character;
+            try
+            {
+                collection.InsertOne(character);
+                return character;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Character? existing = collection.Find(x => x.Uid == uid).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public static CharacterQualityFragmentTable? GetMinCharacterFragment(int id)

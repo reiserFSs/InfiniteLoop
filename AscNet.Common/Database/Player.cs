@@ -292,21 +292,23 @@ namespace AscNet.Common.Database
 
         public static void EnsureIndexes()
         {
-            Account.collection.Indexes.CreateMany(
-            [
-                new CreateIndexModel<Account>(Builders<Account>.IndexKeys.Ascending(account => account.Username),
-                    new CreateIndexOptions { Name = "accounts_username" }),
-                new CreateIndexModel<Account>(Builders<Account>.IndexKeys.Ascending(account => account.Token),
-                    new CreateIndexOptions { Name = "accounts_token" }),
-                new CreateIndexModel<Account>(Builders<Account>.IndexKeys.Ascending(account => account.Uid),
-                    new CreateIndexOptions { Name = "accounts_uid" })
-            ]);
+            EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
+                Builders<Account>.IndexKeys.Ascending(account => account.Username),
+                new CreateIndexOptions { Name = "accounts_username", Unique = true }));
+            Account.collection.Indexes.CreateOne(new CreateIndexModel<Account>(
+                Builders<Account>.IndexKeys.Ascending(account => account.Token),
+                new CreateIndexOptions { Name = "accounts_token" }));
+            EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
+                Builders<Account>.IndexKeys.Ascending(account => account.Uid),
+                new CreateIndexOptions { Name = "accounts_uid", Unique = true }));
+
+            EnsureUniqueIndex(collection, new CreateIndexModel<Player>(
+                Builders<Player>.IndexKeys.Ascending(player => player.PlayerData.Id),
+                new CreateIndexOptions { Name = "players_player_data_id", Unique = true }));
             collection.Indexes.CreateMany(
             [
                 new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.Token),
                     new CreateIndexOptions { Name = "players_token" }),
-                new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.PlayerData.Id),
-                    new CreateIndexOptions { Name = "players_player_data_id" }),
                 new CreateIndexModel<Player>(
                     Builders<Player>.IndexKeys
                         .Ascending(player => player.Theatre6.Pvp.AuthorizedSeasonId)
@@ -330,16 +332,63 @@ namespace AscNet.Common.Database
                         Sparse = true
                     })
             ]);
-            Character.collection.Indexes.CreateOne(new CreateIndexModel<Character>(
+
+            EnsureUniqueIndex(Character.collection, new CreateIndexModel<Character>(
                 Builders<Character>.IndexKeys.Ascending(character => character.Uid),
-                new CreateIndexOptions { Name = "characters_uid" }));
-            Inventory.collection.Indexes.CreateOne(new CreateIndexModel<Inventory>(
+                new CreateIndexOptions { Name = "characters_uid", Unique = true }));
+            EnsureUniqueIndex(Inventory.collection, new CreateIndexModel<Inventory>(
                 Builders<Inventory>.IndexKeys.Ascending(inventory => inventory.Uid),
-                new CreateIndexOptions { Name = "inventory_uid" }));
-            Stage.collection.Indexes.CreateOne(new CreateIndexModel<Stage>(
+                new CreateIndexOptions { Name = "inventory_uid", Unique = true }));
+            EnsureUniqueIndex(Stage.collection, new CreateIndexModel<Stage>(
                 Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
-                new CreateIndexOptions { Name = "stages_uid" }));
+                new CreateIndexOptions { Name = "stages_uid", Unique = true }));
             BossInshotRankEntry.EnsureIndexes();
+        }
+
+        private static void EnsureUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model)
+        {
+            string indexName = model.Options?.Name
+                ?? throw new ArgumentException("Unique index must specify a name.", nameof(model));
+
+            try
+            {
+                target.Indexes.CreateOne(model);
+            }
+            catch (MongoCommandException ex) when (ex.Code == 85) // IndexOptionsConflict
+            {
+                BsonDocument? existing = target.Indexes.List().ToList()
+                    .FirstOrDefault(doc => doc.TryGetValue("name", out BsonValue? name) && name.AsString == indexName);
+                if (existing is null || existing.GetValue("unique", false).ToBoolean())
+                    throw;
+
+                try
+                {
+                    target.Indexes.DropOne(indexName);
+                }
+                catch (MongoCommandException dropEx) when (dropEx.Code == 27) // IndexNotFound
+                {
+                    // Another startup process already dropped the legacy non-unique index.
+                }
+
+                try
+                {
+                    target.Indexes.CreateOne(model);
+                }
+                catch (MongoCommandException createEx) when (createEx.Code == 11000)
+                {
+                    log.Error(
+                        $"Cannot upgrade index '{indexName}' on '{target.CollectionNamespace.CollectionName}' to unique because duplicate documents exist. Deduplicate the collection before starting AscNet.",
+                        createEx);
+                    throw;
+                }
+            }
+            catch (MongoCommandException ex) when (ex.Code == 11000)
+            {
+                log.Error(
+                    $"Cannot create unique index '{indexName}' on '{target.CollectionNamespace.CollectionName}' because duplicate documents exist. Deduplicate the collection before starting AscNet.",
+                    ex);
+                throw;
+            }
         }
 
         public static Player FromPlayerId(long id)
@@ -430,9 +479,18 @@ namespace AscNet.Common.Database
             foreach (HeadPortraitTable head in initialHeads)
                 player.AddHead(head.Id);
             
-            collection.InsertOne(player);
-
-            return player;
+            try
+            {
+                collection.InsertOne(player);
+                return player;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Player? existing = collection.Find(x => x.PlayerData.Id == id).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public void AddHead(int id)

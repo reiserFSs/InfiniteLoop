@@ -52,9 +52,18 @@ namespace AscNet.Common.Database
                 });
             }
 
-            collection.InsertOne(stage);
-
-            return stage;
+            try
+            {
+                collection.InsertOne(stage);
+                return stage;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Stage? existing = collection.Find(x => x.Uid == uid).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public void AddStage(StageDatum stageData)
