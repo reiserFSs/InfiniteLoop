@@ -86,7 +86,7 @@ namespace AscNet.Test
                     const long playerId = 99_820;
                     using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out _, out _, out _);
                     Player player = CreateDrawCompatibilityPlayer(playerId);
-                    using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player, CreateDrawCompatibilityInventory(playerId, []), "big-world-quest-sweep");
+                    using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player, CreateDrawCompatibilityInventory(playerId, []), "big-world-quest-sweep", startClientLoop: false);
                     Client client = new(harness, player, scheduled, delay => clock += delay);
                     // BIGWORLD_SWEEP_QUESTS=2002,1001 limits the run to those quests (debugging); the exact list is not asserted then.
                     HashSet<int>? only = Environment.GetEnvironmentVariable("BIGWORLD_SWEEP_QUESTS")?.Split(',').Select(int.Parse).ToHashSet();
@@ -179,7 +179,6 @@ namespace AscNet.Test
                     this.scheduled = scheduled;
                     this.advance = advance;
                     StartReader();
-                    StartKeepAlive();
                 }
 
                 private static readonly bool Verbose = Environment.GetEnvironmentVariable("BIGWORLD_SWEEP_TRACE") == "1";
@@ -224,22 +223,6 @@ namespace AscNet.Test
                 private readonly System.Collections.Concurrent.BlockingCollection<Packet> inbox = [];
                 private Thread? reader;
                 private volatile Exception? readerFailure;
-
-                // The session drops a client that sends nothing for 10 s (Session read loop idle timeout) and then discards every push; the sweep
-                // talks to the handlers directly, so a zero-length frame (ignored by the session) goes over the socket every second.
-                private void StartKeepAlive() =>
-                    new Thread(() =>
-                    {
-                        try
-                        {
-                            while (!inbox.IsAddingCompleted)
-                            {
-                                harness.WriteClientBytes([0, 0, 0, 0]);
-                                Thread.Sleep(1000);
-                            }
-                        }
-                        catch (Exception) { }
-                    }) { IsBackground = true }.Start();
 
                 private void StartReader() =>
                     (reader = new Thread(() =>

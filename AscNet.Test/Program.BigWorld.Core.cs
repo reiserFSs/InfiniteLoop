@@ -40,7 +40,6 @@ namespace AscNet.Test
             public T Call<T>(string requestName, object? request)
             {
                 Pushes.Clear();
-                KeepAlive();
                 int id = ++packetId;
                 InvokeRegisteredRequestHandler(requestName, harness.Session, id, request);
                 byte[]? response = null;
@@ -65,14 +64,9 @@ namespace AscNet.Test
             public void Send(string requestName, object request)
             {
                 Pushes.Clear();
-                KeepAlive();
                 InvokeRegisteredRequestHandler(requestName, harness.Session, ++packetId, request);
                 DrainTrailing();
             }
-
-            // Handlers are invoked directly, so nothing crosses the socket and the session's 10 s read idle timeout would drop
-            // the client mid-test (the core test now runs past 10 s); a zero-length frame, ignored by the session, counts as traffic.
-            private void KeepAlive() => harness.WriteClientBytes([0, 0, 0, 0]);
 
             private void DrainTrailing()
             {
@@ -120,7 +114,7 @@ namespace AscNet.Test
             player.BigWorldState.ClaimedSceneObjects.Add(new BigWorldClaimedSceneObject { LevelId = 4001, PlaceId = 100018 });
             player.BigWorldState.TeleporterData[4001] = [100121, 100122];
             using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player,
-                CreateDrawCompatibilityInventory(playerId, []), "big-world-scene-objects");
+                CreateDrawCompatibilityInventory(playerId, []), "big-world-scene-objects", startClientLoop: false);
             BigWorldEnterWorldResponse enter = new BigWorldCoreClient(harness).Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest());
             AssertEqual(0, enter.Code, "enter");
 
@@ -226,7 +220,7 @@ namespace AscNet.Test
                 using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out _, out _, out _);
                 Player player = CreateDrawCompatibilityPlayer(playerId);
                 using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player,
-                    CreateDrawCompatibilityInventory(playerId, []), "big-world-fresh-guide");
+                    CreateDrawCompatibilityInventory(playerId, []), "big-world-fresh-guide", startClientLoop: false);
                 BigWorldCoreClient client = new(harness);
                 BigWorldEnterWorldResponse enter = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest());
                 AssertEqual((0, 0, false), (enter.Code, enter.PlayerData!.BigWorldGuideData.Count, enter.PlayerData.CharacterInitialized), "fresh enter: no guide, DIY not initialized");
@@ -271,7 +265,7 @@ namespace AscNet.Test
             using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out var playerSaves, out _, out _);
             Player player = CreateDrawCompatibilityPlayer(playerId);
             using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player,
-                CreateDrawCompatibilityInventory(playerId, []), "big-world-core");
+                CreateDrawCompatibilityInventory(playerId, []), "big-world-core", startClientLoop: false);
             BigWorldCoreClient client = new(harness);
 
             // ---- Login pushes before any entry: SysModule 1 (world 400) red, no entered worlds.
@@ -653,7 +647,7 @@ namespace AscNet.Test
             using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out _, out _, out _);
             Player player = CreateDrawCompatibilityPlayer(playerId);
             using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player,
-                CreateDrawCompatibilityInventory(playerId, []), "big-world-core-offline");
+                CreateDrawCompatibilityInventory(playerId, []), "big-world-core-offline", startClientLoop: false);
             BigWorldCoreClient client = new(harness);
             BigWorldEnterWorldResponse enter = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest());
             AssertEqual((0, false, true), (enter.Code, enter.EnterResultData!.WorldData.Online, enter.EnterResultData.WorldData.IsSingleOnline), "offline world data");

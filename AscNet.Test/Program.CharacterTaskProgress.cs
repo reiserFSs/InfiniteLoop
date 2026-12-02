@@ -36,10 +36,7 @@ namespace AscNet.Test
             for (int count = 1; count <= 2; count++)
             {
                 CharacterGradeTable grade = TableReaderV2.Parse<CharacterGradeTable>().Single(candidate => candidate.CharacterId == row.Id && candidate.Grade == member.Grade);
-                if (count == 2)
-                    inventory.Items.Single(item => item.Id == Inventory.Coin).Count = 7;
-                spent += (int)Math.Min(grade.UseItemCount.GetValueOrDefault(),
-                    inventory.Items.Single(item => item.Id == Inventory.Coin).Count);
+                spent += grade.UseItemCount.GetValueOrDefault();
                 InvokeRegisteredRequestHandler("CharacterPromoteGradeRequest", harness.Session, ++packetId, new CharacterPromoteGradeRequest { TemplateId = row.Id });
                 CharacterPromoteGradeResponse response = (CharacterPromoteGradeResponse)ReadResponsePayload(harness, packetId,
                     nameof(CharacterPromoteGradeResponse), "grade task progression", typeof(CharacterPromoteGradeResponse), maxPacketsToRead: 64);

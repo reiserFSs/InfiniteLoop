@@ -8,8 +8,8 @@ namespace AscNet.Common.Database
     [BsonIgnoreExtraElements]
     public class Account
     {
-        public static readonly IMongoCollection<Account> collection = Common.db.GetCollection<Account>("accounts");
-        private static readonly IMongoCollection<BsonDocument> counters = Common.db.GetCollection<BsonDocument>("account_counters");
+        public static IMongoCollection<Account> collection = Common.db.GetCollection<Account>("accounts");
+        private static IMongoCollection<BsonDocument> counters = Common.db.GetCollection<BsonDocument>("account_counters");
 
         public static Account? FromUID(long uid)
         {

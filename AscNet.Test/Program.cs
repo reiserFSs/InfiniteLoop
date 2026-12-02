@@ -392,6 +392,11 @@ namespace AscNet.Test
                     ValidateCharacterTaskProgressCompatibility();
                     return;
                 }
+                if (args.Contains("--security-validation-only"))
+                {
+                    ValidateSecurityValidationConcurrency();
+                    return;
+                }
                 if (args.Contains("--equip-task-progress-only"))
                 {
                     ValidateEquipTaskProgressCompatibility();
@@ -1537,6 +1542,7 @@ namespace AscNet.Test
                 Step("ValidateGatherAwakenRewardCompatibility", () => ValidateGatherAwakenRewardCompatibility());
                 Step("ValidateTaskProgressCompatibility", () => ValidateTaskProgressCompatibility());
                 Step("ValidateCharacterTaskProgressCompatibility", () => ValidateCharacterTaskProgressCompatibility());
+                Step("ValidateSecurityValidationConcurrency", () => ValidateSecurityValidationConcurrency());
                 Step("ValidateEquipTaskProgressCompatibility", () => ValidateEquipTaskProgressCompatibility());
                 Step("ValidateSweepTaskProgressCompatibility", () => ValidateSweepTaskProgressCompatibility());
                 Step("ValidateShopTaskProgressCompatibility", () => ValidateShopTaskProgressCompatibility());
@@ -15582,6 +15588,8 @@ namespace AscNet.Test
             AssertEqual(40103, GetRequiredIntegerMember(boughtReward, "TemplateId"), "BuyResponse GoodList[0] TemplateId");
             AssertEqual(1, GetRequiredIntegerMember(boughtReward, "Count"), "BuyResponse GoodList[0] Count");
 
+            // Leap Shop 410 requires condition 770415 (any member reaches Lv.80).
+            harness.Session.character.AddCharacter(checked((uint)TableReaderV2.Parse<CharacterTable>().First().Id)).Character.Level = 80;
             SetRequiredIntegerMember(buyRequest, "ShopId", 410);
             SetRequiredIntegerMember(buyRequest, "GoodsId", 4_100_016);
             SetRequiredIntegerMember(buyRequest, "Count", 1);
