@@ -6,7 +6,7 @@
 2. In Termux, run `termux-setup-storage`, then `bash ~/storage/downloads/setup.sh install ~/storage/downloads/server-arm64.tar.gz`.
 3. Enable `allow-external-apps=true` in `~/.termux/termux.properties` and grant Infinite Loop the [Run commands in Termux](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent) permission. Open Infinite Loop and tap **Start Server**.
 
-The same button starts and stops the server. **Export Logs** reads `Downloads/InfiniteLoop`. The database starts empty. Connect a client that supports configuring a local server to `127.0.0.1:8080` (SDK) and `127.0.0.1:2335` (game). This package leaves Android network settings alone.
+The same button starts and stops MongoDB, the server, and the local relay. **Export Logs** reads `Downloads/InfiniteLoop`. The database starts empty. The relay handles the Android config request on `127.0.0.1:18084`; start VPN from the app before opening a supported PGR client.
 
 ## Build
 

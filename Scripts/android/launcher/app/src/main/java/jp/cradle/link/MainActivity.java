@@ -36,8 +36,8 @@ public final class MainActivity extends Activity {
     private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
-    private static final int[] SERVICE_PORTS = {27017, 8080, 2335};
-    private static final String[] SERVICE_NAMES = {"MongoDB", "SDK", "Game"};
+    private static final int[] SERVICE_PORTS = {27017, 8080, 2335, 18084};
+    private static final String[] SERVICE_NAMES = {"MongoDB", "SDK", "Game", "Relay"};
     private static final RegionProfile[] REGIONS = {
         new RegionProfile("EN", "com.kurogame.punishing.grayraven.en"),
         new RegionProfile("JP", "com.herogame.gplay.punishing.grayraven.jp"),

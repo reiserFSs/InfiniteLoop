@@ -102,11 +102,11 @@ namespace AscNet.SDKServer.Controllers
                     Account? account = Account.FromToken(token);
 
                     bool androidGate = ClientRegions.IsAndroidGatePath(ctx.Request.Path.Value);
-                    if (!androidGate && account is null && ctx.Request.Path != "/api/Login/Login-cn"
+                    if (account is null && ctx.Request.Path != "/api/Login/Login-cn"
                         && !string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase))
-                        account = GateFallbackAccount();
+                        account = GateFallbackAccount(userId, androidGate);
 
-                    if (account is null || (androidGate && account.Uid != userId))
+                    if (account is null)
                         return InvalidLoginToken();
 
                     Player player = Player.FromPlayerId(account.Uid);
@@ -216,17 +216,29 @@ namespace AscNet.SDKServer.Controllers
             return host;
         }
 
-        private static Account? GateFallbackAccount()
+        private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);
             if (string.IsNullOrWhiteSpace(fallbackUsername))
                 return null;
 
             Account? account = Account.FromUsername(fallbackUsername);
-            if (account is not null)
-                SDKServer.log.Warn("Gate login fallback mapped to the configured local account.");
+            if (!androidGate || account is not null)
+                return account;
 
-            return account;
+            string username = $"{fallbackUsername}-android-{userId}";
+            account = Account.FromUsername(username);
+            if (account is not null)
+                return account;
+
+            try
+            {
+                return Account.Create(username, username);
+            }
+            catch (ArgumentException)
+            {
+                return Account.FromUsername(username);
+            }
         }
     }
 }

@@ -57,10 +57,28 @@ namespace AscNet.Test
 
                     Environment.SetEnvironmentVariable("ASCNET_GATE_FALLBACK_USERNAME", account.Username);
                     await AssertGateLoginCode(client, account.Uid, $"unknown-{suffix}", 0, "PC fallback", player.Token);
-                    await AssertGateLoginCode(client, account.Uid, $"unknown-{suffix}", 13, "Android rejects unknown token",
-                        gatePath: "/api/Login/Login-jp-android");
-                    await AssertGateLoginCode(client, account.Uid + 1, account.Token, 13, "Android rejects mismatched account",
-                        gatePath: "/api/Login/Login-jp-android");
+                    string fallbackUsername = $"gate-login-android-{suffix}";
+                    Environment.SetEnvironmentVariable("ASCNET_GATE_FALLBACK_USERNAME", fallbackUsername);
+                    async Task<string> LoginAndroid(int userId)
+                    {
+                        using HttpResponseMessage response = await client.GetAsync($"/api/Login/Login-jp-android?loginType=0&userId={userId}&token=unknown-{suffix}");
+                        AssertEqual(HttpStatusCode.OK, response.StatusCode, "Android gate status");
+                        JObject gate = JObject.Parse(await response.Content.ReadAsStringAsync());
+                        AssertEqual(0, gate.Value<int>("code"), "Android fallback gate code");
+                        return gate.Value<string>("token") ?? throw new InvalidOperationException("Android gate token missing");
+                    }
+
+                    string firstAndroidToken = await LoginAndroid(101);
+                    string secondAndroidToken = await LoginAndroid(202);
+                    if (firstAndroidToken == secondAndroidToken)
+                        throw new InvalidOperationException("Android fallback users unexpectedly shared a player token.");
+                    foreach (int userId in new[] { 101, 202 })
+                    {
+                        Account androidAccount = Account.FromUsername($"{fallbackUsername}-android-{userId}")
+                            ?? throw new InvalidOperationException("Android fallback account was not created.");
+                        Player.collection.DeleteOne(player => player.PlayerData.Id == androidAccount.Uid);
+                        Account.collection.DeleteOne(candidate => candidate.Id == androidAccount.Id);
+                    }
 
                 }
                 finally

@@ -13,6 +13,7 @@ $stage = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) ('i
 
 Invoke-Checked dotnet @('publish', (Join-Path $root 'AscNet/AscNet.csproj'), '-c', 'Release', '-r', 'linux-arm64',
     '--self-contained', 'false', '-o', $stage, '--nologo')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'relay.py') -Destination (Join-Path $stage 'relay.py')
 if (Get-ChildItem -LiteralPath $stage -Recurse -Force -File | Where-Object {
     $_.Extension -in '.pcap','.pcapng','.wt','.bson','.log','.apk'
 }) { throw "Unexpected runtime material in $stage" }

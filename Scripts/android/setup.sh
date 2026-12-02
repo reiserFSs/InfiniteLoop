@@ -13,7 +13,7 @@ guest_install() {
 
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        curl ca-certificates gnupg aspnetcore-runtime-10.0
+        curl ca-certificates gnupg aspnetcore-runtime-10.0 python3 python3-venv
     curl -fsSL https://pgp.mongodb.com/server-7.0.asc | gpg --batch --dearmor > "$stage/mongodb-7.gpg"
     install -m 0644 "$stage/mongodb-7.gpg" /usr/share/keyrings/infinite-loop-mongodb-7.gpg
     printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/infinite-loop-mongodb-7.gpg] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse' \
@@ -36,7 +36,7 @@ guest_install() {
 
     mkdir "$stage/server"
     tar -xzf "$payload" --no-same-owner -C "$stage/server"
-    [[ -s $stage/server/AscNet.dll && -d $stage/server/Configs && -d $stage/server/table ]] \
+    [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table ]] \
         || die 'Server build is incomplete.'
     mv "$stage/mongo" "$stage/server/mongo"
     mv -T "$stage/server" "$app"
@@ -50,14 +50,14 @@ guest_start() {
     exec 9>"$base/run.lock"
     flock -n 9 || die 'Already running.'
     if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
-    for port in 27017 8080 2335; do
+    for port in 27017 8080 2335 18084; do
         if listening "$port"; then die "Port $port is already in use."; fi
     done
 
     fifo=$(mktemp -d "$base/.run.XXXXXXXX")
     mkfifo -m 600 "$fifo/commands"
     exec 3<> "$fifo/commands"
-    db_pid= game_pid=
+    db_pid= game_pid= relay_pid=
     cleanup() {
         trap - EXIT INT TERM HUP
         if [[ -n $game_pid ]] && kill -0 "$game_pid" 2>/dev/null; then
@@ -67,6 +67,10 @@ guest_start() {
         if [[ -n $db_pid ]]; then
             kill -TERM "$db_pid" 2>/dev/null || true
             wait "$db_pid" || true
+        fi
+        if [[ -n $relay_pid ]]; then
+            kill -TERM "$relay_pid" 2>/dev/null || true
+            wait "$relay_pid" || true
         fi
         exec 3>&-
         unlink "$fifo/commands"
@@ -85,8 +89,22 @@ guest_start() {
         sleep 1
     done
     listening 27017 || die "MongoDB did not start. See $base/mongodb.log."
+    if [[ ! -x $app/.venv/bin/mitmdump ]]; then
+        python3 -m venv "$app/.venv"
+        "$app/.venv/bin/python" -m pip install --upgrade pip
+        "$app/.venv/bin/python" -m pip install mitmproxy
+    fi
+    "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
+        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 9>&- >> "$base/relay.log" 2>&1 &
+    relay_pid=$!
+    for _ in {1..20}; do
+        if listening 18084; then break; fi
+        kill -0 "$relay_pid" 2>/dev/null || break
+        sleep 1
+    done
+    listening 18084 || die "Relay did not start. See $base/relay.log."
     export DOTNET_ROLL_FORWARD=Major ASCNET_GAME_BIND_ADDRESS=127.0.0.1 ASCNET_MANAGED_STDIN=1
-    export ASCNET_GATE_FALLBACK_USERNAME='' ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
+    export ASCNET_GATE_FALLBACK_USERNAME='infinite-loop' ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
     cd "$app"
     dotnet ./AscNet.dll --urls http://127.0.0.1:8080 <&3 3>&- 9>&- &
     game_pid=$!
@@ -135,7 +153,7 @@ case ${1:-} in
         ;;
     status)
         failed=0
-        for port in 27017 8080 2335; do
+        for port in 27017 8080 2335 18084; do
             if listening "$port"; then
                 printf '127.0.0.1:%s online\n' "$port"
             else
