@@ -397,6 +397,11 @@ namespace AscNet.Test
                     ValidateSecurityValidationConcurrency();
                     return;
                 }
+                if (args.Contains("--hot-path-perf-only"))
+                {
+                    ValidateHotPathPerfAndIndexes();
+                    return;
+                }
                 if (args.Contains("--equip-task-progress-only"))
                 {
                     ValidateEquipTaskProgressCompatibility();
@@ -1543,6 +1548,7 @@ namespace AscNet.Test
                 Step("ValidateTaskProgressCompatibility", () => ValidateTaskProgressCompatibility());
                 Step("ValidateCharacterTaskProgressCompatibility", () => ValidateCharacterTaskProgressCompatibility());
                 Step("ValidateSecurityValidationConcurrency", () => ValidateSecurityValidationConcurrency());
+                Step("ValidateHotPathPerfAndIndexes", () => ValidateHotPathPerfAndIndexes());
                 Step("ValidateEquipTaskProgressCompatibility", () => ValidateEquipTaskProgressCompatibility());
                 Step("ValidateSweepTaskProgressCompatibility", () => ValidateSweepTaskProgressCompatibility());
                 Step("ValidateShopTaskProgressCompatibility", () => ValidateShopTaskProgressCompatibility());

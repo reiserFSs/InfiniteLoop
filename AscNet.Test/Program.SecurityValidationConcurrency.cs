@@ -552,6 +552,8 @@ namespace AscNet.Test
             FieldInfo inventoryCollectionField = MongoCollectionOverride.RequiredCollectionField(typeof(Inventory));
             FieldInfo stageCollectionField = MongoCollectionOverride.RequiredCollectionField(typeof(Stage));
             FieldInfo bossRankCollectionField = MongoCollectionOverride.RequiredCollectionField(typeof(BossInshotRankEntry));
+            FieldInfo transfiniteRankCollectionField = MongoCollectionOverride.RequiredCollectionField(typeof(TransfiniteTowerRankEntry));
+            FieldInfo sameColorRankCollectionField = MongoCollectionOverride.RequiredCollectionField(typeof(SameColorGameRankEntry));
 
             object? origAccountCollection = accountCollectionField.GetValue(null);
             object? origAccountCounters = accountCountersField.GetValue(null);
@@ -560,6 +562,8 @@ namespace AscNet.Test
             object? origInventoryCollection = inventoryCollectionField.GetValue(null);
             object? origStageCollection = stageCollectionField.GetValue(null);
             object? origBossRankCollection = bossRankCollectionField.GetValue(null);
+            object? origTransfiniteRankCollection = transfiniteRankCollectionField.GetValue(null);
+            object? origSameColorRankCollection = sameColorRankCollectionField.GetValue(null);
 
             try
             {
@@ -570,6 +574,8 @@ namespace AscNet.Test
                 IMongoCollection<Inventory> testInventory = isolatedDb.GetCollection<Inventory>("inventory");
                 IMongoCollection<Stage> testStages = isolatedDb.GetCollection<Stage>("stages");
                 IMongoCollection<BossInshotRankEntry> testBossRanks = isolatedDb.GetCollection<BossInshotRankEntry>("boss_inshot_rank_entries");
+                IMongoCollection<TransfiniteTowerRankEntry> testTransfiniteRanks = isolatedDb.GetCollection<TransfiniteTowerRankEntry>("transfinite_tower_rank_entries");
+                IMongoCollection<SameColorGameRankEntry> testSameColorRanks = isolatedDb.GetCollection<SameColorGameRankEntry>("same_color_game_rank_entries");
 
                 MongoCollectionOverride.SetStaticField(accountCollectionField, testAccounts);
                 MongoCollectionOverride.SetStaticField(accountCountersField, testCounters);
@@ -578,6 +584,8 @@ namespace AscNet.Test
                 MongoCollectionOverride.SetStaticField(inventoryCollectionField, testInventory);
                 MongoCollectionOverride.SetStaticField(stageCollectionField, testStages);
                 MongoCollectionOverride.SetStaticField(bossRankCollectionField, testBossRanks);
+                MongoCollectionOverride.SetStaticField(transfiniteRankCollectionField, testTransfiniteRanks);
+                MongoCollectionOverride.SetStaticField(sameColorRankCollectionField, testSameColorRanks);
 
                 // 8a. Legacy non-unique indexes (including collections with duplicate documents) are
                 // automatically deduplicated with archival backup and upgraded to unique without throwing.
@@ -731,6 +739,8 @@ namespace AscNet.Test
                 MongoCollectionOverride.SetStaticField(inventoryCollectionField, origInventoryCollection!);
                 MongoCollectionOverride.SetStaticField(stageCollectionField, origStageCollection!);
                 MongoCollectionOverride.SetStaticField(bossRankCollectionField, origBossRankCollection!);
+                MongoCollectionOverride.SetStaticField(transfiniteRankCollectionField, origTransfiniteRankCollection!);
+                MongoCollectionOverride.SetStaticField(sameColorRankCollectionField, origSameColorRankCollection!);
                 client.DropDatabase(databaseName);
             }
         }
