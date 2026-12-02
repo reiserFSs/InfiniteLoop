@@ -393,11 +393,68 @@ namespace AscNet.GameServer.Handlers
                 session.SendResponse(new EquipLevelUpResponse { Code = 20021012 }, packet.Id);
                 return;
             }
+            bool hasUseItems = request.UseItems is { Count: > 0 };
+            bool hasUseEquips = request.UseEquipIdList is { Count: > 0 };
+            if (!hasUseItems && !hasUseEquips)
+            {
+                // EquipLevelUpUseMaterialsIsEmpty
+                session.SendResponse(new EquipLevelUpResponse { Code = 20021029 }, packet.Id);
+                return;
+            }
+
+            List<ItemTable> itemTables = TableReaderV2.Parse<ItemTable>();
+            long totalItemExp = 0;
+            long totalItemCost = 0;
+            if (hasUseItems)
+            {
+                foreach ((int itemId, int count) in request.UseItems!)
+                {
+                    if (count <= 0)
+                    {
+                        // ItemCountNotEnough
+                        session.SendResponse(new EquipLevelUpResponse { Code = 20012004 }, packet.Id);
+                        return;
+                    }
+
+                    ItemTable? itemTable = itemTables.FirstOrDefault(x => x.Id == itemId);
+                    var perItemUpgrade = itemTable?.GetEquipUpgradeInfo() ?? default;
+                    if (itemTable is null
+                        || itemTable.ItemType != (int)ItemType.EquipExp
+                        || perItemUpgrade.Exp <= 0
+                        || perItemUpgrade.Cost < 0)
+                    {
+                        // ItemManagerCheckIdValidFail
+                        session.SendResponse(new EquipLevelUpResponse { Code = 20012003 }, packet.Id);
+                        return;
+                    }
+
+                    long ownedCount = session.inventory.Items.Find(item => item.Id == itemId)?.Count ?? 0;
+                    if (ownedCount < count)
+                    {
+                        // ItemCountNotEnough
+                        session.SendResponse(new EquipLevelUpResponse { Code = 20012004 }, packet.Id);
+                        return;
+                    }
+
+                    long entryExp = (long)perItemUpgrade.Exp * count;
+                    long entryCost = (long)perItemUpgrade.Cost * count;
+                    if (entryExp > int.MaxValue - totalItemExp || entryCost > int.MaxValue - totalItemCost)
+                    {
+                        // ItemCountNotEnough
+                        session.SendResponse(new EquipLevelUpResponse { Code = 20012004 }, packet.Id);
+                        return;
+                    }
+
+                    totalItemExp += entryExp;
+                    totalItemCost += entryCost;
+                }
+            }
+
             EquipTable? targetEquipTable = Character.ResolveEquipTemplate(targetEquip.TemplateId);
             (int Level, int Exp) beforeEnhancement = (targetEquip.Level, targetEquip.Exp);
             NotifyEquipDataList notifyEquipDataList = new();
             Dictionary<int, int> equipItemDeltas = new();
-            if (!TryConsumeValidatedFeedEquips(
+            if (!TryValidateFeedEquips(
                     session,
                     targetEquip,
                     targetEquipTable,
@@ -405,34 +462,47 @@ namespace AscNet.GameServer.Handlers
                     TableReaderV2.Parse<EquipTable>(),
                     TableReaderV2.Parse<EquipBreakThroughTable>(),
                     equipItemDeltas,
-                    notifyEquipDataList,
-                    out int equipFeedExp))
+                    out List<(EquipData Equip, int Exp)> validatedFeedEquips,
+                    out int equipFeedExp,
+                    out int aggregateFeedCoinDelta))
             {
                 session.SendResponse(new EquipLevelUpResponse { Code = 20021012 }, packet.Id);
                 return;
+            }
+
+            long feedCoinCost = -(long)aggregateFeedCoinDelta;
+            if (equipFeedExp > int.MaxValue - totalItemExp || feedCoinCost > int.MaxValue - totalItemCost)
+            {
+                // ItemCountNotEnough
+                session.SendResponse(new EquipLevelUpResponse { Code = 20012004 }, packet.Id);
+                return;
+            }
+
+            int totalExp = (int)(totalItemExp + equipFeedExp);
+            int totalCost = (int)(totalItemCost + feedCoinCost);
+            long ownedCoins = session.inventory.Items.Find(item => item.Id == Inventory.Coin)?.Count ?? 0;
+            if (totalCost > 0 && ownedCoins < totalCost)
+            {
+                // ItemCountNotEnough
+                session.SendResponse(new EquipLevelUpResponse { Code = 20012004 }, packet.Id);
+                return;
+            }
+
+            foreach ((EquipData feedEquip, _) in validatedFeedEquips)
+            {
+                if (!session.character.Equips.Remove(feedEquip))
+                    throw new InvalidOperationException($"Validated feed equip {feedEquip.Id} disappeared before consumption.");
+                notifyEquipDataList.DeletedEquipIdList.Add(feedEquip.Id);
             }
 
             var balancesBefore = (request.UseItems?.Keys.AsEnumerable() ?? Enumerable.Empty<int>())
                 .Append(Inventory.Coin).Distinct()
                 .ToDictionary(id => id, id => session.inventory.Items.Find(item => item.Id == id)?.Count ?? 0);
             NotifyItemDataList notifyItemData = new();
-            int totalExp = 0;
-            int totalCost = 0;
             foreach (var item in request.UseItems ?? [])
             {
-                ItemTable? itemTable = TableReaderV2.Parse<ItemTable>().FirstOrDefault(x => x.Id == item.Key);
-                if (itemTable is not null)
-                {
-                    var upgradeInfo = itemTable.GetEquipUpgradeInfo() * item.Value;
-                    totalExp += upgradeInfo.Exp;
-                    totalCost += upgradeInfo.Cost;
-                    notifyItemData.ItemDataList.Add(session.inventory.Do(item.Key, item.Value * -1));
-                }
+                notifyItemData.ItemDataList.Add(session.inventory.Do(item.Key, item.Value * -1));
             }
-
-            totalExp += equipFeedExp;
-            if (equipItemDeltas.TryGetValue(Inventory.Coin, out int equipCoinDelta))
-                totalCost -= equipCoinDelta;
 
             notifyItemData.ItemDataList.Add(session.inventory.Do(Inventory.Coin, totalCost * -1));
             session.SendPush(notifyItemData);
@@ -920,7 +990,7 @@ namespace AscNet.GameServer.Handlers
             return totalFeedExp;
         }
 
-        private static bool TryConsumeValidatedFeedEquips(
+        private static bool TryValidateFeedEquips(
             Session session,
             EquipData targetEquip,
             EquipTable? targetEquipTable,
@@ -928,15 +998,17 @@ namespace AscNet.GameServer.Handlers
             List<EquipTable> equipTables,
             List<EquipBreakThroughTable> equipBreakThroughTables,
             Dictionary<int, int> itemDeltas,
-            NotifyEquipDataList notifyEquipDataList,
-            out int totalFeedExp)
+            out List<(EquipData Equip, int Exp)> validated,
+            out int totalFeedExp,
+            out int aggregateCoinDelta)
         {
+            validated = [];
             totalFeedExp = 0;
+            aggregateCoinDelta = 0;
             if (requestedEquipIds is null || requestedEquipIds.Count == 0)
                 return true;
 
             HashSet<int> requestedIds = [];
-            List<(EquipData Equip, int Exp)> validated = [];
             long projectedExp = 0;
             foreach (int equipId in requestedEquipIds)
             {
@@ -960,10 +1032,38 @@ namespace AscNet.GameServer.Handlers
                 projectedExp += feedExp;
                 validated.Add((feedEquip, feedExp));
             }
-            int aggregateCoinDelta = checked((int)(projectedExp * -10L));
+            aggregateCoinDelta = checked((int)(projectedExp * -10L));
             if (!CanAddItemDelta(itemDeltas, Inventory.Coin, aggregateCoinDelta))
                 return false;
             totalFeedExp = (int)projectedExp;
+            return true;
+        }
+
+        private static bool TryConsumeValidatedFeedEquips(
+            Session session,
+            EquipData targetEquip,
+            EquipTable? targetEquipTable,
+            List<int>? requestedEquipIds,
+            List<EquipTable> equipTables,
+            List<EquipBreakThroughTable> equipBreakThroughTables,
+            Dictionary<int, int> itemDeltas,
+            NotifyEquipDataList notifyEquipDataList,
+            out int totalFeedExp)
+        {
+            if (!TryValidateFeedEquips(
+                    session,
+                    targetEquip,
+                    targetEquipTable,
+                    requestedEquipIds,
+                    equipTables,
+                    equipBreakThroughTables,
+                    itemDeltas,
+                    out List<(EquipData Equip, int Exp)> validated,
+                    out totalFeedExp,
+                    out int aggregateCoinDelta))
+            {
+                return false;
+            }
 
             foreach ((EquipData feedEquip, _) in validated)
             {
@@ -1125,12 +1225,36 @@ namespace AscNet.GameServer.Handlers
                         return;
                     }
 
+                    Dictionary<int, long> requiredItems = new();
+                    int materialCount = Math.Min(equipBreakThrough.ItemId.Count, equipBreakThrough.ItemCount.Count);
+                    for (int i = 0; i < materialCount; i++)
+                    {
+                        int itemId = equipBreakThrough.ItemId[i];
+                        int count = equipBreakThrough.ItemCount[i];
+                        if (itemId > 0 && count > 0)
+                            requiredItems[itemId] = requiredItems.GetValueOrDefault(itemId) + count;
+                    }
+                    if (equipBreakThrough.UseItemId > 0 && equipBreakThrough.UseMoney > 0)
+                        requiredItems[equipBreakThrough.UseItemId] = requiredItems.GetValueOrDefault(equipBreakThrough.UseItemId) + equipBreakThrough.UseMoney;
+
+                    foreach ((int itemId, long required) in requiredItems)
+                    {
+                        long available = session.inventory.Items.Find(item => item.Id == itemId)?.Count ?? 0;
+                        if (available < required)
+                        {
+                            // ItemCountNotEnough
+                            response.Code = 20012004;
+                            session.SendResponse(response, packet.Id);
+                            return;
+                        }
+                    }
+
                     NotifyItemDataList notifyItemData = new();
                     var balancesBefore = equipBreakThrough.ItemId.Append(equipBreakThrough.UseItemId)
                         .Where(id => id > 0).Distinct()
                         .ToDictionary(id => id, id => session.inventory.Items.Find(item => item.Id == id)?.Count ?? 0);
 
-                    for (int i = 0; i < Math.Min(equipBreakThrough.ItemId.Count, equipBreakThrough.ItemCount.Count); i++)
+                    for (int i = 0; i < materialCount; i++)
                     {
                         notifyItemData.ItemDataList.Add(session.inventory.Do(equipBreakThrough.ItemId[i], equipBreakThrough.ItemCount[i] * -1));
                     }
@@ -1240,13 +1364,32 @@ namespace AscNet.GameServer.Handlers
             // any assignment is saved, even when the previous owner still holds a spare weapon.
             if (toEquipTable.Site == 0
                 && toEquip.CharacterId > 0
-                && toEquip.CharacterId != request.CharacterId
-                && !previousEquips.Any(equip =>
-                    equipTables.FirstOrDefault(table => table.Id == equip.TemplateId)?.Site == 0))
+                && toEquip.CharacterId != request.CharacterId)
             {
-                // EquipManagerGetCharEquipBySiteNotFound
-                session.SendResponse(new EquipPutOnResponse() { Code = 20021012 }, packet.Id);
-                return;
+                if (!previousEquips.Any(equip =>
+                    equipTables.FirstOrDefault(table => table.Id == equip.TemplateId)?.Site == 0))
+                {
+                    // EquipManagerGetCharEquipBySiteNotFound
+                    session.SendResponse(new EquipPutOnResponse() { Code = 20021012 }, packet.Id);
+                    return;
+                }
+
+                CharacterTable? previousCharacterTable = TableReaderV2.Parse<CharacterTable>()
+                    .FirstOrDefault(character => character.Id == toEquip.CharacterId);
+                bool canSwapToPreviousOwner = previousCharacterTable is not null
+                    && previousEquips.All(equip =>
+                    {
+                        EquipTable? previousEquipTable = equipTables.FirstOrDefault(table => table.Id == equip.TemplateId);
+                        return previousEquipTable is not null
+                            && (previousEquipTable.Site != 0 || previousEquipTable.Type == previousCharacterTable.EquipType)
+                            && (previousEquipTable.CharacterId == 0 || previousEquipTable.CharacterId == toEquip.CharacterId);
+                    });
+                if (!canSwapToPreviousOwner)
+                {
+                    // EquipCanNotPutOnByThisCharacter
+                    session.SendResponse(new EquipPutOnResponse() { Code = 20021027 }, packet.Id);
+                    return;
+                }
             }
 
             bool changed = toEquip.CharacterId != request.CharacterId || previousEquips.Count > 0;

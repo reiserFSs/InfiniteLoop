@@ -16,6 +16,7 @@ using ClientShop = AscNet.Common.MsgPack.GetShopInfoResponse.GetShopInfoResponse
 using ClientShopConsume = AscNet.Common.MsgPack.GetShopInfoResponse.GetShopInfoResponseClientShop.GetShopInfoResponseClientShopGoods.GetShopInfoResponseClientShopGoodsConsume;
 using ClientShopGoods = AscNet.Common.MsgPack.GetShopInfoResponse.GetShopInfoResponseClientShop.GetShopInfoResponseClientShopGoods;
 using ClientShopRewardGoods = AscNet.Common.MsgPack.GetShopInfoResponse.GetShopInfoResponseClientShop.GetShopInfoResponseClientShopGoods.GetShopInfoResponseClientShopGoodsRewardGoods;
+using ShopConditionTable = AscNet.Table.V2.share.condition.ConditionTable;
 
 namespace AscNet.GameServer.Handlers
 {
@@ -300,16 +301,22 @@ namespace AscNet.GameServer.Handlers
                 Code = 1,
                 IsShowBuyResult = false
             };
-            ClientShopGoods? goods = FindShopGoods(request.ShopId, request.GoodsId);
-            if (goods is null)
+            ClientShop? shop = ShopCatalog(request.ShopId);
+            ClientShopGoods? goods = shop?.GoodsList.FirstOrDefault(entry => entry.Id == request.GoodsId);
+            if (shop is null || goods is null)
             {
                 session.SendResponse(response, packet.Id);
                 return;
             }
 
             bool resetChanged = ReconcileManualShopRefresh(session.player, request.ShopId, DateTimeOffset.UtcNow);
-            resetChanged |= ReconcileShopResetPeriods(session.player, [goods]);
-            if (!TryPreparePurchase(session, goods, request.Count, out RewardGoods rewardGoods))
+            resetChanged |= ReconcileShopResetPeriods(session.player, shop.GoodsList);
+            session.player.ShopBuyTimes ??= new();
+            if (shop.ConditionIds.Any(id => !IsShopConditionSatisfied(session, id))
+                || goods.ConditionIds.Any(id => !IsShopConditionSatisfied(session, id))
+                || !TryPreparePurchase(session, goods, request.Count, out RewardGoods rewardGoods)
+                || (shop.BuyTimesLimit > 0
+                    && shop.GoodsList.Sum(entry => (long)session.player.ShopBuyTimes.GetValueOrDefault(entry.Id)) + request.Count > shop.BuyTimesLimit))
             {
                 if (resetChanged)
                     session.player.Save();
@@ -787,7 +794,8 @@ namespace AscNet.GameServer.Handlers
                     session.player.ShopBuyTimes?.GetValueOrDefault(goods.Id) ?? 0);
                 if (request.ShopId == 9998)
                     previous = OwnsProcurementGoods(mutation.Guild, checked((int)goods.RewardGoods.TemplateId)) ? 1 : 0;
-                if (goods.BuyTimesLimit > 0 && (long)previous + request.Count > goods.BuyTimesLimit)
+                if (previous < 0 || request.Count > int.MaxValue - previous
+                    || (goods.BuyTimesLimit > 0 && (long)previous + request.Count > goods.BuyTimesLimit))
                     throw new AscNet.Common.ServerCodeException("Purchase limit reached.", 20030012);
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if (goods.OnSaleTime > now || goods.SelloutTime > 0 && now >= goods.SelloutTime)
@@ -815,6 +823,60 @@ namespace AscNet.GameServer.Handlers
             }, membershipCode: 20063228, fallbackCode: 20063229);
         }
 
+        private static readonly Lazy<Dictionary<int, ShopConditionTable>> ShopConditions = new(() =>
+            TableReaderV2.Parse<ShopConditionTable>().ToDictionary(row => row.Id));
+
+        private static bool IsShopConditionSatisfied(Session session, int conditionId) =>
+            IsShopConditionSatisfied(session, conditionId, new HashSet<int>());
+
+        private static bool IsShopConditionSatisfied(Session session, int conditionId, HashSet<int> visiting)
+        {
+            if (conditionId <= 0)
+                return true;
+            if (!ShopConditions.Value.TryGetValue(conditionId, out ShopConditionTable? condition) || !visiting.Add(conditionId))
+                return false;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(condition.Formula))
+                {
+                    bool any = condition.Formula.Contains('|');
+                    if (any && condition.Formula.Contains('&'))
+                        return false;
+                    string[] terms = condition.Formula.Split(any ? '|' : '&', StringSplitOptions.RemoveEmptyEntries);
+                    bool Evaluate(string term) => int.TryParse(term.Trim(), out int child)
+                        && IsShopConditionSatisfied(session, child, visiting);
+                    return terms.Length > 0 && (any ? terms.Any(Evaluate) : terms.All(Evaluate));
+                }
+
+                if (condition.Params.Count == 0)
+                    return false;
+
+                return condition.Type switch
+                {
+                    10101 => condition.Params.All(value => session.player.PlayerData.Level >= value),
+                    10102 => condition.Params.All(value => session.character.Characters.Any(c => c.Id == (uint)value)),
+                    10105 => condition.Params.All(value =>
+                        session.stage?.Stages.TryGetValue((uint)value, out StageDatum? stage) == true && stage.Passed),
+                    10142 => condition.Params.All(value =>
+                        session.character.Partners?.Any(p => p.TemplateId == value) == true),
+                    10151 when condition.Params.Count >= 2 =>
+                        (session.player.Dorm?.Characters.Any(c => c.CharacterId == condition.Params[0]) == true)
+                            == (condition.Params[1] > 0),
+                    11105 => !(session.character.Fashions?.Any(f => f.Id == condition.Params[0]) == true),
+                    11107 when condition.Params.Count >= 2 =>
+                        session.character.Characters.Any(c => c.Quality >= condition.Params[1]),
+                    11113 => !(session.character.WeaponFashions?.Any(f => f.Id == condition.Params[0]) == true),
+                    11121 => !session.inventory.Items.Any(item => item.Id == condition.Params[0] && item.Count > 0),
+                    20115 => session.character.Characters.Any(c => c.Level >= condition.Params[0]),
+                    _ => false
+                };
+            }
+            finally
+            {
+                visiting.Remove(conditionId);
+            }
+        }
+
         private static bool TryPreparePurchase(
             Session session,
             ClientShopGoods goods,
@@ -825,8 +887,14 @@ namespace AscNet.GameServer.Handlers
             if (count <= 0 || goods.RewardGoods.Count <= 0)
                 return false;
 
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (goods.OnSaleTime > now || (goods.SelloutTime > 0 && now >= goods.SelloutTime))
+                return false;
+
             session.player.ShopBuyTimes ??= new();
             int previousBuyTimes = session.player.ShopBuyTimes.GetValueOrDefault(goods.Id);
+            if (previousBuyTimes < 0 || count > int.MaxValue - previousBuyTimes)
+                return false;
             if (goods.BuyTimesLimit > 0
                 && (long)previousBuyTimes + count > goods.BuyTimesLimit)
             {

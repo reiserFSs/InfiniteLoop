@@ -360,19 +360,56 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            NotifyItemDataList notifyItemData = new();
-            int totalExp = 0;
-            foreach (var item in request.UseItems)
+            if (request.UseItems is null || request.UseItems.Count == 0)
             {
-                ItemTable? itemTable = TableReaderV2.Parse<ItemTable>().FirstOrDefault(x => x.Id == item.Key);
-                int itemExp = itemTable?.GetCharacterExp(characterData.Type) ?? 0;
-                if (itemExp <= 0 || item.Value <= 0)
+                // ItemCountNotEnough
+                session.SendResponse(new CharacterLevelUpResponse() { Code = 20012004 }, packet.Id);
+                return;
+            }
+
+            List<ItemTable> itemTables = TableReaderV2.Parse<ItemTable>();
+            long totalExpLong = 0;
+            foreach ((int itemId, int count) in request.UseItems)
+            {
+                if (count <= 0)
                 {
-                    continue;
+                    // ItemCountNotEnough
+                    session.SendResponse(new CharacterLevelUpResponse() { Code = 20012004 }, packet.Id);
+                    return;
                 }
 
-                totalExp += itemExp * item.Value;
-                notifyItemData.ItemDataList.Add(session.inventory.Do(item.Key, item.Value * -1));
+                ItemTable? itemTable = itemTables.FirstOrDefault(x => x.Id == itemId);
+                int itemExp = itemTable?.GetCharacterExp(characterData.Type) ?? 0;
+                if (itemTable is null || itemExp <= 0)
+                {
+                    // ItemManagerCheckIdValidFail
+                    session.SendResponse(new CharacterLevelUpResponse() { Code = 20012003 }, packet.Id);
+                    return;
+                }
+
+                if (!HasEnoughItems(session, itemId, count))
+                {
+                    // ItemCountNotEnough
+                    session.SendResponse(new CharacterLevelUpResponse() { Code = 20012004 }, packet.Id);
+                    return;
+                }
+
+                long gainedExp = (long)itemExp * count;
+                if (gainedExp > int.MaxValue - totalExpLong)
+                {
+                    // ItemCountNotEnough
+                    session.SendResponse(new CharacterLevelUpResponse() { Code = 20012004 }, packet.Id);
+                    return;
+                }
+
+                totalExpLong += gainedExp;
+            }
+
+            int totalExp = (int)totalExpLong;
+            NotifyItemDataList notifyItemData = new();
+            foreach ((int itemId, int count) in request.UseItems)
+            {
+                notifyItemData.ItemDataList.Add(session.inventory.Do(itemId, count * -1));
             }
 
             if (notifyItemData.ItemDataList.Count > 0)
@@ -677,6 +714,11 @@ namespace AscNet.GameServer.Handlers
                 if (currentGrade.UseItemKey is not null && currentGrade.UseItemCount is not null && currentGrade.UseItemCount > 0)
                 {
                     costItemId = currentGrade.UseItemKey.Value;
+                    if (!HasEnoughItems(session, costItemId, currentGrade.UseItemCount.Value))
+                    {
+                        // ItemCountNotEnough
+                        throw new ServerCodeException("Insufficient items for character grade promotion!", 20012004);
+                    }
                     long balanceBefore = session.inventory.Items.FirstOrDefault(item => item.Id == costItemId)?.Count ?? 0;
                     notifyItemData.ItemDataList.Add(session.inventory.Do(currentGrade.UseItemKey.Value, currentGrade.UseItemCount.Value * -1));
                     costCount = checked((int)(balanceBefore - notifyItemData.ItemDataList[^1].Count));
@@ -732,10 +774,16 @@ namespace AscNet.GameServer.Handlers
 
                 if (character.Star < characterQualityFragment.StarUseCount.Count)
                 {
-                    if (characterQualityFragment.StarUseCount[character.Star] > 0)
+                    int requiredShards = characterQualityFragment.StarUseCount[character.Star];
+                    if (requiredShards > 0)
                     {
+                        if (!HasEnoughItems(session, characterData.ItemId, requiredShards))
+                        {
+                            // ItemCountNotEnough
+                            throw new ServerCodeException("Insufficient character shards!", 20012004);
+                        }
                         NotifyItemDataList notifyItemData = new();
-                        notifyItemData.ItemDataList.Add(session.inventory.Do(characterData.ItemId, characterQualityFragment.StarUseCount[character.Star] * -1));
+                        notifyItemData.ItemDataList.Add(session.inventory.Do(characterData.ItemId, requiredShards * -1));
                         session.SendPush(notifyItemData);
                     }
                     character.Star++;
@@ -791,12 +839,24 @@ namespace AscNet.GameServer.Handlers
 
                 if (TableReaderV2.Parse<CharacterQualityFragmentTable>().Any(x => x.Type == characterData?.Type && x.Quality == character?.Quality + 1))
                 {
+                    if (character.Star < characterQualityFragment.StarUseCount.Count)
+                    {
+                        // CharacterManagerPromoteQualityStarNotEnough
+                        throw new ServerCodeException("Character star not enough to promote quality!", 20009018);
+                    }
+
                     if (characterQualityFragment.PromoteUseCoin is not null && characterQualityFragment.PromoteUseCoin > 0)
                     {
+                        int promoteItemId = characterQualityFragment.PromoteItemId ?? Inventory.Coin;
+                        if (!HasEnoughItems(session, promoteItemId, characterQualityFragment.PromoteUseCoin.Value))
+                        {
+                            // ItemCountNotEnough
+                            throw new ServerCodeException("Insufficient items for character quality promotion!", 20012004);
+                        }
                         long balanceBefore = session.inventory.Items.FirstOrDefault(item =>
-                            item.Id == (characterQualityFragment.PromoteItemId ?? Inventory.Coin))?.Count ?? 0;
+                            item.Id == promoteItemId)?.Count ?? 0;
                         NotifyItemDataList notifyItemData = new();
-                        notifyItemData.ItemDataList.Add(session.inventory.Do(characterQualityFragment.PromoteItemId ?? 1, (characterQualityFragment.PromoteUseCoin ?? 0) * -1));
+                        notifyItemData.ItemDataList.Add(session.inventory.Do(promoteItemId, characterQualityFragment.PromoteUseCoin.Value * -1));
                         currencySpent = checked((int)(balanceBefore - notifyItemData.ItemDataList[^1].Count));
                         session.SendPush(notifyItemData);
                     }
