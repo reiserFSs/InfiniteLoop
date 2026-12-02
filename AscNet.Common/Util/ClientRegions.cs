@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 
 namespace AscNet.Common.Util;
 
@@ -23,18 +24,28 @@ public static class ClientRegions
     public static string? Recall(string playerToken) => byPlayerToken.TryGetValue(playerToken, out var profile) ? profile.Region : null;
     public static bool IsAndroid(string playerToken) => byPlayerToken.TryGetValue(playerToken, out var profile) && profile.IsAndroid;
     public static bool IsAndroidGatePath(string? path) => AndroidRegionFromGate(path) is not null;
-    public static string? AndroidRegionFromPackage(string? package) =>
-        package == "com.kurogame.punishing.grayraven.en" ? Default : FromPackage(package);
+    public static string? AndroidRegionFromPackage(string? package) => RegionOfPackage(package);
 
     /// <summary>The region of an SDK package id; null for EN (and unknown packages, which keep the shared EN tables).</summary>
-    public static string? FromPackage(string? package) => package switch
+    public static string? FromPackage(string? package)
     {
-        "com.kurogame.punishing.grayraven.tw" => "tw",
-        "com.kurogame.punishing.grayraven.kr" => "kr",
-        "com.kurogame.punishing.grayraven.jp" or "com.herogame.gplay.punishing.grayraven.jp" => "jp",
-        "com.kurogame.haru.kuro" or "com.kurogame.haru.hero" => "cn",
-        _ => null
-    };
+        string? region = RegionOfPackage(package);
+        return region == Default ? null : region;
+    }
+
+    // The region is the id's suffix, not a fixed list: store builds of one region differ only in the prefix (Google Play adds
+    // ".gplay.", JP's uses the herogame publisher). Keep identical to Scripts/android/relay.py and launcher ClientPackages.java.
+    private static readonly Regex PackagePattern = new(
+        @"\Acom\.(?:kurogame|herogame)\.(?:gplay\.)?(?:punishing\.grayraven\.(?<region>en|jp|tw|kr)|haru\.(?:kuro|hero))\z",
+        RegexOptions.CultureInvariant);
+
+    private static string? RegionOfPackage(string? package)
+    {
+        if (package is null) return null;
+        Match match = PackagePattern.Match(package);
+        if (!match.Success) return null;
+        return match.Groups["region"].Success ? match.Groups["region"].Value : "cn";
+    }
 
     /// <summary>The gate path's region: <c>/api/Login/Login-tw</c> is "tw", plain <c>/api/Login/Login</c> is EN.</summary>
     public static string FromGatePath(string? path)

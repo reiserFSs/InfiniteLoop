@@ -11,13 +11,11 @@ import sys
 from pathlib import Path
 
 
-PACKAGES = {
-    "com.kurogame.punishing.grayraven.en",
-    "com.herogame.gplay.punishing.grayraven.jp",
-    "com.kurogame.punishing.grayraven.tw",
-    "com.kurogame.punishing.grayraven.kr",
-    "com.kurogame.haru.kuro",
-}
+# Full match only: the package id is interpolated into shell commands (including rm -rf), so it must stay a
+# closed pattern. Keep it identical to launcher ClientPackages.java and relay.py.
+PACKAGE = re.compile(
+    r"com\.(?:kurogame|herogame)\.(?:gplay\.)?(?:punishing\.grayraven\.(?:en|jp|tw|kr)|haru\.(?:kuro|hero))"
+)
 STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix"
 BUNDLE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/bundles"
 SOURCE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/source"
@@ -26,7 +24,7 @@ DETECTOR_EXECUTABLE = "/data/local/tmp/infinite-loop-moddetect"
 
 
 def target_root(package_name: str) -> str:
-    if package_name not in PACKAGES:
+    if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
     return f"/sdcard/Android/data/{package_name}/files/Lua/Matrix"
 
@@ -66,7 +64,7 @@ def remove_script(package_name: str) -> str:
 
 
 def bundle_target(package_name: str, bundle_name: str) -> str:
-    if package_name not in PACKAGES:
+    if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
     if not re.fullmatch(r"[0-9a-f]{16}\.uab", bundle_name):
         raise ValueError(f"invalid bundle name: {bundle_name}")
@@ -74,7 +72,7 @@ def bundle_target(package_name: str, bundle_name: str) -> str:
 
 
 def stopped_script(package_name: str) -> str:
-    if package_name not in PACKAGES:
+    if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
     return (
         f"if pidof '{package_name}' >/dev/null 2>&1; then "
@@ -83,7 +81,7 @@ def stopped_script(package_name: str) -> str:
 
 
 def detector_script(package_name: str) -> str:
-    if package_name not in PACKAGES:
+    if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"

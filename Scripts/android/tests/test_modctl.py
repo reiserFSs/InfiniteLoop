@@ -122,6 +122,33 @@ class ModControlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             detected_bundle("../bad.uab\n")
 
+    def test_store_builds_of_every_region_are_supported(self):
+        for package in (
+            "com.kurogame.gplay.punishing.grayraven.en",
+            "com.kurogame.gplay.punishing.grayraven.jp",
+            "com.kurogame.gplay.punishing.grayraven.tw",
+            "com.kurogame.gplay.punishing.grayraven.kr",
+            "com.kurogame.haru.hero",
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(f"/sdcard/Android/data/{package}/files/Lua/Matrix", target_root(package))
+
+    def test_package_ids_that_could_reach_the_shell_are_rejected(self):
+        for package in (
+            "com.kurogame.punishing.grayraven.en\n",
+            "com.kurogame.punishing.grayraven.en'; rm -rf /sdcard; '",
+            "com.kurogame.punishing.grayraven.en/../../x",
+            "com.kurogame.punishing.grayraven.en.evil",
+            "evil.com.kurogame.punishing.grayraven.en",
+            "com.kurogame.punishing.grayraven.EN",
+            "com.kurogame.punishing.grayraven.xx",
+            "com.kurogame.wutheringwaves.global",
+            "",
+        ):
+            with self.subTest(package=package):
+                with self.assertRaises(ValueError):
+                    target_root(package)
+
     def test_detector_covers_each_region(self):
         for package in ("com.kurogame.punishing.grayraven.en", "com.herogame.gplay.punishing.grayraven.jp", "com.kurogame.punishing.grayraven.tw", "com.kurogame.punishing.grayraven.kr", "com.kurogame.haru.kuro"):
             with self.subTest(package=package):
