@@ -164,6 +164,18 @@ guest_install() {
     phase 'Setup complete'
 }
 
+enable_client_debug() {
+    "$app/.venv/bin/python" - "$1" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding='utf-8-sig') as source:
+    config = json.load(source)
+config.setdefault('Client', {})['Debug'] = True
+with open(path, 'w', encoding='utf-8', newline='\n') as target:
+    json.dump(config, target, indent=2)
+PY
+}
+
 guest_start() {
     control=/mnt/infinite-loop-control
     [[ -f $app/AscNet.dll ]] || die 'Run install first.'
@@ -233,6 +245,7 @@ guest_start() {
     phase 'Relay online'
     export DOTNET_ROLL_FORWARD=Major ASCNET_GAME_BIND_ADDRESS=127.0.0.1 ASCNET_MANAGED_STDIN=1
     export ASCNET_GATE_FALLBACK_USERNAME='foki' ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
+    enable_client_debug "$app/Configs/config.json"
     cd "$app"
     phase 'Starting AscNet' running
     dotnet ./AscNet.dll --urls http://127.0.0.1:8080 <&3 3>&- 9>&- &

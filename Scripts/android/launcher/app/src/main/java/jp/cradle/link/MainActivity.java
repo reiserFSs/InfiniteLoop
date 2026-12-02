@@ -61,7 +61,7 @@ public final class MainActivity extends Activity {
         new RegionProfile("KR", "com.kurogame.punishing.grayraven.kr"),
         new RegionProfile("CN", "com.kurogame.haru.kuro")
     };
-    private static final long UPDATE_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000;
+    private boolean updateChecking;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     // Network I/O for app updates must not queue behind (or hold up) the service probes on `executor`.
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
@@ -177,7 +177,6 @@ public final class MainActivity extends Activity {
         updateApp.setOnClickListener(view -> installAppUpdate());
         root.addView(updateApp);
         showAvailableUpdate();
-        checkAppUpdate();
 
         start = new Button(this);
         start.setText("Start Server");
@@ -403,19 +402,26 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** At most once per interval, asks GitHub Releases whether a newer launcher exists and remembers the answer. */
+    /** Every time the app is opened, asks GitHub Releases whether a newer launcher exists and remembers the answer. */
     private void checkAppUpdate() {
+        if (updateChecking) return;
+        updateChecking = true;
         SharedPreferences preferences = getSharedPreferences("app-update", MODE_PRIVATE);
-        if (System.currentTimeMillis() - preferences.getLong("lastCheck", 0) < UPDATE_CHECK_INTERVAL_MS) return;
         String repository = getString(R.string.update_repository);
         String current = currentVersion();
         updateExecutor.execute(() -> {
             try {
                 String tag = AppUpdater.check(repository, current);
-                preferences.edit().putLong("lastCheck", System.currentTimeMillis()).putString("availableTag", tag).apply();
-                ui.post(this::showAvailableUpdate);
+                preferences.edit().putString("availableTag", tag).apply();
+                ui.post(() -> {
+                    updateChecking = false;
+                    showAvailableUpdate();
+                });
             } catch (Exception exception) {
-                ui.post(() -> record("Update check failed: " + exception.getClass().getSimpleName()));
+                ui.post(() -> {
+                    updateChecking = false;
+                    record("Update check failed: " + exception.getClass().getSimpleName());
+                });
             }
         });
     }
@@ -958,6 +964,7 @@ public final class MainActivity extends Activity {
         refreshVpnButton();
         refreshWizard();
         checkServices();
+        checkAppUpdate();
     }
 
     @Override

@@ -184,6 +184,23 @@ fi
         self.assertEqual(1, result.returncode)
         self.assertIn("TestService exited unexpectedly (exit 7)", result.stderr)
 
+    def test_start_enables_client_debug_for_mods(self):
+        import json, sys, tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / ".venv" / "bin").mkdir(parents=True)
+            (app / "Configs").mkdir()
+            python = app / ".venv" / "bin" / "python"
+            python.write_text('#!/bin/sh\nexec "' + Path(sys.executable).as_posix() + '" "$@"\n', encoding="utf-8", newline="\n")
+            config = app / "Configs" / "config.json"
+            config.write_bytes(b'{\r\n  "SkipCommonGuides": true,\r\n  "VerboseLevel": 1\r\n}\r\n')
+            call = 'enable_client_debug "' + config.as_posix() + '"\n'
+            result = self.run_setup_helper("enable_client_debug", 'app="' + app.as_posix() + '"\n' + call + call)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual({"SkipCommonGuides": True, "VerboseLevel": 1, "Client": {"Debug": True}}, json.loads(config.read_text(encoding="utf-8")))
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        self.assertLess(setup.index('enable_client_debug "$app/Configs/config.json"'), setup.index("phase 'Starting AscNet' running"))
+
 
 if __name__ == "__main__":
     unittest.main()
