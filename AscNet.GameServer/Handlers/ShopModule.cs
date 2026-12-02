@@ -58,6 +58,21 @@ namespace AscNet.GameServer.Handlers
     }
 
     [MessagePackObject(true)]
+    public class GetFixedShopAllInfoRequest
+    {
+        public List<uint>? IdList { get; set; } = new();
+    }
+
+    [MessagePackObject(true)]
+    public class GetFixedShopAllInfoResponse
+    {
+        public int Code { get; set; }
+        public List<dynamic> ShopBaseInfoList { get; set; } = new();
+        public List<ShopValidInfo> ShopValidInfos { get; set; } = new();
+        public List<ClientShop> ClientShopList { get; set; } = new();
+    }
+
+    [MessagePackObject(true)]
     public class BuyRequest
     {
         public uint ShopId { get; set; }
@@ -215,25 +230,27 @@ namespace AscNet.GameServer.Handlers
         public static void GetFixedShopListRequestHandler(Session session, Packet.Request packet)
         {
             GetFixedShopListRequest request = packet.Deserialize<GetFixedShopListRequest>();
-            GetFixedShopListResponse response = new();
-            int guildCode = 0;
-
-            foreach (uint shopId in (request.IdList ?? []).Distinct())
+            (int code, List<ClientShop> clientShopList) = BuildFixedShopList(session, (request.IdList ?? []).Distinct().ToArray());
+            session.SendResponse(new GetFixedShopListResponse
             {
-                int code = ShopInfoCode(session, shopId);
-                if (code == 0)
-                    response.ClientShopList.Add(BuildClientShop(shopId, session.player));
-                // The Memory one-click screen requests the personal guild shop alongside the Material Shop.
-                // The client discards the whole batch on any nonzero code, so a missing membership only omits that shop.
-                else if (shopId == GuildPersonalShopId && code == GuildGetShopHasNotGuild)
-                    guildCode = code;
-                else
-                    response.Code = code;
-            }
+                Code = code,
+                ClientShopList = clientShopList
+            }, packet.Id);
+        }
 
-            if (response.Code == 0 && guildCode != 0 && !response.ClientShopList.Any(shop => shop.GoodsList.Count > 0))
-                response.Code = guildCode;
-            session.SendResponse(response, packet.Id);
+        [RequestPacketHandler("GetFixedShopAllInfoRequest")]
+        public static void GetFixedShopAllInfoRequestHandler(Session session, Packet.Request packet)
+        {
+            GetFixedShopAllInfoRequest request = packet.Deserialize<GetFixedShopAllInfoRequest>();
+            uint[] shopIds = (request.IdList ?? []).Distinct().ToArray();
+            (int code, List<ClientShop> clientShopList) = BuildFixedShopList(session, shopIds);
+            session.SendResponse(new GetFixedShopAllInfoResponse
+            {
+                Code = code,
+                ShopBaseInfoList = BuildShopBaseInfoList(shopIds.ToHashSet()),
+                ShopValidInfos = shopIds.Select(shopId => BuildShopValidInfo(session, shopId)).ToList(),
+                ClientShopList = clientShopList
+            }, packet.Id);
         }
 
         [RequestPacketHandler("GetShopValidInfoRequest")]
@@ -245,19 +262,46 @@ namespace AscNet.GameServer.Handlers
                 Code = 0
             };
 
-            foreach (uint shopId in request.IdList.Distinct())
-            {
-                ActivityScheduleEntry window = IsTheatre6Shop(shopId) ? Theatre6ShopWindow(shopId) : default;
-                response.ShopValidInfos.Add(new ShopValidInfo
-                {
-                    Id = shopId,
-                    StartTime = checked((int)window.StartTime),
-                    EndTime = checked((int)window.EndTime),
-                    IsUnShelve = ShopInfoCode(session, shopId) != 0
-                });
-            }
+            foreach (uint shopId in (request.IdList ?? []).Distinct())
+                response.ShopValidInfos.Add(BuildShopValidInfo(session, shopId));
 
             session.SendResponse(response, packet.Id);
+        }
+
+        private static (int Code, List<ClientShop> ClientShopList) BuildFixedShopList(Session session, IReadOnlyCollection<uint> shopIds)
+        {
+            List<ClientShop> clientShopList = new();
+            int responseCode = 0;
+            int guildCode = 0;
+
+            foreach (uint shopId in shopIds)
+            {
+                int code = ShopInfoCode(session, shopId);
+                if (code == 0)
+                    clientShopList.Add(BuildClientShop(shopId, session.player));
+                // The Memory one-click screen requests the personal guild shop alongside the Material Shop.
+                // The client discards the whole batch on any nonzero code, so a missing membership only omits that shop.
+                else if (shopId == GuildPersonalShopId && code == GuildGetShopHasNotGuild)
+                    guildCode = code;
+                else
+                    responseCode = code;
+            }
+
+            if (responseCode == 0 && guildCode != 0 && !clientShopList.Any(shop => shop.GoodsList.Count > 0))
+                responseCode = guildCode;
+            return (responseCode, clientShopList);
+        }
+
+        private static ShopValidInfo BuildShopValidInfo(Session session, uint shopId)
+        {
+            ActivityScheduleEntry window = IsTheatre6Shop(shopId) ? Theatre6ShopWindow(shopId) : default;
+            return new ShopValidInfo
+            {
+                Id = shopId,
+                StartTime = checked((int)window.StartTime),
+                EndTime = checked((int)window.EndTime),
+                IsUnShelve = ShopInfoCode(session, shopId) != 0
+            };
         }
 
         [RequestPacketHandler("BuyRequest")]
@@ -348,18 +392,23 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(BuildShopBaseInfoResponse(), packet.Id);
         }
 
-        private static GetShopBaseInfoResponse BuildShopBaseInfoResponse()
+        private static GetShopBaseInfoResponse BuildShopBaseInfoResponse() => new()
+        {
+            ShopBaseInfoList = BuildShopBaseInfoList()
+        };
+
+        private static List<dynamic> BuildShopBaseInfoList(HashSet<uint>? filterIds = null)
         {
             JObject snapshot = JsonSnapshot.LoadObject(ShopBaseInfoSnapshotPath);
             // Dorm's Type=101 tabs are usable only when their static catalog exists.
             // Metadata alone is not authority to invent furniture offers.
-            JArray available = new((snapshot["ShopBaseInfoList"] as JArray ?? new JArray())
-                .OfType<JObject>().Where(row => ReadInt(row, "Type") != 101
-                    || ShopCatalog(ReadUInt(row, "Id")) is { GoodsList.Count: > 0 }));
-            return new GetShopBaseInfoResponse
-            {
-                ShopBaseInfoList = JsonSnapshot.ReadDynamicList(available)
-            };
+            IEnumerable<JObject> rows = (snapshot["ShopBaseInfoList"] as JArray ?? new JArray())
+                .OfType<JObject>()
+                .Where(row => ReadInt(row, "Type") != 101
+                    || ShopCatalog(ReadUInt(row, "Id")) is { GoodsList.Count: > 0 });
+            if (filterIds is not null)
+                rows = rows.Where(row => filterIds.Contains(ReadUInt(row, "Id")));
+            return JsonSnapshot.ReadDynamicList(new JArray(rows));
         }
 
         private static int ShopInfoCode(Session session, uint shopId)
