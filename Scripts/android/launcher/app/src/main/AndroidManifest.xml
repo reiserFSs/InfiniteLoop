@@ -9,11 +9,14 @@
 
     <queries>
         <package android:name="com.herogame.gplay.punishing.grayraven.jp" />
+        <package android:name="com.kurogame.punishing.grayraven.jp" />
         <package android:name="com.kurogame.punishing.grayraven.en" />
+        <package android:name="com.kurogame.gplay.punishing.grayraven.en" />
         <package android:name="com.kurogame.punishing.grayraven.tw" />
         <package android:name="com.kurogame.punishing.grayraven.kr" />
         <package android:name="com.kurogame.haru.kuro" />
         <package android:name="com.termux" />
+        <package android:name="moe.shizuku.privileged.api" />
         <!-- Lets the launcher see whichever store build of PGR is installed (ClientPackages picks it by id suffix). -->
         <intent>
             <action android:name="android.intent.action.MAIN" />

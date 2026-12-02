@@ -19,6 +19,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.LongConsumer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -33,6 +34,7 @@ final class AppUpdater {
     private static final int MAX_SUMS_BYTES = 1 << 16;
     private static final long MAX_APK_BYTES = 64L << 20;
     private static final int MAX_REDIRECTS = 5;
+    private static final long MAX_DEPENDENCY_BYTES = 256L << 20;
 
     private AppUpdater() { }
 
@@ -96,6 +98,71 @@ final class AppUpdater {
         }
     }
 
+    /**
+     * Downloads the latest published APK of a dependency (Termux, Shizuku) from its own GitHub repository.
+     * Guards: fixed repository and asset name, trusted hosts only, the release's published SHA-256 when it has one
+     * (Termux does, Shizuku does not), the APK's package id, and the system installer's confirmation.
+     */
+    static File downloadDependency(Context context, Dependencies.Kind kind, LongConsumer progress) throws IOException {
+        List<UpdateChecker.ReleaseInfo> releases;
+        try {
+            releases = parse(new String(read("https://api.github.com/repos/" + kind.repository + "/releases?per_page=10", MAX_LIST_BYTES),
+                StandardCharsets.UTF_8));
+        } catch (JSONException exception) {
+            throw new IOException(exception);
+        }
+        Dependencies.Download choice = Dependencies.pick(kind, releases);
+        if (choice == null) throw new IOException("No download found for " + kind.title);
+        UpdateChecker.Asset asset = choice.apk;
+        String expected = null;
+        if (choice.checksum != null) {
+            String sums = new String(read(choice.checksum.url, MAX_SUMS_BYTES), StandardCharsets.UTF_8);
+            expected = UpdateChecker.expectedHash(sums, asset.name);
+            if (expected == null) throw new IOException(kind.title + " release has no checksum for its APK");
+        }
+
+        File directory = new File(context.getCacheDir(), "update");
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Cannot create update folder");
+        File apk = new File(directory, kind.name().toLowerCase(Locale.ROOT) + ".apk");
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IOException(exception);
+        }
+        HttpURLConnection connection = open(asset.url);
+        try (InputStream in = connection.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
+            byte[] buffer = new byte[32 * 1024];
+            long total = 0;
+            long reported = 0;
+            for (int count; (count = in.read(buffer)) > 0; ) {
+                total += count;
+                if (total > MAX_DEPENDENCY_BYTES) throw new IOException("Download is too large");
+                digest.update(buffer, 0, count);
+                out.write(buffer, 0, count);
+                if (total - reported >= (1 << 20)) {
+                    reported = total;
+                    progress.accept(total);
+                }
+            }
+        } catch (IOException | RuntimeException exception) {
+            apk.delete();
+            throw exception;
+        } finally {
+            connection.disconnect();
+        }
+        if (expected != null && !hex(digest.digest()).equals(expected)) {
+            apk.delete();
+            throw new IOException("Checksum mismatch");
+        }
+        PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+        if (archive == null || !kind.packageName.equals(archive.packageName)) {
+            apk.delete();
+            throw new IOException("Download is not " + kind.title);
+        }
+        return apk;
+    }
+
     /** The APK must be this app, and newer than what is installed. */
     private static void verifyPackage(Context context, File apk) throws IOException {
         PackageManager packages = context.getPackageManager();
@@ -112,9 +179,13 @@ final class AppUpdater {
 
     /** Streams the APK into a package-installer session; the system then asks the user to confirm. */
     static void install(Context context, File apk, android.app.PendingIntent result) throws IOException {
+        install(context, apk, context.getPackageName(), result);
+    }
+
+    static void install(Context context, File apk, String packageName, android.app.PendingIntent result) throws IOException {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(context.getPackageName());
+        params.setAppPackageName(packageName);
         int id = installer.createSession(params);
         try (PackageInstaller.Session session = installer.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {

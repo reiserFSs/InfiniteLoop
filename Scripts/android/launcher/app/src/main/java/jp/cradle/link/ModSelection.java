@@ -9,9 +9,9 @@ final class ModSelection {
         this.lua = lua;
     }
 
-    static String[] runtimeUpdateArguments() {
-        return new String[] {"/sdcard/Download/InfiniteLoop/setup.sh", "install",
-            "/sdcard/Download/InfiniteLoop/server-arm64.tar.gz"};
+    /** bash arguments that run the bundled update script (assets/update-runtime.sh) for one release. */
+    static String[] runtimeUpdateArguments(String script, String repository, String tag) {
+        return new String[] {"-c", script, "update-runtime", repository, tag};
     }
 
     static boolean restartAfterRuntimeUpdate(boolean success) {

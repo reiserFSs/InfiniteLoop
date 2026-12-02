@@ -11,9 +11,9 @@ public final class ModSelectionTest {
     private static final String PACKAGE = "com.herogame.gplay.punishing.grayraven.jp";
 
     @Test
-    public void runtimeUpdateUsesDownloadedSetupAndArchive() {
-        assertArrayEquals(new String[] {"/sdcard/Download/InfiniteLoop/setup.sh", "install",
-            "/sdcard/Download/InfiniteLoop/server-arm64.tar.gz"}, ModSelection.runtimeUpdateArguments());
+    public void runtimeUpdateRunsTheBundledScriptForOneRelease() {
+        assertArrayEquals(new String[] {"-c", "echo hi", "update-runtime", "owner/repo", "android-v0.3.0"},
+            ModSelection.runtimeUpdateArguments("echo hi", "owner/repo", "android-v0.3.0"));
     }
 
     @Test

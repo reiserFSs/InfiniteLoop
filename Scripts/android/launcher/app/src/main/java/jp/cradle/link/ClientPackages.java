@@ -14,6 +14,21 @@ final class ClientPackages {
     private static final Pattern CLIENT = Pattern.compile(
         "com\\.(?:kurogame|herogame)\\.(?:gplay\\.)?(?:punishing\\.grayraven\\.(en|jp|tw|kr)|haru\\.(?:kuro|hero))");
 
+    /**
+     * Builds the launcher looks for by name (Android 11+ hides apps that are not declared in the manifest's
+     * queries, so each must also appear there; tests keep the two in step). com.kurogame.gplay...en is the Google
+     * Play EN id; the JP herogame id comes from the existing JP support; the rest follow the same naming.
+     */
+    static final String[] KNOWN_BUILDS = {
+        "com.kurogame.punishing.grayraven.en",
+        "com.kurogame.gplay.punishing.grayraven.en",
+        "com.herogame.gplay.punishing.grayraven.jp",
+        "com.kurogame.punishing.grayraven.jp",
+        "com.kurogame.punishing.grayraven.tw",
+        "com.kurogame.punishing.grayraven.kr",
+        "com.kurogame.haru.kuro",
+    };
+
     private ClientPackages() { }
 
     /** "EN", "JP", "TW", "KR" or "CN", or null when the id is not a PGR client. */

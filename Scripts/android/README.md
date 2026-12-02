@@ -1,19 +1,22 @@
 # Infinite Loop for Android
 
-Requires ARM64 Android, [Termux](https://github.com/termux/termux-app#installation), and [Shizuku](https://shizuku.rikka.app/download/). Root is not required.
+Requires ARM64 Android, [Termux](https://f-droid.org/packages/com.termux/), and (only for client mods) [Shizuku](https://shizuku.rikka.app/download/); the app installs both for you. Root is not required. The server's own dependencies (.NET runtime, MongoDB, Python) are installed automatically inside Termux by the **Install server** step.
 
-1. Extract the ZIP into Downloads and install `Infinite-Loop.apk`.
-2. Run `termux-setup-storage`, then `bash ~/storage/downloads/setup.sh install ~/storage/downloads/server-arm64.tar.gz` in Termux.
-3. Set `allow-external-apps=true` in `~/.termux/termux.properties`. Grant Infinite Loop permission to run Termux commands and grant Termux Shizuku access.
-4. Open Infinite Loop, select a region, start the server and VPN, and open PGR.
+Install `Infinite-Loop.apk` and open it. The big button at the top always shows the one thing to do next:
 
-EN, JP, TW, KR, and CN are selectable. Only JP has been verified on a physical device.
+1. **Install Termux** downloads Termux from its GitHub releases and opens the Android installer (the first time, Android asks you to allow installs from Infinite Loop). Tap Install and come back.
+2. **Allow Termux control** asks for the permission that lets this app run commands in Termux.
+3. **Copy command and open Termux** copies one short line and opens Termux. Wait for the `$` prompt, long-press, Paste, press Enter, tap Allow if Android asks for storage access, and come back. (Termux does not accept commands from other apps until this is done, and the server needs storage access; an app cannot do either for you.)
+4. **I pasted it — continue** (and later **Install server**) downloads the server from this app's release, checks it, and installs it. It takes a few minutes.
+5. **PLAY** starts the server and the VPN (Android asks you to allow the VPN once) and opens the game. Tap it again while it is working to cancel.
+
+The region is picked from the PGR build installed on the phone; the controls below the big button are for changing it or running each part by hand.
 
 To change client mods, stop PGR, keep the server and VPN running, select **GM Menu** and/or **Lua Mods**, and tap **Apply Mods**. Turning both off restores the original bundle. The database starts empty. Use **Export Logs** to collect failure logs.
 
 When a newer launcher is published, a banner appears and **Download and install** fetches the APK, verifies its SHA-256, and opens the system installer to confirm (Android asks once to allow installs from Infinite Loop). The app checks at most every six hours. A release counts when its tag is `android-v<versionName>` (for example `android-v0.3.0`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached; `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. Releases are read from `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
 
-To update the runtime, replace the extracted files and APK, then tap **Update Runtime**. The app reuses the single `infinite-loop` environment, preserves the database and custom MODs, and restarts the server.
+To update the runtime (the server), tap **Update Runtime**. The app asks Termux to download `Infinite-Loop-Android.zip` from the release `android-v<installed versionName>` (the runtime always matches the installed app), checks it against that release's `SHA256SUMS`, and runs `setup.sh install` from it. Termux needs internet access, and the release must have `Infinite-Loop-Android.zip` and `SHA256SUMS` attached. The app reuses the single `infinite-loop` environment, preserves the database and custom MODs, and restarts the server. Install the new APK first (the banner does this), then tap **Update Runtime**.
 
 ## Build
 

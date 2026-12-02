@@ -2,6 +2,8 @@ package jp.cradle.link;
 
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -26,8 +28,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -73,6 +78,17 @@ public final class MainActivity extends Activity {
     private TextView updateNotice;
     private Button updateApp;
     private String availableTag;
+    /** True while the activity is on screen; lets the install receiver decide whether it may open a screen now. */
+    static volatile boolean foreground;
+    private Button wizard;
+    private Button installShizuku;
+    private boolean dependencyBusy;
+    private String dependencyStatus = "";
+    private TextView wizardHint;
+    private SetupFlow.Step wizardStep = SetupFlow.Step.BUSY;
+    private int playStep; // 0 idle, 1 waiting for the server, 2 waiting for the VPN
+    private boolean playSawStart;
+    private static final int WIZARD_PERMISSION_REQUEST = 17;
     private int updatePhase;
     private Button vpn;
     private Switch gmToggle;
@@ -121,6 +137,12 @@ public final class MainActivity extends Activity {
 
         TextView title = text("Infinite Loop", 28);
         root.addView(title);
+        wizard = new Button(this);
+        wizard.setTextSize(18);
+        wizard.setOnClickListener(view -> onWizard());
+        root.addView(wizard);
+        wizardHint = text("", 14);
+        root.addView(wizardHint);
         Spinner regionSelector = new Spinner(this);
         String[] labels = new String[REGIONS.length];
         for (int index = 0; index < REGIONS.length; index++) labels[index] = REGIONS[index].name;
@@ -203,6 +225,10 @@ public final class MainActivity extends Activity {
         applyMods.setText("Apply Mods");
         applyMods.setOnClickListener(view -> runTermuxMods(new ModSelection(gmToggle.isChecked(), luaToggle.isChecked())));
         root.addView(applyMods);
+        installShizuku = new Button(this);
+        installShizuku.setText("Install Shizuku (needed for Mods)");
+        installShizuku.setOnClickListener(view -> installDependency(Dependencies.Kind.SHIZUKU));
+        root.addView(installShizuku);
         modState = text("", 14);
         root.addView(modState);
         showModSelection();
@@ -234,6 +260,7 @@ public final class MainActivity extends Activity {
 
     private void updateClientState() {
         clientState.setText(installed(clientPackage(selectedRegion())) ? "Client installed" : "Client missing");
+        refreshWizard();
     }
 
     private void checkServices() {
@@ -294,6 +321,7 @@ public final class MainActivity extends Activity {
         serviceState.setText(details);
         progress.setProgress(online);
         refreshServerButton();
+        advancePlay();
         if (startDeadline != 0) ui.postDelayed(probe, PROBE_INTERVAL_MS);
     }
 
@@ -303,6 +331,7 @@ public final class MainActivity extends Activity {
         applyMods.setEnabled(updatePhase == 0);
         start.setText(startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
             : onlineServices > 0 ? "Stop Server" : "Start Server");
+        refreshWizard();
     }
 
     private void refreshVpnButton() {
@@ -313,6 +342,7 @@ public final class MainActivity extends Activity {
         vpnConnected = connected;
         vpn.setText(connected ? "Stop VPN" : "Start VPN");
         vpn.setVisibility(connected || relayAvailable ? View.VISIBLE : View.GONE);
+        advancePlay();
         if (visible) ui.postDelayed(updateVpnButton, 500);
     }
 
@@ -337,8 +367,8 @@ public final class MainActivity extends Activity {
             String name = info.activityInfo.packageName;
             if (ClientPackages.region(name) != null && !found.contains(name)) found.add(name);
         }
-        for (RegionProfile region : REGIONS) {
-            if (!found.contains(region.packageName) && installed(region.packageName)) found.add(region.packageName);
+        for (String build : ClientPackages.KNOWN_BUILDS) {
+            if (!found.contains(build) && installed(build)) found.add(build);
         }
         return found;
     }
@@ -415,6 +445,161 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Recomputes the wizard's single next action from what is installed and granted. */
+    private void refreshWizard() {
+        if (wizard == null) return;
+        SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
+        boolean serverUp = onlineServices > 0;
+        SetupFlow.State current = new SetupFlow.State();
+        current.termuxInstalled = installed(TERMUX_PACKAGE);
+        current.termuxPermission = checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+        current.termuxReady = serverUp || setup.getBoolean("termuxReady", false);
+        current.bootstrapOpened = setup.getBoolean("bootstrapOpened", false);
+        current.runtimeInstalled = serverUp || setup.getBoolean("runtimeInstalled", false);
+        current.clientInstalled = installed(clientPackage(selectedRegion()));
+        current.busy = updatePhase != 0 || startDeadline != 0;
+        current.playing = playStep != 0;
+        wizardStep = SetupFlow.next(current);
+        wizard.setText(wizardStep.label);
+        wizard.setEnabled(wizardStep.enabled);
+        wizardHint.setText(wizardStep.hint);
+        if (dependencyBusy) {
+            wizardStep = SetupFlow.Step.BUSY;
+            wizard.setText(dependencyStatus);
+            wizard.setEnabled(false);
+            wizardHint.setText(SetupFlow.Step.BUSY.hint);
+        }
+        if (installShizuku != null) {
+            boolean missing = !installed(Dependencies.Kind.SHIZUKU.packageName);
+            installShizuku.setVisibility(missing ? View.VISIBLE : View.GONE);
+            installShizuku.setEnabled(!dependencyBusy);
+        }
+    }
+
+    /** Downloads Termux or Shizuku and hands it to the system installer, which asks the user to confirm. */
+    private void installDependency(Dependencies.Kind kind) {
+        if (dependencyBusy) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this, "Allow installing apps from Infinite Loop, then tap again", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        dependencyBusy = true;
+        dependencyStatus = "Downloading " + kind.title + "…";
+        refreshWizard();
+        updateExecutor.execute(() -> {
+            try {
+                File apk = AppUpdater.downloadDependency(this, kind, bytes -> ui.post(() -> {
+                    dependencyStatus = "Downloading " + kind.title + " · " + (bytes >> 20) + " MB";
+                    refreshWizard();
+                }));
+                PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                AppUpdater.install(this, apk, kind.packageName, result);
+                record(kind.title + " handed to the installer");
+            } catch (Exception exception) {
+                ui.post(() -> {
+                    reportError("DEPENDENCY", kind.title + ": " + exception.getClass().getSimpleName());
+                    Toast.makeText(this, "Download failed. Opening the " + kind.title + " download page", Toast.LENGTH_LONG).show();
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(kind.releasesPage())));
+                });
+            }
+            ui.post(() -> {
+                dependencyBusy = false;
+                refreshWizard();
+            });
+        });
+    }
+
+    private void onWizard() {
+        switch (wizardStep) {
+            case TERMUX_MISSING:
+                installDependency(Dependencies.Kind.TERMUX);
+                break;
+            case TERMUX_PERMISSION:
+                requestPermissions(new String[] {TERMUX_RUN_PERMISSION}, WIZARD_PERMISSION_REQUEST);
+                break;
+            case TERMUX_BOOTSTRAP: {
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                clipboard.setPrimaryClip(ClipData.newPlainText("Termux command", SetupFlow.BOOTSTRAP_COMMAND));
+                getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("bootstrapOpened", true).apply();
+                Toast.makeText(this, "Copied. Paste it in Termux and press Enter", Toast.LENGTH_LONG).show();
+                Intent termux = getPackageManager().getLaunchIntentForPackage(TERMUX_PACKAGE);
+                if (termux != null) startActivity(termux);
+                refreshWizard();
+                break;
+            }
+            case TERMUX_CONFIRM:
+            case RUNTIME:
+                requestRuntimeUpdate();
+                break;
+            case PLAY:
+            case CANCEL:
+                togglePlay();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** PLAY: start the server if needed, then the VPN, then open the game; tapping again cancels. */
+    private void togglePlay() {
+        if (playStep != 0) {
+            playStep = 0;
+            refreshWizard();
+            return;
+        }
+        if (updatePhase != 0 || startDeadline != 0) return;
+        if (onlineServices < 0) {
+            checkServices();
+            return;
+        }
+        playStep = 1;
+        playSawStart = false;
+        if (onlineServices != SERVICE_PORTS.length) runTermuxStack(false);
+        refreshWizard();
+        advancePlay();
+    }
+
+    private void advancePlay() {
+        if (playStep == 0 || updatePhase != 0) return;
+        if (startDeadline != 0) {
+            playSawStart = true;
+            return;
+        }
+        if (playStep == 1) {
+            if (onlineServices == SERVICE_PORTS.length) {
+                playStep = 2;
+                if (!GameProxyVpnService.isConnected()) {
+                    prepareVpn();
+                    return;
+                }
+            } else if (playSawStart) {
+                // The start ended without every service online; the error is already on screen.
+                playStep = 0;
+                refreshWizard();
+                return;
+            } else {
+                return;
+            }
+        }
+        if (playStep == 2 && GameProxyVpnService.isConnected()) {
+            playStep = 0;
+            launchGame();
+            refreshWizard();
+        }
+    }
+
+    private void launchGame() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(clientPackage(selectedRegion()));
+        if (launch == null) {
+            reportError("LAUNCH", "Game cannot be opened");
+            return;
+        }
+        record("Launching game");
+        startActivity(launch);
+    }
+
     private boolean installed(String packageName) {
         try {
             getPackageManager().getApplicationInfo(packageName, 0);
@@ -481,14 +666,31 @@ public final class MainActivity extends Activity {
     }
 
     private void dispatchRuntimeUpdate() {
+        // The runtime ships in the same release as this app, so its tag is derived from the installed version.
+        String repository = getString(R.string.update_repository);
+        String tag = UpdateChecker.TAG_PREFIX + currentVersion();
+        String[] arguments;
+        try (InputStream script = getAssets().open("update-runtime.sh")) {
+            if (!UpdateChecker.validRepository(repository) || UpdateChecker.versionOfTag(tag) == null) {
+                throw new IOException("Invalid update source");
+            }
+            java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            for (int count; (count = script.read(buffer)) > 0; ) text.write(buffer, 0, count);
+            arguments = ModSelection.runtimeUpdateArguments(new String(text.toByteArray(), StandardCharsets.UTF_8), repository, tag);
+        } catch (IOException exception) {
+            updatePhase = 3;
+            finishRuntimeUpdate(false, exception.getMessage());
+            return;
+        }
         updatePhase = 3;
         startDeadline = 0;
-        state.setText("Updating runtime…");
+        state.setText("Updating runtime to " + currentVersion() + "…");
         refreshServerButton();
         Intent command = new Intent("com.termux.RUN_COMMAND");
         command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
         command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", ModSelection.runtimeUpdateArguments());
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments);
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         Intent result = new Intent(this, MainActivity.class);
         result.setAction("jp.cradle.link.UPDATE_RESULT");
@@ -506,6 +708,13 @@ public final class MainActivity extends Activity {
         updatePhase = 0;
         startDeadline = 0;
         progress.setIndeterminate(false);
+        SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
+        if (success) {
+            setup.edit().putBoolean("termuxReady", true).putBoolean("runtimeInstalled", true).apply();
+        } else if (!setup.getBoolean("termuxReady", false)) {
+            // Termux may still refuse commands: send the wizard back to the one-line command.
+            setup.edit().putBoolean("bootstrapOpened", false).apply();
+        }
         refreshServerButton();
         if (success) {
             errorState.setVisibility(View.GONE);
@@ -625,6 +834,10 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == WIZARD_PERMISSION_REQUEST) {
+            refreshWizard();
+            return;
+        }
         if ((requestCode == TERMUX_PERMISSION_REQUEST || requestCode == TERMUX_STOP_PERMISSION_REQUEST) && grantResults.length == 1
             && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             runTermuxStack(requestCode == TERMUX_STOP_PERMISSION_REQUEST);
@@ -650,6 +863,8 @@ public final class MainActivity extends Activity {
         RegionProfile region = selectedRegion();
         if (!installed(clientPackage(region))) {
             Toast.makeText(this, region.name + " client not found", Toast.LENGTH_SHORT).show();
+            playStep = 0;
+            refreshWizard();
             return;
         }
         Intent prepare = VpnService.prepare(this);
@@ -667,6 +882,8 @@ public final class MainActivity extends Activity {
             startRelayVpn();
         } else if (requestCode == VPN_REQUEST) {
             record("VPN permission not granted");
+            playStep = 0;
+            refreshWizard();
         } else if (requestCode == LOG_FOLDER_REQUEST) {
             logFolder = resultCode == RESULT_OK && data != null ? data.getData() : null;
             if (logFolder != null) {
@@ -735,13 +952,18 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         visible = true;
+        foreground = true;
+        Intent waiting = InstallResultReceiver.takePending();
+        if (waiting != null) startActivity(waiting);
         refreshVpnButton();
+        refreshWizard();
         checkServices();
     }
 
     @Override
     protected void onStop() {
         visible = false;
+        foreground = false;
         ui.removeCallbacks(probe);
         ui.removeCallbacks(updateVpnButton);
         super.onStop();
