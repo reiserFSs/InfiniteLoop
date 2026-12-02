@@ -1072,6 +1072,11 @@ namespace AscNet.Test
                     ValidateUnlockCommand();
                     return;
                 }
+                if (args.Contains("--guild-command-only"))
+                {
+                    ValidateGuildCommand();
+                    return;
+                }
                 if (args.Contains("--mode-score-tasks-only"))
                 {
                     ValidateModeScoreTaskProgress();
@@ -1573,6 +1578,7 @@ namespace AscNet.Test
                 Step("ValidatePpcAttemptCommands", () => ValidatePpcAttemptCommands());
                 Step("ValidateCubCommands", () => ValidateCubCommands());
                 Step("ValidateUnlockCommand", () => ValidateUnlockCommand());
+                Step("ValidateGuildCommand", () => ValidateGuildCommand());
                 Step("ValidateModeScoreTaskProgress", () => ValidateModeScoreTaskProgress());
                 Step("ValidateCurrentClientGuideTableCompatibility", () => ValidateCurrentClientGuideTableCompatibility());
                 Step("ValidateWheelchairManualFullCompatibility", () => ValidateWheelchairManualFullCompatibility());

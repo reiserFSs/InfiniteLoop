@@ -245,6 +245,12 @@ internal partial class GuildModule
     public static void GuildLevelUpRequestHandler(Session session, Packet.Request packet) => Handle<GuildEmptyRequest, GuildLevelUpResponse>(session, packet, (m, r, response) =>
     {
         Require(Rank(m.Guild, session.player.PlayerData.Id) <= 2, 20063176);
+        ApplyLevelUp(m);
+    }, membershipCode: 20063172, fallbackCode: 20063173);
+
+    // One authored level step (Build cost, talent points, capacity, portraits, pushes); the /guild command reuses it.
+    internal static void ApplyLevelUp(GuildMutation m)
+    {
         GuildLevelTable current = Level(m.Guild);
         GuildLevelTable? next = TableReaderV2.Parse<GuildLevelTable>().FirstOrDefault(x => x.Level == m.Guild.Level + 1);
         Require(next is not null && current.Build > 0, 20063178);
@@ -258,7 +264,9 @@ internal partial class GuildModule
         m.Broadcast(GoodsProjection(m.Guild));
         EconomyEvent(m, 4, m.Guild.Level); EconomyEvent(m, 2, m.Guild.Build); EconomyEvent(m, 11, m.Guild.TalentPoint);
         AddNews(m, 1002, m.Guild.Level);
-    }, membershipCode: 20063172, fallbackCode: 20063173);
+    }
+
+    internal static int ShopCoinLimit => Setting("GuildShopCoinLimit");
 
     [RequestPacketHandler("GuildPayMaintainRequest")]
     public static void GuildPayMaintainRequestHandler(Session session, Packet.Request packet) => Handle<GuildEmptyRequest, GuildPayMaintainResponse>(session, packet, (m, r, response) =>

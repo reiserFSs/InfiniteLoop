@@ -291,8 +291,14 @@ local function addChoice(parent, field, values)
     dropdown.value = selected
     dropdown:RefreshShownValue()
     dropdown.onValueChanged:AddListener(function(index) values[field.id] = states[index + 1] end)
-    local face = dropdown.captionText.rectTransform -- keep the value off the frame's edge
-    face.offsetMin = U.Vector2(16, face.offsetMin.y)
+    -- Keep the value off the frame's edge and out from under the arrow; long values shrink to fit.
+    local caption = dropdown.captionText
+    local face = caption.rectTransform
+    face.anchorMin, face.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+    face.offsetMin, face.offsetMax = U.Vector2(16, 0), U.Vector2(-56, 0)
+    caption.resizeTextForBestFit = true
+    caption.resizeTextMinSize = 16
+    caption.resizeTextMaxSize = caption.fontSize
 end
 
 -- One row per action: its name, its fields, and the button that runs it ("Run..." when a confirm dialog follows).

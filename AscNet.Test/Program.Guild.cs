@@ -66,9 +66,10 @@ internal partial class Program
 
         public GuildTestScope()
         {
-            if (AscNet.Common.Common.config.Database.Name != "ascnet_guild_verification"
-                || AscNet.Common.Common.db.DatabaseNamespace.DatabaseName != "ascnet_guild_verification")
-                throw new InvalidOperationException("Guild full verification requires the isolated ascnet_guild_verification database.");
+            string databaseName = AscNet.Common.Common.config.Database.Name;
+            if ((databaseName != "ascnet_guild_verification" && !databaseName.StartsWith("ascnet_manual_full", StringComparison.Ordinal))
+                || AscNet.Common.Common.db.DatabaseNamespace.DatabaseName != databaseName)
+                throw new InvalidOperationException("Guild verification requires the isolated ascnet_guild_verification or ascnet_manual_full* database.");
             PacketFactory.LoadPacketHandlers();
         }
 
