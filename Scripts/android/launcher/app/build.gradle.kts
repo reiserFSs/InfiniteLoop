@@ -17,8 +17,13 @@ android {
         applicationId = "jp.cradle.link"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
+        // GitHub repository whose Releases the launcher updates from. Set in gradle.properties; override with -PupdateRepository=owner/name.
+        resValue("string", "update_repository", project.property("updateRepository") as String)
+    }
+    buildFeatures {
+        resValues = true
     }
 
     signingConfigs {

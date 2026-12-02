@@ -11,7 +11,9 @@ EN, JP, TW, KR, and CN are selectable. Only JP has been verified on a physical d
 
 To change client mods, stop PGR, keep the server and VPN running, select **GM Menu** and/or **Lua Mods**, and tap **Apply Mods**. Turning both off restores the original bundle. The database starts empty. Use **Export Logs** to collect failure logs.
 
-To update, replace the extracted files and APK, then tap **Update Runtime**. The app reuses the single `infinite-loop` environment, preserves the database and custom MODs, and restarts the server.
+When a newer launcher is published, a banner appears and **Download and install** fetches the APK, verifies its SHA-256, and opens the system installer to confirm (Android asks once to allow installs from Infinite Loop). The app checks at most every six hours. A release counts when its tag is `android-v<versionName>` (for example `android-v0.3.0`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached; `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. Releases are read from `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
+
+To update the runtime, replace the extracted files and APK, then tap **Update Runtime**. The app reuses the single `infinite-loop` environment, preserves the database and custom MODs, and restarts the server.
 
 ## Build
 

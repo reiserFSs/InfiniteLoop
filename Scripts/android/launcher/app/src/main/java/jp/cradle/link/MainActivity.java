@@ -5,6 +5,8 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.provider.Settings;
 import android.net.VpnService;
 import android.net.Uri;
 import android.os.Bundle;
@@ -23,9 +25,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -51,7 +56,10 @@ public final class MainActivity extends Activity {
         new RegionProfile("KR", "com.kurogame.punishing.grayraven.kr"),
         new RegionProfile("CN", "com.kurogame.haru.kuro")
     };
+    private static final long UPDATE_CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // Network I/O for app updates must not queue behind (or hold up) the service probes on `executor`.
+    private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable probe = this::checkServices;
     private final Runnable updateVpnButton = this::refreshVpnButton;
@@ -62,6 +70,9 @@ public final class MainActivity extends Activity {
     private ProgressBar progress;
     private Button start;
     private Button updateRuntime;
+    private TextView updateNotice;
+    private Button updateApp;
+    private String availableTag;
     private int updatePhase;
     private Button vpn;
     private Switch gmToggle;
@@ -97,6 +108,11 @@ public final class MainActivity extends Activity {
             startDeadline = savedInstanceState.getLong("startDeadline");
             stopping = savedInstanceState.getBoolean("stopping");
             updatePhase = savedInstanceState.getInt("updatePhase");
+        } else {
+            String[] names = new String[REGIONS.length];
+            for (int index = 0; index < REGIONS.length; index++) names[index] = REGIONS[index].name;
+            int detected = ClientPackages.detect(names, installedClients());
+            if (detected >= 0) selectedRegionIndex = detected;
         }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -131,6 +147,15 @@ public final class MainActivity extends Activity {
         errorState = text("", 14);
         errorState.setVisibility(View.GONE);
         root.addView(errorState);
+        updateNotice = text("", 14);
+        updateNotice.setVisibility(View.GONE);
+        root.addView(updateNotice);
+        updateApp = new Button(this);
+        updateApp.setVisibility(View.GONE);
+        updateApp.setOnClickListener(view -> installAppUpdate());
+        root.addView(updateApp);
+        showAvailableUpdate();
+        checkAppUpdate();
 
         start = new Button(this);
         start.setText("Start Server");
@@ -208,7 +233,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateClientState() {
-        clientState.setText(installed(selectedRegion().packageName) ? "Client installed" : "Client missing");
+        clientState.setText(installed(clientPackage(selectedRegion())) ? "Client installed" : "Client missing");
     }
 
     private void checkServices() {
@@ -302,6 +327,92 @@ public final class MainActivity extends Activity {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /** Every installed PGR client build: any launchable app whose id looks like one, plus each region's canonical id. */
+    private List<String> installedClients() {
+        List<String> found = new ArrayList<>();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (ResolveInfo info : getPackageManager().queryIntentActivities(launcher, 0)) {
+            String name = info.activityInfo.packageName;
+            if (ClientPackages.region(name) != null && !found.contains(name)) found.add(name);
+        }
+        for (RegionProfile region : REGIONS) {
+            if (!found.contains(region.packageName) && installed(region.packageName)) found.add(region.packageName);
+        }
+        return found;
+    }
+
+    /** The package of the build of this region that is installed (Google Play and store builds differ in id). */
+    private String clientPackage(RegionProfile region) {
+        return ClientPackages.choose(region.name, installedClients(), region.packageName);
+    }
+
+    private String currentVersion() {
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return version == null ? "0" : version;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return "0";
+        }
+    }
+
+    /** Shows the update remembered from the last check, if it is still newer than the installed version. */
+    private void showAvailableUpdate() {
+        String tag = getSharedPreferences("app-update", MODE_PRIVATE).getString("availableTag", null);
+        String version = UpdateChecker.versionOfTag(tag);
+        String current = currentVersion();
+        boolean newer = version != null && UpdateChecker.compare(version, current) > 0;
+        availableTag = newer ? tag : null;
+        updateNotice.setVisibility(newer ? View.VISIBLE : View.GONE);
+        updateApp.setVisibility(newer ? View.VISIBLE : View.GONE);
+        updateApp.setEnabled(newer);
+        if (newer) {
+            updateNotice.setText("Update available: " + version + " (installed " + current + ")");
+            updateApp.setText("Download and install " + version);
+        }
+    }
+
+    /** At most once per interval, asks GitHub Releases whether a newer launcher exists and remembers the answer. */
+    private void checkAppUpdate() {
+        SharedPreferences preferences = getSharedPreferences("app-update", MODE_PRIVATE);
+        if (System.currentTimeMillis() - preferences.getLong("lastCheck", 0) < UPDATE_CHECK_INTERVAL_MS) return;
+        String repository = getString(R.string.update_repository);
+        String current = currentVersion();
+        updateExecutor.execute(() -> {
+            try {
+                String tag = AppUpdater.check(repository, current);
+                preferences.edit().putLong("lastCheck", System.currentTimeMillis()).putString("availableTag", tag).apply();
+                ui.post(this::showAvailableUpdate);
+            } catch (Exception exception) {
+                ui.post(() -> record("Update check failed: " + exception.getClass().getSimpleName()));
+            }
+        });
+    }
+
+    private void installAppUpdate() {
+        String tag = availableTag;
+        if (tag == null) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            Toast.makeText(this, "Allow installing apps from Infinite Loop, then tap again", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        updateApp.setEnabled(false);
+        updateApp.setText("Downloading…");
+        String repository = getString(R.string.update_repository);
+        updateExecutor.execute(() -> {
+            try {
+                File apk = AppUpdater.download(this, repository, tag);
+                PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                AppUpdater.install(this, apk, result);
+                record("Update " + tag + " handed to the installer");
+            } catch (Exception exception) {
+                ui.post(() -> reportError("APP_UPDATE", exception.getClass().getSimpleName() + ": " + exception.getMessage()));
+            }
+            ui.post(this::showAvailableUpdate);
+        });
     }
 
     private boolean installed(String packageName) {
@@ -421,7 +532,8 @@ public final class MainActivity extends Activity {
             return;
         }
         RegionProfile region = selectedRegion();
-        if (!installed(region.packageName)) {
+        String gamePackage = clientPackage(region);
+        if (!installed(gamePackage)) {
             reportError("MOD_CLIENT", region.name + " client not installed");
             return;
         }
@@ -435,7 +547,7 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        String[] arguments = selection.setupArguments(SETUP_PATH, region.packageName);
+        String[] arguments = selection.setupArguments(SETUP_PATH, gamePackage);
         Intent command = new Intent("com.termux.RUN_COMMAND");
         command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
         command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
@@ -536,7 +648,7 @@ public final class MainActivity extends Activity {
 
     private void prepareVpn() {
         RegionProfile region = selectedRegion();
-        if (!installed(region.packageName)) {
+        if (!installed(clientPackage(region))) {
             Toast.makeText(this, region.name + " client not found", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -612,7 +724,7 @@ public final class MainActivity extends Activity {
 
     private void startRelayVpn() {
         try {
-            startForegroundService(new Intent(this, GameProxyVpnService.class).putExtra("gamePackage", selectedRegion().packageName));
+            startForegroundService(new Intent(this, GameProxyVpnService.class).putExtra("gamePackage", clientPackage(selectedRegion())));
             record("VPN start requested");
         } catch (RuntimeException exception) {
             reportError("VPN_DISPATCH", exception.getClass().getSimpleName());
@@ -647,6 +759,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         executor.shutdownNow();
+        updateExecutor.shutdownNow();
         super.onDestroy();
     }
 }
