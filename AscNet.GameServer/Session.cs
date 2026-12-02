@@ -50,6 +50,7 @@ namespace AscNet.GameServer
         internal static void ResetClientPacketNo(long playerId) => ClientPacketNos.TryRemove(playerId, out _);
         internal static int LastClientPacketNo(long playerId, int unknown) => ClientPacketNos.GetValueOrDefault(playerId, unknown);
         internal bool GuildIdentityReady;
+        private bool archiveReconcilePendingRetry;
         public readonly Logger log;
         private int startState;
         private int packetNo = 0;
@@ -120,19 +121,102 @@ namespace AscNet.GameServer
                 or "EnterWorldChatRequest"
                 or "GetWorldChannelInfoRequest";
 
+        private static bool IsGuildDomainRequest(string? requestName) =>
+            requestName is not null
+            && (requestName.StartsWith("Guild", StringComparison.Ordinal)
+                || requestName.StartsWith("XGuild", StringComparison.Ordinal));
+
+        private static bool IsTheatre6DomainRequest(string? requestName) =>
+            requestName is not null
+            && (requestName.StartsWith("Theatre6", StringComparison.Ordinal)
+                || requestName.StartsWith("Dlc", StringComparison.Ordinal));
+
+        // Requests that can acquire GuildModule.MembershipLock inside their handler must take it before
+        // PlayerOperationLock to preserve the global lock order (MembershipLock -> PlayerOperationLock).
+        private static bool RequiresGuildMembershipLock(string? requestName)
+        {
+            if (string.IsNullOrEmpty(requestName))
+                return false;
+
+            if (IsGuildDomainRequest(requestName))
+                return true;
+
+            return requestName is "LoginRequest"
+                or "ReconnectRequest"
+                or "ReportGuildRequest"
+                or "ApplyFriendRequest"
+                or "OperationApplyFriendRequest"
+                or "DeleteFriendRequest"
+                or "FriendRemarkRequest"
+                or "BlockPlayerRequest"
+                or "RemoveBlacklistRequest"
+                or "GetSpecifyPlayerInfoRequest"
+                or "GetRecommendPlayerListRequest"
+                or "SaveEmojiPackageIdRequest"
+                or "GetGiftsRequest"
+                or "GetAllGiftsRequest"
+                or "ReportRequest"
+                or "OfflineMessageRequest"
+                or "SendChatRequest"
+                or "BuyRequest"
+                or "FinishTaskRequest"
+                or "FinishMultiTaskRequest"
+                or "PreFightRequest"
+                or "FightSettleRequest";
+        }
+
+        private static bool IsReadOnlyRequest(string? requestName) =>
+            requestName is "HeartbeatRequest"
+                or "Ping"
+                or "ClientVersionRequest"
+                or "GetWorldChannelInfoRequest"
+                or "EnterWorldChatRequest"
+                or "OfflineMessageRequest"
+                or "GetShopInfoRequest"
+                or "GetShopListRequest"
+                or "GetSpecifyPlayerInfoRequest"
+                or "GetRecommendPlayerListRequest"
+                or "GetEmojiPackageIdRequest"
+                or "GuildListRecommendRequest"
+                or "GuildFindRequest"
+                or "GuildListDetailRequest"
+                or "GuildMemberDetailRequest"
+                or "GuildListChatRequest"
+                or "GuildListNewsRequest"
+                or "GuildListRankRequest"
+                or "GuildRecruitRecommendRequest"
+                or "GuildListApplyRequest"
+                or "GuildListRecruitRequest"
+                or "GuildListScriptRequest"
+                or "GuildListTalentRequest"
+                or "GuildListWishRequest"
+                or "GuildDormRoomChannelDataRequest"
+                or "GuildWarCanMoveRequest"
+                or "GuildWarAssistCharacterListRequest"
+                or "GuildWarOpenRankRequest"
+                or "Theatre6PvpGetBattleRecordsRequest";
+
+        private static bool ShouldSkipArchiveReconcile(string? requestName) =>
+            IsReadOnlyRequest(requestName) || requestName == "FightHeartbeatRequest";
+
         private void InvokeRequestHandler(
             RequestPacketHandlerDelegate requestPacketHandler,
             Packet.Request request)
         {
-            // ponytail: all dispatch shares one guild gate, including login and post-hooks;
-            // replace with proven operation routing if cross-player throughput becomes a bottleneck.
-            lock (Handlers.GuildModule.MembershipLock)
-                InvokeRequestHandlerLocked(requestPacketHandler, request);
+            if (RequiresGuildMembershipLock(request.Name))
+            {
+                lock (Handlers.GuildModule.MembershipLock)
+                    InvokeRequestHandlerCore(requestPacketHandler, request, holdingMembershipLock: true);
+                return;
+            }
+
+            InvokeRequestHandlerCore(requestPacketHandler, request, holdingMembershipLock: false);
         }
 
-        private void InvokeRequestHandlerLocked(
+        private void InvokeRequestHandlerCore(
             RequestPacketHandlerDelegate requestPacketHandler,
-            Packet.Request request)
+            Packet.Request request,
+            bool holdingMembershipLock)
         {
             using IDisposable metrics = MongoCommandMetrics.Begin(request.Name);
             Player? currentPlayer = player;
@@ -157,6 +241,11 @@ namespace AscNet.GameServer
                     requestPacketHandler.Invoke(this, request);
                     if (player is not null && Volatile.Read(ref disconnectState) == 0)
                     {
+                        if (request.Name == "ReconnectRequest")
+                        {
+                            Handlers.GuildModule.RecoverParticipant(this, player.PlayerData.Id);
+                            Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
+                        }
                         lock (GetPlayerOperationLock(player.PlayerData.Id))
                         {
                             Handlers.TaskModule.SendSnapshotTaskSync(this);
@@ -169,8 +258,7 @@ namespace AscNet.GameServer
 
             if (Volatile.Read(ref disconnectState) != 0)
                 return;
-            // Dispatch already holds MembershipLock. Reject foreign progress before
-            // participant recovery or reset can change the pending owner's epoch.
+            // Reject foreign progress before participant recovery or reset can change the pending owner's epoch.
             if (request.Name is not ("LoginRequest" or "HandshakeRequest")
                 && ((currentPlayer.Theatre5.PendingMutation is { } pending
                         && pending.ResponseName is not (nameof(Handlers.FinishTaskResponse) or nameof(Handlers.FinishMultiTaskResponse))
@@ -188,11 +276,27 @@ namespace AscNet.GameServer
                 SendResponse(responseName, MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 1 }), request.Id);
                 return;
             }
-            Handlers.GuildModule.RecoverParticipant(this, currentPlayer.PlayerData.Id);
-            if (request.Name is not ("LoginRequest" or "HandshakeRequest"))
-                Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
 
-            lock (GetPlayerOperationLock(currentPlayer.PlayerData.Id))
+            long playerId = currentPlayer.PlayerData.Id;
+            if (request.Name is "LoginRequest" or "ReconnectRequest"
+                || IsGuildDomainRequest(request.Name)
+                || Handlers.GuildModule.NeedsRecovery(playerId))
+            {
+                if (holdingMembershipLock)
+                    Handlers.GuildModule.RecoverParticipant(this, playerId);
+                else
+                    lock (Handlers.GuildModule.MembershipLock)
+                        Handlers.GuildModule.RecoverParticipant(this, playerId);
+            }
+            if (request.Name is not ("LoginRequest" or "HandshakeRequest")
+                && (request.Name == "ReconnectRequest"
+                    || IsTheatre6DomainRequest(request.Name)
+                    || Handlers.Theatre6PvpModule.NeedsRecovery(playerId)))
+            {
+                Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
+            }
+
+            lock (GetPlayerOperationLock(playerId))
             {
                 if (Volatile.Read(ref disconnectState) == 0)
                 {
@@ -226,8 +330,10 @@ namespace AscNet.GameServer
                     requestPacketHandler.Invoke(this, request);
                     if (Volatile.Read(ref disconnectState) == 0)
                     {
-                        Handlers.TaskModule.SendSnapshotTaskSync(this);
-                        ReconcileArchiveAfterRequest();
+                        if (!IsReadOnlyRequest(request.Name))
+                            Handlers.TaskModule.SendSnapshotTaskSync(this);
+                        if (archiveReconcilePendingRetry || !ShouldSkipArchiveReconcile(request.Name))
+                            ReconcileArchiveAfterRequest();
                     }
                 }
             }
@@ -238,10 +344,12 @@ namespace AscNet.GameServer
             try
             {
                 Handlers.ArchiveCgModule.Reconcile(this, notify: true);
+                archiveReconcilePendingRetry = false;
             }
             catch (MongoDB.Driver.MongoException exception)
             {
                 // The request has already replied; rolled-back unlocks are retried after the next request.
+                archiveReconcilePendingRetry = true;
                 log.Warn("Archive CG reconciliation could not be saved; leaving unlocks pending.", exception);
             }
         }

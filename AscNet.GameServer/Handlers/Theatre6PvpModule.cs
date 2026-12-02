@@ -8,6 +8,7 @@ using AscNet.Table.V2.share.theatre6pvp;
 using MessagePack;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 
@@ -706,6 +707,7 @@ internal static class Theatre6PvpModule
         // records the attacker's own result: it must commit together with that result, and it carries
         // everything the defender's session needs so the hand-off never has to read the attacker again.
         if (enemy.IsHuman && enemy.PlayerId > 0 && enemy.PlayerId != m.Player.PlayerData.Id)
+        {
             s.PendingDefenseOutcomes.Add(new Theatre6DefenseOutcome
             {
                 SeasonId = battleSeasonId,
@@ -724,6 +726,8 @@ internal static class Theatre6PvpModule
                 AttackerRankId = oldRank,
                 CreatedAt = Now()
             });
+            MarkDefenderDirty(enemy.PlayerId);
+        }
     }
 
     // LOCAL_POLICY: the authored tips say a locked score neither gains nor loses
@@ -755,6 +759,10 @@ internal static class Theatre6PvpModule
     //    the watermark can never advance past a gap;
     //  * a season boundary discards the remainder instead of applying an old-season delta to the new
     //    season's score.
+    private static readonly ConcurrentDictionary<long, byte> DirtyDefenders = new();
+    internal static void MarkDefenderDirty(long defenderId) => DirtyDefenders[defenderId] = 0;
+    internal static bool NeedsRecovery(long defenderId) => DirtyDefenders.ContainsKey(defenderId);
+
     internal static void HandOffPendingDefense(Session attacker)
     {
         Player origin = attacker.player;
@@ -766,6 +774,8 @@ internal static class Theatre6PvpModule
             if (!DeliverOutcome(attacker, origin, outcome, message => attacker.log.Warn(message)))
             {
                 // Stop here: entries behind an undeliverable one must not overtake it.
+                foreach (Theatre6DefenseOutcome remaining in outbox)
+                    MarkDefenderDirty(remaining.DefenderId);
                 break;
             }
             outbox.Remove(outcome);
@@ -796,15 +806,24 @@ internal static class Theatre6PvpModule
             session.log.Warn($"Theatre6 PvP defence recovery could not read origin outboxes, retrying later: defender={defenderId} reason={exception.Message}");
             return;
         }
-        if (origins.Count == 0) return;
+        if (origins.Count == 0)
+        {
+            DirtyDefenders.TryRemove(defenderId, out _);
+            return;
+        }
 
+        bool allDelivered = true;
         List<(Player Origin, Theatre6DefenseOutcome Outcome)> delivered = new();
         foreach (Player origin in origins.OrderBy(player => player.PlayerData.Id))
         {
             foreach (Theatre6DefenseOutcome outcome in origin.Theatre6.Pvp.PendingDefenseOutcomes
                 .Where(item => item.DefenderId == defenderId).OrderBy(item => item.BattleId).ToList())
             {
-                if (!DeliverOutcome(session, origin, outcome, message => session.log.Warn(message))) break;
+                if (!DeliverOutcome(session, origin, outcome, message => session.log.Warn(message)))
+                {
+                    allDelivered = false;
+                    break;
+                }
                 delivered.Add((origin, outcome));
             }
         }
@@ -812,6 +831,8 @@ internal static class Theatre6PvpModule
         // identity-guarded, so a concurrent retry cannot remove a different outcome, and the live
         // session of an online origin is kept in step so its next save cannot resurrect the entry.
         foreach ((Player origin, Theatre6DefenseOutcome outcome) in delivered) RetireOutcome(origin.PlayerData.Id, outcome, session);
+        if (allDelivered)
+            DirtyDefenders.TryRemove(defenderId, out _);
     }
 
     // Applies one outcome to the defender and reports whether it may be retired from the origin.

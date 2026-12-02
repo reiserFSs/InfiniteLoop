@@ -119,6 +119,12 @@ namespace AscNet.GameServer.Handlers
             TableReaderV2.Parse<CurrentTaskTable>()
                 .Where(task => !Theatre6Module.IsMetaTask(task.Id))
                 .OrderByDescending(task => task.Priority).ToArray());
+        private static readonly Lazy<IReadOnlyDictionary<int, CurrentTaskTable>> CurrentTasksById = new(() =>
+            CurrentTasksByPriority.Value.ToDictionary(task => task.Id));
+        private static readonly Lazy<IReadOnlyDictionary<int, TaskTimeWindow>> CurrentTaskTimeWindows = new(() =>
+            CurrentTasksByPriority.Value.ToDictionary(task => task.Id, task => ParseTaskTimeWindow(task.StartTime, task.EndTime)));
+        private static readonly Lazy<IReadOnlyDictionary<int, TaskTimeWindow>> TaskTimeWindows = new(() =>
+            TableReaderV2.Parse<TaskTable>().ToDictionary(task => task.Id, task => ParseTaskTimeWindow(task.StartTime, task.EndTime)));
         private static readonly Lazy<IReadOnlyList<CurrentTaskTable>> SnapshotTasksByPriority = new(() =>
             CurrentTasksByPriority.Value.Where(task => CurrentConditionsById.Value.TryGetValue(task.Condition, out CurrentConditionTable? condition)
                 && SnapshotConditionTypes.Contains(condition.Type)
@@ -1017,11 +1023,13 @@ namespace AscNet.GameServer.Handlers
             EnsureMissionResets(session);
             List<SyncTask>? changed = null;
             DateTimeOffset now = DateTimeOffset.UtcNow;
+            HashSet<int> claimedSet = new(session.player.MissionProgress.ClaimedTaskIds);
+            Func<int> guildLevel = CreateGuildLevelResolver(session);
             foreach (CurrentTaskTable task in SnapshotTasksByPriority.Value)
             {
                 if (!IsCurrentTaskVisibleAtLogin(task, now))
                     continue;
-                (int conditionId, int count, int state) = EvaluateCurrentTask(session, task, now);
+                (int conditionId, int count, int state) = EvaluateCurrentTask(session, task, now, claimedSet.Contains, guildLevel: guildLevel);
                 (int Value, int State) value = (count, state);
                 if (session.TaskSnapshotProgress.TryGetValue(task.Id, out var previous) && previous == value)
                     continue;
@@ -1045,10 +1053,27 @@ namespace AscNet.GameServer.Handlers
         {
             EnsureMissionResets(session);
             HashSet<int> selectedIds = taskIds.ToHashSet();
-            List<MissionTaskProgress> progress = BuildCurrentTaskProgress(session, loginOnly: false)
-                .Where(x => selectedIds.Contains(x.TaskId))
-                .ToList();
-            HashSet<int> catalogIds = progress.Select(x => x.TaskId).ToHashSet();
+            IReadOnlyDictionary<int, CurrentTaskTable> tasksById = CurrentTasksById.Value;
+            List<CurrentTaskTable> matchedTasks = new(selectedIds.Count);
+            foreach (int taskId in selectedIds)
+            {
+                if (tasksById.TryGetValue(taskId, out CurrentTaskTable? task))
+                    matchedTasks.Add(task);
+            }
+            if (matchedTasks.Count > 1)
+                matchedTasks.Sort(static (a, b) => b.Priority.CompareTo(a.Priority));
+
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            HashSet<int> claimedSet = new(session.player.MissionProgress.ClaimedTaskIds);
+            Func<int> guildLevel = CreateGuildLevelResolver(session);
+            List<MissionTaskProgress> progress = new(selectedIds.Count);
+            HashSet<int> catalogIds = new(matchedTasks.Count);
+            foreach (CurrentTaskTable task in matchedTasks)
+            {
+                (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now, claimedSet.Contains, guildLevel: guildLevel);
+                progress.Add(new MissionTaskProgress(task.Id, conditionId, value, state));
+                catalogIds.Add(task.Id);
+            }
             progress.AddRange(taskIds
                 .Where(taskId => !catalogIds.Contains(taskId) && !Theatre6Module.IsMetaTask(taskId) && !BigWorld.BigWorldTaskModule.IsTask(taskId))
                 .Select(taskId => new MissionTaskProgress(taskId, taskId, 0, TaskStateActive)));
@@ -1928,9 +1953,13 @@ namespace AscNet.GameServer.Handlers
                 .ToDictionary(condition => condition.Id, condition => condition.Amount);
             RecordConditionAmounts(session, conditionAmounts, currentAmounts);
         }
-        private static bool IsTaskActive(TaskTable task, DateTimeOffset now) =>
-            (string.IsNullOrWhiteSpace(task.StartTime) || TryParseCurrentTaskTime(task.StartTime, out DateTimeOffset start) && now >= start)
-            && (string.IsNullOrWhiteSpace(task.EndTime) || TryParseCurrentTaskTime(task.EndTime, out DateTimeOffset end) && now < end);
+        private static bool IsTaskActive(TaskTable task, DateTimeOffset now)
+        {
+            TaskTimeWindow window = TaskTimeWindows.Value.TryGetValue(task.Id, out TaskTimeWindow cached)
+                ? cached
+                : ParseTaskTimeWindow(task.StartTime, task.EndTime);
+            return window.IsActiveAt(now);
+        }
 
         private static void SendPassportConditionTypeSync(Session session, int conditionType)
         {
@@ -2442,10 +2471,59 @@ namespace AscNet.GameServer.Handlers
                 });
         }
 
-        private static bool IsCurrentTaskVisibleAtLogin(CurrentTaskTable task, DateTimeOffset now) =>
-            IsTaskActive(task, now)
-            && (task.LoginVisible == 1 || task.Type is 4 or 5 or 6 or 7 or 71 or 91
-                || !string.IsNullOrWhiteSpace(task.StartTime) || !string.IsNullOrWhiteSpace(task.EndTime));
+        private readonly record struct TaskTimeWindow(DateTimeOffset? Start, DateTimeOffset? End, bool StartValid, bool EndValid, bool HasBounds)
+        {
+            public bool IsActiveAt(DateTimeOffset now) =>
+                StartValid && EndValid
+                && (Start is null || now >= Start.Value)
+                && (End is null || now < End.Value);
+        }
+
+        private static TaskTimeWindow ParseTaskTimeWindow(string? startTime, string? endTime)
+        {
+            bool hasStart = !string.IsNullOrWhiteSpace(startTime);
+            bool hasEnd = !string.IsNullOrWhiteSpace(endTime);
+            DateTimeOffset? start = null;
+            bool startValid = true;
+            if (hasStart)
+            {
+                startValid = TryParseCurrentTaskTime(startTime!, out DateTimeOffset parsedStart);
+                if (startValid)
+                    start = parsedStart;
+            }
+            DateTimeOffset? end = null;
+            bool endValid = true;
+            if (hasEnd)
+            {
+                endValid = TryParseCurrentTaskTime(endTime!, out DateTimeOffset parsedEnd);
+                if (endValid)
+                    end = parsedEnd;
+            }
+            return new TaskTimeWindow(start, end, startValid, endValid, hasStart || hasEnd);
+        }
+
+        private static TaskTimeWindow GetCurrentTaskTimeWindow(CurrentTaskTable task) =>
+            CurrentTaskTimeWindows.Value.TryGetValue(task.Id, out TaskTimeWindow cached)
+                ? cached
+                : ParseTaskTimeWindow(task.StartTime, task.EndTime);
+
+        private static Func<int> CreateGuildLevelResolver(Session session)
+        {
+            int? cachedGuildLevel = null;
+            return () => cachedGuildLevel ??=
+                GuildModule.FindMembership(session.player.PlayerData.Id) is { } guild
+                    && GuildModule.Rank(guild, session.player.PlayerData.Id) is >= 1 and <= 4
+                    ? guild.Level
+                    : 0;
+        }
+
+        private static bool IsCurrentTaskVisibleAtLogin(CurrentTaskTable task, DateTimeOffset now)
+        {
+            TaskTimeWindow window = GetCurrentTaskTimeWindow(task);
+            return window.IsActiveAt(now)
+                && (!CurrentTaskTimeIds.Value.TryGetValue(task.Id, out int[]? timeIds) || timeIds.Any(timeId => ActivityScheduleService.IsOpen(timeId, now)))
+                && (task.LoginVisible == 1 || task.Type is 4 or 5 or 6 or 7 or 71 or 91 || window.HasBounds);
+        }
 
         // TaskTimeLimit-grouped rows (e.g. 4.8 activity panels 768..779) follow their group TimeId window.
         private static readonly Lazy<IReadOnlyDictionary<int, int[]>> CurrentTaskTimeIds = new(() =>
@@ -2456,8 +2534,7 @@ namespace AscNet.GameServer.Handlers
                 .ToDictionary(group => group.Key, group => group.Select(entry => entry.TimeId).Distinct().ToArray()));
 
         private static bool IsTaskActive(CurrentTaskTable task, DateTimeOffset now) =>
-            (string.IsNullOrWhiteSpace(task.StartTime) || TryParseCurrentTaskTime(task.StartTime, out DateTimeOffset start) && now >= start)
-            && (string.IsNullOrWhiteSpace(task.EndTime) || TryParseCurrentTaskTime(task.EndTime, out DateTimeOffset end) && now < end)
+            GetCurrentTaskTimeWindow(task).IsActiveAt(now)
             && (!CurrentTaskTimeIds.Value.TryGetValue(task.Id, out int[]? timeIds) || timeIds.Any(timeId => ActivityScheduleService.IsOpen(timeId, now)));
 
         private static bool TryParseCurrentTaskTime(string value, out DateTimeOffset result)
@@ -2485,17 +2562,19 @@ namespace AscNet.GameServer.Handlers
                     : IsCurrentTaskVisibleAtLogin(task, now));
             }
 
+            HashSet<int> claimedSet = new(session.player.MissionProgress.ClaimedTaskIds);
+            Func<int> guildLevel = CreateGuildLevelResolver(session);
             return tasks
                 .Select(task =>
                 {
-                    (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now);
+                    (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now, claimedSet.Contains, guildLevel: guildLevel);
                     return new MissionTaskProgress(task.Id, conditionId, value, state);
                 })
                 .ToList();
         }
 
         private static (int ConditionId, int Value, int State) EvaluateCurrentTask(Session session, CurrentTaskTable task, DateTimeOffset now,
-            Func<int, bool>? claimed = null, Func<int, long>? balance = null)
+            Func<int, bool>? claimed = null, Func<int, long>? balance = null, Func<int>? guildLevel = null)
         {
             claimed ??= session.player.MissionProgress.ClaimedTaskIds.Contains;
             CurrentConditionTable? condition = CurrentConditionsById.Value.GetValueOrDefault(task.Condition);
@@ -2510,7 +2589,7 @@ namespace AscNet.GameServer.Handlers
                 { Type: 25006, Params: [_, 0] } when task.Type == 3 =>
                     battlefield is not null && battlefield.BossActivityNo == CurrentWeeklyResetPeriod(now.ToUnixTimeSeconds())
                         ? battlefield.BossTotalScore : 0,
-                _ => EvaluateCurrentCondition(session, condition, balance)
+                _ => EvaluateCurrentCondition(session, condition, balance, guildLevel)
             };
             if (condition?.Type is not (28003 or 28006))
                 value = Math.Min(value, task.Result);
@@ -2523,7 +2602,7 @@ namespace AscNet.GameServer.Handlers
             return (conditionId, value, state);
         }
 
-        private static int EvaluateCurrentCondition(Session session, CurrentConditionTable condition, Func<int, long>? balance = null)
+        private static int EvaluateCurrentCondition(Session session, CurrentConditionTable condition, Func<int, long>? balance = null, Func<int>? guildLevel = null)
         {
             List<int> parameters = condition.Params;
             int stored = session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id);
@@ -2532,8 +2611,10 @@ namespace AscNet.GameServer.Handlers
                 10101 => (int)session.player.PlayerData.Level,
                 10102 => 1,
                 10202 => Math.Max(0, session.player.PlayerData.NewPlayerTaskActiveDay),
-                35002 => GuildModule.FindMembership(session.player.PlayerData.Id) is { } guild
-                    && GuildModule.Rank(guild, session.player.PlayerData.Id) is >= 1 and <= 4 ? guild.Level : 0,
+                35002 => guildLevel is not null
+                    ? guildLevel()
+                    : GuildModule.FindMembership(session.player.PlayerData.Id) is { } guild
+                        && GuildModule.Rank(guild, session.player.PlayerData.Id) is >= 1 and <= 4 ? guild.Level : 0,
                 11201 => (int)Math.Min(int.MaxValue, balance?.Invoke(Inventory.Coin)
                     ?? session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.Coin)?.Count ?? 0),
                 12201 => CountQualifyingEquipment(session, parameters),

@@ -7,6 +7,7 @@ using MessagePack;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
@@ -177,6 +178,9 @@ internal sealed class GuildMutation
 
 internal partial class GuildModule
 {
+    private static readonly ConcurrentDictionary<long, byte> DirtyParticipants = new();
+    internal static void MarkParticipantDirty(long uid) => DirtyParticipants[uid] = 0;
+    internal static bool NeedsRecovery(long uid) => DirtyParticipants.ContainsKey(uid);
     internal static Guild? FindMembership(long uid) { Guild? guild = Guild.FindByMember(uid); guild?.Normalize(); return guild; }
     internal static int Rank(Guild guild, long uid) => !guild.MemberIds.Contains(uid) ? 9 : guild.LeaderId == uid ? 1 : guild.Members.GetValueOrDefault(uid)?.Rank ?? 4;
     internal static Guild RequireMembership(Session session, bool allowTourist = false)
@@ -329,6 +333,9 @@ internal partial class GuildModule
                 Require(costs.All(cost => cost.Value > 0 && Inventory.IsValidClientItemId(cost.Key))
                     && costs.Sum(cost => (long)cost.Value) <= inventory.SpendableCount(costs.Key), 20063018);
         }
+        MarkParticipantDirty(mutation.ActorSession.player.PlayerData.Id);
+        foreach (long participantUid in mutation.Participants.Keys)
+            MarkParticipantDirty(participantUid);
         current.PendingOperation = new() { Id = mutation.OperationId, ActorId = mutation.ActorSession.player.PlayerData.Id,
             RequestId = requestId, RequestKey = key, ResponseName = responseName, ResponseBody = responseBody,
             GuildState = mutation.Guild.ToBson(), Players = mutation.Participants.Values.ToList(), Pushes = mutation.Pushes };
@@ -338,13 +345,16 @@ internal partial class GuildModule
     private static void RecoverPending(Session session, bool notify)
     {
         session.player.GuildState ??= new();
-        foreach (Guild guild in Guild.FindPendingByParticipant(session.player.PlayerData.Id)) CompletePending(session, guild, notify);
-        foreach (Guild guild in Guild.FindPendingMembershipChanges(session.player.PlayerData.Id)) CompleteMembershipChanges(guild);
+        long uid = session.player.PlayerData.Id;
+        foreach (Guild guild in Guild.FindPendingByParticipant(uid)) CompletePending(session, guild, notify);
+        foreach (Guild guild in Guild.FindPendingMembershipChanges(uid)) CompleteMembershipChanges(guild);
+        DirtyParticipants.TryRemove(uid, out _);
     }
     internal static void RecoverParticipant(Session actor, long uid)
     {
         foreach (Guild guild in Guild.FindPendingByParticipant(uid)) CompletePending(actor, guild, false);
         foreach (Guild guild in Guild.FindPendingMembershipChanges(uid)) CompleteMembershipChanges(guild);
+        DirtyParticipants.TryRemove(uid, out _);
     }
     private static void CompleteMembershipChanges(Guild guild)
     {
@@ -446,8 +456,15 @@ internal partial class GuildModule
         outcome.PendingMembershipChanges = outcome.PendingMembershipChanges
             .Union(current.PendingMembershipChanges)
             .Union(current.MemberIds.Union(outcome.MemberIds).Where(uid => current.Active != outcome.Active || Rank(current, uid) != Rank(outcome, uid))).ToList();
+        foreach (long uid in outcome.PendingMembershipChanges)
+            MarkParticipantDirty(uid);
         outcome.SaveChecked();
         CompleteMembershipChanges(outcome);
+        DirtyParticipants.TryRemove(pending.ActorId, out _);
+        foreach (GuildPendingPlayer participant in pending.Players)
+            DirtyParticipants.TryRemove(participant.Uid, out _);
+        foreach (long uid in outcome.PendingMembershipChanges)
+            DirtyParticipants.TryRemove(uid, out _);
         if (!notify) return;
         foreach ((Session session, RewardApplicationResult result) in rewards) result.SendPushes(session);
         foreach (GuildPendingPush push in pending.Pushes)
