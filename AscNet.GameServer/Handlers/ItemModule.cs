@@ -642,6 +642,14 @@ namespace AscNet.GameServer.Handlers
                         goods.Add(ticket);
                         return true;
                     }
+                    if (EasterEggPolicy.Applies(item.Id))
+                    {
+                        if (!EasterEggPolicy.TryGrant(item.Id, count, out List<RewardGoodsTable> eggGoods)
+                            || eggGoods.Any(row => RewardHandler.GetRewardType(row) is null))
+                            return false;
+                        goods.AddRange(eggGoods);
+                        return true;
+                    }
                     if (AffectionGiftBoxPolicy.Applies(sourceId))
                     {
                         if (!AffectionGiftBoxPolicy.TryGrant(sourceId, count, out List<RewardGoodsTable> affection)

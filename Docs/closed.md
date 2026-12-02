@@ -34,16 +34,17 @@ Rewards 1003, 1004, and 1005 pay Black Cards, Cogs, and Skill Points. Those rows
 
 94033 Construct Research Surprise Fortune Bag is not one of these boxes. It opens from the chances printed on the item: 10/15/20/25/30% for 250/225/200/175/150 Event Construct R&D Tickets (50005). Those chances are recorded in `ConstructResearchFortuneBagPolicy.tsv`, keyed on item 94033. Reward 1011 pays Cogs and Black Cards and is not that grant.
 
+400031–400033 and 400060–400062 Flaming, Cobalt, and Green Eggs are open under the same labelled equal-chance policy (`EasterEggPolicy.tsv`, keyed on item id). Rewards 370000011–370000013 and 370000030–370000032 are absent, and each item description prints 30,000 Cogs (1) plus an unweighted random ticket grant: 5/10/15 Event Construct R&D Tickets (50005) for Flaming Eggs (400031, 400060), 5/10/15 Target Weapon R&D Tickets (50003) for Cobalt Eggs (400032, 400061), and 10 Target Weapon R&D Tickets (50003) or 10 Event Construct R&D Tickets (50005) for Green Eggs (400033, 400062).
+
 ## Other packs with no drop table
 
-The same gap covers the other subtype-2 and subtype-4 packs. `Docs/items.md` lists each id. The affection gift boxes and 94033 are not in this list.
+The same gap covers the other subtype-2 and subtype-4 packs. `Docs/items.md` lists each id. The affection gift boxes, 94033, and the Easter eggs (400031–400033, 400060–400062) are not in this list.
 
 - 60003 Christmas Decor Blueprint Set. Reward 1006 is absent.
 - 90101 and 90110 Equipment Overclock Black Box (S) and (M). Reward 9011 is absent. This is separate from 60001 and 60002, which open under the uniform overclock policy in `EquipmentOverclockDropPolicy.tsv`.
 - 90104 Minor HQ Black Box, 90107 HQ Black Box (M), 90108 Memory EXP Set (S). Rewards 9014, 9017, and 9018 are absent.
 - 91000 2–4★ Memory Box. Reward 9100's only good is Serum Bundle β (L) (90033), not a memory pool.
 - 91006 6★ Memory Box, 92000 2–4★ Weapon Box, 93000 5★ Weapon Box. Rewards 9106, 9200, and 9300 are absent.
-- 400031–400033 and 400060–400062 Flaming, Cobalt, and Green Eggs. Rewards 370000011–370000013 and 370000030–370000032 are absent. Each description grants 30,000 Cogs plus an Event Construct R&D Ticket count of 5, 10, or 15, and gives no weights.
 - 1050–1052 New Year Present Test. Subtype 4, a red-envelope share chest. The client ships `RedEnvelopeNpc` only. The Cat Grab drop tables are absent.
 
 ## Fate banners
@@ -203,6 +204,8 @@ The six room requests (`GuildDormEnterRoom/ExitRoom/ChangeCharacter/FurnitureInt
 `ConcertPreHeatingSettleRequest`: stage must belong to the active activity and its own `TimeId` window; first settle persists the stage and credits the task group through `TaskModule.RecordTableDrivenProgress`; rewards come from the normal task claim (once only). The per-stage `TimeId`s (48811-48815) have no `ActivitySchedule` row, so by AGENTS.md missing-calendar policy those stages are open for the activity window; a scheduled stage window is enforced (`20426004`). Server condition type `140001` has no client definition; one-parameter conditions are read as "stages settled" and `[target, stageId]` conditions as that stage (inference from `Task.tsv` results 1..4 and the "Perfect Tuning" task pinned to stage 109).
 
 `Maverick3ExitStageRequest` fails closed with `20240001` (`Maverick3ActivityNotOpen`): there are no Maverick3 tables, login data or stage saves server-side, so no save exists to discard.
+
+`MuralShareRewardRequest`, `MuralShareCollectRewardRequest`, `MuralShareSaveRequest`, and `MuralShareUnlockPaintingRequest` fail closed with `20214001` (`MuralShareActivityNotOpen`): no MuralShare activity, painting, or reward tables exist in `Resources/table/` and no MuralShare login data is served.
 
 ## Small reward requests (4.8)
 
