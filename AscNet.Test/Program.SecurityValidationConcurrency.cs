@@ -579,7 +579,17 @@ namespace AscNet.Test
                 MongoCollectionOverride.SetStaticField(stageCollectionField, testStages);
                 MongoCollectionOverride.SetStaticField(bossRankCollectionField, testBossRanks);
 
-                // 8a. EnsureIndexes creates unique indexes on all identity collections.
+                // 8a. Legacy non-unique accounts_username index is upgraded to unique without throwing,
+                // and unique indexes are created across all identity collections.
+                testAccounts.Indexes.CreateOne(new CreateIndexModel<Account>(
+                    Builders<Account>.IndexKeys.Ascending(account => account.Username),
+                    new CreateIndexOptions { Name = "accounts_username" }));
+                BsonDocument? legacyUsernameIndex = testAccounts.Indexes.List().ToList()
+                    .FirstOrDefault(doc => doc.TryGetValue("name", out BsonValue? name) && name.IsString && name.AsString == "accounts_username");
+                AssertEqual(true, legacyUsernameIndex is not null, "legacy non-unique accounts_username index exists before upgrade");
+                AssertEqual(false, legacyUsernameIndex!.GetValue("unique", false).ToBoolean(), "legacy accounts_username index starts non-unique");
+
+                Player.EnsureIndexes();
                 Player.EnsureIndexes();
 
                 AssertUniqueIndexExists(testAccounts, "accounts_username");

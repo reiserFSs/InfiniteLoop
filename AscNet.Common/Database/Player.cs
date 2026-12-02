@@ -354,10 +354,10 @@ namespace AscNet.Common.Database
             {
                 target.Indexes.CreateOne(model);
             }
-            catch (MongoCommandException ex) when (ex.Code == 85) // IndexOptionsConflict
+            catch (MongoCommandException ex) when (ex.Code is 85 or 86) // IndexOptionsConflict / IndexKeySpecsConflict
             {
                 BsonDocument? existing = target.Indexes.List().ToList()
-                    .FirstOrDefault(doc => doc.TryGetValue("name", out BsonValue? name) && name.AsString == indexName);
+                    .FirstOrDefault(doc => doc.TryGetValue("name", out BsonValue? name) && name.IsString && name.AsString == indexName);
                 if (existing is null || existing.GetValue("unique", false).ToBoolean())
                     throw;
 
