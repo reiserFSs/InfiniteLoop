@@ -579,8 +579,8 @@ namespace AscNet.Test
                 MongoCollectionOverride.SetStaticField(stageCollectionField, testStages);
                 MongoCollectionOverride.SetStaticField(bossRankCollectionField, testBossRanks);
 
-                // 8a. Legacy non-unique accounts_username index is upgraded to unique without throwing,
-                // and unique indexes are created across all identity collections.
+                // 8a. Legacy non-unique indexes (including collections with duplicate documents) are
+                // automatically deduplicated with archival backup and upgraded to unique without throwing.
                 testAccounts.Indexes.CreateOne(new CreateIndexModel<Account>(
                     Builders<Account>.IndexKeys.Ascending(account => account.Username),
                     new CreateIndexOptions { Name = "accounts_username" }));
@@ -588,6 +588,58 @@ namespace AscNet.Test
                     .FirstOrDefault(doc => doc.TryGetValue("name", out BsonValue? name) && name.IsString && name.AsString == "accounts_username");
                 AssertEqual(true, legacyUsernameIndex is not null, "legacy non-unique accounts_username index exists before upgrade");
                 AssertEqual(false, legacyUsernameIndex!.GetValue("unique", false).ToBoolean(), "legacy accounts_username index starts non-unique");
+
+                testStages.Indexes.CreateOne(new CreateIndexModel<Stage>(
+                    Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
+                    new CreateIndexOptions { Name = "stages_uid" }));
+                const long dupStageUid = 42_001;
+                const long distinctStageUid = 42_002;
+                Stage emptyDuplicateStage = new()
+                {
+                    Id = ObjectId.GenerateNewId(DateTime.UtcNow.AddMinutes(-5)),
+                    Uid = dupStageUid,
+                    Stages = new(),
+                    Course = new()
+                };
+                Stage activeStage = new()
+                {
+                    Id = ObjectId.GenerateNewId(DateTime.UtcNow),
+                    Uid = dupStageUid,
+                    Stages = new()
+                    {
+                        [10010101] = new StageDatum
+                        {
+                            StageId = 10010101,
+                            StarsMark = 7,
+                            Passed = true,
+                            PassTimesTotal = 3,
+                            BestRecordTime = 42,
+                            LastRecordTime = 45,
+                            BestCardIds = [1021001],
+                            LastCardIds = [1021001]
+                        }
+                    },
+                    Course = [10010101]
+                };
+                Stage untouchedStage = new()
+                {
+                    Id = ObjectId.GenerateNewId(DateTime.UtcNow),
+                    Uid = distinctStageUid,
+                    Stages = new(),
+                    Course = new()
+                };
+                testStages.InsertMany([emptyDuplicateStage, activeStage, untouchedStage]);
+
+                // Also seed duplicate Player documents to verify dotted-path (player_data._id) dedup.
+                Player minimalDuplicatePlayer = CreateDrawCompatibilityPlayer(dupStageUid);
+                minimalDuplicatePlayer.Id = ObjectId.GenerateNewId(DateTime.UtcNow.AddMinutes(-5));
+                minimalDuplicatePlayer.GatherRewards = [];
+                Player richerActivePlayer = CreateDrawCompatibilityPlayer(dupStageUid);
+                richerActivePlayer.Id = ObjectId.GenerateNewId(DateTime.UtcNow);
+                richerActivePlayer.GatherRewards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+                Player untouchedPlayer = CreateDrawCompatibilityPlayer(distinctStageUid);
+                untouchedPlayer.Id = ObjectId.GenerateNewId(DateTime.UtcNow);
+                testPlayers.InsertMany([minimalDuplicatePlayer, richerActivePlayer, untouchedPlayer]);
 
                 Player.EnsureIndexes();
                 Player.EnsureIndexes();
@@ -598,6 +650,31 @@ namespace AscNet.Test
                 AssertUniqueIndexExists(testCharacters, "characters_uid");
                 AssertUniqueIndexExists(testInventory, "inventory_uid");
                 AssertUniqueIndexExists(testStages, "stages_uid");
+
+                List<Stage> remainingDupStages = testStages.Find(s => s.Uid == dupStageUid).ToList();
+                AssertEqual(1, remainingDupStages.Count, "stages dedup leaves exactly 1 document for duplicate uid");
+                AssertEqual(activeStage.Id, remainingDupStages[0].Id, "stages dedup keeps the document with real stage data");
+                AssertEqual(true, remainingDupStages[0].Stages.ContainsKey(10010101), "kept stage document preserves stage progress");
+                AssertEqual(1L, testStages.CountDocuments(s => s.Uid == distinctStageUid), "stages dedup preserves non-duplicate uid");
+
+                IMongoCollection<BsonDocument> stageBackup = isolatedDb.GetCollection<BsonDocument>("stages_duplicates_backup");
+                List<BsonDocument> archivedStages = stageBackup.Find(FilterDefinition<BsonDocument>.Empty).ToList();
+                AssertEqual(1, archivedStages.Count, "stages_duplicates_backup contains the archived duplicate");
+                AssertEqual(emptyDuplicateStage.Id, archivedStages[0]["_id"].AsObjectId, "archived stage matches empty duplicate _id");
+                AssertEqual(dupStageUid, archivedStages[0]["uid"].AsInt64, "archived stage preserves uid");
+                AssertEqual("stages_uid", archivedStages[0]["source_index"].AsString, "archived stage records source_index");
+                AssertEqual(true, archivedStages[0].Contains("archived_at"), "archived stage records archived_at");
+
+                List<Player> remainingDupPlayers = testPlayers.Find(p => p.PlayerData.Id == dupStageUid).ToList();
+                AssertEqual(1, remainingDupPlayers.Count, "players dedup leaves exactly 1 document for duplicate player_data.id");
+                AssertEqual(richerActivePlayer.Id, remainingDupPlayers[0].Id, "players dedup keeps the larger active player document");
+                AssertEqual(1L, testPlayers.CountDocuments(p => p.PlayerData.Id == distinctStageUid), "players dedup preserves non-duplicate player");
+
+                IMongoCollection<BsonDocument> playerBackup = isolatedDb.GetCollection<BsonDocument>("players_duplicates_backup");
+                List<BsonDocument> archivedPlayers = playerBackup.Find(FilterDefinition<BsonDocument>.Empty).ToList();
+                AssertEqual(1, archivedPlayers.Count, "players_duplicates_backup contains the archived duplicate");
+                AssertEqual(minimalDuplicatePlayer.Id, archivedPlayers[0]["_id"].AsObjectId, "archived player matches minimal duplicate _id");
+                AssertEqual("players_player_data_id", archivedPlayers[0]["source_index"].AsString, "archived player records source_index");
 
                 // 8b. Concurrent same-username registration: exactly 1 succeeds, the other throws ArgumentException.
                 string duplicateUser = $"concurrent-dup-{Guid.NewGuid():N}";

@@ -352,7 +352,7 @@ namespace AscNet.Common.Database
 
             try
             {
-                target.Indexes.CreateOne(model);
+                CreateUniqueIndexWithDedup(target, model, indexName);
             }
             catch (MongoCommandException ex) when (ex.Code is 85 or 86) // IndexOptionsConflict / IndexKeySpecsConflict
             {
@@ -370,25 +370,106 @@ namespace AscNet.Common.Database
                     // Another startup process already dropped the legacy non-unique index.
                 }
 
+                CreateUniqueIndexWithDedup(target, model, indexName);
+            }
+        }
+
+        private static void CreateUniqueIndexWithDedup<T>(IMongoCollection<T> target, CreateIndexModel<T> model, string indexName)
+        {
+            try
+            {
+                target.Indexes.CreateOne(model);
+            }
+            catch (MongoCommandException ex) when (ex.Code == 11000)
+            {
+                DeduplicateForUniqueIndex(target, model, indexName);
                 try
                 {
                     target.Indexes.CreateOne(model);
                 }
-                catch (MongoCommandException createEx) when (createEx.Code == 11000)
+                catch (MongoCommandException retryEx) when (retryEx.Code == 11000)
                 {
                     log.Error(
-                        $"Cannot upgrade index '{indexName}' on '{target.CollectionNamespace.CollectionName}' to unique because duplicate documents exist. Deduplicate the collection before starting AscNet.",
-                        createEx);
+                        $"Cannot create unique index '{indexName}' on '{target.CollectionNamespace.CollectionName}' after automatic deduplication.",
+                        retryEx);
                     throw;
                 }
             }
-            catch (MongoCommandException ex) when (ex.Code == 11000)
+        }
+
+        private static void DeduplicateForUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model, string indexName)
+        {
+            BsonDocument renderedKeys = model.Keys.Render(target.DocumentSerializer, target.Settings.SerializerRegistry);
+            string[] keyFields = renderedKeys.Names.ToArray();
+            if (keyFields.Length == 0)
+                throw new InvalidOperationException($"Unique index '{indexName}' has no key fields.");
+
+            string collectionName = target.CollectionNamespace.CollectionName;
+            string backupCollectionName = $"{collectionName}_duplicates_backup";
+            IMongoCollection<BsonDocument> rawCollection = target.Database.GetCollection<BsonDocument>(collectionName);
+            IMongoCollection<BsonDocument> backupCollection = target.Database.GetCollection<BsonDocument>(backupCollectionName);
+
+            List<BsonDocument> allDocs = rawCollection.Find(FilterDefinition<BsonDocument>.Empty).ToList();
+            int archivedCount = 0;
+
+            foreach (IGrouping<BsonArray, BsonDocument> group in allDocs.GroupBy(doc => ExtractIndexKey(doc, keyFields)))
             {
-                log.Error(
-                    $"Cannot create unique index '{indexName}' on '{target.CollectionNamespace.CollectionName}' because duplicate documents exist. Deduplicate the collection before starting AscNet.",
-                    ex);
-                throw;
+                List<BsonDocument> docs = group.ToList();
+                if (docs.Count <= 1)
+                    continue;
+
+                // Keep the largest document (active save) and break ties by oldest _id.
+                List<BsonDocument> duplicates = docs
+                    .Select(doc => (Doc: doc, Size: doc.ToBson().Length, Id: doc.GetValue("_id", BsonNull.Value)))
+                    .OrderByDescending(entry => entry.Size)
+                    .ThenBy(entry => entry.Id)
+                    .Skip(1)
+                    .Select(entry => entry.Doc)
+                    .ToList();
+
+                foreach (BsonDocument duplicate in duplicates)
+                {
+                    if (!duplicate.TryGetValue("_id", out BsonValue? duplicateId))
+                        continue;
+
+                    BsonDocument backupDoc = (BsonDocument)duplicate.DeepClone();
+                    backupDoc["archived_at"] = DateTime.UtcNow;
+                    backupDoc["source_index"] = indexName;
+
+                    FilterDefinition<BsonDocument> idFilter = Builders<BsonDocument>.Filter.Eq("_id", duplicateId);
+                    backupCollection.ReplaceOne(idFilter, backupDoc, new ReplaceOptions { IsUpsert = true });
+                    rawCollection.DeleteOne(idFilter);
+                    archivedCount++;
+                }
             }
+
+            log.Warn(
+                $"Archived and removed {archivedCount} duplicate document(s) from '{collectionName}' while upgrading unique index '{indexName}' (backup collection: '{backupCollectionName}').");
+        }
+
+        private static BsonArray ExtractIndexKey(BsonDocument document, string[] keyFields)
+        {
+            BsonArray key = new(keyFields.Length);
+            foreach (string field in keyFields)
+            {
+                BsonValue value = GetBsonPathValue(document, field);
+                if (value.IsInt32)
+                    value = new BsonInt64(value.AsInt32);
+                key.Add(value);
+            }
+            return key;
+        }
+
+        private static BsonValue GetBsonPathValue(BsonDocument document, string fieldPath)
+        {
+            BsonValue current = document;
+            foreach (string segment in fieldPath.Split('.'))
+            {
+                if (current is not BsonDocument currentDoc || !currentDoc.TryGetValue(segment, out BsonValue? next))
+                    return BsonNull.Value;
+                current = next;
+            }
+            return current;
         }
 
         public static Player FromPlayerId(long id)
