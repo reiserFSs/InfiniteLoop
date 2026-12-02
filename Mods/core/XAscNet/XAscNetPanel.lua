@@ -290,6 +290,21 @@ function XAscNetPanel.New(opts)
     function Panel.IsOpen()
         return root ~= nil and (not handle or window.activeSelf)
     end
+    function Panel.ShowHandle()
+        if not opts.edgeLabel then return false end
+        if not root then
+            local ok = pcall(create)
+            if not ok then
+                if root then U.Object.Destroy(root) end
+                root, window, handle, current, top, building, status = nil, nil, nil, nil, nil, nil, nil
+                return false
+            end
+        end
+        root:SetActive(true)
+        window:SetActive(false)
+        handle:SetActive(true)
+        return true
+    end
     function Panel.Close()
         if not root then return end
         if handle then

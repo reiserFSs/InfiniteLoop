@@ -4,6 +4,8 @@ local XAscNetSubMenu = require("XAscNet/XAscNetSubMenu")
 local labels = require("XAscNet/XAscNetGmLabels")
 local U = CS.UnityEngine
 local watching = false
+local bezelReady = false
+local bezelFrames = 0
 local init
 local function translate(value)
     return labels[value] or value
@@ -54,6 +56,17 @@ function Panel.StartWatcher(callback)
     end
     watching = true
     local function poll()
+        if not bezelReady then
+            if Panel.IsOpen() then
+                bezelReady = true
+            else
+                bezelFrames = bezelFrames + 1
+                if bezelFrames >= 60 then
+                    bezelFrames = 0
+                    bezelReady = Panel.ShowHandle()
+                end
+            end
+        end
         local input, key = U.Input, U.KeyCode
         if input.GetKeyDown(key.D) and (input.GetKey(key.LeftControl) or input.GetKey(key.RightControl))
             and (input.GetKey(key.LeftShift) or input.GetKey(key.RightShift)) then Panel.Toggle() end
