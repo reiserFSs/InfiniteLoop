@@ -19,6 +19,10 @@ class GmBezelTests(unittest.TestCase):
         self.assertIn('edge = "right"', gm)
         self.assertIn("Panel.ShowHandle()", gm)
 
+    def test_gm_diff_hides_unavailable_svn_reload(self):
+        patch = (ROOT / "Mods/gm-menu/XManager/XGmTestManager.diff").read_text(encoding="utf-8")
+        self.assertIn('type(CS.XDebugManager.ReloadLuaTable) == "function"', patch)
+
 
 if __name__ == "__main__":
     unittest.main()
