@@ -25,5 +25,6 @@ Copy-Item -LiteralPath (Join-Path $launcher 'app/build/outputs/apk/debug/app-deb
 $setup = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup.sh')).Replace("`r`n", "`n")
 [IO.File]::WriteAllText((Join-Path $out 'setup.sh'), $setup, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $out
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'runtime') -Destination (Join-Path $out 'runtime') -Recurse
 Get-FileHash -LiteralPath (Join-Path $out 'server-arm64.tar.gz'), (Join-Path $out 'Infinite-Loop.apk') -Algorithm SHA256
 Write-Output "Temporary publish directory: $stage"

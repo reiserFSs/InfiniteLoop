@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 listening() { timeout 1 bash -c ': </dev/tcp/127.0.0.1/$1' _ "$1" 2>/dev/null; }
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 
 guest_install() {
     local payload=$1
@@ -131,6 +132,8 @@ case ${1:-} in
         [[ $# == 2 && -f $2 ]] || die 'Usage: bash setup.sh install <server-arm64.tar.gz>'
         [[ $(uname -m) == aarch64 ]] || die 'Install requires an ARM64 device.'
         command -v pkg >/dev/null || die 'Run this in Termux.'
+        [[ -f $script_dir/runtime/modctl.py && -f $script_dir/runtime/rish/rish \
+            && -f $script_dir/runtime/rish/rish_shizuku.dex ]] || die 'Android runtime files are missing.'
         command -v proot-distro >/dev/null || pkg install -y proot-distro
         if ! proot-distro login "$distro" -- /usr/bin/true 2>/dev/null; then
             proot-distro install ubuntu:24.04 --name "$distro"
@@ -140,6 +143,11 @@ case ${1:-} in
             -- /bin/bash -s -- --guest install /tmp/server-arm64.tar.gz < "$0"
         mkdir -p "$control"
         install -m 0700 "$0" "$termux_dir/setup.sh"
+        mkdir -p "$termux_dir/runtime" "$termux_dir/rish"
+        install -m 0700 "$script_dir/runtime/modctl.py" "$termux_dir/runtime/modctl.py"
+        install -m 0700 "$script_dir/runtime/rish/rish" "$termux_dir/rish/rish"
+        install -m 0600 "$script_dir/runtime/rish/rish_shizuku.dex" "$termux_dir/rish/rish_shizuku.dex"
+        install -m 0600 "$script_dir/runtime/rish/LICENSE" "$termux_dir/rish/LICENSE"
         ;;
     start)
         command -v proot-distro >/dev/null || die 'Run install first.'
@@ -163,5 +171,11 @@ case ${1:-} in
         done
         exit "$failed"
         ;;
-    *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status}' ;;
+    mod-probe)
+        [[ $# == 2 ]] || die 'Usage: bash setup.sh mod-probe <package>'
+        mkdir -p /sdcard/Download/InfiniteLoop
+        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+            probe --package "$2" | tee /sdcard/Download/InfiniteLoop/mod-probe.log
+        ;;
+    *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status|mod-probe <package>}' ;;
 esac
