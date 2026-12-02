@@ -58,10 +58,11 @@ namespace AscNet.Common.Util
                     return (List<T>)cached;
 
                 List<T> result = new();
+                string? path = null;
 
                 try
                 {
-                    string path = JsonSnapshot.ResolvePath(T.File);
+                    path = JsonSnapshot.ResolvePath(T.File);
                     ReadRows(path, result);
                     c.Debug($"{typeof(T).Name} Loaded From {path}");
 
@@ -69,7 +70,7 @@ namespace AscNet.Common.Util
                 }
                 catch (Exception ex)
                 {
-                    c.Error($"An error occurred: {ex.Message}");
+                    c.Error($"Failed to load {typeof(T).Name} from '{path ?? T.File}': {ex.GetType().Name}: {ex.Message}");
                 }
 
                 return result;
