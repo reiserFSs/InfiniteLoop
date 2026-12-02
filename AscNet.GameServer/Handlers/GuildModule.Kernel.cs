@@ -56,9 +56,11 @@ internal sealed class GuildMutation
         Inventory inventory = uid == ActorSession.player.PlayerData.Id ? ActorSession.inventory :
             Server.Instance.SessionFromUID(uid)?.inventory ?? Inventory.collection.Find(value => value.Uid == uid).FirstOrDefault()
             ?? throw new ServerCodeException("Guild inventory missing", 20063033);
-        return checked(inventory.Items.Where(item => item.Id == itemId).Sum(item => (long)item.Count)
+        bool same(int id) => Inventory.IsBlackCard(itemId) ? Inventory.IsBlackCard(id) : id == itemId;
+        return checked(inventory.SpendableCount(itemId)
             + Participants[uid].Grants.Where(grant => !inventory.AppliedRewardClaims.Contains(grant.ClaimKey))
-                .Sum(grant => grant.Goods.Where(goods => goods.TemplateId == itemId).Sum(goods => (long)goods.Count) - grant.Costs.GetValueOrDefault(itemId)));
+                .Sum(grant => grant.Goods.Where(goods => same(goods.TemplateId)).Sum(goods => (long)goods.Count)
+                    - grant.Costs.Where(cost => same(cost.Key)).Sum(cost => (long)cost.Value)));
     }
     public void AddCost(long uid, int itemId, int count)
     {
@@ -322,9 +324,10 @@ internal partial class GuildModule
                 || Stage.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() is null)
                 throw new ServerCodeException("Guild participant documents missing", 20063033);
             foreach (IGrouping<int, KeyValuePair<int, int>> costs in participant.Grants
-                .Where(grant => !inventory.AppliedRewardClaims.Contains(grant.ClaimKey)).SelectMany(grant => grant.Costs).GroupBy(cost => cost.Key))
+                .Where(grant => !inventory.AppliedRewardClaims.Contains(grant.ClaimKey)).SelectMany(grant => grant.Costs)
+                .GroupBy(cost => Inventory.IsBlackCard(cost.Key) ? Inventory.FreeGem : cost.Key))
                 Require(costs.All(cost => cost.Value > 0 && Inventory.IsValidClientItemId(cost.Key))
-                    && costs.Sum(cost => (long)cost.Value) <= (inventory.Items.FirstOrDefault(item => item.Id == costs.Key)?.Count ?? 0), 20063018);
+                    && costs.Sum(cost => (long)cost.Value) <= inventory.SpendableCount(costs.Key), 20063018);
         }
         current.PendingOperation = new() { Id = mutation.OperationId, ActorId = mutation.ActorSession.player.PlayerData.Id,
             RequestId = requestId, RequestKey = key, ResponseName = responseName, ResponseBody = responseBody,

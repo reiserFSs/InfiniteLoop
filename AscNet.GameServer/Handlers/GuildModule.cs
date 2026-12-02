@@ -168,7 +168,7 @@ internal partial class GuildModule
             guild.SaveChecked();
         }
         Require(session.inventory.AppliedRewardClaims.Contains(claimKey)
-            || guild.CreationCosts.All(cost => (session.inventory.Items.FirstOrDefault(item => item.Id == cost.Key)?.Count ?? 0) >= cost.Value), 20063018);
+            || guild.CreationCosts.All(cost => session.inventory.SpendableCount(cost.Key) >= cost.Value), 20063018);
         GuildMutation mutation = new(session, guild);
         mutation.Guild.Active = true;
         mutation.Guild.CreationReserved = false;
@@ -229,7 +229,7 @@ internal partial class GuildModule
                         GuildCreateTable rule = TableReaderV2.Parse<GuildCreateTable>().Single();
                         Require(ConditionSatisfied(session, rule.ConditionIds, []), 20063324);
                         Dictionary<int, int> costs = CreationCosts();
-                        Require(costs.All(cost => (session.inventory.Items.FirstOrDefault(item => item.Id == cost.Key)?.Count ?? 0) >= cost.Value), 20063018);
+                        Require(costs.All(cost => session.inventory.SpendableCount(cost.Key) >= cost.Value), 20063018);
                         GuildLevelTable initial = TableReaderV2.Parse<GuildLevelTable>().MinBy(row => row.Level)!;
                         guild = Guild.ReserveCreation(new Guild
                         {
