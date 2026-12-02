@@ -14,6 +14,7 @@ PACKAGES = {
     "com.kurogame.punishing.grayraven.kr",
     "com.kurogame.haru.kuro",
 }
+STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix"
 
 
 def target_root(package_name: str) -> str:
@@ -31,6 +32,29 @@ def probe_script(package_name: str) -> str:
         f"printf '%s\\n' ascnet-shizuku > '{marker}'; "
         f"cat '{marker}'; "
         f"rm -f '{marker}'"
+    )
+
+
+def install_script(package_name: str) -> str:
+    root = target_root(package_name)
+    backup = root + ".ascnet-backup"
+    return (
+        "set -eu; "
+        f"test -d '{STAGING}'; "
+        f"rm -rf '{backup}'; "
+        f"if [ -d '{root}' ]; then mv '{root}' '{backup}'; fi; "
+        f"mkdir -p '{root}'; "
+        f"cp -R '{STAGING}/.' '{root}/'"
+    )
+
+
+def remove_script(package_name: str) -> str:
+    root = target_root(package_name)
+    backup = root + ".ascnet-backup"
+    return (
+        "set -eu; "
+        f"rm -rf '{root}'; "
+        f"if [ -d '{backup}' ]; then mv '{backup}' '{root}'; fi"
     )
 
 
@@ -59,12 +83,24 @@ def main() -> int:
     subcommands = parser.add_subparsers(dest="command", required=True)
     probe = subcommands.add_parser("probe")
     probe.add_argument("--package", required=True)
+    install = subcommands.add_parser("install")
+    install.add_argument("--package", required=True)
+    remove = subcommands.add_parser("remove")
+    remove.add_argument("--package", required=True)
     args = parser.parse_args()
 
     try:
         if args.command == "probe":
             output = RishClient(args.rish).run(probe_script(args.package))
             print(json.dumps({"ok": True, "package": args.package, "output": output}))
+            return 0
+        if args.command == "install":
+            RishClient(args.rish).run(install_script(args.package))
+            print(json.dumps({"ok": True, "package": args.package, "installed": True}))
+            return 0
+        if args.command == "remove":
+            RishClient(args.rish).run(remove_script(args.package))
+            print(json.dumps({"ok": True, "package": args.package, "installed": False}))
             return 0
     except (OSError, RuntimeError, ValueError) as error:
         print(json.dumps({"ok": False, "error": str(error)}))
