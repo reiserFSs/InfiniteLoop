@@ -195,17 +195,28 @@ internal static class StrongholdModule
                 (long)Rows<StrongholdActivityTable>().Max(row => row.Id) + 1) + skippedCycles));
 
             // Stage settlement, mail, and the new cycle together; a failed save leaves the session unchanged.
-            Player staged = BsonSerializer.Deserialize<Player>(p.ToBson());
-            Normalize(staged.Stronghold);
-            SettleExpiredCycle(staged, timestamp);
-            StartCycle(staged.Stronghold, nextId, nextBegin, level, nextActivity);
-            staged.Stronghold.RewardIds.Sort();
-            staged.Stronghold.ClaimedRewardIds.Sort();
-            EnsureGroups(staged, level);
-            staged.SaveChecked();
-            p.Stronghold = staged.Stronghold;
-            p.Mails = staged.Mails;
-            p.MailExpireIds = staged.MailExpireIds;
+            StrongholdState originalStronghold = p.Stronghold;
+            List<PlayerMail> originalMails = p.Mails;
+            StrongholdState stagedStronghold = BsonSerializer.Deserialize<StrongholdState>(originalStronghold.ToBson());
+            List<PlayerMail> stagedMails = [..originalMails];
+            try
+            {
+                p.Stronghold = stagedStronghold;
+                p.Mails = stagedMails;
+                Normalize(p.Stronghold);
+                SettleExpiredCycle(p, timestamp);
+                StartCycle(p.Stronghold, nextId, nextBegin, level, nextActivity);
+                p.Stronghold.RewardIds.Sort();
+                p.Stronghold.ClaimedRewardIds.Sort();
+                EnsureGroups(p, level);
+                p.SaveChecked();
+            }
+            catch
+            {
+                p.Stronghold = originalStronghold;
+                p.Mails = originalMails;
+                throw;
+            }
             return;
         }
 
@@ -255,6 +266,8 @@ internal static class StrongholdModule
         long clock = Math.Min(now.ToUnixTimeSeconds(), begin + activity.OneCycleSeconds);
         if (clock < begin) return false;
         long period = GuildModule.DailyPeriod(DateTimeOffset.FromUnixTimeSeconds(clock));
+        if (p.Stronghold.SettledPeriod > 0 && p.Stronghold.SettledPeriod >= period)
+            return false;
         int totalDay = (int)Math.Ceiling(activity.FightContinueSeconds / 86400d);
 
         StrongholdState x = BsonSerializer.Deserialize<StrongholdState>(p.Stronghold.ToBson());

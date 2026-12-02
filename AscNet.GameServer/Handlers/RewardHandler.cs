@@ -193,6 +193,11 @@ namespace AscNet.GameServer.Handlers
             TableReaderV2.Parse<ChatBoardTable>().ToDictionary(row => row.Id));
         private static readonly Lazy<Dictionary<int, ConditionTable>> ScoreTitleConditions = new(() =>
             TableReaderV2.Parse<ConditionTable>().Where(row => row.Type == 15103).ToDictionary(row => row.Id));
+        private static readonly Lazy<HashSet<int>> WeaponFashionItemIds = new(() =>
+            TableReaderV2.Parse<ItemTable>()
+                .Where(item => TryResolveWeaponFashionReward(item, out _))
+                .Select(item => item.Id)
+                .ToHashSet());
         private static readonly Lazy<IReadOnlyDictionary<int, IReadOnlyList<RewardGoodsTable>>> RewardGoodsByRewardId = new(() =>
         {
             Dictionary<int, List<RewardGoodsTable>> goodsByRewardId = [];
@@ -287,31 +292,133 @@ namespace AscNet.GameServer.Handlers
 
             Inventory originalInventory = session.inventory;
             Character originalCharacter = session.character;
-            List<HeadPortraitList> originalHeadPortraits = session.player.HeadPortraits
-                .Select(head => new HeadPortraitList
+            originalInventory.AppliedRewardClaims ??= [];
+            originalCharacter.AppliedRewardClaims ??= [];
+
+            bool hasCosts = false;
+            bool hasItems = false;
+            bool hasCharacters = false;
+            bool hasEquips = false;
+            bool hasFashions = false;
+            bool hasWeaponFashions = false;
+            bool hasFashionColors = false;
+            bool hasPartners = false;
+            bool hasScoreTitles = false;
+            bool hasChatEmojis = false;
+            bool hasNameplates = false;
+            bool hasHeadPortraits = false;
+            bool hasBackgrounds = false;
+            bool hasFurniture = false;
+            bool hasDrawTickets = false;
+            bool hasSkyTower = false;
+            bool hasChatBoards = false;
+            bool hasDropHandler = false;
+            bool allInventoryClaimed = true;
+            bool allCharacterClaimed = true;
+
+            foreach (RewardGrant grant in grants)
+            {
+                if (allInventoryClaimed && !originalInventory.AppliedRewardClaims.Contains(grant.ClaimKey, StringComparer.Ordinal))
+                    allInventoryClaimed = false;
+                if (allCharacterClaimed && !originalCharacter.AppliedRewardClaims.Contains(grant.ClaimKey, StringComparer.Ordinal))
+                    allCharacterClaimed = false;
+                if (grant.Costs is { Count: > 0 })
+                    hasCosts = true;
+                foreach (RewardGoodsTable goods in grant.Goods)
                 {
-                    Id = head.Id,
-                    LeftCount = head.LeftCount,
-                    BeginTime = head.BeginTime
-                })
-                .ToList();
-            List<int> originalGatherRewards = session.player.GatherRewards.ToList();
-            List<int>? originalBackgrounds = session.player.OwnedBackgroundIds?.ToList();
+                    switch (GetRewardType(goods))
+                    {
+                        case RewardType.Item:
+                            hasItems = true;
+                            if (WeaponFashionItemIds.Value.Contains(goods.TemplateId))
+                                hasWeaponFashions = true;
+                            else if (DropsHandlerFactory.GetDropHandler(goods.TemplateId) is not null)
+                                hasDropHandler = true;
+                            break;
+                        case RewardType.Character:
+                            hasCharacters = true;
+                            hasItems = true;
+                            hasEquips = true;
+                            hasFashions = true;
+                            break;
+                        case RewardType.Equip:
+                            hasEquips = true;
+                            break;
+                        case RewardType.Fashion:
+                            hasFashions = true;
+                            hasHeadPortraits = true;
+                            break;
+                        case RewardType.WeaponFashion:
+                            hasWeaponFashions = true;
+                            break;
+                        case RewardType.FashionColor:
+                            hasFashionColors = true;
+                            break;
+                        case RewardType.Partner:
+                            hasPartners = true;
+                            break;
+                        case RewardType.Collection:
+                            hasScoreTitles = true;
+                            break;
+                        case RewardType.ChatEmoji:
+                            hasChatEmojis = true;
+                            hasItems = true;
+                            break;
+                        case RewardType.Nameplate:
+                            hasNameplates = true;
+                            break;
+                        case RewardType.HeadPortrait:
+                            hasHeadPortraits = true;
+                            break;
+                        case RewardType.Background:
+                            hasBackgrounds = true;
+                            break;
+                        case RewardType.Furniture:
+                            hasFurniture = true;
+                            break;
+                        case RewardType.DrawTicket:
+                            hasDrawTickets = true;
+                            break;
+                        case RewardType.SkyTower:
+                            hasSkyTower = true;
+                            break;
+                        case RewardType.ChatBoard:
+                            hasChatBoards = true;
+                            break;
+                    }
+                }
+            }
+
+            if (hasDropHandler)
+            {
+                hasCharacters = hasEquips = hasFashions = hasWeaponFashions = hasFashionColors =
+                    hasPartners = hasScoreTitles = hasChatEmojis = hasNameplates = hasHeadPortraits =
+                    hasBackgrounds = hasFurniture = hasDrawTickets = hasSkyTower = hasChatBoards = true;
+            }
+
+            List<HeadPortraitList>? originalHeadPortraits = hasHeadPortraits
+                ? session.player.HeadPortraits
+                    .Select(head => new HeadPortraitList
+                    {
+                        Id = head.Id,
+                        LeftCount = head.LeftCount,
+                        BeginTime = head.BeginTime
+                    })
+                    .ToList()
+                : null;
+            List<int>? originalGatherRewards = hasCharacters ? session.player.GatherRewards.ToList() : null;
+            List<int>? originalBackgrounds = hasBackgrounds ? session.player.OwnedBackgroundIds?.ToList() : null;
             List<WheelchairManualGuideRewardReceipt> originalGuideReceipts = session.player.WheelchairManualGuideRewardReceipts;
-            PlayerDormState? originalDorm = grants.SelectMany(grant => grant.Goods)
-                .Any(goods => GetRewardType(goods) == RewardType.Furniture)
+            PlayerDormState? originalDorm = hasFurniture
                 ? BsonSerializer.Deserialize<PlayerDormState>(session.player.Dorm.ToBson())
                 : null;
-            PlayerDrawState? originalDrawState = grants.SelectMany(grant => grant.Goods)
-                .Any(goods => GetRewardType(goods) == RewardType.DrawTicket)
+            PlayerDrawState? originalDrawState = hasDrawTickets
                 ? BsonSerializer.Deserialize<PlayerDrawState>((session.player.DrawState ?? new PlayerDrawState()).ToBson())
                 : null;
-            SkyTowerState? originalSkyTower = grants.SelectMany(grant => grant.Goods)
-                .Any(goods => GetRewardType(goods) == RewardType.SkyTower)
+            SkyTowerState? originalSkyTower = hasSkyTower
                 ? BsonSerializer.Deserialize<SkyTowerState>(session.player.SkyTower.ToBson())
                 : null;
-            List<ChatBoardUnlockState>? originalChatBoards = grants.SelectMany(grant => grant.Goods)
-                .Any(goods => GetRewardType(goods) == RewardType.ChatBoard)
+            List<ChatBoardUnlockState>? originalChatBoards = hasChatBoards
                 ? session.player.UnlockedChatBoards
                     .Select(board => new ChatBoardUnlockState
                     {
@@ -325,13 +432,26 @@ namespace AscNet.GameServer.Handlers
                 ? null
                 : (session.player.ChatBoardRewardClaims ?? []).ToList();
 
-            Inventory stagedInventory =
-                BsonSerializer.Deserialize<Inventory>(originalInventory.ToBson());
-            Character stagedCharacter =
-                BsonSerializer.Deserialize<Character>(originalCharacter.ToBson());
-            stagedInventory.AppliedRewardClaims ??= [];
-            stagedInventory.RewardClaimTimes ??= new();
-            stagedCharacter.AppliedRewardClaims ??= [];
+            bool mayMutateItems = (!allInventoryClaimed || hasDropHandler) && (hasCosts || hasItems);
+            bool mayMutateEmojiPlans = hasChatEmojis || originalInventory.ChatEmojiRewardPlans is { Count: > 0 };
+            Inventory stagedInventory = CreateStagedInventory(originalInventory, mayMutateItems, mayMutateEmojiPlans);
+
+            bool cloneCharacterSubState = !allCharacterClaimed || hasDropHandler;
+            Character stagedCharacter = allCharacterClaimed && !hasNameplates && !hasDropHandler
+                ? originalCharacter
+                : CreateStagedCharacter(
+                    originalCharacter,
+                    cloneCharacters: cloneCharacterSubState && hasCharacters,
+                    cloneEquips: cloneCharacterSubState && hasEquips,
+                    cloneFashions: cloneCharacterSubState && hasFashions,
+                    cloneWeaponFashions: cloneCharacterSubState && hasWeaponFashions,
+                    cloneFashionColors: cloneCharacterSubState && hasFashionColors,
+                    clonePartners: cloneCharacterSubState && hasPartners,
+                    cloneScoreTitles: cloneCharacterSubState && hasScoreTitles,
+                    cloneChatEmojis: cloneCharacterSubState && hasChatEmojis,
+                    cloneNameplates: hasNameplates);
+
+            HashSet<int>? clonedItemIndices = null;
             session.inventory = stagedInventory;
             session.character = stagedCharacter;
 
@@ -370,6 +490,7 @@ namespace AscNet.GameServer.Handlers
                             {
                                 if (stagedInventory.SpendableCount(itemId) < count)
                                     throw new InvalidOperationException($"Insufficient item {itemId} for reward claim {grant.ClaimKey}.");
+                                EnsureStagedItemCloned(stagedInventory, itemId, blackCardFamily: true, ref clonedItemIndices);
                                 foreach (Item changed in stagedInventory.Spend(itemId, count))
                                     if (grantResult.ItemData.ItemDataList.All(entry => entry.Id != changed.Id))
                                         grantResult.ItemData.ItemDataList.Add(changed);
@@ -463,6 +584,14 @@ namespace AscNet.GameServer.Handlers
                         && !stagedCharacter.Nameplates.Any(value =>
                             Character.GetNameplateConfig(value.Id)?.Group == Character.GetNameplateConfig(reward.Id)?.Group));
                     characterDirty |= missingNameplates;
+                    if (!inventoryClaimed)
+                    {
+                        foreach (Reward reward in resolved)
+                        {
+                            if (reward.Type == RewardType.Item)
+                                EnsureStagedItemCloned(stagedInventory, reward.Id, blackCardFamily: false, ref clonedItemIndices);
+                        }
+                    }
                     ApplyResolvedRewards(
                         resolved.Where(reward =>
                             (!inventoryClaimed && IsInventoryDocumentReward(reward))
@@ -531,8 +660,8 @@ namespace AscNet.GameServer.Handlers
                     || result.GatherRewardIds.Count > 0
                     || result.DrawTicketChanged
                     || result.SkyTowerChanged
-                    || session.player.HeadPortraits.Count != originalHeadPortraits.Count
-                    || (session.player.OwnedBackgroundIds?.Count ?? 0) != (originalBackgrounds?.Count ?? 0)
+                    || (originalHeadPortraits is not null && session.player.HeadPortraits.Count != originalHeadPortraits.Count)
+                    || (hasBackgrounds && (session.player.OwnedBackgroundIds?.Count ?? 0) != (originalBackgrounds?.Count ?? 0))
                     || !ReferenceEquals(session.player.WheelchairManualGuideRewardReceipts, originalGuideReceipts);
                 if (playerDirty)
                 {
@@ -544,14 +673,15 @@ namespace AscNet.GameServer.Handlers
                 CopyInventory(originalInventory, stagedInventory);
                 result.ManualGuideChanged = grants.Any(grant => grant.EventCause.HasValue
                     && stagedInventory.RewardClaimTimes.ContainsKey(grant.ClaimKey));
-                CopyCharacter(originalCharacter, stagedCharacter);
+                if (!ReferenceEquals(originalCharacter, stagedCharacter))
+                    CopyCharacter(originalCharacter, stagedCharacter);
                 return result;
             }
             catch
             {
                 if (inventoryPersisted)
                     CopyInventory(originalInventory, stagedInventory);
-                if (characterPersisted)
+                if (characterPersisted && !ReferenceEquals(originalCharacter, stagedCharacter))
                     CopyCharacter(originalCharacter, stagedCharacter);
                 if (!playerPersisted)
                 {
@@ -562,8 +692,10 @@ namespace AscNet.GameServer.Handlers
                     Player? committed = originalChatBoards is not null && playerDirty
                         ? Player.TryFromPlayerId(session.player.PlayerData.Id)
                         : null;
-                    session.player.HeadPortraits = originalHeadPortraits;
-                    session.player.OwnedBackgroundIds = originalBackgrounds ?? [];
+                    if (originalHeadPortraits is not null)
+                        session.player.HeadPortraits = originalHeadPortraits;
+                    if (hasBackgrounds)
+                        session.player.OwnedBackgroundIds = originalBackgrounds ?? [];
                     if (originalChatBoards is not null)
                     {
                         if (committed is not null)
@@ -588,7 +720,8 @@ namespace AscNet.GameServer.Handlers
                             session.player.ChatBoardRewardClaims = originalChatBoardClaims ?? [];
                         }
                     }
-                    session.player.GatherRewards = originalGatherRewards;
+                    if (originalGatherRewards is not null)
+                        session.player.GatherRewards = originalGatherRewards;
                     if (originalDrawState is not null)
                         session.player.DrawState = originalDrawState;
                     if (originalSkyTower is not null)
@@ -829,6 +962,137 @@ namespace AscNet.GameServer.Handlers
         }
 
 
+        private static Inventory CreateStagedInventory(
+            Inventory original,
+            bool mayMutateItems,
+            bool mayMutateEmojiPlans)
+        {
+            return new Inventory
+            {
+                Id = original.Id,
+                Uid = original.Uid,
+                Items = mayMutateItems ? [..(original.Items ?? [])] : (original.Items ?? []),
+                AppliedRewardClaims = [..(original.AppliedRewardClaims ?? [])],
+                RewardClaimTimes = original.RewardClaimTimes is not null
+                    ? new Dictionary<string, long>(original.RewardClaimTimes)
+                    : new(),
+                SpentTotals = mayMutateItems
+                    ? new Dictionary<string, long>(original.SpentTotals ?? new())
+                    : (original.SpentTotals ?? new()),
+                ChatEmojiRewardPlans = mayMutateEmojiPlans
+                    ? new Dictionary<string, List<ChatEmojiRewardOutcome>>(original.ChatEmojiRewardPlans ?? [])
+                    : (original.ChatEmojiRewardPlans ?? []),
+                TransfiniteReceipts = original.TransfiniteReceipts ?? []
+            };
+        }
+
+        private static void EnsureStagedItemCloned(
+            Inventory staged,
+            int itemId,
+            bool blackCardFamily,
+            ref HashSet<int>? clonedIndices)
+        {
+            bool isBlackCard = blackCardFamily && Inventory.IsBlackCard(itemId);
+            List<Item> items = staged.Items;
+            for (int i = 0; i < items.Count; i++)
+            {
+                Item item = items[i];
+                if (isBlackCard ? Inventory.IsBlackCard(item.Id) : item.Id == itemId)
+                {
+                    clonedIndices ??= [];
+                    if (clonedIndices.Add(i))
+                        items[i] = CloneItem(item);
+                    if (!blackCardFamily)
+                        break;
+                }
+            }
+        }
+
+        private static Item CloneItem(Item item) => new()
+        {
+            Id = item.Id,
+            Count = item.Count,
+            BuyTimes = item.BuyTimes,
+            TotalBuyTimes = item.TotalBuyTimes,
+            LastBuyTime = item.LastBuyTime,
+            RefreshTime = item.RefreshTime,
+            CreateTime = item.CreateTime
+        };
+
+        private static Character CreateStagedCharacter(
+            Character original,
+            bool cloneCharacters,
+            bool cloneEquips,
+            bool cloneFashions,
+            bool cloneWeaponFashions,
+            bool cloneFashionColors,
+            bool clonePartners,
+            bool cloneScoreTitles,
+            bool cloneChatEmojis,
+            bool cloneNameplates)
+        {
+            return new Character
+            {
+                Id = original.Id,
+                Uid = original.Uid,
+                Characters = cloneCharacters ? [..(original.Characters ?? [])] : (original.Characters ?? []),
+                Equips = cloneEquips ? [..(original.Equips ?? [])] : (original.Equips ?? []),
+                Fashions = cloneFashions
+                    ? (original.Fashions ?? []).Select(f => new FashionList
+                    {
+                        Id = f.Id,
+                        IsLock = f.IsLock,
+                        IsRandom = f.IsRandom,
+                        WeaponFashionId = f.WeaponFashionId,
+                        ColorId = f.ColorId
+                    }).ToList()
+                    : (original.Fashions ?? []),
+                WeaponFashions = cloneWeaponFashions
+                    ? (original.WeaponFashions ?? []).Select(wf => new WeaponFashionData
+                    {
+                        Id = wf.Id,
+                        ExpireTime = wf.ExpireTime,
+                        UseCharacterList = wf.UseCharacterList
+                    }).ToList()
+                    : (original.WeaponFashions ?? []),
+                Partners = clonePartners ? [..(original.Partners ?? [])] : (original.Partners ?? []),
+                AppliedRewardClaims = [..(original.AppliedRewardClaims ?? [])],
+                FashionColors = cloneFashionColors
+                    ? (original.FashionColors ?? []).ToDictionary(kv => kv.Key, kv => new List<int>(kv.Value))
+                    : (original.FashionColors ?? []),
+                ScoreTitles = cloneScoreTitles
+                    ? (original.ScoreTitles ?? []).Select(t => new NotifyScoreTitleData.NotifyScoreTitleDataTitleInfo
+                    {
+                        Id = t.Id,
+                        Quality = t.Quality,
+                        Score = t.Score,
+                        Time = t.Time,
+                        WallId = t.WallId,
+                        ExpandInfo = t.ExpandInfo
+                    }).ToList()
+                    : (original.ScoreTitles ?? []),
+                ChatEmojis = cloneChatEmojis
+                    ? (original.ChatEmojis ?? []).Select(e => new OwnedChatEmoji
+                    {
+                        Id = e.Id,
+                        EndTime = e.EndTime
+                    }).ToList()
+                    : (original.ChatEmojis ?? []),
+                Nameplates = cloneNameplates
+                    ? (original.Nameplates ?? []).Select(n => new NameplateData
+                    {
+                        Id = n.Id,
+                        Exp = n.Exp,
+                        EndTime = n.EndTime,
+                        GetTime = n.GetTime
+                    }).ToList()
+                    : (original.Nameplates ?? []),
+                CurrentWearNameplate = original.CurrentWearNameplate,
+                TeamRecommendTargets = original.TeamRecommendTargets ?? [],
+                TeamRecommendFinishEvents = original.TeamRecommendFinishEvents ?? []
+            };
+        }
+
         private static void CopyInventory(Inventory target, Inventory source)
         {
             target.Id = source.Id;
@@ -836,6 +1100,7 @@ namespace AscNet.GameServer.Handlers
             target.Items = source.Items;
             target.AppliedRewardClaims = source.AppliedRewardClaims;
             target.RewardClaimTimes = source.RewardClaimTimes;
+            target.SpentTotals = source.SpentTotals;
             target.ChatEmojiRewardPlans = source.ChatEmojiRewardPlans;
         }
 
