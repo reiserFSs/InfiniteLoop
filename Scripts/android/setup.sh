@@ -177,5 +177,12 @@ case ${1:-} in
         python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
             probe --package "$2" | tee /sdcard/Download/InfiniteLoop/mod-probe.log
         ;;
-    *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status|mod-probe <package>}' ;;
+    mod-install|mod-remove)
+        [[ $# == 2 ]] || die "Usage: bash setup.sh ${1} <package>"
+        mkdir -p /sdcard/Download/InfiniteLoop
+        action=${1#mod-}
+        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+            "$action" --package "$2" | tee "/sdcard/Download/InfiniteLoop/${1}.log"
+        ;;
+    *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status|mod-probe|mod-install|mod-remove <package>}' ;;
 esac
