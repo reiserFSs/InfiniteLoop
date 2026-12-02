@@ -50,7 +50,7 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         curl.write_text(FAKE_CURL, encoding="utf-8")
         curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
 
-    def publish(self, sums_hash=None, with_sums=True, files=("setup.sh", "server-arm64.tar.gz")):
+    def publish(self, sums_hash=None, with_sums=True, files=("setup.sh", "server-arm64.tar.gz"), newline="\n"):
         archive = self.release / ARCHIVE
         with zipfile.ZipFile(archive, "w") as bundle:
             if "setup.sh" in files:
@@ -59,8 +59,8 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
                 bundle.writestr("server-arm64.tar.gz", "archive")
         digest = sums_hash or hashlib.sha256(archive.read_bytes()).hexdigest()
         if with_sums:
-            (self.release / "SHA256SUMS").write_text(
-                f"{'f' * 64}  Infinite-Loop.apk\n{digest.upper()}  {ARCHIVE}\n", encoding="utf-8")
+            (self.release / "SHA256SUMS").write_bytes(
+                f"{'f' * 64}  Infinite-Loop.apk{newline}{digest.upper()}  {ARCHIVE}{newline}".encode("utf-8"))
 
     def run_script(self, repo=REPO, tag=TAG):
         environment = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", HOME=str(self.home),
@@ -82,6 +82,13 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         self.assertEqual("install", ran[0])
         self.assertTrue(ran[1].endswith("/package/server-arm64.tar.gz"))
         self.assertFalse((self.home / ".cache/infinite-loop-update").exists(), "work folder is cleaned up")
+
+    def test_a_windows_made_manifest_with_crlf_line_ends_is_read(self):
+        # pack.ps1 writes SHA256SUMS with the platform newline, which is CRLF when the release is built on Windows.
+        self.publish(newline="\r\n")
+        result = self.run_script()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(self.marker.exists())
 
     def test_checksum_mismatch_installs_nothing(self):
         self.publish(sums_hash="0" * 64)

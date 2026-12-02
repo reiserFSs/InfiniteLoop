@@ -18,6 +18,16 @@ When a newer launcher is published, a banner appears and **Download and install*
 
 To update the runtime (the server), tap **Update Runtime**. The app asks Termux to download `Infinite-Loop-Android.zip` from the release `android-v<installed versionName>` (the runtime always matches the installed app), checks it against that release's `SHA256SUMS`, and runs `setup.sh install` from it. Termux needs internet access, and the release must have `Infinite-Loop-Android.zip` and `SHA256SUMS` attached. The app reuses the single `infinite-loop` environment, preserves the database and custom MODs, and restarts the server. Install the new APK first (the banner does this), then tap **Update Runtime**.
 
+## Publishing a release
+
+Releases are built by the **Android release** workflow (Actions tab, *Run workflow*), which signs the APK, tags the release `android-v<version>` and attaches `Infinite-Loop.apk`, `SHA256SUMS` and `Infinite-Loop-Android.zip`. The app's updater only offers releases with that tag and those assets.
+
+1. Raise `versionName` and `versionCode` in `launcher/app/build.gradle.kts`, commit, and merge to the default branch.
+2. Once, add these repository secrets: `ASCNET_KEYSTORE_BASE64` (the release keystore on one line: `base64 -w0 release.jks`, or `[Convert]::ToBase64String([IO.File]::ReadAllBytes("release.jks"))`), `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS` and `ASCNET_KEY_PASSWORD`. Use the same keystore as earlier releases, otherwise Android refuses to update installed copies.
+3. Run the workflow from the default branch with the same version. It stops if `versionName` differs, the tag exists, or a secret is missing.
+
+The built app updates from the repository that publishes it, so a fork or upstream needs no change to `gradle.properties`.
+
 ## Build
 
 Install .NET SDK, Android SDK 35, JDK 17+, and Gradle. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.

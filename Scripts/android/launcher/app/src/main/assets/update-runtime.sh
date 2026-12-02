@@ -24,7 +24,8 @@ fetch() {
 }
 
 fetch SHA256SUMS "$work/SHA256SUMS"
-expected=$(awk -v name="$archive" '$2 == name && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }' "$work/SHA256SUMS")
+# pack.ps1 writes SHA256SUMS on Windows with CRLF line ends: drop the CR or no file name would match.
+expected=$(tr -d '\r' < "$work/SHA256SUMS" | awk -v name="$archive" '$2 == name && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }')
 [[ -n $expected ]] || die "Release has no checksum for $archive."
 fetch "$archive" "$work/$archive"
 actual=$(sha256sum "$work/$archive" | awk '{ print tolower($1) }')
