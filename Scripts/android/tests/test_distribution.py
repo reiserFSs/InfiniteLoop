@@ -11,6 +11,8 @@ class DistributionTests(unittest.TestCase):
         self.assertIn('runtime/modctl.py', setup)
         self.assertIn('runtime/rish/rish_shizuku.dex', setup)
         self.assertIn('mod-probe)', setup)
+        self.assertIn('mod-install)', setup)
+        self.assertIn('mod-remove)', setup)
 
     def test_pack_includes_runtime(self):
         pack = (ANDROID / "pack.ps1").read_text(encoding="utf-8")
