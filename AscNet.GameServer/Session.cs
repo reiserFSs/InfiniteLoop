@@ -93,6 +93,33 @@ namespace AscNet.GameServer
         internal static object GetPlayerOperationLock(long playerId) =>
             PlayerOperationLocks.GetOrAdd(playerId, static _ => new object());
 
+        public bool TryExecuteLocked(Action action)
+        {
+            lock (Handlers.GuildModule.MembershipLock)
+            {
+                Player? currentPlayer = player;
+                if (currentPlayer is null || Volatile.Read(ref disconnectState) != 0)
+                    return false;
+
+                lock (GetPlayerOperationLock(currentPlayer.PlayerData.Id))
+                {
+                    if (Volatile.Read(ref disconnectState) != 0)
+                        return false;
+
+                    action();
+                    return true;
+                }
+            }
+        }
+
+        private static bool IsAllowedBeforeLogin(string? requestName) =>
+            requestName is "HandshakeRequest"
+                or "LoginRequest"
+                or "ReconnectRequest"
+                or "Ping"
+                or "EnterWorldChatRequest"
+                or "GetWorldChannelInfoRequest";
+
         private void InvokeRequestHandler(
             RequestPacketHandlerDelegate requestPacketHandler,
             Packet.Request request)
@@ -113,6 +140,20 @@ namespace AscNet.GameServer
             {
                 if (Volatile.Read(ref disconnectState) == 0)
                 {
+                    if (!IsAllowedBeforeLogin(request.Name))
+                    {
+                        log.Warn($"Rejected pre-login request: name={request.Name ?? string.Empty}, id={request.Id}");
+                        if (request.Name is { Length: > 0 and <= 128 } rejectedName
+                            && rejectedName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                        {
+                            string responseName = rejectedName.EndsWith("Request", StringComparison.Ordinal)
+                                ? rejectedName[..^7] + "Response"
+                                : rejectedName + "Response";
+                            SendResponse(responseName, MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 1 }), request.Id);
+                        }
+                        return;
+                    }
+
                     requestPacketHandler.Invoke(this, request);
                     if (player is not null && Volatile.Read(ref disconnectState) == 0)
                     {
@@ -254,9 +295,8 @@ namespace AscNet.GameServer
                             int packetLen = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(readbytes, 4));
                             if (packetLen < 1)
                             {
-                                prevBuf = 0;
-                                readbytes = 0;
-                                break;
+                                log.Error($"Invalid packet length {packetLen}");
+                                throw new InvalidDataException($"Invalid packet length {packetLen}");
                             }
 
                             if (packetLen > MaxReceivePacketLength)

@@ -54,7 +54,11 @@ namespace AscNet.SDKServer.Controllers
                         return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Command does not exists!" }));
                     }
 
-                    cmd.Execute();
+                    if (!session.TryExecuteLocked(cmd.Execute))
+                    {
+                        ctx.Response.StatusCode = 400;
+                        return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Player is offline!" }));
+                    }
                 }
                 catch (Exception ex)
                 {
