@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "runtime"))
 
-from modctl import RishClient, probe_script, target_root
+from modctl import RishClient, install_script, probe_script, remove_script, target_root
 
 
 class ModControlTests(unittest.TestCase):
@@ -46,6 +46,15 @@ class ModControlTests(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertEqual(args[0], [client.executable, "-c", "id"])
         self.assertEqual(kwargs["env"]["RISH_APPLICATION_ID"], "com.termux")
+
+    def test_install_and_remove_use_one_generation_backup(self):
+        package_name = "com.herogame.gplay.punishing.grayraven.jp"
+        install = install_script(package_name)
+        remove = remove_script(package_name)
+        self.assertIn("/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix", install)
+        self.assertIn("Matrix.ascnet-backup", install)
+        self.assertIn("Matrix.ascnet-backup", remove)
+        self.assertIn("mv", remove)
 
 
 if __name__ == "__main__":
