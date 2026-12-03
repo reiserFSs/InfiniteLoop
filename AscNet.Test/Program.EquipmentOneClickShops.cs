@@ -180,6 +180,8 @@ internal partial class Program
 
             Guild guild = new() { Id = guildId, Name = "Equipment test", LeaderId = leaderUid, Active = true, MemberIds = [leaderUid, uid] };
             Guild.collection.InsertOne(guild);
+            GuildModule.InvalidateMembershipCache(uid);
+            GuildModule.InvalidateMembershipCache(leaderUid);
             GetFixedShopListResponse memberPreload = ListShops(materialShopId, guildPersonalShopId);
             AssertEqual(0, memberPreload.Code, "Memory preload succeeds for a member");
             AssertIntegerList([materialShopId, guildPersonalShopId], memberPreload.ClientShopList.Select(shop => (long)shop.Id).ToArray(),

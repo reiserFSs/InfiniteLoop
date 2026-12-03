@@ -137,6 +137,8 @@ internal partial class Program
             guild.MemberIds = members.Select(h => h.Session.player.PlayerData.Id).ToList();
             guild.Normalize();
             Guild.collection.ReplaceOne(row => row.Id == guild.Id, guild);
+            foreach (long memberId in guild.MemberIds)
+                GuildModule.InvalidateMembershipCache(memberId);
             TrackGuild(guild.Id);
             return guild;
         }
@@ -156,6 +158,8 @@ internal partial class Program
             var ownedGuilds = Guild.collection.Find(Builders<Guild>.Filter.In(row => row.LeaderId, players)).ToList();
             guilds.UnionWith(ownedGuilds.Select(row => row.Id));
             Guild.collection.DeleteMany(Builders<Guild>.Filter.In(row => row.Id, guilds));
+            foreach (long uid in players)
+                GuildModule.InvalidateMembershipCache(uid);
             Player.collection.DeleteMany(Builders<Player>.Filter.In(row => row.PlayerData.Id, players));
             Inventory.collection.DeleteMany(Builders<Inventory>.Filter.In(row => row.Uid, players));
             Character.collection.DeleteMany(Builders<Character>.Filter.In(row => row.Uid, players));
