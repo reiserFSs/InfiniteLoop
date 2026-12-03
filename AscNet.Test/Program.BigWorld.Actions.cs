@@ -81,7 +81,7 @@ namespace AscNet.Test
             int lastSequence = (int)BwInt(((object?[])level[3]!)[4]);
 
             Dictionary<int, DlcQuestObjectiveTable> objectives = TableReaderV2.Parse<DlcQuestObjectiveTable>().ToDictionary(row => row.Id);
-            JArray Actions(int objectiveId, string list) => (JArray)JObject.Parse(objectives[objectiveId].Config)[list]!;
+            JArray Actions(int objectiveId, string list) => (JArray)JObject.Parse(objectives[objectiveId].Config!)[list]!;
 
             // ---- helpers over the session's outbound stream
             List<(string Label, byte[] Content, string Envelope)> inbox = [];

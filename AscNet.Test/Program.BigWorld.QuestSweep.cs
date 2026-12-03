@@ -624,7 +624,7 @@ namespace AscNet.Test
                         case BigWorldQuestRuntime.TypeCheckRim:
                             return SatisfyConditions(cfg);
                         case BigWorldQuestRuntime.TypeDramaPlayFinish:
-                            notes[cfg.Id] = $"drama {cfg.DramaName} {(dramasSeen.Contains(cfg.DramaName) ? "played, DramaFinish ignored" : "never requested by the server")}";
+                            notes[cfg.Id] = $"drama {cfg.DramaName} {(cfg.DramaName is not null && dramasSeen.Contains(cfg.DramaName) ? "played, DramaFinish ignored" : "never requested by the server")}";
                             return false;
                         case BigWorldQuestRuntime.TypeEnterLevel:
                         {
@@ -684,7 +684,7 @@ namespace AscNet.Test
                         case BigWorldQuestRuntime.TypeScanPlusSearch:
                             return Attempt(cfg.Id, "complete") <= 1 && X("RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = cfg.QuestId, ["ObjectiveId"] = cfg.Id })) == 0;
                         case BigWorldQuestRuntime.TypeUiClosed:
-                            return Attempt(cfg.Id, "ui") <= 1 && X("RpcUiClosedNotify", Pack(cfg.UiName, (cfg.IntParams ?? []).ToList())) == 0;
+                            return Attempt(cfg.Id, "ui") <= 1 && X("RpcUiClosedNotify", Pack(cfg.UiName ?? string.Empty, (cfg.IntParams ?? []).ToList())) == 0;
                         case BigWorldQuestRuntime.TypeTakePhoto:
                             if (I(cfg.CamParamId) > 0)
                             {

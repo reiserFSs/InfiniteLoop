@@ -130,7 +130,8 @@ namespace AscNet.Test
             EquipBreakThroughTable bt0 = breakthroughTables.First(bt => bt.EquipId == weaponTable.Id && bt.Times == 0);
 
             Character character = CreateDrawCompatibilityCharacter(playerId);
-            EquipData targetWeapon = character.AddEquip(checked((uint)weaponTable.Id));
+            EquipData targetWeapon = character.AddEquip(checked((uint)weaponTable.Id))
+                ?? throw new InvalidDataException($"Failed to add weapon {weaponTable.Id}.");
             targetWeapon.Level = 1;
             targetWeapon.Exp = 0;
             targetWeapon.Breakthrough = 0;

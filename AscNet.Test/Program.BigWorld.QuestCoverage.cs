@@ -281,8 +281,8 @@ namespace AscNet.Test
                     if (string.IsNullOrWhiteSpace(o.Config))
                         continue;
                     JObject config = JObject.Parse(o.Config);
-                    IEnumerable<JToken> lists = new[] { config["EnterActions"], config["ExitActions"] }.Where(t => t is not null)!
-                        .Concat((config["FixProcessors"] as JObject)?.Properties().SelectMany(p => p.Value.Select(fix => fix["Actions"])).Where(t => t is not null)! ?? []);
+                    IEnumerable<JToken> lists = new[] { config["EnterActions"], config["ExitActions"] }.OfType<JToken>()
+                        .Concat((config["FixProcessors"] as JObject)?.Properties().SelectMany(p => p.Value.Select(fix => fix["Actions"])).OfType<JToken>() ?? []);
                     foreach (JToken list in lists)
                         foreach (JToken action in list)
                             yield return (action.Value<int>("ActionType"), action["Params"]?.Value<string>("$type") ?? "", (JObject)action["Params"]!, $"objective {o.Id}", I(o.LevelId));

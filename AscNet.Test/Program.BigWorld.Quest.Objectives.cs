@@ -250,7 +250,7 @@ namespace AscNet.Test
                     new List<(int, int)> { (1, 101), (2, 102), (3, 103), (8, 108), (9, 109) }]);
                 void Die(int uuid, string rpc = "XRpcNpcDie") => Request("XRpcActorAction", new object[] { rpc, rpc == "XRpcNpcDieRequest" ? Args(uuid, 0, 0) : Args(0, 0), 15, 1, 6002, rpc == "XRpcNpcDieRequest" ? 0 : uuid });
                 int Kills() => rpcs.Count(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101);
-                string Killed() => string.Join(",", MessagePackSerializer.Deserialize<Dictionary<string, int[]>>((byte[])rpcs.Last(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101).Args[2])["KilledEnemies"]);
+                string Killed() => string.Join(",", MessagePackSerializer.Deserialize<Dictionary<string, int[]>>((byte[])rpcs.Last(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101).Args[2]!)["KilledEnemies"]);
                 rpcs.Clear();
                 Die(103);
                 Die(999);

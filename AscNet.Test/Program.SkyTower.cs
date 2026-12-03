@@ -14,7 +14,7 @@ using SkyTowerConditionRow = AscNet.Table.V2.share.condition.ConditionTable;
 
 namespace AscNet.Test;
 
-[MessagePackObject(true)]
+[MessagePackObject(true, AllowPrivate = true)]
 internal sealed class SkyTowerCodeProbe { public int Code { get; set; } }
 
 internal partial class Program

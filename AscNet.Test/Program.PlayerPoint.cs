@@ -79,7 +79,7 @@ internal static partial class Program
         foreach (int pointId in expectedPoints)
         {
             JToken record = records.Single(entry => entry.Value<int>("Id") == pointId);
-            AssertIntegerList([firstVisit], record["PointTypes"]!.Values<long>().ToArray(), $"point types for {pointId}");
+            AssertIntegerList([firstVisit], record["PointTypes"]!.Select(token => token.Value<long>()).ToArray(), $"point types for {pointId}");
         }
 
         void InvokePoint(int pointId, int pointType = firstVisit) =>
