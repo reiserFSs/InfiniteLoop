@@ -148,12 +148,13 @@ namespace AscNet.GameServer
             {
                 try
                 {
-                    TableReaderV2.Parse<CurrentTaskTable>();
-                    TableReaderV2.Parse<StoryTaskTable>();
-                    TableReaderV2.Parse<StoryTaskConditionTable>();
-                    TableReaderV2.Parse<CurrentConditionTable>();
-                    TableReaderV2.Parse<ConditionTable>();
-                    TableReaderV2.Parse<TaskTable>();
+                    Parallel.Invoke(
+                        () => TableReaderV2.Parse<CurrentTaskTable>(),
+                        () => TableReaderV2.Parse<StoryTaskTable>(),
+                        () => TableReaderV2.Parse<StoryTaskConditionTable>(),
+                        () => TableReaderV2.Parse<CurrentConditionTable>(),
+                        () => TableReaderV2.Parse<ConditionTable>(),
+                        () => TableReaderV2.Parse<TaskTable>());
                     listener.Start();
                     GuildDormRoomService.Start();
                     isListening = true;

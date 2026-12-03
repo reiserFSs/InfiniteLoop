@@ -85,13 +85,13 @@ internal partial class GuildModule
         GuildWarModule.OnMembershipChanged(uid);
     }
 
-    private static GuildRecruitPlayerData RecruitPlayer(Player player, Guild? guild = null) => new()
+    private static GuildRecruitPlayerData RecruitPlayer(Player player, long guildCoin, uint guildId = 0, string guildName = "") => new()
     {
         PlayerId = player.PlayerData.Id, PlayerName = player.PlayerData.Name,
         Level = checked((int)player.PlayerData.Level), HeadPortraitId = checked((uint)player.PlayerData.CurrHeadPortraitId),
         HeadFrameId = checked((uint)player.PlayerData.CurrHeadFrameId), LastLoginTime = player.PlayerData.LastLoginTime,
-        GuildCoin = Inventory.collection.Find(inventory => inventory.Uid == player.PlayerData.Id).FirstOrDefault()?.Items.FirstOrDefault(item => item.Id == 39)?.Count ?? 0,
-        OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0, GuildId = guild?.Id ?? 0, GuildName = guild?.Name ?? string.Empty
+        GuildCoin = guildCoin,
+        OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0, GuildId = guildId, GuildName = guildName
     };
 
     [RequestPacketHandler("GuildRecruitRequest")]
@@ -123,13 +123,23 @@ internal partial class GuildModule
         GuildListRecruitResponse response = new();
         try
         {
+            List<(uint GuildId, string GuildName, long InviterId)> invites = [];
             lock (MembershipLock)
             {
                 long uid = session.player.PlayerData.Id;
+                long now = Now;
                 Require(Guild.FindByMember(uid) is null, 20063164);
                 foreach (Guild guild in Guild.AllActive())
-                    foreach (GuildInvite invite in guild.Invites.Where(invite => invite.PlayerId == uid && invite.ExpiresAt > Now))
-                        if (Player.TryFromPlayerId(invite.InviterId) is { } inviter) response.Data.Add(RecruitPlayer(inviter, guild));
+                    foreach (GuildInvite invite in guild.Invites.Where(invite => invite.PlayerId == uid && invite.ExpiresAt > now))
+                        invites.Add((guild.Id, guild.Name, invite.InviterId));
+            }
+            if (invites.Count > 0)
+            {
+                (Dictionary<long, Player> inviters, Dictionary<long, long> guildCoins) =
+                    FetchPlayersAndGuildCoins(invites.Select(invite => invite.InviterId).Distinct().ToArray());
+                foreach ((uint guildId, string guildName, long inviterId) in invites)
+                    if (inviters.TryGetValue(inviterId, out Player? inviter))
+                        response.Data.Add(RecruitPlayer(inviter, guildCoins.GetValueOrDefault(inviter.PlayerData.Id), guildId, guildName));
             }
         }
         catch (Exception exception) { response.Code = Failure(exception, 20063165); }

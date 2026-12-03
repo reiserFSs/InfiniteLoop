@@ -121,7 +121,27 @@ internal static class SocialModule
         {
             Require(request.Ids is { Count: > 0 }, 20031010);
             Player a = session.player;
-            var targets = request.Ids.Distinct().Select(id => Target(session, id)).ToList();
+            uint selfId = Id(a);
+            List<uint> distinctIds = request.Ids!.Distinct().ToList();
+            Dictionary<uint, Player> resolved = new(distinctIds.Count);
+            List<long> offlineIds = [];
+            foreach (uint id in distinctIds)
+            {
+                if (id == selfId) continue;
+                if (Server.Instance.SessionFromUID(id)?.player is { } online) resolved[id] = online;
+                else offlineIds.Add(id);
+            }
+            if (offlineIds.Count > 0)
+            {
+                foreach (Player player in Player.collection.Find(Builders<Player>.Filter.In(p => p.PlayerData.Id, offlineIds)).ToList())
+                    resolved.TryAdd(Id(player), player);
+            }
+            List<Player> targets = new(distinctIds.Count);
+            foreach (uint id in distinctIds)
+            {
+                Require(id != selfId, 20031008);
+                targets.Add(resolved.GetValueOrDefault(id) ?? throw new SocialFailure(20031013));
+            }
             Require(targets.All(b => a.Social.Friends.ContainsKey(Id(b))), 20031021);
             foreach (Player b in targets)
             {

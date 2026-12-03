@@ -248,9 +248,9 @@ namespace AscNet.GameServer.Handlers
                     }
                 }
 
-                ApplyClientRegion(player);
+                bool savePlayer = TryApplyClientRegion(player);
 
-                bool savePlayer = PayModule.RememberCnFirstPayClientVersion(player,
+                savePlayer |= PayModule.RememberCnFirstPayClientVersion(player,
                     session.ClientApplicationVersion, session.ClientDocumentVersion);
                 player.SimulatedBattlefield ??= new();
                 if (player.SimulatedBattlefield.BossRankPlatform != request.LoginPlatform)
@@ -258,15 +258,12 @@ namespace AscNet.GameServer.Handlers
                     player.SimulatedBattlefield.BossRankPlatform = request.LoginPlatform;
                     savePlayer = true;
                 }
-                if (savePlayer)
-                    player.Save();
 
                 session.player = player;
                 session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
-                session.character = Character.FromUid(player.PlayerData.Id, player.GatherRewards);
-                session.stage = Stage.FromUid(player.PlayerData.Id);
-                session.inventory = Inventory.FromUid(player.PlayerData.Id);
-                if (player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet()))
+                (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
+                savePlayer |= player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet());
+                if (savePlayer)
                     player.Save();
 
                 session.GuildIdentityReady = false;
@@ -284,18 +281,33 @@ namespace AscNet.GameServer.Handlers
             }
         }
 
+        private static (Character Character, Stage Stage, Inventory Inventory) LoadPlayerCollections(long uid, IReadOnlyCollection<int> gatherRewards)
+        {
+            Task<Character> characterTask = Task.Run(() => Character.FromUid(uid, gatherRewards));
+            Task<Stage> stageTask = Task.Run(() => Stage.FromUid(uid));
+            Task<Inventory> inventoryTask = Task.Run(() => Inventory.FromUid(uid));
+            Task.WhenAll(characterTask, stageTask, inventoryTask).GetAwaiter().GetResult();
+            return (characterTask.Result, stageTask.Result, inventoryTask.Result);
+        }
+
         /// <summary>
         /// The gate request (SDK package) decided the client's region; it is persisted because a reconnect has no gate request.
         /// EN is stored as null so EN accounts are never rewritten.
         /// </summary>
         internal static void ApplyClientRegion(Player player)
         {
+            if (TryApplyClientRegion(player))
+                player.Save();
+        }
+
+        private static bool TryApplyClientRegion(Player player)
+        {
             string? clientRegion = ClientRegions.Recall(player.Token) ?? player.ClientRegion;
             clientRegion = clientRegion == ClientRegions.Default ? null : clientRegion;
             if (player.ClientRegion == clientRegion)
-                return;
+                return false;
             player.ClientRegion = clientRegion;
-            player.Save();
+            return true;
         }
 
         [RequestPacketHandler("ReconnectRequest")]
@@ -352,9 +364,7 @@ namespace AscNet.GameServer.Handlers
                     || previousSession is not null)
                 {
                     session.log.Debug("Reassigning player props...");
-                    session.character = Character.FromUid(player.PlayerData.Id, player.GatherRewards);
-                    session.stage = Stage.FromUid(player.PlayerData.Id);
-                    session.inventory = Inventory.FromUid(player.PlayerData.Id);
+                    (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
                     if (player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet()))
                         player.Save();
                 }
@@ -1303,11 +1313,9 @@ namespace AscNet.GameServer.Handlers
             // The login payload below carries the settled state, so no ChangeDay push here.
             StrongholdModule.Reconcile(session, DateTimeOffset.UtcNow, push: false);
             StrongholdModule.PrepareLogin(session.player);
-            if (PartnerModule.RefreshArchive(session.player, session.character))
-                session.player.SaveChecked();
+            bool requireCheckedSave = PartnerModule.RefreshArchive(session.player, session.character);
             ArchiveCgModule.Reconcile(session, notify: false);
-            if (ArchiveModule.ReconcileEquipment(session))
-                session.player.Save();
+            ArchiveModule.ReconcileEquipment(session);
 
 
             // Reconcile before NotifyLogin so repaired equipped head ids are present in the login
@@ -1376,8 +1384,7 @@ namespace AscNet.GameServer.Handlers
             bool mailStateChanged = MailModule.EnsureSystemMails(session.player, mailNow, session.IsHosted)
                 | MailModule.ReconcileExpiry(session.player, mailNow);
             NotifyMails notifyMails = MailModule.BuildNotifyMails(session.player, mailNow);
-            if (mailStateChanged)
-                session.player.SaveChecked();
+            requireCheckedSave |= mailStateChanged;
             NotifyFunctionalEntranceData notifyFunctionalEntranceData = BuildFunctionalEntranceData(session.player);
             PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify();
             PayModule.AddSignInNotifications(purchaseDailyNotify, session.player);
@@ -1571,7 +1578,10 @@ namespace AscNet.GameServer.Handlers
             SendEmptyStartupPush(session, "NotifyWheelchairManualActivityUpdate");
 
             ChatModule.FlushPendingLoginChat(session);
-            session.player.Save();
+            if (requireCheckedSave)
+                session.player.SaveChecked();
+            else
+                session.player.Save();
         }
 
         /// <summary>The home marquee: the free notice always, plus the hosted warning when the player is not on a loopback session.</summary>
@@ -1630,8 +1640,6 @@ namespace AscNet.GameServer.Handlers
 
             if (fashionChanged)
                 session.character.Save();
-            if (repairedHeads.Count > 0)
-                session.player.Save();
         }
 
 

@@ -339,24 +339,39 @@ internal static class Theatre6PvpModule
             FilterDefinition<Player> participants = Builders<Player>.Filter.And(
                 Builders<Player>.Filter.Eq(player => player.Theatre6.Pvp.AuthorizedSeasonId, seasonId),
                 Builders<Player>.Filter.Eq(player => player.Theatre6.Pvp.InitializedSeasonId, seasonId));
-            long totalCount = Player.collection.CountDocuments(participants);
             long playerId = m.Player.PlayerData.Id;
-            bool isParticipant = Player.collection.CountDocuments(Builders<Player>.Filter.And(
-                participants, Builders<Player>.Filter.Eq(player => player.PlayerData.Id, playerId))) > 0;
-            long betterCount = isParticipant
-                ? Player.collection.CountDocuments(Builders<Player>.Filter.And(
-                    participants,
-                    Builders<Player>.Filter.Or(
-                        Builders<Player>.Filter.Gt(player => player.Theatre6.Pvp.Score, s.Score),
-                        Builders<Player>.Filter.And(
-                            Builders<Player>.Filter.Eq(player => player.Theatre6.Pvp.Score, s.Score),
-                            Builders<Player>.Filter.Lt(player => player.PlayerData.Id, playerId)))))
-                : 0;
-            response.RankPlayerInfos = Player.collection.Find(participants)
+            int selfScore = s.Score;
+            FilterDefinition<Player> betterFilter = Builders<Player>.Filter.And(
+                participants,
+                Builders<Player>.Filter.Or(
+                    Builders<Player>.Filter.Gt(player => player.Theatre6.Pvp.Score, selfScore),
+                    Builders<Player>.Filter.And(
+                        Builders<Player>.Filter.Eq(player => player.Theatre6.Pvp.Score, selfScore),
+                        Builders<Player>.Filter.Lt(player => player.PlayerData.Id, playerId))));
+            Task<long> totalCountTask = Task.Run(() => Player.collection.CountDocuments(participants));
+            Task<bool> isParticipantTask = Task.Run(() => Player.collection.CountDocuments(Builders<Player>.Filter.And(
+                participants, Builders<Player>.Filter.Eq(player => player.PlayerData.Id, playerId))) > 0);
+            Task<long>? betterCountTask = s.InitializedSeasonId == seasonId
+                ? Task.Run(() => Player.collection.CountDocuments(betterFilter))
+                : null;
+            Task<List<Player>> leadersTask = Task.Run(() => Player.collection.Find(participants)
                 .SortByDescending(player => player.Theatre6.Pvp.Score)
                 .ThenBy(player => player.PlayerData.Id)
                 .Limit(LeaderboardPageSize)
-                .ToList()
+                .ToList());
+            if (betterCountTask is not null)
+                Task.WhenAll(totalCountTask, isParticipantTask, betterCountTask, leadersTask).GetAwaiter().GetResult();
+            else
+                Task.WhenAll(totalCountTask, isParticipantTask, leadersTask).GetAwaiter().GetResult();
+
+            long totalCount = totalCountTask.Result;
+            bool isParticipant = isParticipantTask.Result;
+            long betterCount = !isParticipant
+                ? 0
+                : betterCountTask is not null
+                    ? betterCountTask.Result
+                    : Player.collection.CountDocuments(betterFilter);
+            response.RankPlayerInfos = leadersTask.Result
                 .Select(player => new Theatre6RankPlayer
                 {
                     Id = player.PlayerData.Id,

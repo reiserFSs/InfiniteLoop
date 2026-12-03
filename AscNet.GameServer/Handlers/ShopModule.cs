@@ -382,9 +382,10 @@ namespace AscNet.GameServer.Handlers
             session.player.ShopBuyTimes ??= new();
             session.player.ShopBuyTimes[goods.Id] = checked(
                 session.player.ShopBuyTimes.GetValueOrDefault(goods.Id) + request.Count);
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             result?.SendPushes(session);
             progress.Add((20201, checked((int)request.ShopId), request.Count));
             TaskModule.RecordTableDrivenProgress(session, progress);

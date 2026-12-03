@@ -292,59 +292,64 @@ namespace AscNet.Common.Database
 
         public static void EnsureIndexes()
         {
-            EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
-                Builders<Account>.IndexKeys.Ascending(account => account.Username),
-                new CreateIndexOptions { Name = "accounts_username", Unique = true }));
-            Account.collection.Indexes.CreateOne(new CreateIndexModel<Account>(
-                Builders<Account>.IndexKeys.Ascending(account => account.Token),
-                new CreateIndexOptions { Name = "accounts_token" }));
-            EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
-                Builders<Account>.IndexKeys.Ascending(account => account.Uid),
-                new CreateIndexOptions { Name = "accounts_uid", Unique = true }));
-
-            EnsureUniqueIndex(collection, new CreateIndexModel<Player>(
-                Builders<Player>.IndexKeys.Ascending(player => player.PlayerData.Id),
-                new CreateIndexOptions { Name = "players_player_data_id", Unique = true }));
-            collection.Indexes.CreateMany(
-            [
-                new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.Token),
-                    new CreateIndexOptions { Name = "players_token" }),
-                new CreateIndexModel<Player>(
-                    Builders<Player>.IndexKeys
-                        .Ascending(player => player.Theatre6.Pvp.AuthorizedSeasonId)
-                        .Ascending(player => player.Theatre6.Pvp.InitializedSeasonId)
-                        .Descending(player => player.Theatre6.Pvp.Score)
-                        .Ascending(player => player.PlayerData.Id),
-                    new CreateIndexOptions
-                    {
-                        Name = "theatre6_pvp_season_score_player",
-                        Sparse = true
-                    }),
-                new CreateIndexModel<Player>(
-                    // Multikey index for the cross-player defence outbox lookup, which is an ElemMatch on
-                    // Theatre6.Pvp.PendingDefenseOutcomes.DefenderId. The key is the stored BSON path
-                    // because it addresses an array element field, and nobody's request path should scan
-                    // every player document to find the outcomes addressed to them.
-                    Builders<Player>.IndexKeys.Ascending("theatre6.pvp.pending_defense_outs.defender_id"),
-                    new CreateIndexOptions
-                    {
-                        Name = "theatre6_pvp_pending_defense_defender",
-                        Sparse = true
-                    })
-            ]);
-
-            EnsureUniqueIndex(Character.collection, new CreateIndexModel<Character>(
-                Builders<Character>.IndexKeys.Ascending(character => character.Uid),
-                new CreateIndexOptions { Name = "characters_uid", Unique = true }));
-            EnsureUniqueIndex(Inventory.collection, new CreateIndexModel<Inventory>(
-                Builders<Inventory>.IndexKeys.Ascending(inventory => inventory.Uid),
-                new CreateIndexOptions { Name = "inventory_uid", Unique = true }));
-            EnsureUniqueIndex(Stage.collection, new CreateIndexModel<Stage>(
-                Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
-                new CreateIndexOptions { Name = "stages_uid", Unique = true }));
-            BossInshotRankEntry.EnsureIndexes();
-            TransfiniteTowerRankEntry.EnsureIndexes();
-            SameColorGameRankEntry.EnsureIndexes();
+            Task.WhenAll(
+                Task.Run(() =>
+                {
+                    EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
+                        Builders<Account>.IndexKeys.Ascending(account => account.Username),
+                        new CreateIndexOptions { Name = "accounts_username", Unique = true }));
+                    Account.collection.Indexes.CreateOne(new CreateIndexModel<Account>(
+                        Builders<Account>.IndexKeys.Ascending(account => account.Token),
+                        new CreateIndexOptions { Name = "accounts_token" }));
+                    EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
+                        Builders<Account>.IndexKeys.Ascending(account => account.Uid),
+                        new CreateIndexOptions { Name = "accounts_uid", Unique = true }));
+                }),
+                Task.Run(() =>
+                {
+                    EnsureUniqueIndex(collection, new CreateIndexModel<Player>(
+                        Builders<Player>.IndexKeys.Ascending(player => player.PlayerData.Id),
+                        new CreateIndexOptions { Name = "players_player_data_id", Unique = true }));
+                    collection.Indexes.CreateMany(
+                    [
+                        new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.Token),
+                            new CreateIndexOptions { Name = "players_token" }),
+                        new CreateIndexModel<Player>(
+                            Builders<Player>.IndexKeys
+                                .Ascending(player => player.Theatre6.Pvp.AuthorizedSeasonId)
+                                .Ascending(player => player.Theatre6.Pvp.InitializedSeasonId)
+                                .Descending(player => player.Theatre6.Pvp.Score)
+                                .Ascending(player => player.PlayerData.Id),
+                            new CreateIndexOptions
+                            {
+                                Name = "theatre6_pvp_season_score_player",
+                                Sparse = true
+                            }),
+                        new CreateIndexModel<Player>(
+                            // Multikey index for the cross-player defence outbox lookup, which is an ElemMatch on
+                            // Theatre6.Pvp.PendingDefenseOutcomes.DefenderId. The key is the stored BSON path
+                            // because it addresses an array element field, and nobody's request path should scan
+                            // every player document to find the outcomes addressed to them.
+                            Builders<Player>.IndexKeys.Ascending("theatre6.pvp.pending_defense_outs.defender_id"),
+                            new CreateIndexOptions
+                            {
+                                Name = "theatre6_pvp_pending_defense_defender",
+                                Sparse = true
+                            })
+                    ]);
+                }),
+                Task.Run(() => EnsureUniqueIndex(Character.collection, new CreateIndexModel<Character>(
+                    Builders<Character>.IndexKeys.Ascending(character => character.Uid),
+                    new CreateIndexOptions { Name = "characters_uid", Unique = true }))),
+                Task.Run(() => EnsureUniqueIndex(Inventory.collection, new CreateIndexModel<Inventory>(
+                    Builders<Inventory>.IndexKeys.Ascending(inventory => inventory.Uid),
+                    new CreateIndexOptions { Name = "inventory_uid", Unique = true }))),
+                Task.Run(() => EnsureUniqueIndex(Stage.collection, new CreateIndexModel<Stage>(
+                    Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
+                    new CreateIndexOptions { Name = "stages_uid", Unique = true }))),
+                Task.Run(BossInshotRankEntry.EnsureIndexes),
+                Task.Run(TransfiniteTowerRankEntry.EnsureIndexes),
+                Task.Run(SameColorGameRankEntry.EnsureIndexes)).GetAwaiter().GetResult();
         }
 
         private static void EnsureUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model)

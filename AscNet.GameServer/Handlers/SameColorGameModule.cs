@@ -887,20 +887,30 @@ internal static class SameColorGameModule
             FilterDefinition<SameColorGameRankEntry> participants = Builders<SameColorGameRankEntry>.Filter.And(
                 Builders<SameColorGameRankEntry>.Filter.Eq(entry => entry.ActivityId, activity.Id),
                 Builders<SameColorGameRankEntry>.Filter.Eq(entry => entry.BossId, request.BossId));
-            long totalCount = SameColorGameRankEntry.collection.CountDocuments(participants);
             string ownId = SameColorGameRankEntry.BuildId(activity.Id, request.BossId, playerId);
-            SameColorGameRankEntry? own = SameColorGameRankEntry.collection.Find(entry => entry.Id == ownId).Limit(1).FirstOrDefault();
-            long rank = own is null
-                ? 0
-                : SameColorGameRankEntry.collection.CountDocuments(Builders<SameColorGameRankEntry>.Filter.And(
-                    participants, BetterThan(own))) + 1;
+            Task<long> totalCountTask = Task.Run(() => SameColorGameRankEntry.collection.CountDocuments(participants));
+            Task<SameColorGameRankEntry?> ownTask = Task.Run<SameColorGameRankEntry?>(() =>
+                SameColorGameRankEntry.collection.Find(entry => entry.Id == ownId).Limit(1).FirstOrDefault());
+            Task.WhenAll(totalCountTask, ownTask).GetAwaiter().GetResult();
+
+            long totalCount = totalCountTask.Result;
+            SameColorGameRankEntry? own = ownTask.Result;
             int memberCount = ToProtocolCount(totalCount);
 
-            List<SameColorGameRankInfo> leaders = SameColorGameRankEntry.collection.Find(participants)
-                .SortByDescending(entry => entry.Score)
-                .ThenBy(entry => entry.PlayerId)
-                .Limit(RankLimit)
-                .ToList()
+            Task<long> rankTask = own is null
+                ? Task.FromResult(0L)
+                : Task.Run(() => SameColorGameRankEntry.collection.CountDocuments(
+                    Builders<SameColorGameRankEntry>.Filter.And(participants, BetterThan(own))) + 1);
+            Task<List<SameColorGameRankEntry>> leaderEntriesTask = Task.Run(() =>
+                SameColorGameRankEntry.collection.Find(participants)
+                    .SortByDescending(entry => entry.Score)
+                    .ThenBy(entry => entry.PlayerId)
+                    .Limit(RankLimit)
+                    .ToList());
+            Task.WhenAll(rankTask, leaderEntriesTask).GetAwaiter().GetResult();
+
+            long rank = rankTask.Result;
+            List<SameColorGameRankInfo> leaders = leaderEntriesTask.Result
                 .Select((entry, index) => ToRankInfo(entry, index + 1, memberCount))
                 .ToList();
 
