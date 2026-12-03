@@ -12,7 +12,7 @@ final class SetupFlow {
         TERMUX_CONFIRM("4 · I pasted it — continue", "Installs the server. This takes a few minutes.", true),
         RUNTIME("Install server", "Downloads and installs the server. This takes a few minutes.", true),
         NO_CLIENT("Install Punishing: Gray Raven first", "No game client was found on this phone.", false),
-        PLAY("PLAY", "Starts the server and VPN, then opens the game.", true),
+        PLAY("PLAY", "Starts the server and relay, then opens the game.", true),
         CANCEL("Cancel", "Starting… tap to cancel.", true),
         BUSY("Working…", "Please wait.", false);
 
@@ -49,6 +49,11 @@ final class SetupFlow {
             + " || echo 'allow-external-apps=true' >> ~/.termux/termux.properties; }; termux-reload-settings";
 
     private SetupFlow() { }
+
+    /** True until Termux, its permission, its command access and the server are all in place: the full-screen wizard. */
+    static boolean setupPending(State state) {
+        return !state.termuxInstalled || !state.termuxPermission || !state.termuxReady || !state.runtimeInstalled;
+    }
 
     static Step next(State state) {
         if (state.playing) return Step.CANCEL;

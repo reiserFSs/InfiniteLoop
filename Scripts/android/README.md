@@ -12,7 +12,7 @@ Install `Infinite-Loop.apk` and open it. The big button at the top always shows 
 2. **Allow Termux control** asks for the permission that lets this app run commands in Termux.
 3. **Copy command and open Termux** copies one short line and opens Termux. Wait for the `$` prompt, long-press, Paste, press Enter, and tap Allow if Android asks for storage access. Termux refuses commands from other apps until this is done, and an app cannot do it for you.
 4. **I pasted it — continue** (later **Install server**) downloads the server from this app's release, checks it and installs it. This takes a few minutes.
-5. **PLAY** starts the server and the VPN (Android asks you to allow the VPN once) and opens the game. Tap it again while it is working to cancel.
+5. **PLAY** starts the server and the relay and opens the game. The relay redirects the game's traffic through Android's VPN service, so Android asks you once to allow a VPN connection. Tap it again while it is working to cancel.
 
 The region is chosen from the game build installed on the phone. The list below the big button changes it.
 
@@ -63,11 +63,11 @@ Running step 4 again updates the server. It keeps the database and your own mods
 
 ## Client mods
 
-Stop the game, keep the server and the VPN running, switch **GM Menu** and/or **Lua Mods** on or off, and tap **Apply Mods**. Turning both off restores the original game files. Restart the game afterwards.
+Stop the game, keep the server and the relay running, switch **GM Menu** and/or **Lua Mods** on or off, and tap **Apply Mods**. Turning both off restores the original game files. Restart the game afterwards.
 
 Mods need Shizuku to be installed and running. The app shows **Install Shizuku** when it is missing. The server also sends the game its debug setting every time it starts; without it the game ignores the mods.
 
-By hand, with the server and the VPN running (use the package name of your region's client):
+By hand, with the server and the relay running (use the package name of your region's client):
 
 ```sh
 bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> <gm:0|1> <lua:0|1>

@@ -36,6 +36,21 @@ public final class SetupFlowTest {
     }
 
     @Test
+    public void theFullScreenWizardShowsUntilTheServerIsInstalled() {
+        SetupFlow.State state = new SetupFlow.State();
+        assertTrue(SetupFlow.setupPending(state));
+        state.termuxInstalled = true;
+        state.termuxPermission = true;
+        assertTrue(SetupFlow.setupPending(state));
+        state.termuxReady = true;
+        assertTrue(SetupFlow.setupPending(state));
+        state.runtimeInstalled = true;
+        assertFalse(SetupFlow.setupPending(state));
+        state.clientInstalled = false;
+        assertFalse(SetupFlow.setupPending(state));
+    }
+
+    @Test
     public void everythingSetUpGoesStraightToPlay() {
         assertEquals(SetupFlow.Step.PLAY, SetupFlow.next(ready()));
     }

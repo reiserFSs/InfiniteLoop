@@ -47,11 +47,11 @@ public final class GameProxyVpnService extends VpnService {
                     .establish();
                 if (tunnel != null) active = this;
                 else {
-                    lastError = "VPN_ESTABLISH: No tunnel returned";
+                    lastError = "RELAY_ESTABLISH: No tunnel returned";
                     stopSelf();
                 }
             } catch (RuntimeException | android.content.pm.PackageManager.NameNotFoundException exception) {
-                lastError = "VPN_START: " + exception.getClass().getSimpleName();
+                lastError = "RELAY_START: " + exception.getClass().getSimpleName();
                 stopSelf();
             }
         }
@@ -87,7 +87,7 @@ public final class GameProxyVpnService extends VpnService {
             try {
                 tunnel.close();
             } catch (java.io.IOException exception) {
-                lastError = "VPN_CLOSE: " + exception.getClass().getSimpleName();
+                lastError = "RELAY_CLOSE: " + exception.getClass().getSimpleName();
             }
             tunnel = null;
         }

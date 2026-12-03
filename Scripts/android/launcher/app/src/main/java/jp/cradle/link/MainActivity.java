@@ -77,12 +77,15 @@ public final class MainActivity extends Activity {
     /** True while the activity is on screen; lets the install receiver decide whether it may open a screen now. */
     static volatile boolean foreground;
     private Button wizard;
+    private Button skipSetup;
+    private LinearLayout rootLayout;
+    private LinearLayout mainControls;
     private Button installShizuku;
     private boolean dependencyBusy;
     private String dependencyStatus = "";
     private TextView wizardHint;
     private SetupFlow.Step wizardStep = SetupFlow.Step.BUSY;
-    private int playStep; // 0 idle, 1 waiting for the server, 2 waiting for the VPN
+    private int playStep; // 0 idle, 1 waiting for the server, 2 waiting for the relay
     private boolean playSawStart;
     private static final int WIZARD_PERMISSION_REQUEST = 17;
     private int updatePhase;
@@ -131,6 +134,7 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 56, 48, 48);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
+        rootLayout = root;
 
         TextView title = text("Infinite Loop", 28);
         root.addView(title);
@@ -140,6 +144,20 @@ public final class MainActivity extends Activity {
         root.addView(wizard);
         wizardHint = text("", 14);
         root.addView(wizardHint);
+        skipSetup = new Button(this);
+        skipSetup.setText("Skip setup");
+        skipSetup.setOnClickListener(view -> {
+            getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("setupSkipped", true).apply();
+            refreshWizard();
+        });
+        root.addView(skipSetup);
+        errorState = text("", 14);
+        errorState.setVisibility(View.GONE);
+        root.addView(errorState);
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.VERTICAL);
+        main.setGravity(Gravity.CENTER_HORIZONTAL);
+        mainControls = main;
         Spinner regionSelector = new Spinner(this);
         String[] labels = new String[REGIONS.length];
         for (int index = 0; index < REGIONS.length; index++) labels[index] = REGIONS[index].name;
@@ -152,30 +170,27 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
-        root.addView(regionSelector);
+        main.addView(regionSelector);
         state = text("Checking…", 16);
-        root.addView(state);
-        errorState = text("", 14);
-        errorState.setVisibility(View.GONE);
-        root.addView(errorState);
+        main.addView(state);
         updateNotice = text("", 14);
         updateNotice.setVisibility(View.GONE);
-        root.addView(updateNotice);
+        main.addView(updateNotice);
         updateApp = new Button(this);
         updateApp.setVisibility(View.GONE);
         updateApp.setOnClickListener(view -> installAppUpdate());
-        root.addView(updateApp);
+        main.addView(updateApp);
         updateRuntime = new Button(this);
         updateRuntime.setVisibility(View.GONE);
         updateRuntime.setOnClickListener(view -> requestRuntimeUpdate());
-        root.addView(updateRuntime);
+        main.addView(updateRuntime);
         showAvailableUpdate();
 
         start = new Button(this);
         start.setText("Start Server");
         start.setEnabled(false);
         start.setOnClickListener(view -> runTermuxStack(onlineServices > 0));
-        root.addView(start);
+        main.addView(start);
 
         vpn = new Button(this);
         vpn.setVisibility(View.GONE);
@@ -186,7 +201,7 @@ public final class MainActivity extends Activity {
                 prepareVpn();
             }
         });
-        root.addView(vpn);
+        main.addView(vpn);
 
         LinearLayout mods = new LinearLayout(this);
         mods.setOrientation(LinearLayout.VERTICAL);
@@ -219,7 +234,9 @@ public final class MainActivity extends Activity {
         installShizuku.setText("Install Shizuku (needed for Mods)");
         installShizuku.setOnClickListener(view -> installDependency(Dependencies.Kind.SHIZUKU));
         mods.addView(installShizuku);
-        root.addView(mods, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+        main.addView(mods, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(main, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT));
 
         Button exportLogs = new Button(this);
@@ -318,11 +335,11 @@ public final class MainActivity extends Activity {
 
     private void refreshVpnButton() {
         String failure = GameProxyVpnService.takeError();
-        if (failure != null) reportError("VPN", failure);
+        if (failure != null) reportError("RELAY", failure);
         boolean connected = GameProxyVpnService.isConnected();
-        if (vpnConnected != connected) record(connected ? "VPN connected" : "VPN stopped");
+        if (vpnConnected != connected) record(connected ? "Relay connected" : "Relay stopped");
         vpnConnected = connected;
-        vpn.setText(connected ? "Stop VPN" : "Start VPN");
+        vpn.setText(connected ? "Stop Relay" : "Start Relay");
         vpn.setVisibility(connected || relayAvailable ? View.VISIBLE : View.GONE);
         advancePlay();
         if (visible) ui.postDelayed(updateVpnButton, 500);
@@ -449,6 +466,14 @@ public final class MainActivity extends Activity {
         current.busy = updatePhase != 0 || startDeadline != 0;
         current.playing = playStep != 0;
         wizardStep = SetupFlow.next(current);
+        boolean fullScreen = SetupFlow.setupPending(current) && !setup.getBoolean("setupSkipped", false);
+        if (mainControls != null) {
+            mainControls.setVisibility(fullScreen ? View.GONE : View.VISIBLE);
+            skipSetup.setVisibility(fullScreen ? View.VISIBLE : View.GONE);
+            skipSetup.setEnabled(updatePhase == 0 && !dependencyBusy);
+            rootLayout.setGravity(fullScreen ? Gravity.CENTER : Gravity.CENTER_HORIZONTAL);
+            wizard.setTextSize(fullScreen ? 22 : 18);
+        }
         wizard.setText(wizardStep.label);
         wizard.setEnabled(wizardStep.enabled);
         wizardHint.setText(wizardStep.hint);
@@ -531,7 +556,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** PLAY: start the server if needed, then the VPN, then open the game; tapping again cancels. */
+    /** PLAY: start the server if needed, then the relay, then open the game; tapping again cancels. */
     private void togglePlay() {
         if (playStep != 0) {
             playStep = 0;
@@ -719,7 +744,7 @@ public final class MainActivity extends Activity {
     private void runTermuxMods(ModSelection selection) {
         if ((selection.gm || selection.lua)
             && (onlineServices != SERVICE_PORTS.length || !GameProxyVpnService.isConnected())) {
-            reportError("MOD_SERVER", "Start Server and VPN before applying MODs");
+            reportError("MOD_SERVER", "Start Server and Relay before applying MODs");
             return;
         }
         RegionProfile region = selectedRegion();
@@ -875,7 +900,7 @@ public final class MainActivity extends Activity {
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
             startRelayVpn();
         } else if (requestCode == VPN_REQUEST) {
-            record("VPN permission not granted");
+            record("Relay permission not granted");
             playStep = 0;
             refreshWizard();
         } else if (requestCode == LOG_FOLDER_REQUEST) {
@@ -978,9 +1003,9 @@ public final class MainActivity extends Activity {
     private void startRelayVpn() {
         try {
             startForegroundService(new Intent(this, GameProxyVpnService.class).putExtra("gamePackage", clientPackage(selectedRegion())));
-            record("VPN start requested");
+            record("Relay start requested");
         } catch (RuntimeException exception) {
-            reportError("VPN_DISPATCH", exception.getClass().getSimpleName());
+            reportError("RELAY_DISPATCH", exception.getClass().getSimpleName());
         }
     }
 
