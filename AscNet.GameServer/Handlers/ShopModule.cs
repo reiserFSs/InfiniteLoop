@@ -290,7 +290,7 @@ namespace AscNet.GameServer.Handlers
                     clientShopList.Add(BuildClientShop(shopId, session.player));
                 // The Memory one-click screen requests the personal guild shop alongside the Material Shop.
                 // The client discards the whole batch on any nonzero code, so a missing membership only omits that shop.
-                else if (IsGuildShop(shopId) && code == GuildGetShopHasNotGuild)
+                else if (shopId == GuildPersonalShopId && code == GuildGetShopHasNotGuild)
                     guildCode = code;
                 else
                     responseCode = code;
