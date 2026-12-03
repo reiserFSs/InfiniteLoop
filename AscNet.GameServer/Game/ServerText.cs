@@ -24,14 +24,14 @@ internal static class ServerText
         $"你好,{player}!{freeNotice}\n\n输入“/help”开始使用");
 
     public static string StrongholdSender(string? region) =>
-        Pick(region, "Norman Revival Plan", "ノーマン復興計画", "諾曼復興計畫", "노먼 부흥 계획", "诺曼复兴计划");
+        Pick(region, "Norman Revival Plan", "ノルマン復興戦", "諾曼復興戰", "노르만 부흥전", "诺曼复兴战");
 
     public static string StrongholdResultTitle(string? region) => Pick(region,
-        "Norman Revival Plan results", "ノーマン復興計画 結果", "諾曼復興計畫 結算", "노먼 부흥 계획 결과", "诺曼复兴计划 结算");
+        "Norman Revival Plan results", "ノルマン復興戦 結果", "諾曼復興戰 結算", "노르만 부흥전 결과", "诺曼复兴战 结算");
 
     public static string StrongholdUnclaimedTitle(string? region) => Pick(region,
-        "Norman Revival Plan unclaimed rewards", "ノーマン復興計画 未受取の報酬", "諾曼復興計畫 未領取獎勵",
-        "노먼 부흥 계획 미수령 보상", "诺曼复兴计划 未领取奖励");
+        "Norman Revival Plan unclaimed rewards", "ノルマン復興戦 未受取の報酬", "諾曼復興戰 未領取獎勵",
+        "노르만 부흥전 미수령 보상", "诺曼复兴战 未领取奖励");
 
     public static string StrongholdUnclaimedReward(string? region, string desc) => Pick(region,
         $"Unclaimed reward: {desc}", $"未受取の報酬:{desc}", $"未領取的獎勵:{desc}", $"미수령 보상: {desc}", $"未领取的奖励:{desc}");

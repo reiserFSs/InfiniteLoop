@@ -25,7 +25,7 @@ internal static partial class Program
                 AssertEqual(true, names["baseInfos"]![row["Id"]!.ToString()] is not null, $"{region} base-info name for {row["Id"]}");
         }
 
-        AssertEqual("記憶ストア", ShopModule.ShopNames.Shop("jp", 406u, "6★Memory Shop").Substring(2),
+        AssertEqual("星6·意識ストア", ShopModule.ShopNames.Shop("jp", 406u, "6★Memory Shop"),
             "jp 6-star memory shop name");
         AssertEqual("Memory Shop", ShopModule.ShopNames.Shop(null, 406u, "Memory Shop"), "null region keeps EN");
         AssertEqual("Memory Shop", ShopModule.ShopNames.Shop("en", 406u, "Memory Shop"), "en keeps EN");
