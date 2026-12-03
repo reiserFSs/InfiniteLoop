@@ -43,8 +43,8 @@ namespace AscNet.Common.Util
         private static readonly ConcurrentDictionary<Type, object> cache = new();
         private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> indexCache = new();
         private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> lookupCache = new();
-        // ponytail: global cold-load gate; use per-table gates if concurrent cold loads become a throughput bottleneck.
-        private static readonly object coldLoadGate = new();
+        private static readonly ConcurrentDictionary<Type, object> coldLoadGates = new();
+        private static readonly ReaderWriterLockSlim cacheResetLock = new();
         private static readonly Logger c = new(typeof(TableReaderV2), nameof(TableReaderV2), LogLevel.DEBUG, LogLevel.DEBUG);
 
         public static List<T> Parse<T>() where T : ITable
@@ -52,28 +52,40 @@ namespace AscNet.Common.Util
             if (cache.TryGetValue(typeof(T), out object? cached))
                 return (List<T>)cached;
 
-            lock (coldLoadGate)
+            cacheResetLock.EnterReadLock();
+            try
             {
                 if (cache.TryGetValue(typeof(T), out cached))
                     return (List<T>)cached;
 
-                List<T> result = new();
-                string? path = null;
-
-                try
+                object gate = coldLoadGates.GetOrAdd(typeof(T), static _ => new object());
+                lock (gate)
                 {
-                    path = JsonSnapshot.ResolvePath(T.File);
-                    ReadRows(path, result);
-                    c.Debug($"{typeof(T).Name} Loaded From {path}");
+                    if (cache.TryGetValue(typeof(T), out cached))
+                        return (List<T>)cached;
 
-                    cache.TryAdd(typeof(T), result);
-                }
-                catch (Exception ex)
-                {
-                    c.Error($"Failed to load {typeof(T).Name} from '{path ?? T.File}': {ex.GetType().Name}: {ex.Message}");
-                }
+                    List<T> result = new();
+                    string? path = null;
 
-                return result;
+                    try
+                    {
+                        path = JsonSnapshot.ResolvePath(T.File);
+                        ReadRows(path, result);
+                        c.Debug($"{typeof(T).Name} Loaded From {path}");
+
+                        cache.TryAdd(typeof(T), result);
+                    }
+                    catch (Exception ex)
+                    {
+                        c.Error($"Failed to load {typeof(T).Name} from '{path ?? T.File}': {ex.GetType().Name}: {ex.Message}");
+                    }
+
+                    return result;
+                }
+            }
+            finally
+            {
+                cacheResetLock.ExitReadLock();
             }
         }
 
@@ -131,12 +143,17 @@ namespace AscNet.Common.Util
 
         public static void ClearCache()
         {
-            lock (coldLoadGate)
+            cacheResetLock.EnterWriteLock();
+            try
             {
                 cache.Clear();
                 regionCache.Clear();
                 indexCache.Clear();
                 lookupCache.Clear();
+            }
+            finally
+            {
+                cacheResetLock.ExitWriteLock();
             }
         }
 
@@ -150,16 +167,26 @@ namespace AscNet.Common.Util
         {
             if (string.IsNullOrEmpty(region))
                 return Parse<T>();
+            if (regionCache.TryGetValue((typeof(T), region), out object? cached))
+                return (List<T>)cached;
             string overlay = JsonSnapshot.ResolvePath(Path.Combine("regions", region, T.File));
             if (!File.Exists(overlay))
                 return Parse<T>();
-            return (List<T>)regionCache.GetOrAdd((typeof(T), region), _ =>
+            cacheResetLock.EnterReadLock();
+            try
             {
-                List<T> rows = new();
-                ReadRows(overlay, rows);
-                c.Debug($"{typeof(T).Name} Loaded From {overlay}");
-                return rows;
-            });
+                return (List<T>)regionCache.GetOrAdd((typeof(T), region), _ =>
+                {
+                    List<T> rows = new();
+                    ReadRows(overlay, rows);
+                    c.Debug($"{typeof(T).Name} Loaded From {overlay}");
+                    return rows;
+                });
+            }
+            finally
+            {
+                cacheResetLock.ExitReadLock();
+            }
         }
 
         private static void ReadRows<T>(string path, List<T> result) where T : ITable
