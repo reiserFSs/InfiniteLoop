@@ -737,8 +737,54 @@ namespace AscNet.Common.Database
             return false;
         }
 
+        [BsonIgnore]
+        private int _deferSaveDepth;
+
+        [BsonIgnore]
+        private bool _hasDeferredSave;
+
+        [BsonIgnore]
+        public bool HasDeferredSave => _hasDeferredSave;
+
+        public DeferredSaveScope BeginDeferredSave()
+        {
+            _deferSaveDepth++;
+            return new DeferredSaveScope(this);
+        }
+
+        private void EndDeferredSave()
+        {
+            if (_deferSaveDepth > 0)
+                _deferSaveDepth--;
+        }
+
+        public struct DeferredSaveScope : IDisposable
+        {
+            private Player? _player;
+
+            internal DeferredSaveScope(Player player) => _player = player;
+
+            public void Dispose()
+            {
+                Player? player = _player;
+                _player = null;
+                player?.EndDeferredSave();
+            }
+        }
+
         public void Save()
         {
+            if (_deferSaveDepth > 0)
+            {
+                _hasDeferredSave = true;
+                return;
+            }
+            SaveImmediate();
+        }
+
+        private void SaveImmediate()
+        {
+            _hasDeferredSave = false;
             ReplaceOneResult result = collection.ReplaceOne(Builders<Player>.Filter.Eq(x => x.Id, Id), this);
             // The flag means "a durable write is still owed": an unacknowledged or
             // no-match result wrote nothing, so it must not clear the retry state.
@@ -756,6 +802,7 @@ namespace AscNet.Common.Database
                 string matchCount = result.IsAcknowledged ? result.MatchedCount.ToString() : "unacknowledged";
                 throw new MongoException($"Player save for id {PlayerData.Id} matched {matchCount} documents.");
             }
+            _hasDeferredSave = false;
             if (DrawState is not null) DrawState.HasUnsavedPityRounds = false;
         }
 

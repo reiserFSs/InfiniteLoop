@@ -48,7 +48,7 @@ internal partial class GuildModule
     private static int Setting(string name) => int.Parse(Config.Value[name], CultureInfo.InvariantCulture);
     private static GuildLevelTable Level(Guild guild) => TableReaderV2.Parse<GuildLevelTable>().Single(row => row.Level == guild.Level);
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    private static Guild? Resolve(Session session, int id) => id == 0 ? Guild.FindByMember(session.player.PlayerData.Id) : id > 0 && Guild.FindById((uint)id) is { Active: true } guild ? guild : null;
+    private static Guild? Resolve(Session session, int id) => id == 0 ? FindMembership(session.player.PlayerData.Id) : id > 0 && Guild.FindById((uint)id) is { Active: true } guild ? guild : null;
     private static bool IsOnline(long id) => Server.Instance.SessionFromUID(id) is not null;
     private static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool valid, int code) { if (!valid) throw new ServerCodeException("Guild request rejected", code); }
     private static int Failure(Exception exception, int fallback) => exception is ServerCodeException code ? code.Code : fallback;
@@ -89,7 +89,7 @@ internal partial class GuildModule
 
     private static void RecoverMembershipProgress(Session session, bool sendNotification = true)
     {
-        Guild? guild = Guild.FindByMember(session.player.PlayerData.Id);
+        Guild? guild = FindMembership(session.player.PlayerData.Id);
         if (guild is null || session.player.GuildProgressRecordedId == guild.Id) return;
         TaskModule.EnsureMissionResets(session);
         session.player.GuildProgressRecordedId = guild.Id;
@@ -202,7 +202,7 @@ internal partial class GuildModule
                     session.SendResponse(receipt.ResponseName, receipt.ResponseBody, packet.Id);
                     return;
                 }
-                Guild? existing = Guild.FindByMember(session.player.PlayerData.Id);
+                Guild? existing = FindMembership(session.player.PlayerData.Id);
                 if (existing is not null)
                 {
                     Require(existing.LeaderId == session.player.PlayerData.Id && existing.Name == request.GuildName
@@ -240,6 +240,7 @@ internal partial class GuildModule
                         });
                     }
                     if (!guild.Active) CompleteCreation(session, guild, packet: packet);
+                    else SetMembershipCache(session.player.PlayerData.Id, guild.Id);
                 }
                 RecoverMembershipProgress(session);
                 session.SendPush(BuildLoginData(session));
@@ -380,7 +381,7 @@ internal partial class GuildModule
     public static void GuildListApplyRequestHandler(Session session, Packet.Request packet)
     {
         GuildListApplyResponse response = new();
-        Guild? guild = Guild.FindByMember(session.player.PlayerData.Id);
+        Guild? guild = FindMembership(session.player.PlayerData.Id);
         if (guild is null) response.Code = 20063189;
         else if (Rank(guild, session.player.PlayerData.Id) is not (1 or 2)) response.Code = 20063193;
         else
