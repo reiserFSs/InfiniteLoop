@@ -26,6 +26,11 @@ namespace AscNet.Common.Database
             return collection.AsQueryable().FirstOrDefault(x => x.Username == username);
         }
 
+        public static List<string> Usernames()
+        {
+            return collection.AsQueryable().Select(x => x.Username).ToList();
+        }
+
         public static Account? FromUsername(string username, string password)
         {
             return collection.AsQueryable().FirstOrDefault(x => x.Username == username && x.Password == password);

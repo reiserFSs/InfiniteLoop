@@ -17,7 +17,14 @@
  
  -- Lua 单元测试菜单配色（直接设 Text.color，无需富文本）：默认黄、通过转绿、失败转红
  local GM_TEST_COLOR_DEFAULT = CS.UnityEngine.Color(1, 0.92, 0, 1)
-@@ -1016,8 +1023,7 @@
+@@ -279,3 +286,5 @@
+ local function AddArchiveFunction()
+-    Panel:AddSubMenu("SVN操作\n(beta)", AddSvnFunction)
++    if CS.UnityEngine.Application.platform ~= CS.UnityEngine.RuntimePlatform.Android or type(CS.XDebugManager.ReloadLuaTable) == "function" then
++        Panel:AddSubMenu("SVN操作\n(beta)", AddSvnFunction)
++    end
+     --Panel:AddSubMenu("萌战相关", AddMoeWar)
+@@ -1016,8 +1025,7 @@
          end
      , true)
  
@@ -27,7 +34,7 @@
          "播放音频",
          function()
              if not cueId then
-@@ -1030,13 +1036,9 @@
+@@ -1030,13 +1038,9 @@
              XLuaAudioManager.PlayAudioByType(typeId, cueId)
          end
      )
@@ -42,7 +49,7 @@
          "播放3D音频",
          function()
              if not cueId then
-@@ -1055,9 +1057,6 @@
+@@ -1055,9 +1059,6 @@
              XLuaAudioManager.PlayAudioByType(typeId, cueId, force3dSource.gameObject)
          end
      )
@@ -52,7 +59,7 @@
  
      Panel:AddButton(
          "关闭音频",
-@@ -1845,7 +1844,6 @@
+@@ -1845,7 +1846,6 @@
  end
  
  function XGmTestManager.Init()
@@ -60,7 +67,7 @@
      Panel:AddSubMenu("本地测试", XGmTestManager.TestFunc)
      Panel:AddSubMenu("当前信息", AddInfo, true)
      Panel:AddSubMenu("服务器", AddServerFunction, true)
-@@ -2030,3 +2028,8 @@
+@@ -2030,3 +2030,8 @@
      return dataList
  end
  --endregion

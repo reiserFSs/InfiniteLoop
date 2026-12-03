@@ -22,6 +22,7 @@ namespace AscNet.GameServer
         internal System.Net.IPAddress? RemoteAddress { get; set; }
         // A non-loopback peer is on someone else's server (FreeNotice.IsHosted); an unknown address counts as hosted.
         internal bool IsHosted => FreeNotice.IsHosted(RemoteAddress);
+        internal bool IsAndroidClient { get; set; }
         public Player player = default!;
         public Character character = default!;
         public Stage stage = default!;

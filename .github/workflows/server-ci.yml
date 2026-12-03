@@ -99,7 +99,7 @@ jobs:
             --character-progression-compat-only \
             --inventory-equip-compat-only \
             --guild-core-compat-only \
-            --login-account-compat-only; do
+            --login-account-compat-only \n            --android-compat-only; do
             echo "::group::AscNet.Test $sw"
             dotnet AscNet.Test.dll "$sw"
             echo "::endgroup::"

@@ -26,6 +26,14 @@ internal partial class Program
         AssertEqual("en", ClientRegions.FromGatePath("/api/Login/Login-zz"), "unknown gate suffix is EN");
         AssertEqual("tw", ClientRegions.FromPackage("com.kurogame.punishing.grayraven.tw"), "TW package region");
         AssertEqual(true, ClientRegions.FromPackage("com.kurogame.punishing.grayraven.en") is null, "EN package has no region");
+        AssertEqual("en", ClientRegions.AndroidRegionFromPackage("com.kurogame.gplay.punishing.grayraven.en"), "Google Play EN package is EN");
+        AssertEqual(true, ClientRegions.FromPackage("com.kurogame.gplay.punishing.grayraven.en") is null, "Google Play EN package has no region");
+        AssertEqual("jp", ClientRegions.FromPackage("com.herogame.gplay.punishing.grayraven.jp"), "JP Google Play package region");
+        AssertEqual("tw", ClientRegions.FromPackage("com.kurogame.gplay.punishing.grayraven.tw"), "TW Google Play package region");
+        AssertEqual("kr", ClientRegions.AndroidRegionFromPackage("com.kurogame.gplay.punishing.grayraven.kr"), "KR Google Play package region");
+        AssertEqual("cn", ClientRegions.FromPackage("com.kurogame.haru.hero"), "CN hero package region");
+        AssertEqual(true, ClientRegions.AndroidRegionFromPackage("com.kurogame.punishing.grayraven.en\n") is null, "package ids must match in full");
+        AssertEqual(true, ClientRegions.FromPackage("com.kurogame.punishing.grayraven.tw.evil") is null, "lookalike package has no region");
 
         HashSet<int> twTasks = TableReaderV2.Parse<TaskTable>("tw").Select(row => row.Id)
             .Concat(TableReaderV2.Parse<BigWorldTaskTable>("tw").Select(row => row.Id)).ToHashSet();

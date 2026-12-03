@@ -35,6 +35,51 @@ namespace AscNet.Test
                     using (HttpResponseMessage twGate = await client.GetAsync($"/api/Login/Login-tw?loginType=0&userId={account.Uid}&token={Uri.EscapeDataString(account.Token)}"))
                         AssertEqual(HttpStatusCode.OK, twGate.StatusCode, "TW gate status");
                     AssertEqual("tw", ClientRegions.Recall(player.Token), "TW gate remembers its region");
+                    using (HttpResponseMessage twAndroidGate = await client.GetAsync($"/api/Login/Login-tw-android?loginType=0&userId={account.Uid}&token={Uri.EscapeDataString(account.Token)}"))
+                    {
+                        AssertEqual(HttpStatusCode.OK, twAndroidGate.StatusCode, "TW Android gate status");
+                        JObject twAndroidBody = JObject.Parse(await twAndroidGate.Content.ReadAsStringAsync());
+                        AssertEqual(0, twAndroidBody.Value<long>("code"), "TW Android gate code");
+                        AssertEqual(player.Token, twAndroidBody.Value<string>("token"), "TW Android gate player token");
+                    }
+                    AssertEqual("tw", ClientRegions.Recall(player.Token), "TW Android gate remembers its region");
+                    AssertEqual(true, ClientRegions.IsAndroid(player.Token), "TW Android gate remembers Android profile");
+                    foreach (string androidRegion in new[] { "en", "kr", "jp", "cn" })
+                    {
+                        using HttpResponseMessage regionalAndroidGate = await client.GetAsync($"/api/Login/Login-{androidRegion}-android?loginType=0&userId={account.Uid}&token={Uri.EscapeDataString(account.Token)}");
+                        AssertEqual(HttpStatusCode.OK, regionalAndroidGate.StatusCode, $"{androidRegion} Android gate status");
+                        JObject regionalAndroidBody = JObject.Parse(await regionalAndroidGate.Content.ReadAsStringAsync());
+                        AssertEqual(0, regionalAndroidBody.Value<long>("code"), $"{androidRegion} Android gate code");
+                        AssertEqual(player.Token, regionalAndroidBody.Value<string>("token"), $"{androidRegion} Android gate player token");
+                        AssertEqual(androidRegion, ClientRegions.Recall(player.Token), $"{androidRegion} Android gate remembers its region");
+                        AssertEqual(true, ClientRegions.IsAndroid(player.Token), $"{androidRegion} Android gate remembers Android profile");
+                    }
+
+                    Environment.SetEnvironmentVariable("ASCNET_GATE_FALLBACK_USERNAME", account.Username);
+                    await AssertGateLoginCode(client, account.Uid, $"unknown-{suffix}", 0, "PC fallback", player.Token);
+                    string fallbackUsername = $"gate-login-android-{suffix}";
+                    Environment.SetEnvironmentVariable("ASCNET_GATE_FALLBACK_USERNAME", fallbackUsername);
+                    async Task<string> LoginAndroid(int userId)
+                    {
+                        using HttpResponseMessage response = await client.GetAsync($"/api/Login/Login-jp-android?loginType=0&userId={userId}&token=unknown-{suffix}");
+                        AssertEqual(HttpStatusCode.OK, response.StatusCode, "Android gate status");
+                        JObject gate = JObject.Parse(await response.Content.ReadAsStringAsync());
+                        AssertEqual(0, gate.Value<int>("code"), "Android fallback gate code");
+                        return gate.Value<string>("token") ?? throw new InvalidOperationException("Android gate token missing");
+                    }
+
+                    string firstAndroidToken = await LoginAndroid(101);
+                    string secondAndroidToken = await LoginAndroid(202);
+                    if (firstAndroidToken == secondAndroidToken)
+                        throw new InvalidOperationException("Android fallback users unexpectedly shared a player token.");
+                    foreach (int userId in new[] { 101, 202 })
+                    {
+                        Account androidAccount = Account.FromUsername($"{fallbackUsername}-android-{userId}")
+                            ?? throw new InvalidOperationException("Android fallback account was not created.");
+                        Player.collection.DeleteOne(player => player.PlayerData.Id == androidAccount.Uid);
+                        Account.collection.DeleteOne(candidate => candidate.Id == androidAccount.Id);
+                    }
+
                 }
                 finally
                 {
@@ -67,9 +112,10 @@ namespace AscNet.Test
             return app;
         }
 
-        private static async Task AssertGateLoginCode(HttpClient client, long userId, string token, long expectedCode, string name, string? expectedPlayerToken = null)
+        private static async Task AssertGateLoginCode(HttpClient client, long userId, string token, long expectedCode, string name,
+            string? expectedPlayerToken = null, string gatePath = "/api/Login/Login")
         {
-            string endpoint = $"/api/Login/Login?loginType=0&userId={userId}&token={Uri.EscapeDataString(token)}";
+            string endpoint = $"{gatePath}?loginType=0&userId={userId}&token={Uri.EscapeDataString(token)}";
             using HttpResponseMessage response = await client.GetAsync(endpoint);
             string body = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != HttpStatusCode.OK)

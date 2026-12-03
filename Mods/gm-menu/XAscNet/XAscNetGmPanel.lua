@@ -4,6 +4,8 @@ local XAscNetSubMenu = require("XAscNet/XAscNetSubMenu")
 local labels = require("XAscNet/XAscNetGmLabels")
 local U = CS.UnityEngine
 local watching = false
+local bezelReady = U.Application.platform ~= U.RuntimePlatform.Android
+local bezelFrames = 0
 local init
 local function translate(value)
     return labels[value] or value
@@ -11,6 +13,7 @@ end
 local Panel
 Panel = XAscNetPanel.New{
     name = "AscNetGmMenu", title = "GM", tag = "[GM menu]", translate = translate,
+    edgeLabel = "GM", edge = "right",
     translateRefreshed = function(value)
         for _, prefix in ipairs({"当前服务器", "已启动时间", "用户名", "客户端版本", "原版本", "现版本", "未登录"}) do
             value = value:gsub(prefix, function() return translate(prefix) end)
@@ -53,6 +56,17 @@ function Panel.StartWatcher(callback)
     end
     watching = true
     local function poll()
+        if not bezelReady then
+            if Panel.IsOpen() then
+                bezelReady = true
+            else
+                bezelFrames = bezelFrames + 1
+                if bezelFrames >= 60 then
+                    bezelFrames = 0
+                    bezelReady = Panel.ShowHandle()
+                end
+            end
+        end
         local input, key = U.Input, U.KeyCode
         if input.GetKeyDown(key.D) and (input.GetKey(key.LeftControl) or input.GetKey(key.RightControl))
             and (input.GetKey(key.LeftShift) or input.GetKey(key.RightShift)) then Panel.Toggle() end

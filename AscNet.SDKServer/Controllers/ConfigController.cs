@@ -19,6 +19,8 @@ namespace AscNet.SDKServer.Controllers
         {
             app.MapGet("/prod/client/config/{package}/{version}/standalone/config.tab", HandleConfigRequest);
             app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/standalone/config.tab", HandleConfigRequest);
+            app.MapGet("/prod/client/config/{package}/{version}/android/config.tab", HandleConfigRequest);
+            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/android/config.tab", HandleConfigRequest);
 
             app.MapGet("/prod/client/notice/config/{package}/{version}/LoginNotice.json", HandleLoginNoticeRequest);
             app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/LoginNotice.json", HandleLoginNoticeRequest);
@@ -55,6 +57,15 @@ namespace AscNet.SDKServer.Controllers
         private static string HandleConfigRequest(HttpContext ctx)
         {
             string package = GetRouteValue(ctx, "package");
+            bool android = ctx.Request.Path.Value?.EndsWith("/android/config.tab", StringComparison.OrdinalIgnoreCase) == true;
+            string? androidRegion = android ? ClientRegions.AndroidRegionFromPackage(package) : null;
+            if (android && androidRegion is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return string.Empty;
+            }
+            if (android && package == "com.herogame.gplay.punishing.grayraven.jp")
+                package = "com.kurogame.punishing.grayraven.jp";
             string version = GetRouteValue(ctx, "version");
             bool currentClient = IsVersionAtLeast(version, 4, 5, 0);
             string publicHttpOrigin = PublicHttpOrigin(ctx);
@@ -68,6 +79,15 @@ namespace AscNet.SDKServer.Controllers
                 AddCurrentClientConfig(remoteConfigs, package, version, versionConfig, publicHttpOrigin);
             else
                 AddLegacyClientConfig(remoteConfigs, package, version, versionConfig, publicHttpOrigin);
+
+            if (androidRegion is not null)
+            {
+                string originGate = $"{publicHttpOrigin}/api/Login/Login";
+                string gate = $"{originGate}-{androidRegion}-android";
+                foreach (RemoteConfig row in remoteConfigs.Where(row => row.Key is "ServerListStr" or "ChannelServerListStr"))
+                    row.Value = System.Text.RegularExpressions.Regex.Replace(row.Value,
+                        System.Text.RegularExpressions.Regex.Escape(originGate) + @"(?:-[a-z]{2})?(?=$|[|#\s])", gate);
+            }
 
             // Local research switches (config.json "Client"); the stock rows stay authoritative otherwise.
             if (Common.Common.config.Client.Debug)
