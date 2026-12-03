@@ -11,12 +11,13 @@ namespace AscNet.GameServer.Game;
 /// </summary>
 internal static class RegionText
 {
+    private static readonly JObject Empty = new();
     private static readonly ConcurrentDictionary<(string Region, string File), JObject> Overlays = new();
     private static readonly Logger log = new(typeof(RegionText), LogLevel.DEBUG, LogLevel.DEBUG);
 
     public static JObject Overlay(string? region, string file) =>
         string.IsNullOrEmpty(region) || region == ClientRegions.Default || !ClientRegions.GateRegions.Contains(region)
-            ? new JObject()
+            ? Empty
             : Overlays.GetOrAdd((region, file), Load);
 
     // A broken overlay must not break the request that reads it: log once and keep the snapshot (EN) text.

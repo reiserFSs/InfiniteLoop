@@ -136,7 +136,7 @@ public sealed class PurchaseCatalog
 
     /// <summary>The client region's Name for a package id (Configs/purchase_names.json), else <paramref name="fallback"/>.</summary>
     public static string LocalName(uint id, string? region, string fallback) =>
-        RegionText.Overlay(region, "purchase_names.json")[id.ToString()]?.Value<string>("Name") is { Length: > 0 } name ? name : fallback;
+        RegionText.Overlay(region, "purchase_names.json")[id.ToString()] is JObject entry && entry.Value<string>("Name") is { Length: > 0 } name ? name : fallback;
 
     /// <summary>Replaces Name/Desc of a purchase info with the client region's text (Configs/purchase_names.json), if it has one.</summary>
     public static void Localize(Dictionary<dynamic, dynamic> info, string? region)
