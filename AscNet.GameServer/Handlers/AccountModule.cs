@@ -1375,7 +1375,7 @@ namespace AscNet.GameServer.Handlers
             NotifyMails notifyMails = MailModule.BuildNotifyMails(session.player, mailNow);
             requireCheckedSave |= mailStateChanged;
             NotifyFunctionalEntranceData notifyFunctionalEntranceData = BuildFunctionalEntranceData(session.player);
-            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify(session.player.ClientRegion);
+            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify(FreeNotice.RegionOf(session.player));
             PayModule.AddSignInNotifications(purchaseDailyNotify, session.player);
             foreach (uint id in session.player.PurchaseDailyPasses.Keys)
                 if (PayModule.RemainingDays(session.player, id) > 0

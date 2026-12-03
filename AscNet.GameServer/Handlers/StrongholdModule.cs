@@ -367,7 +367,7 @@ internal static class StrongholdModule
                 throw new InvalidDataException($"Empty Stronghold settlement reward {reward.RewardId}.");
             AddSettlementMail(player, Config("UnGetRewardMail"), reward.Id, now, goods,
                 RewardKey(player, reward.Id),
-                ServerText.StrongholdUnclaimedReward(player.ClientRegion, reward.Desc));
+                ServerText.StrongholdUnclaimedReward(FreeNotice.RegionOf(player), reward.Desc));
             state.RewardIds.Add(reward.Id);
             state.ClaimedRewardIds.Add(reward.Id);
         }
@@ -381,7 +381,7 @@ internal static class StrongholdModule
             result.MinerCount = state.MineRecords[^1].MinerCount;
         state.LastResultRecord = result;
         AddSettlementMail(player, Config("ResultMail"), 0, now, null, null,
-            ServerText.StrongholdCycleResult(player.ClientRegion, result.Id, result.FinishCount, result.MineralCount));
+            ServerText.StrongholdCycleResult(FreeNotice.RegionOf(player), result.Id, result.FinishCount, result.MineralCount));
     }
 
     private static void AddSettlementMail(Player player, int templateId, int rewardId, long now,
@@ -396,8 +396,8 @@ internal static class StrongholdModule
         {
             Id = id,
             GroupId = templateId,
-            SendName = ServerText.StrongholdSender(player.ClientRegion),
-            Title = goods is null ? ServerText.StrongholdResultTitle(player.ClientRegion) : ServerText.StrongholdUnclaimedTitle(player.ClientRegion),
+            SendName = ServerText.StrongholdSender(FreeNotice.RegionOf(player)),
+            Title = goods is null ? ServerText.StrongholdResultTitle(FreeNotice.RegionOf(player)) : ServerText.StrongholdUnclaimedTitle(FreeNotice.RegionOf(player)),
             Content = content,
             CreateTime = now,
             SendTime = now,

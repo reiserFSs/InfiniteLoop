@@ -1,3 +1,5 @@
+using AscNet.Common.Database;
+using AscNet.Common.MsgPack;
 using AscNet.GameServer.Game;
 using AscNet.GameServer.Handlers;
 using Newtonsoft.Json.Linq;
@@ -75,5 +77,58 @@ internal static partial class Program
         info = new() { ["Id"] = 1u, ["Name"] = "Unlisted" };
         PurchaseCatalog.Localize(info, "jp");
         AssertEqual("Unlisted", (string)info["Name"], "unlisted purchase id is untouched");
+    }
+
+    /// <summary>
+    /// The same requests answered for an EN, JP and TW player: names follow the player's client region, EN keeps the snapshot text.
+    /// </summary>
+    private static void ValidateRegionTextRequests()
+    {
+        const long playerId = 99_850;
+        JObject shops = JObject.Parse(File.ReadAllText(ResourcePath("Configs", "client_shops.json")));
+        JObject baseInfos = JObject.Parse(File.ReadAllText(ResourcePath("Configs", "shop_base_infos.json")));
+        JArray purchases = (JArray)JObject.Parse(File.ReadAllText(ResourcePath("Configs", "client_purchases.json")))["Purchases"]!;
+        JObject purchase = purchases.OfType<JObject>().Single(row => (uint)row["Id"]! == 90842u);
+        string enShopName = (string)shops["406"]!["Name"]!;
+        JObject baseInfo = ((JArray)baseInfos["ShopBaseInfoList"]!).OfType<JObject>().Single(row => (uint)row["Id"]! == 406u);
+        string enBaseName = (string)baseInfo["Name"]!;
+
+        using MongoCollectionOverride noOpStages = MongoCollectionOverride.InstallNoOpStageCollection();
+        using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out _, out _, out _);
+        Player player = CreateDrawCompatibilityPlayer(playerId);
+        using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player,
+            CreateDrawCompatibilityInventory(playerId, []), "region-text-requests");
+        int id = 49_650_000;
+        T Call<T>(string name, object request) where T : class
+        {
+            InvokeRegisteredRequestHandler(name + "Request", harness.Session, ++id, request);
+            return ReadResponsePayload<T>(harness, id, name + "Response", name, maxPacketsToRead: 16);
+        }
+        string Field(IEnumerable<dynamic> rows, uint rowId, string field) =>
+            (string)Convert.ToString(rows.Single(row => Convert.ToUInt32(((dynamic)row)["Id"]) == rowId)[field])!;
+
+        foreach (string? region in new string?[] { null, "jp", "tw" })
+        {
+            player.ClientRegion = region;
+            string expectedShop = region is null ? enShopName : (string)JObject.Parse(File.ReadAllText(
+                ResourcePath("regions", region, "Configs", "shop_names.json")))["shops"]!["406"]!;
+            string expectedBase = region is null ? enBaseName : (string)JObject.Parse(File.ReadAllText(
+                ResourcePath("regions", region, "Configs", "shop_names.json")))["baseInfos"]!["406"]!;
+            string expectedPack = region is null ? (string)purchase["Name"]! : (string)JObject.Parse(File.ReadAllText(
+                ResourcePath("regions", region, "Configs", "purchase_names.json")))["90842"]!["Name"]!;
+            AssertEqual(region is null, expectedShop == enShopName && expectedBase == enBaseName, $"{region ?? "en"} expected names differ from EN only for a region");
+
+            AssertEqual(expectedBase, Field(Call<GetShopBaseInfoResponse>("GetShopBaseInfo", new GetShopBaseInfoRequest()).ShopBaseInfoList, 406u, "Name"),
+                $"{region ?? "en"} GetShopBaseInfo name");
+            GetFixedShopAllInfoResponse all = Call<GetFixedShopAllInfoResponse>("GetFixedShopAllInfo",
+                new GetFixedShopAllInfoRequest { IdList = [406u] });
+            AssertEqual(expectedBase, Field(all.ShopBaseInfoList, 406u, "Name"), $"{region ?? "en"} GetFixedShopAllInfo base name");
+            AssertEqual(expectedShop, all.ClientShopList.Single(shop => shop.Id == 406u).Name, $"{region ?? "en"} GetFixedShopAllInfo shop name");
+            AssertEqual(expectedShop, Call<GetShopInfoResponse>("GetShopInfo", new GetShopInfoRequest { Id = 406u }).ClientShop.Name,
+                $"{region ?? "en"} GetShopInfo shop name");
+            GetPurchaseListResponse list = Call<GetPurchaseListResponse>("GetPurchaseList",
+                new GetPurchaseListRequest { UiTypeList = [(int)purchase["UiType"]!] });
+            AssertEqual(expectedPack, Field(list.PurchaseInfoList, 90842u, "Name"), $"{region ?? "en"} GetPurchaseList name");
+        }
     }
 }

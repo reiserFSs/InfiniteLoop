@@ -177,6 +177,11 @@ namespace AscNet.Test
                     ValidateVersion49EventAvailability();
                     return;
                 }
+                if (args.Contains("--region-text-requests-only"))
+                {
+                    ValidateRegionTextRequests();
+                    return;
+                }
                 if (args.Contains("--shop-names-only"))
                 {
                     ValidateShopNames();
@@ -1699,6 +1704,7 @@ namespace AscNet.Test
                 Step("ValidateVersion49EventAvailability", () => ValidateVersion49EventAvailability());
                 Step("ValidateVersion49MemoryShop", () => ValidateVersion49MemoryShop());
                 Step("ValidateShopNames", () => ValidateShopNames());
+                Step("ValidateRegionTextRequests", () => ValidateRegionTextRequests());
                 Step("ValidateEquipmentOneClickShops", () => ValidateEquipmentOneClickShops());
                 Step("ValidateEquipmentOneClickUpgrade", () => ValidateEquipmentOneClickUpgrade());
                 Step("ValidateMemoryLoginAndBulkFeed", () => ValidateMemoryLoginAndBulkFeed());

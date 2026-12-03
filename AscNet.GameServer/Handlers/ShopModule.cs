@@ -256,7 +256,7 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new GetFixedShopAllInfoResponse
             {
                 Code = code,
-                ShopBaseInfoList = BuildShopBaseInfoList(session.player.ClientRegion, shopIds.ToHashSet()),
+                ShopBaseInfoList = BuildShopBaseInfoList(FreeNotice.RegionOf(session.player), shopIds.ToHashSet()),
                 ShopValidInfos = shopIds.Select(shopId => BuildShopValidInfo(session, shopId)).ToList(),
                 ClientShopList = clientShopList
             }, packet.Id);
@@ -399,7 +399,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("GetShopBaseInfoRequest")]
         public static void GetShopBaseInfoRequestHandler(Session session, Packet.Request packet)
         {
-            session.SendResponse(BuildShopBaseInfoResponse(session.player.ClientRegion), packet.Id);
+            session.SendResponse(BuildShopBaseInfoResponse(FreeNotice.RegionOf(session.player)), packet.Id);
         }
 
         private static GetShopBaseInfoResponse BuildShopBaseInfoResponse(string? region) => new()
@@ -486,7 +486,7 @@ namespace AscNet.GameServer.Handlers
             {
                 ClientShop shop = MessagePackSerializer.Deserialize<ClientShop>(
                     MessagePackSerializer.Serialize(snapshot));
-                shop.Name = ShopNames.Shop(player.ClientRegion, shopId, shop.Name);
+                shop.Name = ShopNames.Shop(FreeNotice.RegionOf(player), shopId, shop.Name);
                 if (IsTheatre6Shop(shopId))
                     shop.ClosedTime = checked((int)Theatre6ShopWindow(shopId).EndTime);
                 if (ReconcileManualShopRefresh(player, shopId, DateTimeOffset.UtcNow))
