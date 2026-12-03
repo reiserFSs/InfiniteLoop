@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net.Sockets;
 using AscNet.Common.Util;
@@ -12,14 +13,107 @@ public static class PacketCodec
     // Native Dorm frames contain ordinary MessagePack, without Haru encryption or LZ4.
     private static readonly MessagePackSerializerOptions PlaintextOutboundOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.None);
 
+    internal readonly struct EncodedFrame : IDisposable
+    {
+        private readonly byte[]? buffer;
+        private readonly int length;
+
+        internal EncodedFrame(byte[] buffer, int length)
+        {
+            this.buffer = buffer;
+            this.length = length;
+        }
+
+        public ReadOnlyMemory<byte> Memory => buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, length);
+
+        public void Dispose()
+        {
+            if (buffer is not null)
+                ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private sealed class PooledFrameBufferWriter : IBufferWriter<byte>, IDisposable
+    {
+        private byte[]? buffer;
+        private int written;
+
+        public PooledFrameBufferWriter(int initialCapacity)
+        {
+            buffer = ArrayPool<byte>.Shared.Rent(Math.Max(initialCapacity, sizeof(int) + 64));
+            written = sizeof(int);
+        }
+
+        public void Advance(int count)
+        {
+            if (count < 0 || buffer is null || written + count > buffer.Length)
+                throw new ArgumentOutOfRangeException(nameof(count));
+            written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return buffer!.AsMemory(written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return buffer!.AsSpan(written);
+        }
+
+        public void Detach(out byte[] detachedBuffer, out int totalLength)
+        {
+            detachedBuffer = buffer ?? throw new ObjectDisposedException(nameof(PooledFrameBufferWriter));
+            totalLength = written;
+            buffer = null;
+        }
+
+        public void Dispose()
+        {
+            if (buffer is not null)
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+                buffer = null;
+            }
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            byte[] current = buffer ?? throw new ObjectDisposedException(nameof(PooledFrameBufferWriter));
+            int needed = Math.Max(sizeHint, 1);
+            if (current.Length - written >= needed)
+                return;
+
+            int required = checked(written + needed);
+            int nextSize = current.Length;
+            while (nextSize < required)
+                nextSize = nextSize <= int.MaxValue / 2 ? nextSize << 1 : required;
+
+            byte[] next = ArrayPool<byte>.Shared.Rent(nextSize);
+            Buffer.BlockCopy(current, 0, next, 0, written);
+            ArrayPool<byte>.Shared.Return(current);
+            buffer = next;
+        }
+    }
+
+    internal static EncodedFrame EncodePooled(Packet packet, bool encrypted = true)
+    {
+        int initialCapacity = Math.Max(256, checked((packet.Content?.Length ?? 0) + 64));
+        using PooledFrameBufferWriter writer = new(initialCapacity);
+        MessagePackSerializer.Serialize(writer, packet, encrypted ? OutboundOptions : PlaintextOutboundOptions);
+        writer.Detach(out byte[] buffer, out int totalLength);
+        int bodyLength = totalLength - sizeof(int);
+        BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(0, sizeof(int)), bodyLength);
+        if (encrypted) Crypto.HaruCrypt.Encrypt(buffer, sizeof(int), bodyLength);
+        return new EncodedFrame(buffer, totalLength);
+    }
+
     public static byte[] Encode(Packet packet, bool encrypted = true)
     {
-        byte[] body = MessagePackSerializer.Serialize(packet, encrypted ? OutboundOptions : PlaintextOutboundOptions);
-        if (encrypted) Crypto.HaruCrypt.Encrypt(body);
-        byte[] frame = GC.AllocateUninitializedArray<byte>(checked(body.Length + sizeof(int)));
-        BinaryPrimitives.WriteInt32LittleEndian(frame, body.Length);
-        body.CopyTo(frame, sizeof(int));
-        return frame;
+        using EncodedFrame frame = EncodePooled(packet, encrypted);
+        return frame.Memory.ToArray();
     }
 
     // The caller owns the buffer; encrypted transport decrypts it in place.

@@ -113,8 +113,141 @@ namespace AscNet.GameServer.Handlers
         private const int DormDailyTaskType = 13;
         private static readonly HashSet<int> SnapshotConditionTypes =
             [10101, 10102, 10202, 11201, 12201, 12208, 12209, 12211, 13101, 13102, 13104, 13105, 13106, 13107, 13213, 13214, 15101, 15201, 15207, 15220, 15225, 15226, 15227, 19002, 35002, 76100, 76101, 76102, 76103, 89001];
+        private static readonly HashSet<int> StageSnapshotConditionTypes =
+            [15101, 15201, 15207, 15220, 15225, 15226, 15227];
+        private static readonly HashSet<int> StageClearConditionTypes =
+            [15101, 15201, 15202, 15217, 15220, 15222, 15225, 15227];
+
+        private static IReadOnlyDictionary<int, ConditionTable> ConditionsById =>
+            TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static condition => condition.Id);
+        private static IReadOnlyDictionary<int, IReadOnlyList<ConditionTable>> ConditionsByType =>
+            TableReaderV2.GetOrBuildLookup<ConditionTable, int>("Type", static condition => condition.Type ?? 0);
+        private static IReadOnlyDictionary<int, IReadOnlyList<TaskTable>> TasksByType =>
+            TableReaderV2.GetOrBuildLookup<TaskTable, int>("Type", static task => task.Type);
+        private static IReadOnlyDictionary<int, IReadOnlyList<TaskTable>> TasksByCondition =>
+            TableReaderV2.GetOrBuildLookup<TaskTable, int>("Condition", static task => task.Condition);
+        private static IReadOnlyDictionary<int, IReadOnlyList<CurrentConditionTable>> CurrentConditionsByType =>
+            TableReaderV2.GetOrBuildLookup<CurrentConditionTable, int>("Type", static condition => condition.Type);
+        private static IReadOnlyDictionary<int, StoryTaskTable> StoryTasksById =>
+            TableReaderV2.GetOrBuildIndex<StoryTaskTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, StoryTaskConditionTable> StoryConditionsById =>
+            TableReaderV2.GetOrBuildIndex<StoryTaskConditionTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, CurrentRewardTable> CurrentRewardsById =>
+            TableReaderV2.GetOrBuildIndex<CurrentRewardTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, CurrentRewardGoodsTable> CurrentRewardGoodsById =>
+            TableReaderV2.GetOrBuildIndex<CurrentRewardGoodsTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, CourseTable> CoursesByStageId =>
+            TableReaderV2.GetOrBuildIndex<CourseTable, int>("StageId", static row => row.StageId);
+        private static IReadOnlyDictionary<int, TransfiniteActivityTable> TransfiniteActivitiesById =>
+            TableReaderV2.GetOrBuildIndex<TransfiniteActivityTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, TransfiniteRegionTable> TransfiniteRegionsById =>
+            TableReaderV2.GetOrBuildIndex<TransfiniteRegionTable, int>("RegionId", static row => row.RegionId);
+        private static IReadOnlyDictionary<int, IReadOnlyList<TransfiniteIslandTable>> TransfiniteIslandsById =>
+            TableReaderV2.GetOrBuildLookup<TransfiniteIslandTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, TransfiniteTaskGroupTable> TransfiniteTaskGroupsById =>
+            TableReaderV2.GetOrBuildIndex<TransfiniteTaskGroupTable, int>("Id", static row => row.Id);
+        private static readonly Lazy<IReadOnlyDictionary<int, CurrentTaskActivenessTable>> CurrentActivenessByType = new(() =>
+            TableReaderV2.GetOrBuildIndex<CurrentTaskActivenessTable, int>("Type", static row => row.Type));
+        private static readonly Lazy<IReadOnlySet<int>> WeeklyTaggedTaskIds = new(() =>
+            TableReaderV2.Parse<TaskTable>().Where(row => row.Tag == 1).Select(row => row.Id).ToHashSet());
+        private static readonly Lazy<IReadOnlySet<int>> ClientDefaultEligibleTaskIds = new(() =>
+            TableReaderV2.Parse<TaskTable>().Where(row => row.Type is not (2 or 3 or 22)).Select(row => row.Id).ToHashSet());
+        private static readonly Lazy<int[]> NoviceCurrentTaskIds = new(() =>
+            TableReaderV2.Parse<CurrentTaskTable>().Where(task => task.Type == 71).Select(task => task.Id).ToArray());
+        private static readonly Lazy<IReadOnlySet<int>> NoviceCurrentTaskIdSet = new(() =>
+            NoviceCurrentTaskIds.Value.ToHashSet());
+        private static readonly Lazy<StoryTaskTable[]> StoryTasksByPriority = new(() =>
+            TableReaderV2.Parse<StoryTaskTable>().OrderByDescending(x => x.Priority).ToArray());
+        private static readonly Lazy<TaskTable[]> LifeTreeTasks = new(() =>
+        {
+            if (!ConditionsByType.TryGetValue(137001, out IReadOnlyList<ConditionTable>? conditions))
+                return [];
+            HashSet<int> conditionIds = new(conditions.Count);
+            for (int i = 0; i < conditions.Count; i++)
+                conditionIds.Add(conditions[i].Id);
+            List<TaskTable> result = [];
+            IReadOnlyDictionary<int, IReadOnlyList<TaskTable>> byCondition = TasksByCondition;
+            foreach (int conditionId in conditionIds)
+            {
+                if (byCondition.TryGetValue(conditionId, out IReadOnlyList<TaskTable>? matching))
+                    result.AddRange(matching);
+            }
+            return result.ToArray();
+        });
+        private static readonly Lazy<IReadOnlyDictionary<int, TaskTable>> LifeTreeTasksById = new(() =>
+            LifeTreeTasks.Value.ToDictionary(task => task.Id));
+        private static readonly Lazy<TaskTable[]> DormTasks = new(() =>
+        {
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            return TableReaderV2.Parse<TaskTable>()
+                .Where(task => IsDormTask(task)
+                    && conditions.TryGetValue(task.Condition, out ConditionTable? condition)
+                    && condition.Type is >= 29000 and < 29100)
+                .ToArray();
+        });
+        private static readonly Lazy<TaskTable[]> GuildAchievementTaskList = new(() =>
+        {
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            return TableReaderV2.Parse<TaskTable>()
+                .Where(task => task.Type is 6 or 23
+                    && conditions.TryGetValue(task.Condition, out ConditionTable? condition)
+                    && (condition.Type is >= 35000 and <= 35003
+                        || condition.Type == 15216 && condition.Params.Count > 1 && condition.Params[0] == 28))
+                .ToArray();
+        });
+        private static readonly Lazy<IReadOnlyDictionary<int, TaskTable>> GuildAchievementTasksById = new(() =>
+            GuildAchievementTaskList.Value.ToDictionary(task => task.Id));
+        private static readonly Lazy<CurrentConditionTable[]> CurrentStageClearConditions = new(() =>
+        {
+            List<CurrentConditionTable> result = [];
+            IReadOnlyDictionary<int, IReadOnlyList<CurrentConditionTable>> byType = CurrentConditionsByType;
+            foreach (int type in StageClearConditionTypes)
+            {
+                if (byType.TryGetValue(type, out IReadOnlyList<CurrentConditionTable>? rows))
+                    result.AddRange(rows);
+            }
+            return result.ToArray();
+        });
+        private static readonly Lazy<CurrentConditionTable[]> CurrentFirstClearConditions = new(() =>
+        {
+            List<CurrentConditionTable> result = [];
+            IReadOnlyDictionary<int, IReadOnlyList<CurrentConditionTable>> byType = CurrentConditionsByType;
+            if (byType.TryGetValue(15216, out IReadOnlyList<CurrentConditionTable>? gbRows))
+                result.AddRange(gbRows);
+            if (byType.TryGetValue(25005, out IReadOnlyList<CurrentConditionTable>? bossRows))
+                result.AddRange(bossRows);
+            return result.ToArray();
+        });
+
+        private readonly record struct CurrentTaskEntry(
+            CurrentTaskTable Task,
+            CurrentConditionTable? Condition,
+            TaskTimeWindow TimeWindow,
+            int[]? TimeIds,
+            bool LoginVisibleFlag,
+            bool HasPreTaskInCurrent,
+            bool IsClientDefaultEligible)
+        {
+            public bool IsActiveAt(DateTimeOffset now)
+            {
+                if (!TimeWindow.IsActiveAt(now))
+                    return false;
+                if (TimeIds is null)
+                    return true;
+                for (int i = 0; i < TimeIds.Length; i++)
+                {
+                    if (ActivityScheduleService.IsOpen(TimeIds[i], now))
+                        return true;
+                }
+                return false;
+            }
+
+            public bool IsVisibleAtLogin(DateTimeOffset now) =>
+                LoginVisibleFlag && IsActiveAt(now);
+        }
+
         private static readonly Lazy<IReadOnlyDictionary<int, CurrentConditionTable>> CurrentConditionsById = new(() =>
-            TableReaderV2.Parse<CurrentConditionTable>().ToDictionary(condition => condition.Id));
+            TableReaderV2.GetOrBuildIndex<CurrentConditionTable, int>("Id", static condition => condition.Id));
         private static readonly Lazy<IReadOnlyList<CurrentTaskTable>> CurrentTasksByPriority = new(() =>
             TableReaderV2.Parse<CurrentTaskTable>()
                 .Where(task => !Theatre6Module.IsMetaTask(task.Id))
@@ -125,14 +258,60 @@ namespace AscNet.GameServer.Handlers
             CurrentTasksByPriority.Value.ToDictionary(task => task.Id, task => ParseTaskTimeWindow(task.StartTime, task.EndTime)));
         private static readonly Lazy<IReadOnlyDictionary<int, TaskTimeWindow>> TaskTimeWindows = new(() =>
             TableReaderV2.Parse<TaskTable>().ToDictionary(task => task.Id, task => ParseTaskTimeWindow(task.StartTime, task.EndTime)));
-        private static readonly Lazy<IReadOnlyList<CurrentTaskTable>> SnapshotTasksByPriority = new(() =>
-            CurrentTasksByPriority.Value.Where(task => CurrentConditionsById.Value.TryGetValue(task.Condition, out CurrentConditionTable? condition)
-                && SnapshotConditionTypes.Contains(condition.Type)
-                && (condition.Type != 15201 || condition.Params.Count > 1 && condition.Params[0] == 1)).ToArray());
-        private static readonly Lazy<IReadOnlySet<int>> SnapshotTaskIds = new(() =>
-            SnapshotTasksByPriority.Value.Select(task => task.Id).ToHashSet());
         private static readonly Lazy<IReadOnlySet<int>> CurrentTaskIds = new(() =>
             CurrentTasksByPriority.Value.Select(task => task.Id).ToHashSet());
+        // TaskTimeLimit-grouped rows (e.g. 4.8 activity panels 768..779) follow their group TimeId window.
+        private static readonly Lazy<IReadOnlyDictionary<int, int[]>> CurrentTaskTimeIds = new(() =>
+            TableReaderV2.Parse<TaskTimeLimitTable>().Where(limit => limit.TimeId is > 0)
+                .SelectMany(limit => limit.TaskId.Concat(limit.DayTaskId).Concat(limit.WeekTaskId).Select(id => (id, TimeId: limit.TimeId!.Value)))
+                .Where(entry => CurrentTaskIds.Value.Contains(entry.id))
+                .GroupBy(entry => entry.id)
+                .ToDictionary(group => group.Key, group => group.Select(entry => entry.TimeId).Distinct().ToArray()));
+        private static readonly Lazy<CurrentTaskEntry[]> CurrentTaskEntries = new(() =>
+        {
+            IReadOnlyList<CurrentTaskTable> tasks = CurrentTasksByPriority.Value;
+            IReadOnlyDictionary<int, CurrentConditionTable> conditions = CurrentConditionsById.Value;
+            IReadOnlyDictionary<int, TaskTimeWindow> windows = CurrentTaskTimeWindows.Value;
+            IReadOnlyDictionary<int, int[]> timeIdsByTask = CurrentTaskTimeIds.Value;
+            IReadOnlySet<int> currentIds = CurrentTaskIds.Value;
+            IReadOnlySet<int> defaultEligible = ClientDefaultEligibleTaskIds.Value;
+            CurrentTaskEntry[] entries = new CurrentTaskEntry[tasks.Count];
+            for (int i = 0; i < tasks.Count; i++)
+            {
+                CurrentTaskTable task = tasks[i];
+                conditions.TryGetValue(task.Condition, out CurrentConditionTable? condition);
+                TaskTimeWindow window = windows.TryGetValue(task.Id, out TaskTimeWindow cached)
+                    ? cached
+                    : ParseTaskTimeWindow(task.StartTime, task.EndTime);
+                timeIdsByTask.TryGetValue(task.Id, out int[]? timeIds);
+                bool loginVisibleFlag = task.LoginVisible == 1 || task.Type is 4 or 5 or 6 or 7 or 71 or 91 || window.HasBounds;
+                bool hasPreTaskInCurrent = task.PreTaskId != 0 && currentIds.Contains(task.PreTaskId);
+                entries[i] = new CurrentTaskEntry(
+                    task,
+                    condition,
+                    window,
+                    timeIds,
+                    loginVisibleFlag,
+                    hasPreTaskInCurrent,
+                    defaultEligible.Contains(task.Id));
+            }
+            return entries;
+        });
+        private static readonly Lazy<IReadOnlyDictionary<int, CurrentTaskEntry>> CurrentTaskEntriesById = new(() =>
+            CurrentTaskEntries.Value.ToDictionary(entry => entry.Task.Id));
+        private static readonly Lazy<IReadOnlyDictionary<int, CurrentTaskEntry[]>> CurrentTaskEntriesByCondition = new(() =>
+            CurrentTaskEntries.Value.GroupBy(entry => entry.Task.Condition).ToDictionary(group => group.Key, group => group.ToArray()));
+        private static readonly Lazy<CurrentTaskEntry[]> SnapshotTaskEntries = new(() =>
+            CurrentTaskEntries.Value.Where(entry => entry.Condition is CurrentConditionTable condition
+                && SnapshotConditionTypes.Contains(condition.Type)
+                && (condition.Type != 15201 || condition.Params.Count > 1 && condition.Params[0] == 1)).ToArray());
+        private static readonly Lazy<CurrentTaskEntry[]> StageSnapshotTaskEntries = new(() =>
+            SnapshotTaskEntries.Value.Where(entry => entry.Condition is CurrentConditionTable condition
+                && StageSnapshotConditionTypes.Contains(condition.Type)).ToArray());
+        private static readonly Lazy<IReadOnlyList<CurrentTaskTable>> SnapshotTasksByPriority = new(() =>
+            SnapshotTaskEntries.Value.Select(entry => entry.Task).ToArray());
+        private static readonly Lazy<IReadOnlySet<int>> SnapshotTaskIds = new(() =>
+            SnapshotTaskEntries.Value.Select(entry => entry.Task.Id).ToHashSet());
         private static readonly Lazy<IReadOnlyList<TaskTable>> LinkageDrawTasks = new(() =>
             TableReaderV2.Parse<TaskTable>().Where(IsLinkageDrawTask).ToArray());
         private static readonly Lazy<IReadOnlyDictionary<int, ConditionTable>> LinkageDrawConditions = new(() =>
@@ -257,21 +436,24 @@ namespace AscNet.GameServer.Handlers
             {
                 Theatre4Module.Handle<FinishTaskRequest, FinishTaskResponse>(session, packet,
                     (mutation, body, result) => result.RewardGoodsList = Theatre4Module.ClaimMetaTask(mutation, body.TaskId),
-                    static (result, code) => result.Code = code, afterCommit: SendTaskSync);
+                    static (result, code) => result.Code = code,
+                    afterCommit: static committed => PushSyncTasksDelta(committed, Theatre4Module.BuildTaskUpdates(new Theatre4Module.Mutation(committed, newOperation: false))));
                 return;
             }
             if (theatre)
             {
                 TheatreModule.Handle<FinishTaskRequest, FinishTaskResponse>(session, packet,
                     (mutation, body, result) => result.RewardGoodsList = TheatreModule.Claim(mutation, body.TaskId),
-                    static (result, code) => result.Code = code, afterCommit: SendTaskSync);
+                    static (result, code) => result.Code = code,
+                    afterCommit: static committed => PushLoginTasksDelta(committed, TheatreModule.BuildTasks(committed)));
                 return;
             }
             if (theatre3)
             {
                 Theatre3Module.Handle<FinishTaskRequest, FinishTaskResponse>(session, packet,
                     (mutation, body, result) => result.RewardGoodsList = Theatre3Module.Claim(mutation, body.TaskId),
-                    static (result, code) => result.Code = code, afterCommit: SendTaskSync);
+                    static (result, code) => result.Code = code,
+                    afterCommit: static committed => PushLoginTasksDelta(committed, Theatre3Module.BuildTasks(committed)));
                 return;
             }
             if (GuildWarModule.TryGetTaskProgress(session, request.TaskId, out _, out _))
@@ -294,24 +476,25 @@ namespace AscNet.GameServer.Handlers
                 }, static (result, code) => result.Code = code, committed => SendBiancaTaskClaimUpdates(committed, [request.TaskId]));
                 return;
             }
-            FinishTaskResponse response = ClaimTaskReward(session, request.TaskId, pushSync: false, out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication);
-            if (IsTransfiniteTask(session, request.TaskId))
+            FinishTaskResponse response = ClaimTaskReward(session, request.TaskId, pushSync: false,
+                out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication, out TaskClaimKind? claimedKind);
+            if (claimedKind == TaskClaimKind.Transfinite)
             {
                 SendTransfiniteTaskSync(session, TransfiniteTasks(session).Where(task => task.Id == request.TaskId));
                 transfiniteApplication?.SendPushes(session);
             }
-            else if (CurrentTaskIds.Value.Contains(request.TaskId))
+            else if (claimedKind == TaskClaimKind.Current)
             {
                 SendCurrentTaskBatch(session, [request.TaskId]);
                 SendPassportConditionTypeSync(session, 11203);
             }
-            else if (IsDormTask(request.TaskId))
+            else if (claimedKind == TaskClaimKind.Dorm)
             {
                 SendDormTaskBatch(session, [request.TaskId]);
             }
-            else
+            else if (claimedKind is { } kind)
             {
-                SendTaskSync(session);
+                SendClaimedKindTaskSync(session, kind, [request.TaskId]);
             }
             passportApplication?.SendPushes(session);
             if (response.Code == 0)
@@ -399,7 +582,8 @@ namespace AscNet.GameServer.Handlers
                         result.RewardGoodsList.AddRange(Theatre4Module.ClaimMetaTask(mutation, taskId));
                         result.SuccessTaskIds.Add(taskId);
                     }
-                }, static (result, code) => result.Code = code, afterCommit: SendTaskSync);
+                }, static (result, code) => result.Code = code,
+                afterCommit: static committed => PushSyncTasksDelta(committed, Theatre4Module.BuildTaskUpdates(new Theatre4Module.Mutation(committed, newOperation: false))));
                 return;
             }
             if (theatre)
@@ -416,7 +600,8 @@ namespace AscNet.GameServer.Handlers
                         result.RewardGoodsList.AddRange(TheatreModule.Claim(mutation, taskId));
                         result.SuccessTaskIds.Add(taskId);
                     }
-                }, static (result, code) => result.Code = code, afterCommit: SendTaskSync);
+                }, static (result, code) => result.Code = code,
+                afterCommit: static committed => PushLoginTasksDelta(committed, TheatreModule.BuildTasks(committed)));
                 return;
             }
             if (theatre3)
@@ -436,9 +621,11 @@ namespace AscNet.GameServer.Handlers
 
             List<RewardApplicationResult> transfiniteApplications = [];
             List<RewardApplicationResult> passportApplications = [];
+            Dictionary<TaskClaimKind, List<int>> claimedByKind = [];
             foreach (int taskId in request.TaskIds.Distinct())
             {
-                FinishTaskResponse taskResponse = ClaimTaskReward(session, taskId, pushSync: false, out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication);
+                FinishTaskResponse taskResponse = ClaimTaskReward(session, taskId, pushSync: false,
+                    out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication, out TaskClaimKind? claimedKind);
                 if (transfiniteApplication is not null)
                 {
                     transfiniteApplications.Add(transfiniteApplication);
@@ -451,6 +638,12 @@ namespace AscNet.GameServer.Handlers
                 {
                     response.RewardGoodsList.AddRange(taskResponse.RewardGoodsList);
                     response.SuccessTaskIds.Add(taskId);
+                    if (claimedKind is { } kind)
+                    {
+                        if (!claimedByKind.TryGetValue(kind, out List<int>? list))
+                            claimedByKind[kind] = list = [];
+                        list.Add(taskId);
+                    }
                 }
                 else
                 {
@@ -458,31 +651,29 @@ namespace AscNet.GameServer.Handlers
                 }
             }
 
-            int[] requestedTaskIds = request.TaskIds.Distinct().ToArray();
-            IReadOnlySet<int> currentTaskIds = CurrentTaskIds.Value;
-            int[] requestedTransfiniteTaskIds = requestedTaskIds.Where(taskId => IsTransfiniteTask(session, taskId)).ToArray();
-            int[] requestedCurrentTaskIds = requestedTaskIds.Where(taskId => currentTaskIds.Contains(taskId) && !requestedTransfiniteTaskIds.Contains(taskId)).ToArray();
-            int[] requestedDormTaskIds = requestedTaskIds.Where(IsDormTask).ToArray();
-            if (requestedCurrentTaskIds.Length > 0)
+            if (claimedByKind.TryGetValue(TaskClaimKind.Current, out List<int>? claimedCurrentIds))
             {
-                SendCurrentTaskBatch(session, requestedCurrentTaskIds);
+                SendCurrentTaskBatch(session, claimedCurrentIds);
                 SendPassportConditionTypeSync(session, 11203);
             }
-            if (requestedDormTaskIds.Length > 0)
+            if (claimedByKind.TryGetValue(TaskClaimKind.Dorm, out List<int>? claimedDormIds))
             {
-                SendDormTaskBatch(session, requestedDormTaskIds);
+                SendDormTaskBatch(session, claimedDormIds);
             }
-            if (requestedTransfiniteTaskIds.Length > 0)
+            if (claimedByKind.TryGetValue(TaskClaimKind.Transfinite, out List<int>? claimedTransfiniteIds))
             {
-                SendTransfiniteTaskSync(session, TransfiniteTasks(session).Where(task => requestedTransfiniteTaskIds.Contains(task.Id)));
+                HashSet<int> transfiniteSet = claimedTransfiniteIds.ToHashSet();
+                SendTransfiniteTaskSync(session, TransfiniteTasks(session).Where(task => transfiniteSet.Contains(task.Id)));
                 foreach (RewardApplicationResult application in transfiniteApplications)
                 {
                     application.SendPushes(session);
                 }
             }
-            if (requestedTaskIds.Any(taskId => !currentTaskIds.Contains(taskId) && !IsDormTask(taskId) && !IsTransfiniteTask(session, taskId)))
+            foreach ((TaskClaimKind kind, List<int> ids) in claimedByKind)
             {
-                SendTaskSync(session);
+                if (kind is TaskClaimKind.Current or TaskClaimKind.Dorm or TaskClaimKind.Transfinite)
+                    continue;
+                SendClaimedKindTaskSync(session, kind, ids);
             }
             foreach (RewardApplicationResult application in passportApplications)
             {
@@ -543,8 +734,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             EnsureMissionResets(session);
-            CurrentTaskActivenessTable? rewards = TableReaderV2.Parse<CurrentTaskActivenessTable>().FirstOrDefault(x => x.Type == rewardType);
-            if (rewards is null)
+            if (!CurrentActivenessByType.Value.TryGetValue(rewardType, out CurrentTaskActivenessTable? rewards))
             {
                 return new GetActivenessRewardResponse { Code = 20026010 };
             }
@@ -606,8 +796,7 @@ namespace AscNet.GameServer.Handlers
 
         private static GetNewPlayerRewardResponse ClaimNewPlayerReward(Session session, int requestedValue)
         {
-            CurrentTaskActivenessTable? rewards = TableReaderV2.Parse<CurrentTaskActivenessTable>().FirstOrDefault(x => x.Type == 3);
-            if (rewards is null)
+            if (!CurrentActivenessByType.Value.TryGetValue(3, out CurrentTaskActivenessTable? rewards))
             {
                 return new GetNewPlayerRewardResponse { Code = 20026003 };
             }
@@ -690,18 +879,14 @@ namespace AscNet.GameServer.Handlers
 
         private static GetNewbieRewardResponse ClaimNewbieRewards(Session session)
         {
-            CurrentTaskActivenessTable? rewards = TableReaderV2.Parse<CurrentTaskActivenessTable>().FirstOrDefault(x => x.Type == 4);
-            if (rewards is null)
+            if (!CurrentActivenessByType.Value.TryGetValue(4, out CurrentTaskActivenessTable? rewards))
             {
                 return new GetNewbieRewardResponse { Code = 20026025 };
             }
 
             session.player.MissionProgress ??= new MissionProgressState();
             session.player.MissionProgress.NewbieRewardRecords ??= new();
-            HashSet<int> noviceTaskIds = TableReaderV2.Parse<CurrentTaskTable>()
-                .Where(task => task.Type == 71)
-                .Select(task => task.Id)
-                .ToHashSet();
+            IReadOnlySet<int> noviceTaskIds = NoviceCurrentTaskIdSet.Value;
             int completedTaskCount = session.player.MissionProgress.ClaimedTaskIds
                 .Concat(session.stage.FinishedTasks)
                 .Where(noviceTaskIds.Contains)
@@ -762,8 +947,7 @@ namespace AscNet.GameServer.Handlers
                 return new GetNewbieHonorRewardResponse { Code = 20026028 };
             }
 
-            CurrentTaskActivenessTable? rewards = TableReaderV2.Parse<CurrentTaskActivenessTable>().FirstOrDefault(x => x.Type == 4);
-            if (rewards is null || rewards.HonorRewardId <= 0)
+            if (!CurrentActivenessByType.Value.TryGetValue(4, out CurrentTaskActivenessTable? rewards) || rewards.HonorRewardId <= 0)
             {
                 return new GetNewbieHonorRewardResponse { Code = 20026026 };
             }
@@ -771,10 +955,7 @@ namespace AscNet.GameServer.Handlers
             HashSet<int> finishedTaskIds = session.player.MissionProgress.ClaimedTaskIds
                 .Concat(session.stage.FinishedTasks)
                 .ToHashSet();
-            int[] noviceTaskIds = TableReaderV2.Parse<CurrentTaskTable>()
-                .Where(task => task.Type == 71)
-                .Select(task => task.Id)
-                .ToArray();
+            int[] noviceTaskIds = NoviceCurrentTaskIds.Value;
             bool allTasksFinished = noviceTaskIds.Length > 0 && noviceTaskIds.All(finishedTaskIds.Contains);
             bool allProgressRewardsClaimed = rewards.Activeness.All(session.player.MissionProgress.NewbieRewardRecords.Contains);
             if (!allTasksFinished || !allProgressRewardsClaimed)
@@ -819,8 +1000,7 @@ namespace AscNet.GameServer.Handlers
                 return new GetCourseRewardResponse { Code = 20026013 };
             }
 
-            CourseTable? courseTable = TableReaderV2.Parse<CourseTable>().FirstOrDefault(x => x.StageId == stageId);
-            if (courseTable is null || courseTable.RewardId <= 0)
+            if (!CoursesByStageId.TryGetValue(stageId, out CourseTable? courseTable) || courseTable.RewardId <= 0)
             {
                 return new GetCourseRewardResponse { Code = 20026013 };
             }
@@ -860,159 +1040,451 @@ namespace AscNet.GameServer.Handlers
 
         public static void SendStoryTaskSync(Session session)
         {
+            List<SyncTask> tasks = BuildStoryTaskProgress(session).Select(ToSyncTask).ToList();
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
                 {
-                    Tasks = BuildStoryTaskProgress(session).Select(ToSyncTask).ToList()
+                    Tasks = tasks
                 }
             });
+            RememberSentTasks(session, tasks);
         }
 
-        public static List<LoginTask> BuildTaskData(Session session)
-        {
-            EnsureMissionResets(session);
-            List<LoginTask> tasks = BuildStoryTaskProgress(session)
-                .Select(ToLoginTask)
-                .ToList();
-            HashSet<uint> existingIds = tasks.Select(x => x.Id).ToHashSet();
-            tasks.AddRange(BuildCurrentTaskProgress(session, loginOnly: true)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildLinkageDrawTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildEnvelopeTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildFangKuaiTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildTransfiniteTowerTaskProgress(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BuildCerberusGameTaskProgress(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BuildSkyTowerLoginTasks(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BuildPunishaarTaskProgress(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BuildReformTaskProgress(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BuildEventTaskProgress(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BuildDayTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildLifeTreeTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildDormTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildTransfiniteTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildPassportTaskProgress(session)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(BuildGuildAchievementProgress(session).Where(task => existingIds.Add((uint)task.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(GuildWarModule.BuildTaskData(session)
-                .Where(task => existingIds.Add(task.Id))
-                .Select(task => new LoginTask
-                {
-                    Id = task.Id, State = task.State, RecordTime = task.RecordTime,
-                    Schedule = task.Schedule.Select(value => new LoginTaskSchedule { Id = value.Id, Value = value.Value }).ToList()
-                }));
-            tasks.AddRange(BuildBiancaTaskProgress(session.player.BiancaTheatre, session.player.MissionProgress.ClaimedTaskIds.Contains)
-                .Where(x => existingIds.Add((uint)x.TaskId))
-                .Select(ToLoginTask));
-            tasks.AddRange(Theatre3Module.BuildTasks(session).Where(task => existingIds.Add(task.Id)));
-            tasks.AddRange(TheatreModule.BuildTasks(session).Where(task => existingIds.Add(task.Id)));
-            tasks.AddRange(Theatre4Module.BuildTasks(session).Where(task => existingIds.Add(task.Id)));
-            tasks.AddRange(Theatre5Module.BuildTasks(session).Where(task => existingIds.Add(task.Id)));
-            tasks.AddRange(Theatre6Module.BuildTasks(session).Where(task => existingIds.Add(task.Id)));
-            tasks.AddRange(BuildSameColorTaskProgress(session).Where(x => existingIds.Add((uint)x.TaskId)).Select(ToLoginTask));
-            tasks.AddRange(BigWorld.BigWorldTaskModule.BuildTasks(session).Where(task => existingIds.Add(task.Id)).Select(task => new LoginTask
-            {
-                Id = task.Id, State = task.State, RecordTime = task.RecordTime,
-                Schedule = task.Schedule.Select(value => new LoginTaskSchedule { Id = value.Id, Value = value.Value }).ToList()
-            }));
-            session.TaskSnapshotProgress = tasks.Where(task => SnapshotTaskIds.Value.Contains((int)task.Id))
-                .ToDictionary(task => (int)task.Id, task => (task.Schedule[0].Value, task.State));
-            return tasks;
-        }
+        public static List<LoginTask> BuildTaskData(Session session) =>
+            BuildTaskDataCore(session, filterClientDefaults: false);
 
         // The client's InitTaskData fills every Task.tab row absent from NotifyTaskData as Active/0 (Daily, Weekly and
         // InfestorWeekly excluded), so those rows carry no information: ~2,300 of 3,126 rows (~250 of 356 KB) for a level-4 account.
         // Anything with progress, a non-default state, a time stamp, or outside Task.tab (BigWorld, ...) is kept.
         internal static List<LoginTask> BuildLoginTasks(Session session) =>
-            BuildTaskData(session).Where(task => !IsClientDefaultTask(task)).ToList();
+            BuildTaskDataCore(session, filterClientDefaults: true);
 
-        private static bool IsClientDefaultTask(LoginTask task) =>
-            task.State == TaskStateActive && task.ActivityId == 0 && task.ActivateTime == 0
-            && task.Schedule.All(schedule => schedule.Value == 0)
-            && TaskRowsById.Value.TryGetValue((int)task.Id, out TaskTable? row)
-            && row.Type is not (2 or 3 or 22);
-
-        // A reconnect keeps the client's task model (XLoginManager only re-handshakes), so the new session just rebuilds
-        // its delta baselines instead of re-pushing the whole list.
-        internal static void SeedTaskSnapshot(Session session) => RememberSync(session, BuildTaskSync(session));
-
-        public static void SendTaskSync(Session session)
-        {
-            NotifyTask notification = BuildTaskSync(session);
-            session.SendPush(notification);
-            RememberSync(session, notification);
-        }
-
-        private static NotifyTask BuildTaskSync(Session session)
+        private static List<LoginTask> BuildTaskDataCore(Session session, bool filterClientDefaults)
         {
             EnsureMissionResets(session);
-            return new()
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            long nowUnix = now.ToUnixTimeSeconds();
+            uint recordTime = (uint)nowUnix;
+            IReadOnlySet<int> snapshotIds = SnapshotTaskIds.Value;
+            IReadOnlySet<int> defaultEligible = ClientDefaultEligibleTaskIds.Value;
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+
+            List<LoginTask> tasks = new(filterClientDefaults ? 900 : 3200);
+            HashSet<uint> existingIds = new(3200);
+            Dictionary<uint, Session.TaskSyncState> lastSent = new(3200);
+            Dictionary<int, (int Value, int State)> snapshot = new(1200);
+
+            void AddStory(List<StoryTaskProgress> list)
             {
-                Tasks = new()
+                for (int i = 0; i < list.Count; i++)
                 {
-                    Tasks = BuildStoryTaskProgress(session)
-                        .Select(ToSyncTask)
-                        .Concat(BuildDormTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildLifeTreeTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildCurrentTaskProgress(session, loginOnly: true).Select(ToSyncTask))
-                        .Concat(BuildLinkageDrawTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildEnvelopeTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildFangKuaiTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildTransfiniteTowerTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildCerberusGameTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildSkyTowerTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildPunishaarTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildReformTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildEventTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildDayTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildPassportTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildTransfiniteTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BuildGuildAchievementProgress(session).Select(ToSyncTask))
-                        .Concat(GuildWarModule.BuildTaskData(session))
-                        .Concat(BuildBiancaTaskProgress(session.player.BiancaTheatre, session.player.MissionProgress.ClaimedTaskIds.Contains).Select(ToSyncTask))
-                        .Concat(Theatre3Module.BuildTasks(session).Select(task => new SyncTask
-                        {
-                            Id = task.Id, State = task.State, RecordTime = task.RecordTime,
-                            Schedule = task.Schedule.Select(value => new SyncTaskSchedule { Id = value.Id, Value = value.Value }).ToList()
-                        }))
-                        .Concat(TheatreModule.BuildTasks(session).Select(task => new SyncTask
-                        {
-                            Id = task.Id, State = task.State, RecordTime = task.RecordTime,
-                            Schedule = task.Schedule.Select(value => new SyncTaskSchedule { Id = value.Id, Value = value.Value }).ToList()
-                        }))
-                        .Concat(Theatre5Module.BuildTaskUpdates(new Theatre5Module.Mutation(session, newOperation: false)))
-                        .Concat(Theatre4Module.BuildTaskUpdates(new Theatre4Module.Mutation(session, newOperation: false)))
-                        .Concat(Theatre6Module.BuildTaskUpdates(new Theatre6Module.Mutation(session, newOperation: false)))
-                        .Concat(BuildSameColorTaskProgress(session).Select(ToSyncTask))
-                        .Concat(BigWorld.BigWorldTaskModule.BuildTasks(session))
-                        .GroupBy(x => x.Id)
-                        .Select(x => x.First())
-                        .ToList()
+                    StoryTaskProgress p = list[i];
+                    uint id = (uint)p.TaskId;
+                    if (!existingIds.Add(id))
+                        continue;
+                    lastSent[id] = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    if (snapshotIds.Contains(p.TaskId))
+                        snapshot[p.TaskId] = (p.Value, p.State);
+                    if (!filterClientDefaults || !(p.State == TaskStateActive && p.Value == 0 && defaultEligible.Contains(p.TaskId)))
+                        tasks.Add(ToLoginTask(p));
                 }
+            }
+
+            void AddMission(IEnumerable<MissionTaskProgress> list)
+            {
+                foreach (MissionTaskProgress p in list)
+                {
+                    uint id = (uint)p.TaskId;
+                    if (!existingIds.Add(id))
+                        continue;
+                    lastSent[id] = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    if (snapshotIds.Contains(p.TaskId))
+                        snapshot[p.TaskId] = (p.Value, p.State);
+                    if (!filterClientDefaults || !(p.State == TaskStateActive && p.Value == 0 && defaultEligible.Contains(p.TaskId)))
+                        tasks.Add(ToLoginTask(p, recordTime));
+                }
+            }
+
+            void AddLogin(IEnumerable<LoginTask> list)
+            {
+                foreach (LoginTask task in list)
+                {
+                    if (!existingIds.Add(task.Id))
+                        continue;
+                    lastSent[task.Id] = Session.TaskSyncState.FromLoginTask(task);
+                    if (snapshotIds.Contains((int)task.Id) && task.Schedule.Count > 0)
+                        snapshot[(int)task.Id] = (task.Schedule[0].Value, task.State);
+                    if (!filterClientDefaults || !IsClientDefaultTask(task, defaultEligible))
+                        tasks.Add(task);
+                }
+            }
+
+            void AddSyncAsLogin(IEnumerable<SyncTask> list)
+            {
+                foreach (SyncTask task in list)
+                {
+                    if (!existingIds.Add(task.Id))
+                        continue;
+                    lastSent[task.Id] = Session.TaskSyncState.FromSyncTask(task);
+                    if (snapshotIds.Contains((int)task.Id) && task.Schedule.Count > 0)
+                        snapshot[(int)task.Id] = (task.Schedule[0].Value, task.State);
+                    if (!filterClientDefaults || !IsClientDefaultSyncTask(task, defaultEligible))
+                        tasks.Add(ConvertSyncToLoginTask(task));
+                }
+            }
+
+            AddStory(BuildStoryTaskProgress(session));
+
+            // Inline CurrentTask evaluation to avoid intermediate list and LoginTask allocations for client-default rows.
+            CurrentTaskEntry[] currentEntries = CurrentTaskEntries.Value;
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            for (int i = 0; i < currentEntries.Length; i++)
+            {
+                ref readonly CurrentTaskEntry entry = ref currentEntries[i];
+                if (entry.Task.Type == WarZoneTaskType)
+                {
+                    if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                        continue;
+                }
+                else if (!entry.IsVisibleAtLogin(now))
+                {
+                    continue;
+                }
+                uint id = (uint)entry.Task.Id;
+                if (!existingIds.Add(id))
+                    continue;
+                (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
+                lastSent[id] = new Session.TaskSyncState(state, (uint)conditionId, value);
+                if (snapshotIds.Contains(entry.Task.Id))
+                    snapshot[entry.Task.Id] = (value, state);
+                if (!filterClientDefaults || !(state == TaskStateActive && value == 0 && entry.IsClientDefaultEligible))
+                    tasks.Add(ToLoginTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, state), recordTime));
+            }
+
+            Func<int, bool> claimedLookup = claimedSet.Contains;
+            AddMission(BuildLinkageDrawTaskProgress(session, claimedLookup));
+            AddMission(BuildEnvelopeTaskProgress(session, claimedLookup));
+            AddMission(BuildFangKuaiTaskProgress(session, claimedLookup));
+            AddMission(BuildTransfiniteTowerTaskProgress(session, claimedLookup));
+            AddMission(BuildCerberusGameTaskProgress(session, claimedLookup));
+            AddMission(BuildSkyTowerLoginTasks(session));
+            AddMission(BuildPunishaarTaskProgress(session, claimedLookup));
+            AddMission(BuildReformTaskProgress(session, claimedLookup));
+            AddMission(BuildEventTaskProgress(session, claimedLookup));
+            AddMission(BuildDayTaskProgress(session, claimedLookup));
+            AddMission(BuildLifeTreeTaskProgress(session));
+            AddMission(BuildDormTaskProgress(session));
+            AddMission(BuildTransfiniteTaskProgress(session));
+            AddMission(BuildPassportTaskProgress(session));
+            AddMission(BuildGuildAchievementProgress(session, claimedLookup));
+            AddSyncAsLogin(GuildWarModule.BuildTaskData(session));
+            AddMission(BuildBiancaTaskProgress(session.player.BiancaTheatre, claimedLookup));
+            AddLogin(Theatre3Module.BuildTasks(session));
+            AddLogin(TheatreModule.BuildTasks(session));
+            AddLogin(Theatre4Module.BuildTasks(session));
+            AddLogin(Theatre5Module.BuildTasks(session));
+            AddLogin(Theatre6Module.BuildTasks(session));
+            AddMission(BuildSameColorTaskProgress(session));
+            AddSyncAsLogin(BigWorld.BigWorldTaskModule.BuildTasks(session));
+
+            session.TaskSnapshotProgress = snapshot;
+            session.LastSentTasks = lastSent;
+            return tasks;
+        }
+
+        private static bool IsClientDefaultTask(LoginTask task, IReadOnlySet<int> defaultEligible)
+        {
+            if (task.State != TaskStateActive || task.ActivityId != 0 || task.ActivateTime != 0
+                || !defaultEligible.Contains((int)task.Id))
+                return false;
+            List<LoginTaskSchedule> schedule = task.Schedule;
+            for (int i = 0; i < schedule.Count; i++)
+            {
+                if (schedule[i].Value != 0)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool IsClientDefaultSyncTask(SyncTask task, IReadOnlySet<int> defaultEligible)
+        {
+            if (task.State != TaskStateActive || task.ActivityId != 0 || task.ActivateTime != 0
+                || !defaultEligible.Contains((int)task.Id))
+                return false;
+            List<SyncTaskSchedule> schedule = task.Schedule;
+            for (int i = 0; i < schedule.Count; i++)
+            {
+                if (schedule[i].Value != 0)
+                    return false;
+            }
+            return true;
+        }
+
+        private static LoginTask ConvertSyncToLoginTask(SyncTask task)
+        {
+            List<LoginTaskSchedule> schedule = new(task.Schedule.Count);
+            for (int i = 0; i < task.Schedule.Count; i++)
+                schedule.Add(new LoginTaskSchedule { Id = task.Schedule[i].Id, Value = task.Schedule[i].Value });
+            return new LoginTask
+            {
+                Id = task.Id,
+                State = task.State,
+                RecordTime = task.RecordTime,
+                ActivityId = task.ActivityId,
+                ActivateTime = task.ActivateTime,
+                Schedule = schedule
             };
         }
 
-        private static void RememberSync(Session session, NotifyTask notification)
+        private static SyncTask ConvertLoginToSyncTask(LoginTask task)
         {
-            session.TaskSnapshotProgress ??= new();
-            foreach (SyncTask task in notification.Tasks.Tasks.Where(task => SnapshotTaskIds.Value.Contains((int)task.Id)))
-                session.TaskSnapshotProgress[(int)task.Id] = (task.Schedule[0].Value, task.State);
+            List<SyncTaskSchedule> schedule = new(task.Schedule.Count);
+            for (int i = 0; i < task.Schedule.Count; i++)
+                schedule.Add(new SyncTaskSchedule { Id = task.Schedule[i].Id, Value = task.Schedule[i].Value });
+            return new SyncTask
+            {
+                Id = task.Id,
+                State = task.State,
+                RecordTime = task.RecordTime,
+                ActivityId = task.ActivityId,
+                ActivateTime = task.ActivateTime,
+                Schedule = schedule
+            };
+        }
+
+        // A reconnect keeps the client's task model (XLoginManager only re-handshakes), so the new session just rebuilds
+        // its delta baselines instead of re-pushing the whole list.
+        internal static void SeedTaskSnapshot(Session session) =>
+            CollectTaskSyncDelta(session, seedOnly: true);
+
+        public static void SendTaskSync(Session session)
+        {
+            List<SyncTask>? changed = CollectTaskSyncDelta(session, seedOnly: false);
+            if (changed is { Count: > 0 })
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
+        }
+
+        private static List<SyncTask>? CollectTaskSyncDelta(Session session, bool seedOnly)
+        {
+            EnsureMissionResets(session);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            long nowUnix = now.ToUnixTimeSeconds();
+            uint recordTime = (uint)nowUnix;
+            IReadOnlySet<int> snapshotIds = SnapshotTaskIds.Value;
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+
+            bool hasBaseline = !seedOnly && session.LastSentTasks is not null;
+            Dictionary<uint, Session.TaskSyncState> lastSent = session.LastSentTasks ??= new Dictionary<uint, Session.TaskSyncState>(3200);
+            Dictionary<int, (int Value, int State)> snapshot = session.TaskSnapshotProgress ??= new Dictionary<int, (int Value, int State)>(1200);
+            HashSet<uint> seenIds = new(3200);
+            List<SyncTask>? changed = seedOnly ? null : new List<SyncTask>(hasBaseline ? 16 : 3200);
+
+            void ProcessStory(List<StoryTaskProgress> list)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    StoryTaskProgress p = list[i];
+                    uint id = (uint)p.TaskId;
+                    if (!seenIds.Add(id))
+                        continue;
+                    if (snapshotIds.Contains(p.TaskId))
+                        snapshot[p.TaskId] = (p.Value, p.State);
+                    var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    if (seedOnly)
+                    {
+                        lastSent[id] = state;
+                        continue;
+                    }
+                    if (hasBaseline && lastSent.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[id] = state;
+                    changed!.Add(ToSyncTask(p));
+                }
+            }
+
+            void ProcessMission(IEnumerable<MissionTaskProgress> list)
+            {
+                foreach (MissionTaskProgress p in list)
+                {
+                    uint id = (uint)p.TaskId;
+                    if (!seenIds.Add(id))
+                        continue;
+                    if (snapshotIds.Contains(p.TaskId))
+                        snapshot[p.TaskId] = (p.Value, p.State);
+                    var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    if (seedOnly)
+                    {
+                        lastSent[id] = state;
+                        continue;
+                    }
+                    if (hasBaseline && lastSent.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[id] = state;
+                    changed!.Add(ToSyncTask(p, recordTime));
+                }
+            }
+
+            void ProcessSync(IEnumerable<SyncTask> list)
+            {
+                foreach (SyncTask task in list)
+                {
+                    if (!seenIds.Add(task.Id))
+                        continue;
+                    if (snapshotIds.Contains((int)task.Id) && task.Schedule.Count > 0)
+                        snapshot[(int)task.Id] = (task.Schedule[0].Value, task.State);
+                    var state = Session.TaskSyncState.FromSyncTask(task);
+                    if (seedOnly)
+                    {
+                        lastSent[task.Id] = state;
+                        continue;
+                    }
+                    if (hasBaseline && lastSent.TryGetValue(task.Id, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[task.Id] = state;
+                    changed!.Add(task);
+                }
+            }
+
+            void ProcessLogin(IEnumerable<LoginTask> list)
+            {
+                foreach (LoginTask task in list)
+                {
+                    if (!seenIds.Add(task.Id))
+                        continue;
+                    if (snapshotIds.Contains((int)task.Id) && task.Schedule.Count > 0)
+                        snapshot[(int)task.Id] = (task.Schedule[0].Value, task.State);
+                    var state = Session.TaskSyncState.FromLoginTask(task);
+                    if (seedOnly)
+                    {
+                        lastSent[task.Id] = state;
+                        continue;
+                    }
+                    if (hasBaseline && lastSent.TryGetValue(task.Id, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[task.Id] = state;
+                    changed!.Add(ConvertLoginToSyncTask(task));
+                }
+            }
+
+            ProcessStory(BuildStoryTaskProgress(session));
+            ProcessMission(BuildDormTaskProgress(session));
+            ProcessMission(BuildLifeTreeTaskProgress(session));
+
+            CurrentTaskEntry[] currentEntries = CurrentTaskEntries.Value;
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            for (int i = 0; i < currentEntries.Length; i++)
+            {
+                ref readonly CurrentTaskEntry entry = ref currentEntries[i];
+                if (entry.Task.Type == WarZoneTaskType)
+                {
+                    if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                        continue;
+                }
+                else if (!entry.IsVisibleAtLogin(now))
+                {
+                    continue;
+                }
+                uint id = (uint)entry.Task.Id;
+                if (!seenIds.Add(id))
+                    continue;
+                (int conditionId, int value, int taskState) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
+                if (snapshotIds.Contains(entry.Task.Id))
+                    snapshot[entry.Task.Id] = (value, taskState);
+                var syncState = new Session.TaskSyncState(taskState, (uint)conditionId, value);
+                if (seedOnly)
+                {
+                    lastSent[id] = syncState;
+                    continue;
+                }
+                if (hasBaseline && lastSent.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(syncState))
+                    continue;
+                lastSent[id] = syncState;
+                changed!.Add(ToSyncTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, taskState), recordTime));
+            }
+
+            Func<int, bool> claimedLookup = claimedSet.Contains;
+            ProcessMission(BuildLinkageDrawTaskProgress(session, claimedLookup));
+            ProcessMission(BuildEnvelopeTaskProgress(session, claimedLookup));
+            ProcessMission(BuildFangKuaiTaskProgress(session, claimedLookup));
+            ProcessMission(BuildTransfiniteTowerTaskProgress(session, claimedLookup));
+            ProcessMission(BuildCerberusGameTaskProgress(session, claimedLookup));
+            ProcessMission(BuildSkyTowerTaskProgress(session, claimedLookup));
+            ProcessMission(BuildPunishaarTaskProgress(session, claimedLookup));
+            ProcessMission(BuildReformTaskProgress(session, claimedLookup));
+            ProcessMission(BuildEventTaskProgress(session, claimedLookup));
+            ProcessMission(BuildDayTaskProgress(session, claimedLookup));
+            ProcessMission(BuildPassportTaskProgress(session));
+            ProcessMission(BuildTransfiniteTaskProgress(session));
+            ProcessMission(BuildGuildAchievementProgress(session, claimedLookup));
+            ProcessSync(GuildWarModule.BuildTaskData(session));
+            ProcessMission(BuildBiancaTaskProgress(session.player.BiancaTheatre, claimedLookup));
+            ProcessLogin(Theatre3Module.BuildTasks(session));
+            ProcessLogin(TheatreModule.BuildTasks(session));
+            ProcessSync(Theatre5Module.BuildTaskUpdates(new Theatre5Module.Mutation(session, newOperation: false)));
+            ProcessSync(Theatre4Module.BuildTaskUpdates(new Theatre4Module.Mutation(session, newOperation: false)));
+            ProcessSync(Theatre6Module.BuildTaskUpdates(new Theatre6Module.Mutation(session, newOperation: false)));
+            ProcessMission(BuildSameColorTaskProgress(session));
+            ProcessSync(BigWorld.BigWorldTaskModule.BuildTasks(session));
+
+            return changed;
+        }
+
+        private static void RememberSentTasks(Session session, IReadOnlyList<SyncTask> tasks)
+        {
+            if (session.LastSentTasks is null)
+                return;
+            for (int i = 0; i < tasks.Count; i++)
+            {
+                SyncTask task = tasks[i];
+                session.LastSentTasks[task.Id] = Session.TaskSyncState.FromSyncTask(task);
+            }
+        }
+
+        private static void PushSyncTasksDelta(Session session, IEnumerable<SyncTask> tasks)
+        {
+            Dictionary<uint, Session.TaskSyncState>? lastSent = session.LastSentTasks;
+            Dictionary<int, (int Value, int State)>? snapshot = session.TaskSnapshotProgress;
+            IReadOnlySet<int> snapshotIds = SnapshotTaskIds.Value;
+            List<SyncTask>? changed = null;
+            foreach (SyncTask task in tasks)
+            {
+                if (snapshot is not null && snapshotIds.Contains((int)task.Id) && task.Schedule.Count > 0)
+                    snapshot[(int)task.Id] = (task.Schedule[0].Value, task.State);
+                var state = Session.TaskSyncState.FromSyncTask(task);
+                if (lastSent is not null)
+                {
+                    if (lastSent.TryGetValue(task.Id, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[task.Id] = state;
+                }
+                (changed ??= []).Add(task);
+            }
+            if (changed is { Count: > 0 })
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
+        }
+
+        private static void PushLoginTasksDelta(Session session, IEnumerable<LoginTask> tasks)
+        {
+            Dictionary<uint, Session.TaskSyncState>? lastSent = session.LastSentTasks;
+            Dictionary<int, (int Value, int State)>? snapshot = session.TaskSnapshotProgress;
+            IReadOnlySet<int> snapshotIds = SnapshotTaskIds.Value;
+            List<SyncTask>? changed = null;
+            foreach (LoginTask task in tasks)
+            {
+                if (snapshot is not null && snapshotIds.Contains((int)task.Id) && task.Schedule.Count > 0)
+                    snapshot[(int)task.Id] = (task.Schedule[0].Value, task.State);
+                var state = Session.TaskSyncState.FromLoginTask(task);
+                if (lastSent is not null)
+                {
+                    if (lastSent.TryGetValue(task.Id, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[task.Id] = state;
+                }
+                (changed ??= []).Add(ConvertLoginToSyncTask(task));
+            }
+            if (changed is { Count: > 0 })
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
         }
 
         internal static void SendSnapshotTaskSync(Session session)
@@ -1029,18 +1501,30 @@ namespace AscNet.GameServer.Handlers
             EnsureMissionResets(session);
             List<SyncTask>? changed = null;
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            HashSet<int> claimedSet = new(session.player.MissionProgress.ClaimedTaskIds);
-            Func<int> guildLevel = CreateGuildLevelResolver(session);
-            foreach (CurrentTaskTable task in SnapshotTasksByPriority.Value)
+            long nowUnix = now.ToUnixTimeSeconds();
+            uint recordTime = (uint)nowUnix;
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            CurrentTaskEntry[] entries = SnapshotTaskEntries.Value;
+            Dictionary<int, (int Value, int State)> snapshot = session.TaskSnapshotProgress;
+            Dictionary<uint, Session.TaskSyncState>? lastSent = session.LastSentTasks;
+            for (int i = 0; i < entries.Length; i++)
             {
-                if (!IsCurrentTaskVisibleAtLogin(task, now))
+                ref readonly CurrentTaskEntry entry = ref entries[i];
+                int taskId = entry.Task.Id;
+                bool hasPrev = snapshot.TryGetValue(taskId, out var previous);
+                if (hasPrev && previous.State == TaskStateFinish && claimedSet.Contains(taskId))
                     continue;
-                (int conditionId, int count, int state) = EvaluateCurrentTask(session, task, now, claimedSet.Contains, guildLevel: guildLevel);
+                if (!entry.IsVisibleAtLogin(now))
+                    continue;
+                (int conditionId, int count, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
                 (int Value, int State) value = (count, state);
-                if (session.TaskSnapshotProgress.TryGetValue(task.Id, out var previous) && previous == value)
+                if (hasPrev && previous == value)
                     continue;
-                session.TaskSnapshotProgress[task.Id] = value;
-                (changed ??= []).Add(ToSyncTask(new MissionTaskProgress(task.Id, conditionId, count, state)));
+                snapshot[taskId] = value;
+                if (lastSent is not null)
+                    lastSent[(uint)taskId] = new Session.TaskSyncState(state, (uint)conditionId, count);
+                (changed ??= []).Add(ToSyncTask(new MissionTaskProgress(taskId, conditionId, count, state), recordTime));
             }
             if (changed is not null)
                 session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
@@ -1050,8 +1534,9 @@ namespace AscNet.GameServer.Handlers
         {
             if (session.TaskSnapshotProgress is null)
                 return;
+            IReadOnlySet<int> snapshotIds = SnapshotTaskIds.Value;
             foreach (MissionTaskProgress task in progress)
-                if (SnapshotTaskIds.Value.Contains(task.TaskId))
+                if (snapshotIds.Contains(task.TaskId))
                     session.TaskSnapshotProgress[task.TaskId] = (task.Value, task.State);
         }
 
@@ -1059,38 +1544,48 @@ namespace AscNet.GameServer.Handlers
         {
             EnsureMissionResets(session);
             HashSet<int> selectedIds = taskIds.ToHashSet();
-            IReadOnlyDictionary<int, CurrentTaskTable> tasksById = CurrentTasksById.Value;
-            List<CurrentTaskTable> matchedTasks = new(selectedIds.Count);
+            IReadOnlyDictionary<int, CurrentTaskEntry> entriesById = CurrentTaskEntriesById.Value;
+            List<CurrentTaskEntry> matchedTasks = new(selectedIds.Count);
             foreach (int taskId in selectedIds)
             {
-                if (tasksById.TryGetValue(taskId, out CurrentTaskTable? task))
-                    matchedTasks.Add(task);
+                if (entriesById.TryGetValue(taskId, out CurrentTaskEntry entry))
+                    matchedTasks.Add(entry);
             }
             if (matchedTasks.Count > 1)
-                matchedTasks.Sort(static (a, b) => b.Priority.CompareTo(a.Priority));
+                matchedTasks.Sort(static (a, b) => b.Task.Priority.CompareTo(a.Task.Priority));
 
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            HashSet<int> claimedSet = new(session.player.MissionProgress.ClaimedTaskIds);
-            Func<int> guildLevel = CreateGuildLevelResolver(session);
+            long nowUnix = now.ToUnixTimeSeconds();
+            uint recordTime = (uint)nowUnix;
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
             List<MissionTaskProgress> progress = new(selectedIds.Count);
             HashSet<int> catalogIds = new(matchedTasks.Count);
-            foreach (CurrentTaskTable task in matchedTasks)
+            for (int i = 0; i < matchedTasks.Count; i++)
             {
-                (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now, claimedSet.Contains, guildLevel: guildLevel);
-                progress.Add(new MissionTaskProgress(task.Id, conditionId, value, state));
-                catalogIds.Add(task.Id);
+                CurrentTaskEntry entry = matchedTasks[i];
+                (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx);
+                progress.Add(new MissionTaskProgress(entry.Task.Id, conditionId, value, state));
+                catalogIds.Add(entry.Task.Id);
             }
-            progress.AddRange(taskIds
-                .Where(taskId => !catalogIds.Contains(taskId) && !Theatre6Module.IsMetaTask(taskId) && !BigWorld.BigWorldTaskModule.IsTask(taskId))
-                .Select(taskId => new MissionTaskProgress(taskId, taskId, 0, TaskStateActive)));
+            foreach (int taskId in taskIds)
+            {
+                if (!catalogIds.Contains(taskId) && !Theatre6Module.IsMetaTask(taskId) && !BigWorld.BigWorldTaskModule.IsTask(taskId))
+                    progress.Add(new MissionTaskProgress(taskId, taskId, 0, TaskStateActive));
+            }
+            List<SyncTask> syncTasks = new(progress.Count);
+            for (int i = 0; i < progress.Count; i++)
+                syncTasks.Add(ToSyncTask(progress[i], recordTime));
+            syncTasks.AddRange(BigWorld.BigWorldTaskModule.BuildTasks(session, taskIds));
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
                 {
-                    Tasks = progress.Select(ToSyncTask).Concat(BigWorld.BigWorldTaskModule.BuildTasks(session, taskIds)).ToList()
+                    Tasks = syncTasks
                 }
             });
             RememberSnapshotTaskProgress(session, progress);
+            RememberSentTasks(session, syncTasks);
         }
         private static List<MissionTaskProgress> BuildBiancaTaskProgress(BiancaTheatreState state, Func<int, bool> claimed) =>
             BiancaTheatreModule.MetaTasks().Select(task =>
@@ -1105,23 +1600,25 @@ namespace AscNet.GameServer.Handlers
             new() { Tasks = new() { Tasks = BuildBiancaTaskProgress(state, claimed).Select(ToSyncTask).ToList() } };
 
         private static bool IsDormTask(int taskId) =>
-            TableReaderV2.Parse<TaskTable>().Any(task => task.Id == taskId && IsDormTask(task));
+            TaskRowsById.Value.TryGetValue(taskId, out TaskTable? task) && IsDormTask(task);
         private static bool IsDormTask(TaskTable task) =>
             task.Type is DormNormalTaskType or DormDailyTaskType || task.Suffix == "Dormitory";
 
         private static void SendDormTaskBatch(Session session, IReadOnlyCollection<int> taskIds)
         {
             HashSet<int> selectedIds = taskIds.ToHashSet();
+            List<SyncTask> tasks = BuildDormTaskProgress(session)
+                .Where(task => selectedIds.Contains(task.TaskId))
+                .Select(ToSyncTask)
+                .ToList();
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
                 {
-                    Tasks = BuildDormTaskProgress(session)
-                        .Where(task => selectedIds.Contains(task.TaskId))
-                        .Select(ToSyncTask)
-                        .ToList()
+                    Tasks = tasks
                 }
             });
+            RememberSentTasks(session, tasks);
         }
         // Circuit Connect (SameColorGame) tasks: authored rows 90970-90990. The mode module owns
         // activity availability, run totals and claim keys; this only projects them onto the shared
@@ -1147,7 +1644,7 @@ namespace AscNet.GameServer.Handlers
                 : task.Result ?? 1;
 
         private static ConditionTable? SameColorTaskCondition(TaskTable task) =>
-            TableReaderV2.Parse<ConditionTable>().FirstOrDefault(condition => condition.Id == task.Condition);
+            ConditionsById.GetValueOrDefault(task.Condition);
 
         private static int SameColorTaskValue(Player player, ConditionTable? condition) =>
             condition is { Type: int conditionType }
@@ -1158,6 +1655,7 @@ namespace AscNet.GameServer.Handlers
 
         private static List<MissionTaskProgress> BuildSameColorTaskProgress(Session session)
         {
+            HashSet<int> claimed = session.GetClaimedTaskIds();
             List<MissionTaskProgress> progress = [];
             foreach (int taskId in SameColorGameModule.GetTaskIds().OrderBy(taskId => taskId))
             {
@@ -1166,7 +1664,7 @@ namespace AscNet.GameServer.Handlers
                     continue;
                 ConditionTable? condition = SameColorTaskCondition(task);
                 int value = SameColorTaskValue(session.player, condition);
-                int state = session.player.MissionProgress.ClaimedTaskIds.Contains(taskId)
+                int state = claimed.Contains(taskId)
                     ? TaskStateFinish
                     : value >= SameColorTaskTarget(task, condition) ? TaskStateAchieved : TaskStateActive;
                 progress.Add(new MissionTaskProgress(taskId, task.Condition, value, state));
@@ -1240,21 +1738,29 @@ namespace AscNet.GameServer.Handlers
                 }
             };
         }
-        private static List<MissionTaskProgress> BuildPassportTaskProgress(Session session) =>
-            TableReaderV2.Parse<TaskTable>()
-                .Where(task => task.Type == 51 && PassportModule.IsActivePassportTask(session, task.Id))
-                .Select(task =>
-                {
-                    int value = PassportTaskValue(session, task);
-                    int state = session.player.MissionProgress.ClaimedTaskIds.Contains(task.Id)
-                        ? TaskStateFinish
-                        : value >= (task.Result ?? 1) ? TaskStateAchieved : TaskStateActive;
-                    return new MissionTaskProgress(task.Id, task.Condition, value, state);
-                }).ToList();
+        private static List<MissionTaskProgress> BuildPassportTaskProgress(Session session)
+        {
+            if (!TasksByType.TryGetValue(51, out IReadOnlyList<TaskTable>? passportTasks))
+                return [];
+            HashSet<int> claimed = session.GetClaimedTaskIds();
+            List<MissionTaskProgress> result = [];
+            for (int i = 0; i < passportTasks.Count; i++)
+            {
+                TaskTable task = passportTasks[i];
+                if (!PassportModule.IsActivePassportTask(session, task.Id))
+                    continue;
+                int value = PassportTaskValue(session, task);
+                int state = claimed.Contains(task.Id)
+                    ? TaskStateFinish
+                    : value >= (task.Result ?? 1) ? TaskStateAchieved : TaskStateActive;
+                result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
+            }
+            return result;
+        }
 
         private static int PassportTaskValue(Session session, TaskTable task, Func<int, long>? balance = null)
         {
-            ConditionTable? condition = TableReaderV2.Parse<ConditionTable>().FirstOrDefault(row => row.Id == task.Condition);
+            ConditionTable? condition = ConditionsById.GetValueOrDefault(task.Condition);
             return condition?.Type switch
             {
                 10101 => 1,
@@ -1287,52 +1793,78 @@ namespace AscNet.GameServer.Handlers
                 }).ToList();
         }
 
-        private static List<MissionTaskProgress> BuildTransfiniteTaskProgress(Session session) =>
-            TransfiniteTasks(session).Select(task =>
+        private static List<MissionTaskProgress> BuildTransfiniteTaskProgress(Session session)
+        {
+            List<TaskTable> tasks = TransfiniteTasks(session);
+            if (tasks.Count == 0)
+                return [];
+            HashSet<int> claimed = session.GetClaimedTaskIds();
+            Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
+            List<MissionTaskProgress> result = new(tasks.Count);
+            for (int i = 0; i < tasks.Count; i++)
             {
+                TaskTable task = tasks[i];
                 int target = task.Result ?? 1;
-                int value = Math.Min(session.player.MissionProgress.ConditionCounters.GetValueOrDefault(task.Condition), target);
-                int state = session.player.MissionProgress.ClaimedTaskIds.Contains(task.Id)
+                int value = Math.Min(counters.GetValueOrDefault(task.Condition), target);
+                int state = claimed.Contains(task.Id)
                     ? TaskStateFinish
                     : value >= target ? TaskStateAchieved : TaskStateActive;
-                return new MissionTaskProgress(task.Id, task.Condition, value, state);
-            }).ToList();
+                result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
+            }
+            return result;
+        }
 
         private static List<TaskTable> TransfiniteTasks(Session session)
         {
             TransfiniteState? state = session.player.Transfinite;
             if (state is null
                 || state.ActivityAuthorizedUntil < DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                || !TableReaderV2.Parse<TransfiniteActivityTable>().Any(activity => activity.Id == state.ActivityId))
+                || !TransfiniteActivitiesById.ContainsKey(state.ActivityId))
                 return [];
 
-            TransfiniteRegionTable? region = TableReaderV2.Parse<TransfiniteRegionTable>()
-                .SingleOrDefault(region => region.RegionId == state.RegionId);
-            if (region is null)
+            if (!TransfiniteRegionsById.TryGetValue(state.RegionId, out TransfiniteRegionTable? region))
                 return [];
 
             HashSet<int> stageGroups = [state.StageGroupId];
-            stageGroups.UnionWith(TableReaderV2.Parse<TransfiniteIslandTable>()
-                .Where(island => island.Id == region.IslandId)
-                .SelectMany(island => island.StageGroupId));
+            if (TransfiniteIslandsById.TryGetValue(region.IslandId, out IReadOnlyList<TransfiniteIslandTable>? islands))
+            {
+                for (int i = 0; i < islands.Count; i++)
+                    stageGroups.UnionWith(islands[i].StageGroupId);
+            }
             HashSet<int> taskGroups = [region.TaskGroupId];
-            taskGroups.UnionWith(TransfiniteAchievements(region.RegionId, stageGroups).Select(achievement => achievement.Id));
-            List<TransfiniteTaskGroupTable> groups = TableReaderV2.Parse<TransfiniteTaskGroupTable>()
-                .Where(group => taskGroups.Contains(group.Id))
-                .ToList();
-            HashSet<int> taskIds = groups.SelectMany(group => group.TaskIds).ToHashSet();
+            foreach (TransfiniteAchievementTable achievement in TransfiniteAchievements(region.RegionId, stageGroups))
+                taskGroups.Add(achievement.Id);
+            IReadOnlyDictionary<int, TransfiniteTaskGroupTable> groupsById = TransfiniteTaskGroupsById;
+            HashSet<int> taskIds = [];
+            TransfiniteTaskGroupTable? regionGroup = null;
+            foreach (int groupId in taskGroups)
+            {
+                if (groupsById.TryGetValue(groupId, out TransfiniteTaskGroupTable? group))
+                {
+                    if (group.Id == region.TaskGroupId)
+                        regionGroup = group;
+                    taskIds.UnionWith(group.TaskIds);
+                }
+            }
+            DateTimeOffset now = DateTimeOffset.UtcNow;
             TransfiniteTaskGroupSpecialTreatmentTable? special = TableReaderV2.Parse<TransfiniteTaskGroupSpecialTreatmentTable>()
                 .FirstOrDefault(row => row.TaskGroup == region.TaskGroupId
                     && ActivityScheduleService.TryGet(row.TimeId, out ActivityScheduleEntry schedule)
-                    && schedule.IsOpen(DateTimeOffset.UtcNow));
+                    && schedule.IsOpen(now));
             if (special is not null)
             {
-                taskIds.ExceptWith(groups.Single(group => group.Id == region.TaskGroupId).TaskIds);
+                if (regionGroup is not null)
+                    taskIds.ExceptWith(regionGroup.TaskIds);
                 taskIds.UnionWith(special.TaskIds);
             }
-            return TableReaderV2.Parse<TaskTable>()
-                .Where(task => taskIds.Contains(task.Id) && task.Type is 79 or 80)
-                .ToList();
+            IReadOnlyDictionary<int, TaskTable> rowsById = TaskRowsById.Value;
+            List<TaskTable> result = new(taskIds.Count);
+            foreach (int taskId in taskIds)
+            {
+                if (rowsById.TryGetValue(taskId, out TaskTable? task) && task.Type is 79 or 80)
+                    result.Add(task);
+            }
+            return result;
         }
 
         // XViewModelTransfiniteAchievement: a stage group's Normal (Low Power Zone) achievement row is open to every
@@ -1352,16 +1884,18 @@ namespace AscNet.GameServer.Handlers
         private static void SendTransfiniteTaskSync(Session session, IEnumerable<TaskTable>? tasks = null)
         {
             HashSet<int>? taskIds = tasks?.Select(task => task.Id).ToHashSet();
+            List<SyncTask> syncTasks = BuildTransfiniteTaskProgress(session)
+                .Where(task => taskIds is null || taskIds.Contains(task.TaskId))
+                .Select(ToSyncTask)
+                .ToList();
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
                 {
-                    Tasks = BuildTransfiniteTaskProgress(session)
-                        .Where(task => taskIds is null || taskIds.Contains(task.TaskId))
-                        .Select(ToSyncTask)
-                        .ToList()
+                    Tasks = syncTasks
                 }
             });
+            RememberSentTasks(session, syncTasks);
         }
 
 
@@ -1370,15 +1904,19 @@ namespace AscNet.GameServer.Handlers
 
         internal static NotifyTask? ApplyLifeTreeUnlockProgress(Player player, int characterId, int status)
         {
-            Dictionary<int, LifeTreeTaskCondition> conditions = TableReaderV2.Parse<LifeTreeTaskCondition>()
-                .Where(condition => condition.Type == 137001
-                    && condition.Params.Count >= 2
-                    && condition.Params[0] == characterId
-                    && condition.Params[1] == status)
-                .ToDictionary(condition => condition.Id);
-            List<LifeTreeTask> tasks = TableReaderV2.Parse<LifeTreeTask>()
-                .Where(task => conditions.ContainsKey(task.Condition))
-                .ToList();
+            if (!ConditionsByType.TryGetValue(137001, out IReadOnlyList<ConditionTable>? typeConditions))
+                return null;
+            List<LifeTreeTask> tasks = [];
+            IReadOnlyDictionary<int, IReadOnlyList<TaskTable>> byCondition = TasksByCondition;
+            for (int i = 0; i < typeConditions.Count; i++)
+            {
+                ConditionTable condition = typeConditions[i];
+                if (condition.Params.Count >= 2 && condition.Params[0] == characterId && condition.Params[1] == status
+                    && byCondition.TryGetValue(condition.Id, out IReadOnlyList<TaskTable>? matching))
+                {
+                    tasks.AddRange(matching);
+                }
+            }
             if (tasks.Count == 0)
                 return null;
 
@@ -1404,50 +1942,49 @@ namespace AscNet.GameServer.Handlers
 
         private static List<MissionTaskProgress> BuildLifeTreeTaskProgress(Session session)
         {
-            HashSet<int> conditionIds = TableReaderV2.Parse<LifeTreeTaskCondition>()
-                .Where(condition => condition.Type == 137001)
-                .Select(condition => condition.Id)
-                .ToHashSet();
-            return TableReaderV2.Parse<LifeTreeTask>()
-                .Where(task => conditionIds.Contains(task.Condition))
-                .Select(task =>
-                {
-                    int result = Math.Max(1, task.Result ?? 1);
-                    int value = Math.Min(
-                        session.player.MissionProgress.ConditionCounters.GetValueOrDefault(task.Condition),
-                        result);
-                    int state = session.player.MissionProgress.ClaimedTaskIds.Contains(task.Id)
-                        ? TaskStateFinish
-                        : value >= result ? TaskStateAchieved : TaskStateActive;
-                    return new MissionTaskProgress(task.Id, task.Condition, value, state);
-                })
-                .ToList();
+            TaskTable[] tasks = LifeTreeTasks.Value;
+            if (tasks.Length == 0)
+                return [];
+            HashSet<int> claimed = session.GetClaimedTaskIds();
+            Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
+            List<MissionTaskProgress> result = new(tasks.Length);
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                TaskTable task = tasks[i];
+                int resultTarget = Math.Max(1, task.Result ?? 1);
+                int value = Math.Min(counters.GetValueOrDefault(task.Condition), resultTarget);
+                int state = claimed.Contains(task.Id)
+                    ? TaskStateFinish
+                    : value >= resultTarget ? TaskStateAchieved : TaskStateActive;
+                result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
+            }
+            return result;
         }
         private static List<MissionTaskProgress> BuildDormTaskProgress(Session session)
         {
-            Dictionary<int, ConditionTable> conditions = TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => condition.Type is >= 29000 and < 29100)
-                .ToDictionary(condition => condition.Id);
+            TaskTable[] dormTasks = DormTasks.Value;
+            if (dormTasks.Length == 0)
+                return [];
+            HashSet<int> claimed = session.GetClaimedTaskIds();
+            Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            return TableReaderV2.Parse<TaskTable>()
-                .Where(task => IsDormTask(task)
-                    && conditions.ContainsKey(task.Condition)
-                    && IsTaskActive(task, now)
-                    && (session.player.MissionProgress.ClaimedTaskIds.Contains(task.Id)
-                        || task.ShowAfterTaskId is not > 0
-                        || session.player.MissionProgress.ClaimedTaskIds.Contains(task.ShowAfterTaskId.Value)))
-                .Select(task =>
-                {
-                    int result = task.Result ?? 1;
-                    int value = Math.Min(session.player.MissionProgress.ConditionCounters.GetValueOrDefault(task.Condition), result);
-                    bool claimed = session.player.MissionProgress.ClaimedTaskIds.Contains(task.Id);
-                    bool prerequisiteSatisfied = task.ShowAfterTaskId is not > 0
-                        || session.player.MissionProgress.ClaimedTaskIds.Contains(task.ShowAfterTaskId.Value);
-                    return new MissionTaskProgress(task.Id, task.Condition, value,
-                        claimed ? TaskStateFinish : prerequisiteSatisfied && value >= result ? TaskStateAchieved : TaskStateActive);
-                })
-                .Where(progress => progress.State != TaskStateActive || progress.Value > 0)
-                .ToList();
+            List<MissionTaskProgress> result = [];
+            for (int i = 0; i < dormTasks.Length; i++)
+            {
+                TaskTable task = dormTasks[i];
+                if (!IsTaskActive(task, now))
+                    continue;
+                bool isClaimed = claimed.Contains(task.Id);
+                bool prerequisiteSatisfied = task.ShowAfterTaskId is not > 0 || claimed.Contains(task.ShowAfterTaskId.Value);
+                if (!isClaimed && !prerequisiteSatisfied)
+                    continue;
+                int target = task.Result ?? 1;
+                int value = Math.Min(counters.GetValueOrDefault(task.Condition), target);
+                int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
+                if (state != TaskStateActive || value > 0)
+                    result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
+            }
+            return result;
         }
 
 
@@ -1463,42 +2000,206 @@ namespace AscNet.GameServer.Handlers
         public static void RecordStageClear(Session session, int stageId, int count, int actionPointCost, bool isFirstClear)
         {
             EnsureMissionResets(session);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
             HashSet<int> credited = [];
-            foreach (CurrentConditionTable condition in TableReaderV2.Parse<CurrentConditionTable>())
+            CurrentConditionTable[] stageClearConditions = CurrentStageClearConditions.Value;
+            IReadOnlyDictionary<int, CurrentTaskEntry[]> entriesByCondition = CurrentTaskEntriesByCondition.Value;
+            for (int i = 0; i < stageClearConditions.Length; i++)
             {
-                bool matches = MatchesStageClearCondition(condition.Type, condition.Params, stageId)
-                    && (condition.Type != 15222 || CurrentTasksByPriority.Value.Any(task =>
-                        task.Condition == condition.Id && IsTaskActive(task, DateTimeOffset.UtcNow)));
-                if (matches)
+                CurrentConditionTable condition = stageClearConditions[i];
+                if (!MatchesStageClearCondition(condition.Type, condition.Params, stageId))
+                    continue;
+                if (condition.Type == 15222)
                 {
-                    AddConditionProgress(session, condition.Id, count);
-                    credited.Add(condition.Id);
+                    if (!entriesByCondition.TryGetValue(condition.Id, out CurrentTaskEntry[]? condEntries))
+                        continue;
+                    bool anyActive = false;
+                    for (int j = 0; j < condEntries.Length; j++)
+                    {
+                        if (condEntries[j].IsActiveAt(now))
+                        {
+                            anyActive = true;
+                            break;
+                        }
+                    }
+                    if (!anyActive)
+                        continue;
                 }
+                AddConditionProgress(session, condition.Id, count);
+                credited.Add(condition.Id);
             }
             // Event-page stage tasks; a condition id shared with CurrentCondition was credited above.
             foreach (int conditionId in EventConditionIds(ProgressClock(), condition => MatchesStageClearCondition(condition.Type, condition.Params, stageId)))
-                if (!credited.Contains(conditionId))
-                    AddConditionProgress(session, conditionId, count);
-            HashSet<int> passportTaskIds = BuildPassportTaskProgress(session)
-                .Select(task => task.TaskId)
-                .ToHashSet();
-            HashSet<int> passportConditionIds = TableReaderV2.Parse<TaskTable>()
-                .Where(task => passportTaskIds.Contains(task.Id))
-                .Select(task => task.Condition)
-                .ToHashSet();
-            foreach (ConditionTable condition in TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => passportConditionIds.Contains(condition.Id)))
             {
-                bool matches = MatchesStageClearCondition(condition.Type, condition.Params, stageId);
-                if (matches)
-                    AddConditionProgress(session, condition.Id, count);
+                if (credited.Add(conditionId))
+                    AddConditionProgress(session, conditionId, count);
+            }
+            HashSet<int> passportConditionIds = CollectActivePassportConditionIds(session);
+            if (passportConditionIds.Count > 0)
+            {
+                IReadOnlyDictionary<int, ConditionTable> conditionsById = ConditionsById;
+                foreach (int conditionId in passportConditionIds)
+                {
+                    if (conditionsById.TryGetValue(conditionId, out ConditionTable? condition)
+                        && MatchesStageClearCondition(condition.Type, condition.Params, stageId))
+                    {
+                        AddConditionProgress(session, conditionId, count);
+                    }
+                }
             }
             if (isFirstClear)
-                RecordFirstClearProgress(session, stageId);
+                RecordFirstClearProgress(session, stageId, passportConditionIds, credited);
             if (actionPointCost > 0)
                 AddConditionTypeProgress(session, 11202, actionPointCost, Inventory.ActionPoint);
             session.player.Save();
-            SendTaskSync(session);
+            SendStageClearTaskDelta(session, credited, actionPointCost > 0);
+        }
+
+        private static HashSet<int> CollectActivePassportConditionIds(Session session)
+        {
+            HashSet<int> conditionIds = [];
+            if (!TasksByType.TryGetValue(51, out IReadOnlyList<TaskTable>? passportTasks))
+                return conditionIds;
+            for (int i = 0; i < passportTasks.Count; i++)
+            {
+                TaskTable task = passportTasks[i];
+                if (PassportModule.IsActivePassportTask(session, task.Id))
+                    conditionIds.Add(task.Condition);
+            }
+            return conditionIds;
+        }
+
+        private static void SendStageClearTaskDelta(Session session, HashSet<int> creditedConditionIds, bool includeActionPointSources)
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            long nowUnix = now.ToUnixTimeSeconds();
+            uint recordTime = (uint)nowUnix;
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+            Func<int, bool> claimedLookup = claimedSet.Contains;
+            IReadOnlySet<int> snapshotIds = SnapshotTaskIds.Value;
+            Dictionary<uint, Session.TaskSyncState>? lastSent = session.LastSentTasks;
+            Dictionary<int, (int Value, int State)>? snapshot = session.TaskSnapshotProgress;
+            bool hasBaseline = lastSent is not null;
+
+            HashSet<uint> seenIds = new(256);
+            List<SyncTask> changed = new(16);
+
+            void ConsiderStory(List<StoryTaskProgress> list)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    StoryTaskProgress p = list[i];
+                    uint id = (uint)p.TaskId;
+                    if (!seenIds.Add(id))
+                        continue;
+                    if (snapshot is not null && snapshotIds.Contains(p.TaskId))
+                        snapshot[p.TaskId] = (p.Value, p.State);
+                    var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    if (hasBaseline)
+                    {
+                        if (lastSent!.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(state))
+                            continue;
+                        lastSent[id] = state;
+                    }
+                    changed.Add(ToSyncTask(p));
+                }
+            }
+
+            void ConsiderMission(IEnumerable<MissionTaskProgress> list)
+            {
+                foreach (MissionTaskProgress p in list)
+                {
+                    uint id = (uint)p.TaskId;
+                    if (!seenIds.Add(id))
+                        continue;
+                    if (snapshot is not null && snapshotIds.Contains(p.TaskId))
+                        snapshot[p.TaskId] = (p.Value, p.State);
+                    var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    bool forceInclude = creditedConditionIds.Contains(p.ConditionId);
+                    if (hasBaseline)
+                    {
+                        bool same = lastSent!.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(state);
+                        if (same && !forceInclude)
+                            continue;
+                        lastSent[id] = state;
+                    }
+                    changed.Add(ToSyncTask(p, recordTime));
+                }
+            }
+
+            ConsiderStory(BuildStoryTaskProgress(session));
+            if (includeActionPointSources)
+                ConsiderMission(BuildDormTaskProgress(session));
+
+            // Evaluate only CurrentTasks whose condition was credited or is a stage-snapshot condition.
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            void ConsiderCurrentEntry(in CurrentTaskEntry entry)
+            {
+                if (entry.Task.Type == WarZoneTaskType)
+                {
+                    if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                        return;
+                }
+                else if (!entry.IsVisibleAtLogin(now))
+                {
+                    return;
+                }
+                uint id = (uint)entry.Task.Id;
+                if (!seenIds.Add(id))
+                    return;
+                (int conditionId, int value, int taskState) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
+                if (snapshot is not null && snapshotIds.Contains(entry.Task.Id))
+                    snapshot[entry.Task.Id] = (value, taskState);
+                var syncState = new Session.TaskSyncState(taskState, (uint)conditionId, value);
+                bool forceInclude = creditedConditionIds.Contains(conditionId);
+                if (hasBaseline)
+                {
+                    bool same = lastSent!.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(syncState);
+                    if (same && !forceInclude)
+                        return;
+                    lastSent[id] = syncState;
+                }
+                changed.Add(ToSyncTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, taskState), recordTime));
+            }
+
+            IReadOnlyDictionary<int, CurrentTaskEntry[]> entriesByCondition = CurrentTaskEntriesByCondition.Value;
+            foreach (int conditionId in creditedConditionIds)
+            {
+                if (entriesByCondition.TryGetValue(conditionId, out CurrentTaskEntry[]? condEntries))
+                {
+                    for (int i = 0; i < condEntries.Length; i++)
+                        ConsiderCurrentEntry(in condEntries[i]);
+                }
+            }
+            if (includeActionPointSources && CurrentConditionsByType.TryGetValue(11202, out IReadOnlyList<CurrentConditionTable>? apConditions))
+            {
+                for (int i = 0; i < apConditions.Count; i++)
+                {
+                    if (entriesByCondition.TryGetValue(apConditions[i].Id, out CurrentTaskEntry[]? condEntries))
+                    {
+                        for (int j = 0; j < condEntries.Length; j++)
+                            ConsiderCurrentEntry(in condEntries[j]);
+                    }
+                }
+            }
+            CurrentTaskEntry[] stageSnapshots = StageSnapshotTaskEntries.Value;
+            for (int i = 0; i < stageSnapshots.Length; i++)
+                ConsiderCurrentEntry(in stageSnapshots[i]);
+
+            ConsiderMission(BuildEnvelopeTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildFangKuaiTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildTransfiniteTowerTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildCerberusGameTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildSkyTowerTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildPunishaarTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildReformTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildEventTaskProgress(session, claimedLookup));
+            if (includeActionPointSources)
+                ConsiderMission(BuildDayTaskProgress(session, claimedLookup));
+            ConsiderMission(BuildPassportTaskProgress(session));
+
+            if (changed.Count > 0)
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
         }
 
         // Call only for a committed clear, with the server's accepted deployment (never settlement-uploaded DPS data).
@@ -1534,33 +2235,38 @@ namespace AscNet.GameServer.Handlers
             _ => false
         };
 
-        private static void RecordFirstClearProgress(Session session, int stageId)
+        private static void RecordFirstClearProgress(Session session, int stageId, HashSet<int> passportConditionIds, HashSet<int> credited)
         {
             bool isGuildBossStage = GuildBossStageTypes.Value.TryGetValue(stageId, out int guildBossStageType);
+            bool isBossStage = BossModule.IsStage((uint)stageId);
             HashSet<int> conditionIds = [];
-            foreach (CurrentConditionTable condition in TableReaderV2.Parse<CurrentConditionTable>()
-                .Where(condition => condition.Type is 15216 or 25005))
+            CurrentConditionTable[] firstClearConditions = CurrentFirstClearConditions.Value;
+            for (int i = 0; i < firstClearConditions.Length; i++)
             {
+                CurrentConditionTable condition = firstClearConditions[i];
                 bool matches = condition.Type == 25005
-                    ? BossModule.IsStage((uint)stageId)
+                    ? isBossStage
                     : isGuildBossStage && condition.Params.Count > 0 && guildBossStageType == condition.Params[0];
-                if (matches) conditionIds.Add(condition.Id);
+                if (matches)
+                {
+                    conditionIds.Add(condition.Id);
+                    credited.Add(condition.Id);
+                }
             }
-            HashSet<int> passportTaskIds = BuildPassportTaskProgress(session)
-                .Select(task => task.TaskId)
-                .ToHashSet();
-            HashSet<int> passportConditionIds = TableReaderV2.Parse<TaskTable>()
-                .Where(task => passportTaskIds.Contains(task.Id))
-                .Select(task => task.Condition)
-                .ToHashSet();
-            foreach (ConditionTable condition in TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => passportConditionIds.Contains(condition.Id)
-                    && condition.Type is 15216 or 25005))
+            if (passportConditionIds.Count > 0)
             {
-                bool matches = condition.Type == 25005
-                    ? BossModule.IsStage((uint)stageId)
-                    : isGuildBossStage && condition.Params.Count > 0 && guildBossStageType == condition.Params[0];
-                if (matches) conditionIds.Add(condition.Id);
+                IReadOnlyDictionary<int, ConditionTable> conditionsById = ConditionsById;
+                foreach (int conditionId in passportConditionIds)
+                {
+                    if (!conditionsById.TryGetValue(conditionId, out ConditionTable? condition)
+                        || condition.Type is not (15216 or 25005))
+                        continue;
+                    bool matches = condition.Type == 25005
+                        ? isBossStage
+                        : isGuildBossStage && condition.Params.Count > 0 && guildBossStageType == condition.Params[0];
+                    if (matches)
+                        conditionIds.Add(condition.Id);
+                }
             }
             foreach (int conditionId in conditionIds)
                 AddConditionProgress(session, conditionId, 1);
@@ -1969,38 +2675,58 @@ namespace AscNet.GameServer.Handlers
 
         private static void SendPassportConditionTypeSync(Session session, int conditionType)
         {
-            HashSet<int> conditionIds = TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => condition.Type == conditionType)
-                .Select(condition => condition.Id)
-                .ToHashSet();
+            if (!ConditionsByType.TryGetValue(conditionType, out IReadOnlyList<ConditionTable>? matching) || matching.Count == 0)
+                return;
+            HashSet<int> conditionIds = new(matching.Count);
+            for (int i = 0; i < matching.Count; i++)
+                conditionIds.Add(matching[i].Id);
             List<SyncTask> tasks = BuildPassportTaskProgress(session)
                 .Concat(BuildDayTaskProgress(session))
                 .Where(task => conditionIds.Contains(task.ConditionId))
                 .Select(ToSyncTask)
                 .ToList();
             if (tasks.Count > 0)
+            {
                 session.SendPush(new NotifyTask { Tasks = new() { Tasks = tasks } });
+                RememberSentTasks(session, tasks);
+            }
         }
 
         internal static bool AddConditionTypeProgress(Session session, int conditionType, int amount, int? parameter = null)
         {
-            List<int> conditionIds = TableReaderV2.Parse<CurrentConditionTable>()
-                .Where(x => x.Type == conditionType
-                    && (parameter is null || x.Params.Count > 1 && x.Params[1] == parameter))
-                .Select(x => x.Id)
-                .ToList();
-            HashSet<int> activePassportConditions = BuildPassportTaskProgress(session)
-                .Select(task => task.ConditionId)
-                .ToHashSet();
-            activePassportConditions.UnionWith(TableReaderV2.Parse<TaskTable>()
-                .Where(task => IsDormTask(task) && IsTaskActive(task, DateTimeOffset.UtcNow))
-                .Select(task => task.Condition));
-            conditionIds.AddRange(TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => activePassportConditions.Contains(condition.Id)
-                    && condition.Type == conditionType
-                    && (parameter is null || condition.Params.Count > 1 && condition.Params[1] == parameter))
-                .Select(condition => condition.Id));
-            conditionIds = conditionIds.Distinct().ToList();
+            HashSet<int> conditionIds = [];
+            if (CurrentConditionsByType.TryGetValue(conditionType, out IReadOnlyList<CurrentConditionTable>? currentMatches))
+            {
+                for (int i = 0; i < currentMatches.Count; i++)
+                {
+                    CurrentConditionTable x = currentMatches[i];
+                    if (parameter is null || x.Params.Count > 1 && x.Params[1] == parameter)
+                        conditionIds.Add(x.Id);
+                }
+            }
+            if (ConditionsByType.TryGetValue(conditionType, out IReadOnlyList<ConditionTable>? legacyMatches) && legacyMatches.Count > 0)
+            {
+                HashSet<int> activePassportConditions = [];
+                List<MissionTaskProgress> passport = BuildPassportTaskProgress(session);
+                for (int i = 0; i < passport.Count; i++)
+                    activePassportConditions.Add(passport[i].ConditionId);
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                TaskTable[] dormTasks = DormTasks.Value;
+                for (int i = 0; i < dormTasks.Length; i++)
+                {
+                    if (IsTaskActive(dormTasks[i], now))
+                        activePassportConditions.Add(dormTasks[i].Condition);
+                }
+                for (int i = 0; i < legacyMatches.Count; i++)
+                {
+                    ConditionTable condition = legacyMatches[i];
+                    if (activePassportConditions.Contains(condition.Id)
+                        && (parameter is null || condition.Params.Count > 1 && condition.Params[1] == parameter))
+                    {
+                        conditionIds.Add(condition.Id);
+                    }
+                }
+            }
             bool daySpend = conditionType == 11202 && AddDayTaskSpend(session, condition =>
                 parameter is null || condition.Params.Count > 1 && condition.Params[1] == parameter ? amount : 0).Count > 0;
             foreach (int conditionId in conditionIds)
@@ -2017,10 +2743,16 @@ namespace AscNet.GameServer.Handlers
         {
             HashSet<int> selectedTypes = conditionTypes.ToHashSet();
             IReadOnlyDictionary<int, CurrentConditionTable> conditions = CurrentConditionsById.Value;
-            HashSet<int> passportConditionIds = TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => condition.Type is int type && selectedTypes.Contains(type))
-                .Select(condition => condition.Id)
-                .ToHashSet();
+            HashSet<int> passportConditionIds = [];
+            IReadOnlyDictionary<int, IReadOnlyList<ConditionTable>> byType = ConditionsByType;
+            foreach (int type in selectedTypes)
+            {
+                if (byType.TryGetValue(type, out IReadOnlyList<ConditionTable>? rows))
+                {
+                    for (int i = 0; i < rows.Count; i++)
+                        passportConditionIds.Add(rows[i].Id);
+                }
+            }
             List<MissionTaskProgress> progress = BuildCurrentTaskProgress(session, loginOnly: true, conditionTypes: selectedTypes)
                 .Where(task => conditions.TryGetValue(task.ConditionId, out CurrentConditionTable? condition)
                     && selectedTypes.Contains(condition.Type))
@@ -2030,48 +2762,51 @@ namespace AscNet.GameServer.Handlers
                     .Where(task => passportConditionIds.Contains(task.ConditionId)))
                 .DistinctBy(task => task.TaskId)
                 .ToList();
+            List<SyncTask> syncTasks = progress.Select(ToSyncTask).ToList();
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
                 {
-                    Tasks = progress.Select(ToSyncTask).ToList()
+                    Tasks = syncTasks
                 }
             });
             RememberSnapshotTaskProgress(session, progress);
+            RememberSentTasks(session, syncTasks);
         }
 
-        private static IEnumerable<TaskTable> GuildAchievementTasks()
-        {
-            HashSet<int> conditions = TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => condition.Type is >= 35000 and <= 35003
-                    || condition.Type == 15216 && condition.Params.Count > 1 && condition.Params[0] == 28)
-                .Select(condition => condition.Id).ToHashSet();
-            return TableReaderV2.Parse<TaskTable>().Where(task => task.Type is 6 or 23 && conditions.Contains(task.Condition));
-        }
+        private static IEnumerable<TaskTable> GuildAchievementTasks() => GuildAchievementTaskList.Value;
 
         private static IEnumerable<MissionTaskProgress> BuildGuildAchievementProgress(Session session, Func<int, bool>? claimed = null)
         {
-            claimed ??= session.player.MissionProgress.ClaimedTaskIds.Contains;
+            HashSet<int>? claimedSet = claimed is null ? session.GetClaimedTaskIds() : null;
+            bool IsClaimed(int id) => claimedSet is not null ? claimedSet.Contains(id) : claimed!(id);
             Guild? guild = GuildModule.FindMembership(session.player.PlayerData.Id);
             bool member = guild is not null && GuildModule.Rank(guild, session.player.PlayerData.Id) is >= 1 and <= 4;
-            Dictionary<int, ConditionTable> conditions = TableReaderV2.Parse<ConditionTable>().ToDictionary(condition => condition.Id);
-            return GuildAchievementTasks().Where(task => IsTaskActive(task, DateTimeOffset.UtcNow))
-                .Select(task =>
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            TaskTable[] tasks = GuildAchievementTaskList.Value;
+            List<MissionTaskProgress> result = new(tasks.Length);
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                TaskTable task = tasks[i];
+                if (!IsTaskActive(task, now))
+                    continue;
+                int value = !member ? 0 : conditions[task.Condition].Type switch
                 {
-                    int value = !member ? 0 : conditions[task.Condition].Type switch
-                    {
-                        35000 => 1,
-                        35001 => checked((int)Math.Max(0, GuildModule.DailyPeriod(DateTimeOffset.UtcNow)
-                            - GuildModule.DailyPeriod(DateTimeOffset.FromUnixTimeSeconds(guild!.Members[session.player.PlayerData.Id].JoinedAt)) + 1)),
-                        35002 => guild!.Level,
-                        35003 => guild!.MemberIds.Count(uid => GuildModule.Rank(guild, uid) is >= 1 and <= 4),
-                        _ => session.player.MissionProgress.ConditionCounters.GetValueOrDefault(task.Condition)
-                    };
-                    value = Math.Min(value, task.Result ?? 1);
-                    bool prerequisite = task.ShowAfterTaskId is not > 0 || claimed(task.ShowAfterTaskId.Value);
-                    return new MissionTaskProgress(task.Id, task.Condition, value,
-                        claimed(task.Id) ? TaskStateFinish : member && prerequisite && value >= (task.Result ?? 1) ? TaskStateAchieved : TaskStateActive);
-                });
+                    35000 => 1,
+                    35001 => checked((int)Math.Max(0, GuildModule.DailyPeriod(now)
+                        - GuildModule.DailyPeriod(DateTimeOffset.FromUnixTimeSeconds(guild!.Members[session.player.PlayerData.Id].JoinedAt)) + 1)),
+                    35002 => guild!.Level,
+                    35003 => guild!.MemberIds.Count(uid => GuildModule.Rank(guild, uid) is >= 1 and <= 4),
+                    _ => session.player.MissionProgress.ConditionCounters.GetValueOrDefault(task.Condition)
+                };
+                int target = task.Result ?? 1;
+                value = Math.Min(value, target);
+                bool prerequisite = task.ShowAfterTaskId is not > 0 || IsClaimed(task.ShowAfterTaskId.Value);
+                result.Add(new MissionTaskProgress(task.Id, task.Condition, value,
+                    IsClaimed(task.Id) ? TaskStateFinish : member && prerequisite && value >= target ? TaskStateAchieved : TaskStateActive));
+            }
+            return result;
         }
 
         private enum TaskClaimKind { Current, Transfinite, Passport, Dorm, Story, LifeTree, GuildAchievement, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event }
@@ -2082,7 +2817,7 @@ namespace AscNet.GameServer.Handlers
         private static PreparedTaskClaim? PrepareTaskClaim(Session session, int taskId, out int code,
             Func<int, bool>? claimed = null, Func<int, bool>? storyClaimed = null, Func<int, long>? balance = null)
         {
-            claimed ??= session.player.MissionProgress.ClaimedTaskIds.Contains;
+            claimed ??= session.GetClaimedTaskIds().Contains;
             storyClaimed ??= session.stage.FinishedTasks.Contains;
             balance ??= itemId => session.inventory.Items.Where(item => item.Id == itemId).Sum(item => (long)item.Count);
             code = 0;
@@ -2090,8 +2825,9 @@ namespace AscNet.GameServer.Handlers
             string key;
             bool achieved;
             List<RewardGoodsTable> goods;
+            TaskTable? taskRow = TaskRowsById.Value.GetValueOrDefault(taskId);
             TaskTable? task = TransfiniteTasks(session).FirstOrDefault(row => row.Id == taskId);
-            TaskTable? guildTask = GuildAchievementTasks().FirstOrDefault(row => row.Id == taskId);
+            TaskTable? guildTask = GuildAchievementTasksById.Value.GetValueOrDefault(taskId);
             if (guildTask is not null)
             {
                 kind = TaskClaimKind.GuildAchievement;
@@ -2108,61 +2844,61 @@ namespace AscNet.GameServer.Handlers
             }
             else if (PassportModule.IsActivePassportTask(session, taskId))
             {
-                task = TableReaderV2.Parse<TaskTable>().FirstOrDefault(row => row.Id == taskId && row.Type == 51);
+                task = taskRow is { Type: 51 } ? taskRow : null;
                 if (task is null) { code = 20026007; return null; }
                 kind = TaskClaimKind.Passport;
                 key = PassportModule.PassportTaskClaimKey(session, taskId);
                 achieved = PassportTaskValue(session, task, balance) >= (task.Result ?? 1);
                 goods = RewardHandler.GetRewardGoods(task.RewardId ?? 0);
             }
-            else if (TableReaderV2.Parse<TaskTable>().FirstOrDefault(row => row.Id == taskId && IsLinkageDrawTask(row)) is { } linkage)
+            else if (taskRow is not null && IsLinkageDrawTask(taskRow))
             {
                 kind = TaskClaimKind.LinkageDraw;
                 key = $"linkage-draw-task:{taskId}";
                 achieved = BuildLinkageDrawTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(linkage.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TableReaderV2.Parse<TaskTable>().FirstOrDefault(row => row.Id == taskId && IsEnvelopeTask(row)) is { } envelope)
+            else if (taskRow is not null && IsEnvelopeTask(taskRow))
             {
                 kind = TaskClaimKind.Envelope;
-                key = EnvelopeTaskClaimKey(envelope, session.player.MissionProgress.DailyResetDay);
+                key = EnvelopeTaskClaimKey(taskRow, session.player.MissionProgress.DailyResetDay);
                 achieved = BuildEnvelopeTaskProgress(session, claimed, balance).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(envelope.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TableReaderV2.Parse<TaskTable>().FirstOrDefault(row => row.Id == taskId && IsFangKuaiTask(row)) is { } fangKuai)
+            else if (taskRow is not null && IsFangKuaiTask(taskRow))
             {
                 kind = TaskClaimKind.FangKuai;
                 key = $"fangkuai-task:{taskId}";
                 achieved = BuildFangKuaiTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(fangKuai.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TaskRowsById.Value.GetValueOrDefault(taskId) is { } punishaar && IsPunishaarTask(punishaar))
+            else if (taskRow is not null && IsPunishaarTask(taskRow))
             {
                 kind = TaskClaimKind.Punishaar;
                 key = $"punishaar-task:{taskId}";
                 achieved = BuildPunishaarTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(punishaar.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TaskRowsById.Value.GetValueOrDefault(taskId) is { } reform && IsReformTask(reform))
+            else if (taskRow is not null && IsReformTask(taskRow))
             {
                 kind = TaskClaimKind.Reform;
                 key = $"reform-task:{taskId}";
                 achieved = BuildReformTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(reform.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TaskRowsById.Value.GetValueOrDefault(taskId) is { } tower && IsTransfiniteTowerTask(tower))
+            else if (taskRow is not null && IsTransfiniteTowerTask(taskRow))
             {
                 kind = TaskClaimKind.TransfiniteTower;
                 key = $"transfinite-tower-task:{taskId}";
                 achieved = BuildTransfiniteTowerTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(tower.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TaskRowsById.Value.GetValueOrDefault(taskId) is { } cerberus && IsCerberusGameTask(cerberus))
+            else if (taskRow is not null && IsCerberusGameTask(taskRow))
             {
                 kind = TaskClaimKind.CerberusGame;
                 key = $"cerberus-game-task:{taskId}";
                 achieved = BuildCerberusGameTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
-                goods = RewardHandler.GetRewardGoods(cerberus.RewardId ?? 0);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
             else if (IsSkyTowerActivityTask(taskId) && SkyTowerModule.Catalog.Value[taskId] is { } skyTower)
             {
@@ -2185,7 +2921,7 @@ namespace AscNet.GameServer.Handlers
                 achieved = BuildDayTaskProgress(session, claimed, balance).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
                 goods = RewardHandler.GetRewardGoods(dayTask.Task.RewardId ?? 0);
             }
-            else if (TableReaderV2.Parse<CurrentTaskTable>().FirstOrDefault(row => row.Id == taskId) is { } current)
+            else if (CurrentTasksById.Value.GetValueOrDefault(taskId) is { } current)
             {
                 kind = TaskClaimKind.Current;
                 key = current.Type switch
@@ -2198,18 +2934,18 @@ namespace AscNet.GameServer.Handlers
                 achieved = EvaluateCurrentTask(session, current, DateTimeOffset.UtcNow, claimed, balance).State == TaskStateAchieved;
                 goods = GetCurrentRewardGoods(current.RewardId);
             }
-            else if (TableReaderV2.Parse<TaskTable>().FirstOrDefault(row => row.Id == taskId && IsDormTask(row)) is { } dorm)
+            else if (taskRow is not null && IsDormTask(taskRow))
             {
                 kind = TaskClaimKind.Dorm;
-                key = dorm.Type == DormDailyTaskType ? $"dorm-task:{taskId}:{session.player.MissionProgress.DailyResetDay}" : $"dorm-task:{taskId}";
-                ConditionTable? condition = TableReaderV2.Parse<ConditionTable>().FirstOrDefault(row => row.Id == dorm.Condition);
+                key = taskRow.Type == DormDailyTaskType ? $"dorm-task:{taskId}:{session.player.MissionProgress.DailyResetDay}" : $"dorm-task:{taskId}";
+                ConditionTable? condition = ConditionsById.GetValueOrDefault(taskRow.Condition);
                 achieved = condition is not null && condition.Type is >= 29000 and < 29100
-                    && IsTaskActive(dorm, DateTimeOffset.UtcNow)
-                    && (dorm.ShowAfterTaskId is not > 0 || claimed(dorm.ShowAfterTaskId.Value))
-                    && session.player.MissionProgress.ConditionCounters.GetValueOrDefault(dorm.Condition) >= (dorm.Result ?? 1);
-                goods = RewardHandler.GetRewardGoods(dorm.RewardId ?? 0);
+                    && IsTaskActive(taskRow, DateTimeOffset.UtcNow)
+                    && (taskRow.ShowAfterTaskId is not > 0 || claimed(taskRow.ShowAfterTaskId.Value))
+                    && session.player.MissionProgress.ConditionCounters.GetValueOrDefault(taskRow.Condition) >= (taskRow.Result ?? 1);
+                goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
-            else if (TableReaderV2.Parse<StoryTaskTable>().FirstOrDefault(row => row.Id == taskId) is { } story)
+            else if (StoryTasksById.GetValueOrDefault(taskId) is { } story)
             {
                 kind = TaskClaimKind.Story;
                 key = $"story-task:{taskId}";
@@ -2229,8 +2965,7 @@ namespace AscNet.GameServer.Handlers
             }
             else
             {
-                task = TableReaderV2.Parse<LifeTreeTask>().FirstOrDefault(row => row.Id == taskId
-                    && TableReaderV2.Parse<LifeTreeTaskCondition>().Any(condition => condition.Id == row.Condition && condition.Type == 137001));
+                task = LifeTreeTasksById.Value.GetValueOrDefault(taskId);
                 if (task is null) { code = 20026005; return null; }
                 kind = TaskClaimKind.LifeTree;
                 key = $"lifetree-task:{taskId}";
@@ -2244,10 +2979,11 @@ namespace AscNet.GameServer.Handlers
         }
 
         private static FinishTaskResponse ClaimTaskReward(Session session, int taskId, bool pushSync,
-            out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication)
+            out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication, out TaskClaimKind? claimedKind)
         {
             transfiniteApplication = null;
             passportApplication = null;
+            claimedKind = null;
             EnsureMissionResets(session);
             if (GuildWarModule.TryGetTaskProgress(session, taskId, out _, out _))
             {
@@ -2276,7 +3012,12 @@ namespace AscNet.GameServer.Handlers
                 {
                     session.player.MissionProgress.ClaimedTaskIds.Add(taskId);
                     try { session.player.SaveChecked(); }
-                    catch { session.player.MissionProgress.ClaimedTaskIds.Remove(taskId); throw; }
+                    catch
+                    {
+                        session.player.MissionProgress.ClaimedTaskIds.Remove(taskId);
+                        session.InvalidateClaimedTaskIdsCache();
+                        throw;
+                    }
                 }
             }
             catch (Exception exception)
@@ -2284,6 +3025,7 @@ namespace AscNet.GameServer.Handlers
                 session.log.Error($"Failed to persist task reward {taskId}: {exception}");
                 return new() { Code = 20026003 };
             }
+            claimedKind = plan.Kind;
             if (plan.Kind == TaskClaimKind.Transfinite) transfiniteApplication = application;
             else if (plan.Kind == TaskClaimKind.Passport)
             {
@@ -2294,12 +3036,104 @@ namespace AscNet.GameServer.Handlers
             else
             {
                 application.SendPushes(session);
-                if (pushSync) SendTaskSync(session);
+                if (pushSync) SendClaimedKindTaskSync(session, plan.Kind, [taskId]);
             }
             // Linkage-draw rewards feed the client's draw-show UI, which needs retail draw shape (Id 0, resolved template).
             return new() { RewardGoodsList = plan.Kind == TaskClaimKind.LinkageDraw
                 ? application.ResolvedRewards.Select(DrawModule.ToDrawRewardGoods).ToList()
                 : application.RewardGoods };
+        }
+
+        private static void SendClaimedKindTaskSync(Session session, TaskClaimKind kind, IReadOnlyCollection<int> claimedTaskIds)
+        {
+            HashSet<int> selected = claimedTaskIds.ToHashSet();
+            uint recordTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+            Func<int, bool> claimedLookup = claimedSet.Contains;
+            Dictionary<uint, Session.TaskSyncState>? lastSent = session.LastSentTasks;
+            List<SyncTask> tasks = [];
+
+            void CollectMission(IEnumerable<MissionTaskProgress> source, bool includeChangedInSource = false)
+            {
+                foreach (MissionTaskProgress p in source)
+                {
+                    bool isSelected = selected.Contains(p.TaskId);
+                    var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                    bool changedFromBaseline = lastSent is not null
+                        && (!lastSent.TryGetValue((uint)p.TaskId, out Session.TaskSyncState prev) || !prev.Equals(state));
+                    if (!isSelected && !(includeChangedInSource && changedFromBaseline))
+                        continue;
+                    if (lastSent is not null)
+                        lastSent[(uint)p.TaskId] = state;
+                    tasks.Add(ToSyncTask(p, recordTime));
+                }
+            }
+
+            switch (kind)
+            {
+                case TaskClaimKind.Story:
+                    foreach (StoryTaskProgress p in BuildStoryTaskProgress(session))
+                    {
+                        var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                        bool isSelected = selected.Contains(p.TaskId);
+                        bool changedFromBaseline = lastSent is not null
+                            && (!lastSent.TryGetValue((uint)p.TaskId, out Session.TaskSyncState prev) || !prev.Equals(state));
+                        if (!isSelected && !changedFromBaseline)
+                            continue;
+                        if (lastSent is not null)
+                            lastSent[(uint)p.TaskId] = state;
+                        tasks.Add(ToSyncTask(p));
+                    }
+                    break;
+                case TaskClaimKind.Passport:
+                    CollectMission(BuildPassportTaskProgress(session));
+                    break;
+                case TaskClaimKind.LinkageDraw:
+                    CollectMission(BuildLinkageDrawTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.Envelope:
+                    CollectMission(BuildEnvelopeTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.FangKuai:
+                    CollectMission(BuildFangKuaiTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.Punishaar:
+                    CollectMission(BuildPunishaarTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.Reform:
+                    CollectMission(BuildReformTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.TransfiniteTower:
+                    CollectMission(BuildTransfiniteTowerTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.CerberusGame:
+                    CollectMission(BuildCerberusGameTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.SkyTower:
+                    CollectMission(BuildSkyTowerTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.Event:
+                    CollectMission(BuildEventTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.DayTask:
+                    CollectMission(BuildDayTaskProgress(session, claimedLookup));
+                    break;
+                case TaskClaimKind.LifeTree:
+                    CollectMission(BuildLifeTreeTaskProgress(session));
+                    break;
+                case TaskClaimKind.SameColorGame:
+                    CollectMission(BuildSameColorTaskProgress(session));
+                    break;
+                case TaskClaimKind.GuildAchievement:
+                    CollectMission(BuildGuildAchievementProgress(session, claimedLookup), includeChangedInSource: true);
+                    break;
+                default:
+                    SendTaskSync(session);
+                    return;
+            }
+
+            if (tasks.Count > 0)
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = tasks } });
         }
 
         private static void HandleTheatre3MultiTaskRequest(Session session, Packet.Request packet, IReadOnlyCollection<int> taskIds)
@@ -2367,7 +3201,7 @@ namespace AscNet.GameServer.Handlers
                     }
                     if (GuildWarModule.TryGetTaskProgress(session, taskId, out _, out _))
                     {
-                        FinishTaskResponse claim = ClaimTaskReward(session, taskId, false, out _, out _);
+                        FinishTaskResponse claim = ClaimTaskReward(session, taskId, false, out _, out _, out _);
                         if (claim.Code != 0) { result.NotDealTaskIds.Add(taskId); continue; }
                         result.SuccessTaskIds.Add(taskId);
                         result.RewardGoodsList.AddRange(claim.RewardGoodsList);
@@ -2400,14 +3234,22 @@ namespace AscNet.GameServer.Handlers
 
         private static List<StoryTaskProgress> BuildStoryTaskProgress(Session session, Func<int, bool>? claimed = null)
         {
-            claimed ??= session.stage.FinishedTasks.Contains;
-            Dictionary<int, StoryTaskTable> tasks = TableReaderV2.Parse<StoryTaskTable>().ToDictionary(x => x.Id);
-            Dictionary<int, StoryTaskConditionTable> conditions = TableReaderV2.Parse<StoryTaskConditionTable>().ToDictionary(x => x.Id);
-            Dictionary<int, int> progressCache = new();
+            IReadOnlyDictionary<int, StoryTaskTable> tasks = StoryTasksById;
+            IReadOnlyDictionary<int, StoryTaskConditionTable> conditions = StoryConditionsById;
+            StoryTaskTable[] ordered = StoryTasksByPriority.Value;
+            HashSet<int>? finishedSet = null;
+            if (claimed is null)
+            {
+                List<int> finished = session.stage.FinishedTasks;
+                if (finished.Count > 0)
+                    finishedSet = new HashSet<int>(finished);
+            }
+            bool IsClaimed(int id) => claimed is not null ? claimed(id) : finishedSet is not null && finishedSet.Contains(id);
+            Dictionary<int, int> progressCache = new(ordered.Length);
 
             int GetProgress(StoryTaskTable task)
             {
-                if (claimed(task.Id))
+                if (IsClaimed(task.Id))
                 {
                     return task.Result;
                 }
@@ -2429,17 +3271,17 @@ namespace AscNet.GameServer.Handlers
                 return progress;
             }
 
-            return tasks.Values
-                .OrderByDescending(x => x.Priority)
-                .Select(task =>
-                {
-                    int progress = GetProgress(task);
-                    int state = claimed(task.Id)
-                        ? TaskStateFinish
-                        : progress >= task.Result ? TaskStateAchieved : TaskStateActive;
-                    return new StoryTaskProgress(task.Id, task.Condition, progress, state);
-                })
-                .ToList();
+            List<StoryTaskProgress> result = new(ordered.Length);
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                StoryTaskTable task = ordered[i];
+                int progress = GetProgress(task);
+                int state = IsClaimed(task.Id)
+                    ? TaskStateFinish
+                    : progress >= task.Result ? TaskStateAchieved : TaskStateActive;
+                result.Add(new StoryTaskProgress(task.Id, task.Condition, progress, state));
+            }
+            return result;
         }
 
         private static int EvaluateStoryTaskCondition(Session session, StoryTaskConditionTable condition, IReadOnlyDictionary<int, StoryTaskTable> tasks, Func<StoryTaskTable, int> getProgress)
@@ -2456,25 +3298,40 @@ namespace AscNet.GameServer.Handlers
 
         private static bool HasCompletedPrologue(Session session)
         {
-            return session.stage.Stages.Values.Any(x => x.Passed);
+            foreach (StageDatum stage in session.stage.Stages.Values)
+            {
+                if (stage.Passed)
+                    return true;
+            }
+            return false;
         }
 
         private static bool HasPassedEveryStageParam(Session session, StoryTaskConditionTable condition)
         {
-            List<int> stageIds = condition.Params.Where(x => x >= 10_000_000).ToList();
-            return stageIds.Count > 0 && stageIds.All(stageId => session.stage.Stages.TryGetValue(stageId, out StageDatum? stageData) && stageData.Passed);
+            List<int> parameters = condition.Params;
+            bool found = false;
+            for (int i = 0; i < parameters.Count; i++)
+            {
+                int stageId = parameters[i];
+                if (stageId < 10_000_000)
+                    continue;
+                found = true;
+                if (!session.stage.Stages.TryGetValue(stageId, out StageDatum? stageData) || !stageData.Passed)
+                    return false;
+            }
+            return found;
         }
 
         private static int CountCompletedChildTasks(StoryTaskConditionTable condition, IReadOnlyDictionary<int, StoryTaskTable> tasks, Func<StoryTaskTable, int> getProgress)
         {
-            return condition.Params
-                .Skip(1)
-                .Where(tasks.ContainsKey)
-                .Count(taskId =>
-                {
-                    StoryTaskTable task = tasks[taskId];
-                    return getProgress(task) >= task.Result;
-                });
+            int count = 0;
+            List<int> parameters = condition.Params;
+            for (int i = 1; i < parameters.Count; i++)
+            {
+                if (tasks.TryGetValue(parameters[i], out StoryTaskTable? task) && getProgress(task) >= task.Result)
+                    count++;
+            }
+            return count;
         }
 
         private readonly record struct TaskTimeWindow(DateTimeOffset? Start, DateTimeOffset? End, bool StartValid, bool EndValid, bool HasBounds)
@@ -2531,14 +3388,6 @@ namespace AscNet.GameServer.Handlers
                 && (task.LoginVisible == 1 || task.Type is 4 or 5 or 6 or 7 or 71 or 91 || window.HasBounds);
         }
 
-        // TaskTimeLimit-grouped rows (e.g. 4.8 activity panels 768..779) follow their group TimeId window.
-        private static readonly Lazy<IReadOnlyDictionary<int, int[]>> CurrentTaskTimeIds = new(() =>
-            TableReaderV2.Parse<TaskTimeLimitTable>().Where(limit => limit.TimeId is > 0)
-                .SelectMany(limit => limit.TaskId.Concat(limit.DayTaskId).Concat(limit.WeekTaskId).Select(id => (id, TimeId: limit.TimeId!.Value)))
-                .Where(entry => CurrentTaskIds.Value.Contains(entry.id))
-                .GroupBy(entry => entry.id)
-                .ToDictionary(group => group.Key, group => group.Select(entry => entry.TimeId).Distinct().ToArray()));
-
         private static bool IsTaskActive(CurrentTaskTable task, DateTimeOffset now) =>
             GetCurrentTaskTimeWindow(task).IsActiveAt(now)
             && (!CurrentTaskTimeIds.Value.TryGetValue(task.Id, out int[]? timeIds) || timeIds.Any(timeId => ActivityScheduleService.IsOpen(timeId, now)));
@@ -2553,39 +3402,164 @@ namespace AscNet.GameServer.Handlers
                 out result);
         }
 
-        private static List<MissionTaskProgress> BuildCurrentTaskProgress(Session session, bool loginOnly, IReadOnlySet<int>? conditionTypes = null)
+        private struct CurrentEvalContext
         {
-            IReadOnlyDictionary<int, CurrentConditionTable> conditions = CurrentConditionsById.Value;
-            IEnumerable<CurrentTaskTable> tasks = CurrentTasksByPriority.Value;
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (conditionTypes is not null)
-                tasks = tasks.Where(task => conditions.TryGetValue(task.Condition, out CurrentConditionTable? condition) && conditionTypes.Contains(condition.Type));
-            if (loginOnly)
+            public int GuildLevel;
+            public long CoinBalance;
+            public byte EquipGuideHasFinishedTarget;
+            public byte EquipGuideCurrentGoalComplete;
+            public Dictionary<uint, long>? CharacterPowers;
+
+            public static CurrentEvalContext Create() => new()
             {
-                tasks = tasks.Where(task => task.Type == WarZoneTaskType
-                    ? IsTaskActive(task, now) && ArenaModule.IsCurrentTask(
-                        session.player.SimulatedBattlefield, task.Id, now.ToUnixTimeSeconds())
-                    : IsCurrentTaskVisibleAtLogin(task, now));
+                GuildLevel = -1,
+                CoinBalance = -1,
+            };
+
+            public int GetGuildLevel(Session session)
+            {
+                if (GuildLevel >= 0)
+                    return GuildLevel;
+                GuildLevel = GuildModule.FindMembership(session.player.PlayerData.Id) is { } guild
+                    && GuildModule.Rank(guild, session.player.PlayerData.Id) is >= 1 and <= 4
+                    ? guild.Level
+                    : 0;
+                return GuildLevel;
             }
 
-            HashSet<int> claimedSet = new(session.player.MissionProgress.ClaimedTaskIds);
-            Func<int> guildLevel = CreateGuildLevelResolver(session);
-            return tasks
-                .Select(task =>
+            public long GetCoinBalance(Session session)
+            {
+                if (CoinBalance >= 0)
+                    return CoinBalance;
+                long total = 0;
+                List<Item> items = session.inventory.Items;
+                for (int i = 0; i < items.Count; i++)
                 {
-                    (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now, claimedSet.Contains, guildLevel: guildLevel);
-                    return new MissionTaskProgress(task.Id, conditionId, value, state);
-                })
-                .ToList();
+                    if (items[i].Id == Inventory.Coin)
+                    {
+                        total = items[i].Count;
+                        break;
+                    }
+                }
+                CoinBalance = total;
+                return total;
+            }
+
+            public long GetCharacterPower(Session session, CharacterData character)
+            {
+                CharacterPowers ??= new Dictionary<uint, long>(session.character.Characters.Count);
+                if (!CharacterPowers.TryGetValue(character.Id, out long power))
+                {
+                    power = CharacterPower.Calculate(session, character);
+                    CharacterPowers[character.Id] = power;
+                }
+                return power;
+            }
+
+            public bool HasFinishedEquipGuideTarget(Session session)
+            {
+                if (EquipGuideHasFinishedTarget != 0)
+                    return EquipGuideHasFinishedTarget == 2;
+                IReadOnlyDictionary<int, EquipTargetTable> targets = EquipGuideTargetsById.Value;
+                List<int> finished = session.player.EquipGuideData.FinishedTargets;
+                bool found = false;
+                for (int i = 0; i < finished.Count; i++)
+                {
+                    if (targets.ContainsKey(finished[i]))
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                EquipGuideHasFinishedTarget = found ? (byte)2 : (byte)1;
+                return found;
+            }
+
+            public bool IsEquipGuideGoalComplete(Session session)
+            {
+                if (EquipGuideCurrentGoalComplete != 0)
+                    return EquipGuideCurrentGoalComplete == 2;
+                bool complete = EquipModule.IsCurrentGoalComplete(session);
+                EquipGuideCurrentGoalComplete = complete ? (byte)2 : (byte)1;
+                return complete;
+            }
+        }
+
+        private static List<MissionTaskProgress> BuildCurrentTaskProgress(Session session, bool loginOnly, IReadOnlySet<int>? conditionTypes = null)
+        {
+            CurrentTaskEntry[] entries = CurrentTaskEntries.Value;
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            long nowUnix = now.ToUnixTimeSeconds();
+            HashSet<int> claimedSet = session.GetClaimedTaskIds();
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            List<MissionTaskProgress> result = new(conditionTypes is null ? 512 : 16);
+            for (int i = 0; i < entries.Length; i++)
+            {
+                ref readonly CurrentTaskEntry entry = ref entries[i];
+                if (conditionTypes is not null && (entry.Condition is null || !conditionTypes.Contains(entry.Condition.Type)))
+                    continue;
+                bool knownActive = false;
+                if (loginOnly)
+                {
+                    if (entry.Task.Type == WarZoneTaskType)
+                    {
+                        if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                            continue;
+                    }
+                    else if (!entry.IsVisibleAtLogin(now))
+                    {
+                        continue;
+                    }
+                    knownActive = true;
+                }
+                (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive);
+                result.Add(new MissionTaskProgress(entry.Task.Id, conditionId, value, state));
+            }
+            return result;
+        }
+
+        private static (int ConditionId, int Value, int State) EvaluateCurrentTask(
+            Session session,
+            in CurrentTaskEntry entry,
+            DateTimeOffset now,
+            long nowUnix,
+            HashSet<int> claimedSet,
+            ref CurrentEvalContext ctx,
+            bool knownActive = false)
+        {
+            CurrentTaskTable task = entry.Task;
+            CurrentConditionTable? condition = entry.Condition;
+            int conditionId = condition?.Id ?? task.Id;
+            SimulatedBattlefieldState? battlefield = session.player.SimulatedBattlefield;
+            int value = condition switch
+            {
+                null => 0,
+                { Type: 28003 } when task.Type == WarZoneTaskType =>
+                    battlefield is { ArenaJoined: true } && battlefield.ArenaJoinActivity == battlefield.ArenaActivityNo
+                    && ArenaModule.IsCurrentTask(battlefield, task.Id, nowUnix) ? battlefield.ArenaPoint : 0,
+                { Type: 25006, Params: [_, 0] } when task.Type == 3 =>
+                    battlefield is not null && battlefield.BossActivityNo == CurrentWeeklyResetPeriod(nowUnix)
+                        ? battlefield.BossTotalScore : 0,
+                _ => EvaluateCurrentConditionCore(session, condition, ref ctx, balance: null)
+            };
+            if (condition?.Type is not (28003 or 28006))
+                value = Math.Min(value, task.Result);
+            bool prerequisiteSatisfied = !entry.HasPreTaskInCurrent || claimedSet.Contains(task.PreTaskId);
+            int state = claimedSet.Contains(task.Id)
+                ? TaskStateFinish
+                : (knownActive || entry.IsActiveAt(now)) && prerequisiteSatisfied && value >= task.Result ? TaskStateAchieved : TaskStateActive;
+            return (conditionId, value, state);
         }
 
         private static (int ConditionId, int Value, int State) EvaluateCurrentTask(Session session, CurrentTaskTable task, DateTimeOffset now,
             Func<int, bool>? claimed = null, Func<int, long>? balance = null, Func<int>? guildLevel = null)
         {
-            claimed ??= session.player.MissionProgress.ClaimedTaskIds.Contains;
             CurrentConditionTable? condition = CurrentConditionsById.Value.GetValueOrDefault(task.Condition);
             int conditionId = condition?.Id ?? task.Id;
             SimulatedBattlefieldState? battlefield = session.player.SimulatedBattlefield;
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            if (guildLevel is not null)
+                ctx.GuildLevel = -1;
             int value = condition switch
             {
                 null => 0,
@@ -2595,143 +3569,400 @@ namespace AscNet.GameServer.Handlers
                 { Type: 25006, Params: [_, 0] } when task.Type == 3 =>
                     battlefield is not null && battlefield.BossActivityNo == CurrentWeeklyResetPeriod(now.ToUnixTimeSeconds())
                         ? battlefield.BossTotalScore : 0,
-                _ => EvaluateCurrentCondition(session, condition, balance, guildLevel)
+                { Type: 35002 } when guildLevel is not null => guildLevel(),
+                _ => EvaluateCurrentConditionCore(session, condition, ref ctx, balance)
             };
             if (condition?.Type is not (28003 or 28006))
                 value = Math.Min(value, task.Result);
+            HashSet<int>? claimedSet = claimed is null ? session.GetClaimedTaskIds() : null;
+            bool IsClaimed(int id) => claimedSet is not null ? claimedSet.Contains(id) : claimed!(id);
             bool prerequisiteSatisfied = task.PreTaskId == 0
-                || claimed(task.PreTaskId)
+                || IsClaimed(task.PreTaskId)
                 || !CurrentTaskIds.Value.Contains(task.PreTaskId);
-            int state = claimed(task.Id)
+            int state = IsClaimed(task.Id)
                 ? TaskStateFinish
                 : IsTaskActive(task, now) && prerequisiteSatisfied && value >= task.Result ? TaskStateAchieved : TaskStateActive;
             return (conditionId, value, state);
         }
 
-        private static int EvaluateCurrentCondition(Session session, CurrentConditionTable condition, Func<int, long>? balance = null, Func<int>? guildLevel = null)
+        private static int EvaluateCurrentCondition(Session session, CurrentConditionTable condition, Func<int, long>? balance = null)
+        {
+            CurrentEvalContext ctx = CurrentEvalContext.Create();
+            return EvaluateCurrentConditionCore(session, condition, ref ctx, balance);
+        }
+
+        private static int EvaluateCurrentConditionCore(Session session, CurrentConditionTable condition, ref CurrentEvalContext ctx, Func<int, long>? balance)
         {
             List<int> parameters = condition.Params;
             int stored = session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id);
-            return condition.Type switch
+            switch (condition.Type)
             {
-                10101 => (int)session.player.PlayerData.Level,
-                10102 => 1,
-                10202 => Math.Max(0, session.player.PlayerData.NewPlayerTaskActiveDay),
-                35002 => guildLevel is not null
-                    ? guildLevel()
-                    : GuildModule.FindMembership(session.player.PlayerData.Id) is { } guild
-                        && GuildModule.Rank(guild, session.player.PlayerData.Id) is >= 1 and <= 4 ? guild.Level : 0,
-                11201 => (int)Math.Min(int.MaxValue, balance?.Invoke(Inventory.Coin)
-                    ?? session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.Coin)?.Count ?? 0),
-                12201 => CountQualifyingEquipment(session, parameters),
-                12208 => Math.Max(stored, session.player.EquipGuideData.FinishedTargets.Any(EquipGuideTargetsById.Value.ContainsKey)
-                    || EquipGuideTargetsById.Value.TryGetValue(session.player.EquipGuideData.TargetId, out EquipTargetTable? target)
-                        && target.CharacterId == session.player.EquipGuideData.CharacterId ? 1 : 0),
-                12209 => session.player.EquipGuideData.FinishedTargets.Any(EquipGuideTargetsById.Value.ContainsKey)
-                    || EquipModule.IsCurrentGoalComplete(session) ? 1 : 0,
-                12211 when parameters.Count >= 3 => session.player.EquipGuideData.FinishedTargets.Any(targetId =>
-                    parameters.Skip(2).Contains(targetId) && EquipGuideTargetsById.Value.TryGetValue(targetId, out EquipTargetTable? goal)
-                        && goal.CharacterId == parameters[1]) ? 1 : 0,
-                // Match the known requirement prefix, like 13102; trailing fields do not invalidate it.
-                13101 when parameters.Count >= 3 => CharacterMeets(session, parameters[0], character =>
-                    character.Quality >= parameters[1] && character.Level >= parameters[2]
-                    && (parameters.Count < 4 || character.Grade >= parameters[3])
-                    && (parameters.Count < 5 || parameters[4] <= 0 || CharacterPower.Calculate(session, character) >= parameters[4])),
-                13102 => CountCharactersAtQuality(session, parameters),
-                13104 => CharacterMeets(session, parameters[0], character => character.TrustLv >= parameters[1]),
-                13105 => CountCharactersAtTrust(session, parameters),
-                13106 => CharacterMeets(session, parameters[1], character => character.Quality >= parameters[0]),
-                13107 => CharacterMeets(session, parameters[1], character => character.LiberateLv >= parameters[0]),
-                13213 when parameters.Count > 1 => session.character.Characters.Sum(character =>
-                    character.SkillList.Count(skill => skill.Level >= parameters[1])),
-                13214 when parameters.Count > 1 => session.character.Characters.Any(character =>
-                    character.EnhanceSkillList.Any(skill => parameters.Skip(1).Contains((int)skill.Id) && skill.Level >= parameters[0])) ? 1 : 0,
-                15101 or 15220 or 15225 => parameters.Any(stageId => HasPassedStage(session, stageId)) ? 1 : stored,
-                15201 when parameters.Count > 1 && parameters[0] == 1 => Math.Max(stored,
-                    parameters.Skip(1).Any(stageId => HasPassedStage(session, stageId)) ? 1 : 0),
-                15207 => parameters.Skip(1).Sum(stageId => session.stage.Stages.TryGetValue(stageId, out StageDatum? stage)
-                    ? System.Numerics.BitOperations.PopCount((ulong)stage.StarsMark) : 0),
-                15226 => StoryChapters(parameters).Count(stages => stages.Count > 0 && stages.All(stageId => HasPassedStage(session, stageId))),
-                15227 => session.stage.Stages.Values.Count(stage => stage.Passed
-                    && StageTypesById.Value.TryGetValue((int)stage.StageId, out int stageType)
-                    && parameters.Skip(1).Contains(stageType)),
-                19002 when parameters.Count > 1 => 0,
-                19002 => session.character.Fashions.Count,
-                76100 when parameters.Count >= 3 => session.character.Partners.Any(partner =>
-                    partner.TemplateId == parameters[2] && (partner.BreakThrough > parameters[0]
-                        || partner.BreakThrough == parameters[0] && partner.Level >= parameters[1])) ? 1 : 0,
-                76101 when parameters.Count >= 2 => session.character.Partners.Count(partner => partner.Quality >= parameters[0]),
-                76102 when parameters.Count >= 2 => session.character.Partners.Any(partner =>
-                    partner.TemplateId == parameters[1] && partner.Quality >= parameters[0]) ? 1 : 0,
-                76103 => session.character.Partners.Sum(partner =>
-                    (partner.SkillList.FirstOrDefault(skill => skill.Type == 1)?.Level ?? 0)
-                    + partner.SkillList.Where(skill => skill.Type == 2).Sum(skill => skill.Level)),
-                89001 => parameters.Count > 0
-                    && CourseModule.TryGetChapterComplete(session.player, parameters[0], out bool complete)
-                    && complete ? 1 : 0,
-                107001 when parameters.Count == 2 && parameters[0] == 1 =>
-                    session.player.FangKuai.PlayedStageIds.Contains(parameters[1]) ? 1 : 0,
-                _ => stored
-            };
+                case 10101:
+                    return (int)session.player.PlayerData.Level;
+                case 10102:
+                    return 1;
+                case 10202:
+                    return Math.Max(0, session.player.PlayerData.NewPlayerTaskActiveDay);
+                case 35002:
+                    return ctx.GetGuildLevel(session);
+                case 11201:
+                    return (int)Math.Min(int.MaxValue, balance is not null ? balance(Inventory.Coin) : ctx.GetCoinBalance(session));
+                case 12201:
+                    return CountQualifyingEquipment(session, parameters);
+                case 12208:
+                {
+                    int v = ctx.HasFinishedEquipGuideTarget(session)
+                        || EquipGuideTargetsById.Value.TryGetValue(session.player.EquipGuideData.TargetId, out EquipTargetTable? target)
+                            && target.CharacterId == session.player.EquipGuideData.CharacterId ? 1 : 0;
+                    return Math.Max(stored, v);
+                }
+                case 12209:
+                    return ctx.HasFinishedEquipGuideTarget(session) || ctx.IsEquipGuideGoalComplete(session) ? 1 : 0;
+                case 12211 when parameters.Count >= 3:
+                {
+                    List<int> finished = session.player.EquipGuideData.FinishedTargets;
+                    if (finished.Count == 0)
+                        return 0;
+                    IReadOnlyDictionary<int, EquipTargetTable> targets = EquipGuideTargetsById.Value;
+                    int charId = parameters[1];
+                    for (int i = 0; i < finished.Count; i++)
+                    {
+                        int targetId = finished[i];
+                        if (!ContainsParam(parameters, 2, targetId))
+                            continue;
+                        if (targets.TryGetValue(targetId, out EquipTargetTable? goal) && goal.CharacterId == charId)
+                            return 1;
+                    }
+                    return 0;
+                }
+                case 13101 when parameters.Count >= 3:
+                {
+                    CharacterData? ch = FindCharacter(session, parameters[0]);
+                    if (ch is null || ch.Quality < parameters[1] || ch.Level < parameters[2])
+                        return 0;
+                    if (parameters.Count >= 4 && ch.Grade < parameters[3])
+                        return 0;
+                    if (parameters.Count >= 5 && parameters[4] > 0 && ctx.GetCharacterPower(session, ch) < parameters[4])
+                        return 0;
+                    return 1;
+                }
+                case 13102:
+                    return CountCharactersAtQuality(session, parameters, ref ctx);
+                case 13104:
+                {
+                    CharacterData? ch = FindCharacter(session, parameters[0]);
+                    return ch is not null && ch.TrustLv >= parameters[1] ? 1 : 0;
+                }
+                case 13105:
+                    return CountCharactersAtTrust(session, parameters);
+                case 13106:
+                {
+                    CharacterData? ch = FindCharacter(session, parameters[1]);
+                    return ch is not null && ch.Quality >= parameters[0] ? 1 : 0;
+                }
+                case 13107:
+                {
+                    CharacterData? ch = FindCharacter(session, parameters[1]);
+                    return ch is not null && ch.LiberateLv >= parameters[0] ? 1 : 0;
+                }
+                case 13213 when parameters.Count > 1:
+                {
+                    int minLevel = parameters[1];
+                    int total = 0;
+                    List<CharacterData> chars = session.character.Characters;
+                    for (int i = 0; i < chars.Count; i++)
+                    {
+                        List<CharacterSkill> skills = chars[i].SkillList;
+                        for (int j = 0; j < skills.Count; j++)
+                        {
+                            if (skills[j].Level >= minLevel)
+                                total++;
+                        }
+                    }
+                    return total;
+                }
+                case 13214 when parameters.Count > 1:
+                {
+                    int minLevel = parameters[0];
+                    List<CharacterData> chars = session.character.Characters;
+                    for (int i = 0; i < chars.Count; i++)
+                    {
+                        List<CharacterSkill> skills = chars[i].EnhanceSkillList;
+                        for (int j = 0; j < skills.Count; j++)
+                        {
+                            if (skills[j].Level >= minLevel && ContainsParam(parameters, 1, (int)skills[j].Id))
+                                return 1;
+                        }
+                    }
+                    return 0;
+                }
+                case 15101 or 15220 or 15225:
+                {
+                    if (session.stage.Stages.Count == 0)
+                        return stored;
+                    for (int i = 0; i < parameters.Count; i++)
+                    {
+                        if (HasPassedStage(session, parameters[i]))
+                            return 1;
+                    }
+                    return stored;
+                }
+                case 15201 when parameters.Count > 1 && parameters[0] == 1:
+                {
+                    if (stored >= 1 || session.stage.Stages.Count == 0)
+                        return stored;
+                    for (int i = 1; i < parameters.Count; i++)
+                    {
+                        if (HasPassedStage(session, parameters[i]))
+                            return 1;
+                    }
+                    return stored;
+                }
+                case 15207:
+                {
+                    if (session.stage.Stages.Count == 0)
+                        return 0;
+                    int stars = 0;
+                    for (int i = 1; i < parameters.Count; i++)
+                    {
+                        if (session.stage.Stages.TryGetValue(parameters[i], out StageDatum? stage))
+                            stars += System.Numerics.BitOperations.PopCount((ulong)stage.StarsMark);
+                    }
+                    return stars;
+                }
+                case 15226:
+                {
+                    if (session.stage.Stages.Count == 0)
+                        return 0;
+                    return CountPassedStoryChapters(session, parameters);
+                }
+                case 15227:
+                {
+                    if (session.stage.Stages.Count == 0)
+                        return 0;
+                    IReadOnlyDictionary<int, int> stageTypes = StageTypesById.Value;
+                    int count = 0;
+                    foreach (StageDatum stage in session.stage.Stages.Values)
+                    {
+                        if (stage.Passed
+                            && stageTypes.TryGetValue((int)stage.StageId, out int stageType)
+                            && ContainsParam(parameters, 1, stageType))
+                        {
+                            count++;
+                        }
+                    }
+                    return count;
+                }
+                case 19002 when parameters.Count > 1:
+                    return 0;
+                case 19002:
+                    return session.character.Fashions.Count;
+                case 76100 when parameters.Count >= 3:
+                {
+                    List<PartnerData> partners = session.character.Partners;
+                    for (int i = 0; i < partners.Count; i++)
+                    {
+                        PartnerData partner = partners[i];
+                        if (partner.TemplateId == parameters[2]
+                            && (partner.BreakThrough > parameters[0]
+                                || partner.BreakThrough == parameters[0] && partner.Level >= parameters[1]))
+                            return 1;
+                    }
+                    return 0;
+                }
+                case 76101 when parameters.Count >= 2:
+                {
+                    List<PartnerData> partners = session.character.Partners;
+                    int count = 0;
+                    int minQuality = parameters[0];
+                    for (int i = 0; i < partners.Count; i++)
+                    {
+                        if (partners[i].Quality >= minQuality)
+                            count++;
+                    }
+                    return count;
+                }
+                case 76102 when parameters.Count >= 2:
+                {
+                    List<PartnerData> partners = session.character.Partners;
+                    for (int i = 0; i < partners.Count; i++)
+                    {
+                        if (partners[i].TemplateId == parameters[1] && partners[i].Quality >= parameters[0])
+                            return 1;
+                    }
+                    return 0;
+                }
+                case 76103:
+                {
+                    List<PartnerData> partners = session.character.Partners;
+                    int sum = 0;
+                    for (int i = 0; i < partners.Count; i++)
+                    {
+                        var skills = partners[i].SkillList;
+                        bool foundType1 = false;
+                        for (int j = 0; j < skills.Count; j++)
+                        {
+                            var skill = skills[j];
+                            if (skill.Type == 1 && !foundType1)
+                            {
+                                sum += skill.Level;
+                                foundType1 = true;
+                            }
+                            else if (skill.Type == 2)
+                            {
+                                sum += skill.Level;
+                            }
+                        }
+                    }
+                    return sum;
+                }
+                case 89001:
+                    return parameters.Count > 0
+                        && CourseModule.TryGetChapterComplete(session.player, parameters[0], out bool complete)
+                        && complete ? 1 : 0;
+                case 107001 when parameters.Count == 2 && parameters[0] == 1:
+                    return session.player.FangKuai.PlayedStageIds.Contains(parameters[1]) ? 1 : 0;
+                default:
+                    return stored;
+            }
         }
 
-        private static int CountQualifyingEquipment(Session session, IReadOnlyList<int> parameters)
+        private static bool ContainsParam(List<int> parameters, int startIndex, int target)
         {
-            if (parameters.Count < 7)
+            for (int i = startIndex; i < parameters.Count; i++)
             {
-                return 0;
+                if (parameters[i] == target)
+                    return true;
             }
+            return false;
+        }
 
+        private static CharacterData? FindCharacter(Session session, int characterId)
+        {
+            List<CharacterData> chars = session.character.Characters;
+            for (int i = 0; i < chars.Count; i++)
+            {
+                if (chars[i].Id == characterId)
+                    return chars[i];
+            }
+            return null;
+        }
+
+        private static int CountPassedStoryChapters(Session session, List<int> parameters)
+        {
+            IReadOnlyDictionary<int, List<List<int>>> byType = StoryChapterStages.Value;
+            int count = 0;
+            for (int i = 1; i < parameters.Count; i++)
+            {
+                int type = parameters[i];
+                bool duplicate = false;
+                for (int prev = 1; prev < i; prev++)
+                {
+                    if (parameters[prev] == type)
+                    {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate || !byType.TryGetValue(type, out List<List<int>>? chapters))
+                    continue;
+                for (int c = 0; c < chapters.Count; c++)
+                {
+                    List<int> stages = chapters[c];
+                    if (stages.Count == 0)
+                        continue;
+                    bool allPassed = true;
+                    for (int s = 0; s < stages.Count; s++)
+                    {
+                        if (!HasPassedStage(session, stages[s]))
+                        {
+                            allPassed = false;
+                            break;
+                        }
+                    }
+                    if (allPassed)
+                        count++;
+                }
+            }
+            return count;
+        }
+
+        private static int CountQualifyingEquipment(Session session, List<int> parameters)
+        {
+            List<EquipData> equips = session.character.Equips;
+            if (parameters.Count < 7 || equips.Count == 0)
+                return 0;
+
+            int templateFilter = parameters[1];
             int memoryTypeFilter = parameters[2];
             int weaponTypeFilter = parameters[3];
             int requiredQuality = parameters[4];
             int requiredBreakthrough = parameters[5];
             int requiredLevel = parameters[6];
             IReadOnlyDictionary<uint, EquipTable> equipment = EquipRowsById.Value;
-            return session.character.Equips.Count(equip =>
-                !equip.IsRecycle
-                && (parameters[1] <= 0 || equip.TemplateId == parameters[1])
-                && equipment.TryGetValue(equip.TemplateId, out EquipTable? row)
-                && (memoryTypeFilter < 0 || memoryTypeFilter == 0 && row.Site is >= 1 and <= 6)
-                && (weaponTypeFilter < 0 || weaponTypeFilter == 0 && row.Site == 0)
-                && row.Quality >= requiredQuality
-                && (equip.Breakthrough > requiredBreakthrough
-                    || equip.Breakthrough == requiredBreakthrough && equip.Level >= requiredLevel));
-        }
-
-        private static int CharacterMeets(
-            Session session,
-            int characterId,
-            Func<CharacterData, bool> predicate)
-        {
-            CharacterData? character = session.character.Characters.FirstOrDefault(candidate => candidate.Id == characterId);
-            return character is not null && predicate(character) ? 1 : 0;
-        }
-
-        private static int CountCharactersAtQuality(Session session, IReadOnlyList<int> parameters)
-        {
-            if (parameters.Count < 3)
+            int count = 0;
+            for (int i = 0; i < equips.Count; i++)
             {
-                return 0;
+                EquipData equip = equips[i];
+                if (equip.IsRecycle)
+                    continue;
+                if (templateFilter > 0 && equip.TemplateId != templateFilter)
+                    continue;
+                if (equip.Breakthrough < requiredBreakthrough
+                    || (equip.Breakthrough == requiredBreakthrough && equip.Level < requiredLevel))
+                    continue;
+                if (!equipment.TryGetValue(equip.TemplateId, out EquipTable? row))
+                    continue;
+                if (row.Quality < requiredQuality)
+                    continue;
+                if (memoryTypeFilter >= 0 && !(memoryTypeFilter == 0 && row.Site is >= 1 and <= 6))
+                    continue;
+                if (weaponTypeFilter >= 0 && !(weaponTypeFilter == 0 && row.Site == 0))
+                    continue;
+                count++;
             }
+            return count;
+        }
+
+        private static int CountCharactersAtQuality(Session session, List<int> parameters, ref CurrentEvalContext ctx)
+        {
+            List<CharacterData> chars = session.character.Characters;
+            if (parameters.Count < 3 || chars.Count == 0)
+                return 0;
 
             int requiredQuality = parameters[1];
             int requiredLevel = parameters[2];
-            return session.character.Characters.Count(character =>
-                character.Quality >= requiredQuality && character.Level >= requiredLevel
-                && (parameters.Count < 4 || character.Grade >= parameters[3])
-                && (parameters.Count < 5 || parameters[4] <= 0 || CharacterPower.Calculate(session, character) >= parameters[4]));
+            int requiredGrade = parameters.Count >= 4 ? parameters[3] : -1;
+            int requiredPower = parameters.Count >= 5 ? parameters[4] : 0;
+            int count = 0;
+            for (int i = 0; i < chars.Count; i++)
+            {
+                CharacterData ch = chars[i];
+                if (ch.Quality < requiredQuality || ch.Level < requiredLevel)
+                    continue;
+                if (requiredGrade >= 0 && ch.Grade < requiredGrade)
+                    continue;
+                if (requiredPower > 0 && ctx.GetCharacterPower(session, ch) < requiredPower)
+                    continue;
+                count++;
+            }
+            return count;
         }
 
-        private static int CountCharactersAtTrust(Session session, IReadOnlyList<int> parameters)
+        private static int CountCharactersAtTrust(Session session, List<int> parameters)
         {
-            if (parameters.Count < 2)
-            {
+            List<CharacterData> chars = session.character.Characters;
+            if (parameters.Count < 2 || chars.Count == 0)
                 return 0;
-            }
 
             int requiredTrust = parameters[1];
-            return session.character.Characters.Count(character => character.TrustLv >= requiredTrust);
+            int count = 0;
+            for (int i = 0; i < chars.Count; i++)
+            {
+                if (chars[i].TrustLv >= requiredTrust)
+                    count++;
+            }
+            return count;
         }
 
         private static IReadOnlyDictionary<int, List<List<int>>> BuildStoryChapterStages()
@@ -2922,8 +4153,9 @@ namespace AscNet.GameServer.Handlers
                 ResetPassportTaskType(session, 2);
                 session.player.PlayerData.WeeklyActivenessRewardStatus = 0;
                 session.player.MissionProgress.WeeklyTaskActivenessProgress.Clear();
-                HashSet<int> weeklyTaggedIds = TableReaderV2.Parse<TaskTable>().Where(task => task.Tag == 1).Select(task => task.Id).ToHashSet();
-                session.player.MissionProgress.ClaimedTaskIds.RemoveAll(weeklyTaggedIds.Contains);
+                IReadOnlySet<int> weeklyTaggedIds = WeeklyTaggedTaskIds.Value;
+                if (session.player.MissionProgress.ClaimedTaskIds.RemoveAll(weeklyTaggedIds.Contains) > 0)
+                    session.InvalidateClaimedTaskIdsCache();
                 if (session.stage.FinishedTasks.RemoveAll(weeklyTaggedIds.Contains) > 0)
                     stageChanged = true;
                 Item? weeklyActiveness = session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.WeeklyActiveness);
@@ -2948,7 +4180,8 @@ namespace AscNet.GameServer.Handlers
             List<CurrentTaskTable> tasks = TableReaderV2.Parse<CurrentTaskTable>().Where(x => x.Type == taskType).ToList();
             HashSet<int> taskIds = tasks.Select(x => x.Id).ToHashSet();
             HashSet<int> conditionIds = tasks.Select(x => x.Condition).ToHashSet();
-            session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains);
+            if (session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains) > 0)
+                session.InvalidateClaimedTaskIdsCache();
             foreach (int conditionId in conditionIds)
             {
                 session.player.MissionProgress.ConditionCounters.Remove(conditionId);
@@ -2957,30 +4190,35 @@ namespace AscNet.GameServer.Handlers
         private static void ResetEnvelopeDailyTasks(Session session)
         {
             CaptureEnvelopeTaskReissues(session, session.player.MissionProgress.DailyResetDay);
-            HashSet<int> taskIds = TableReaderV2.Parse<TaskTable>()
-                .Where(task => task.Type == 112 && IsEnvelopeTask(task))
-                .Select(task => task.Id).ToHashSet();
-            session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains);
+            if (!TasksByType.TryGetValue(112, out IReadOnlyList<TaskTable>? type112))
+                return;
+            HashSet<int> taskIds = type112.Where(IsEnvelopeTask).Select(task => task.Id).ToHashSet();
+            if (session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains) > 0)
+                session.InvalidateClaimedTaskIdsCache();
         }
 
         private static void ResetPassportTaskType(Session session, int groupType)
         {
             IReadOnlySet<int> taskIds = PassportModule.PassportTaskIdsByType(session, groupType);
             if (taskIds.Count == 0) return;
-            List<TaskTable> tasks = TableReaderV2.Parse<TaskTable>()
-                .Where(task => taskIds.Contains(task.Id))
-                .ToList();
-            session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains);
-            foreach (int conditionId in tasks.Select(task => task.Condition).Distinct())
-                session.player.MissionProgress.ConditionCounters.Remove(conditionId);
+            IReadOnlyDictionary<int, TaskTable> rowsById = TaskRowsById.Value;
+            if (session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains) > 0)
+                session.InvalidateClaimedTaskIdsCache();
+            foreach (int taskId in taskIds)
+            {
+                if (rowsById.TryGetValue(taskId, out TaskTable? task))
+                    session.player.MissionProgress.ConditionCounters.Remove(task.Condition);
+            }
         }
 
         // Season rollover: every Passport activity task (type 51) is season-scoped; rewards are claim-keyed per activity.
         internal static void ResetPassportSeasonTasks(Session session)
         {
-            List<TaskTable> tasks = TableReaderV2.Parse<TaskTable>().Where(task => task.Type == 51).ToList();
+            if (!TasksByType.TryGetValue(51, out IReadOnlyList<TaskTable>? tasks))
+                return;
             HashSet<int> taskIds = tasks.Select(task => task.Id).ToHashSet();
-            session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains);
+            if (session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains) > 0)
+                session.InvalidateClaimedTaskIdsCache();
             foreach (int conditionId in tasks.Select(task => task.Condition).Distinct())
                 session.player.MissionProgress.ConditionCounters.Remove(conditionId);
         }
@@ -2990,10 +4228,16 @@ namespace AscNet.GameServer.Handlers
         {
             if (amount <= 0) return;
             EnsureMissionResets(session);
+            if (!ConditionsByType.TryGetValue(conditionType, out IReadOnlyList<ConditionTable>? matching) || matching.Count == 0)
+                return;
             HashSet<int> active = BuildPassportTaskProgress(session).Select(task => task.ConditionId).ToHashSet();
-            List<int> ids = TableReaderV2.Parse<ConditionTable>()
-                .Where(condition => condition.Type == conditionType && active.Contains(condition.Id) && (filter?.Invoke(condition) ?? true))
-                .Select(condition => condition.Id).ToList();
+            List<int> ids = [];
+            for (int i = 0; i < matching.Count; i++)
+            {
+                ConditionTable condition = matching[i];
+                if (active.Contains(condition.Id) && (filter?.Invoke(condition) ?? true))
+                    ids.Add(condition.Id);
+            }
             if (ids.Count == 0) return;
             Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
             Dictionary<int, int> previous = ids.ToDictionary(id => id, id => counters.GetValueOrDefault(id));
@@ -3012,9 +4256,11 @@ namespace AscNet.GameServer.Handlers
 
         private static (bool Inventory, bool Character) ResetDormMissionType(Session session, int taskType)
         {
-            List<TaskTable> tasks = TableReaderV2.Parse<TaskTable>().Where(task => task.Type == taskType).ToList();
+            if (!TasksByType.TryGetValue(taskType, out IReadOnlyList<TaskTable>? tasks))
+                return (false, false);
             HashSet<int> taskIds = tasks.Select(task => task.Id).ToHashSet();
-            session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains);
+            if (session.player.MissionProgress.ClaimedTaskIds.RemoveAll(taskIds.Contains) > 0)
+                session.InvalidateClaimedTaskIdsCache();
             foreach (int conditionId in tasks.Select(task => task.Condition).Distinct())
             {
                 session.player.MissionProgress.ConditionCounters.Remove(conditionId);
@@ -3030,13 +4276,16 @@ namespace AscNet.GameServer.Handlers
         }
 
 
-        private static LoginTask ToLoginTask(MissionTaskProgress progress)
+        private static LoginTask ToLoginTask(MissionTaskProgress progress) =>
+            ToLoginTask(progress, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        private static LoginTask ToLoginTask(MissionTaskProgress progress, uint recordTime)
         {
             return new LoginTask
             {
                 Id = (uint)progress.TaskId,
                 State = progress.State,
-                RecordTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                RecordTime = recordTime,
                 ActivityId = 0,
                 Schedule =
                 [
@@ -3049,13 +4298,16 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
-        private static SyncTask ToSyncTask(MissionTaskProgress progress)
+        private static SyncTask ToSyncTask(MissionTaskProgress progress) =>
+            ToSyncTask(progress, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        private static SyncTask ToSyncTask(MissionTaskProgress progress, uint recordTime)
         {
             return new SyncTask
             {
                 Id = (uint)progress.TaskId,
                 State = progress.State,
-                RecordTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                RecordTime = recordTime,
                 ActivityId = 0,
                 Schedule =
                 [
@@ -3070,23 +4322,32 @@ namespace AscNet.GameServer.Handlers
 
         private static List<RewardGoodsTable> GetCurrentRewardGoods(int rewardId)
         {
-            CurrentRewardTable? reward = TableReaderV2.Parse<CurrentRewardTable>().FirstOrDefault(x => x.Id == rewardId);
-            if (reward is null)
+            if (!CurrentRewardsById.TryGetValue(rewardId, out CurrentRewardTable? reward))
             {
                 return [];
             }
 
-            HashSet<int> subIds = reward.SubIds.ToHashSet();
-            return TableReaderV2.Parse<CurrentRewardGoodsTable>()
-                .Where(x => subIds.Contains(x.Id))
-                .Select(x => new RewardGoodsTable
+            IReadOnlyDictionary<int, CurrentRewardGoodsTable> goodsById = CurrentRewardGoodsById;
+            List<int> subIds = reward.SubIds;
+            List<RewardGoodsTable> result = new(subIds.Count);
+            HashSet<int>? seen = subIds.Count > 1 ? new HashSet<int>(subIds.Count) : null;
+            for (int i = 0; i < subIds.Count; i++)
+            {
+                int subId = subIds[i];
+                if (seen is not null && !seen.Add(subId))
+                    continue;
+                if (goodsById.TryGetValue(subId, out CurrentRewardGoodsTable? x))
                 {
-                    Id = x.Id,
-                    TemplateId = x.TemplateId,
-                    Count = x.Count,
-                    Params = x.Params
-                })
-                .ToList();
+                    result.Add(new RewardGoodsTable
+                    {
+                        Id = x.Id,
+                        TemplateId = x.TemplateId,
+                        Count = x.Count,
+                        Params = x.Params
+                    });
+                }
+            }
+            return result;
         }
 
         private static LoginTask ToLoginTask(StoryTaskProgress progress)
@@ -3134,8 +4395,8 @@ namespace AscNet.GameServer.Handlers
         private const int TaskStateAchieved = 3;
         private const int TaskStateFinish = 4;
 
-        private sealed record StoryTaskProgress(int TaskId, int ConditionId, int Value, int State);
-        private sealed record MissionTaskProgress(int TaskId, int ConditionId, int Value, int State);
+        private readonly record struct StoryTaskProgress(int TaskId, int ConditionId, int Value, int State);
+        private readonly record struct MissionTaskProgress(int TaskId, int ConditionId, int Value, int State);
 
 
     }

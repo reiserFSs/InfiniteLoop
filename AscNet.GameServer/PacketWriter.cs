@@ -75,15 +75,40 @@ internal sealed class PacketWriter
     {
         Exception? failure = null;
         TaskCompletionSource? current = null;
+        CancellationTokenSource writeTimeout = new();
+        CancellationTokenRegistration closeReg = closed.Token.Register(static state =>
+        {
+            try { ((CancellationTokenSource)state!).Cancel(); }
+            catch (ObjectDisposedException) { }
+        }, writeTimeout);
         try
         {
             NetworkStream stream = client.GetStream();
             await foreach (var entry in outgoing.Reader.ReadAllAsync(closed.Token))
             {
                 current = entry.Written;
-                using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(closed.Token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                await stream.WriteAsync(PacketCodec.Encode(entry.Packet, encrypted), timeout.Token);
+                if (!writeTimeout.TryReset())
+                {
+                    closed.Token.ThrowIfCancellationRequested();
+                    closeReg.Dispose();
+                    writeTimeout.Dispose();
+                    writeTimeout = new CancellationTokenSource();
+                    closeReg = closed.Token.Register(static state =>
+                    {
+                        try { ((CancellationTokenSource)state!).Cancel(); }
+                        catch (ObjectDisposedException) { }
+                    }, writeTimeout);
+                }
+                writeTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                try
+                {
+                    using PacketCodec.EncodedFrame frame = PacketCodec.EncodePooled(entry.Packet, encrypted);
+                    await stream.WriteAsync(frame.Memory, writeTimeout.Token);
+                }
+                finally
+                {
+                    writeTimeout.CancelAfter(Timeout.Infinite);
+                }
                 lock (gate) queuedBytes -= entry.Packet.Content.Length + PacketOverhead;
                 current?.TrySetResult();
                 current = null;
@@ -96,6 +121,8 @@ internal sealed class PacketWriter
         }
         finally
         {
+            closeReg.Dispose();
+            writeTimeout.Dispose();
             Close();
             while (outgoing.Reader.TryRead(out var entry)) entry.Written?.TrySetCanceled();
             onClosed(failure);

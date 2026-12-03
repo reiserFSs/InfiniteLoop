@@ -4,6 +4,7 @@
 local XAscNetPanel = {}
 local U = CS.UnityEngine
 local UI = U.UI
+local ES = U.EventSystems
 local white = U.Color(1, 1, 1, 1)
 local font
 
@@ -31,8 +32,15 @@ local function row(go, height)
 end
 
 function XAscNetPanel.New(opts)
+    if U.Application.platform ~= U.RuntimePlatform.Android and (opts.edge or opts.edgeLabel) then
+        -- The side drawer is for touch screens; on PC the centered window stays as it was.
+        local plain = {}
+        for key, value in pairs(opts) do plain[key] = value end
+        plain.edge, plain.edgeLabel = nil, nil
+        opts = plain
+    end
     local Panel = {}
-    local root, body, title, status, current, top, building, scroll, initialized
+    local root, window, handle, handleRect, handleMoved, body, title, status, current, top, building, scroll, initialized
     local stack = {}
     local function translate(value)
         value = tostring(value or "")
@@ -75,7 +83,7 @@ function XAscNetPanel.New(opts)
     end
     local function button(parent, name, callback)
         local go, rect = object(name, parent)
-        local background = image(go, U.Color(0.16, 0.20, 0.27, 1))
+        local background = image(go, opts.edge and U.Color(0.11, 0.12, 0.14, 1) or U.Color(0.16, 0.20, 0.27, 1))
         local component = go:AddComponent(typeof(UI.Button))
         component.targetGraphic = background
         text(rect, "TxtName", name)
@@ -141,28 +149,127 @@ function XAscNetPanel.New(opts)
         local scaler = go:AddComponent(typeof(UI.CanvasScaler))
         scaler.uiScaleMode = UI.CanvasScaler.ScaleMode.ScaleWithScreenSize
         scaler.referenceResolution = U.Vector2(1920, 1080)
-        scaler.matchWidthOrHeight = 0.5
+        scaler.matchWidthOrHeight = opts.edge and 1 or 0.5
         go:AddComponent(typeof(UI.GraphicRaycaster))
-        local window, windowRect = object("Window", rect)
-        windowRect.anchorMin = U.Vector2(0.5, 0.5)
-        windowRect.anchorMax = U.Vector2(0.5, 0.5)
-        windowRect.sizeDelta = U.Vector2(1180, 920)
-        image(window, U.Color(0.035, 0.045, 0.065, 0.98))
+        local windowRect
+        window, windowRect = object("Window", rect)
+        if opts.edge == "right" then
+            windowRect.anchorMin = U.Vector2(1, 0.5)
+            windowRect.anchorMax = U.Vector2(1, 0.5)
+            windowRect.pivot = U.Vector2(1, 0.5)
+        elseif opts.edge == "left" then
+            windowRect.anchorMin = U.Vector2(0, 0.5)
+            windowRect.anchorMax = U.Vector2(0, 0.5)
+            windowRect.pivot = U.Vector2(0, 0.5)
+        else
+            windowRect.anchorMin = U.Vector2(0.5, 0.5)
+            windowRect.anchorMax = U.Vector2(0.5, 0.5)
+        end
+        windowRect.sizeDelta = opts.edge and U.Vector2(760, 1080) or U.Vector2(1180, 920)
+        image(window, opts.edge and U.Color(0.035, 0.037, 0.043, 0.985)
+            or U.Color(0.035, 0.045, 0.065, 0.98))
+        if opts.edgeLabel then
+            local component
+            component, handleRect = button(rect, "EdgeHandle", function()
+                if handleMoved then handleMoved = false else Panel.Open() end
+            end)
+            handle = component.gameObject
+            local label = handle.transform:Find("TxtName"):GetComponent(typeof(UI.Text))
+            if opts.edge == "left" or opts.edge == "right" then
+                local left = opts.edge == "left"
+                local side = left and 0 or 1
+                handleRect.anchorMin = U.Vector2(side, 1)
+                handleRect.anchorMax = U.Vector2(side, 1)
+                handleRect.pivot = U.Vector2(side, 1)
+                handleRect.sizeDelta = U.Vector2(92, 170)
+                local handleX = left and -46 or 46
+                local positionKey = "AscNet." .. opts.name .. ".HandleY"
+                local function clampY(value)
+                    return math.max(-910, math.min(0, value))
+                end
+                handleRect.anchoredPosition = U.Vector2(handleX, clampY(U.PlayerPrefs.GetFloat(positionKey, -56)))
+                local background = handle:GetComponent(typeof(UI.Image))
+                background.color = U.Color(0.025, 0.027, 0.032, 0.97)
+                label.text = ""
+                local grip, gripRect = object("Grip", handleRect)
+                gripRect.anchorMin = U.Vector2(left and 0.76 or 0.24, 0.5)
+                gripRect.anchorMax = U.Vector2(left and 0.76 or 0.24, 0.5)
+                gripRect.sizeDelta = U.Vector2(8, 58)
+                local gripImage = image(grip, U.Color(0.88, 0.89, 0.90, 1))
+                local trigger = handle:AddComponent(typeof(ES.EventTrigger))
+                local startY = 0
+                local function on(eventType, callback)
+                    local entry = ES.EventTrigger.Entry()
+                    entry.eventID = eventType
+                    listen(entry.callback, callback)
+                    trigger.triggers:Add(entry)
+                end
+                on(ES.EventTriggerType.PointerDown, function()
+                    handleMoved = false
+                    startY = U.Input.mousePosition.y
+                end)
+                on(ES.EventTriggerType.Drag, function()
+                    local pointerY = U.Input.mousePosition.y
+                    if math.abs(pointerY - startY) > 8 then handleMoved = true end
+                    local canvasY = pointerY / U.Screen.height * 1080
+                    handleRect.anchoredPosition = U.Vector2(handleX, clampY(canvasY - 995))
+                end)
+                on(ES.EventTriggerType.PointerUp, function()
+                    if handleMoved then
+                        U.PlayerPrefs.SetFloat(positionKey, handleRect.anchoredPosition.y)
+                        U.PlayerPrefs.Save()
+                    end
+                end)
+            else
+                handleRect.anchorMin = U.Vector2(1, 0.5)
+                handleRect.anchorMax = U.Vector2(1, 0.5)
+                handleRect.pivot = U.Vector2(1, 0.5)
+                handleRect.sizeDelta = U.Vector2(64, 180)
+                handleRect.anchoredPosition = U.Vector2(0, 0)
+                label.text = translate(opts.edgeLabel)
+                label.alignment = U.TextAnchor.MiddleCenter
+            end
+            handle:SetActive(false)
+        end
         local titleRect
         title, titleRect = text(windowRect, "Path", opts.title, 25)
         titleRect.anchorMin = U.Vector2(0, 1); titleRect.anchorMax = U.Vector2(1, 1)
         titleRect.offsetMin = U.Vector2(20, -64); titleRect.offsetMax = U.Vector2(-240, -8)
-        local _, backRect = button(windowRect, "Back", function()
+        local backButton, backRect = button(windowRect, "Back", function()
             if #stack > 0 then show(table.remove(stack)) end
         end)
         backRect.anchorMin = U.Vector2(1, 1); backRect.anchorMax = U.Vector2(1, 1)
         backRect.offsetMin = U.Vector2(-230, -58); backRect.offsetMax = U.Vector2(-125, -8)
-        local _, closeRect = button(windowRect, "Close", function() Panel.Close() end)
+        local closeButton, closeRect = button(windowRect, "Close", function() Panel.Close() end)
         closeRect.anchorMin = U.Vector2(1, 1); closeRect.anchorMax = U.Vector2(1, 1)
         closeRect.offsetMin = U.Vector2(-115, -58); closeRect.offsetMax = U.Vector2(-10, -8)
+        if opts.edge then
+            title.fontSize = 34
+            titleRect.offsetMin = U.Vector2(32, -82); titleRect.offsetMax = U.Vector2(-210, -16)
+            backRect.offsetMin = U.Vector2(-190, -78); backRect.offsetMax = U.Vector2(-110, -12)
+            closeRect.offsetMin = U.Vector2(-96, -78); closeRect.offsetMax = U.Vector2(-16, -12)
+            local backLabel = backButton.transform:Find("TxtName"):GetComponent(typeof(UI.Text))
+            backLabel.text = "‹"; backLabel.fontSize = 42; backLabel.alignment = U.TextAnchor.MiddleCenter
+            local closeLabel = closeButton.transform:Find("TxtName"):GetComponent(typeof(UI.Text))
+            closeLabel.text = "×"; closeLabel.fontSize = 42; closeLabel.alignment = U.TextAnchor.MiddleCenter
+            local drawerButton, drawerRect = button(windowRect, "DrawerGrip", function() Panel.Close() end)
+            local drawerSide = opts.edge == "left" and 1 or 0
+            drawerRect.anchorMin = U.Vector2(drawerSide, 1); drawerRect.anchorMax = U.Vector2(drawerSide, 1)
+            drawerRect.pivot = U.Vector2(0.5, 1)
+            drawerRect.sizeDelta = U.Vector2(72, 170)
+            drawerRect.anchoredPosition = U.Vector2(opts.edge == "left" and 36 or -36, -56)
+            local drawerImage = drawerButton:GetComponent(typeof(UI.Image))
+            drawerImage.color = U.Color(0.025, 0.027, 0.032, 0.97)
+            drawerButton.transform:Find("TxtName"):GetComponent(typeof(UI.Text)).text = "│"
+        end
         local viewport, viewportRect = object("Viewport", windowRect)
-        stretch(viewportRect, 16, 100, 16, 76)
-        image(viewport, U.Color(0.06, 0.07, 0.09, 1))
+        if opts.edge then
+            stretch(viewportRect, 28, 96, 28, 102)
+        else
+            stretch(viewportRect, 16, 100, 16, 76)
+        end
+        image(viewport, opts.edge == "left" and U.Color(0.055, 0.057, 0.063, 1)
+            or U.Color(0.06, 0.07, 0.09, 1))
         viewport:AddComponent(typeof(UI.RectMask2D))
         body = viewportRect
         scroll = viewport:AddComponent(typeof(UI.ScrollRect))
@@ -268,21 +375,50 @@ function XAscNetPanel.New(opts)
         end)
     end
     function Panel.IsOpen()
-        return root ~= nil and root.activeSelf
+        if root == nil then return false end
+        if handle then return window.activeSelf end
+        return root.activeSelf
+    end
+    function Panel.ShowHandle()
+        if not opts.edgeLabel then return false end
+        if not root then
+            local ok, failure = pcall(create)
+            if not ok then
+                local logger = rawget(_G, "XLog")
+                if logger and logger.Error then logger.Error("AscNet panel handle failed: " .. tostring(failure)) end
+                if root then U.Object.Destroy(root) end
+                root, window, handle, current, top, building, status = nil, nil, nil, nil, nil, nil, nil
+                return false
+            end
+        end
+        root:SetActive(true)
+        window:SetActive(false)
+        handle:SetActive(true)
+        return true
     end
     function Panel.Close()
-        if root then root:SetActive(false) end
+        if not root then return end
+        if handle then
+            window:SetActive(false)
+            handle:SetActive(true)
+        else
+            root:SetActive(false)
+        end
     end
     function Panel.Open()
         if Panel.IsOpen() then return end
         if not root then
             if not safe(create) then
                 if root then U.Object.Destroy(root) end
-                root, current, top, building, status = nil, nil, nil, nil, nil
+                root, window, handle, current, top, building, status = nil, nil, nil, nil, nil, nil, nil
                 return
             end
         end
         root:SetActive(true)
+        if handle then
+            handle:SetActive(false)
+            window:SetActive(true)
+        end
         Panel.SetStatus("")
         if not initialized or opts.rebuild then
             initialized = true

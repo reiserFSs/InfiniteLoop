@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <queries>
+        <package android:name="com.herogame.gplay.punishing.grayraven.jp" />
+        <package android:name="com.kurogame.punishing.grayraven.jp" />
+        <package android:name="com.kurogame.punishing.grayraven.en" />
+        <package android:name="com.kurogame.gplay.punishing.grayraven.en" />
+        <package android:name="com.kurogame.punishing.grayraven.tw" />
+        <package android:name="com.kurogame.punishing.grayraven.kr" />
+        <package android:name="com.kurogame.haru.kuro" />
+        <package android:name="com.termux" />
+        <package android:name="moe.shizuku.privileged.api" />
+        <!-- Lets the launcher see whichever store build of PGR is installed (ClientPackages picks it by id suffix). -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/infinite_loop_icon"
+        android:label="Infinite Loop"
+        android:theme="@style/AppTheme">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name=".InstallResultReceiver"
+            android:exported="false" />
+        <service
+            android:name=".GameProxyVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Routes only the selected game through the local Cradle relay." />
+        </service>
+    </application>
+</manifest>

@@ -1,0 +1,222 @@
+import unittest
+import subprocess
+import shutil
+import re
+from pathlib import Path
+
+
+ANDROID = Path(__file__).parents[1]
+
+
+class DistributionTests(unittest.TestCase):
+    def run_setup_helper(self, name, body):
+        bash = str(Path("C:/Program Files/Git/bin/bash.exe")) if Path("C:/Program Files/Git/bin/bash.exe").exists() else shutil.which("bash")
+        if not bash:
+            self.skipTest("bash is unavailable")
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^" + name + r"\(\) \{\n.*?^\}", setup)
+        self.assertIsNotNone(match, f"missing {name} helper")
+        helpers = match.group()
+        if name == "guest_install":
+            cleanup = re.search(r"(?ms)^cleanup_runtime_venvs\(\) \{\n.*?^\}", setup)
+            self.assertIsNotNone(cleanup)
+            helpers = cleanup.group() + "\n" + helpers
+        return subprocess.run([bash, "-c", "set -e\n" + helpers + "\n" + body], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+
+    def test_existing_proot_is_reused_or_reported_broken(self):
+        for scenario in ("usable", "broken", "missing"):
+            with self.subTest(scenario=scenario):
+                result = self.run_setup_helper("ensure_distro", f'''distro=infinite-loop
+proot-distro() {{
+  case "$1" in
+    login) [[ {scenario} == usable ]] || {{ echo original-login-error >&2; return 1; }} ;;
+    list) [[ {scenario} == missing ]] || printf ' * infinite-loop\\n * ubuntu\\n' ;;
+    install) echo "INSTALL:$2:$4" ;;
+  esac
+}}
+ensure_distro
+''')
+                if scenario == "broken":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("original-login-error", result.stderr)
+                    self.assertNotIn("INSTALL:", result.stdout)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual("INSTALL:ubuntu:24.04:infinite-loop" in result.stdout, scenario == "missing")
+
+    def test_runtime_cleanup_preserves_active_and_external_data(self):
+        self.require_real_symlinks()
+        result = self.run_setup_helper("cleanup_runtime_venvs", '''root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+base=$root/base; app=$root/app
+mkdir -p "$base/venvs/runtime.old" "$base/venvs/runtime.current" "$base/venvs/runtime.stale" "$base/db" "$base/Mods"
+touch "$base/db/save" "$base/Mods/custom"
+ln -s "$base/venvs/runtime.current" "$app"
+cleanup_runtime_venvs "$app"
+test -d "$base/venvs/runtime.current"
+test ! -e "$base/venvs/runtime.old"
+test ! -e "$base/venvs/runtime.stale"
+test -f "$base/db/save" && test -f "$base/Mods/custom"
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_runtime_replacement_and_failed_build(self):
+        self.require_real_symlinks()
+        for scenario in ("success", "failed", "switch-failed"):
+            with self.subTest(scenario=scenario):
+                result = self.run_setup_helper("guest_install", f'''root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+base=$root/base; app=$base/app
+mkdir -p "$app/mongo/usr/bin" "$base/venvs/runtime.old" "$base/venvs/runtime.stale" "$base/db" "$base/Mods"
+printf old > "$base/venvs/runtime.old/marker"
+touch "$app/AscNet.dll" "$base/db/save" "$base/Mods/custom"
+printf x > "$app/AscNet.dll"
+touch "$app/mongo/usr/bin/mongod"; chmod +x "$app/mongo/usr/bin/mongod"
+ln -s "$base/venvs/runtime.old" "$app/.venv"
+mkdir -p "$root/src/Configs" "$root/src/table"
+printf new > "$root/src/AscNet.dll"; touch "$root/src/relay.py"
+tar -czf "$root/payload.tgz" -C "$root/src" .
+apt-get() {{ :; }}
+phase() {{ :; }}
+die() {{ echo "$*" >&2; exit 1; }}
+install_python_runtime() {{ [[ {scenario} != failed ]]; }}
+verify_runtime() {{ :; }}
+if [[ {scenario} == switch-failed ]]; then ln() {{ return 1; }}; fi
+if (guest_install "$root/payload.tgz"); then status=0; else status=$?; fi
+test -f "$base/db/save" && test -f "$base/Mods/custom"
+if [[ {scenario} == success ]]; then
+  test "$status" = 0 && test ! -e "$base/venvs/runtime.old" && test ! -e "$base/venvs/runtime.stale"
+  test -d "$(readlink -f "$app/.venv")"
+else
+  test "$status" != 0 && test -f "$app/.venv/marker"
+  test "$(readlink -f "$app/.venv")" = "$base/venvs/runtime.old"
+fi
+''')
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def require_real_symlinks(self):
+        bash = str(Path("C:/Program Files/Git/bin/bash.exe")) if Path("C:/Program Files/Git/bin/bash.exe").exists() else shutil.which("bash")
+        if not bash:
+            self.skipTest("bash is unavailable")
+        probe = subprocess.run([bash, "-c", 'd=$(mktemp -d); mkdir "$d/target"; ln -s "$d/target" "$d/link"; test -L "$d/link"; result=$?; rm -rf "$d"; exit "$result"'], capture_output=True)
+        if probe.returncode:
+            self.skipTest("bash does not provide real symlinks")
+
+    def test_install_always_replaces_the_server_payload(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        install = setup[setup.index("guest_install() {"):setup.index("enable_client_debug() {")]
+        self.assertNotIn("if [[ -s $app/AscNet.dll && -x $app/mongo/usr/bin/mongod ]]", install)
+        self.assertIn('tar -xzf "$payload" --no-same-owner -C "$stage/server"', install)
+        self.assertIn('cp -a "$app/mongo" "$stage/mongo"', install)
+
+    def test_setup_installs_and_runs_modctl(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        self.assertIn('runtime/modctl.py', setup)
+        self.assertIn('runtime/rish/rish_shizuku.dex', setup)
+        self.assertIn('mod-probe)', setup)
+        self.assertIn('mod-install|mod-remove)', setup)
+        self.assertIn('mod-apply)', setup)
+        self.assertIn('bundle_args=(--bundle "$3")', setup)
+        self.assertIn('pgr_gm_bundle.py', setup)
+        self.assertIn('"$termux_dir/Mods"', setup)
+        self.assertIn("ASCNET_GATE_FALLBACK_USERNAME='player' ASCNET_ANDROID_LOCAL_MODE=1", setup)
+        self.assertIn("unitypy-1.25.2-cp312-cp312-linux_aarch64.whl", setup)
+        self.assertIn("requirements.lock", setup)
+        self.assertIn("--require-hashes", setup)
+        self.assertIn("pip check", setup)
+        self.assertNotIn("pip install --upgrade pip", setup)
+        self.assertIn("moddetect-aarch64", setup)
+        self.assertNotIn("build-essential", setup)
+        self.assertNotIn("python3-dev", setup)
+        self.assertNotIn("e6b53fac297abd1a.uab", setup)
+
+    def test_pack_includes_runtime(self):
+        pack = (ANDROID / "pack.ps1").read_text(encoding="utf-8")
+        self.assertIn("runtime", pack)
+        self.assertIn("pgr_gm_bundle.py", pack)
+        self.assertIn("'Mods'", pack)
+        self.assertIn("runtime", pack)
+
+    def test_setup_phase_order_is_stable(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        phases = [
+            "Dependencies installed",
+            "Runtime verified",
+            "Setup complete",
+            "MongoDB online",
+            "Relay online",
+            "AscNet online",
+        ]
+        positions = [setup.index(phase) for phase in phases]
+        self.assertEqual(sorted(positions), positions)
+
+    def test_setup_and_start_failures_are_logged(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        self.assertNotIn("local control=/mnt/infinite-loop-control", setup)
+        self.assertIn("status=failed", setup)
+        self.assertIn("line=%s", setup)
+        self.assertIn("command=%s", setup)
+        self.assertIn('MongoDB:$db_pid:27017', setup)
+        self.assertIn('Relay:$relay_pid:18084', setup)
+        self.assertIn('AscNet:$game_pid:8080', setup)
+        self.assertIn('$name exited unexpectedly (exit $code)', setup)
+        self.assertIn('install|start|client-log|mod-probe|mod-install|mod-remove|mod-apply)', setup)
+        self.assertIn('rm -f "$tmp" "$log"', setup)
+        self.assertIn('[[ $log_name != start-cradle ]]', setup)
+        self.assertIn('--bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs', setup)
+        self.assertIn('> "$logs/relay.log"', setup)
+        self.assertIn('> "$logs/mongodb.log"', setup)
+        self.assertIn('client-log)', setup)
+        self.assertIn('mv -f "$tmp" "$log"', setup)
+        self.assertIn('if ! detect_output=$(python3', setup)
+        self.assertIn('printf \'%s\\n\' "$detect_output" >&2', setup)
+
+    def test_runtime_recovery_contract(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        self.assertNotIn('rm -rf "$termux_dir/Mods"', setup)
+        self.assertIn('for managed_mod in core gm-menu ascnet-menu', setup)
+        self.assertIn('rm -rf -- "$termux_dir/Mods/$managed_mod"', setup)
+        self.assertNotIn('Incomplete runtime exists at $app', setup)
+        self.assertIn('replaced_app=', setup)
+        self.assertIn('new_venv=', setup)
+        self.assertIn('sys.version_info[:2] == (3, 12)', setup)
+        self.assertIn('platform.machine() in ("aarch64", "arm64")', setup)
+        self.assertIn('verify_runtime "$app"', setup[setup.index('guest_start()'):])
+        self.assertNotIn('mongodb.log.tmp', setup)
+        self.assertNotIn('relay.log.tmp', setup)
+        self.assertIn('[[ -d $logs ]] || logs=$base', setup)
+        self.assertIn('BASH_LINENO[0]', setup)
+        self.assertNotIn('login "$distro" -- /usr/bin/true 2>/dev/null', setup)
+
+    def test_service_exit_reports_status(self):
+        git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+        bash = str(git_bash) if git_bash.exists() else shutil.which("bash")
+        if not bash:
+            self.skipTest("bash is unavailable")
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        helpers = setup[setup.index("failure() {"):setup.index("phase() {")]
+        script = "current_phase=test\n" + helpers + "\nbash -c 'exit 7' & pid=$!\nwaited=0\nwhile process_alive $pid; do sleep 0.01; done\nservice_exited TestService $pid\n"
+        result = subprocess.run([bash, "-c", script], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=10)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("TestService exited unexpectedly (exit 7)", result.stderr)
+
+    def test_start_enables_client_debug_for_mods(self):
+        import json, sys, tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            (app / ".venv" / "bin").mkdir(parents=True)
+            (app / "Configs").mkdir()
+            python = app / ".venv" / "bin" / "python"
+            python.write_text('#!/bin/sh\nexec "' + Path(sys.executable).as_posix() + '" "$@"\n', encoding="utf-8", newline="\n")
+            config = app / "Configs" / "config.json"
+            config.write_bytes(b'{\r\n  "SkipCommonGuides": true,\r\n  "VerboseLevel": 1\r\n}\r\n')
+            call = 'enable_client_debug "' + config.as_posix() + '"\n'
+            result = self.run_setup_helper("enable_client_debug", 'app="' + app.as_posix() + '"\n' + call + call)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual({"SkipCommonGuides": True, "VerboseLevel": 1, "Client": {"Debug": True}}, json.loads(config.read_text(encoding="utf-8")))
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        self.assertLess(setup.index('enable_client_debug "$app/Configs/config.json"'), setup.index("phase 'Starting AscNet' running"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,6 +10,17 @@ from pathlib import Path
 from Scripts import pgr_bundles as pb
 
 
+class AssetBundleShapeTests(unittest.TestCase):
+    def test_unwraps_unitypy_assetbundle_list(self):
+        bundle = object()
+        self.assertIs(pb._assetbundle(bundle), bundle)
+        self.assertIs(pb._assetbundle([bundle]), bundle)
+        with self.assertRaises(ValueError):
+            pb._assetbundle([])
+        with self.assertRaises(ValueError):
+            pb._assetbundle([bundle, object()])
+
+
 class ClaimsTests(unittest.TestCase):
     def test_single_asset_and_folder_claims(self):
         self.assertEqual(pb.container_claims(["assets/a/b/c.png"]),

@@ -168,6 +168,7 @@ internal partial class Program
             Guild guild = new() { Id = 7000001, Name = "ChatSocialGuild", LeaderId = B, Active = true, MemberIds = [B], CreatedAt = created };
             guild.Members[B] = new GuildMemberState { Rank = 1 };
             Guild.collection.InsertOne(guild);
+            GuildModule.InvalidateMembershipCache(B);
             Code(Rpc(a, "ReportGuild", new { GuildId = 7000001, Entry = 1, Tags = new[] { 101 } }), 20139001, "guild report wrong entry");
             Code(Rpc(a, "ReportGuild", new { GuildId = 7000001, Entry = 2, Tags = new[] { 6, 151 }, Message = "m", ReportMessage = "r" }), 0, "report guild");
             var gr = Reload(A).ChatSocial.Reports.Last();
