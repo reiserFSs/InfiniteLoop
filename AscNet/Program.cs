@@ -1,9 +1,9 @@
-﻿using MongoDB.Bson;
+﻿using System.Runtime.InteropServices;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Driver.Core.Connections;
 using MongoDB.Driver.Core.Events;
 using AscNet.GameServer;
-using AscNet.GameServer.Handlers;
 using AscNet.GameServer.Commands;
 using AscNet.Common.Database;
 using AscNet.Logging;
@@ -12,6 +12,9 @@ namespace AscNet
 {
     internal class Program
     {
+        private static int shutdownStarted;
+        private static PosixSignalRegistration? sigTermRegistration;
+
         static int Main(string[] args)
         {
             if (args.Length > 0 && args[0] == "--shutdown-local-mongo")
@@ -30,7 +33,7 @@ namespace AscNet
             SDKServer.SDKServer.Main(args);
             new Thread(Server.Instance.Start) { IsBackground = true }.Start();
 
-            AppDomain.CurrentDomain.ProcessExit += new EventHandler(KillProtocol);
+            RegisterShutdownHandlers();
 
             if (Environment.GetEnvironmentVariable("ASCNET_MANAGED_STDIN") == "1")
                 new Thread(() =>
@@ -51,7 +54,7 @@ namespace AscNet
                             if (line == null)
                                 return;
                             if (line.Trim().Equals("shutdown", StringComparison.OrdinalIgnoreCase))
-                                Environment.Exit(0);
+                                InitiateShutdown(exitProcess: true);
                         }
                     }
                     catch (IOException)
@@ -61,6 +64,39 @@ namespace AscNet
                 }) { IsBackground = true }.Start();
 
             return 0;
+        }
+
+        private static void RegisterShutdownHandlers()
+        {
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => InitiateShutdown(exitProcess: false);
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = true;
+                InitiateShutdown(exitProcess: true);
+            };
+            try
+            {
+                sigTermRegistration = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                {
+                    context.Cancel = true;
+                    InitiateShutdown(exitProcess: true);
+                });
+            }
+            catch (PlatformNotSupportedException)
+            {
+            }
+        }
+
+        private static void InitiateShutdown(bool exitProcess)
+        {
+            if (Interlocked.Exchange(ref shutdownStarted, 1) == 0)
+            {
+                LoggerFactory.Info("Shutting down...", memberName: "");
+                Server.Instance.Stop();
+            }
+
+            if (exitProcess)
+                Environment.Exit(0);
         }
 
         static void EnsureIndexesReady()
@@ -135,17 +171,6 @@ namespace AscNet
         {
             if (!File.Exists("Configs/version_config.json") && Directory.Exists("Resources/Configs"))
                 Directory.SetCurrentDirectory("Resources");
-        }
-
-        static void KillProtocol(object? sender, EventArgs e)
-        {
-            LoggerFactory.Info("Shutting down...", memberName: "");
-
-            foreach (var session in Server.Instance.Sessions)
-            {
-                session.Value.SendPush(new ShutdownNotify());
-                session.Value.DisconnectProtocol();
-            }
         }
     }
 }
