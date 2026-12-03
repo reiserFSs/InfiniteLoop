@@ -464,8 +464,7 @@ namespace AscNet.GameServer.Handlers
         {
             if (ShopCatalog(shopId) is { } snapshot)
             {
-                ClientShop shop = MessagePackSerializer.Deserialize<ClientShop>(
-                    MessagePackSerializer.Serialize(snapshot));
+                ClientShop shop = CloneClientShop(snapshot);
                 if (IsTheatre6Shop(shopId))
                     shop.ClosedTime = checked((int)Theatre6ShopWindow(shopId).EndTime);
                 if (ReconcileManualShopRefresh(player, shopId, DateTimeOffset.UtcNow))
@@ -514,6 +513,55 @@ namespace AscNet.GameServer.Handlers
                 RefreshTips = null
             };
         }
+
+        // Catalog sub-collections/objects are read-only after load; only shop/goods scalars are mutated per player.
+        private static ClientShop CloneClientShop(ClientShop source)
+        {
+            List<ClientShopGoods> goodsList = new(source.GoodsList.Count);
+            for (int i = 0; i < source.GoodsList.Count; i++)
+                goodsList.Add(CloneShopGoods(source.GoodsList[i]));
+
+            return new ClientShop
+            {
+                Id = source.Id,
+                Name = source.Name,
+                RefreshTime = source.RefreshTime,
+                ClosedTime = source.ClosedTime,
+                ManualRefreshTimes = source.ManualRefreshTimes,
+                ManualResetTimesLimit = source.ManualResetTimesLimit,
+                RefreshCostId = source.RefreshCostId,
+                RefreshCostCount = source.RefreshCostCount,
+                TotalBuyTimes = source.TotalBuyTimes,
+                BuyTimesLimit = source.BuyTimesLimit,
+                ShowIds = source.ShowIds,
+                GoodsList = goodsList,
+                ScreenGroupList = source.ScreenGroupList,
+                ConditionIds = source.ConditionIds,
+                RefreshTips = source.RefreshTips
+            };
+        }
+
+        private static ClientShopGoods CloneShopGoods(ClientShopGoods source) => new()
+        {
+            Id = source.Id,
+            Priority = source.Priority,
+            RewardGoods = source.RewardGoods,
+            ConsumeList = source.ConsumeList,
+            TotalBuyTimes = source.TotalBuyTimes,
+            BuyTimesLimit = source.BuyTimesLimit,
+            OnSales = source.OnSales,
+            OnSaleTime = source.OnSaleTime,
+            SelloutTime = source.SelloutTime,
+            RefreshTime = source.RefreshTime,
+            Tags = source.Tags,
+            PayKeySuffix = source.PayKeySuffix,
+            ConditionIds = source.ConditionIds,
+            GiftRewardId = source.GiftRewardId,
+            AutoResetClockId = source.AutoResetClockId,
+            BuyPriority = source.BuyPriority,
+            ActivityConsumeCount = source.ActivityConsumeCount,
+            ActivityDiscount = source.ActivityDiscount
+        };
 
         private static Dictionary<uint, ClientShop> LoadShopSnapshot()
         {
