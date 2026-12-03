@@ -134,6 +134,17 @@ public sealed class PurchaseCatalog
 
     private static bool HasEnded(long end, long now) => end > 0 && end <= now;
 
+    /// <summary>Replaces Name/Desc of a purchase info with the client region's text (Configs/purchase_names.json), if it has one.</summary>
+    public static void Localize(Dictionary<dynamic, dynamic> info, string? region)
+    {
+        if (!info.TryGetValue("Id", out dynamic? id)
+            || RegionText.Overlay(region, "purchase_names.json")[Convert.ToString(id)] is not JObject text)
+            return;
+        foreach (string field in new[] { "Name", "Desc" })
+            if (text.Value<string>(field) is { Length: > 0 } value)
+                info[field] = value;
+    }
+
     private static Dictionary<dynamic, dynamic> ToPurchaseInfo(JObject entry)
     {
         // A fresh recursive copy prevents a player's state from leaking into the catalog.

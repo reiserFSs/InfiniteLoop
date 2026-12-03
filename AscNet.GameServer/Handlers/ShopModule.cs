@@ -413,17 +413,9 @@ namespace AscNet.GameServer.Handlers
         /// </summary>
         internal static class ShopNames
         {
-            private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JObject> Overlays = new();
-
-            private static JObject Overlay(string region) => Overlays.GetOrAdd(region, key =>
-                JsonSnapshot.LoadObject(Path.Combine("regions", key, "Configs", "shop_names.json")));
-
             private static string Lookup(string? region, string section, uint shopId, string fallback)
             {
-                if (string.IsNullOrEmpty(region) || region == ClientRegions.Default
-                    || !ClientRegions.GateRegions.Contains(region))
-                    return fallback;
-                string? name = Overlay(region)[section]?[shopId.ToString()]?.Value<string>();
+                string? name = RegionText.Overlay(region, "shop_names.json")[section]?[shopId.ToString()]?.Value<string>();
                 return string.IsNullOrEmpty(name) ? fallback : name;
             }
 
