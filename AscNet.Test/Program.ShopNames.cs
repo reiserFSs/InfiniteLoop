@@ -19,7 +19,7 @@ internal static partial class Program
         foreach (JObject row in ((JArray)baseInfos["ShopBaseInfoList"]!).OfType<JObject>())
             AssertEqual(true, jp["baseInfos"]![row["Id"]!.ToString()] is not null, $"jp base-info name for {row["Id"]}");
 
-        AssertEqual("記憶ショップ", ShopModule.ShopNames.Shop("jp", 406u, "6★Memory Shop").Substring(2),
+        AssertEqual("記憶ストア", ShopModule.ShopNames.Shop("jp", 406u, "6★Memory Shop").Substring(2),
             "jp 6-star memory shop name");
         AssertEqual("Memory Shop", ShopModule.ShopNames.Shop(null, 406u, "Memory Shop"), "null region keeps EN");
         AssertEqual("Memory Shop", ShopModule.ShopNames.Shop("en", 406u, "Memory Shop"), "en keeps EN");
