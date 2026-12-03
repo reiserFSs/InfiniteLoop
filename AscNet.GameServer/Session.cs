@@ -48,6 +48,133 @@ namespace AscNet.GameServer
         public readonly Dictionary<(uint EquipId, int Slot), ResonanceInfo> PendingEquipResonances = new();
         public readonly Dictionary<uint, (uint FashionId, int WeaponFashionId)> RandomFashionRolls = new();
         internal Dictionary<int, (int Value, int State)>? TaskSnapshotProgress;
+        internal Dictionary<uint, TaskSyncState>? LastSentTasks;
+        private HashSet<int>? cachedClaimedTaskIds;
+        private List<int>? cachedClaimedTaskIdsSource;
+        private int cachedClaimedTaskIdsCount = -1;
+        private int cachedClaimedTaskIdsFirst;
+        private int cachedClaimedTaskIdsLast;
+
+        internal HashSet<int> GetClaimedTaskIds()
+        {
+            List<int> source = player.MissionProgress.ClaimedTaskIds;
+            int count = source.Count;
+            if (cachedClaimedTaskIds is not null
+                && ReferenceEquals(cachedClaimedTaskIdsSource, source))
+            {
+                if (count == cachedClaimedTaskIdsCount
+                    && (count == 0 || (source[0] == cachedClaimedTaskIdsFirst && source[count - 1] == cachedClaimedTaskIdsLast)))
+                {
+                    return cachedClaimedTaskIds;
+                }
+
+                // Append-only fast path: incrementally add newly claimed ids without clearing or reallocating.
+                if (count > cachedClaimedTaskIdsCount
+                    && cachedClaimedTaskIdsCount > 0
+                    && source[0] == cachedClaimedTaskIdsFirst
+                    && source[cachedClaimedTaskIdsCount - 1] == cachedClaimedTaskIdsLast)
+                {
+                    for (int i = cachedClaimedTaskIdsCount; i < count; i++)
+                        cachedClaimedTaskIds.Add(source[i]);
+                    cachedClaimedTaskIdsCount = count;
+                    cachedClaimedTaskIdsLast = source[count - 1];
+                    return cachedClaimedTaskIds;
+                }
+            }
+
+            cachedClaimedTaskIds ??= new HashSet<int>(count);
+            cachedClaimedTaskIds.Clear();
+            for (int i = 0; i < count; i++)
+                cachedClaimedTaskIds.Add(source[i]);
+            cachedClaimedTaskIdsSource = source;
+            cachedClaimedTaskIdsCount = count;
+            if (count > 0)
+            {
+                cachedClaimedTaskIdsFirst = source[0];
+                cachedClaimedTaskIdsLast = source[count - 1];
+            }
+            return cachedClaimedTaskIds;
+        }
+
+        internal void InvalidateClaimedTaskIdsCache()
+        {
+            cachedClaimedTaskIdsCount = -1;
+            cachedClaimedTaskIdsSource = null;
+        }
+
+        internal readonly struct TaskSyncState : IEquatable<TaskSyncState>
+        {
+            public readonly int State;
+            public readonly uint ScheduleId;
+            public readonly int ScheduleValue;
+            public readonly int ActivityId;
+            public readonly int ActivateTime;
+            public readonly (uint Id, int Value)[]? ExtraSchedules;
+
+            public TaskSyncState(int state, uint scheduleId, int scheduleValue, int activityId = 0, int activateTime = 0)
+            {
+                State = state;
+                ScheduleId = scheduleId;
+                ScheduleValue = scheduleValue;
+                ActivityId = activityId;
+                ActivateTime = activateTime;
+                ExtraSchedules = null;
+            }
+
+            public static TaskSyncState FromLoginTask(NotifyTaskData.NotifyTaskDataTaskData.NotifyTaskDataTaskDataTask task)
+            {
+                if (task.Schedule.Count == 1)
+                {
+                    var s = task.Schedule[0];
+                    return new TaskSyncState(task.State, s.Id, s.Value, task.ActivityId, task.ActivateTime);
+                }
+                var extra = new (uint Id, int Value)[task.Schedule.Count];
+                for (int i = 0; i < extra.Length; i++)
+                    extra[i] = (task.Schedule[i].Id, task.Schedule[i].Value);
+                return new TaskSyncState(task.State, task.ActivityId, task.ActivateTime, extra);
+            }
+
+            public static TaskSyncState FromSyncTask(NotifyTask.NotifyTaskTasks.NotifyTaskTasksTask task)
+            {
+                if (task.Schedule.Count == 1)
+                {
+                    var s = task.Schedule[0];
+                    return new TaskSyncState(task.State, s.Id, s.Value, task.ActivityId, task.ActivateTime);
+                }
+                var extra = new (uint Id, int Value)[task.Schedule.Count];
+                for (int i = 0; i < extra.Length; i++)
+                    extra[i] = (task.Schedule[i].Id, task.Schedule[i].Value);
+                return new TaskSyncState(task.State, task.ActivityId, task.ActivateTime, extra);
+            }
+
+            private TaskSyncState(int state, int activityId, int activateTime, (uint Id, int Value)[] extraSchedules)
+            {
+                State = state;
+                ScheduleId = 0;
+                ScheduleValue = 0;
+                ActivityId = activityId;
+                ActivateTime = activateTime;
+                ExtraSchedules = extraSchedules;
+            }
+
+            public bool Equals(TaskSyncState other)
+            {
+                if (State != other.State || ActivityId != other.ActivityId || ActivateTime != other.ActivateTime)
+                    return false;
+                if (ExtraSchedules is null && other.ExtraSchedules is null)
+                    return ScheduleId == other.ScheduleId && ScheduleValue == other.ScheduleValue;
+                if (ExtraSchedules is null || other.ExtraSchedules is null || ExtraSchedules.Length != other.ExtraSchedules.Length)
+                    return false;
+                for (int i = 0; i < ExtraSchedules.Length; i++)
+                    if (ExtraSchedules[i] != other.ExtraSchedules[i])
+                        return false;
+                return true;
+            }
+
+            public override bool Equals(object? obj) => obj is TaskSyncState other && Equals(other);
+
+            public override int GetHashCode() => HashCode.Combine(State, ScheduleId, ScheduleValue, ActivityId, ActivateTime);
+        }
         // Highest client Packet.No received per player, surviving the session. The client's ReCall(ReconnectResponse.RequestNo)
         // drops every cached request numbered <= that value and resends the rest, so it must be what the server really received.
         private static readonly ConcurrentDictionary<long, int> ClientPacketNos = new();
