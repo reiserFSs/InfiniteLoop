@@ -397,6 +397,11 @@ namespace AscNet.Test
                     ValidateSecurityValidationConcurrency();
                     return;
                 }
+                if (args.Contains("--public-hosting-only"))
+                {
+                    ValidatePublicHostingHardening();
+                    return;
+                }
                 if (args.Contains("--hot-path-perf-only"))
                 {
                     ValidateHotPathPerfAndIndexes();
@@ -1722,6 +1727,7 @@ namespace AscNet.Test
                 Step("ValidateKuroSdkCompatibilityEndpoints", () => ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult());
                 Step("ValidateCnSdkConfiguration", () => ValidateCnSdkConfiguration().GetAwaiter().GetResult());
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
+                Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }
