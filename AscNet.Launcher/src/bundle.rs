@@ -238,7 +238,7 @@ fn search(game: &Path, include_resource: bool) -> Result<Option<Active>> {
     Ok(None)
 }
 
-fn matches_entry(path: &Path, entry: &Entry) -> Result<bool> {
+pub(crate) fn matches_entry(path: &Path, entry: &Entry) -> Result<bool> {
     let data = read_bounded(path)?;
     Ok(data.len() as u64 == entry.size
         && format!("{:x}", Sha1::digest(&data)).eq_ignore_ascii_case(&entry.sha1))
@@ -714,7 +714,7 @@ fn file_table(payload: &[u8]) -> Result<Option<Vec<Entry>>> {
 
 /// `m_Name` of a PGR-protected bundle's AssetBundle object, reading only the LZ4 blocks that cover it.
 /// `Ok(None)`: not protected, or not a layout this reader knows (serialized version < 22, big endian).
-fn bundle_name(path: &Path) -> Result<Option<String>> {
+pub(crate) fn bundle_name(path: &Path) -> Result<Option<String>> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_BUNDLE_SIZE {
         bail!("refusing asset: {}", path.display());

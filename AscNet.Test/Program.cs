@@ -917,6 +917,14 @@ namespace AscNet.Test
                     ValidateLoginAccountCompatibility();
                     return;
                 }
+                if (args.Contains("--android-compat-only"))
+                {
+                    ValidateAndroidNotifyLoginSerializer();
+                    ValidateAndroidConfigTab().GetAwaiter().GetResult();
+                    ValidateAndroidLocalModeAccounts().GetAwaiter().GetResult();
+                    ValidateGateLoginCompatibility().GetAwaiter().GetResult();
+                    return;
+                }
                 if (args.Contains("--gate-login-compat-only"))
                 {
                     ValidateGateLoginCompatibility().GetAwaiter().GetResult();

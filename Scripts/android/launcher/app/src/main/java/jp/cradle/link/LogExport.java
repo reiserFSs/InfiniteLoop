@@ -1,0 +1,140 @@
+package jp.cradle.link;
+
+import android.content.ContentResolver;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+final class LogExport {
+    static final int MAX_BYTES = 1 << 20;
+
+    /** Heading, then the file names to look for; when several exist the most recently modified one is used. */
+    private static final String[][] SOURCES = {
+        {"Server log", "start-cradle.log", "start-cradle.log.tmp"},
+        {"Relay log", "relay.log"},
+        {"MongoDB log", "mongodb.log"},
+        {"Client log (logcat)", "client.log"},
+    };
+
+    private LogExport() { }
+
+    static final class Section {
+        final String title;
+        /** Null when the log does not exist. */
+        final byte[] body;
+
+        Section(String title, byte[] body) {
+            this.title = title;
+            this.body = body;
+        }
+    }
+
+    static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents) {
+        List<Section> sections = new ArrayList<>();
+        Map<String, Document> documents = new HashMap<>();
+        if (folder != null) {
+            try {
+                documents = list(resolver, folder);
+            } catch (Exception ignored) { }
+        }
+        for (String[] source : SOURCES) {
+            Document chosen = null;
+            for (int index = 1; index < source.length; index++) {
+                Document candidate = documents.get(source[index]);
+                if (candidate != null && (chosen == null || candidate.modified > chosen.modified)) chosen = candidate;
+            }
+            byte[] body = null;
+            if (chosen != null) {
+                try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, chosen.id))) {
+                    if (in != null) body = tail(in, MAX_BYTES);
+                } catch (Exception ignored) { }
+            }
+            sections.add(new Section(source[0], body));
+        }
+
+        try (OutputStream out = resolver.openOutputStream(destination, "wt")) {
+            if (out == null) return "Log export failed";
+            out.write(compose(appEvents, sections));
+            boolean any = false;
+            for (Section section : sections) any |= section.body != null;
+            return any ? "Logs exported" : "App log exported";
+        } catch (Exception ignored) {
+            return "Log export failed";
+        }
+    }
+
+    static byte[] compose(String appEvents, List<Section> sections) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        write(out, "Infinite Loop diagnostics\n\nApp events\n" + appEvents + "\n");
+        for (Section section : sections) {
+            write(out, "\n" + section.title + "\n");
+            if (section.body == null) {
+                write(out, "Unavailable.\n");
+            } else {
+                out.write(section.body, 0, section.body.length);
+                if (section.body.length == 0 || section.body[section.body.length - 1] != '\n') write(out, "\n");
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** The last {@code max} bytes of the stream. */
+    static byte[] tail(InputStream in, int max) throws java.io.IOException {
+        byte[] buffer = new byte[max * 2];
+        int length = 0;
+        byte[] chunk = new byte[8192];
+        int count;
+        while ((count = in.read(chunk)) != -1) {
+            if (length + count > buffer.length) {
+                int keep = Math.min(length, max);
+                System.arraycopy(buffer, length - keep, buffer, 0, keep);
+                length = keep;
+            }
+            System.arraycopy(chunk, 0, buffer, length, count);
+            length += count;
+        }
+        int size = Math.min(length, max);
+        byte[] result = new byte[size];
+        System.arraycopy(buffer, length - size, result, 0, size);
+        return result;
+    }
+
+    private static void write(ByteArrayOutputStream out, String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        out.write(bytes, 0, bytes.length);
+    }
+
+    private static final class Document {
+        final String id;
+        final long modified;
+
+        Document(String id, long modified) {
+            this.id = id;
+            this.modified = modified;
+        }
+    }
+
+    private static Map<String, Document> list(ContentResolver resolver, Uri folder) {
+        Map<String, Document> documents = new HashMap<>();
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder,
+            DocumentsContract.getTreeDocumentId(folder));
+        String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED};
+        try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
+            while (cursor != null && cursor.moveToNext()) {
+                documents.put(cursor.getString(1), new Document(cursor.getString(0), cursor.getLong(2)));
+            }
+        }
+        return documents;
+    }
+}
