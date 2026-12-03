@@ -256,7 +256,7 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new GetFixedShopAllInfoResponse
             {
                 Code = code,
-                ShopBaseInfoList = BuildShopBaseInfoList(shopIds.ToHashSet()),
+                ShopBaseInfoList = BuildShopBaseInfoList(session.player.ClientRegion, shopIds.ToHashSet()),
                 ShopValidInfos = shopIds.Select(shopId => BuildShopValidInfo(session, shopId)).ToList(),
                 ClientShopList = clientShopList
             }, packet.Id);
@@ -399,15 +399,40 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("GetShopBaseInfoRequest")]
         public static void GetShopBaseInfoRequestHandler(Session session, Packet.Request packet)
         {
-            session.SendResponse(BuildShopBaseInfoResponse(), packet.Id);
+            session.SendResponse(BuildShopBaseInfoResponse(session.player.ClientRegion), packet.Id);
         }
 
-        private static GetShopBaseInfoResponse BuildShopBaseInfoResponse() => new()
+        private static GetShopBaseInfoResponse BuildShopBaseInfoResponse(string? region) => new()
         {
-            ShopBaseInfoList = BuildShopBaseInfoList()
+            ShopBaseInfoList = BuildShopBaseInfoList(region)
         };
 
-        private static List<dynamic> BuildShopBaseInfoList(HashSet<uint>? filterIds = null)
+        /// <summary>
+        /// Shop names the shared EN snapshots carry, replaced per client region from Resources/regions/&lt;region&gt;/Configs/shop_names.json
+        /// ({"shops": {"&lt;shopId&gt;": name}, "baseInfos": {"&lt;shopId&gt;": name}}); a region without that file, or an id missing from it, keeps the EN name.
+        /// </summary>
+        internal static class ShopNames
+        {
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JObject> Overlays = new();
+
+            private static JObject Overlay(string region) => Overlays.GetOrAdd(region, key =>
+                JsonSnapshot.LoadObject(Path.Combine("regions", key, "Configs", "shop_names.json")));
+
+            private static string Lookup(string? region, string section, uint shopId, string fallback)
+            {
+                if (string.IsNullOrEmpty(region) || region == ClientRegions.Default
+                    || !ClientRegions.GateRegions.Contains(region))
+                    return fallback;
+                string? name = Overlay(region)[section]?[shopId.ToString()]?.Value<string>();
+                return string.IsNullOrEmpty(name) ? fallback : name;
+            }
+
+            public static string Shop(string? region, uint shopId, string fallback) => Lookup(region, "shops", shopId, fallback);
+
+            public static string BaseInfo(string? region, uint shopId, string fallback) => Lookup(region, "baseInfos", shopId, fallback);
+        }
+
+        private static List<dynamic> BuildShopBaseInfoList(string? region, HashSet<uint>? filterIds = null)
         {
             JObject snapshot = JsonSnapshot.LoadObject(ShopBaseInfoSnapshotPath);
             // Dorm's Type=101 tabs are usable only when their static catalog exists.
@@ -418,6 +443,9 @@ namespace AscNet.GameServer.Handlers
                     || ShopCatalog(ReadUInt(row, "Id")) is { GoodsList.Count: > 0 });
             if (filterIds is not null)
                 rows = rows.Where(row => filterIds.Contains(ReadUInt(row, "Id")));
+            rows = rows.ToList();
+            foreach (JObject row in rows)
+                row["Name"] = ShopNames.BaseInfo(region, ReadUInt(row, "Id"), row.Value<string>("Name") ?? string.Empty);
             return JsonSnapshot.ReadDynamicList(new JArray(rows));
         }
 
@@ -466,6 +494,7 @@ namespace AscNet.GameServer.Handlers
             {
                 ClientShop shop = MessagePackSerializer.Deserialize<ClientShop>(
                     MessagePackSerializer.Serialize(snapshot));
+                shop.Name = ShopNames.Shop(player.ClientRegion, shopId, shop.Name);
                 if (IsTheatre6Shop(shopId))
                     shop.ClosedTime = checked((int)Theatre6ShopWindow(shopId).EndTime);
                 if (ReconcileManualShopRefresh(player, shopId, DateTimeOffset.UtcNow))
