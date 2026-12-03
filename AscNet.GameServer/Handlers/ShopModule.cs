@@ -93,8 +93,17 @@ namespace AscNet.GameServer.Handlers
     {
         private const string ShopSnapshotPath = "Configs/client_shops.json";
         private const uint GuildPersonalShopId = 4001;
+        private const uint GuildBureauHallShopId = 4005;
+        private const uint GuildMusicBoxShopId = 4006;
+        private const uint GuildLegacyProcurementShopId = 9998;
         private const int GuildGetShopHasNotGuild = 20063226;
         private static readonly Lazy<ClientShop> GuildProcurementShop = new(BuildGuildProcurementShop);
+
+        private static bool IsGuildProcurementShop(uint shopId) =>
+            shopId is GuildBureauHallShopId or GuildMusicBoxShopId or GuildLegacyProcurementShopId;
+
+        private static bool IsGuildShop(uint shopId) =>
+            shopId == GuildPersonalShopId || IsGuildProcurementShop(shopId);
 
         // Explicit local-server procurement policy, not a retail price or captured offer.
         internal static class LocalGuildProcurementPolicy
@@ -281,7 +290,7 @@ namespace AscNet.GameServer.Handlers
                     clientShopList.Add(BuildClientShop(shopId, session.player));
                 // The Memory one-click screen requests the personal guild shop alongside the Material Shop.
                 // The client discards the whole batch on any nonzero code, so a missing membership only omits that shop.
-                else if (shopId == GuildPersonalShopId && code == GuildGetShopHasNotGuild)
+                else if (IsGuildShop(shopId) && code == GuildGetShopHasNotGuild)
                     guildCode = code;
                 else
                     responseCode = code;
@@ -335,7 +344,7 @@ namespace AscNet.GameServer.Handlers
                 BuyTheatreGoods(session, packet);
                 return;
             }
-            if (request.ShopId is GuildPersonalShopId or 9998)
+            if (IsGuildShop(request.ShopId))
             {
                 BuyGuildGoods(session, packet);
                 return;
@@ -441,11 +450,11 @@ namespace AscNet.GameServer.Handlers
 
         private static int GuildShopInfoCode(Player player, uint shopId)
         {
-            if (shopId is not (GuildPersonalShopId or 9998)) return 0;
+            if (!IsGuildShop(shopId)) return 0;
             Guild? guild = GuildModule.FindMembership(player.PlayerData.Id);
             if (guild is null || GuildModule.Rank(guild, player.PlayerData.Id) is not (>= 1 and <= 4))
                 return GuildGetShopHasNotGuild;
-            if (shopId == 9998 && GuildModule.Rank(guild, player.PlayerData.Id) is not (1 or 2))
+            if (shopId == GuildLegacyProcurementShopId && GuildModule.Rank(guild, player.PlayerData.Id) is not (1 or 2))
                 return 20063224;
             return ShopCatalog(shopId) is not null ? 0 : 20063227;
         }
@@ -461,14 +470,14 @@ namespace AscNet.GameServer.Handlers
                 if (ReconcileManualShopRefresh(player, shopId, DateTimeOffset.UtcNow))
                     player.Save();
                 shop.ManualRefreshTimes = player.ShopManualRefreshTimes.GetValueOrDefault(shopId);
-                if (shopId is not (GuildPersonalShopId or 9998) && ReconcileShopResetPeriods(player, shop.GoodsList))
+                if (!IsGuildShop(shopId) && ReconcileShopResetPeriods(player, shop.GoodsList))
                     player.Save();
                 player.ShopBuyTimes ??= new();
-                Guild? guild = shopId == 9998 ? GuildModule.FindMembership(player.PlayerData.Id) : null;
+                Guild? guild = IsGuildProcurementShop(shopId) ? GuildModule.FindMembership(player.PlayerData.Id) : null;
                 foreach (ClientShopGoods goods in shop.GoodsList)
                 {
                     goods.TotalBuyTimes = player.ShopBuyTimes.GetValueOrDefault(goods.Id);
-                    if (shopId is GuildPersonalShopId or 9998)
+                    if (IsGuildShop(shopId))
                     {
                         goods.TotalBuyTimes = player.GuildState.GuildShopBuyTimes.GetValueOrDefault(checked((int)goods.Id), goods.TotalBuyTimes);
                         if (TryGetAlarmWindow(goods.AutoResetClockId, DateTimeOffset.UtcNow, out long period, out _)
@@ -824,9 +833,12 @@ namespace AscNet.GameServer.Handlers
             {
                 long uid = session.player.PlayerData.Id;
                 GuildModule.PrepareEconomy(mutation);
-                if (request.ShopId == 9998 && GuildModule.Rank(mutation.Guild, uid) is not (1 or 2))
+                bool isProcurement = IsGuildProcurementShop(request.ShopId);
+                if (isProcurement && GuildModule.Rank(mutation.Guild, uid) is not (1 or 2))
                     throw new AscNet.Common.ServerCodeException("Insufficient guild purchase authority.", 20063224);
-                ClientShopGoods goods = FindShopGoods(request.ShopId, request.GoodsId)
+                ClientShop shop = ShopCatalog(request.ShopId)
+                    ?? throw new AscNet.Common.ServerCodeException("Guild shop is not configured.", 20030008);
+                ClientShopGoods goods = shop.GoodsList.FirstOrDefault(entry => entry.Id == request.GoodsId)
                     ?? throw new AscNet.Common.ServerCodeException("Guild shop offer is not configured.", 20030008);
                 if (request.Count <= 0 || goods.RewardGoods.Count <= 0)
                     throw new AscNet.Common.ServerCodeException("Invalid purchase count.", 20030016);
@@ -841,7 +853,7 @@ namespace AscNet.GameServer.Handlers
                 }
                 int previous = state.GuildShopBuyTimes.GetValueOrDefault(checked((int)goods.Id),
                     session.player.ShopBuyTimes?.GetValueOrDefault(goods.Id) ?? 0);
-                if (request.ShopId == 9998)
+                if (isProcurement)
                     previous = OwnsProcurementGoods(mutation.Guild, checked((int)goods.RewardGoods.TemplateId)) ? 1 : 0;
                 if (previous < 0 || request.Count > int.MaxValue - previous
                     || (goods.BuyTimesLimit > 0 && (long)previous + request.Count > goods.BuyTimesLimit))
@@ -849,8 +861,8 @@ namespace AscNet.GameServer.Handlers
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if (goods.OnSaleTime > now || goods.SelloutTime > 0 && now >= goods.SelloutTime)
                     throw new AscNet.Common.ServerCodeException("Product is no longer sold.", 20030015);
-                foreach (int condition in goods.ConditionIds)
-                    if (!GuildModule.ConditionSatisfied(session, condition, []))
+                foreach (int condition in shop.ConditionIds.Concat(goods.ConditionIds))
+                    if (!IsShopConditionSatisfied(session, condition, mutation.Guild))
                         throw new AscNet.Common.ServerCodeException("Purchase condition is not satisfied.", 20063229);
                 foreach (ClientShopConsume consume in goods.ConsumeList)
                 {
@@ -875,10 +887,10 @@ namespace AscNet.GameServer.Handlers
         private static readonly Lazy<Dictionary<int, ShopConditionTable>> ShopConditions = new(() =>
             TableReaderV2.Parse<ShopConditionTable>().ToDictionary(row => row.Id));
 
-        private static bool IsShopConditionSatisfied(Session session, int conditionId) =>
-            IsShopConditionSatisfied(session, conditionId, new HashSet<int>());
+        private static bool IsShopConditionSatisfied(Session session, int conditionId, Guild? guild = null) =>
+            IsShopConditionSatisfied(session, conditionId, new HashSet<int>(), guild);
 
-        private static bool IsShopConditionSatisfied(Session session, int conditionId, HashSet<int> visiting)
+        private static bool IsShopConditionSatisfied(Session session, int conditionId, HashSet<int> visiting, Guild? guild = null)
         {
             if (conditionId <= 0)
                 return true;
@@ -893,7 +905,7 @@ namespace AscNet.GameServer.Handlers
                         return false;
                     string[] terms = condition.Formula.Split(any ? '|' : '&', StringSplitOptions.RemoveEmptyEntries);
                     bool Evaluate(string term) => int.TryParse(term.Trim(), out int child)
-                        && IsShopConditionSatisfied(session, child, visiting);
+                        && IsShopConditionSatisfied(session, child, visiting, guild);
                     return terms.Length > 0 && (any ? terms.Any(Evaluate) : terms.All(Evaluate));
                 }
 
@@ -916,6 +928,8 @@ namespace AscNet.GameServer.Handlers
                         session.character.Characters.Any(c => c.Quality >= condition.Params[1]),
                     11113 => !(session.character.WeaponFashions?.Any(f => f.Id == condition.Params[0]) == true),
                     11121 => !session.inventory.Items.Any(item => item.Id == condition.Params[0] && item.Count > 0),
+                    16100 => (guild ?? GuildModule.FindMembership(session.player.PlayerData.Id)) is { } memberGuild
+                        && memberGuild.Level >= condition.Params[0],
                     20115 => session.character.Characters.Any(c => c.Level >= condition.Params[0]),
                     _ => false
                 };
