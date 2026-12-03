@@ -1,4 +1,6 @@
-﻿using MongoDB.Bson;
+﻿using System.Security.Cryptography;
+using AscNet.Common.Util;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Bson.Serialization.Attributes;
 
@@ -28,7 +30,21 @@ namespace AscNet.Common.Database
 
         public static Account? FromUsername(string username, string password)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.Username == username && x.Password == password);
+            Account? account = FromUsername(username);
+            if (account is null || !PasswordHasher.Verify(password, account.Password, out bool needsRehash))
+                return null;
+
+            if (needsRehash)
+            {
+                string upgradedHash = PasswordHasher.Hash(password);
+                FilterDefinition<Account> filter = Builders<Account>.Filter.And(
+                    Builders<Account>.Filter.Eq(x => x.Id, account.Id),
+                    Builders<Account>.Filter.Eq(x => x.Password, account.Password));
+                collection.UpdateOne(filter, Builders<Account>.Update.Set(x => x.Password, upgradedHash));
+                account.Password = upgradedHash;
+            }
+
+            return account;
         }
 
         /// <exception cref="ArgumentException"></exception>
@@ -37,6 +53,9 @@ namespace AscNet.Common.Database
             if (FromUsername(username) is not null)
                 throw new ArgumentException("Username is already registered!", nameof(username));
 
+            string passwordHash = PasswordHasher.Hash(password);
+            string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+
             const int maxAttempts = 8;
             for (int attempt = 1; ; attempt++)
             {
@@ -44,8 +63,8 @@ namespace AscNet.Common.Database
                 {
                     Uid = AllocateUid(),
                     Username = username,
-                    Password = password,
-                    Token = Guid.NewGuid().ToString()
+                    Password = passwordHash,
+                    Token = token
                 };
 
                 try

@@ -365,9 +365,11 @@ namespace AscNet.SDKServer.Controllers
             string? password = RequestValue(ctx, "password");
             if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
                 return InvalidCredentials();
-            Account? account = Account.FromUsername(username);
+            Account? account = Account.FromUsername(username, password);
             if (account is null)
             {
+                if (Account.FromUsername(username) is not null)
+                    return InvalidCredentials();
                 try
                 {
                     // Persist the submitted SDK credential without assuming a client password transform.
@@ -376,11 +378,10 @@ namespace AscNet.SDKServer.Controllers
                 catch (ArgumentException)
                 {
                     // Another registration may have completed after the initial lookup.
-                    account = Account.FromUsername(username);
+                    account = Account.FromUsername(username, password);
                 }
             }
-            if (account is null || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                    System.Text.Encoding.UTF8.GetBytes(account.Password), System.Text.Encoding.UTF8.GetBytes(password)))
+            if (account is null)
                 return InvalidCredentials();
             return CnLoginResponse(ctx, account);
         }
