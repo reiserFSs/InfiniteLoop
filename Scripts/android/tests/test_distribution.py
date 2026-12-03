@@ -73,13 +73,16 @@ touch "$app/AscNet.dll" "$base/db/save" "$base/Mods/custom"
 printf x > "$app/AscNet.dll"
 touch "$app/mongo/usr/bin/mongod"; chmod +x "$app/mongo/usr/bin/mongod"
 ln -s "$base/venvs/runtime.old" "$app/.venv"
+mkdir -p "$root/src/Configs" "$root/src/table"
+printf new > "$root/src/AscNet.dll"; touch "$root/src/relay.py"
+tar -czf "$root/payload.tgz" -C "$root/src" .
 apt-get() {{ :; }}
 phase() {{ :; }}
 die() {{ echo "$*" >&2; exit 1; }}
 install_python_runtime() {{ [[ {scenario} != failed ]]; }}
 verify_runtime() {{ :; }}
 if [[ {scenario} == switch-failed ]]; then ln() {{ return 1; }}; fi
-if (guest_install unused); then status=0; else status=$?; fi
+if (guest_install "$root/payload.tgz"); then status=0; else status=$?; fi
 test -f "$base/db/save" && test -f "$base/Mods/custom"
 if [[ {scenario} == success ]]; then
   test "$status" = 0 && test ! -e "$base/venvs/runtime.old" && test ! -e "$base/venvs/runtime.stale"
