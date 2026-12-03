@@ -134,6 +134,10 @@ public sealed class PurchaseCatalog
 
     private static bool HasEnded(long end, long now) => end > 0 && end <= now;
 
+    /// <summary>The client region's Name for a package id (Configs/purchase_names.json), else <paramref name="fallback"/>.</summary>
+    public static string LocalName(uint id, string? region, string fallback) =>
+        RegionText.Overlay(region, "purchase_names.json")[id.ToString()]?.Value<string>("Name") is { Length: > 0 } name ? name : fallback;
+
     /// <summary>Replaces Name/Desc of a purchase info with the client region's text (Configs/purchase_names.json), if it has one.</summary>
     public static void Localize(Dictionary<dynamic, dynamic> info, string? region)
     {

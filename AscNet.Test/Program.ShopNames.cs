@@ -54,6 +54,24 @@ internal static partial class Program
         info = new() { ["Id"] = 90842u, ["Name"] = "Lv.20 Meritorious Pack" };
         PurchaseCatalog.Localize(info, null);
         AssertEqual("Lv.20 Meritorious Pack", (string)info["Name"], "EN purchase name is untouched");
+        AssertEqual("Serum Daily Supply", PurchaseCatalog.LocalName(90943u, null, "Serum Daily Supply"), "EN daily-notify name is untouched");
+        AssertEqual(false, PurchaseCatalog.LocalName(90943u, "kr", "Serum Daily Supply") == "Serum Daily Supply", "kr daily-notify name applies");
+
+        // Fixed server texts: EN is exactly the original wording, every gate region differs from it.
+        AssertEqual("System - Lucia", ServerText.Lucia(null), "EN Lucia name");
+        AssertEqual("Hello A! F\n\nTry '/help' to get started", ServerText.LoginGreeting("en", "A", "F"), "EN greeting");
+        AssertEqual("Cycle 3 complete. Stages cleared: 4. Ore earned: 5.", ServerText.StrongholdCycleResult(null, 3, 4, 5), "EN cycle result");
+        foreach (string region in new[] { "jp", "tw", "kr", "cn" })
+        {
+            AssertEqual(false, ServerText.Lucia(region) == ServerText.Lucia(null), $"{region} Lucia name");
+            AssertEqual(false, ServerText.LoginGreeting(region, "A", "F") == ServerText.LoginGreeting(null, "A", "F"), $"{region} greeting");
+            AssertEqual(true, ServerText.LoginGreeting(region, "A", "F").Contains("/help") && ServerText.LoginGreeting(region, "A", "F").Contains('A'), $"{region} greeting keeps name and /help");
+            AssertEqual(false, ServerText.StrongholdSender(region) == ServerText.StrongholdSender(null), $"{region} stronghold sender");
+            AssertEqual(false, ServerText.StrongholdResultTitle(region) == ServerText.StrongholdUnclaimedTitle(region), $"{region} stronghold titles differ");
+            AssertEqual(true, ServerText.StrongholdCycleResult(region, 3, 4, 5).Contains('3') && ServerText.StrongholdCycleResult(region, 3, 4, 5).Contains('5'), $"{region} cycle result numbers");
+            AssertEqual(true, ServerText.StrongholdUnclaimedReward(region, "D").Contains('D'), $"{region} unclaimed reward keeps desc");
+        }
+
         info = new() { ["Id"] = 1u, ["Name"] = "Unlisted" };
         PurchaseCatalog.Localize(info, "jp");
         AssertEqual("Unlisted", (string)info["Name"], "unlisted purchase id is untouched");
