@@ -3142,9 +3142,10 @@ namespace AscNet.GameServer.Handlers
                 session.player.FubenMainLineData.LastPassStage ??= new();
                 session.player.FubenMainLineData.LastPassStage[mainLineChapterId] = responseStageId;
             }
-            session.player.Save();
-            session.inventory.Save();
-            session.character.Save();
+            Session.SaveAllParallel(
+                session.player.Save,
+                session.inventory.Save,
+                session.character.Save);
             List<int>? addedUnlockEvents = null;
             List<object>? unlockStagesBefore = null;
             if (!isTowerStage

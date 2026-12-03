@@ -57,9 +57,10 @@ internal static partial class TaskModule
         {
             var applications = eligible.Select(entry => RewardHandler.ApplyRewards(RewardHandler.GetRewardGoods(table.RewardId[entry.index]), session)).ToList();
             claimed.AddRange(eligible.Select(entry => entry.value));
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             foreach (var application in applications) application.SendPushes(session);
             response.RewardGoodsList = applications.SelectMany(application => application.RewardGoods).ToList();
         }

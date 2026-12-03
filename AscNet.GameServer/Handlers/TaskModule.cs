@@ -591,9 +591,10 @@ namespace AscNet.GameServer.Handlers
             {
                 session.player.PlayerData.WeeklyActivenessRewardStatus = claimedStatus;
             }
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             foreach (RewardApplicationResult application in applications)
                 application.SendPushes(session);
             return new GetActivenessRewardResponse
@@ -674,9 +675,10 @@ namespace AscNet.GameServer.Handlers
                 applications.Add(RewardHandler.ApplyRewards(configuredRewards[index], session));
             }
             session.player.MissionProgress.NewPlayerRewardRecords.Sort();
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             foreach (RewardApplicationResult application in applications)
                 application.SendPushes(session);
             return new GetNewPlayerRewardResponse
@@ -738,9 +740,10 @@ namespace AscNet.GameServer.Handlers
                 applications.Add(RewardHandler.ApplyRewards(configuredRewards[index], session));
             }
             session.player.MissionProgress.NewbieRewardRecords.Sort();
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             foreach (RewardApplicationResult application in applications)
                 application.SendPushes(session);
             return new GetNewbieRewardResponse
@@ -787,9 +790,10 @@ namespace AscNet.GameServer.Handlers
 
             session.player.MissionProgress.NewbieHonorReward = true;
             RewardApplicationResult application = RewardHandler.ApplyRewards(configuredRewards, session);
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             application.SendPushes(session);
             return new GetNewbieHonorRewardResponse
             {
@@ -833,11 +837,13 @@ namespace AscNet.GameServer.Handlers
             }
 
             RewardApplicationResult application = RewardHandler.ApplyRewards(rewardGoods, session);
-            session.inventory.Save();
-            session.character.Save();
-            session.stage.Save();
-            if (application.DormFurnitureChanged || application.GatherRewardIds.Count > 0 || application.HeadPortraitData.Heads.Count > 0)
-                session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.stage.Save,
+                application.DormFurnitureChanged || application.GatherRewardIds.Count > 0 || application.HeadPortraitData.Heads.Count > 0
+                    ? session.player.Save
+                    : null);
             application.SendPushes(session);
 
             return new GetCourseRewardResponse
@@ -2858,6 +2864,7 @@ namespace AscNet.GameServer.Handlers
             bool changed = false;
             bool inventoryChanged = false;
             bool characterChanged = false;
+            bool stageChanged = false;
 
             // One-time cutover: periods persisted before ResetEpoch 1 were UTC-midnight based (ts / 86400,
             // (ts / 86400 + 3) / 7). A value that is still "today/this week" under that scheme is the same
@@ -2918,7 +2925,7 @@ namespace AscNet.GameServer.Handlers
                 HashSet<int> weeklyTaggedIds = TableReaderV2.Parse<TaskTable>().Where(task => task.Tag == 1).Select(task => task.Id).ToHashSet();
                 session.player.MissionProgress.ClaimedTaskIds.RemoveAll(weeklyTaggedIds.Contains);
                 if (session.stage.FinishedTasks.RemoveAll(weeklyTaggedIds.Contains) > 0)
-                    session.stage.Save();
+                    stageChanged = true;
                 Item? weeklyActiveness = session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.WeeklyActiveness);
                 if (weeklyActiveness is not null && weeklyActiveness.Count != 0)
                 {
@@ -2929,18 +2936,11 @@ namespace AscNet.GameServer.Handlers
                 changed = true;
             }
 
-            if (changed)
-            {
-                session.player.Save();
-            }
-            if (inventoryChanged)
-            {
-                session.inventory.Save();
-            }
-            if (characterChanged)
-            {
-                session.character.Save();
-            }
+            Session.SaveAllParallel(
+                changed ? session.player.Save : null,
+                inventoryChanged ? session.inventory.Save : null,
+                characterChanged ? session.character.Save : null,
+                stageChanged ? session.stage.Save : null);
         }
 
         private static void ResetMissionType(Session session, int taskType)

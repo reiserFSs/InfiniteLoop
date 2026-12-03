@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection.Emit;
+using System.Runtime.ExceptionServices;
 using AscNet.Common;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Database;
@@ -1002,13 +1003,50 @@ namespace AscNet.GameServer
             }
         }
 
+        internal static void SaveAllParallel(params Action?[] saves)
+        {
+            Action? first = null;
+            List<Task>? tasks = null;
+            foreach (Action? save in saves)
+            {
+                if (save is null)
+                    continue;
+                if (first is null)
+                {
+                    first = save;
+                    continue;
+                }
+                tasks ??= new List<Task>(saves.Length) { Task.Run(first) };
+                tasks.Add(Task.Run(save));
+            }
+
+            if (tasks is null)
+            {
+                first?.Invoke();
+                return;
+            }
+
+            Task whenAll = Task.WhenAll(tasks);
+            try
+            {
+                whenAll.GetAwaiter().GetResult();
+            }
+            catch
+            {
+                if (whenAll.Exception is { InnerExceptions.Count: > 1 } aggregate)
+                    ExceptionDispatchInfo.Capture(aggregate).Throw();
+                throw;
+            }
+        }
+
         public void Save()
         {
-            player?.Save();
-            character?.Save();
-            stage?.Save();
-            inventory?.Save();
-            
+            SaveAllParallel(
+                player is not null ? player.Save : null,
+                character is not null ? character.Save : null,
+                stage is not null ? stage.Save : null,
+                inventory is not null ? inventory.Save : null);
+
             log.Info($"Saving session state...");
         }
     }
