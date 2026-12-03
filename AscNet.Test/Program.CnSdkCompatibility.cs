@@ -1,4 +1,5 @@
 using AscNet.Common.Database;
+using AscNet.Common.Util;
 using Microsoft.AspNetCore.Builder;
 using MongoDB.Driver;
 using Newtonsoft.Json.Linq;
@@ -90,7 +91,8 @@ internal partial class Program
                     ?? throw new InvalidDataException("CN first login did not persist an account.");
                 accounts.Add(account);
                 AssertEqual(0, login.Value<int>("code"), "CN login success");
-                AssertEqual(suffix, account.Password, "CN submitted credential persisted");
+                AssertEqual(true, PasswordHasher.Verify(suffix, account.Password, out bool needsRehash), "CN submitted credential persisted");
+                AssertEqual(false, needsRehash, "CN persisted credential does not need rehash");
                 JObject repeated = await Post("/sdkcom/v2/login/accLogin.lg", new() { ["loginName"] = username, ["password"] = suffix, ["loginType"] = "7" });
                 AssertEqual(0, repeated.Value<int>("code"), "CN existing account login success");
                 AssertEqual(account.Uid, repeated["data"]!.Value<long>("id"), "repeated login retains account identity");
@@ -105,7 +107,8 @@ internal partial class Program
                 JObject resumed = await Post("/sdkcom/v2/login/auto.lg", new() { ["autoToken"] = auto });
                 AssertEqual(account.Uid, resumed["data"]!.Value<long>("id"), "CN auto login identity");
                 AssertEqual(-1, (await Post("/sdkcom/v2/login/accLogin.lg", new() { ["loginName"] = account.Username, ["password"] = "wrong" })).Value<int>("code"), "wrong password rejected");
-                AssertEqual(suffix, Account.FromUsername(username)!.Password, "failed login does not overwrite password");
+                AssertEqual(true, PasswordHasher.Verify(suffix, Account.FromUsername(username)!.Password, out bool afterFailedNeedsRehash), "failed login does not overwrite password");
+                AssertEqual(false, afterFailedNeedsRehash, "failed login preserves PBKDF2 hash");
                 JObject access = await Post("/sdkcom/v2/auth/getToken.lg", new() { ["code"] = account.Token });
                 AssertEqual(account.Token, access.Value<string>("access_token"), "CN access token identity");
                 JObject oauth = await Post("/sdkcom/v2/user/oauth/code/generate.lg", new() { ["access_token"] = account.Token });

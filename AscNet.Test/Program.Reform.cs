@@ -16,8 +16,8 @@ namespace AscNet.Test;
 
 internal static partial class Program
 {
-    [MessagePackObject(true)] public sealed class ReformSettleBody { public bool IsWin { get; set; } public ReformFightResult? ReformFightResult { get; set; } }
-    [MessagePackObject(true)] public sealed class ReformSettleProbe { public int Code { get; set; } public ReformSettleBody? Settle { get; set; } }
+    [MessagePackObject(true, AllowPrivate = true)] public sealed class ReformSettleBody { public bool IsWin { get; set; } public ReformFightResult? ReformFightResult { get; set; } }
+    [MessagePackObject(true, AllowPrivate = true)] public sealed class ReformSettleProbe { public int Code { get; set; } public ReformSettleBody? Settle { get; set; } }
 
     public static void ValidateReformCompatibility()
     {

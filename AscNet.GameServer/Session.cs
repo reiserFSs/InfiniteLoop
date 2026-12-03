@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
 using System.Net.Sockets;
 using System.Reflection.Emit;
 using AscNet.Common;
@@ -56,6 +58,15 @@ namespace AscNet.GameServer
         private int startState;
         private int packetNo = 0;
         private int disconnectState;
+        private int connectionSlotHeld;
+        private const int DefaultIdleTimeoutMs = 120_000;
+        private const int PreLoginIdleTimeoutMs = 10_000;
+        private const int DefaultSendTimeoutMs = 15_000;
+        private const double DefaultMaxPacketsPerSec = 150.0;
+        private const double DefaultPacketBurst = 400.0;
+        private double rateLimitTokens;
+        private long rateLimitLastRefillTimestamp;
+        private bool rateLimitInitialized;
         private const int InitialReceiveBufferLength = 1 << 16;
         private const int MaxReceivePacketLength = PacketCodec.MaxFrameLength;
         private static readonly object BigWorldPacketDumpLock = new();
@@ -72,7 +83,18 @@ namespace AscNet.GameServer
         {
             this.id = id;
             client = tcpClient;
-            RemoteAddress = (tcpClient.Client.RemoteEndPoint as System.Net.IPEndPoint)?.Address;
+            RemoteAddress = (tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address;
+            try
+            {
+                client.ReceiveTimeout = GetConfiguredIdleTimeoutMs() ?? DefaultIdleTimeoutMs;
+                client.SendTimeout = DefaultSendTimeoutMs;
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
             // TODO: add session based configuration? maybe from database?
             log = new(typeof(Session), id, LogLevel.DEBUG, LogLevel.DEBUG);
             log.LogLevelColor[LogLevel.INFO] = ConsoleColor.Cyan;
@@ -82,6 +104,89 @@ namespace AscNet.GameServer
                     log.Warn("Outbound packet delivery failed; disconnecting peer.", exception);
                 DisconnectProtocol();
             });
+        }
+
+        internal void MarkConnectionSlotAcquired() => Volatile.Write(ref connectionSlotHeld, 1);
+
+        internal void ReleaseConnectionSlotIfHeld()
+        {
+            if (Interlocked.Exchange(ref connectionSlotHeld, 0) == 1)
+                Server.Instance.ReleaseConnectionSlot(RemoteAddress);
+        }
+
+        internal Task CompleteOutboundAsync() => writer.CompleteAsync();
+
+        internal void ForceCloseTransport() => writer.Close();
+
+        private static bool IsTruthyEnv(string name)
+        {
+            string? value = Environment.GetEnvironmentVariable(name);
+            return string.Equals(value, "1", StringComparison.Ordinal)
+                || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int? GetConfiguredIdleTimeoutMs()
+        {
+            string? raw = Environment.GetEnvironmentVariable("ASCNET_TCP_IDLE_TIMEOUT_MS");
+            return int.TryParse(raw, out int value) && value > 0 ? value : null;
+        }
+
+        private TimeSpan GetReadIdleTimeout()
+        {
+            if (GetConfiguredIdleTimeoutMs() is int configuredMs)
+                return TimeSpan.FromMilliseconds(configuredMs);
+
+            return TimeSpan.FromMilliseconds(player is null ? PreLoginIdleTimeoutMs : DefaultIdleTimeoutMs);
+        }
+
+        private static double GetMaxPacketsPerSec()
+        {
+            string? raw = Environment.GetEnvironmentVariable("ASCNET_MAX_PACKETS_PER_SEC");
+            return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value)
+                && value > 0
+                ? value
+                : DefaultMaxPacketsPerSec;
+        }
+
+        private bool TryConsumePacketToken()
+        {
+            IPAddress? remote = RemoteAddress;
+            if (remote is not null)
+            {
+                IPAddress normalized = remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote;
+                if (IPAddress.IsLoopback(normalized) && !IsTruthyEnv("ASCNET_RATE_LIMIT_LOOPBACK"))
+                    return true;
+            }
+
+            double refillPerSec = GetMaxPacketsPerSec();
+            double burst = refillPerSec == DefaultMaxPacketsPerSec
+                ? DefaultPacketBurst
+                : Math.Max(1.0, Math.Ceiling(refillPerSec * (DefaultPacketBurst / DefaultMaxPacketsPerSec)));
+
+            long now = Stopwatch.GetTimestamp();
+            if (!rateLimitInitialized)
+            {
+                rateLimitTokens = burst;
+                rateLimitLastRefillTimestamp = now;
+                rateLimitInitialized = true;
+            }
+            else
+            {
+                double elapsedSeconds = (double)(now - rateLimitLastRefillTimestamp) / Stopwatch.Frequency;
+                if (elapsedSeconds > 0)
+                {
+                    rateLimitTokens = Math.Min(burst, rateLimitTokens + elapsedSeconds * refillPerSec);
+                    rateLimitLastRefillTimestamp = now;
+                }
+            }
+
+            if (rateLimitTokens < 1.0)
+                return false;
+
+            rateLimitTokens -= 1.0;
+            return true;
         }
 
         public void Start()
@@ -365,12 +470,14 @@ namespace AscNet.GameServer
             catch (ObjectDisposedException)
             {
                 DisconnectProtocol();
+                ReleaseConnectionSlotIfHeld();
                 await writer.CompleteAsync();
                 return;
             }
             catch (InvalidOperationException) when (!client.Connected)
             {
                 DisconnectProtocol();
+                ReleaseConnectionSlotIfHeld();
                 await writer.CompleteAsync();
                 return;
             }
@@ -381,10 +488,19 @@ namespace AscNet.GameServer
             {
                 try
                 {
-                    using CancellationTokenSource idleTimeout = new(TimeSpan.FromSeconds(10));
-                    int len = await stream.ReadAsync(
-                        msg.AsMemory(prevBuf, msg.Length - prevBuf),
-                        idleTimeout.Token);
+                    using CancellationTokenSource idleTimeout = new(GetReadIdleTimeout());
+                    int len;
+                    try
+                    {
+                        len = await stream.ReadAsync(
+                            msg.AsMemory(prevBuf, msg.Length - prevBuf),
+                            idleTimeout.Token);
+                    }
+                    catch (OperationCanceledException) when (idleTimeout.IsCancellationRequested && Volatile.Read(ref disconnectState) == 0)
+                    {
+                        log.Warn($"Session {id} timed out after idle period; disconnecting.");
+                        break;
+                    }
                     if (len <= 0)
                         break;
 
@@ -393,6 +509,7 @@ namespace AscNet.GameServer
                     if (prevBuf > 0)
                     {
                         List<Packet> packets = new();
+                        bool rateLimitExceeded = false;
 
                         int readbytes = 0;
                         while (readbytes < prevBuf)
@@ -423,6 +540,13 @@ namespace AscNet.GameServer
                             if (packetLen > remainingBytes - sizeof(int))
                                 break;
 
+                            if (!TryConsumePacketToken())
+                            {
+                                log.Warn($"Packet rate limit exceeded for {id}; disconnecting session.");
+                                rateLimitExceeded = true;
+                                break;
+                            }
+
                             readbytes += 4;
                             byte[] packet = GC.AllocateUninitializedArray<byte>(packetLen);
                             Array.Copy(msg, readbytes, packet, 0, packetLen);
@@ -437,6 +561,9 @@ namespace AscNet.GameServer
                                 log.Error($"Failed to deserialize packet: packetBytes={packetLen}, bufferedBytes={prevBuf}, error={ex.GetType().Name}");
                             }
                         }
+
+                        if (rateLimitExceeded)
+                            break;
 
                         if (readbytes > 0)
                         {
@@ -456,6 +583,8 @@ namespace AscNet.GameServer
 
                         foreach (var packet in packets)
                         {
+                            if (Volatile.Read(ref disconnectState) != 0)
+                                break;
                             try
                             {
                                 switch (packet.Type)
@@ -524,6 +653,7 @@ namespace AscNet.GameServer
             }
 
             DisconnectProtocol();
+            ReleaseConnectionSlotIfHeld();
             await writer.CompleteAsync();
         }
 
@@ -869,6 +999,7 @@ namespace AscNet.GameServer
                 log.Warn($"{id} disconnected");
                 _ = writer.CompleteAsync();
                 Server.Instance.Sessions.TryRemove(id, out _);
+                ReleaseConnectionSlotIfHeld();
             }
         }
 

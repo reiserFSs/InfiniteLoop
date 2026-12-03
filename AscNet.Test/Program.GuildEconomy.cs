@@ -371,17 +371,25 @@ internal partial class Program
             62723 => Guild.FindById(guild.Id)!.ShopCoin,
             _ => Balances(leader).GetValueOrDefault(id)
         };
-        foreach (int shopId in new[] { 4001, 9998 })
+        foreach (int shopId in new[] { 4001, 4005, 4006, 9998 })
         {
+            bool isProcurement = shopId is 4005 or 4006 or 9998;
+            if (shopId is 4005 or 4006)
+            {
+                Reject(outsider, "GetShopInfoRequest", ("Id", shopId));
+                Ok(member, "GetShopInfoRequest", ("Id", shopId));
+            }
             var catalog = Ok(leader, "GetShopInfoRequest", ("Id", shopId));
             var offers = catalog["ClientShop"]!["GoodsList"]!.ToArray();
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var offer = offers.First(row => row["RewardGoods"]!.Value<int>("RewardType") == (shopId == 4001 ? (int)RewardType.Item : 23)
-                && row["ConsumeList"]!.Any()
-                && !(row["ConditionIds"]?.Any() ?? false)
-                && row.Value<long>("OnSaleTime") <= now
-                && (row.Value<long>("SelloutTime") == 0 || row.Value<long>("SelloutTime") > now)
-                && (shopId == 4001 || TableReaderV2.Parse<GuildGoodsTable>().Any(good => good.Id == row["RewardGoods"]!.Value<int>("TemplateId"))));
+            var offer = shopId == 4006
+                ? offers.Single(row => row["RewardGoods"]!.Value<int>("TemplateId") == 22100003)
+                : offers.First(row => row["RewardGoods"]!.Value<int>("RewardType") == (shopId == 4001 ? (int)RewardType.Item : 23)
+                    && row["ConsumeList"]!.Any()
+                    && !(row["ConditionIds"]?.Any() ?? false)
+                    && row.Value<long>("OnSaleTime") <= now
+                    && (row.Value<long>("SelloutTime") == 0 || row.Value<long>("SelloutTime") > now)
+                    && (shopId == 4001 || TableReaderV2.Parse<GuildGoodsTable>().Any(good => good.Id == row["RewardGoods"]!.Value<int>("TemplateId"))));
             int offerId = offer.Value<int>("Id");
             var consumes = offer["ConsumeList"]!.GroupBy(row => row.Value<int>("Id")).ToDictionary(group => group.Key, group => group.Sum(row => row.Value<int>("Count")));
             foreach (var cost in consumes)
@@ -397,7 +405,7 @@ internal partial class Program
                 else SetBalance(leader, cost.Key, cost.Value);
             }
             Reject(outsider, "BuyRequest", ("ShopId", shopId), ("GoodsId", offerId), ("Count", 1));
-            if (shopId == 9998) Reject(member, "BuyRequest", ("ShopId", shopId), ("GoodsId", offerId), ("Count", 1));
+            if (isProcurement) Reject(member, "BuyRequest", ("ShopId", shopId), ("GoodsId", offerId), ("Count", 1));
             Reject(leader, "BuyRequest", ("ShopId", shopId), ("GoodsId", offerId), ("Count", 0));
             Reject(leader, "BuyRequest", ("ShopId", shopId), ("GoodsId", int.MaxValue), ("Count", 1));
             var amounts = consumes.Keys.ToDictionary(id => id, EconomyAmount);
@@ -407,17 +415,24 @@ internal partial class Program
             GuildAssert(bought["GoodList"]!.Single().Value<int>("TemplateId") == item, "Guild shop returns selected catalog reward");
             foreach (var cost in consumes)
                 GuildAssert(EconomyAmount(cost.Key) == amounts[cost.Key] - cost.Value, "Guild shop debits correct personal or shared currency");
-            if (shopId == 9998)
+            if (isProcurement)
             {
                 var owned = TableReaderV2.Parse<GuildGoodsTable>().Single(row => row.Id == item);
                 guild = Guild.FindById(guild.Id)!;
                 GuildAssert((owned.Type == 1 ? guild.DormThemes : guild.DormBgms).Contains(owned.TargetId), "Purchase shop resolves guild goods into shared ownership");
                 GuildAssert(Balances(leader).GetValueOrDefault(item) == beforeBought, "Shared guild goods never become personal inventory items");
+                if (shopId is 4005 or 4006)
+                {
+                    var refreshed = Ok(member, "GetShopInfoRequest", ("Id", shopId));
+                    int totalBuyTimes = refreshed["ClientShop"]!["GoodsList"]!
+                        .Single(row => row.Value<int>("Id") == offerId).Value<int>("TotalBuyTimes");
+                    GuildAssert(totalBuyTimes == 1, "Guild procurement ownership reflects as sold out for guild members");
+                }
             }
             else GuildAssert(Balances(leader).GetValueOrDefault(item) == beforeBought + offer["RewardGoods"]!.Value<long>("Count"), "Personal guild shop grants selected item quantity");
             Reload(leader);
             Reject(leader, "BuyRequest", ("ShopId", shopId), ("GoodsId", offerId), ("Count", 1));
-            if (shopId == 9998)
+            if (isProcurement)
             {
                 ChangeGuild(value => value.ShopCoin = consumes[62723]);
                 Reject(leader, "BuyRequest", ("ShopId", shopId), ("GoodsId", offerId), ("Count", 1));

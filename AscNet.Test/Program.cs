@@ -397,6 +397,11 @@ namespace AscNet.Test
                     ValidateSecurityValidationConcurrency();
                     return;
                 }
+                if (args.Contains("--public-hosting-only"))
+                {
+                    ValidatePublicHostingHardening();
+                    return;
+                }
                 if (args.Contains("--hot-path-perf-only"))
                 {
                     ValidateHotPathPerfAndIndexes();
@@ -1730,6 +1735,7 @@ namespace AscNet.Test
                 Step("ValidateKuroSdkCompatibilityEndpoints", () => ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult());
                 Step("ValidateCnSdkConfiguration", () => ValidateCnSdkConfiguration().GetAwaiter().GetResult());
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
+                Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }
@@ -15618,6 +15624,64 @@ namespace AscNet.Test
                 AssertEqual(false, GetRequiredBooleanMember(shopValidInfo, "IsUnShelve"), $"GetShopValidInfoResponse shop {shopId} IsUnShelve");
                 AssertObjectListEmpty(GetRequiredMemberValue(shopValidInfo, "ConditionIds"), $"GetShopValidInfoResponse shop {shopId} ConditionIds");
             }
+
+            foreach ((int allInfoPacketId, uint[] requestedShopIds, string label) in new (int, uint[], string)[]
+            {
+                (12_017, [502, 504], "502/504"),
+                (12_018, [1, 410], "1/410")
+            })
+            {
+                InvokeRegisteredRequestHandler(
+                    nameof(GetFixedShopAllInfoRequest),
+                    harness.Session,
+                    allInfoPacketId,
+                    new GetFixedShopAllInfoRequest { IdList = requestedShopIds.ToList() });
+                GetFixedShopAllInfoResponse allInfoResponse = ReadResponsePayload<GetFixedShopAllInfoResponse>(
+                    harness,
+                    allInfoPacketId,
+                    nameof(GetFixedShopAllInfoResponse),
+                    $"GetFixedShopAllInfoRequest {label} response");
+                long[] expectedIds = requestedShopIds.Select(id => (long)id).Order().ToArray();
+                AssertEqual(0, allInfoResponse.Code, $"GetFixedShopAllInfoResponse {label} Code");
+                AssertIntegerList(
+                    expectedIds,
+                    allInfoResponse.ShopBaseInfoList
+                        .Select(entry => Convert.ToInt64(((IDictionary<object, object>)entry)["Id"]))
+                        .Order()
+                        .ToArray(),
+                    $"GetFixedShopAllInfoResponse {label} ShopBaseInfoList ids");
+                AssertIntegerList(
+                    expectedIds,
+                    allInfoResponse.ShopValidInfos.Select(info => (long)info.Id).Order().ToArray(),
+                    $"GetFixedShopAllInfoResponse {label} ShopValidInfos ids");
+                AssertIntegerList(
+                    expectedIds,
+                    allInfoResponse.ClientShopList.Select(shop => (long)shop.Id).Order().ToArray(),
+                    $"GetFixedShopAllInfoResponse {label} ClientShopList ids");
+                foreach (uint shopId in requestedShopIds)
+                {
+                    ShopValidInfo validInfo = allInfoResponse.ShopValidInfos.Single(info => info.Id == shopId);
+                    AssertEqual(false, validInfo.IsUnShelve, $"GetFixedShopAllInfoResponse {label} shop {shopId} IsUnShelve");
+                    GetShopInfoResponse.GetShopInfoResponseClientShop clientShop = allInfoResponse.ClientShopList.Single(shop => shop.Id == shopId);
+                    AssertEqual(true, clientShop.GoodsList.Count > 0, $"GetFixedShopAllInfoResponse {label} shop {shopId} GoodsList non-empty");
+                }
+            }
+
+            const int emptyAllInfoPacketId = 12_019;
+            InvokeRegisteredRequestHandler(
+                nameof(GetFixedShopAllInfoRequest),
+                harness.Session,
+                emptyAllInfoPacketId,
+                new GetFixedShopAllInfoRequest { IdList = null });
+            GetFixedShopAllInfoResponse emptyAllInfoResponse = ReadResponsePayload<GetFixedShopAllInfoResponse>(
+                harness,
+                emptyAllInfoPacketId,
+                nameof(GetFixedShopAllInfoResponse),
+                "GetFixedShopAllInfoRequest null IdList response");
+            AssertEqual(0, emptyAllInfoResponse.Code, "GetFixedShopAllInfoResponse null IdList Code");
+            AssertEqual(0, emptyAllInfoResponse.ShopBaseInfoList.Count, "GetFixedShopAllInfoResponse null IdList ShopBaseInfoList");
+            AssertEqual(0, emptyAllInfoResponse.ShopValidInfos.Count, "GetFixedShopAllInfoResponse null IdList ShopValidInfos");
+            AssertEqual(0, emptyAllInfoResponse.ClientShopList.Count, "GetFixedShopAllInfoResponse null IdList ClientShopList");
 
             Type buyRequestType = RequiredShopMessageType("BuyRequest");
             Type buyResponseType = RequiredShopMessageType("BuyResponse");

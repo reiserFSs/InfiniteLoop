@@ -309,33 +309,40 @@ namespace AscNet.GameServer.Handlers
 
             if (content?.StartsWith('/') == true)
             {
-                string[] commandParts = content[1..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                string commandName = commandParts.FirstOrDefault() ?? string.Empty;
+                if (!PublicHostingPolicy.CanExecuteChatCommand(session.player.PlayerData.Id))
+                {
+                    commandFeedback = "Commands are disabled on this server.";
+                }
+                else
+                {
+                    string[] commandParts = content[1..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    string commandName = commandParts.FirstOrDefault() ?? string.Empty;
 
-                try
-                {
-                    Command? command = CommandFactory.CreateCommand(commandName, session, commandParts[1..]);
-                    if (command is null)
+                    try
                     {
-                        commandFeedback = $"Invalid command {commandName}, try /help";
+                        Command? command = CommandFactory.CreateCommand(commandName, session, commandParts[1..]);
+                        if (command is null)
+                        {
+                            commandFeedback = $"Invalid command {commandName}, try /help";
+                        }
+                        else
+                        {
+                            command.Execute();
+                            commandFeedback = "Command executed!";
+                        }
                     }
-                    else
+                    catch (CommandMessageCallbackException ex)
                     {
-                        command.Execute();
-                        commandFeedback = "Command executed!";
+                        commandFeedback = ex.Message;
                     }
-                }
-                catch (CommandMessageCallbackException ex)
-                {
-                    commandFeedback = ex.Message;
-                }
-                catch (Exception ex)
-                {
+                    catch (Exception ex)
+                    {
 #if DEBUG
-                    commandFeedback = $"Command {commandName} failed to execute!, " + ex;
+                        commandFeedback = $"Command {commandName} failed to execute!, " + ex;
 #else
-                    commandFeedback = $"Command {commandName} failed to execute!, " + ex.Message;
+                        commandFeedback = $"Command {commandName} failed to execute!, " + ex.Message;
 #endif
+                    }
                 }
             }
 
