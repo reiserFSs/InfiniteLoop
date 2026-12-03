@@ -17,6 +17,11 @@ public final class ModSelectionTest {
     }
 
     @Test
+    public void clientLogRunsSetupWithTheGamePackage() {
+        assertArrayEquals(new String[] {SETUP, "client-log", PACKAGE}, ModSelection.clientLogArguments(SETUP, PACKAGE));
+    }
+
+    @Test
     public void successfulRuntimeUpdateRestartsTheSingleServerStack() {
         assertTrue(ModSelection.restartAfterRuntimeUpdate(true));
         assertFalse(ModSelection.restartAfterRuntimeUpdate(false));

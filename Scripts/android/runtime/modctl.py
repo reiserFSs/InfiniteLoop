@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -154,6 +155,18 @@ def remove_bundle_script(package_name: str, bundle_name: str) -> str:
     )
 
 
+CLIENT_LOG = "/sdcard/Download/InfiniteLoop/client.log"
+
+
+def logcat_script(package_name: str) -> str:
+    package = shlex.quote(package_name)
+    return (
+        f"pid=$(pidof {package} | cut -d' ' -f1); "
+        "if [ -n \"$pid\" ]; then logcat -d -v threadtime --pid=\"$pid\" -t 5000; "
+        f"else logcat -d -v threadtime -t 20000 | grep -E {package}'|Unity|AndroidRuntime|DEBUG'; fi"
+    )
+
+
 class RishClient:
     def __init__(self, executable: str):
         self.executable = executable
@@ -199,6 +212,8 @@ def main() -> int:
     stage = subcommands.add_parser("stage")
     stage.add_argument("--package", required=True)
     stage.add_argument("--bundle", required=True)
+    logcat = subcommands.add_parser("logcat")
+    logcat.add_argument("--package", required=True)
     discover = subcommands.add_parser("discover")
     discover.add_argument("--package", required=True)
     discover.add_argument("--plain", action="store_true")
@@ -222,6 +237,12 @@ def main() -> int:
         if args.command == "stage":
             RishClient(args.rish).run(stage_bundle_script(args.package, args.bundle))
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "staged": True}))
+            return 0
+        if args.command == "logcat":
+            output = RishClient(args.rish).run(logcat_script(args.package))
+            Path(CLIENT_LOG).parent.mkdir(parents=True, exist_ok=True)
+            Path(CLIENT_LOG).write_text(output + "\n", encoding="utf-8")
+            print(json.dumps({"ok": True, "package": args.package, "lines": output.count("\n") + 1}))
             return 0
         if args.command == "discover":
             detector = Path(__file__).with_name("moddetect-aarch64")

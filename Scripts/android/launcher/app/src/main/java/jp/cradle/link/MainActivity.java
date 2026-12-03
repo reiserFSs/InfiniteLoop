@@ -20,7 +20,6 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.ArrayAdapter;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
@@ -68,11 +67,8 @@ public final class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable probe = this::checkServices;
     private final Runnable updateVpnButton = this::refreshVpnButton;
-    private TextView clientState;
     private TextView state;
-    private TextView serviceState;
     private TextView errorState;
-    private ProgressBar progress;
     private Button start;
     private Button updateRuntime;
     private TextView updateNotice;
@@ -94,8 +90,9 @@ public final class MainActivity extends Activity {
     private Switch gmToggle;
     private Switch luaToggle;
     private Button applyMods;
-    private TextView modState;
     private ModSelection pendingModSelection;
+    private boolean collectingClientLog;
+    private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
     private int selectedRegionIndex = 1;
     private boolean visible;
     private boolean probing;
@@ -151,21 +148,13 @@ public final class MainActivity extends Activity {
         regionSelector.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
                 selectedRegionIndex = position;
-                if (clientState != null) updateClientState();
+                if (wizard != null) refreshWizard();
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         root.addView(regionSelector);
-        clientState = text("", 16);
-        root.addView(clientState);
         state = text("Checking…", 16);
         root.addView(state);
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(SERVICE_PORTS.length);
-        root.addView(progress, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT));
-        serviceState = text("", 16);
-        root.addView(serviceState);
         errorState = text("", 14);
         errorState.setVisibility(View.GONE);
         root.addView(errorState);
@@ -176,6 +165,10 @@ public final class MainActivity extends Activity {
         updateApp.setVisibility(View.GONE);
         updateApp.setOnClickListener(view -> installAppUpdate());
         root.addView(updateApp);
+        updateRuntime = new Button(this);
+        updateRuntime.setVisibility(View.GONE);
+        updateRuntime.setOnClickListener(view -> requestRuntimeUpdate());
+        root.addView(updateRuntime);
         showAvailableUpdate();
 
         start = new Button(this);
@@ -183,16 +176,6 @@ public final class MainActivity extends Activity {
         start.setEnabled(false);
         start.setOnClickListener(view -> runTermuxStack(onlineServices > 0));
         root.addView(start);
-
-        updateRuntime = new Button(this);
-        updateRuntime.setText("UPDATE RUNTIME");
-        updateRuntime.setOnClickListener(view -> requestRuntimeUpdate());
-        root.addView(updateRuntime);
-
-        Button check = new Button(this);
-        check.setText("Refresh");
-        check.setOnClickListener(view -> checkServices());
-        root.addView(check);
 
         vpn = new Button(this);
         vpn.setVisibility(View.GONE);
@@ -205,47 +188,51 @@ public final class MainActivity extends Activity {
         });
         root.addView(vpn);
 
+        LinearLayout mods = new LinearLayout(this);
+        mods.setOrientation(LinearLayout.VERTICAL);
+        mods.setPadding(24, 16, 24, 16);
+        android.graphics.drawable.GradientDrawable frame = new android.graphics.drawable.GradientDrawable();
+        frame.setStroke(2, 0x66888888);
+        frame.setCornerRadius(16);
+        mods.setBackground(frame);
+        mods.addView(text("MODs", 14));
         SharedPreferences modPreferences = getSharedPreferences("client-mods", MODE_PRIVATE);
         gmToggle = new Switch(this);
         gmToggle.setText("GM Menu");
         gmToggle.setChecked(modPreferences.getBoolean("gm", true));
-        root.addView(gmToggle);
+        mods.addView(gmToggle);
         luaToggle = new Switch(this);
         luaToggle.setText("Lua Mods");
         luaToggle.setChecked(modPreferences.getBoolean("lua", false));
-        root.addView(luaToggle);
+        mods.addView(luaToggle);
         View.OnClickListener saveModSelection = view -> {
             modPreferences.edit().putBoolean("gm", gmToggle.isChecked()).putBoolean("lua", luaToggle.isChecked()).apply();
-            showModSelection();
+            applyMods.setText("Apply Mods");
         };
         gmToggle.setOnClickListener(saveModSelection);
         luaToggle.setOnClickListener(saveModSelection);
         applyMods = new Button(this);
         applyMods.setText("Apply Mods");
         applyMods.setOnClickListener(view -> runTermuxMods(new ModSelection(gmToggle.isChecked(), luaToggle.isChecked())));
-        root.addView(applyMods);
+        mods.addView(applyMods);
         installShizuku = new Button(this);
         installShizuku.setText("Install Shizuku (needed for Mods)");
         installShizuku.setOnClickListener(view -> installDependency(Dependencies.Kind.SHIZUKU));
-        root.addView(installShizuku);
-        modState = text("", 14);
-        root.addView(modState);
-        showModSelection();
+        mods.addView(installShizuku);
+        root.addView(mods, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
 
         Button exportLogs = new Button(this);
         exportLogs.setText("Export Logs");
-        exportLogs.setOnClickListener(view -> chooseLogExport());
+        exportLogs.setOnClickListener(view -> exportLogs());
         root.addView(exportLogs);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(root);
         setContentView(scroll);
-        updateClientState();
-        if (updatePhase != 0) {
-            progress.setIndeterminate(true);
-            refreshServerButton();
-        }
+        refreshWizard();
+        if (updatePhase != 0) refreshServerButton();
         handleTermuxResult(getIntent());
     }
 
@@ -255,11 +242,6 @@ public final class MainActivity extends Activity {
         view.setTextSize(size);
         view.setPadding(0, 18, 0, 18);
         return view;
-    }
-
-    private void updateClientState() {
-        clientState.setText(installed(clientPackage(selectedRegion())) ? "Client installed" : "Client missing");
-        refreshWizard();
     }
 
     private void checkServices() {
@@ -311,14 +293,11 @@ public final class MainActivity extends Activity {
         }
         if (updatePhase == 3) {
             state.setText("Updating runtime…");
-            serviceState.setText(details);
             return;
         }
         String label = timedOut ? "Timed out" : startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
             : ready ? "Running" : online == 0 ? "Stopped" : "Services";
         state.setText(label + " · " + online + "/" + total + " online");
-        serviceState.setText(details);
-        progress.setProgress(online);
         refreshServerButton();
         advancePlay();
         if (startDeadline != 0) ui.postDelayed(probe, PROBE_INTERVAL_MS);
@@ -326,6 +305,10 @@ public final class MainActivity extends Activity {
 
     private void refreshServerButton() {
         start.setEnabled(startDeadline == 0 && updatePhase == 0);
+        boolean runtimeOutdated = getSharedPreferences("setup", MODE_PRIVATE).getBoolean("runtimeInstalled", false)
+            && !currentVersion().equals(getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", ""));
+        updateRuntime.setText("Update server to " + currentVersion());
+        updateRuntime.setVisibility(runtimeOutdated && updatePhase == 0 ? View.VISIBLE : View.GONE);
         updateRuntime.setEnabled(startDeadline == 0 && updatePhase == 0);
         applyMods.setEnabled(updatePhase == 0);
         start.setText(startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
@@ -665,7 +648,6 @@ public final class MainActivity extends Activity {
             return;
         }
         updatePhase = 1;
-        progress.setIndeterminate(true);
         state.setText("Checking server…");
         refreshServerButton();
         checkServices();
@@ -713,10 +695,10 @@ public final class MainActivity extends Activity {
     private void finishRuntimeUpdate(boolean success, String detail) {
         updatePhase = 0;
         startDeadline = 0;
-        progress.setIndeterminate(false);
         SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
         if (success) {
-            setup.edit().putBoolean("termuxReady", true).putBoolean("runtimeInstalled", true).apply();
+            setup.edit().putBoolean("termuxReady", true).putBoolean("runtimeInstalled", true)
+                .putString("runtimeVersion", currentVersion()).apply();
         } else if (!setup.getBoolean("termuxReady", false)) {
             // Termux may still refuse commands: send the wizard back to the one-line command.
             setup.edit().putBoolean("bootstrapOpened", false).apply();
@@ -732,12 +714,6 @@ public final class MainActivity extends Activity {
         }
         if (ModSelection.restartAfterRuntimeUpdate(success)) runTermuxStack(false);
         else if (success) checkServices();
-    }
-
-    private void showModSelection() {
-        if (modState == null) return;
-        modState.setText("GM " + (gmToggle.isChecked() ? "ON" : "OFF")
-            + " · Lua " + (luaToggle.isChecked() ? "ON" : "OFF"));
     }
 
     private void runTermuxMods(ModSelection selection) {
@@ -785,13 +761,15 @@ public final class MainActivity extends Activity {
                 return;
             }
             applyMods.setEnabled(false);
-            modState.setText(selection.gm || selection.lua ? "Building and applying…" : "Restoring original…");
+            applyMods.setText(selection.gm || selection.lua ? "Building…" : "Restoring…");
             record("Client MOD command requested");
         } catch (SecurityException exception) {
             applyMods.setEnabled(true);
+            applyMods.setText("Apply Mods");
             reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
         } catch (IllegalStateException exception) {
             applyMods.setEnabled(true);
+            applyMods.setText("Apply Mods");
             reportError("TERMUX_START_BLOCKED", exception.getClass().getSimpleName());
         }
     }
@@ -809,6 +787,15 @@ public final class MainActivity extends Activity {
             intent.removeExtra("result");
             return;
         }
+        if ("jp.cradle.link.CLIENT_LOG_RESULT".equals(intent.getAction())) {
+            intent.setAction(null);
+            Bundle result = intent.getBundleExtra("result");
+            boolean success = result != null && result.getInt("exitCode", -1) == 0
+                && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
+            if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed");
+            intent.removeExtra("result");
+            return;
+        }
         if (!"jp.cradle.link.MOD_RESULT".equals(intent.getAction())) return;
         intent.setAction(null);
         applyMods.setEnabled(true);
@@ -820,9 +807,10 @@ public final class MainActivity extends Activity {
         String errorMessage = result.getString("errmsg", "").trim();
         if (exitCode == 0 && errorCode == Activity.RESULT_OK) {
             errorState.setVisibility(View.GONE);
-            modState.setText("Applied · restart PGR");
+            applyMods.setText("Applied · restart PGR");
             record("Client MOD command completed");
         } else {
+            applyMods.setText("Apply Mods");
             String detail = !stderr.isEmpty() ? stderr : (!errorMessage.isEmpty() ? errorMessage : "exit " + exitCode);
             int newline = detail.lastIndexOf('\n');
             reportError("MOD_APPLY", newline >= 0 ? detail.substring(newline + 1) : detail);
@@ -920,6 +908,48 @@ public final class MainActivity extends Activity {
         record("ERROR " + message);
         errorState.setText(message);
         errorState.setVisibility(View.VISIBLE);
+    }
+
+    private final Runnable clientLogTimeout = () -> finishClientLog("Client log timed out");
+
+    /** Collects the game's logcat through Termux and Shizuku first, then asks where to save everything. */
+    private void exportLogs() {
+        if (collectingClientLog) return;
+        String gamePackage = clientPackage(selectedRegion());
+        if (!installed(TERMUX_PACKAGE) || !installed(gamePackage) || !installed(Dependencies.Kind.SHIZUKU.packageName)
+            || checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            record("Client log skipped");
+            chooseLogExport();
+            return;
+        }
+        Intent command = new Intent("com.termux.RUN_COMMAND");
+        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
+        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", ModSelection.clientLogArguments(SETUP_PATH, gamePackage));
+        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop client log");
+        Intent result = new Intent(this, MainActivity.class);
+        result.setAction("jp.cradle.link.CLIENT_LOG_RESULT");
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
+            (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
+        try {
+            if (startForegroundService(command) == null) {
+                finishClientLog("Client log skipped: Termux service not found");
+                return;
+            }
+            collectingClientLog = true;
+            Toast.makeText(this, "Collecting client log…", Toast.LENGTH_SHORT).show();
+            ui.postDelayed(clientLogTimeout, CLIENT_LOG_TIMEOUT_MS);
+        } catch (SecurityException | IllegalStateException exception) {
+            finishClientLog("Client log skipped: " + exception.getClass().getSimpleName());
+        }
+    }
+
+    private void finishClientLog(String event) {
+        ui.removeCallbacks(clientLogTimeout);
+        collectingClientLog = false;
+        record(event);
+        chooseLogExport();
     }
 
     private void chooseLogExport() {

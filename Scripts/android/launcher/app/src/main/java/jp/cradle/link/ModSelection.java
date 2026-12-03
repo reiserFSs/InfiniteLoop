@@ -14,6 +14,11 @@ final class ModSelection {
         return new String[] {"-c", script, "update-runtime", repository, tag};
     }
 
+    /** bash arguments that write the game's logcat to Download/InfiniteLoop/client.log. */
+    static String[] clientLogArguments(String setup, String packageName) {
+        return new String[] {setup, "client-log", packageName};
+    }
+
     static boolean restartAfterRuntimeUpdate(boolean success) {
         return success;
     }

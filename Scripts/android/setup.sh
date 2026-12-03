@@ -178,6 +178,8 @@ PY
 
 guest_start() {
     control=/mnt/infinite-loop-control
+    logs=/mnt/infinite-loop-logs
+    [[ -d $logs ]] || logs=$base
     [[ -f $app/AscNet.dll ]] || die 'Run install first.'
     verify_runtime "$app"
     mkdir -p "$base/db"
@@ -211,37 +213,31 @@ guest_start() {
         unlink "$fifo/commands"
         rmdir "$fifo"
         if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
-        if (( result == 0 )); then
-            rm -f "$base/mongodb.log.tmp" "$base/relay.log.tmp" "$base/mongodb.log" "$base/relay.log"
-        else
-            [[ ! -f $base/mongodb.log.tmp ]] || mv -f "$base/mongodb.log.tmp" "$base/mongodb.log"
-            [[ ! -f $base/relay.log.tmp ]] || mv -f "$base/relay.log.tmp" "$base/relay.log"
-        fi
     }
     trap cleanup EXIT
     trap 'exit 0' INT TERM HUP
 
     phase 'Starting MongoDB' running
     "$app/mongo/usr/bin/mongod" --bind_ip 127.0.0.1 --port 27017 \
-        --dbpath "$base/db" --nounixsocket 3>&- 9>&- > "$base/mongodb.log.tmp" 2>&1 &
+        --dbpath "$base/db" --nounixsocket 3>&- 9>&- > "$logs/mongodb.log" 2>&1 &
     db_pid=$!
     for _ in {1..20}; do
         if listening 27017; then break; fi
         process_alive "$db_pid" || service_exited MongoDB "$db_pid"
         sleep 1
     done
-    listening 27017 || die "MongoDB did not start. See $base/mongodb.log."
+    listening 27017 || die "MongoDB did not start. See $logs/mongodb.log."
     phase 'MongoDB online'
     phase 'Starting relay' running
     "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
-        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 9>&- > "$base/relay.log.tmp" 2>&1 &
+        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 9>&- > "$logs/relay.log" 2>&1 &
     relay_pid=$!
     for _ in {1..20}; do
         if listening 18084; then break; fi
         process_alive "$relay_pid" || service_exited Relay "$relay_pid"
         sleep 1
     done
-    listening 18084 || die "Relay did not start. See $base/relay.log."
+    listening 18084 || die "Relay did not start. See $logs/relay.log."
     phase 'Relay online'
     export DOTNET_ROLL_FORWARD=Major ASCNET_GAME_BIND_ADDRESS=127.0.0.1 ASCNET_MANAGED_STDIN=1
     export ASCNET_GATE_FALLBACK_USERNAME='foki' ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
@@ -286,7 +282,7 @@ control="$termux_dir/control"
 
 if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
     case ${1:-} in
-        install|start|mod-probe|mod-install|mod-remove|mod-apply)
+        install|start|client-log|mod-probe|mod-install|mod-remove|mod-apply)
             log_name=$1
             [[ $log_name != start ]] || log_name=start-cradle
             mkdir -p /sdcard/Download/InfiniteLoop
@@ -296,7 +292,7 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             INFINITE_LOOP_LOGGED=1 bash "$0" "$@" 2>&1 | tee "$tmp"
             code=${PIPESTATUS[0]}
             set -e
-            if (( code == 0 )); then rm -f "$tmp" "$log"; else mv -f "$tmp" "$log"; fi
+            if (( code == 0 )) && [[ $log_name != start-cradle ]]; then rm -f "$tmp" "$log"; else mv -f "$tmp" "$log"; fi
             exit "$code"
             ;;
     esac
@@ -390,6 +386,7 @@ case ${1:-} in
         command -v proot-distro >/dev/null || die 'Run install first.'
         mkdir -p "$control" /sdcard/Download/InfiniteLoop
         proot-distro login "$distro" --bind "$control:/mnt/infinite-loop-control" \
+            --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
             -- /bin/bash -s -- --guest start < "$0"
         ;;
     stop)
@@ -413,6 +410,12 @@ case ${1:-} in
         mkdir -p /sdcard/Download/InfiniteLoop
         python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
             probe --package "$2"
+        ;;
+    client-log)
+        [[ $# == 2 ]] || die 'Usage: bash setup.sh client-log <package>'
+        mkdir -p /sdcard/Download/InfiniteLoop
+        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+            logcat --package "$2"
         ;;
     mod-install|mod-remove)
         [[ $# == 2 || $# == 3 ]] || die "Usage: bash setup.sh ${1} <package> [bundle-name]"

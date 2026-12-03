@@ -12,6 +12,7 @@ from modctl import (
     bundle_target,
     install_bundle_script,
     install_script,
+    logcat_script,
     probe_script,
     remove_bundle_script,
     remove_script,
@@ -23,6 +24,13 @@ from modctl import (
 
 
 class ModControlTests(unittest.TestCase):
+    def test_logcat_follows_the_game_process_or_filters_by_package(self):
+        script = logcat_script("com.kurogame.punishing.grayraven.en")
+        self.assertIn('pidof com.kurogame.punishing.grayraven.en', script)
+        self.assertIn('--pid="$pid"', script)
+        self.assertIn("grep -E com.kurogame.punishing.grayraven.en'|Unity", script)
+        self.assertIn('logcat -d', script)
+
     def test_target_root_supports_five_regions(self):
         packages = (
             "com.kurogame.punishing.grayraven.en",
