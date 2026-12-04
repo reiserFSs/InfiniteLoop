@@ -18,6 +18,15 @@ public class PlayerAccountsTest {
     }
 
     @Test
+    public void aUidAfterATabMarksTheNewestAccount() {
+        PlayerAccounts.Listing listing = PlayerAccounts.parse("player-1\nplayer-3\t10007\nfoki\t10001\nplayer-1\t10004\n");
+        assertEquals(Arrays.asList("player-3", "foki", "player-1"), listing.users);
+        assertEquals(Arrays.asList(10007L, 10001L, 10004L), listing.uids);
+        assertEquals(0, listing.latestIndex());
+        assertEquals(-1, PlayerAccounts.parse("a\nplayer-1\n").latestIndex());
+    }
+
+    @Test
     public void aServerWithNoAccountsYieldsAnEmptyListing() {
         PlayerAccounts.Listing listing = PlayerAccounts.parse("\n");
         assertEquals("", listing.current);

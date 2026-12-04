@@ -33,6 +33,11 @@ namespace AscNet.Common.Database
             return collection.AsQueryable().Select(x => x.Username).ToList();
         }
 
+        public static List<(string Username, long Uid)> UsernamesWithUid()
+        {
+            return collection.AsQueryable().Select(x => new { x.Username, x.Uid }).ToList().Select(x => (x.Username, x.Uid)).ToList();
+        }
+
         public static Account? FromUsername(string username, string password)
         {
             Account? account = FromUsername(username);

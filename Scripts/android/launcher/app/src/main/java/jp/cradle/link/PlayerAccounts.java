@@ -22,21 +22,49 @@ final class PlayerAccounts {
         /** The account in use; empty when the server has none chosen. */
         final String current;
         final List<String> users;
+        /** The UID of each account in {@link #users}, in the same order; -1 when the server did not say. */
+        final List<Long> uids;
 
-        Listing(String current, List<String> users) {
+        Listing(String current, List<String> users, List<Long> uids) {
             this.current = current;
             this.users = users;
+            this.uids = uids;
+        }
+
+        /** The index of the account with the highest UID (the one created last), or -1 when no UIDs are known. */
+        int latestIndex() {
+            int best = -1;
+            for (int index = 0; index < uids.size(); index++) {
+                if (uids.get(index) >= 0 && (best < 0 || uids.get(index) > uids.get(best))) best = index;
+            }
+            return best;
         }
     }
 
-    /** The server's answer: the current account on the first line, then every account, one per line. */
+    /** The server's answer: the current account on the first line, then every account as "username", or "username<TAB>uid". */
     static Listing parse(String body) {
         String[] lines = body.replace("\r", "").split("\n", -1);
         List<String> users = new ArrayList<>();
+        List<Long> uids = new ArrayList<>();
         for (int index = 1; index < lines.length; index++) {
-            if (!lines[index].isEmpty() && !users.contains(lines[index])) users.add(lines[index]);
+            if (lines[index].isEmpty()) continue;
+            String name = lines[index];
+            long uid = -1;
+            int tab = name.lastIndexOf('\t');
+            if (tab >= 0) {
+                try {
+                    uid = Long.parseLong(name.substring(tab + 1).trim());
+                    name = name.substring(0, tab);
+                } catch (NumberFormatException ignored) {
+                    // Not a UID after all: the whole line is the name.
+                }
+            }
+            if (!name.isEmpty() && !users.contains(name)) {
+                users.add(name);
+                uids.add(uid);
+            }
         }
-        return new Listing(lines[0], users);
+        return new Listing(lines[0], users, uids);
     }
 
     /** The account to switch to: the one chosen earlier, when it still exists and is not already in use; otherwise null. */

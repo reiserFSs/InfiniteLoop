@@ -63,4 +63,6 @@
     <string name="step_cancel_hint">啟動中… 點選即可取消。</string>
     <string name="step_busy">處理中…</string>
     <string name="step_busy_hint">請稍候。</string>
+    <string name="account_label">%1$s · UID %2$d</string>
+    <string name="account_label_latest">%1$s · UID %2$d · 最新</string>
 </resources>

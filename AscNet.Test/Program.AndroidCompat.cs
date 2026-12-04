@@ -110,8 +110,11 @@ namespace AscNet.Test
                     string[] lines = (await client.GetStringAsync("/api/AscNet/android/players")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
                     AssertEqual(first.Username, lines[0], "account list starts with the current account");
                     foreach (Account account in accounts)
-                        if (!lines.Contains(account.Username))
+                        if (!lines.Contains($"{account.Username}\t{account.Uid}"))
                             throw new InvalidDataException($"Account list lost {account.Username}.");
+                    long[] listedUids = lines.Skip(1).Select(line => long.Parse(line[(line.LastIndexOf('\t') + 1)..])).ToArray();
+                    if (!listedUids.SequenceEqual(listedUids.OrderByDescending(uid => uid)))
+                        throw new InvalidDataException("Account list is not newest first.");
                     using (HttpResponseMessage missing = await client.PostAsync(select($"missing-{suffix}"), null))
                         AssertEqual(HttpStatusCode.NotFound, missing.StatusCode, "choosing an unknown account");
 

@@ -166,7 +166,8 @@ namespace AscNet.SDKServer.Controllers
             {
                 if (!AndroidLocalMode) return Results.NotFound();
                 if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                List<string> users = Account.Usernames();
+                // Newest first (the highest UID is the account created last), each as "username<TAB>uid".
+                IEnumerable<string> users = Account.UsernamesWithUid().OrderByDescending(x => x.Uid).Select(x => $"{x.Username}\t{x.Uid}");
                 string current = androidPlayUser ?? Environment.GetEnvironmentVariable(GateFallbackUsernameEnv) ?? "";
                 return Results.Text(string.Join('\n', users.Prepend(current)) + "\n");
             });
@@ -277,7 +278,12 @@ namespace AscNet.SDKServer.Controllers
             if (!androidGate || account is not null)
                 return account;
 
-            string username = $"{fallbackUsername}-android-{userId}";
+            // Accounts made by earlier versions carry the fallback name; keep using them for the same device user.
+            account = Account.FromUsername($"{fallbackUsername}-android-{userId}");
+            if (account is not null)
+                return account;
+
+            string username = $"player-{userId}";
             account = Account.FromUsername(username);
             if (account is not null)
                 return account;

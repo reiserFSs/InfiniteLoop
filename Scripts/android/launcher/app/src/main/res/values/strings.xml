@@ -63,4 +63,6 @@
     <string name="step_cancel_hint">Starting… tap to cancel.</string>
     <string name="step_busy">Working…</string>
     <string name="step_busy_hint">Please wait.</string>
+    <string name="account_label">%1$s · UID %2$d</string>
+    <string name="account_label_latest">%1$s · UID %2$d · latest</string>
 </resources>

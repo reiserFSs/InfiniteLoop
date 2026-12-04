@@ -372,19 +372,19 @@ public final class MainActivity extends Activity {
     private void syncPlayers() {
         playerSyncing = true;
         updateExecutor.execute(() -> {
-            List<String> names = new ArrayList<>();
+            PlayerAccounts.Listing found = null;
             String current = "";
             String failure = null;
             try {
                 PlayerAccounts.Listing listing = PlayerAccounts.list();
                 String wanted = PlayerAccounts.pending(listing, getSharedPreferences("play", MODE_PRIVATE).getString("user", null));
                 if (wanted != null) PlayerAccounts.select(wanted);
-                names = listing.users;
+                found = listing;
                 current = wanted != null ? wanted : listing.current;
             } catch (java.io.IOException error) {
                 failure = String.valueOf(error.getMessage());
             }
-            List<String> shown = names;
+            PlayerAccounts.Listing shown = found;
             String active = current;
             String problem = failure;
             ui.post(() -> {
@@ -394,9 +394,17 @@ public final class MainActivity extends Activity {
                     record("Accounts unavailable: " + problem);
                 } else {
                     playerNames.clear();
-                    playerNames.addAll(shown);
+                    playerNames.addAll(shown.users);
+                    List<String> labels = new ArrayList<>();
+                    int latest = shown.latestIndex();
+                    for (int position = 0; position < shown.users.size(); position++) {
+                        long uid = shown.uids.get(position);
+                        if (uid < 0) labels.add(shown.users.get(position));
+                        else labels.add(getString(position == latest && shown.users.size() > 1 ? R.string.account_label_latest : R.string.account_label,
+                                shown.users.get(position), uid));
+                    }
                     playerCurrent = active;
-                    playerSelector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, playerNames));
+                    playerSelector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
                     int index = playerNames.indexOf(active);
                     if (index >= 0) playerSelector.setSelection(index);
                     playerSelector.setVisibility(playerNames.size() > 1 ? View.VISIBLE : View.GONE);
