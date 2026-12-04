@@ -6,60 +6,34 @@ namespace AscNet.Logging
     {
         private const int LogChannelCapacity = 8192;
 
-        private readonly struct LogEntry
+        private sealed record ConsoleTarget(ConsoleColor Color);
+        private sealed record FileTarget(string LoggerNamespace);
+
+        private abstract record LogWorkItem
         {
-            public readonly DateTime Timestamp;
-            public readonly LogLevel Level;
-            public readonly ConsoleColor Color;
-            public readonly string LoggerName;
-            public readonly string? MemberName;
-            public readonly string? LoggerNamespace;
-            public readonly string Message;
-            public readonly bool WriteConsole;
-            public readonly bool WriteFile;
-            public readonly TaskCompletionSource? FlushSignal;
+            public sealed record Write(
+                DateTime Timestamp,
+                LogLevel Level,
+                string LoggerName,
+                string? MemberName,
+                string Message,
+                ConsoleTarget? Console,
+                FileTarget? File) : LogWorkItem;
 
-            public LogEntry(
-                DateTime timestamp,
-                LogLevel level,
-                ConsoleColor color,
-                string loggerName,
-                string? memberName,
-                string? loggerNamespace,
-                string message,
-                bool writeConsole,
-                bool writeFile)
-            {
-                Timestamp = timestamp;
-                Level = level;
-                Color = color;
-                LoggerName = loggerName;
-                MemberName = memberName;
-                LoggerNamespace = loggerNamespace;
-                Message = message;
-                WriteConsole = writeConsole;
-                WriteFile = writeFile;
-                FlushSignal = null;
-            }
-
-            private LogEntry(TaskCompletionSource flushSignal)
-            {
-                Timestamp = default;
-                Level = default;
-                Color = default;
-                LoggerName = string.Empty;
-                MemberName = null;
-                LoggerNamespace = null;
-                Message = string.Empty;
-                WriteConsole = false;
-                WriteFile = false;
-                FlushSignal = flushSignal;
-            }
-
-            public static LogEntry CreateFlush(TaskCompletionSource signal) => new(signal);
+            public sealed record Flush(TaskCompletionSource Signal) : LogWorkItem;
         }
 
-        private static readonly Channel<LogEntry> LogChannel = Channel.CreateBounded<LogEntry>(
+        private abstract record LoggerState
+        {
+            public sealed record Active(Type? LoggerType) : LoggerState;
+
+            public sealed record Disposed : LoggerState
+            {
+                public static readonly Disposed Instance = new();
+            }
+        }
+
+        private static readonly Channel<LogWorkItem> LogChannel = Channel.CreateBounded<LogWorkItem>(
             new BoundedChannelOptions(LogChannelCapacity)
             {
                 SingleReader = true,
@@ -77,49 +51,57 @@ namespace AscNet.Logging
 
         private static async Task ProcessQueueAsync()
         {
-            ChannelReader<LogEntry> reader = LogChannel.Reader;
+            ChannelReader<LogWorkItem> reader = LogChannel.Reader;
             while (await reader.WaitToReadAsync().ConfigureAwait(false))
             {
-                while (reader.TryRead(out LogEntry entry))
+                while (reader.TryRead(out LogWorkItem? item))
                 {
-                    if (entry.FlushSignal is { } signal)
+                    switch (item)
                     {
-                        signal.TrySetResult();
-                        continue;
-                    }
+                        case LogWorkItem.Flush(var signal):
+                            signal.TrySetResult();
+                            break;
 
-                    try
-                    {
-                        string prefixedMessage = !string.IsNullOrWhiteSpace(entry.MemberName)
-                            ? $"[{entry.MemberName}][{entry.LoggerName}]: {entry.Message}"
-                            : $"[{entry.LoggerName}]: {entry.Message}";
-
-                        if (entry.WriteConsole)
-                        {
-                            string line = $"[{entry.Timestamp:HH:mm:ss.fff}][{entry.Level}]{prefixedMessage}";
-                            if (Console.IsOutputRedirected)
-                            {
-                                Console.WriteLine(line);
-                            }
-                            else
-                            {
-                                Console.ForegroundColor = entry.Color;
-                                Console.WriteLine(line);
-                                Console.ResetColor();
-                            }
-                        }
-
-                        if (entry.WriteFile)
-                        {
-                            ThreadSafeStreamWriter.Instance.AppendLine(
-                                $"[{entry.Timestamp:dd.MM.yyyy HH:mm:ss.fff}][{entry.LoggerNamespace}][{entry.LoggerName}][{entry.Level}]{prefixedMessage}");
-                        }
-                    }
-                    catch
-                    {
-                        // Never let a transient console/file I/O error terminate the background log consumer.
+                        case LogWorkItem.Write entry:
+                            WriteEntry(entry);
+                            break;
                     }
                 }
+            }
+        }
+
+        private static void WriteEntry(LogWorkItem.Write entry)
+        {
+            try
+            {
+                string prefixedMessage = !string.IsNullOrWhiteSpace(entry.MemberName)
+                    ? $"[{entry.MemberName}][{entry.LoggerName}]: {entry.Message}"
+                    : $"[{entry.LoggerName}]: {entry.Message}";
+
+                if (entry.Console is { } console)
+                {
+                    string line = $"[{entry.Timestamp:HH:mm:ss.fff}][{entry.Level}]{prefixedMessage}";
+                    if (Console.IsOutputRedirected)
+                    {
+                        Console.WriteLine(line);
+                    }
+                    else
+                    {
+                        Console.ForegroundColor = console.Color;
+                        Console.WriteLine(line);
+                        Console.ResetColor();
+                    }
+                }
+
+                if (entry.File is { } file)
+                {
+                    ThreadSafeStreamWriter.Instance.AppendLine(
+                        $"[{entry.Timestamp:dd.MM.yyyy HH:mm:ss.fff}][{file.LoggerNamespace}][{entry.LoggerName}][{entry.Level}]{prefixedMessage}");
+                }
+            }
+            catch
+            {
+                // Never let a transient console/file I/O error terminate the background log consumer.
             }
         }
 
@@ -132,7 +114,7 @@ namespace AscNet.Logging
             try
             {
                 using CancellationTokenSource cts = new(TimeSpan.FromSeconds(5));
-                LogChannel.Writer.WriteAsync(LogEntry.CreateFlush(signal), cts.Token).AsTask().GetAwaiter().GetResult();
+                LogChannel.Writer.WriteAsync(new LogWorkItem.Flush(signal), cts.Token).AsTask().GetAwaiter().GetResult();
                 signal.Task.Wait(TimeSpan.FromSeconds(5));
             }
             catch (ChannelClosedException)
@@ -154,6 +136,8 @@ namespace AscNet.Logging
             catch
             {
             }
+
+            ThreadSafeStreamWriter.DisposeIfCreated();
         }
 
         #region Members
@@ -162,8 +146,7 @@ namespace AscNet.Logging
         private readonly string _loggerName = "DefaultLogger";
         private readonly LogLevel _logLevel = LogLevel.ALL;
         private readonly LogLevel _fileLogLevel = LogLevel.ALL;
-        private bool _disposed;
-        private Type? _loggerType;
+        private LoggerState _state = new LoggerState.Active(null);
 
         #endregion
 
@@ -187,7 +170,7 @@ namespace AscNet.Logging
 
         public Logger(Type loggerType, string logFilePath, LogLevel logLevel) : this(logFilePath, logLevel)
         {
-            _loggerType = loggerType;
+            _state = new LoggerState.Active(loggerType);
             _loggerName = (loggerType.Namespace ?? throw new ArgumentException("The logger type must have a namespace.", nameof(loggerType))).RemoveBefore('.');
         }
 
@@ -195,7 +178,7 @@ namespace AscNet.Logging
         {
             _logLevel = logLevel;
             _fileLogLevel = fileLogLevel;
-            _loggerType = loggerType;
+            _state = new LoggerState.Active(loggerType);
             _loggerName = loggerType.Name;
         }
 
@@ -203,7 +186,7 @@ namespace AscNet.Logging
         {
             _logLevel = logLevel;
             _fileLogLevel = fileLogLevel;
-            _loggerType = loggerType;
+            _state = new LoggerState.Active(loggerType);
             _loggerName = loggerName;
         }
 
@@ -289,44 +272,48 @@ namespace AscNet.Logging
 
         protected virtual void Dispose(bool disposing)
         {
-            if (!_disposed)
-            {
-                if (disposing)
-                {
-                    Flush();
-                    if (EnableFileLogging)
-                        ThreadSafeStreamWriter.Instance.Dispose();
-                }
+            if (Interlocked.Exchange(ref _state, LoggerState.Disposed.Instance) is LoggerState.Disposed)
+                return;
 
-                _loggerType = null;
-                _disposed = true;
+            // Process-wide ThreadSafeStreamWriter.Instance is shared across all loggers and closed only on process exit.
+            if (disposing)
+            {
+                Flush();
             }
         }
 
         private void Append(string message, string? memberName, LogLevel logLevel)
         {
+            if (Volatile.Read(ref _state) is not LoggerState.Active active)
+                return;
+
             bool writeConsole = logLevel <= _logLevel;
             bool writeFile = EnableFileLogging && logLevel <= _fileLogLevel;
             if (!writeConsole && !writeFile)
                 return;
 
-            string? loggerNamespace = writeFile
-                ? (_loggerType ?? throw new InvalidOperationException("File logging requires a logger type that has not been disposed.")).Namespace
+            ConsoleTarget? console = writeConsole
+                ? new ConsoleTarget(LogLevelColor.TryGetValue(logLevel, out ConsoleColor configured)
+                    ? configured
+                    : ConsoleColor.Gray)
                 : null;
-            ConsoleColor color = writeConsole && LogLevelColor.TryGetValue(logLevel, out ConsoleColor configured)
-                ? configured
-                : ConsoleColor.Gray;
 
-            LogChannel.Writer.TryWrite(new LogEntry(
+            FileTarget? file = null;
+            if (writeFile)
+            {
+                string loggerNamespace = active.LoggerType?.Namespace
+                    ?? throw new InvalidOperationException("File logging requires a logger type with a namespace.");
+                file = new FileTarget(loggerNamespace);
+            }
+
+            LogChannel.Writer.TryWrite(new LogWorkItem.Write(
                 DateTime.Now,
                 logLevel,
-                color,
                 _loggerName,
                 memberName,
-                loggerNamespace,
                 message,
-                writeConsole,
-                writeFile));
+                console,
+                file));
         }
 
         public static bool EnableFileLogging { get; set; } = Environment.GetEnvironmentVariable("ASCNET_FILE_LOG") == "1";

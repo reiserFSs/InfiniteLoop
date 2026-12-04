@@ -109,30 +109,41 @@ namespace AscNet.Common.Util
         private delegate int ResolveMemberDelegate(string name, out bool isList);
         private delegate T ParseRowDelegate<out T>(ReadOnlySpan<char> line, ReadOnlySpan<int> colMap, TableStringPool stringPool);
 
+        private abstract record RowParser<T> where T : ITable
+        {
+            public sealed record Generated(
+                ResolveMemberDelegate ResolveMember,
+                ParseRowDelegate<T> ParseRow) : RowParser<T>;
+
+            public sealed record Reflection : RowParser<T>
+            {
+                public static readonly Reflection Instance = new();
+            }
+        }
+
         private static class ParserCache<T> where T : ITable
         {
-            public static readonly ResolveMemberDelegate? ResolveMember;
-            public static readonly ParseRowDelegate<T>? ParseRow;
+            public static readonly RowParser<T> Parser = CreateParser();
 
-            static ParserCache()
+            private static RowParser<T> CreateParser()
             {
                 Type targetInterface = typeof(ITableRowParser<>).MakeGenericType(typeof(T));
                 if (targetInterface.IsAssignableFrom(typeof(T)))
                 {
                     MethodInfo factory = typeof(TableReaderV2)
-                        .GetMethod(nameof(CreateGeneratedDelegates), BindingFlags.Static | BindingFlags.NonPublic)!
+                        .GetMethod(nameof(CreateGeneratedParser), BindingFlags.Static | BindingFlags.NonPublic)!
                         .MakeGenericMethod(typeof(T));
-                    var delegates = ((ResolveMemberDelegate, ParseRowDelegate<T>))factory.Invoke(null, null)!;
-                    ResolveMember = delegates.Item1;
-                    ParseRow = delegates.Item2;
+                    return (RowParser<T>)factory.Invoke(null, null)!;
                 }
+
+                return RowParser<T>.Reflection.Instance;
             }
         }
 
-        private static (ResolveMemberDelegate, ParseRowDelegate<T>) CreateGeneratedDelegates<T>()
+        private static RowParser<T> CreateGeneratedParser<T>()
             where T : ITableRowParser<T>
         {
-            return (T.ResolveMember, T.ParseRow);
+            return new RowParser<T>.Generated(T.ResolveMember, T.ParseRow);
         }
 
         public static void AddIntCell(ref List<int>? list, ref int pendingEmpty, ReadOnlySpan<char> cell)
@@ -188,52 +199,52 @@ namespace AscNet.Common.Util
             }
             list.Add(value);
         }
-        private static readonly ConcurrentDictionary<Type, object> cache = new();
-        private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> indexCache = new();
-        private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> lookupCache = new();
-        private static readonly ConcurrentDictionary<Type, object> coldLoadGates = new();
-        private static readonly ReaderWriterLockSlim cacheResetLock = new();
+        private sealed class CacheGeneration
+        {
+            public readonly ConcurrentDictionary<Type, object> Tables = new();
+            public readonly ConcurrentDictionary<(Type TableType, string Region), object> RegionTables = new();
+            public readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> Indexes = new();
+            public readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> Lookups = new();
+            public readonly ConcurrentDictionary<Type, object> ColdLoadGates = new();
+            public readonly ConcurrentDictionary<(Type TableType, string Region), object> RegionColdLoadGates = new();
+        }
+
+        private static CacheGeneration currentGeneration = new();
         private static readonly Logger c = new(typeof(TableReaderV2), nameof(TableReaderV2), LogLevel.DEBUG, LogLevel.DEBUG);
 
         public static List<T> Parse<T>() where T : ITable
         {
-            if (cache.TryGetValue(typeof(T), out object? cached))
+            return Parse<T>(Volatile.Read(ref currentGeneration));
+        }
+
+        private static List<T> Parse<T>(CacheGeneration generation) where T : ITable
+        {
+            if (generation.Tables.TryGetValue(typeof(T), out object? cached))
                 return (List<T>)cached;
 
-            cacheResetLock.EnterReadLock();
-            try
+            object gate = generation.ColdLoadGates.GetOrAdd(typeof(T), static _ => new object());
+            lock (gate)
             {
-                if (cache.TryGetValue(typeof(T), out cached))
+                if (generation.Tables.TryGetValue(typeof(T), out cached))
                     return (List<T>)cached;
 
-                object gate = coldLoadGates.GetOrAdd(typeof(T), static _ => new object());
-                lock (gate)
+                List<T> result = new();
+                string? path = null;
+
+                try
                 {
-                    if (cache.TryGetValue(typeof(T), out cached))
-                        return (List<T>)cached;
+                    path = JsonSnapshot.ResolvePath(T.File);
+                    ReadRows(path, result);
+                    c.Debug($"{typeof(T).Name} Loaded From {path}");
 
-                    List<T> result = new();
-                    string? path = null;
-
-                    try
-                    {
-                        path = JsonSnapshot.ResolvePath(T.File);
-                        ReadRows(path, result);
-                        c.Debug($"{typeof(T).Name} Loaded From {path}");
-
-                        cache.TryAdd(typeof(T), result);
-                    }
-                    catch (Exception ex)
-                    {
-                        c.Error($"Failed to load {typeof(T).Name} from '{path ?? T.File}': {ex.GetType().Name}: {ex.Message}");
-                    }
-
-                    return result;
+                    generation.Tables.TryAdd(typeof(T), result);
                 }
-            }
-            finally
-            {
-                cacheResetLock.ExitReadLock();
+                catch (Exception ex)
+                {
+                    c.Error($"Failed to load {typeof(T).Name} from '{path ?? T.File}': {ex.GetType().Name}: {ex.Message}");
+                }
+
+                return result;
             }
         }
 
@@ -243,17 +254,18 @@ namespace AscNet.Common.Util
             where T : ITable
             where TKey : notnull
         {
+            CacheGeneration generation = Volatile.Read(ref currentGeneration);
             var cacheKey = (typeof(T), indexName, typeof(TKey));
-            if (indexCache.TryGetValue(cacheKey, out object? cached))
+            if (generation.Indexes.TryGetValue(cacheKey, out object? cached))
                 return (IReadOnlyDictionary<TKey, T>)cached;
 
-            List<T> rows = Parse<T>();
+            List<T> rows = Parse<T>(generation);
             Dictionary<TKey, T> index = new(rows.Count);
             foreach (T row in rows)
                 index.TryAdd(keySelector(row), row);
 
-            return cache.ContainsKey(typeof(T))
-                ? (IReadOnlyDictionary<TKey, T>)indexCache.GetOrAdd(cacheKey, index)
+            return generation.Tables.ContainsKey(typeof(T))
+                ? (IReadOnlyDictionary<TKey, T>)generation.Indexes.GetOrAdd(cacheKey, index)
                 : index;
         }
 
@@ -263,11 +275,12 @@ namespace AscNet.Common.Util
             where T : ITable
             where TKey : notnull
         {
+            CacheGeneration generation = Volatile.Read(ref currentGeneration);
             var cacheKey = (typeof(T), indexName, typeof(TKey));
-            if (lookupCache.TryGetValue(cacheKey, out object? cached))
+            if (generation.Lookups.TryGetValue(cacheKey, out object? cached))
                 return (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)cached;
 
-            List<T> rows = Parse<T>();
+            List<T> rows = Parse<T>(generation);
             Dictionary<TKey, List<T>> grouped = new();
             foreach (T row in rows)
             {
@@ -284,28 +297,15 @@ namespace AscNet.Common.Util
             foreach (KeyValuePair<TKey, List<T>> pair in grouped)
                 lookup[pair.Key] = pair.Value;
 
-            return cache.ContainsKey(typeof(T))
-                ? (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)lookupCache.GetOrAdd(cacheKey, lookup)
+            return generation.Tables.ContainsKey(typeof(T))
+                ? (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)generation.Lookups.GetOrAdd(cacheKey, lookup)
                 : lookup;
         }
 
         public static void ClearCache()
         {
-            cacheResetLock.EnterWriteLock();
-            try
-            {
-                cache.Clear();
-                regionCache.Clear();
-                indexCache.Clear();
-                lookupCache.Clear();
-            }
-            finally
-            {
-                cacheResetLock.ExitWriteLock();
-            }
+            Interlocked.Exchange(ref currentGeneration, new CacheGeneration());
         }
-
-        private static readonly ConcurrentDictionary<(Type, string), object> regionCache = new();
 
         /// <summary>
         /// The table as the given region's client has it: Resources/regions/&lt;region&gt;/&lt;T.File&gt; when that overlay exists
@@ -315,25 +315,27 @@ namespace AscNet.Common.Util
         {
             if (string.IsNullOrEmpty(region))
                 return Parse<T>();
-            if (regionCache.TryGetValue((typeof(T), region), out object? cached))
+
+            CacheGeneration generation = Volatile.Read(ref currentGeneration);
+            var cacheKey = (typeof(T), region);
+            if (generation.RegionTables.TryGetValue(cacheKey, out object? cached))
                 return (List<T>)cached;
+
             string overlay = JsonSnapshot.ResolvePath(Path.Combine("regions", region, T.File));
             if (!File.Exists(overlay))
-                return Parse<T>();
-            cacheResetLock.EnterReadLock();
-            try
+                return Parse<T>(generation);
+
+            object gate = generation.RegionColdLoadGates.GetOrAdd(cacheKey, static _ => new object());
+            lock (gate)
             {
-                return (List<T>)regionCache.GetOrAdd((typeof(T), region), _ =>
-                {
-                    List<T> rows = new();
-                    ReadRows(overlay, rows);
-                    c.Debug($"{typeof(T).Name} Loaded From {overlay}");
-                    return rows;
-                });
-            }
-            finally
-            {
-                cacheResetLock.ExitReadLock();
+                if (generation.RegionTables.TryGetValue(cacheKey, out cached))
+                    return (List<T>)cached;
+
+                List<T> rows = new();
+                ReadRows(overlay, rows);
+                c.Debug($"{typeof(T).Name} Loaded From {overlay}");
+                generation.RegionTables.TryAdd(cacheKey, rows);
+                return rows;
             }
         }
 
@@ -346,15 +348,18 @@ namespace AscNet.Common.Util
 
             TableStringPool stringPool = new();
 
-            if (ParserCache<T>.ParseRow is { } parseRow)
+            switch (ParserCache<T>.Parser)
             {
-                int[] colMap = BuildColumnMap(headerLine, ParserCache<T>.ResolveMember!);
-                while (reader.ReadLine() is { Length: > 0 } dataLine)
-                    result.Add(parseRow(dataLine.AsSpan(), colMap, stringPool));
-                return;
-            }
+                case RowParser<T>.Generated generated:
+                    int[] colMap = BuildColumnMap(headerLine, generated.ResolveMember);
+                    while (reader.ReadLine() is { Length: > 0 } dataLine)
+                        result.Add(generated.ParseRow(dataLine.AsSpan(), colMap, stringPool));
+                    break;
 
-            ReadRowsReflection(headerLine, reader, result, stringPool);
+                case RowParser<T>.Reflection:
+                    ReadRowsReflection(headerLine, reader, result, stringPool);
+                    break;
+            }
         }
 
         private static int[] BuildColumnMap(string headerLine, ResolveMemberDelegate resolveMember)
