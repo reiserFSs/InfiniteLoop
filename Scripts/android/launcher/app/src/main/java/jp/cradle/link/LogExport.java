@@ -176,7 +176,23 @@ final class LogExport {
         out.write(bytes, 0, bytes.length);
     }
 
-    private static final class Document {
+    static Map<String, Document> documents(ContentResolver resolver, Uri folder) {
+        Map<String, Document> documents = list(resolver, folder);
+        if (!hasAny(documents)) {
+            Document nested = documents.get("InfiniteLoop");
+            if (nested != null && nested.directory) documents = list(resolver, folder, nested.id);
+        }
+        return documents;
+    }
+
+    static byte[] read(ContentResolver resolver, Uri folder, Document document, int max) throws java.io.IOException {
+        try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, document.id))) {
+            if (in == null) throw new java.io.IOException("Could not open the log");
+            return tail(in, max);
+        }
+    }
+
+    static final class Document {
         final String id;
         final long modified;
         final boolean directory;
