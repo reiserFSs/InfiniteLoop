@@ -1,11 +1,8 @@
 use crate::globals::{
-    send_callback, AGREEMENT_CSTRING, AGREEMENT_DATA, CALLBACK, CONFIG_CSTRING,
-    DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH, SDK_CONFIG, SDK_INITIALIZED, SDK_INIT_FLAG_1,
-    SDK_INIT_FLAG_2,
+    send_callback, SdkAssets, CALLBACK, DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH, SDK_ASSETS,
 };
-use std::ffi::{c_char, CString};
+use std::ffi::c_char;
 use std::os::raw::c_void;
-use std::sync::atomic::Ordering;
 #[allow(unused_imports)]
 use windows::Win32::System::Console::{AllocConsole, FreeConsole};
 
@@ -49,13 +46,12 @@ pub extern "C" fn kurosdk_initSdk() {
     println!("[KRSDK] *** kurosdk_initSdk called ***");
 
     std::thread::spawn(|| {
-        *AGREEMENT_DATA.lock().unwrap() =
-            Some(local_asset(include_str!("../../assets/agreement.json")));
-        *SDK_CONFIG.lock().unwrap() = Some(local_asset(include_str!("../../assets/conf.json")));
-
-        SDK_INITIALIZED.store(true, Ordering::SeqCst);
-        SDK_INIT_FLAG_1.store(true, Ordering::SeqCst);
-        SDK_INIT_FLAG_2.store(true, Ordering::SeqCst);
+        let _ = SDK_ASSETS.get_or_init(|| {
+            SdkAssets::new(
+                local_asset(include_str!("../../assets/agreement.json")),
+                local_asset(include_str!("../../assets/conf.json")),
+            )
+        });
 
         send_callback("INIT_SDK_FINISHED", "");
         println!("[KRSDK] Init complete - login should be available");
@@ -137,26 +133,18 @@ pub extern "C" fn kr_sdk_null_initialize() -> u32 {
 pub extern "C" fn kurosdk_getAgreementData() -> *const c_char {
     println!("[KRSDK] *** kurosdk_getAgreementData called ***");
 
-    if let Some(data) = AGREEMENT_DATA.lock().unwrap().as_ref() {
-        let cstring = CString::new(data.as_str()).unwrap();
-        let ptr = cstring.as_ptr();
-        *AGREEMENT_CSTRING.lock().unwrap() = Some(cstring);
-        ptr
-    } else {
-        std::ptr::null()
-    }
+    SDK_ASSETS
+        .get()
+        .map(SdkAssets::agreement_ptr)
+        .unwrap_or(std::ptr::null())
 }
 
 #[no_mangle]
 pub extern "C" fn kurosdk_getSdkConfig() -> *const c_char {
     println!("[KRSDK] *** kurosdk_getSdkConfig called ***");
 
-    if let Some(data) = SDK_CONFIG.lock().unwrap().as_ref() {
-        let cstring = CString::new(data.as_str()).unwrap();
-        let ptr = cstring.as_ptr();
-        *CONFIG_CSTRING.lock().unwrap() = Some(cstring);
-        ptr
-    } else {
-        std::ptr::null()
-    }
+    SDK_ASSETS
+        .get()
+        .map(SdkAssets::config_ptr)
+        .unwrap_or(std::ptr::null())
 }
