@@ -1014,9 +1014,9 @@ local function buildComposerTab(self)
         local btnGo, btnTxt = actionButton(
             diffRect,
             isSelected and ("● " .. chosen.name) or chosen.name,
-            200, 62,
+            200, 50,
             isSelected and chosen.color or COLOR_MUTED,
-            26,
+            25,
             function()
                 applyDifficultyToEncounter(chosen)
                 refreshDifficultyVisuals()
@@ -1024,16 +1024,19 @@ local function buildComposerTab(self)
                 showToast(string.format("Difficulty: %s (%s)", chosen.name, chosen.shortDesc), false)
             end
         )
-        layoutElement(btnGo, 180, 62, 1)
+        layoutElement(btnGo, 180, 50, 1)
         diffButtons[#diffButtons + 1] = {diff = chosen, go = btnGo, txt = btnTxt}
     end
 
+    state.activeWave = state.activeWave or 1
+    local renderMatches
+
     -- Card 2: Your Encounter
     local encounterCard, encounterSubText = addCard(self.Content, "EncounterCard", "Your Encounter",
-        "Add bosses below to build your fight.")
+        "Click a wave to select it, then pick bosses below.")
 
     local encounterBody, encounterBodyRect = object("EncounterBody", encounterCard)
-    group(encounterBody, true, 6, 28, 12, 28, 8).childForceExpandWidth = true
+    group(encounterBody, true, 5, 28, 8, 28, 6).childForceExpandWidth = true
 
     renderEncounter = function()
         clearChildren(encounterBodyRect)
@@ -1041,10 +1044,10 @@ local function buildComposerTab(self)
         local currentDiff = getDifficulty()
         if encounterSubText and not XTool.UObjIsNil(encounterSubText) then
             if totalEnemies == 0 then
-                encounterSubText.text = "No bosses added yet — click + W1, + W2, or + W3 below."
+                encounterSubText.text = string.format("Wave %d selected — click a wave or pick bosses below.", state.activeWave)
             else
-                encounterSubText.text = string.format("%d wave(s), %d boss(es) ready (%s) — click FIGHT to battle!",
-                    activeWaves, totalEnemies, currentDiff.name)
+                encounterSubText.text = string.format("%d wave(s), %d boss(es) ready (%s) — Wave %d selected.",
+                    activeWaves, totalEnemies, currentDiff.name, state.activeWave)
             end
         end
 
@@ -1052,28 +1055,44 @@ local function buildComposerTab(self)
             local wave = state.waves[w]
             local waveCount = waveEnemyCount(wave)
             local summary = formatWaveSummary(wave)
+            local isActiveWave = (state.activeWave == w)
 
             local wBox, wRect = object("WaveBox" .. w, encounterBodyRect)
-            wBox:AddComponent(typeof(UI.Image)).color = U.Color(0.94, 0.94, 0.95, 1)
-            group(wBox, true, 6, 16, 10, 16, 10).childForceExpandWidth = true
+            local wBg = wBox:AddComponent(typeof(UI.Image))
+            wBg.color = isActiveWave and U.Color(0.86, 0.91, 0.98, 1) or U.Color(0.94, 0.94, 0.95, 1)
+            local wBtn = wBox:AddComponent(typeof(UI.Button))
+            wBtn.targetGraphic = wBg
+            local waveTarget = w
+            wBtn.onClick:AddListener(function()
+                state.activeWave = waveTarget
+                renderEncounter()
+                if renderMatches then renderMatches(state.bossSearch or "") end
+                if self.ScrollRect and not XTool.UObjIsNil(self.ScrollRect) then
+                    self.ScrollRect.verticalNormalizedPosition = 0
+                end
+            end)
+            group(wBox, true, 4, 16, 8, 16, 8).childForceExpandWidth = true
 
+            local prefix = isActiveWave and "▶ " or ""
             if not summary then
-                words(wRect, string.format("Wave %d:  <color=#666666>Empty</color>", w), 24, U.Color(0.25, 0.25, 0.25, 1))
+                words(wRect,
+                    string.format("%sWave %d:  <color=#666666>Empty — click to add bosses</color>", prefix, w),
+                    23, isActiveWave and U.Color(0.08, 0.25, 0.52, 1) or U.Color(0.25, 0.25, 0.25, 1))
             else
                 words(wRect,
-                    string.format("Wave %d <color=#555555>(%d/%d)</color>:  %s", w, waveCount, MAX_WAVE_ENEMIES, summary),
-                    24, U.Color(0.08, 0.08, 0.08, 1))
+                    string.format("%sWave %d <color=#555555>(%d/%d)</color>:  %s", prefix, w, waveCount, MAX_WAVE_ENEMIES, summary),
+                    23, isActiveWave and U.Color(0.06, 0.20, 0.45, 1) or U.Color(0.08, 0.08, 0.08, 1))
 
                 for idx, entry in ipairs(wave) do
                     local eRow, eRect = object("EntryRow", wRect)
                     group(eRow, false, 12, 12, 2).childAlignment = U.TextAnchor.MiddleLeft
                     local label = words(eRect,
                         string.format("• %s  x%d", resolveNpcName(entry.npcId), entry.count or 1),
-                        22, U.Color(0.18, 0.18, 0.18, 1))
+                        21, U.Color(0.18, 0.18, 0.18, 1))
                     layoutElement(label.gameObject, 300, nil, 1)
 
                     local waveIndex, entryIndex = w, idx
-                    actionButton(eRect, "×", 56, 44, COLOR_DANGER, 26, function()
+                    actionButton(eRect, "×", 52, 38, COLOR_DANGER, 24, function()
                         table.remove(state.waves[waveIndex], entryIndex)
                         renderEncounter()
                     end)
@@ -1087,15 +1106,15 @@ local function buildComposerTab(self)
 
     addRule(encounterCard)
     local actionRow, actionRect = object("EncounterActions", encounterCard)
-    group(actionRow, false, 16, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
+    group(actionRow, false, 16, 28, 10).childAlignment = U.TextAnchor.MiddleLeft
 
-    actionButton(actionRect, "Clear", 140, 66, COLOR_MUTED, 25, function()
+    actionButton(actionRect, "Clear", 130, 54, COLOR_MUTED, 24, function()
         state.waves = {{}, {}, {}}
         renderEncounter()
         showToast("Cleared encounter.", false)
     end)
 
-    actionButton(actionRect, "Copy Code", 190, 66, COLOR_PRIMARY, 25, function()
+    actionButton(actionRect, "Copy Code", 180, 54, COLOR_PRIMARY, 24, function()
         local code, err = formatShareCode()
         if not code then
             showReply(err, true)
@@ -1110,19 +1129,19 @@ local function buildComposerTab(self)
 
     layoutElement(object("Spacer", actionRect), 0, 0, 1)
 
-    actionButton(actionRect, "FIGHT", 220, 66, COLOR_FIGHT, 28, function()
+    actionButton(actionRect, "FIGHT", 210, 54, COLOR_FIGHT, 26, function()
         launchCurrentEncounter()
     end)
 
-    -- Card 3: Add Bosses (1-click + W1 / + W2 / + W3)
+    -- Card 3: Add Bosses (click row for active wave, or + W1 / + W2 / + W3)
     local bossCard = addCard(self.Content, "AddBossesCard", "Add Bosses",
-        "Click + W1, + W2, or + W3 to add a boss directly to a wave.")
+        "Click any boss to add to the selected wave, or pick + W1 / + W2 / + W3.")
 
     local searchRow, searchRect = object("BossSearchRow", bossCard)
-    group(searchRow, false, 16, 28, 14).childForceExpandWidth = true
+    group(searchRow, false, 16, 28, 10).childForceExpandWidth = true
 
     local matchesGo, matchesRect = object("BossMatches", bossCard)
-    group(matchesGo, true, 8, 28, 0, 28, 18).childForceExpandWidth = true
+    group(matchesGo, true, 6, 28, 0, 28, 14).childForceExpandWidth = true
 
     local function addBossToWave(entry, waveIdx)
         local currentCount = waveEnemyCount(state.waves[waveIdx])
@@ -1143,11 +1162,12 @@ local function buildComposerTab(self)
         if not merged then
             table.insert(state.waves[waveIdx], {npcId = entry.npcId, level = lv, hp = hp, count = 1})
         end
+        state.activeWave = waveIdx
         renderEncounter()
         showToast(string.format("Added %s to Wave %d.", entry.name, waveIdx), false)
     end
 
-    local function renderMatches(query)
+    renderMatches = function(query)
         clearChildren(matchesRect)
         local found = searchCatalog(query)
         if #found == 0 then
@@ -1157,19 +1177,26 @@ local function buildComposerTab(self)
             words(emptyRect, "No matching bosses found.", 24, U.Color(0.35, 0.35, 0.35, 1))
         else
             for _, entry in ipairs(found) do
+                local chosen = entry
                 local rowGo, rowRect = object("BossRow", matchesRect)
-                rowGo:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.94, 1)
-                group(rowGo, false, 10, 16, 8, 12, 8).childAlignment = U.TextAnchor.MiddleLeft
+                local rowBg = rowGo:AddComponent(typeof(UI.Image))
+                rowBg.color = U.Color(0.93, 0.93, 0.94, 1)
+                local rowBtn = rowGo:AddComponent(typeof(UI.Button))
+                rowBtn.targetGraphic = rowBg
+                rowBtn.onClick:AddListener(function()
+                    addBossToWave(chosen, state.activeWave or 1)
+                end)
+                group(rowGo, false, 10, 16, 6, 12, 6).childAlignment = U.TextAnchor.MiddleLeft
 
                 local tag = entry.isBoss and "  <color=#8A1212>[BOSS]</color>"
                     or (entry.label ~= "" and ("  <color=#555555>[" .. entry.label .. "]</color>") or "")
-                local nameText = words(rowRect, entry.name .. tag, 25, U.Color(0.08, 0.08, 0.08, 1))
+                local nameText = words(rowRect, entry.name .. tag, 24, U.Color(0.08, 0.08, 0.08, 1))
                 layoutElement(nameText.gameObject, 320, nil, 1)
 
-                local chosen = entry
-                actionButton(rowRect, "+ W1", 104, 52, COLOR_DARK, 23, function() addBossToWave(chosen, 1) end)
-                actionButton(rowRect, "+ W2", 104, 52, COLOR_DARK, 23, function() addBossToWave(chosen, 2) end)
-                actionButton(rowRect, "+ W3", 104, 52, COLOR_DARK, 23, function() addBossToWave(chosen, 3) end)
+                local aw = state.activeWave or 1
+                actionButton(rowRect, "+ W1", 96, 46, aw == 1 and COLOR_PRIMARY or COLOR_DARK, 22, function() addBossToWave(chosen, 1) end)
+                actionButton(rowRect, "+ W2", 96, 46, aw == 2 and COLOR_PRIMARY or COLOR_DARK, 22, function() addBossToWave(chosen, 2) end)
+                actionButton(rowRect, "+ W3", 96, 46, aw == 3 and COLOR_PRIMARY or COLOR_DARK, 22, function() addBossToWave(chosen, 3) end)
             end
         end
         UI.LayoutRebuilder.ForceRebuildLayoutImmediate(self.Content)
