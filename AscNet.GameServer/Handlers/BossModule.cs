@@ -1869,7 +1869,7 @@ namespace AscNet.GameServer.Handlers
                 }
                 catch (Exception reloadException)
                 {
-                    session.stage = null!;
+                    session.AbortAfterUnresolvedWrite();
                     throw new AggregateException(
                         "Boss Single Stage save failed and durable state could not be reloaded.",
                         saveException,

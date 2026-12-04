@@ -13,17 +13,24 @@ namespace AscNet.GameServer;
 
 public static class GuildDormRoomWorld
 {
+    private abstract record PresenceActivity
+    {
+        private PresenceActivity() { }
+        public sealed record Idle : PresenceActivity
+        {
+            public static readonly Idle Instance = new();
+        }
+        public sealed record Furniture(int Id, long StartedAt, long Tick) : PresenceActivity;
+        public sealed record Npc(int Id, long StartedAt, long Tick) : PresenceActivity;
+        public sealed record Action(int Id, long EndsAt) : PresenceActivity;
+    }
+
     private sealed class Presence
     {
         public required GuildDormConnection Connection;
         public required GuildDormPlayerData Data;
-        public int FurnitureId;
-        public int NpcId;
-        public int ActionId = -1;
-        public long ActionEnds;
+        public PresenceActivity Activity = PresenceActivity.Idle.Instance;
         public long NextAction;
-        public long InteractionStarted;
-        public long InteractionStartedTick;
         public long? InteractionEndedTick;
         public long LastNote;
         public bool Joined;
@@ -130,7 +137,7 @@ public static class GuildDormRoomWorld
             lock (Gate)
             {
                 Presence player = PresenceFor(connection, out _);
-                Require(player.FurnitureId == 0 && player.NpcId == 0 && player.ActionId == -1, 20173019);
+                Require(player.Activity is PresenceActivity.Idle, 20173019);
             }
             GuildModule.Commit(connection.Actor, GuildModule.RequireMembership(connection.Actor), mutation =>
             {
@@ -172,13 +179,13 @@ public static class GuildDormRoomWorld
             lock (Gate)
             {
                 Presence player = PresenceFor(connection, out RoomState room);
-                Require(player.FurnitureId == 0 && player.NpcId == 0, 20173019);
+                Require(player.Activity is PresenceActivity.Idle or PresenceActivity.Action, 20173019);
                 switch (name)
                 {
                     case nameof(GuildDormSyncPlayerStateMessage):
                         GuildDormSyncPlayerStateMessage state = MessagePackSerializer.Deserialize<GuildDormSyncPlayerStateMessage>(content, Packet.InboundOptions);
                         Require(Finite(state.Position) && state.State is >= 0 and <= 2, 20173007);
-                        if (player.ActionId != -1) StopAction(room, player);
+                        if (player.Activity is PresenceActivity.Action) StopAction(room, player);
                         player.Data.Position = state.Position!;
                         player.Data.State = state.State;
                         Send(room, new NotifyGuildDormSyncEntities { PlayerDatas = new() { Delta(player.Data) } });
@@ -187,10 +194,10 @@ public static class GuildDormRoomWorld
                         int actionId = MessagePackSerializer.Deserialize<GuildDormPlayActionMessage>(content, Packet.InboundOptions).ActionId;
                         if (actionId == -1) { StopAction(room, player); break; }
                         GuildDormPlayActionTable? action = Rows<GuildDormPlayActionTable>().FirstOrDefault(row => row.Id == actionId);
-                        Require(action is not null && Environment.TickCount64 >= player.NextAction, 20173005);
-                        player.ActionId = actionId;
-                        player.ActionEnds = Environment.TickCount64 + checked((long)(action!.Duration * 1000));
-                        player.NextAction = Environment.TickCount64 + checked((long)(action.CoolDown * 1000));
+                        long nowTick = Environment.TickCount64;
+                        Require(action is not null && nowTick >= player.NextAction, 20173005);
+                        player.Activity = new PresenceActivity.Action(actionId, nowTick + checked((long)(action!.Duration * 1000)));
+                        player.NextAction = nowTick + checked((long)(action.CoolDown * 1000));
                         Send(room, new NotifyGuildDormPlayAction { PlayerId = player.Data.PlayerId, ActionId = actionId });
                         break;
                     default: throw new ServerCodeException("Unsupported guild dorm message", 20173007);
@@ -252,10 +259,12 @@ public static class GuildDormRoomWorld
         lock (Gate)
         {
             Presence player = PresenceFor(connection!, out _);
-            Require(player.FurnitureId > 0 && FurnitureConfig(player.FurnitureId).IsGetReward == 1, 20173513);
-            if (state.LastInteractRewardAt >= player.InteractionStarted) return;
+            if (player.Activity is not PresenceActivity.Furniture activeFurniture)
+                throw new ServerCodeException("Guild dorm room request rejected", 20173513);
+            Require(FurnitureConfig(activeFurniture.Id).IsGetReward == 1, 20173513);
+            if (state.LastInteractRewardAt >= activeFurniture.StartedAt) return;
             state.DailyInteractEarnedTimes = checked(state.DailyInteractEarnedTimes + 1);
-            state.LastInteractRewardAt = player.InteractionStarted;
+            state.LastInteractRewardAt = activeFurniture.StartedAt;
         }
     }
 
@@ -304,37 +313,36 @@ public static class GuildDormRoomWorld
     }
     private static void StopAction(RoomState room, Presence player)
     {
-        player.ActionId = -1;
-        player.ActionEnds = 0;
+        player.Activity = PresenceActivity.Idle.Instance;
         Send(room, new NotifyGuildDormPlayAction { PlayerId = player.Data.PlayerId, ActionId = -1 });
     }
     private static void InteractFurniture(RoomState room, Presence player, int id)
     {
         if (id == -1)
         {
-            Require(player.FurnitureId != 0, 20173006);
-            EndFurniture(room, player);
+            if (player.Activity is not PresenceActivity.Furniture activeFurniture)
+                throw new ServerCodeException("Guild dorm room request rejected", 20173006);
+            EndFurniture(room, player, activeFurniture.Id);
             return;
         }
         Require(room.Furniture.TryGetValue(id, out GuildDormFurnitureData? furniture) && FurnitureConfig(id).InteractPos > 0, 20173006);
         Require(furniture!.PlayerId == 0, 20173018);
-        Require(player.FurnitureId == 0 && player.NpcId == 0, 20173019);
+        Require(player.Activity is PresenceActivity.Idle or PresenceActivity.Action, 20173019);
         // XGuildDormRole:GetIsOverLastEndInteractTime gates a new interaction, not reward collection.
         Require(player.InteractionEndedTick is not long ended || Environment.TickCount64 - ended >= GuildDormModule.Config.InteractIntervalTime * 1000L, 20173019);
-        if (player.ActionId != -1) StopAction(room, player);
-        player.FurnitureId = id;
-        player.InteractionStarted = Now;
-        player.InteractionStartedTick = Environment.TickCount64;
+        if (player.Activity is PresenceActivity.Action) StopAction(room, player);
+        long startedAt = Now;
+        player.Activity = new PresenceActivity.Furniture(id, startedAt, Environment.TickCount64);
         furniture.PlayerId = player.Data.PlayerId;
-        furniture.LastInteractTime = Now;
+        furniture.LastInteractTime = startedAt;
         Send(room, new NotifyGuildDormSyncFurniture { FurnitureDatas = new() { furniture } });
     }
-    private static void EndFurniture(RoomState room, Presence player)
+    private static void EndFurniture(RoomState room, Presence player, int furnitureId)
     {
-        GuildDormFurnitureData furniture = room.Furniture[player.FurnitureId];
+        GuildDormFurnitureData furniture = room.Furniture[furnitureId];
         furniture.PlayerId = 0;
         furniture.LastInteractTime = Now;
-        player.FurnitureId = 0;
+        player.Activity = PresenceActivity.Idle.Instance;
         player.InteractionEndedTick = Environment.TickCount64;
         Send(room, new NotifyGuildDormSyncFurniture { FurnitureDatas = new() { furniture } });
     }
@@ -343,30 +351,30 @@ public static class GuildDormRoomWorld
         // XUiGuildDormMovie sends 0 on dialogue close; -1 is furniture-only.
         if (id == 0)
         {
-            Require(player.NpcId != 0, 20173026);
-            EndNpc(room, player);
+            if (player.Activity is not PresenceActivity.Npc activeNpc)
+                throw new ServerCodeException("Guild dorm room request rejected", 20173026);
+            EndNpc(room, player, activeNpc.Id);
             return;
         }
         Require(room.Npcs.TryGetValue(id, out Npc? npc), 20173026);
         Require(npc!.Data.State != GuildDormNpcState.Static, 20173027);
         Require(npc.Data.PlayerId == 0, 20173028);
-        Require(player.FurnitureId == 0 && player.NpcId == 0, 20173019);
+        Require(player.Activity is PresenceActivity.Idle or PresenceActivity.Action, 20173019);
         Require(player.InteractionEndedTick is not long ended || Environment.TickCount64 - ended >= GuildDormModule.Config.InteractIntervalTime * 1000L, 20173019);
         Require(Now - npc.Data.LastInteractTime >= npc.Config.InteractCdTime, 20173027);
-        if (player.ActionId != -1) StopAction(room, player);
-        player.NpcId = id;
-        player.InteractionStarted = Now;
-        player.InteractionStartedTick = Environment.TickCount64;
+        if (player.Activity is PresenceActivity.Action) StopAction(room, player);
+        long startedAt = Now;
+        player.Activity = new PresenceActivity.Npc(id, startedAt, Environment.TickCount64);
         npc.Data.PlayerId = player.Data.PlayerId;
-        npc.Data.LastInteractTime = Now;
+        npc.Data.LastInteractTime = startedAt;
         npc.BeforeInteract = npc.Data.State;
         npc.PausedAt = Environment.TickCount64;
         npc.Data.State = GuildDormNpcState.Interact;
         Send(room, new NotifyGuildDormSyncEntities { NpcDatas = new() { Delta(npc.Data) } });
     }
-    private static void EndNpc(RoomState room, Presence player)
+    private static void EndNpc(RoomState room, Presence player, int npcId)
     {
-        if (room.Npcs.TryGetValue(player.NpcId, out Npc? npc))
+        if (room.Npcs.TryGetValue(npcId, out Npc? npc))
         {
             npc.Data.PlayerId = 0;
             npc.Data.LastInteractTime = Now;
@@ -374,13 +382,14 @@ public static class GuildDormRoomWorld
             if (npc.Data.State == GuildDormNpcState.Idle) npc.IdleUntil += Environment.TickCount64 - npc.PausedAt;
             Send(room, new NotifyGuildDormSyncEntities { NpcDatas = new() { Delta(npc.Data) } });
         }
-        player.NpcId = 0;
+        player.Activity = PresenceActivity.Idle.Instance;
         player.InteractionEndedTick = Environment.TickCount64;
     }
     private static void PlayNote(RoomState room, Presence player, int note)
     {
-        Require(player.FurnitureId > 0, 20173029);
-        GuildDormFurnitureTable furniture = FurnitureConfig(player.FurnitureId);
+        if (player.Activity is not PresenceActivity.Furniture activeFurniture)
+            throw new ServerCodeException("Guild dorm room request rejected", 20173029);
+        GuildDormFurnitureTable furniture = FurnitureConfig(activeFurniture.Id);
         Require(furniture.FurnitureType == 6 && NoteMasks.Value.TryGetValue(furniture.Id, out int mask) && note > 0 && (note & ~mask) == 0, 20173029);
         // Local abuse limit: at most one chord per 10ms; the wire contains a simultaneous-key bitmask.
         Require(Environment.TickCount64 - player.LastNote >= 10, 20173030);
@@ -389,8 +398,15 @@ public static class GuildDormRoomWorld
     }
     private static void Release(RoomState room, Presence player)
     {
-        if (player.FurnitureId != 0) EndFurniture(room, player);
-        if (player.NpcId != 0) EndNpc(room, player);
+        switch (player.Activity)
+        {
+            case PresenceActivity.Furniture furniture:
+                EndFurniture(room, player, furniture.Id);
+                break;
+            case PresenceActivity.Npc npc:
+                EndNpc(room, player, npc.Id);
+                break;
+        }
     }
 
     private static bool InTime(int? timeId, DateTimeOffset now) => timeId is null or 0 || timeId > 0 && ActivityScheduleService.IsOpen(timeId.Value, now);
@@ -537,10 +553,19 @@ public static class GuildDormRoomWorld
                 {
                     foreach (Presence player in room.Players.Values)
                     {
-                        if (player.ActionId != -1 && now >= player.ActionEnds) StopAction(room, player);
-                        if (player.FurnitureId != 0 && now - player.InteractionStartedTick >= GuildDormModule.Config.MaxInteractIntervalTime * 1000L) EndFurniture(room, player);
-                        if (player.NpcId != 0 && room.Npcs.TryGetValue(player.NpcId, out Npc? npc)
-                            && now - player.InteractionStartedTick >= npc.Config.InteractMaxTime * 1000L) EndNpc(room, player);
+                        switch (player.Activity)
+                        {
+                            case PresenceActivity.Action action when now >= action.EndsAt:
+                                StopAction(room, player);
+                                break;
+                            case PresenceActivity.Furniture furniture when now - furniture.Tick >= GuildDormModule.Config.MaxInteractIntervalTime * 1000L:
+                                EndFurniture(room, player, furniture.Id);
+                                break;
+                            case PresenceActivity.Npc npcActivity when room.Npcs.TryGetValue(npcActivity.Id, out Npc? npc)
+                                && now - npcActivity.Tick >= npc.Config.InteractMaxTime * 1000L:
+                                EndNpc(room, player, npcActivity.Id);
+                                break;
+                        }
                     }
                     if (utc.ToUnixTimeSeconds() >= room.NextRefresh)
                         RefreshNpcs(room, Rows<GuildDormRoomThemeTable>().First(theme => theme.Id == room.Data.ThemeId), utc, true);

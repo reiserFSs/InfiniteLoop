@@ -15303,12 +15303,14 @@ namespace AscNet.Test
             {
                 const long playerId = 99_302;
                 AscNet.Common.Database.Player player = CreateDrawCompatibilityPlayer(playerId);
+                AscNet.Common.Database.Character character = CreateDrawCompatibilityCharacter(playerId);
+                AscNet.Common.Database.Inventory inventory = CreateDrawCompatibilityInventory(playerId, []);
                 using LoopbackSessionHarness harness = new(
-                    CreateDrawCompatibilityCharacter(playerId),
+                    character,
                     player,
-                    CreateDrawCompatibilityInventory(playerId, []),
-                    "chat-deferred-compat-test");
-                harness.Session.player = null!;
+                    inventory,
+                    "chat-deferred-compat-test",
+                    authenticate: false);
 
                 const int enterWorldChatPacketId = 15_101;
                 InvokeRegisteredRequestHandler(
@@ -15325,7 +15327,7 @@ namespace AscNet.Test
                 if (harness.TryReadAvailablePacket("deferred pre-login chat unexpected packet", out Packet unexpectedPacket))
                     throw new InvalidDataException($"Deferred pre-login chat: expected no packets before login flush, got {unexpectedPacket.Type}.");
 
-                harness.Session.player = player;
+                harness.Session.Authenticate(player, character, CreateLoginAccountCompatibilityStage(playerId), inventory);
                 Type chatModule = RequiredAscNetGameServerType("AscNet.GameServer.Handlers.ChatModule");
                 MethodInfo flushPendingLoginChat = RequiredMethod(chatModule, "FlushPendingLoginChat", BindingFlags.Static | BindingFlags.Public, [typeof(Session)]);
                 flushPendingLoginChat.Invoke(null, [harness.Session]);
@@ -27510,7 +27512,8 @@ namespace AscNet.Test
                 AscNet.Common.Database.Player? player = null,
                 AscNet.Common.Database.Inventory? inventory = null,
                 string sessionId = "equip-put-on-test",
-                bool startClientLoop = true)
+                bool startClientLoop = true,
+                bool authenticate = true)
             {
                 listener = new TcpListener(IPAddress.Loopback, port: 0);
                 listener.Start();
@@ -27524,13 +27527,15 @@ namespace AscNet.Test
 
                 sessionSide = listener.AcceptTcpClient();
                 sessionSide.NoDelay = true;
-                Session = new Session(sessionId, sessionSide)
+                Session = new Session(sessionId, sessionSide);
+                if (authenticate)
                 {
-                    character = character,
-                    player = player ?? CreateDrawCompatibilityPlayer(character.Uid),
-                    stage = CreateLoginAccountCompatibilityStage(character.Uid),
-                    inventory = inventory ?? CreateDrawCompatibilityInventory(character.Uid, [])
-                };
+                    Session.Authenticate(
+                        player ?? CreateDrawCompatibilityPlayer(character.Uid),
+                        character,
+                        CreateLoginAccountCompatibilityStage(character.Uid),
+                        inventory ?? CreateDrawCompatibilityInventory(character.Uid, []));
+                }
                 if (startClientLoop)
                     Session.Start();
             }

@@ -402,8 +402,8 @@ internal partial class Program
             harness.Session.PendingBossInshotFight = new PendingBossInshotFight
             {
                 ActivityId = activity.Id,
+                Kind = BossInshotFightKind.Normal.Instance,
                 StageId = (uint)activity.TeachStageId,
-                IsTower = false,
                 CharacterId = 1_021_001
             };
 

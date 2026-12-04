@@ -194,11 +194,11 @@ internal partial class Program
             settleHarness.Session.PendingBossInshotFight = new PendingBossInshotFight
             {
                 ActivityId = active.Id,
+                Kind = BossInshotFightKind.Normal.Instance,
                 StageId = checked((uint)ordinaryStage.StageId),
                 FightId = fightId,
                 CharacterConfigId = configId,
-                CharacterId = characterId,
-                IsTower = false
+                CharacterId = characterId
             };
             object?[] scoreSettleArgs =
             [
@@ -237,11 +237,11 @@ internal partial class Program
         settleHarness.Session.PendingBossInshotFight = new PendingBossInshotFight
         {
             ActivityId = active.Id,
+            Kind = BossInshotFightKind.Normal.Instance,
             StageId = checked((uint)ordinaryStage.StageId),
             FightId = malformedFightId,
             CharacterConfigId = malformedConfigId,
-            CharacterId = malformedCharacterId,
-            IsTower = false
+            CharacterId = malformedCharacterId
         };
         byte[] beforeMalformed = settlePlayer.BossInshot.ToBson();
         object?[] malformedArgs =
@@ -311,11 +311,11 @@ internal partial class Program
         settleHarness.Session.PendingBossInshotFight = new PendingBossInshotFight
         {
             ActivityId = active.Id,
+            Kind = BossInshotFightKind.Normal.Instance,
             StageId = checked((uint)ordinaryStage.StageId),
             FightId = persistenceFailureFightId,
             CharacterConfigId = malformedConfigId,
-            CharacterId = malformedCharacterId,
-            IsTower = false
+            CharacterId = malformedCharacterId
         };
         Dictionary<int, int> improvedScoreRecords = new() { [scoreRow.Id] = 2 };
         byte[] beforePersistenceFailure = settlePlayer.BossInshot!.ToBson();

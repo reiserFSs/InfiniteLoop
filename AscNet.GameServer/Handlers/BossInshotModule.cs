@@ -813,12 +813,13 @@ internal static class BossInshotModule
         session.PendingBossInshotFight = new PendingBossInshotFight
         {
             ActivityId = context.Activity.Id,
-            TowerId = context.TowerId,
+            Kind = context.TowerId is int towerId
+                ? new BossInshotFightKind.Tower(towerId)
+                : BossInshotFightKind.Normal.Instance,
             StageId = request.StageId,
             FightId = response.FightData.FightId,
             CharacterConfigId = context.CharacterConfigId,
-            CharacterId = context.CharacterId,
-            IsTower = context.IsTower
+            CharacterId = context.CharacterId
         };
         return true;
     }
@@ -880,12 +881,12 @@ internal static class BossInshotModule
             return true;
         }
 
-        bool isNew = pending.PersistedSettlementScore == score
-            && pending.PersistedSettlementWasNewRecord;
-        if (pending.IsTower)
+        bool isNew = pending.Settlement is BossInshotSettlement.Settled settled
+            && settled.Score == score
+            && settled.WasNewRecord;
+        if (pending.Kind is BossInshotFightKind.Tower { TowerId: int towerId })
         {
-            if (pending.TowerId is not int towerId
-                || !Towers.Value.TryGetValue(towerId, out BossInshotTowerTable? config)
+            if (!Towers.Value.TryGetValue(towerId, out BossInshotTowerTable? config)
                 || !TowerStages.Value.TryGetValue(stageId, out BossInshotTowerStageTable? stage)
                 || !config.Stages.Contains(stageId))
             {
@@ -1004,8 +1005,7 @@ internal static class BossInshotModule
         try
         {
             session.player.Save();
-            pending.PersistedSettlementScore = score;
-            pending.PersistedSettlementWasNewRecord = isNew;
+            pending.Settlement = new BossInshotSettlement.Settled(score, isNew);
         }
         catch (Exception exception)
         {

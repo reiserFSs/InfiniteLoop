@@ -187,8 +187,7 @@ namespace AscNet.GameServer.Handlers
         public static void HandshakeRequestHandler(Session session, Packet.Request packet)
         {
             HandshakeRequest request = packet.Deserialize<HandshakeRequest>();
-            session.ClientDocumentVersion = request.DocumentVersion;
-            session.ClientApplicationVersion = request.ApplicationVersion;
+            session.MarkHandshaken(request.DocumentVersion, request.ApplicationVersion);
             // TODO: make this somehow universal, look into better architecture to handle packets
             // and automatically log their deserialized form
 
@@ -263,12 +262,11 @@ namespace AscNet.GameServer.Handlers
                 if (player.SimulatedBattlefield.BossRankPlatform != request.LoginPlatform)
                     player.SimulatedBattlefield.BossRankPlatform = request.LoginPlatform;
 
-                session.player = player;
                 session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
-                (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
-                player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet());
+                (Character character, Stage stage, Inventory inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
+                player.NormalizeEquipReferences(character.Equips.Select(equip => equip.Id).ToHashSet());
+                session.Authenticate(player, character, stage, inventory, guildIdentityReady: false);
 
-                session.GuildIdentityReady = false;
                 // BeginLogin performs a checked save, persisting the login header updates above as well.
                 GuildModule.BeginLogin(session);
 
@@ -368,21 +366,20 @@ namespace AscNet.GameServer.Handlers
                 }
 
                 session.log.Debug("Player is reconnecting...");
-                if (session.player is null
-                    || session.character is null
-                    || session.stage is null
-                    || session.inventory is null
-                    || previousSession is not null)
+                if (!session.IsAuthenticated || previousSession is not null)
                 {
                     session.log.Debug("Reassigning player props...");
-                    (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
-                    if (player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet()))
+                    (Character character, Stage stage, Inventory inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
+                    if (player.NormalizeEquipReferences(character.Equips.Select(equip => equip.Id).ToHashSet()))
                         player.Save();
+                    if (!session.IsAuthenticated)
+                        session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
+                    session.Authenticate(player, character, stage, inventory);
                 }
-
-                if (session.player is null)
-                    session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
-                session.player = player;
+                else
+                {
+                    session.player = player;
+                }
                 session.ContinuePushSequenceFrom(request.LastMsgSeqNo);
                 session.SendResponse(new ReconnectResponse
                 {
