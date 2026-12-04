@@ -34,6 +34,13 @@ fetch() {
     curl --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 3 --retry-all-errors -fsSL -o "$2" "$base/$1"
 }
 
+# A half-upgraded Termux can leave curl unable to start ("CANNOT LINK EXECUTABLE ... libcurl.so"): upgrade its packages once.
+if ! curl --version >/dev/null 2>&1; then
+    note 'Repairing Termux packages'
+    DEBIAN_FRONTEND=noninteractive pkg upgrade -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef || true
+    curl --version >/dev/null 2>&1 || die 'curl does not work. Open Termux and run: pkg upgrade -y'
+fi
+
 note 'Checking release'
 fetch SHA256SUMS "$work/SHA256SUMS"
 # pack.ps1 writes SHA256SUMS on Windows with CRLF line ends: drop the CR or no file name would match.

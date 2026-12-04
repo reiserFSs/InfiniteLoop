@@ -87,4 +87,5 @@
     <string name="err_update_packages">サーバーの部品のインストールに失敗しました。インターネット接続を確認して、もう一度お試しください。</string>
     <string name="err_run_install">サーバーがまだインストールされていません。先にセットアップの手順を進めてください。</string>
     <string name="err_update_missing">このバージョンの更新ファイルが見つかりません。まだ公開されていない可能性があります。しばらくしてからお試しいただくか、ログを書き出してファイルを送ってください。</string>
+    <string name="err_termux_packages">Termuxのパッケージが古いか、組み合わせが合っていません。Termuxを開いて  pkg upgrade -y  を実行し、終わるまで待ってから、もう一度お試しください。</string>
 </resources>

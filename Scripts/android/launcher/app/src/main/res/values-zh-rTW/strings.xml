@@ -87,4 +87,5 @@
     <string name="err_update_packages">安裝伺服器元件失敗。請檢查網路連線後再試一次。</string>
     <string name="err_run_install">尚未安裝伺服器。請先依照設定步驟操作。</string>
     <string name="err_update_missing">找不到此版本的更新檔,可能尚未發布。請稍後再試,或匯出記錄並傳送檔案。</string>
+    <string name="err_termux_packages">Termux 的套件過舊或版本不一致。請開啟 Termux,執行  pkg upgrade -y  並等待完成,然後再試一次。</string>
 </resources>

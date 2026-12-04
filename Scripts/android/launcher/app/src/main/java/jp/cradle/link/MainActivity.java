@@ -912,6 +912,10 @@ public final class MainActivity extends Activity {
             Bundle result = intent.getBundleExtra("result");
             boolean success = result != null && result.getInt("exitCode", -1) == 0
                 && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
+            // The script ran, so Termux does accept commands from this app, whatever the script then reported.
+            if (result != null && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK && result.getInt("exitCode", -1) >= 0) {
+                getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("termuxReady", true).apply();
+            }
             String detail = result == null ? "Termux returned no result" : result.getString("stderr", "");
             if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
             finishRuntimeUpdate(success, detail);
