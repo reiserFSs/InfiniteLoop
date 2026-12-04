@@ -1067,8 +1067,8 @@ local function buildComposerTab(self)
                 state.activeWave = waveTarget
                 renderEncounter()
                 if renderMatches then renderMatches(state.bossSearch or "") end
-                if self.ScrollRect and not XTool.UObjIsNil(self.ScrollRect) then
-                    self.ScrollRect.verticalNormalizedPosition = 0
+                if self.Scroll and not XTool.UObjIsNil(self.Scroll) then
+                    self.Scroll.verticalNormalizedPosition = 0
                 end
             end)
             group(wBox, true, 4, 16, 8, 16, 8).childForceExpandWidth = true
