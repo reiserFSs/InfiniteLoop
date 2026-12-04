@@ -25,8 +25,8 @@ internal static partial class Program
         Type module = RequiredAscNetGameServerType("AscNet.GameServer.Handlers.GuildModule");
         MethodInfo prepare = RequiredMethod(module, "PrepareLogin", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, [typeof(Session)]);
         MethodInfo login = RequiredMethod(module, "BuildLoginData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, [typeof(Session)]);
-        FieldInfo identityReady = typeof(Session).GetField("GuildIdentityReady", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException(typeof(Session).FullName, "GuildIdentityReady");
+        PropertyInfo identityReady = typeof(Session).GetProperty("GuildIdentityReady", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(typeof(Session).FullName, "GuildIdentityReady");
         long Uid(LoopbackSessionHarness player) => player.Session.player.PlayerData.Id;
         Guild Own(LoopbackSessionHarness player) => Guild.FindByMember(Uid(player)) ?? throw new InvalidDataException("Expected persisted membership.");
         JObject Rpc(LoopbackSessionHarness player, string name, object? request = null) => GuildRpc(player, name + "Request",

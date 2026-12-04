@@ -108,8 +108,8 @@ internal partial class Program
                 "guild-verification-" + Guid.NewGuid().ToString("N"), startClientLoop: false);
             harness.Session.stage = Stage.collection.Find(row => row.Uid == uid).Single();
             GuildAssert(Server.Instance.Sessions.TryAdd(harness.Session.id, harness.Session), "Could not register Guild verification session");
-            (typeof(Session).GetField("GuildIdentityReady", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                ?? throw new MissingFieldException(typeof(Session).FullName, "GuildIdentityReady"))
+            (typeof(Session).GetProperty("GuildIdentityReady", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new MissingMemberException(typeof(Session).FullName, "GuildIdentityReady"))
                 .SetValue(harness.Session, true);
             harnesses.Add(harness);
             guildTestScopes.Add(harness, this);

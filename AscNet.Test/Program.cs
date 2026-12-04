@@ -8172,8 +8172,10 @@ namespace AscNet.Test
             if (drawDrawIndex < 0)
                 throw new InvalidDataException("DrawDrawCardRequestHandler draw call: expected handler to call DrawManager.DrawDraw(long playerId, int drawId, int pullOffset).");
 
-            FieldInfo sessionPlayer = typeof(Session).GetField(nameof(Session.player), BindingFlags.Instance | BindingFlags.Public)
-                ?? throw new MissingFieldException(typeof(Session).FullName, nameof(Session.player));
+            MethodInfo sessionPlayerGetter = RequiredMethod(
+                typeof(Session),
+                $"get_{nameof(Session.player)}",
+                BindingFlags.Instance | BindingFlags.Public);
             MethodInfo playerDataGetter = RequiredMethod(
                 typeof(AscNet.Common.Database.Player),
                 $"get_{nameof(AscNet.Common.Database.Player.PlayerData)}",
@@ -8189,9 +8191,8 @@ namespace AscNet.Test
 
             int windowStart = Math.Max(0, drawDrawIndex - 16);
             if (!instructions.Skip(windowStart).Take(drawDrawIndex - windowStart).Any(instruction =>
-                    instruction.OpCode == OpCodes.Ldfld
-                    && instruction.Operand is FieldInfo loadedField
-                    && FieldsMatch(loadedField, sessionPlayer)))
+                    instruction.Operand is MethodBase calledMethod
+                    && MethodsMatch(calledMethod, sessionPlayerGetter)))
                 throw new InvalidDataException("DrawDrawCardRequestHandler draw call: expected player id argument to start from Session.player.");
             if (!instructions.Skip(windowStart).Take(drawDrawIndex - windowStart).Any(instruction =>
                     instruction.Operand is MethodBase calledMethod
@@ -17551,10 +17552,19 @@ namespace AscNet.Test
 
             FieldInfo commandSession = commandType.GetField("session", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingFieldException(commandType.FullName, "session");
-            FieldInfo sessionPlayer = typeof(Session).GetField(nameof(Session.player), BindingFlags.Instance | BindingFlags.Public)
-                ?? throw new MissingFieldException(typeof(Session).FullName, nameof(Session.player));
-            FieldInfo sessionCharacter = typeof(Session).GetField(nameof(Session.character), BindingFlags.Instance | BindingFlags.Public)
-                ?? throw new MissingFieldException(typeof(Session).FullName, nameof(Session.character));
+            MethodInfo sessionPlayerGetter = RequiredMethod(
+                typeof(Session),
+                $"get_{nameof(Session.player)}",
+                BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo sessionCharacterGetter = RequiredMethod(
+                typeof(Session),
+                $"get_{nameof(Session.character)}",
+                BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo sessionCharacterSetter = RequiredMethod(
+                typeof(Session),
+                $"set_{nameof(Session.character)}",
+                BindingFlags.Instance | BindingFlags.Public,
+                [typeof(AscNet.Common.Database.Character)]);
             MethodInfo characterEquipsGetter = RequiredMethod(
                 typeof(AscNet.Common.Database.Character),
                 $"get_{nameof(AscNet.Common.Database.Character.Equips)}",
@@ -17567,7 +17577,7 @@ namespace AscNet.Test
             AssertSessionCharacterEquipsFeedsCall(
                 buildNotifyLogin,
                 notifyLoginEquipListSetter,
-                sessionCharacter,
+                sessionCharacterGetter,
                 characterEquipsGetter,
                 "AccountModule.BuildNotifyLogin NotifyLogin.EquipList source");
 
@@ -17585,8 +17595,8 @@ namespace AscNet.Test
                 equipSyncHelper,
                 sendLoginState,
                 commandSession,
-                sessionPlayer,
-                sessionCharacter,
+                sessionPlayerGetter,
+                sessionCharacterSetter,
                 playerDataGetter,
                 playerDataIdGetter,
                 characterFromUid,
@@ -24443,7 +24453,7 @@ namespace AscNet.Test
             const int taskStateFinish = 4;
             long day = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 86_400;
             Session session = (Session)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Session));
-            session.player = new AscNet.Common.Database.Player
+            AscNet.Common.Database.Player taskPlayer = new()
             {
                 PlayerData = new PlayerData
                 {
@@ -24462,7 +24472,7 @@ namespace AscNet.Test
             };
             CurrentConditionTable characterLevelCondition = TableReaderV2.Parse<CurrentConditionTable>()
                 .Single(condition => condition.Id == 3300);
-            session.character = new AscNet.Common.Database.Character
+            AscNet.Common.Database.Character taskCharacter = new()
             {
                 Characters = [new CharacterData
                 {
@@ -24482,18 +24492,19 @@ namespace AscNet.Test
                     .ToList(),
                 Fashions = new()
             };
-            session.inventory = new AscNet.Common.Database.Inventory
+            AscNet.Common.Database.Inventory taskInventory = new()
             {
                 Uid = -1,
                 Items = [new Item { Id = AscNet.Common.Database.Inventory.Coin, Count = 1_000_000 }]
             };
-            session.stage = new AscNet.Common.Database.Stage
+            AscNet.Common.Database.Stage taskStage = new()
             {
                 Uid = -1,
                 Stages = new(),
                 Course = new(),
                 FinishedTasks = new()
             };
+            session.Authenticate(taskPlayer, taskCharacter, taskStage, taskInventory);
             var chapterRows = TableReaderV2.Parse<AscNet.Table.V2.share.fuben.mainline.ChapterTable>()
                 .ToDictionary(row => row.ChapterId);
             foreach (uint stageId in TableReaderV2.Parse<AscNet.Table.V2.share.fuben.mainline.ChapterMainTable>()
@@ -24596,14 +24607,14 @@ namespace AscNet.Test
         private static Session CreateStoryTaskProgressSession(int passedStageId)
         {
             Session session = (Session)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Session));
-            session.stage = new AscNet.Common.Database.Stage
+            AscNet.Common.Database.Stage storyStage = new()
             {
                 Uid = -1,
                 Stages = new(),
                 Course = new(),
                 FinishedTasks = new()
             };
-            session.stage.AddStage(new StageDatum
+            storyStage.AddStage(new StageDatum
             {
                 StageId = passedStageId,
                 StarsMark = 7,
@@ -24611,6 +24622,11 @@ namespace AscNet.Test
                 PassTimesToday = 0,
                 PassTimesTotal = 1
             });
+            session.Authenticate(
+                CreateDrawCompatibilityPlayer(-1),
+                CreateDrawCompatibilityCharacter(-1),
+                storyStage,
+                CreateDrawCompatibilityInventory(-1, []));
             return session;
         }
 
@@ -27054,17 +27070,17 @@ namespace AscNet.Test
 
             throw new InvalidDataException($"{name}: expected {method.DeclaringType?.FullName}.{method.Name} to call {target.DeclaringType?.FullName}.{target.Name}.");
         }
-        private static void AssertSessionCharacterEquipsFeedsCall(MethodInfo method, MethodInfo consumer, FieldInfo sessionCharacter, MethodInfo characterEquipsGetter, string name)
+        private static void AssertSessionCharacterEquipsFeedsCall(MethodInfo method, MethodInfo consumer, MethodInfo sessionCharacterGetter, MethodInfo characterEquipsGetter, string name)
         {
             List<IlInstruction> instructions = ReadIlInstructions(method).ToList();
             int consumerIndex = FindCallIndex(instructions, consumer, startIndex: 0);
             if (consumerIndex < 0)
                 throw new InvalidDataException($"{name}: expected {method.DeclaringType?.FullName}.{method.Name} to call {consumer.DeclaringType?.FullName}.{consumer.Name}.");
 
-            AssertRecentSessionCharacterEquipsSource(instructions, consumerIndex, sessionCharacter, characterEquipsGetter, name);
+            AssertRecentSessionCharacterEquipsSource(instructions, consumerIndex, sessionCharacterGetter, characterEquipsGetter, name);
         }
 
-        private static void AssertRecentSessionCharacterEquipsSource(List<IlInstruction> instructions, int consumerIndex, FieldInfo sessionCharacter, MethodInfo characterEquipsGetter, string name)
+        private static void AssertRecentSessionCharacterEquipsSource(List<IlInstruction> instructions, int consumerIndex, MethodInfo sessionCharacterGetter, MethodInfo characterEquipsGetter, string name)
         {
             int equipsGetterIndex = -1;
             int firstGetterCandidate = Math.Max(0, consumerIndex - 24);
@@ -27083,7 +27099,7 @@ namespace AscNet.Test
             int firstCharacterCandidate = Math.Max(0, equipsGetterIndex - 8);
             for (int index = equipsGetterIndex - 1; index >= firstCharacterCandidate; index--)
             {
-                if (instructions[index].Operand is FieldInfo loadedField && FieldsMatch(loadedField, sessionCharacter))
+                if (instructions[index].Operand is MethodBase calledMethod && MethodsMatch(calledMethod, sessionCharacterGetter))
                     return;
             }
 
@@ -28459,9 +28475,11 @@ namespace AscNet.Test
             Session NewSession(AscNet.Common.Database.Character character, AscNet.Common.Database.Inventory inventory)
             {
                 Session session = (Session)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Session));
-                session.character = character;
-                session.inventory = inventory;
-                session.player = CreateDrawCompatibilityPlayer(character.Uid);
+                session.Authenticate(
+                    CreateDrawCompatibilityPlayer(character.Uid),
+                    character,
+                    CreateLoginAccountCompatibilityStage(character.Uid),
+                    inventory);
                 return session;
             }
 
@@ -29006,8 +29024,8 @@ namespace AscNet.Test
             MethodInfo syncHelper,
             MethodInfo sendLoginState,
             FieldInfo commandSession,
-            FieldInfo sessionPlayer,
-            FieldInfo sessionCharacter,
+            MethodInfo sessionPlayerGetter,
+            MethodInfo sessionCharacterSetter,
             MethodInfo playerDataGetter,
             MethodInfo playerDataIdGetter,
             MethodInfo characterFromUid,
@@ -29019,8 +29037,8 @@ namespace AscNet.Test
                 syncHelper,
                 sendLoginState,
                 commandSession,
-                sessionPlayer,
-                sessionCharacter,
+                sessionPlayerGetter,
+                sessionCharacterSetter,
                 playerDataGetter,
                 playerDataIdGetter,
                 characterFromUid,
@@ -29067,8 +29085,8 @@ namespace AscNet.Test
             MethodInfo method,
             MethodInfo sendLoginState,
             FieldInfo commandSession,
-            FieldInfo sessionPlayer,
-            FieldInfo sessionCharacter,
+            MethodInfo sessionPlayerGetter,
+            MethodInfo sessionCharacterSetter,
             MethodInfo playerDataGetter,
             MethodInfo playerDataIdGetter,
             MethodInfo characterFromUid,
@@ -29078,9 +29096,9 @@ namespace AscNet.Test
             int characterFromUidIndex = FindCallIndex(instructions, characterFromUid, startIndex: 0);
             if (characterFromUidIndex < 0)
                 throw new InvalidDataException($"{name}: expected {method.DeclaringType?.FullName}.{method.Name} to reload Character.FromUid.");
-            AssertCharacterFromUidUsesSessionPlayerUid(instructions, characterFromUidIndex, commandSession, sessionPlayer, playerDataGetter, playerDataIdGetter, name);
+            AssertCharacterFromUidUsesSessionPlayerUid(instructions, characterFromUidIndex, commandSession, sessionPlayerGetter, playerDataGetter, playerDataIdGetter, name);
 
-            int sessionCharacterAssignmentIndex = FindFieldAssignmentIndex(instructions, sessionCharacter, characterFromUidIndex + 1, instructions.Count - 1);
+            int sessionCharacterAssignmentIndex = FindCallIndex(instructions, sessionCharacterSetter, startIndex: characterFromUidIndex + 1);
             if (sessionCharacterAssignmentIndex < 0)
                 throw new InvalidDataException($"{name}: expected session.character to be replaced with the reloaded character before login-state resend.");
 
@@ -29102,7 +29120,7 @@ namespace AscNet.Test
             List<IlInstruction> instructions,
             int characterFromUidIndex,
             FieldInfo commandSession,
-            FieldInfo sessionPlayer,
+            MethodInfo sessionPlayerGetter,
             MethodInfo playerDataGetter,
             MethodInfo playerDataIdGetter,
             string name)
@@ -29117,12 +29135,12 @@ namespace AscNet.Test
                 if (instructions[index].Operand is FieldInfo loadedField)
                 {
                     loadedCommandSession |= FieldsMatch(loadedField, commandSession);
-                    loadedSessionPlayer |= FieldsMatch(loadedField, sessionPlayer);
                     continue;
                 }
 
                 if (instructions[index].Operand is MethodBase calledMethod)
                 {
+                    loadedSessionPlayer |= MethodsMatch(calledMethod, sessionPlayerGetter);
                     loadedPlayerData |= MethodsMatch(calledMethod, playerDataGetter);
                     loadedPlayerDataId |= MethodsMatch(calledMethod, playerDataIdGetter);
                 }
