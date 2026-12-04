@@ -18,6 +18,11 @@ public class ErrorHintsTest {
     }
 
     @Test
+    public void aDisabledTermuxIsToldToBeEnabled() {
+        assertEquals(R.string.err_termux_disabled, ErrorHints.messageFor("TERMUX_DISABLED", "Termux is disabled"));
+    }
+
+    @Test
     public void shizukuNotRunningIsRecognised() {
         assertEquals(R.string.err_mod_shizuku, ErrorHints.messageFor("MOD_APPLY", "Server is not running"));
     }

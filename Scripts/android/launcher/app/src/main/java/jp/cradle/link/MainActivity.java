@@ -717,6 +717,15 @@ public final class MainActivity extends Activity {
         startActivity(launch);
     }
 
+    /** Installed but switched off in Android's app settings: Termux then cannot be started or run commands. */
+    private boolean packageDisabled(String packageName) {
+        try {
+            return !getPackageManager().getApplicationInfo(packageName, 0).enabled;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return false;
+        }
+    }
+
     private boolean installed(String packageName) {
         try {
             getPackageManager().getApplicationInfo(packageName, 0);
@@ -728,6 +737,10 @@ public final class MainActivity extends Activity {
 
     private void runTermuxStack(boolean stopRequested) {
         if (startDeadline != 0) return;
+        if (packageDisabled(TERMUX_PACKAGE)) {
+            reportError("TERMUX_DISABLED", "Termux is disabled");
+            return;
+        }
         if (!installed(TERMUX_PACKAGE)) {
             reportError("TERMUX_MISSING", "Termux not installed");
             return;
@@ -767,6 +780,10 @@ public final class MainActivity extends Activity {
 
     private void requestRuntimeUpdate() {
         if (updatePhase != 0 || startDeadline != 0) return;
+        if (packageDisabled(TERMUX_PACKAGE)) {
+            reportError("TERMUX_DISABLED", "Termux is disabled");
+            return;
+        }
         if (!installed(TERMUX_PACKAGE)) {
             reportError("TERMUX_MISSING", "Termux not installed");
             return;
@@ -857,6 +874,10 @@ public final class MainActivity extends Activity {
         String gamePackage = clientPackage(region);
         if (!installed(gamePackage)) {
             reportError("MOD_CLIENT", region.name + " client not installed");
+            return;
+        }
+        if (packageDisabled(TERMUX_PACKAGE)) {
+            reportError("TERMUX_DISABLED", "Termux is disabled");
             return;
         }
         if (!installed(TERMUX_PACKAGE)) {
@@ -1072,7 +1093,7 @@ public final class MainActivity extends Activity {
         StringBuilder text = new StringBuilder();
         text.append("App ").append(currentVersion()).append(", server installed ")
             .append(getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", "unknown"));
-        text.append("\nTermux: ").append(installed(TERMUX_PACKAGE) ? "installed" : "missing")
+        text.append("\nTermux: ").append(packageDisabled(TERMUX_PACKAGE) ? "disabled" : installed(TERMUX_PACKAGE) ? "installed" : "missing")
             .append(", run permission ").append(checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED ? "granted" : "not granted");
         text.append("\nShizuku: ").append(installed(Dependencies.Kind.SHIZUKU.packageName) ? "installed" : "missing");
         text.append("\nREAD_LOGS (in-app client log): ")

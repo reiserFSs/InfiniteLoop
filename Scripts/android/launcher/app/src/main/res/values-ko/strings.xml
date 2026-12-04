@@ -77,6 +77,7 @@
     <string name="err_account">계정을 전환할 수 없습니다. 서버가 실행 중인지 확인해 주세요.</string>
     <string name="err_launch">게임을 열 수 없습니다.</string>
     <string name="err_mod_shizuku">Shizuku가 실행 중이 아닙니다. Shizuku를 열어 시작한 뒤 MOD를 다시 적용해 주세요.</string>
+    <string name="err_termux_disabled">Termux가 비활성화되어 있습니다. Android 설정 → 앱 → Termux에서 사용 설정한 뒤 다시 시도해 주세요.</string>
     <string name="err_mod_phase">MOD 적용이 다음 단계에서 실패했습니다: %1$s. 로그를 내보내 파일을 보내 주세요.</string>
     <string name="err_mod_generic">MOD 적용에 실패했습니다. 로그를 내보내 파일을 보내 주세요.</string>
     <string name="err_mod_running">PGR이 실행 중입니다. 게임을 완전히 종료한 뒤 MOD를 변경해 주세요.</string>

@@ -10,6 +10,7 @@ final class ErrorHints {
         switch (code) {
             case "SERVER_START_TIMEOUT": case "SERVER_STOP_TIMEOUT": return R.string.err_server_timeout;
             case "TERMUX_MISSING": return R.string.err_termux_missing;
+            case "TERMUX_DISABLED": return R.string.err_termux_disabled;
             case "TERMUX_PERMISSION": return R.string.err_termux_permission;
             case "TERMUX_SERVICE": case "TERMUX_START_BLOCKED": return R.string.err_termux_blocked;
             case "MOD_SERVER": return R.string.err_mod_server;
