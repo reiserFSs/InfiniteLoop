@@ -247,10 +247,28 @@ end
 
 --region Dynamic Boss & Enemy Catalog
 local function getStageName(stageId)
+    if not stageId or stageId <= 0 then return nil end
     local mvca = rawget(_G, "XMVCA")
     local fuben = mvca and mvca.XFuben
-    if fuben and fuben.GetStageName then
-        local ok, name = pcall(fuben.GetStageName, fuben, stageId)
+    if fuben then
+        if fuben.GetStageName then
+            local ok, name = pcall(fuben.GetStageName, fuben, stageId)
+            if ok and type(name) == "string" then
+                local clean = trim(name)
+                if clean ~= "" then return clean end
+            end
+        end
+        if fuben.GetStageCfg then
+            local ok, cfg = pcall(fuben.GetStageCfg, fuben, stageId)
+            if ok and type(cfg) == "table" and type(cfg.Name) == "string" then
+                local clean = trim(cfg.Name)
+                if clean ~= "" then return clean end
+            end
+        end
+    end
+    local fubenCfg = rawget(_G, "XFubenConfigs")
+    if fubenCfg and fubenCfg.GetStageName then
+        local ok, name = pcall(fubenCfg.GetStageName, stageId)
         if ok and type(name) == "string" then
             local clean = trim(name)
             if clean ~= "" then return clean end
@@ -273,10 +291,11 @@ local function extractLabel(raw)
 end
 
 local function ensureCatalog()
-    if state.catalog then return state.catalog end
+    if state.catalog and #state.catalog > 0 then return state.catalog end
     local byId = {}
     local tableMgr = rawget(_G, "XTableManager")
     local xtable = rawget(_G, "XTable")
+    local simLoaded = 0
 
     -- 1. SimulateTrainMonster.tab: localized boss names via StageId + NpcId/NpcLevel arrays.
     if tableMgr and xtable and xtable.XTableSimulateTrainMonster then
@@ -307,6 +326,7 @@ local function ensureCatalog()
                                 label = "BOSS",
                                 isBoss = true,
                             }
+                            simLoaded = simLoaded + 1
                         end
                     end
                 end
@@ -314,6 +334,41 @@ local function ensureCatalog()
         else
             local log = rawget(_G, "XLog")
             if log then log.Warning("[ArenaForge] SimulateTrainMonster load failed: " .. tostring(rows)) end
+        end
+    end
+
+    -- 1b. Fallback: if ReadByIntKey returned nothing (e.g. table already consumed or edition diff),
+    -- read directly from XPracticeConfigs' already-initialized SimulateTrainMonster cache.
+    if simLoaded == 0 then
+        local practice = rawget(_G, "XPracticeConfigs")
+        if practice and practice.GetSimulateTrainMonsterStageId and practice.GetSimulateTrainMonsterNpcId then
+            for _, range in ipairs({{2001, 2120}, {3001, 3200}}) do
+                for id = range[1], range[2] do
+                    local okS, stageId = pcall(practice.GetSimulateTrainMonsterStageId, id)
+                    local okN, rawNpcs = pcall(practice.GetSimulateTrainMonsterNpcId, id)
+                    if okS and type(stageId) == "number" and stageId > 0 and okN and rawNpcs then
+                        local name = getStageName(stageId) or ("Boss #" .. tostring(id))
+                        local npcIds = type(rawNpcs) == "table" and rawNpcs or {rawNpcs}
+                        for _, rawNpcId in ipairs(npcIds) do
+                            local npcId = tonumber(rawNpcId)
+                            if npcId and npcId > 0 then
+                                npcId = math.floor(npcId)
+                                if not byId[npcId] then
+                                    byId[npcId] = {
+                                        npcId = npcId,
+                                        name = name,
+                                        level = 100,
+                                        hp = DEFAULT_HP,
+                                        hasTableHp = false,
+                                        label = "BOSS",
+                                        isBoss = true,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
         end
     end
 
@@ -376,8 +431,10 @@ local function ensureCatalog()
         return a.npcId < b.npcId
     end)
 
-    state.catalog = list
-    state.catalogById = byId
+    if #list > 0 then
+        state.catalog = list
+        state.catalogById = byId
+    end
     return list
 end
 
@@ -1125,7 +1182,7 @@ local function buildComposerTab(self)
             wBtn.onClick:AddListener(function()
                 state.activeWave = waveTarget
                 renderEncounter()
-                if renderMatches then renderMatches(state.bossSearch or "") end
+                if renderMatches then renderMatches(state.form.search or "") end
                 if self.Scroll and not XTool.UObjIsNil(self.Scroll) then
                     self.Scroll.verticalNormalizedPosition = 0
                 end
@@ -1210,8 +1267,11 @@ local function buildComposerTab(self)
     end)
 
     -- Card 3: Add Bosses (click row for active wave, or + W1 / + W2 / + W3)
+    local catalogCount = #ensureCatalog()
     local bossCard = addCard(self.Content, "AddBossesCard", "Add Bosses",
-        "Click any boss to add to the selected wave, or pick + W1 / + W2 / + W3.")
+        catalogCount > 0
+            and string.format("%d bosses & elites loaded — click any boss to add to the selected wave.", catalogCount)
+            or "No bosses loaded from client tables yet — reopen after login or enter NpcId in Advanced.")
 
     local searchRow, searchRect = object("BossSearchRow", bossCard)
     group(searchRow, false, 16, 28, 10).childForceExpandWidth = true
