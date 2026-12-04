@@ -318,22 +318,21 @@ local function installAiDesyncHook()
     return true
 end
 
-local function skinSettleWin(armed, clearText)
-    local uiMgr = CS.XUiManager and CS.XUiManager.Instance
-    if not uiMgr then return end
-    local ok, ui = pcall(function() return uiMgr:FindUi("UiReformCombatSettleWin") end)
-    local luaUi = ok and ui and ui.UiProxy and ui.UiProxy.UiLuaTable
-    if not luaUi then return end
-
-    if luaUi.TxtTitle and not XTool.UObjIsNil(luaUi.TxtTitle) then
-        luaUi.TxtTitle.text = "Arena Forge"
+local function skinSettleWin(pending)
+    local ui = XLuaUiManager and XLuaUiManager.FindTopUi and XLuaUiManager.FindTopUi("UiReformCombatSettleWin")
+    local luaUi = ui and ui.UiProxy and ui.UiProxy.UiLuaTable
+    if not (luaUi and luaUi.TxtTitle and not XTool.UObjIsNil(luaUi.TxtTitle)) then
+        return false
     end
+
+    local armed = pending.armed
+    luaUi.TxtTitle.text = "Arena Forge"
     if luaUi.TxtDiffTitle and not XTool.UObjIsNil(luaUi.TxtDiffTitle) then
         luaUi.TxtDiffTitle.text = string.format("Custom Boss Rush  •  %d Wave(s), %d Boss(es)",
             armed.waves or 1, armed.enemies or 1)
     end
     if luaUi.TxtWeight and not XTool.UObjIsNil(luaUi.TxtWeight) then
-        luaUi.TxtWeight.text = clearText
+        luaUi.TxtWeight.text = pending.clearText
         local parent = luaUi.TxtWeight.transform and luaUi.TxtWeight.transform.parent
         if parent then
             local UI = U.UI
@@ -350,6 +349,7 @@ local function skinSettleWin(armed, clearText)
         luaUi.TxtRewardTip.gameObject:SetActiveEx(true)
         luaUi.TxtRewardTip.text = armed.code or "Arena Forge Clear"
     end
+    return true
 end
 
 local function installSettleHook()
@@ -378,12 +378,17 @@ local function installSettleHook()
                     clearText = string.format("%.2fs", frames / 20.0)
                 end
             end
-            local scheduler = rawget(_G, "XScheduleManager")
-            if scheduler and scheduler.ScheduleOnce then
-                scheduler.ScheduleOnce(function() pcall(skinSettleWin, armed, clearText) end, 50)
-            else
-                pcall(skinSettleWin, armed, clearText)
+            if clearText == "CLEAR" then
+                local okF, frame = pcall(function() return CS.XFight.Instance and CS.XFight.Instance.Frame end)
+                if okF and tonumber(frame) and tonumber(frame) > 0 then
+                    clearText = string.format("%.2fs", tonumber(frame) / 20.0)
+                end
             end
+            state.pendingSettleSkin = {
+                armed = armed,
+                clearText = clearText,
+                expiresAt = U.Time.unscaledTime + 5.0,
+            }
         end
         return ret
     end
@@ -413,6 +418,12 @@ local function poll()
     local dlg = CS.XFightDelegate
     if dlg and dlg.GetNpcBaseAttrib and not isSameDelegate(dlg.GetNpcBaseAttrib, state.boxedGetNpcBaseAttrib) then
         pcall(installAiDesyncHook)
+    end
+    if state.pendingSettleSkin then
+        local okSkin, done = pcall(skinSettleWin, state.pendingSettleSkin)
+        if (okSkin and done) or U.Time.unscaledTime > (state.pendingSettleSkin.expiresAt or 0) then
+            state.pendingSettleSkin = nil
+        end
     end
     local input, key = U.Input, U.KeyCode
     if input.GetKeyDown(key.F)
