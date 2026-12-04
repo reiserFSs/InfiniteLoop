@@ -614,24 +614,30 @@ namespace AscNet.GameServer.Handlers
                 rsp.FightData.NormalEventIds.Add(normalReplayEventId);
             }
 
-            // Central table-derived ordinary event-stage availability gate: a stage that maps
-            // to an activity TimeId via the fuben/miniactivity tables must be inside its
-            // authoritative schedule window before a session fight may be created. Module-gated
-            // stages (transfinite, fashion, boss, arena, etc.) are absent from the ordinary
-            // index and remain governed by their own PreFight gates below.
-            if (ActivityScheduleService.StageTimeId((int)req.PreFightData.StageId) is int stageTimeId
-                && !ActivityScheduleService.IsOpen(stageTimeId, DateTimeOffset.UtcNow))
+            // Arena Forge (AscNet policy): when armed for this Reform Balance stage, hydrate custom waves
+            // and bypass Reform selection validation and schedule locks.
+            bool isArenaForge = ArenaForgeModule.TryApplyPreFight(session, req.PreFightData, rsp.FightData, out ArenaForgeSpec? arenaForgeSpec);
+            if (!isArenaForge)
             {
-                rsp.Code = FashionStoryModule.StageLocked; // FubenManagerStageLocked
-                session.SendResponse(rsp, packet.Id);
-                return;
-            }
+                // Central table-derived ordinary event-stage availability gate: a stage that maps
+                // to an activity TimeId via the fuben/miniactivity tables must be inside its
+                // authoritative schedule window before a session fight may be created. Module-gated
+                // stages (transfinite, fashion, boss, arena, etc.) are absent from the ordinary
+                // index and remain governed by their own PreFight gates below.
+                if (ActivityScheduleService.StageTimeId((int)req.PreFightData.StageId) is int stageTimeId
+                    && !ActivityScheduleService.IsOpen(stageTimeId, DateTimeOffset.UtcNow))
+                {
+                    rsp.Code = FashionStoryModule.StageLocked; // FubenManagerStageLocked
+                    session.SendResponse(rsp, packet.Id);
+                    return;
+                }
 
-            if (ReformModule.TryApplyPreFight(session, req.PreFightData, rsp.FightData, out int reformCode) && reformCode != 0)
-            {
-                rsp.Code = reformCode;
-                session.SendResponse(rsp, packet.Id);
-                return;
+                if (ReformModule.TryApplyPreFight(session, req.PreFightData, rsp.FightData, out int reformCode) && reformCode != 0)
+                {
+                    rsp.Code = reformCode;
+                    session.SendResponse(rsp, packet.Id);
+                    return;
+                }
             }
 
             if (SimulateTrainModule.TryApplyPreFight(req.PreFightData, rsp.FightData, DateTimeOffset.UtcNow, out int simulateTrainCode)
@@ -930,9 +936,11 @@ namespace AscNet.GameServer.Handlers
             // Retain the resolved deployment, including a server-selected default team.
             req.PreFightData.CardIds = cardIdsToDeploy.ToList();
             rsp.FightData.FightId = CerberusGameModule.RecordFightStarted(session, req, rsp.FightData.FightId);
-            FightBinding fightBinding = pendingBossInshotFight is not null
-                ? new FightBinding.BossInshot(pendingBossInshotFight)
-                : FightBinding.Standard.Instance;
+            FightBinding fightBinding = arenaForgeSpec is not null
+                ? new FightBinding.ArenaForge(arenaForgeSpec)
+                : pendingBossInshotFight is not null
+                    ? new FightBinding.BossInshot(pendingBossInshotFight)
+                    : FightBinding.Standard.Instance;
             session.BeginFight(new Fight(req, rsp.FightData.FightId), fightBinding);
             session.SendResponse(rsp, packet.Id);
         }
@@ -2879,11 +2887,17 @@ namespace AscNet.GameServer.Handlers
                 session.SendResponse(awarenessResponse, packet.Id);
                 return;
             }
-            int reformSettleCode = ReformModule.ValidateSettle(session, req.Result);
-            if (reformSettleCode != 0)
+            ArenaForgeSpec? arenaForgeSpec = session.FightContext is ActiveFightContext.Active { Binding: FightBinding.ArenaForge arenaForge }
+                ? arenaForge.Spec
+                : null;
+            if (arenaForgeSpec is null)
             {
-                session.SendResponse(new FightSettleResponse { Code = reformSettleCode }, packet.Id);
-                return;
+                int reformSettleCode = ReformModule.ValidateSettle(session, req.Result);
+                if (reformSettleCode != 0)
+                {
+                    session.SendResponse(new FightSettleResponse { Code = reformSettleCode }, packet.Id);
+                    return;
+                }
             }
             if (AssignModule.TrySettle(session, req.Result, out FightSettleResponse assignResponse))
             {
@@ -3249,10 +3263,13 @@ namespace AscNet.GameServer.Handlers
                     SimulateTrainFightResult = SimulateTrainModule.BuildFightResult(
                         session.fight?.PreFight.PreFightData,
                         req.Result),
-                    ReformFightResult = ReformModule.RecordWin(session, req.Result),
+                    ReformFightResult = arenaForgeSpec is null ? ReformModule.RecordWin(session, req.Result) : null,
                     TRPGBossFightResult = trpgBossResult,
                 }
             };
+
+            if (arenaForgeSpec is not null)
+                ArenaForgeModule.RecordSettle(session, arenaForgeSpec, req.Result);
 
             if (isSuccessfulSettle && arenaResult is not null
                 && session.fight?.PreFight.PreFightData.CardIds is { } acceptedCards)

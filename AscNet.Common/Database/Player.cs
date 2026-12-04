@@ -10,6 +10,18 @@ using AscNet.Table.V2.share.headportrait;
 namespace AscNet.Common.Database
 {
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider declaring as nullable.
+    public class ArenaForgePbRecord
+    {
+        [BsonElement("best_time_ms")]
+        public long BestTimeMs { get; set; }
+
+        [BsonElement("clears")]
+        public int Clears { get; set; }
+
+        [BsonElement("last_clear_unix")]
+        public long LastClearUnix { get; set; }
+    }
+
     public class MissionProgressState
     {
         [BsonElement("condition_counters")]
@@ -910,5 +922,9 @@ namespace AscNet.Common.Database
 
         [BsonElement("fuben_main_line2_data")]
         public FubenMainLine2Data FubenMainLine2Data { get; set; } = new();
+
+        [BsonElement("arena_forge_pbs")]
+        [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
+        public Dictionary<string, ArenaForgePbRecord> ArenaForgePbs { get; set; } = [];
     }
 }

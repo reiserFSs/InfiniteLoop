@@ -741,6 +741,12 @@ namespace AscNet.Test
                     ValidateReformCompatibility();
                     return;
                 }
+
+                if (args.Contains("--arena-forge-only"))
+                {
+                    ValidateArenaForge();
+                    return;
+                }
                 if (args.Contains("--event-tasks-only"))
                 {
                     ValidateEventTasksCompatibility();
@@ -1723,6 +1729,7 @@ namespace AscNet.Test
                 Step("ValidatePacMan2Compatibility", () => ValidatePacMan2Compatibility());
                 Step("ValidateEventTasksCompatibility", () => ValidateEventTasksCompatibility());
                 Step("ValidateReformCompatibility", () => ValidateReformCompatibility());
+                Step("ValidateArenaForge", () => ValidateArenaForge());
                 Step("ValidateEquipmentSlotNotifications", () => ValidateEquipmentSlotNotifications());
                 Step("RunFangKuaiCompatibility", () => RunFangKuaiCompatibility());
                 Step("RunPunishaarCompatibility", () => RunPunishaarCompatibility());
