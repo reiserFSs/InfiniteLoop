@@ -44,11 +44,10 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                 notifyUser(context);
             }
         } else if (status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
-            Toast.makeText(context, "Install refused: it is signed with a different key than the copy on this phone. "
-                + "Uninstall that copy first, then try again.", Toast.LENGTH_LONG).show();
+            Toast.makeText(context, R.string.install_refused, Toast.LENGTH_LONG).show();
         } else if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
             String detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            Toast.makeText(context, "Install failed" + (detail == null ? "" : ": " + detail), Toast.LENGTH_LONG).show();
+            Toast.makeText(context, detail == null ? context.getString(R.string.install_failed) : context.getString(R.string.install_failed_detail, detail), Toast.LENGTH_LONG).show();
         }
     }
 

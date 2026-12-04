@@ -171,7 +171,7 @@ public final class MainActivity extends Activity {
         wizardHint = text("", 14);
         root.addView(wizardHint);
         skipSetup = new Button(this);
-        skipSetup.setText("Skip setup");
+        skipSetup.setText(R.string.skip_setup);
         skipSetup.setOnClickListener(view -> {
             getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("setupSkipped", true).apply();
             refreshWizard();
@@ -223,7 +223,7 @@ public final class MainActivity extends Activity {
         showAvailableUpdate();
 
         start = new Button(this);
-        start.setText("Start Server");
+        start.setText(R.string.start_server);
         start.setEnabled(false);
         start.setOnClickListener(view -> runTermuxStack(onlineServices > 0));
         main.addView(start);
@@ -249,25 +249,25 @@ public final class MainActivity extends Activity {
         mods.addView(text("MODs", 14));
         SharedPreferences modPreferences = getSharedPreferences("client-mods", MODE_PRIVATE);
         gmToggle = new Switch(this);
-        gmToggle.setText("GM Menu");
+        gmToggle.setText(R.string.gm_menu);
         gmToggle.setChecked(modPreferences.getBoolean("gm", true));
         mods.addView(gmToggle);
         luaToggle = new Switch(this);
-        luaToggle.setText("Lua Mods");
+        luaToggle.setText(R.string.lua_mods);
         luaToggle.setChecked(modPreferences.getBoolean("lua", false));
         mods.addView(luaToggle);
         View.OnClickListener saveModSelection = view -> {
             modPreferences.edit().putBoolean("gm", gmToggle.isChecked()).putBoolean("lua", luaToggle.isChecked()).apply();
-            applyMods.setText("Apply Mods");
+            applyMods.setText(R.string.apply_mods);
         };
         gmToggle.setOnClickListener(saveModSelection);
         luaToggle.setOnClickListener(saveModSelection);
         applyMods = new Button(this);
-        applyMods.setText("Apply Mods");
+        applyMods.setText(R.string.apply_mods);
         applyMods.setOnClickListener(view -> runTermuxMods(new ModSelection(gmToggle.isChecked(), luaToggle.isChecked())));
         mods.addView(applyMods);
         installShizuku = new Button(this);
-        installShizuku.setText("Install Shizuku (needed for Mods)");
+        installShizuku.setText(R.string.install_shizuku);
         installShizuku.setOnClickListener(view -> installDependency(Dependencies.Kind.SHIZUKU));
         mods.addView(installShizuku);
         main.addView(mods, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
@@ -276,14 +276,14 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams.WRAP_CONTENT));
 
         Button exportLogs = new Button(this);
-        exportLogs.setText("Export Logs");
+        exportLogs.setText(R.string.export_logs);
         exportLogs.setOnClickListener(view -> exportLogs());
         root.addView(exportLogs);
 
         Button diagnostics = new Button(this);
-        diagnostics.setText("Diagnostics");
+        diagnostics.setText(R.string.diagnostics);
         diagnostics.setOnClickListener(view -> new android.app.AlertDialog.Builder(this)
-            .setTitle("Diagnostics").setMessage(diagnosticsText()).setPositiveButton("OK", null).show());
+            .setTitle(R.string.diagnostics).setMessage(diagnosticsText()).setPositiveButton(R.string.ok, null).show());
         root.addView(diagnostics);
 
         ScrollView scroll = new ScrollView(this);
@@ -357,12 +357,12 @@ public final class MainActivity extends Activity {
             return;
         }
         if (updatePhase == 3) {
-            state.setText("Updating runtime…");
+            state.setText(R.string.updating_runtime);
             return;
         }
-        String label = timedOut ? "Timed out" : startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
-            : ready ? "Running" : online == 0 ? "Stopped" : "Services";
-        state.setText(label + " · " + online + "/" + total + " online");
+        String label = getString(timedOut ? R.string.timed_out : startDeadline != 0 ? (stopping ? R.string.stopping : R.string.starting)
+            : ready ? R.string.running : online == 0 ? R.string.stopped : R.string.services);
+        state.setText(getString(R.string.services_online, label, online, total));
         refreshServerButton();
         advancePlay();
         if (startDeadline != 0) ui.postDelayed(probe, PROBE_INTERVAL_MS);
@@ -425,12 +425,12 @@ public final class MainActivity extends Activity {
         if (onlineServices > 0 && !setup.getBoolean("runtimeInstalled", false)) setup.edit().putBoolean("runtimeInstalled", true).apply();
         boolean runtimeOutdated = setup.getBoolean("runtimeInstalled", false)
             && !currentVersion().equals(setup.getString("runtimeVersion", ""));
-        updateRuntime.setText("Update server to " + currentVersion());
+        updateRuntime.setText(getString(R.string.update_server, currentVersion()));
         updateRuntime.setVisibility(runtimeOutdated && updatePhase == 0 ? View.VISIBLE : View.GONE);
         updateRuntime.setEnabled(startDeadline == 0 && updatePhase == 0);
         applyMods.setEnabled(updatePhase == 0);
-        start.setText(startDeadline != 0 ? (stopping ? "Stopping…" : "Starting…")
-            : onlineServices > 0 ? "Stop Server" : "Start Server");
+        start.setText(startDeadline != 0 ? (stopping ? R.string.stopping : R.string.starting)
+            : onlineServices > 0 ? R.string.stop_server : R.string.start_server);
         refreshWizard();
     }
 
@@ -440,7 +440,7 @@ public final class MainActivity extends Activity {
         boolean connected = GameProxyVpnService.isConnected();
         if (vpnConnected != connected) record(connected ? "Relay connected" : "Relay stopped");
         vpnConnected = connected;
-        vpn.setText(connected ? "Stop Relay" : "Start Relay");
+        vpn.setText(connected ? R.string.stop_relay : R.string.start_relay);
         vpn.setVisibility(connected || relayAvailable ? View.VISIBLE : View.GONE);
         advancePlay();
         if (visible) ui.postDelayed(updateVpnButton, 500);
@@ -498,8 +498,8 @@ public final class MainActivity extends Activity {
         updateApp.setVisibility(newer ? View.VISIBLE : View.GONE);
         updateApp.setEnabled(newer);
         if (newer) {
-            updateNotice.setText("Update available: " + version + " (installed " + current + ")");
-            updateApp.setText("Download and install " + version);
+            updateNotice.setText(getString(R.string.update_available, version, current));
+            updateApp.setText(getString(R.string.download_install, version));
         }
     }
 
@@ -531,12 +531,12 @@ public final class MainActivity extends Activity {
         String tag = availableTag;
         if (tag == null) return;
         if (!getPackageManager().canRequestPackageInstalls()) {
-            Toast.makeText(this, "Allow installing apps from Infinite Loop, then tap again", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.allow_install, Toast.LENGTH_LONG).show();
             startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
             return;
         }
         updateApp.setEnabled(false);
-        updateApp.setText("Downloading…");
+        updateApp.setText(R.string.downloading);
         String repository = getString(R.string.update_repository);
         updateExecutor.execute(() -> {
             try {
@@ -575,14 +575,14 @@ public final class MainActivity extends Activity {
             rootLayout.setGravity(fullScreen ? Gravity.CENTER : Gravity.CENTER_HORIZONTAL);
             wizard.setTextSize(fullScreen ? 22 : 18);
         }
-        wizard.setText(wizardStep.label);
+        wizard.setText(wizardStep.labelRes);
         wizard.setEnabled(wizardStep.enabled);
-        wizardHint.setText(wizardStep.hint);
+        wizardHint.setText(wizardStep.hintRes);
         if (dependencyBusy) {
             wizardStep = SetupFlow.Step.BUSY;
             wizard.setText(dependencyStatus);
             wizard.setEnabled(false);
-            wizardHint.setText(SetupFlow.Step.BUSY.hint);
+            wizardHint.setText(SetupFlow.Step.BUSY.hintRes);
         }
         if (installShizuku != null) {
             boolean missing = !installed(Dependencies.Kind.SHIZUKU.packageName);
@@ -595,17 +595,17 @@ public final class MainActivity extends Activity {
     private void installDependency(Dependencies.Kind kind) {
         if (dependencyBusy) return;
         if (!getPackageManager().canRequestPackageInstalls()) {
-            Toast.makeText(this, "Allow installing apps from Infinite Loop, then tap again", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.allow_install, Toast.LENGTH_LONG).show();
             startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
             return;
         }
         dependencyBusy = true;
-        dependencyStatus = "Downloading " + kind.title + "…";
+        dependencyStatus = getString(R.string.downloading_dep, kind.title);
         refreshWizard();
         updateExecutor.execute(() -> {
             try {
                 File apk = AppUpdater.downloadDependency(this, kind, bytes -> ui.post(() -> {
-                    dependencyStatus = "Downloading " + kind.title + " · " + (bytes >> 20) + " MB";
+                    dependencyStatus = getString(R.string.downloading_dep_mb, kind.title, bytes >> 20);
                     refreshWizard();
                 }));
                 PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
@@ -615,7 +615,7 @@ public final class MainActivity extends Activity {
             } catch (Exception exception) {
                 ui.post(() -> {
                     reportError("DEPENDENCY", kind.title + ": " + exception.getClass().getSimpleName());
-                    Toast.makeText(this, "Download failed. Opening the " + kind.title + " download page", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.download_failed, kind.title), Toast.LENGTH_LONG).show();
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(kind.releasesPage())));
                 });
             }
@@ -638,7 +638,7 @@ public final class MainActivity extends Activity {
                 ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 clipboard.setPrimaryClip(ClipData.newPlainText("Termux command", SetupFlow.BOOTSTRAP_COMMAND));
                 getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("bootstrapOpened", true).apply();
-                Toast.makeText(this, "Copied. Paste it in Termux and press Enter", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, R.string.copied_paste, Toast.LENGTH_LONG).show();
                 Intent termux = getPackageManager().getLaunchIntentForPackage(TERMUX_PACKAGE);
                 if (termux != null) startActivity(termux);
                 refreshWizard();
@@ -755,7 +755,7 @@ public final class MainActivity extends Activity {
             stopping = stopRequested;
             record(stopping ? "Server stop requested" : "Server start requested");
             refreshServerButton();
-            state.setText(stopping ? "Stopping…" : "Starting…");
+            state.setText(stopping ? R.string.stopping : R.string.starting);
             checkServices();
         } catch (SecurityException exception) {
             reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
@@ -775,7 +775,7 @@ public final class MainActivity extends Activity {
             return;
         }
         updatePhase = 1;
-        state.setText("Checking server…");
+        state.setText(R.string.checking_server);
         refreshServerButton();
         checkServices();
     }
@@ -800,7 +800,7 @@ public final class MainActivity extends Activity {
         }
         updatePhase = 3;
         startDeadline = 0;
-        state.setText("Updating runtime to " + currentVersion() + "…");
+        state.setText(getString(R.string.updating_runtime_to, currentVersion()));
         updateStartedAt = SystemClock.elapsedRealtime();
         ui.removeCallbacks(updateProgressPoll);
         ui.postDelayed(updateProgressPoll, 2000);
@@ -836,10 +836,10 @@ public final class MainActivity extends Activity {
         refreshServerButton();
         if (success) {
             errorState.setVisibility(View.GONE);
-            state.setText("Runtime updated");
+            state.setText(R.string.runtime_updated);
             record("Runtime update completed");
         } else {
-            state.setText("Update failed");
+            state.setText(R.string.update_failed);
             reportError("UPDATE_FAILED", detail + " · Export Logs");
         }
         if (ModSelection.restartAfterRuntimeUpdate(success)) runTermuxStack(false);
@@ -891,15 +891,15 @@ public final class MainActivity extends Activity {
                 return;
             }
             applyMods.setEnabled(false);
-            applyMods.setText(selection.gm || selection.lua ? "Building…" : "Restoring…");
+            applyMods.setText(selection.gm || selection.lua ? R.string.building : R.string.restoring);
             record("Client MOD command requested");
         } catch (SecurityException exception) {
             applyMods.setEnabled(true);
-            applyMods.setText("Apply Mods");
+            applyMods.setText(R.string.apply_mods);
             reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
         } catch (IllegalStateException exception) {
             applyMods.setEnabled(true);
-            applyMods.setText("Apply Mods");
+            applyMods.setText(R.string.apply_mods);
             reportError("TERMUX_START_BLOCKED", exception.getClass().getSimpleName());
         }
     }
@@ -948,10 +948,10 @@ public final class MainActivity extends Activity {
         String errorMessage = result.getString("errmsg", "").trim();
         if (exitCode == 0 && errorCode == Activity.RESULT_OK) {
             errorState.setVisibility(View.GONE);
-            applyMods.setText("Applied · restart PGR");
+            applyMods.setText(R.string.applied_restart);
             record("Client MOD command completed");
         } else {
-            applyMods.setText("Apply Mods");
+            applyMods.setText(R.string.apply_mods);
             String detail = !stderr.isEmpty() ? stderr : (!errorMessage.isEmpty() ? errorMessage : "exit " + exitCode);
             int newline = detail.lastIndexOf('\n');
             reportError("MOD_APPLY", newline >= 0 ? detail.substring(newline + 1) : detail);
@@ -997,7 +997,7 @@ public final class MainActivity extends Activity {
     private void prepareVpn() {
         RegionProfile region = selectedRegion();
         if (!installed(clientPackage(region))) {
-            Toast.makeText(this, region.name + " client not found", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.client_not_found, region.name), Toast.LENGTH_SHORT).show();
             playStep = 0;
             refreshWizard();
             return;
@@ -1036,7 +1036,7 @@ public final class MainActivity extends Activity {
             executor.execute(() -> {
                 String result = LogExport.write(getContentResolver(), destination, folder, entries, logcat);
                 if ("App log exported".equals(result)) getPreferences(MODE_PRIVATE).edit().remove("serverLogFolder").apply();
-                ui.post(() -> Toast.makeText(this, result, Toast.LENGTH_SHORT).show());
+                ui.post(() -> Toast.makeText(this, localizedExportResult(result), Toast.LENGTH_SHORT).show());
             });
         }
     }
@@ -1062,6 +1062,14 @@ public final class MainActivity extends Activity {
         return text.toString();
     }
 
+    private String localizedExportResult(String result) {
+        switch (result) {
+            case "Logs exported": return getString(R.string.log_exported);
+            case "App log exported": return getString(R.string.app_log_exported);
+            default: return getString(R.string.log_export_failed);
+        }
+    }
+
     private void record(String event) {
         if (recentLog.size() >= 100) recentLog.removeFirst();
         recentLog.addLast(new java.util.Date() + "  " + event);
@@ -1083,7 +1091,7 @@ public final class MainActivity extends Activity {
         inAppLogcat = null;
         if (checkSelfPermission("android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED) {
             collectingClientLog = true;
-            Toast.makeText(this, "Collecting client log…", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.collecting_log, Toast.LENGTH_SHORT).show();
             executor.execute(() -> {
                 byte[] collected = null;
                 try {
@@ -1125,7 +1133,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             collectingClientLog = true;
-            Toast.makeText(this, "Collecting client log…", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.collecting_log, Toast.LENGTH_SHORT).show();
             ui.postDelayed(clientLogTimeout, CLIENT_LOG_TIMEOUT_MS);
         } catch (SecurityException | IllegalStateException exception) {
             finishClientLog("Client log skipped: " + exception.getClass().getSimpleName());
@@ -1143,7 +1151,7 @@ public final class MainActivity extends Activity {
         String savedFolder = getPreferences(MODE_PRIVATE).getString("serverLogFolder", null);
         logFolder = savedFolder == null ? null : Uri.parse(savedFolder);
         if (logFolder == null) {
-            Toast.makeText(this, "Select Downloads / InfiniteLoop for server logs", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.select_log_folder, Toast.LENGTH_LONG).show();
             Intent choose = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             choose.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
             choose.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
