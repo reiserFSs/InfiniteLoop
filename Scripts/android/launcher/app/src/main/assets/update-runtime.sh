@@ -37,8 +37,10 @@ fetch() {
 # A half-upgraded Termux can leave curl unable to start ("CANNOT LINK EXECUTABLE ... libcurl.so"): upgrade its packages once.
 if ! curl --version >/dev/null 2>&1; then
     note 'Repairing Termux packages'
-    DEBIAN_FRONTEND=noninteractive pkg upgrade -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef || true
-    curl --version >/dev/null 2>&1 || die 'curl does not work. Open Termux and run: pkg upgrade -y'
+    # Not `pkg`: it checks mirrors with curl and refuses to run while curl is broken. apt does not need curl.
+    export DEBIAN_FRONTEND=noninteractive
+    { apt-get update && apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; } || true
+    curl --version >/dev/null 2>&1 || die 'curl does not work. Open Termux and run: apt update && apt full-upgrade -y'
 fi
 
 note 'Checking release'
