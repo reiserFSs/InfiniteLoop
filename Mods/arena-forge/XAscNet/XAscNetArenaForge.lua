@@ -1186,6 +1186,23 @@ local function buildComposerTab(self)
         addLog("Copied: " .. code, false)
     end)
 
+    if state.desyncAi == nil then state.desyncAi = true end
+    local desyncBtnGo, desyncBtnTxt
+    desyncBtnGo, desyncBtnTxt = actionButton(
+        actionRect,
+        state.desyncAi and "AI Desync: ON" or "AI Desync: OFF",
+        200, 54,
+        state.desyncAi and COLOR_PRIMARY or COLOR_MUTED,
+        22,
+        function()
+            state.desyncAi = not state.desyncAi
+            desyncBtnTxt.text = state.desyncAi and "AI Desync: ON" or "AI Desync: OFF"
+            local img = desyncBtnGo:GetComponent(typeof(UI.Image))
+            if img then img.color = state.desyncAi and COLOR_PRIMARY or COLOR_MUTED end
+            showToast(state.desyncAi and "AI Desync ON: duplicate bosses move independently." or "AI Desync OFF: synced spawns.", false)
+        end
+    )
+
     layoutElement(object("Spacer", actionRect), 0, 0, 1)
 
     actionButton(actionRect, "FIGHT", 210, 54, COLOR_FIGHT, 26, function()

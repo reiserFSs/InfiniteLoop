@@ -212,9 +212,93 @@ local function installChallengeCard()
     return true
 end
 
+-- AI Desync for multi-boss / duplicate spawns: PGR spawns wave enemies on the same frame under one
+-- deterministic fight seed, causing duplicate bosses to move in lockstep. Staggering each duplicate's
+-- movement & turn speeds via CS.XFightDelegate.GetNpcBaseAttrib breaks lockstep permanently.
+local DESYNC_PROFILES = {
+    {run = 1.00, turn = 1.00},
+    {run = 1.20, turn = 0.82},
+    {run = 0.80, turn = 1.24},
+    {run = 1.32, turn = 0.90},
+    {run = 0.72, turn = 1.15},
+    {run = 1.12, turn = 0.75},
+    {run = 0.88, turn = 1.32},
+    {run = 1.26, turn = 1.08},
+}
+
+local function installAiDesyncHook()
+    local dlg = CS.XFightDelegate
+    if not (dlg and dlg.GetNpcBaseAttrib) then
+        return false
+    end
+
+    state.desyncHook = function(npcTemplateId, level, ...)
+        local orig = state.origGetNpcBaseAttrib
+        local arr = orig(npcTemplateId, level, ...)
+        if not arr then return arr end
+
+        local forgeState = rawget(_G, "XAscNetArenaForgeState")
+        local armed = forgeState and forgeState.armed
+        if not (armed and armed.active) then return arr end
+        if forgeState.desyncAi == false then return arr end
+
+        local fight = CS.XFight and CS.XFight.Instance or nil
+        local fightStageId = fight and fight.FightData and fight.FightData.StageId or nil
+        if fightStageId and armed.stageId and fightStageId ~= armed.stageId then
+            return arr
+        end
+
+        local fightKey = fight or "preload"
+        if state.desyncFightKey ~= fightKey then
+            state.desyncFightKey = fightKey
+            state.desyncSeen = {}
+        end
+
+        local seen = state.desyncSeen
+        local count = (seen[npcTemplateId] or 0) + 1
+        seen[npcTemplateId] = count
+        if count <= 1 then return arr end
+
+        local profile = DESYNC_PROFILES[((count - 1) % #DESYNC_PROFILES) + 1]
+        local attribType = rawget(_G, "XNpcAttribType")
+        if not attribType then return arr end
+
+        pcall(function()
+            local setBase = CS.XAttrib.SetBaseInArray
+            local function scale(idx, mult)
+                if not idx or idx < 0 or idx >= arr.Length then return end
+                local cur = arr[idx]
+                local val = cur and cur.Value or 0
+                if val > 0 then
+                    setBase(arr, idx, math.max(1, math.floor(val * mult + 0.5)))
+                end
+            end
+            scale(attribType.RunSpeed, profile.run)
+            scale(attribType.WalkSpeed, profile.run)
+            scale(attribType.SprintSpeed, profile.run)
+            scale(attribType.TurnRoundSpeed, profile.turn)
+        end)
+
+        return arr
+    end
+
+    if dlg.GetNpcBaseAttrib ~= state.wrappedGetNpcBaseAttrib then
+        state.origGetNpcBaseAttrib = dlg.GetNpcBaseAttrib
+        state.wrappedGetNpcBaseAttrib = function(npcTemplateId, level, ...)
+            return state.desyncHook(npcTemplateId, level, ...)
+        end
+        dlg.GetNpcBaseAttrib = state.wrappedGetNpcBaseAttrib
+    end
+    state.desyncWrapped = true
+    return true
+end
+
 local function poll()
     if not state.fubenWrapped then
         pcall(installChallengeCard)
+    end
+    if not state.desyncWrapped then
+        pcall(installAiDesyncHook)
     end
     local input, key = U.Input, U.KeyCode
     if input.GetKeyDown(key.F)
@@ -232,6 +316,8 @@ end
 local function install()
     local okCard, errCard = pcall(installChallengeCard)
     if not okCard then XLog.Error("Arena Forge: Regular Challenge hook failed: " .. tostring(errCard)) end
+    local okDesync, errDesync = pcall(installAiDesyncHook)
+    if not okDesync then XLog.Error("Arena Forge: AI Desync hook failed: " .. tostring(errDesync)) end
 
     local ok, err = pcall(XAscNetSubMenu.Add, {
         key = "ascnet-arena-forge",
