@@ -555,7 +555,14 @@ local function armAndLaunch(code, targetStageId, activeWaves, totalEnemies)
                 enemies = totalEnemies or 1,
             }
             pcall(XLuaUiManager.Close, UI_NAME)
-            local ok, openErr = pcall(XLuaUiManager.Open, "UiBattleRoleRoom", targetStageId)
+            -- Reform Balance stages (Type 44) read XReform2ndManager.GetTeam(rootStageId) inside PreFight;
+            -- pass that exact team to UiBattleRoleRoom so player squad edits are what enter battle.
+            local team = nil
+            pcall(function()
+                local rootId = XMVCA.XReform and XMVCA.XReform:GetRootStageId(targetStageId) or targetStageId
+                team = XDataCenter.Reform2ndManager and XDataCenter.Reform2ndManager.GetTeam(rootId) or nil
+            end)
+            local ok, openErr = pcall(XLuaUiManager.Open, "UiBattleRoleRoom", targetStageId, team)
             if not ok then
                 local log = rawget(_G, "XLog")
                 if log then log.Error("Arena Forge: failed to open UiBattleRoleRoom: " .. tostring(openErr)) end
@@ -1273,25 +1280,17 @@ end
 local function buildAdvancedTab(self)
     local inputs = {}
 
-    -- Card 1: Arena Stage & Buff Modifiers
-    local modCard = addCard(self.Content, "AdvModifiersCard", "Arena Stage & Buffs",
-        "Fine-tune the Reform balance arena stage (30162552-30162562) and SimulateTrain ATK/HP buff tiers (0-6).")
+    -- Card 1: Combat Buff Modifiers
+    local modCard = addCard(self.Content, "AdvModifiersCard", "Combat Buff Modifiers",
+        "Fine-tune SimulateTrain ATK/HP buff tiers (0-6). Encounters run on the custom-wave arena (30162552).")
     local row1, rect1 = object("StageRow", modCard)
     group(row1, false, 20, 28, 16).childAlignment = U.TextAnchor.MiddleLeft
-
-    local stageOpts = {}
-    for _, opt in ipairs(ensureStageOptions()) do
-        stageOpts[#stageOpts + 1] = {label = opt.label, value = opt.id}
-    end
-    addDropdown(rect1, "Arena Stage (30162552-30162562)", 500, 1, stageOpts, state.stageId, function(v)
-        state.stageId = v
-    end)
 
     local buffOpts = {}
     for b = 0, BUFF_MAX do
         buffOpts[#buffOpts + 1] = {label = b == 0 and "0 (Off)" or ("Tier " .. tostring(b)), value = b}
     end
-    addDropdown(rect1, "ATK Buff (0-6)", 220, 0, buffOpts, state.atkLevel, function(v)
+    addDropdown(rect1, "ATK Buff (0-6)", 260, 1, buffOpts, state.atkLevel, function(v)
         state.atkLevel = v
     end)
     addDropdown(rect1, "HP Buff (0-6)", 220, 0, buffOpts, state.hpLevel, function(v)
