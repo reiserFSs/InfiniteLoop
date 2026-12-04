@@ -1020,19 +1020,19 @@ namespace AscNet.GameServer.Handlers
             return new() { RedPointDatas = new(player.FunctionalEntranceRedPoints) };
         }
 
-        private static PurchaseDailyNotify BuildPurchaseDailyNotify()
+        private static PurchaseDailyNotify BuildPurchaseDailyNotify(string? region)
         {
             PurchaseDailyNotify notify = new();
             notify.FreeRewardInfoList.Add(new()
             {
                 Id = 90943,
-                Name = "Serum Daily Supply",
+                Name = PurchaseCatalog.LocalName(90943, region, "Serum Daily Supply"),
                 UiType = 6
             });
             notify.FreeRewardInfoList.Add(new()
             {
                 Id = 90944,
-                Name = "Weekly Limited Pack",
+                Name = PurchaseCatalog.LocalName(90944, region, "Weekly Limited Pack"),
                 UiType = 6
             });
 
@@ -1404,7 +1404,7 @@ namespace AscNet.GameServer.Handlers
             NotifyMails notifyMails = MailModule.BuildNotifyMails(session.player, mailNow);
             requireCheckedSave |= mailStateChanged;
             NotifyFunctionalEntranceData notifyFunctionalEntranceData = BuildFunctionalEntranceData(session.player);
-            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify();
+            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify(FreeNotice.RegionOf(session.player));
             PayModule.AddSignInNotifications(purchaseDailyNotify, session.player);
             foreach (uint id in session.player.PurchaseDailyPasses.Keys)
                 if (PayModule.RemainingDays(session.player, id) > 0
@@ -1608,9 +1608,10 @@ namespace AscNet.GameServer.Handlers
         {
             string region = FreeNotice.RegionOf(session.player);
             NotifyWorldChat loginWorldChat = new();
-            loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage($"Hello {session.player.PlayerData.Name}! {FreeNotice.FreeText(region)}\n\nTry '/help' to get started"));
+            loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(
+                ServerText.LoginGreeting(region, session.player.PlayerData.Name, FreeNotice.FreeText(region)), region));
             if (session.IsHosted)
-                loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(FreeNotice.HostedText(region)));
+                loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(FreeNotice.HostedText(region), region));
             return loginWorldChat;
         }
 

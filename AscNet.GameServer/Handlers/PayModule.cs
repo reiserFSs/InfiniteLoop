@@ -111,6 +111,7 @@ namespace AscNet.GameServer.Handlers
                 if (purchaseInfo is not Dictionary<dynamic, dynamic> data)
                     continue;
                 uint id = ReadDynamicUInt(data, "Id");
+                PurchaseCatalog.Localize(data, player is null ? null : FreeNotice.RegionOf(player));
                 data["BuyTimes"] = player is null ? 0 : CurrentBuyTimes(player, data);
                 data["LastBuyTime"] = player?.PurchaseLastBuyTimes.GetValueOrDefault(id) ?? 0L;
                 if (player?.PurchaseBuyTimes.GetValueOrDefault(id) > 0)

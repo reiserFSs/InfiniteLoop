@@ -364,7 +364,7 @@ namespace AscNet.GameServer.Handlers
             else session.SendPush(notifyChatMessage);
             session.SendResponse(new SendChatResponse { Code = 0, RefreshTime = 0 }, packet.Id);
             if (commandFeedback is not null)
-                session.SendPush(BuildCommandFeedback(request.ChatData.ChannelType, commandFeedback));
+                session.SendPush(BuildCommandFeedback(request.ChatData.ChannelType, commandFeedback, FreeNotice.RegionOf(session.player)));
             session.SendPush(notifyWorldChat);
         }
 
@@ -398,7 +398,7 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
-        private static NotifyChatMessage BuildCommandFeedback(ChatChannelType channelType, string content)
+        private static NotifyChatMessage BuildCommandFeedback(ChatChannelType channelType, string content, string? region)
         {
             return new()
             {
@@ -408,7 +408,7 @@ namespace AscNet.GameServer.Handlers
                 SenderId = 88_001,
                 Icon = 9_010_102,
                 CreateTime = DateTimeOffset.Now.ToUnixTimeSeconds(),
-                NickName = "System - Lucia",
+                NickName = AscNet.GameServer.Game.ServerText.Lucia(region),
                 Content = content
             };
         }
@@ -440,7 +440,7 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new SelectChatChannelResponse { Code = 0 }, packet.Id);
         }
 
-        public static ChatData MakeLuciaMessage(string content)
+        public static ChatData MakeLuciaMessage(string content, string? region = null)
         {
             return new ChatData()
             {
@@ -450,14 +450,14 @@ namespace AscNet.GameServer.Handlers
                 ChannelType = ChatChannelType.World,
                 MsgType = ChatMsgType.Normal,
                 SenderId = 0,
-                NickName = "System - Lucia",
+                NickName = AscNet.GameServer.Game.ServerText.Lucia(region),
                 CreateTime = DateTimeOffset.Now.ToUnixTimeSeconds()
             };
         }
 
-        public static ChatData MakeLuciaWorldMessage(string content)
+        public static ChatData MakeLuciaWorldMessage(string content, string? region = null)
         {
-            ChatData message = MakeLuciaMessage(content);
+            ChatData message = MakeLuciaMessage(content, region);
             message.SenderId = 88001;
             return message;
         }
