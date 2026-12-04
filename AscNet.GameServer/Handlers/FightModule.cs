@@ -465,10 +465,8 @@ namespace AscNet.GameServer.Handlers
                 session.SendResponse(theatreResponse, packet.Id);
                 return;
             }
-            BossModule.CancelFight(session);
             CerberusGameModule.CancelFight(session);
-            session.PendingBossInshotFight = null;
-            session.fight = null;
+            session.ClearActiveFight();
             session.SendResponse(new LeaveFightResponse(), packet.Id);
         }
 
@@ -889,7 +887,12 @@ namespace AscNet.GameServer.Handlers
             TRPGModule.ApplyPreFight(session, stageTable, rsp.FightData);
 
 
-            bool isBossInshotFight = BossInshotModule.ApplyPreFight(session, req.PreFightData, rsp, out int bossInshotCode);
+            bool isBossInshotFight = BossInshotModule.TryPreparePreFight(
+                session,
+                req.PreFightData,
+                rsp,
+                out int bossInshotCode,
+                out PendingBossInshotFight? pendingBossInshotFight);
             if (isBossInshotFight)
             {
                 if (bossInshotCode != 0)
@@ -907,9 +910,6 @@ namespace AscNet.GameServer.Handlers
                 session.SendResponse(rsp, packet.Id);
                 return;
             }
-
-            if (!isBossInshotFight)
-                session.PendingBossInshotFight = null;
 
             if (!TransfiniteModule.TryCommitPreFight(session, req.PreFightData.StageId, out int transfiniteCommitCode))
             {
@@ -930,7 +930,10 @@ namespace AscNet.GameServer.Handlers
             // Retain the resolved deployment, including a server-selected default team.
             req.PreFightData.CardIds = cardIdsToDeploy.ToList();
             rsp.FightData.FightId = CerberusGameModule.RecordFightStarted(session, req, rsp.FightData.FightId);
-            session.fight = new(req, rsp.FightData.FightId);
+            FightBinding fightBinding = pendingBossInshotFight is not null
+                ? new FightBinding.BossInshot(pendingBossInshotFight)
+                : FightBinding.Standard.Instance;
+            session.BeginFight(new Fight(req, rsp.FightData.FightId), fightBinding);
             session.SendResponse(rsp, packet.Id);
         }
 
@@ -2660,10 +2663,8 @@ namespace AscNet.GameServer.Handlers
             if (TheatreModule.IsCombatStage(session.fight?.PreFight.PreFightData.StageId ?? 0)
                 || Theatre4Module.IsCombatStage(session.fight?.PreFight.PreFightData.StageId ?? 0))
                 return;
-            BossModule.CancelFight(session);
             CerberusGameModule.CancelFight(session);
-            session.PendingBossInshotFight = null;
-            session.fight = null;
+            session.ClearActiveFight();
         }
 
         [RequestPacketHandler("FightSettleRequest")]
@@ -2692,21 +2693,21 @@ namespace AscNet.GameServer.Handlers
                     if (GuildBossModule.TrySettleFight(session, req.Result, out FightSettleResponse guildFailedResponse)
                         || GuildWarModule.TrySettleFight(session, req.Result, out guildFailedResponse))
                     {
-                        session.fight = null;
+                        session.ClearActiveFight();
                         session.SendResponse(guildFailedResponse, packet.Id);
                         return;
                     }
                     if (Theatre3Module.TrySettleFight(session, req.Result, out FightSettleResponse theatreFailedResponse)
                         || BiancaTheatreModule.TrySettleFight(session, req.Result, out theatreFailedResponse))
                     {
-                        session.fight = null;
+                        session.ClearActiveFight();
                         session.SendResponse(theatreFailedResponse, packet.Id);
                         return;
                     }
                     uint stageId = ResolveFightSettleStageId(session, req);
                     if (TransfiniteTowerModule.TrySettle(session, req.Result, stageId, out FightSettleResponse towerFailedResponse))
                     {
-                        session.fight = null;
+                        session.ClearActiveFight();
                         session.SendResponse(towerFailedResponse, packet.Id);
                         return;
                     }
@@ -2741,14 +2742,14 @@ namespace AscNet.GameServer.Handlers
             if (GuildBossModule.TrySettleFight(session, req.Result, out FightSettleResponse guildResponse)
                 || GuildWarModule.TrySettleFight(session, req.Result, out guildResponse))
             {
-                session.fight = null;
+                session.ClearActiveFight();
                 session.SendResponse(guildResponse, packet.Id);
                 return;
             }
             if (Theatre3Module.TrySettleFight(session, req.Result, out FightSettleResponse theatreResponse)
                 || BiancaTheatreModule.TrySettleFight(session, req.Result, out theatreResponse))
             {
-                session.fight = null;
+                session.ClearActiveFight();
                 session.SendResponse(theatreResponse, packet.Id);
                 return;
             }
@@ -2809,7 +2810,7 @@ namespace AscNet.GameServer.Handlers
                     StageId = req.Result.StageId,
                     StrongholdFightResult = strongholdResult
                 };
-                session.fight = null;
+                session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
                 session.SendResponse(new FightSettleResponse { Code = 0, Settle = settle }, packet.Id);
                 return;
             }
@@ -2817,7 +2818,7 @@ namespace AscNet.GameServer.Handlers
             uint responseStageId = ResolveFightSettleStageId(session, req);
             if (TransfiniteTowerModule.TrySettle(session, req.Result, responseStageId, out FightSettleResponse towerResponse))
             {
-                session.fight = null;
+                session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
                 session.SendResponse(towerResponse, packet.Id);
                 return;
             }
@@ -2863,13 +2864,13 @@ namespace AscNet.GameServer.Handlers
             }
             if (TransfiniteModule.TrySettle(session, req.Result, out FightSettleResponse transfiniteResponse))
             {
-                session.fight = null;
+                session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
                 session.SendResponse(transfiniteResponse, packet.Id);
                 return;
             }
             if (AwarenessModule.TrySettle(session, req.Result, out FightSettleResponse awarenessResponse))
             {
-                session.fight = null;
+                session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
                 if (awarenessResponse.Code == 0 && awarenessResponse.Settle?.IsWin == true)
                 {
                     session.SendPush(new NotifyArchiveMonsterRecord());
@@ -2886,7 +2887,7 @@ namespace AscNet.GameServer.Handlers
             }
             if (AssignModule.TrySettle(session, req.Result, out FightSettleResponse assignResponse))
             {
-                session.fight = null;
+                session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
                 if (assignResponse.Code == 0 && assignResponse.Settle?.IsWin == true)
                 {
                     session.SendPush(new NotifyArchiveMonsterRecord());
@@ -2918,7 +2919,6 @@ namespace AscNet.GameServer.Handlers
                         BossSingleFightResult = bossSingleResult
                     }
                 };
-                session.fight = null;
                 session.SendResponse(response, packet.Id);
                 return;
             }
@@ -2929,7 +2929,7 @@ namespace AscNet.GameServer.Handlers
                 && ArenaModule.RecordFightResult(session, req.Result) is ArenaResult arenaDeathResult)
             {
                 TaskModule.RecordArenaResult(session, arenaDeathResult.Point, isFirstClear);
-                session.fight = null;
+                session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
                 session.SendResponse(new FightSettleResponse
                 {
                     Code = 0,
@@ -2964,8 +2964,6 @@ namespace AscNet.GameServer.Handlers
             }
             if (BossInshotModule.TrySettle(session, req.Result, out FightSettleResponse bossInshotResponse))
             {
-                if (session.PendingBossInshotFight is null)
-                    session.fight = null;
                 if (bossInshotResponse.Code == 0)
                 {
                     session.SendPush(BossInshotModule.BuildNotifyBossInshotData(session.player));
@@ -3264,7 +3262,7 @@ namespace AscNet.GameServer.Handlers
             }
             if (isSuccessfulSettle)
                 MaintainerActionModule.RecordFightWin(session, req.Result);
-            session.fight = null;
+            session.TryTakeFightForSettle(unchecked((uint)req.Result.FightId));
             session.SendPush(new NotifyStageData() { StageList = new() { stageData } });
             if (isSuccessfulSettle && (isFirstClear || TableReaderV2.Parse<AscNet.Table.V2.share.fuben.experiment.ExperimentClaimTable>().Any(claim => claim.StageId == stageData.StageId)))
                 AccountModule.PushNewlyFinishedExperiments(session, stageData.StageId);

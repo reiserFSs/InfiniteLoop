@@ -14,6 +14,26 @@ namespace AscNet.GameServer.Handlers;
 
 internal static partial class GuildBossModule
 {
+    private abstract record GuildBossAttemptPhase
+    {
+        private GuildBossAttemptPhase() { }
+        public sealed record None : GuildBossAttemptPhase
+        {
+            public static readonly None Instance = new();
+        }
+        public sealed record Active(GuildBossAttemptState Attempt) : GuildBossAttemptPhase;
+        public sealed record Settling(GuildBossAttemptState Attempt) : GuildBossAttemptPhase;
+        public sealed record Settled(GuildBossAttemptState Attempt, byte[] SettleRequest, byte[] SettleData, bool Uploaded) : GuildBossAttemptPhase;
+    }
+
+    private static GuildBossAttemptPhase ProjectAttemptPhase(GuildBossAttemptState? attempt) => attempt switch
+    {
+        null => GuildBossAttemptPhase.None.Instance,
+        { Settled: true } => new GuildBossAttemptPhase.Settled(attempt, attempt.SettleRequest, attempt.SettleData, attempt.Uploaded),
+        { Uploaded: true } => new GuildBossAttemptPhase.Settling(attempt),
+        _ => new GuildBossAttemptPhase.Active(attempt)
+    };
+
     internal static bool IsCombatStage(uint stageId) =>
         Rows<GuildBossStageCatalogTable>().Any(row => row.StageId == stageId);
 
@@ -45,8 +65,8 @@ internal static partial class GuildBossModule
                     throw new ServerCodeException("Invalid guild boss battle request.", 20063300);
                 input.ChallengeCount = 1;
                 ValidateBossTeam(session, mutation.Guild, selected, input);
-                GuildBossAttemptState? previous = player.Attempt;
-                if (previous is { Settled: false } && previous.GuildId == mutation.Guild.Id
+                if (ProjectAttemptPhase(player.Attempt) is GuildBossAttemptPhase.Active(var previous)
+                    && previous.GuildId == mutation.Guild.Id
                     && previous.Period == mutation.Guild.Boss.Period && previous.StageId == input.StageId
                     && previous.CaptainPos == input.CaptainPos && previous.FirstFightPos == input.FirstFightPos
                     && previous.CardIds.SequenceEqual(input.CardIds!.Select(id => checked((int)id)))
@@ -67,7 +87,7 @@ internal static partial class GuildBossModule
                 attempt.PreFightBytes = MessagePackSerializer.Serialize(prepared);
                 player.Attempt = attempt;
             });
-            session.fight = new(request, prepared.FightData.FightId);
+            session.BeginFight(new Fight(request, prepared.FightData.FightId));
         }
         catch (ServerCodeException exception) { prepared = new() { Code = exception.Code }; }
         catch (OverflowException) { prepared = new() { Code = 20063300 }; }
@@ -200,22 +220,30 @@ internal static partial class GuildBossModule
             {
                 EnsurePeriod(mutation);
                 Require(!IsTemporarilyBanned(DateTimeOffset.UtcNow), 20063364);
-                GuildBossAttemptState attempt = mutation.Player(session.player.PlayerData.Id).Boss.Attempt
-                    ?? throw new ServerCodeException("Guild boss attempt is missing.", 20063300);
+                GuildBossAttemptPhase phase = ProjectAttemptPhase(mutation.Player(session.player.PlayerData.Id).Boss.Attempt);
+                GuildBossAttemptState attempt = phase switch
+                {
+                    GuildBossAttemptPhase.Active(var a) => a,
+                    GuildBossAttemptPhase.Settling(var a) => a,
+                    GuildBossAttemptPhase.Settled(var a, _, _, _) => a,
+                    _ => throw new ServerCodeException("Guild boss attempt is missing.", 20063300)
+                };
                 Stage(mutation, checked((int)result.StageId));
                 if (attempt.GuildId != mutation.Guild.Id || attempt.Period != mutation.Guild.Boss.Period
                     || attempt.StageId != result.StageId || attempt.FightId != result.FightId || attempt.FightId == 0)
                     throw new ServerCodeException("Guild boss settlement does not match the attempt.", 20063300);
                 byte[] requestBytes = MessagePackSerializer.Serialize(result);
-                if (attempt.Settled)
+                if (phase is GuildBossAttemptPhase.Settled(_, var settleRequest, var settleData, _))
                 {
-                    if (!attempt.SettleRequest.AsSpan().SequenceEqual(requestBytes))
+                    if (!settleRequest.AsSpan().SequenceEqual(requestBytes))
                         throw new ServerCodeException("Guild boss settlement changed after acceptance.", 20063304);
-                    settled = MessagePackSerializer.Deserialize<FightSettleResponse>(attempt.SettleData);
+                    settled = MessagePackSerializer.Deserialize<FightSettleResponse>(settleData);
                     return;
                 }
-                if (attempt.Uploaded) throw new ServerCodeException("Guild boss attempt has already been uploaded.", 20063304);
-                ValidateBossResult(session, attempt, result);
+                if (phase is GuildBossAttemptPhase.Settling)
+                    throw new ServerCodeException("Guild boss attempt has already been uploaded.", 20063304);
+                GuildBossAttemptPhase.Settling settling = new(attempt);
+                ValidateBossResult(session, settling.Attempt, result);
                 long frames = checked(result.SettleFrame - result.StartFrame - result.PauseFrame - result.ExSkillPauseFrame);
                 if (frames < 0 || frames / 20 > int.MaxValue) throw new ServerCodeException("Invalid guild boss duration.", 20063304);
                 double ratio = ConfigDouble("GuildBossScoreCollectionRatio");
@@ -269,7 +297,7 @@ internal static partial class GuildBossModule
                 attempt.SettleRequest = requestBytes;
                 attempt.SettleData = MessagePackSerializer.Serialize(settled);
             });
-            session.fight = null;
+            session.ClearActiveFight();
         }
         catch (ServerCodeException exception)
         {
@@ -367,6 +395,6 @@ internal static partial class GuildBossModule
         if (session is null || attempt is null) return;
         Guild? guild = GuildModule.FindMembership(uid);
         if (guild is not null && guild.Id == attempt.GuildId && GuildModule.Rank(guild, uid) is >= 1 and <= 4) return;
-        if (session.fight?.FightId == attempt.FightId) session.fight = null;
+        if (session.fight?.FightId == attempt.FightId) session.ClearActiveFight();
     }
 }

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.fuben;
 using MessagePack;
 
@@ -10,6 +11,30 @@ namespace AscNet.GameServer.Handlers;
 public static partial class CerberusGameModule
 {
     private const int CombatAuthorizationError = 1033;
+
+    private abstract record CerberusFightPhase
+    {
+        private CerberusFightPhase() { }
+        public sealed record None : CerberusFightPhase
+        {
+            public static readonly None Instance = new();
+        }
+        public sealed record Active(CerberusGameFightAttempt Attempt) : CerberusFightPhase;
+        public sealed record Settling(CerberusGameFightAttempt Attempt, byte[] ResultBytes) : CerberusFightPhase;
+        public sealed record Settled(uint FightId, CerberusGameFightReceipt Receipt) : CerberusFightPhase;
+    }
+
+    private static CerberusFightPhase ProjectFightPhase(CerberusGameFightAttempt? attempt) => attempt switch
+    {
+        null => CerberusFightPhase.None.Instance,
+        { Result: { } resultBytes } => new CerberusFightPhase.Settling(attempt, resultBytes),
+        _ => new CerberusFightPhase.Active(attempt)
+    };
+
+    private static CerberusFightPhase ProjectFightPhase(CerberusGameState state, uint fightId) =>
+        state.FightReceipts.TryGetValue(fightId, out CerberusGameFightReceipt? receipt)
+            ? new CerberusFightPhase.Settled(fightId, receipt)
+            : ProjectFightPhase(state.Fight);
 
     [MessagePackObject(true)]
     public sealed class CerberusCustomFightData
@@ -42,24 +67,27 @@ public static partial class CerberusGameModule
 
     internal static void CancelFight(Session session)
     {
-        if (session.player.CerberusGame.Fight is not { Result: null }) return;
+        if (ProjectFightPhase(session.player.CerberusGame.Fight) is not CerberusFightPhase.Active) return;
         session.player.CerberusGame.Fight = null;
         session.player.SaveChecked();
     }
 
     internal static int RecoverPendingFight(Session session)
     {
-        if (session.player.CerberusGame.Fight is not { Result: not null } pending) return 0;
-        var active = session.fight;
-        session.fight = null;
+        if (ProjectFightPhase(session.player.CerberusGame.Fight) is not CerberusFightPhase.Settling(var pending, var resultBytes))
+            return 0;
+        ActiveFightContext previous = session.FightContext;
+        if (previous is ActiveFightContext.Active)
+            session.ClearActiveFight();
         try
         {
-            var result = MessagePackSerializer.Deserialize<FightSettleResult>(pending.Result);
+            var result = MessagePackSerializer.Deserialize<FightSettleResult>(resultBytes);
             return TrySettleFight(session, result, out var response) ? response.Code : CombatAuthorizationError;
         }
         finally
         {
-            if (active?.FightId != pending.FightId) session.fight = active;
+            if (previous is ActiveFightContext.Active active && active.Fight.FightId != pending.FightId)
+                session.BeginFight(active.Fight, active.Binding);
         }
     }
 
@@ -109,7 +137,8 @@ public static partial class CerberusGameModule
         uint fightId = unchecked((uint)result.FightId);
         byte[] serialized = MessagePackSerializer.Serialize(result);
         CerberusGameState state = session.player.CerberusGame;
-        if (state.FightReceipts.TryGetValue(fightId, out var receipt))
+        CerberusFightPhase phase = ProjectFightPhase(state, fightId);
+        if (phase is CerberusFightPhase.Settled(_, var receipt))
         {
             if (receipt.StageId != result.StageId || !receipt.ResultHash.AsSpan().SequenceEqual(SHA256.HashData(serialized))) return true;
             response = MessagePackSerializer.Deserialize<FightSettleResponse>(receipt.Response);
@@ -118,7 +147,12 @@ public static partial class CerberusGameModule
                 session.SendPush(new NotifyStageData { StageList = [replayedStage] });
             return true;
         }
-        CerberusGameFightAttempt? attempt = state.Fight;
+        CerberusGameFightAttempt? attempt = phase switch
+        {
+            CerberusFightPhase.Active(var activeAttempt) => activeAttempt,
+            CerberusFightPhase.Settling(var settlingAttempt, _) => settlingAttempt,
+            _ => null
+        };
         if (attempt is null || attempt.FightId != fightId || attempt.StageId != result.StageId) return true;
         if (session.fight is { } active && (active.FightId != fightId || active.PreFight.PreFightData.StageId != result.StageId))
             return true;
@@ -132,11 +166,12 @@ public static partial class CerberusGameModule
         if (stage is null || stage.StageType is 2 or 3 || result.LeftTime is < int.MinValue or > int.MaxValue
             || result.AddStars < 0 || (result.AddStars & ~((1 << stage.StarDesc.Count) - 1)) != 0)
             return true;
-        if (attempt.Result is not null && !attempt.Result.AsSpan().SequenceEqual(serialized)) return true;
+        if (phase is CerberusFightPhase.Settling(_, var persistedResult) && !persistedResult.AsSpan().SequenceEqual(serialized))
+            return true;
         bool won = result.IsWin && !result.IsForceExit;
         int? routeChoice = null;
         if (won && !TryReadRouteChoice(session, result, out routeChoice)) return true;
-        if (attempt.Result is null)
+        if (phase is CerberusFightPhase.Active)
         {
             attempt.RewardIds.Clear();
             bool first = session.stage.Stages.GetValueOrDefault(result.StageId)?.Passed != true;
@@ -168,7 +203,7 @@ public static partial class CerberusGameModule
             RewardHandler.GetRewardGoods(rewardId))).ToList();
         if (grants.Any(grant => grant.Goods.Count == 0))
         {
-            if (attempt.Result is null)
+            if (phase is CerberusFightPhase.Active)
             {
                 attempt.RewardIds.Clear();
                 attempt.StageData = null;
@@ -176,7 +211,7 @@ public static partial class CerberusGameModule
             }
             return true;
         }
-        if (attempt.Result is null)
+        if (phase is CerberusFightPhase.Active)
         {
             attempt.Result = serialized;
             try { session.player.SaveChecked(); }
@@ -187,6 +222,7 @@ public static partial class CerberusGameModule
                 attempt.RewardIds.Clear();
                 throw;
             }
+            phase = new CerberusFightPhase.Settling(attempt, serialized);
         }
         if (grants.Count > 0)
         {
@@ -234,7 +270,7 @@ public static partial class CerberusGameModule
             state.Fight = attempt;
             throw;
         }
-        session.fight = null;
+        session.TryTakeFightForSettle(fightId);
         application?.SendPushes(session);
         if (won)
         {

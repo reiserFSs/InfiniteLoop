@@ -153,7 +153,130 @@ namespace AscNet.GameServer
             }
         }
 
-        public Fight? fight;
+        private ActiveFightContext _fightContext = ActiveFightContext.Idle.Instance;
+        public ActiveFightContext FightContext => Volatile.Read(ref _fightContext);
+
+        public Fight? fight
+        {
+            get => FightContext is ActiveFightContext.Active active ? active.Fight : null;
+            set
+            {
+                if (value is not null)
+                {
+                    BeginFight(value);
+                    return;
+                }
+
+                while (true)
+                {
+                    ActiveFightContext current = Volatile.Read(ref _fightContext);
+                    if (current is not ActiveFightContext.Active)
+                        return;
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, ActiveFightContext.Idle.Instance, current), current))
+                        return;
+                }
+            }
+        }
+
+        public BossSinglePendingScore? PendingBossSingleScore
+        {
+            get => FightContext is ActiveFightContext.AwaitingBossSingleSave awaiting ? awaiting.PendingScore : null;
+            set
+            {
+                if (value is not null)
+                {
+                    CompleteBossSingleFight(value);
+                    return;
+                }
+
+                while (true)
+                {
+                    ActiveFightContext current = Volatile.Read(ref _fightContext);
+                    if (current is not ActiveFightContext.AwaitingBossSingleSave)
+                        return;
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, ActiveFightContext.Idle.Instance, current), current))
+                        return;
+                }
+            }
+        }
+
+        public PendingBossInshotFight? PendingBossInshotFight
+        {
+            get => FightContext switch
+            {
+                ActiveFightContext.Active { Binding: FightBinding.BossInshot bossInshot } => bossInshot.Pending,
+                ActiveFightContext.PendingBossInshot standalone => standalone.Pending,
+                _ => null
+            };
+            set
+            {
+                while (true)
+                {
+                    ActiveFightContext current = Volatile.Read(ref _fightContext);
+                    ActiveFightContext next;
+                    if (value is not null)
+                    {
+                        next = current is ActiveFightContext.Active active
+                            ? active with { Binding = new FightBinding.BossInshot(value) }
+                            : new ActiveFightContext.PendingBossInshot(value);
+                    }
+                    else
+                    {
+                        next = current switch
+                        {
+                            ActiveFightContext.Active { Binding: FightBinding.BossInshot } active => active with { Binding = FightBinding.Standard.Instance },
+                            ActiveFightContext.PendingBossInshot => ActiveFightContext.Idle.Instance,
+                            _ => current
+                        };
+                        if (ReferenceEquals(next, current))
+                            return;
+                    }
+
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, next, current), current))
+                        return;
+                }
+            }
+        }
+
+        public void BeginFight(Fight fight, FightBinding? binding = null)
+        {
+            ArgumentNullException.ThrowIfNull(fight);
+            Volatile.Write(ref _fightContext, new ActiveFightContext.Active(fight, binding ?? FightBinding.Standard.Instance));
+        }
+
+        public bool TryTakeFightForSettle(uint fightId, out Fight fight, out FightBinding binding)
+        {
+            while (true)
+            {
+                ActiveFightContext current = Volatile.Read(ref _fightContext);
+                if (current is not ActiveFightContext.Active active || active.Fight.FightId != fightId)
+                {
+                    fight = null!;
+                    binding = FightBinding.Standard.Instance;
+                    return false;
+                }
+
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, ActiveFightContext.Idle.Instance, current), current))
+                {
+                    fight = active.Fight;
+                    binding = active.Binding;
+                    return true;
+                }
+            }
+        }
+
+        public Fight? TryTakeFightForSettle(uint fightId) =>
+            TryTakeFightForSettle(fightId, out Fight fight, out _) ? fight : null;
+
+        public void CompleteBossSingleFight(BossSinglePendingScore pendingScore)
+        {
+            ArgumentNullException.ThrowIfNull(pendingScore);
+            Volatile.Write(ref _fightContext, new ActiveFightContext.AwaitingBossSingleSave(pendingScore));
+        }
+
+        public void ClearActiveFight() =>
+            Volatile.Write(ref _fightContext, ActiveFightContext.Idle.Instance);
+
         public int? OpenedGuideGroupId;
 
         // Regional build identity from HandshakeRequest; null until the client handshakes.
@@ -223,7 +346,6 @@ namespace AscNet.GameServer
             }
         }
 
-        public BossSinglePendingScore? PendingBossSingleScore;
         public HashSet<int> PendingBossSingleRolloverStageIds { get; } = [];
         public int? PendingEnterWorldChatRequestId;
         public int? PendingGetWorldChannelInfoRequestId;

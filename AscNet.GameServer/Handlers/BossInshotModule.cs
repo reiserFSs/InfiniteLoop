@@ -779,6 +779,21 @@ internal static class BossInshotModule
 
     internal static bool ApplyPreFight(Session session, PreFightRequest.PreFightRequestPreFightData request, PreFightResponse response, out int code)
     {
+        if (!TryPreparePreFight(session, request, response, out code, out PendingBossInshotFight? pendingFight))
+            return false;
+        if (pendingFight is not null)
+            session.PendingBossInshotFight = pendingFight;
+        return true;
+    }
+
+    internal static bool TryPreparePreFight(
+        Session session,
+        PreFightRequest.PreFightRequestPreFightData request,
+        PreFightResponse response,
+        out int code,
+        out PendingBossInshotFight? pendingFight)
+    {
+        pendingFight = null;
         if (!TryResolvePreFight(session, request, out code, out BossInshotPreFightContext? context))
             return false;
         if (code != 0)
@@ -810,7 +825,7 @@ internal static class BossInshotModule
         response.FightData.FightCheckType = 1;
         response.FightData.SegmentFightCheckSecond = 60;
         response.FightData.Restartable = true;
-        session.PendingBossInshotFight = new PendingBossInshotFight
+        pendingFight = new PendingBossInshotFight
         {
             ActivityId = context.Activity.Id,
             Kind = context.TowerId is int towerId
@@ -834,13 +849,13 @@ internal static class BossInshotModule
 
         if (pending is null || result.StageId != pending.StageId || result.FightId != pending.FightId)
         {
-            session.PendingBossInshotFight = null;
+            session.ClearActiveFight();
             response = new FightSettleResponse { Code = PreFightDataError };
             return true;
         }
         if (!result.IsWin || result.IsForceExit)
         {
-            session.PendingBossInshotFight = null;
+            session.ClearActiveFight();
             response = new FightSettleResponse { Code = PreFightDataError };
             return true;
         }
@@ -852,7 +867,7 @@ internal static class BossInshotModule
             || persistedState.ActivityId != activity.Id
             || pending.ActivityId != activity.Id)
         {
-            session.PendingBossInshotFight = null;
+            session.ClearActiveFight();
             response = new FightSettleResponse { Code = PreFightDataError };
             return true;
         }
@@ -1019,7 +1034,7 @@ internal static class BossInshotModule
             response = new FightSettleResponse { Code = PreFightDataError };
             return true;
         }
-        session.PendingBossInshotFight = null;
+        session.ClearActiveFight();
         response = new FightSettleResponse
         {
             Code = 0,
