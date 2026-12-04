@@ -70,7 +70,7 @@ internal static partial class Theatre5Module
     {
         EnsureAvailable(m.Session);
         var adventure = Adventure(m);
-        Require(adventure.Status == 4, 20281001);
+        RequireStatus(adventure, Theatre5AdventureStatus.Shopping, 20281001);
         return adventure;
     }
 
@@ -102,7 +102,7 @@ internal static partial class Theatre5Module
             adventure.FreshMissionCounts.Clear();
             adventure.FreshMissionBounty.Clear();
             adventure.FreshMissionCondition.Clear();
-            var history = m.Data.PvpType == 1 ? m.Data.PvpChooseMissionBounty : m.Data.PveChooseMissionBounty;
+            var history = CurrentMode(m.Data) == Theatre5Mode.Pvp ? m.Data.PvpChooseMissionBounty : m.Data.PveChooseMissionBounty;
             if (!history.Contains(mission!.MissionBounty.Bounty)) history.Add(mission.MissionBounty.Bounty);
             UpdateMissionProgress(m, "ChooseMission");
             response.ChooseMission = Clone(mission!);

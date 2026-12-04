@@ -78,6 +78,17 @@ namespace AscNet.GameServer.Handlers
     }
 #pragma warning restore CS8618
 
+    internal abstract record TrpgExaminePhase
+    {
+        private TrpgExaminePhase() { }
+        internal sealed record Idle : TrpgExaminePhase
+        {
+            internal static readonly Idle Instance = new();
+        }
+        internal sealed record Rolling(TrpgExamineState Instance) : TrpgExaminePhase;
+        internal sealed record PendingPunish(int StageId, int ExamineId) : TrpgExaminePhase;
+    }
+
     internal partial class TRPGModule
     {
         private const int ExamineIdError = 20104039, ExamineActionIdError = 20104040, EnduranceNotEnough = 20104041,
@@ -94,6 +105,37 @@ namespace AscNet.GameServer.Handlers
         private static List<TRPGExamineActionTable> ExamineActions => TableReaderV2.Parse<TRPGExamineActionTable>();
 
         internal static bool ExaminePassed(Player player, int examineId) => player.Trpg.ExaminesPassed.Contains(examineId);
+
+        private static TrpgExaminePhase ReadExaminePhase(TrpgState state)
+        {
+            if (state.Examine is { } active)
+                return new TrpgExaminePhase.Rolling(active);
+            if (state.PendingPunishStageId > 0)
+                return new TrpgExaminePhase.PendingPunish(state.PendingPunishStageId, state.PendingPunishExamineId);
+            return TrpgExaminePhase.Idle.Instance;
+        }
+
+        private static void WriteExaminePhase(TrpgState state, TrpgExaminePhase phase)
+        {
+            switch (phase)
+            {
+                case TrpgExaminePhase.Idle:
+                    state.Examine = null;
+                    state.PendingPunishStageId = 0;
+                    state.PendingPunishExamineId = 0;
+                    break;
+                case TrpgExaminePhase.Rolling(var active):
+                    state.Examine = active;
+                    state.PendingPunishStageId = 0;
+                    state.PendingPunishExamineId = 0;
+                    break;
+                case TrpgExaminePhase.PendingPunish(var stageId, var examineId):
+                    state.Examine = null;
+                    state.PendingPunishStageId = stageId;
+                    state.PendingPunishExamineId = examineId;
+                    break;
+            }
+        }
 
         private static int RolledTotal(TrpgExamineState inst) => inst.Carried + inst.Scores.Sum(x => x.Score);
 
@@ -118,15 +160,13 @@ namespace AscNet.GameServer.Handlers
             else
             {
                 // AscNet rule: a new check replaces an unfinished one (the client starts fresh after a relog; the endurance is already spent).
-                state.PendingPunishStageId = 0;
-                state.PendingPunishExamineId = 0;
-                state.Examine = new TrpgExamineState
+                WriteExaminePhase(state, new TrpgExaminePhase.Rolling(new TrpgExamineState
                 {
                     ExamineId = examine.Id,
                     ActionId = action.Id,
                     Round = 1,
                     Scores = action.Type == ActionConsumeItem ? new() : owned.Select(x => new TrpgRoleScore { RoleId = x.Id }).ToList()
-                };
+                }));
                 session.player.SaveChecked();
                 TrpgExplore.TryConsumeEndurance(session, examine.Endurance);
                 if (action.Type == ActionConsumeItem) TrpgItems.TryConsume(session, action.ItemId, 1);
@@ -140,7 +180,7 @@ namespace AscNet.GameServer.Handlers
         {
             TRPGExamineCharacterRequest request = packet.Deserialize<TRPGExamineCharacterRequest>();
             TRPGExamineCharacterResponse response = new();
-            TrpgExamineState? inst = session.player.Trpg.Examine;
+            TrpgExamineState? inst = ReadExaminePhase(session.player.Trpg) is TrpgExaminePhase.Rolling(var rolling) ? rolling : null;
             TRPGExamineActionTable? action = inst is null ? null : ExamineActions.Find(x => x.Id == inst.ActionId);
             TRPGRoleTable? role = TrpgTalents.Roles.Find(x => x.Id == request.CharacterId);
             TrpgRoleScore? slot = inst?.Scores.Find(x => x.RoleId == request.CharacterId);
@@ -177,7 +217,7 @@ namespace AscNet.GameServer.Handlers
         {
             TRPGExamineCharacterResetRequest request = packet.Deserialize<TRPGExamineCharacterResetRequest>();
             TRPGExamineCharacterResetResponse response = new();
-            TrpgExamineState? inst = session.player.Trpg.Examine;
+            TrpgExamineState? inst = ReadExaminePhase(session.player.Trpg) is TrpgExaminePhase.Rolling(var rolling) ? rolling : null;
             TRPGExamineActionTable? action = inst is null ? null : ExamineActions.Find(x => x.Id == inst.ActionId);
             TrpgRoleScore? slot = inst?.Scores.Find(x => x.RoleId == request.CharacterId);
 
@@ -199,7 +239,7 @@ namespace AscNet.GameServer.Handlers
         public static void TRPGExamineChangeRoundRequestHandler(Session session, Packet.Request packet)
         {
             TRPGExamineChangeRoundResponse response = new();
-            TrpgExamineState? inst = session.player.Trpg.Examine;
+            TrpgExamineState? inst = ReadExaminePhase(session.player.Trpg) is TrpgExaminePhase.Rolling(var rolling) ? rolling : null;
             TRPGExamineActionTable? action = inst is null ? null : ExamineActions.Find(x => x.Id == inst.ActionId);
 
             if (inst is null || action is null) response.Code = ExamineInstNotExist;
@@ -222,7 +262,7 @@ namespace AscNet.GameServer.Handlers
             TRPGExamineResultRequest request = packet.Deserialize<TRPGExamineResultRequest>();
             TRPGExamineResultResponse response = new();
             TrpgState state = session.player.Trpg;
-            TrpgExamineState? inst = state.Examine;
+            TrpgExamineState? inst = ReadExaminePhase(state) is TrpgExaminePhase.Rolling(var rolling) ? rolling : null;
             TRPGExamineActionTable? action = inst is null ? null : ExamineActions.Find(x => x.Id == inst.ActionId);
             TRPGExamineTable? examine = inst is null ? null : Examines.Find(x => x.Id == inst.ExamineId);
 
@@ -233,13 +273,18 @@ namespace AscNet.GameServer.Handlers
                 // The item check passes outright (XTRPGExamine:Start); roll checks need the summed score to reach NeedValue.
                 response.Id = examine.Id;
                 response.Success = action.Type == ActionConsumeItem || RolledTotal(inst) >= action.NeedValue;
-                state.Examine = null;
                 if (response.Success)
                 {
+                    WriteExaminePhase(state, TrpgExaminePhase.Idle.Instance);
                     if (!state.ExaminesPassed.Contains(examine.Id)) state.ExaminesPassed.Add(examine.Id);
                     GrantExamineTalentRewards(session);
                 }
-                else response.PunishId = ApplyPunish(session, examine);
+                else
+                {
+                    (int punishId, TrpgExaminePhase nextPhase) = ApplyPunish(session, examine);
+                    WriteExaminePhase(state, nextPhase);
+                    response.PunishId = punishId;
+                }
                 session.player.SaveChecked();
                 TrpgMaze.OnExamineFinished(session, examine.Id, response.Success);
             }
@@ -261,29 +306,27 @@ namespace AscNet.GameServer.Handlers
         }
 
         /// <summary>Picks the failure punishment (PunishWeight over PunishId; id 0 = none) and applies its server-side part.
-        /// Returns the id the client acts on (fight stage / return to origin are client-driven).</summary>
-        private static int ApplyPunish(Session session, TRPGExamineTable examine)
+        /// Returns the id the client acts on (fight stage / return to origin are client-driven) and the next examine phase.</summary>
+        private static (int PunishId, TrpgExaminePhase NextPhase) ApplyPunish(Session session, TRPGExamineTable examine)
         {
             int total = examine.PunishWeight.Sum();
-            if (total <= 0 || examine.PunishId.Count == 0) return 0;
+            if (total <= 0 || examine.PunishId.Count == 0) return (0, TrpgExaminePhase.Idle.Instance);
             // AscNet rule: TRPGBuff Type 5 [percent] ("lower chance to encounter a negative event after failing") skips the punishment with that chance, summed over talents.
             int skip = TrpgTalents.ActiveBuffs(session).Where(x => x.Type == TalentPunishReduce).Sum(x => x.Params.FirstOrDefault());
-            if (Random.Shared.Next(100) < skip) return 0;
+            if (Random.Shared.Next(100) < skip) return (0, TrpgExaminePhase.Idle.Instance);
 
             int roll = Random.Shared.Next(total), index = 0;
             while (index < examine.PunishWeight.Count - 1 && roll >= examine.PunishWeight[index]) roll -= examine.PunishWeight[index++];
             int punishId = examine.PunishId[index];
             TRPGExaminePunishTable? punish = TableReaderV2.Parse<TRPGExaminePunishTable>().Find(x => x.Id == punishId);
-            if (punish is null) return 0;
+            if (punish is null) return (0, TrpgExaminePhase.Idle.Instance);
 
+            TrpgExaminePhase nextPhase = TrpgExaminePhase.Idle.Instance;
             if (punish.Type == PunishFight)
             {
                 int stageId = punish.Params.FirstOrDefault();
                 if (stageId > 0)
-                {
-                    session.player.Trpg.PendingPunishStageId = stageId;
-                    session.player.Trpg.PendingPunishExamineId = examine.Id;
-                }
+                    nextPhase = new TrpgExaminePhase.PendingPunish(stageId, examine.Id);
             }
             else if (punish.Type == PunishDeBuff)
             {
@@ -305,17 +348,15 @@ namespace AscNet.GameServer.Handlers
                 if (lost > 0) TrpgItems.TryConsume(session, punish.Params.First(), lost);
             }
             else if (punish.Type == PunishGoToOrigin) TrpgMaze.RestartCurrentLayer(session);
-            return punishId;
+            return (punishId, nextPhase);
         }
 
         /// <summary>AscNet policy: settles a pending TRPGExaminePunish Type 1 ambush fight; winning marks the examine passed and completes its pending maze card.</summary>
         internal static void OnPunishFightSettled(Session session, int stageId, bool isWin)
         {
             TrpgState state = session.player.Trpg;
-            if (state.PendingPunishStageId == 0 || state.PendingPunishStageId != stageId) return;
-            int examineId = state.PendingPunishExamineId;
-            state.PendingPunishStageId = 0;
-            state.PendingPunishExamineId = 0;
+            if (ReadExaminePhase(state) is not TrpgExaminePhase.PendingPunish(var pendingStageId, var examineId) || pendingStageId != stageId) return;
+            WriteExaminePhase(state, TrpgExaminePhase.Idle.Instance);
             if (isWin && examineId > 0 && !state.ExaminesPassed.Contains(examineId))
                 state.ExaminesPassed.Add(examineId);
             session.player.SaveChecked();

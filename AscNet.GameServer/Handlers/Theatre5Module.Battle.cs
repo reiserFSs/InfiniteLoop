@@ -42,25 +42,26 @@ internal static partial class Theatre5Module
             EnsureAvailable(session);
             Require(OwnsDlcWorld(request.WorldId), 20280013);
             var adventure = Adventure(m);
-            int mode = m.Data.PvpType;
-            long runId = mode == 1 ? m.State.PvpRunId : m.State.PveRunId;
-            Theatre5Attempt? prior = mode == 1 ? m.State.PvpAttempt : m.State.PveAttempt;
+            Theatre5Mode mode = CurrentMode(m.Data);
+            long runId = mode == Theatre5Mode.Pvp ? m.State.PvpRunId : m.State.PveRunId;
+            Theatre5Attempt? prior = mode == Theatre5Mode.Pvp ? m.State.PvpAttempt : m.State.PveAttempt;
             bool sameRound = prior != null && prior.Epoch == m.State.Epoch && prior.RunId == runId
-                && prior.Mode == mode && prior.RoundNum == adventure.RoundNum;
+                && prior.Mode == (int)mode && prior.RoundNum == adventure.RoundNum;
             if (sameRound && !prior!.Settled)
             {
-                Require(adventure.Status == 6 && (request.LevelId == null || request.LevelId == 0
-                    || request.LevelId == (m.Data.PveAdventureData?.PveChapterData?.CurPveChapterLevel?.Level)), 20280006);
+                RequireStatus(adventure, Theatre5AdventureStatus.InBattle, 20280006);
+                Require(request.LevelId == null || request.LevelId == 0
+                    || request.LevelId == (m.Data.PveAdventureData?.PveChapterData?.CurPveChapterLevel?.Level), 20280006);
                 response.WorldData = MessagePackSerializer.Deserialize<DlcSingleEnterFightResponse>(prior.EntryResponse).WorldData;
                 m.Push(new NotifyTheatre5Effect { EffectQueue = Clone(prior.Effects) });
                 return;
             }
             bool retry = sameRound && (prior!.CheckFailed || prior.Interrupted);
-            Require(adventure.Health > 0 && (retry || adventure.Status == (mode == 1 ? 5 : 4)), 20280006);
+            Require(adventure.Health > 0 && (retry || ReadStatus(adventure) == ExpectedPreBattleStatus(mode)), 20280006);
             if (!retry)
             {
                 Require(adventure.BagData.TempItemDict.Count == 0 && adventure.SkillChoiceData == null, 20280006);
-                Require(mode != 2 || m.Data.PveAdventureData!.ItemBoxSelectData.Count == 0, 20280006);
+                Require(mode != Theatre5Mode.Pve || m.Data.PveAdventureData!.ItemBoxSelectData.Count == 0, 20280006);
                 Require(adventure.RandomRelics.Count == 0, 20283006);
                 Require(!adventure.IsCanFreeUnlockGrid, 20283013);
                 Require(adventure.ChooseMissions.Count == 0 && adventure.Missioning?.MissionState != 2, 20280006);
@@ -83,12 +84,12 @@ internal static partial class Theatre5Module
                 effects = Clone(adventure.EffectQueue);
                 var config = Rows<DlcWorldTable>().Single(row => row.WorldId == request.WorldId);
                 Require(config.WorldType == 5 && config.RebootId == 1, 20280013);
-                int fashion = mode == 1 ? m.Data.Characters[adventure.CharacterId].FashionId
+                int fashion = mode == Theatre5Mode.Pvp ? m.Data.Characters[adventure.CharacterId].FashionId
                     : m.Data.PveCharacters[adventure.CharacterId].FashionId;
                 var self = BuildPlayerActor(session.player, adventure, fashion);
                 Theatre5AutoChessNpcData enemy;
                 int levelId;
-                if (mode == 1)
+                if (mode == Theatre5Mode.Pvp)
                 {
                     Require(request.LevelId == null || request.LevelId == 0, 20280013);
                     Require(m.State.PvpOpponent != null, 20281012);
@@ -148,17 +149,17 @@ internal static partial class Theatre5Module
             response.WorldData = world;
             var attempt = new Theatre5Attempt
             {
-                Epoch = m.State.Epoch, RunId = runId, AttemptId = attemptId, Mode = mode,
-                WorldId = world.WorldId, LevelId = world.LevelId, ChapterId = mode == 2 ? chapterId : 0,
+                Epoch = m.State.Epoch, RunId = runId, AttemptId = attemptId, Mode = (int)mode,
+                WorldId = world.WorldId, LevelId = world.LevelId, ChapterId = mode == Theatre5Mode.Pve ? chapterId : 0,
                 RoundNum = adventure.RoundNum, RoomId = world.RoomId, Seed = world.ServerControllerSeed,
                 StartedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                OpponentPlayerId = mode == 1 ? m.State.PvpOpponentPlayerId : 0,
-                OpponentRobotId = mode == 1 ? m.State.PvpOpponentRobotId : 0,
+                OpponentPlayerId = mode == Theatre5Mode.Pvp ? m.State.PvpOpponentPlayerId : 0,
+                OpponentRobotId = mode == Theatre5Mode.Pvp ? m.State.PvpOpponentRobotId : 0,
                 OpponentSnapshot = MessagePackSerializer.Serialize(world.AutoChessGameplayData!.EnemyData),
                 EntryResponse = MessagePackSerializer.Serialize(response), Effects = effects
             };
-            if (mode == 1) m.State.PvpAttempt = attempt; else m.State.PveAttempt = attempt;
-            adventure.Status = 6;
+            if (mode == Theatre5Mode.Pvp) m.State.PvpAttempt = attempt; else m.State.PveAttempt = attempt;
+            TransitionStatus(adventure, Theatre5AdventureStatus.InBattle);
         });
 
     internal static void HandleDlcSettle(Session session, Packet.Request packet) =>
@@ -172,9 +173,9 @@ internal static partial class Theatre5Module
                 && report.PlayerData is { Count: 1 } && report.PlayerData.TryGetValue(owner, out var player)
                 && player != null && player.PlayerId == owner, 20280017);
             Require(report.SettleState is >= 0 and <= 3, 20280017);
-            int mode = m.Data.PvpType;
-            long runId = mode == 1 ? m.State.PvpRunId : m.State.PveRunId;
-            var attempt = mode == 1 ? m.State.PvpAttempt : m.State.PveAttempt;
+            Theatre5Mode mode = CurrentMode(m.Data);
+            long runId = mode == Theatre5Mode.Pvp ? m.State.PvpRunId : m.State.PveRunId;
+            var attempt = mode == Theatre5Mode.Pvp ? m.State.PvpAttempt : m.State.PveAttempt;
             bool minimal = IsMinimalBattleReport(report);
             string key = SemanticRequestKey(nameof(DlcSingleFightSettleRequest), request);
             if (!minimal && attempt?.Settled == true && attempt.RunId == runId && attempt.Epoch == m.State.Epoch
@@ -191,12 +192,13 @@ internal static partial class Theatre5Module
                 if (report.SettleState != 2)
                     Require(attempt != null && attempt.Epoch == m.State.Epoch && attempt.RunId == runId
                         && attempt.RoundNum == adventure.RoundNum && (!attempt.Settled || attempt.CheckFailed)
-                        && (adventure.Status == 6 || attempt.CheckFailed), 20280008);
+                        && (ReadStatus(adventure) == Theatre5AdventureStatus.InBattle || attempt.CheckFailed), 20280008);
             }
             else
             {
                 Require(attempt != null && !attempt.Settled && attempt.Epoch == m.State.Epoch && attempt.RunId == runId
-                    && attempt.Mode == mode && attempt.RoundNum == adventure.RoundNum && adventure.Status == 6, 20280008);
+                    && attempt.Mode == (int)mode && attempt.RoundNum == adventure.RoundNum
+                    && ReadStatus(adventure) == Theatre5AdventureStatus.InBattle, 20280008);
                 // Identity mismatches are stale/foreign reports, not attempts at this battle.
                 Require(report.WorldData.RoomId == attempt.RoomId && report.WorldData.WorldId == attempt.WorldId
                     && report.WorldData.LevelId == attempt.LevelId && report.WorldData.ServerControllerSeed == attempt.Seed,
@@ -208,9 +210,9 @@ internal static partial class Theatre5Module
             {
                 RoundNum = adventure.RoundNum, Health = adventure.Health, CheckFailTimes = adventure.CheckFailTimes,
                 CommonFightCnt = Clone(m.Data.CommonFightCnt), IsCanFreeUnlockGrid = adventure.IsCanFreeUnlockGrid,
-                PveChapterData = mode == 2 ? Clone(m.Data.PveAdventureData?.PveChapterData) : null
+                PveChapterData = mode == Theatre5Mode.Pve ? Clone(m.Data.PveAdventureData?.PveChapterData) : null
             };
-            if (mode == 1) FillPvpResult(m, result);
+            if (mode == Theatre5Mode.Pvp) FillPvpResult(m, result);
             // Rebuild the durable expectation once per settlement: the same instance is
             // echoed back and used to verify the incoming report.
             Theatre5WorldData? expectedNative = attempt != null && attempt.RunId == runId && attempt.Epoch == m.State.Epoch
@@ -228,7 +230,7 @@ internal static partial class Theatre5Module
                 attempt!.CheckFailed = true;
                 // A verification failure is not a completed round: status7 would let
                 // relog enter the next shop and collect the same round's income again.
-                adventure.Status = 6;
+                TransitionStatus(adventure, Theatre5AdventureStatus.InBattle);
                 if (adventure.CheckFailTimes >= ConfigInt("BattleCheckFailTimesLimit"))
                 {
                     accepted.SettleState = 2;
@@ -273,7 +275,7 @@ internal static partial class Theatre5Module
             // victory. The client trusts this flag; never offer an impossible unlock.
             adventure.IsCanFreeUnlockGrid = report.IsPlayerWin && bag.RuneGridsNum < ConfigInt("RuneGridMaxNum");
         }
-        if (m.Data.PvpType == 1) ApplyPvpBattleResult(m, report, result);
+        if (CurrentMode(m.Data) == Theatre5Mode.Pvp) ApplyPvpBattleResult(m, report, result);
         else ApplyPveBattleResult(m, report, result);
     }
 

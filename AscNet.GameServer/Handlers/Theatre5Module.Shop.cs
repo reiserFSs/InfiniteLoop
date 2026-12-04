@@ -62,7 +62,7 @@ internal static partial class Theatre5Module
     {
         EnsureAvailable(m.Session);
         var adventure = Adventure(m);
-        Require(adventure.Status == 4, error);
+        RequireStatus(adventure, Theatre5AdventureStatus.Shopping, error);
         Require(adventure.ShopData != null, 20283018);
         return adventure.ShopData;
     }
@@ -129,18 +129,22 @@ internal static partial class Theatre5Module
     {
         EnsureAvailable(m.Session);
         var adventure = Adventure(m);
-        if (adventure.Status is 3 or 4)
+        Theatre5AdventureStatus status = ReadStatus(adventure);
+        if (status is Theatre5AdventureStatus.SkillChoice or Theatre5AdventureStatus.Shopping)
         {
             // Re-entry hydrates the existing offer; it never rerolls, pays income or triggers effects.
             PushShop(m);
-            if (adventure.Status == 3)
+            if (status == Theatre5AdventureStatus.SkillChoice)
+            {
+                Theatre5SkillChoiceData skillChoice = RequireSkillChoice(adventure);
                 m.Push(new NotifyTheatre5SkillChoiceUpdate
                 {
-                    GoldNum = adventure.GoldNum, BagData = adventure.BagData, SkillChoiceData = adventure.SkillChoiceData
+                    GoldNum = adventure.GoldNum, BagData = adventure.BagData, SkillChoiceData = skillChoice
                 });
+            }
             return;
         }
-        Require(adventure.Status is 2 or 7, 20281001);
+        RequireStatus(adventure, Theatre5AdventureStatus.Initialized, Theatre5AdventureStatus.RoundSettled, 20281001);
         var rounds = Rows<Theatre5PvpRoundRefreshTable>().OrderBy(row => row.RoundNum).ToList();
         Require(rounds.Count > 0 && adventure.RoundNum > 0, 20281002);
         Theatre5PvpRoundRefreshTable round;
@@ -176,29 +180,30 @@ internal static partial class Theatre5Module
         adventure.EnterShopCnt = checked(adventure.EnterShopCnt + 1);
         adventure.MissionLevelUpForRound = 0;
         ReplaceShopGoods(m, Enumerable.Range(1, shop.UnlockGridsNum));
-        adventure.SkillChoiceData = null;
         var skillGroups = round.SkillGroupIds?.Where(group => group > 0).ToList() ?? [];
         if (skillGroups.Count > 0)
         {
-            adventure.SkillChoiceData = new Theatre5SkillChoiceData();
+            var skillChoice = new Theatre5SkillChoiceData();
             HashSet<int> excluded = [];
             foreach (int group in skillGroups)
             {
                 int id = DrawItemGroup(m, group, excluded);
                 Require(ItemConfig(id).Type == 1, 20281002);
                 excluded.Add(id);
-                adventure.SkillChoiceData.SkillGroups.Add(NewItem(adventure, id));
+                skillChoice.SkillGroups.Add(NewItem(adventure, id));
             }
+            EnterSkillChoice(adventure, skillChoice);
         }
-        adventure.Status = adventure.SkillChoiceData == null ? 4 : 3;
+        else
+            TransitionStatus(adventure, Theatre5AdventureStatus.Shopping);
         TriggerEffects(m, "EnterShop");
-        if (adventure.SkillChoiceData != null) TriggerEffects(m, "EnterSkillFrame");
-        if (adventure.Status == 4) GenerateMissionChoices(m);
+        if (ReadStatus(adventure) == Theatre5AdventureStatus.SkillChoice) TriggerEffects(m, "EnterSkillFrame");
+        if (ReadStatus(adventure) == Theatre5AdventureStatus.Shopping) GenerateMissionChoices(m);
         PushShop(m);
-        if (adventure.SkillChoiceData != null)
+        if (ReadStatus(adventure) == Theatre5AdventureStatus.SkillChoice)
             m.Push(new NotifyTheatre5SkillChoiceUpdate
             {
-                GoldNum = adventure.GoldNum, BagData = adventure.BagData, SkillChoiceData = adventure.SkillChoiceData
+                GoldNum = adventure.GoldNum, BagData = adventure.BagData, SkillChoiceData = RequireSkillChoice(adventure)
             });
     }
 
@@ -219,12 +224,11 @@ internal static partial class Theatre5Module
         {
             EnsureAvailable(session);
             var adventure = Adventure(m);
-            Require(adventure.Status == 3 && adventure.SkillChoiceData != null, 20281001);
-            var item = adventure.SkillChoiceData.SkillGroups.FirstOrDefault(item => item.InstanceId == request.InstanceId);
+            Theatre5SkillChoiceData skillChoice = RequireSkillChoice(adventure);
+            var item = skillChoice.SkillGroups.FirstOrDefault(item => item.InstanceId == request.InstanceId);
             Require(item != null && CanOwnItem(m, item.ItemId), 20281003);
             PlaceItem(m, item, request.IsEquipped, request.TargetIndex);
-            adventure.SkillChoiceData = null;
-            adventure.Status = 4;
+            CompleteSkillChoice(adventure);
             TriggerEffects(m, "ChooseSkill", item.ItemId);
             GenerateMissionChoices(m);
             PushShop(m);
@@ -233,9 +237,7 @@ internal static partial class Theatre5Module
         }, (response, code) =>
         {
             response.Code = code;
-            response.Status = (session.player.Theatre5.Data.PvpType == 1
-                ? session.player.Theatre5.Data.PvpAdventureData?.Status
-                : session.player.Theatre5.Data.PveAdventureData?.Status) ?? 0;
+            response.Status = TryGetAdventure(session.player.Theatre5.Data)?.Status ?? 0;
         });
 
     [RequestPacketHandler("XTheatre5ShopBuyItemRequest")]
@@ -286,7 +288,7 @@ internal static partial class Theatre5Module
         {
             EnsureAvailable(m.Session);
             var adventure = Adventure(m);
-            Require(adventure.Status is 3 or 4, 20281001);
+            RequireStatus(adventure, Theatre5AdventureStatus.SkillChoice, Theatre5AdventureStatus.Shopping, 20281001);
             Require(adventure.ShopData != null, 20283018);
             var bag = adventure.BagData;
             var items = request.IsEquipped ? bag.SkillDict.Values.Concat(bag.RuneDict.Values)

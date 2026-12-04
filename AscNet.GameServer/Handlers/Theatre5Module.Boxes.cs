@@ -9,11 +9,10 @@ internal static partial class Theatre5Module
     public static void ItemBoxOpen(Session session, Packet.Request packet) =>
         Handle<XTheatre5ItemBoxOpenRequest, XTheatre5ItemBoxOpenResponse>(session, packet, (mutation, request, response) =>
         {
-            EnsureAvailable(session, 2);
-            Require(mutation.Data.PvpType == 2, 20282001);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             Theatre5AdventureData adventure = Adventure(mutation);
             Require(adventure is Theatre5PveAdventureData, 20282022);
-            Require(adventure.Status is not (5 or 6), 20280006);
+            RequireNotInBattleOrMatch(adventure);
             Theatre5PveAdventureData pve = (Theatre5PveAdventureData)adventure;
 
             // A retried open uses the durable choices, never rerolls or consumes twice.
@@ -72,7 +71,7 @@ internal static partial class Theatre5Module
         {
             // Fresh login has no event-reward callback to issue auto-open RPCs.
             // Hydrate the real opened state in its existing atomic login transaction.
-            mutation.Data.PvpType = 2;
+            SetMode(mutation.Data, Theatre5Mode.Pve);
             foreach (Theatre5Item box in adventure.BagData.BagItemDict.Values
                 .Concat(adventure.BagData.TempItemDict.Values).Where(item => item.ItemType == 3).ToArray())
             {
@@ -92,11 +91,10 @@ internal static partial class Theatre5Module
     public static void ItemBoxSelect(Session session, Packet.Request packet) =>
         Handle<XTheatre5ItemBoxSelectRequest, XTheatre5ItemBoxSelectResponse>(session, packet, (mutation, request, response) =>
         {
-            EnsureAvailable(session, 2);
-            Require(mutation.Data.PvpType == 2, 20282001);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             Theatre5AdventureData adventure = Adventure(mutation);
             Require(adventure is Theatre5PveAdventureData, 20282022);
-            Require(adventure.Status is not (5 or 6), 20280006);
+            RequireNotInBattleOrMatch(adventure);
             Theatre5PveAdventureData pve = (Theatre5PveAdventureData)adventure;
             Theatre5ItemBoxSelection? pending = pve.ItemBoxSelectData.FirstOrDefault(box => box.BoxInstanceId == request.BoxInstanceId);
             Require(pending != null, 20281003);
@@ -116,7 +114,7 @@ internal static partial class Theatre5Module
         {
             EnsureAvailable(session);
             Theatre5AdventureData adventure = Adventure(mutation);
-            Require(adventure.Status == 4, 20281001);
+            RequireStatus(adventure, Theatre5AdventureStatus.Shopping, 20281001);
             Theatre5Item? hammer = adventure.BagData.BagItemDict.Values.Concat(adventure.BagData.TempItemDict.Values)
                 .FirstOrDefault(item => item.InstanceId == request.HammerId);
             Theatre5Item? rune = adventure.BagData.BagItemDict.Values.Concat(adventure.BagData.RuneDict.Values)

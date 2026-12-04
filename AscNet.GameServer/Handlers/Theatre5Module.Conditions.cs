@@ -44,12 +44,8 @@ internal static partial class Theatre5Module
         }
     }
 
-    private static Theatre5AdventureData? ConditionAdventure(PlayerTheatre5State state) => state.Data.PvpType switch
-    {
-        1 => state.Data.PvpAdventureData,
-        2 => state.Data.PveAdventureData,
-        _ => null
-    };
+    private static Theatre5AdventureData? ConditionAdventure(PlayerTheatre5State state) =>
+        TryGetAdventure(state.Data);
 
     private static bool CompareCondition(long actual, int comparison, int expected) => comparison switch
     {
@@ -74,7 +70,8 @@ internal static partial class Theatre5Module
                 return (_, state) => state.Data.PveStoryLines.Values.Any(story => story.FinishContents.Contains(first)) == (second == 1);
             case 17833 when first is 1 or 2:
                 // Condition operands reverse the wire's PVP=1/PVE=2 enum.
-                return (_, state) => state.Data.PvpType == (first == 1 ? 2 : 1);
+                return (_, state) => TryReadMode(state.Data.PvpType, out Theatre5Mode mode)
+                    && mode == (first == 1 ? Theatre5Mode.Pve : Theatre5Mode.Pvp);
             case 17831 when row.Params.Count >= 2:
                 var rank = Rows<Theatre5RankTable>().Find(rank => rank.Id == second);
                 return rank is null ? null : (player, state) => ConditionFeatureAvailable(player, state)

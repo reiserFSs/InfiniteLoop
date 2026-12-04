@@ -8,20 +8,108 @@ using System.Globalization;
 
 namespace AscNet.GameServer.Handlers;
 
+internal enum Theatre5Mode
+{
+    Pvp = 1,
+    Pve = 2
+}
+
+internal enum Theatre5AdventureStatus
+{
+    PveEvent = 1,
+    Initialized = 2,
+    SkillChoice = 3,
+    Shopping = 4,
+    PvpMatched = 5,
+    InBattle = 6,
+    RoundSettled = 7,
+    PvpExtraChoice = 8
+}
+
 internal static partial class Theatre5Module
 {
+    internal static bool TryReadMode(int rawMode, out Theatre5Mode mode)
+    {
+        if (rawMode == (int)Theatre5Mode.Pvp) { mode = Theatre5Mode.Pvp; return true; }
+        if (rawMode == (int)Theatre5Mode.Pve) { mode = Theatre5Mode.Pve; return true; }
+        mode = default;
+        return false;
+    }
+
+    internal static Theatre5Mode CurrentMode(Theatre5DataDb data)
+    {
+        Require(TryReadMode(data.PvpType, out Theatre5Mode mode), 20280001);
+        return mode;
+    }
+
+    internal static void SetMode(Theatre5DataDb data, Theatre5Mode mode) => data.PvpType = (int)mode;
+
+    internal static Theatre5AdventureData? TryGetAdventure(Theatre5DataDb data) =>
+        TryReadMode(data.PvpType, out Theatre5Mode mode)
+            ? mode == Theatre5Mode.Pvp ? data.PvpAdventureData : data.PveAdventureData
+            : null;
+
+    internal static Theatre5AdventureStatus ReadStatus(Theatre5AdventureData adventure) =>
+        Enum.IsDefined(typeof(Theatre5AdventureStatus), adventure.Status)
+            ? (Theatre5AdventureStatus)adventure.Status
+            : default;
+
+    internal static void TransitionStatus(Theatre5AdventureData adventure, Theatre5AdventureStatus next)
+    {
+        if (next == Theatre5AdventureStatus.PveEvent)
+            Require(adventure is Theatre5PveAdventureData, 20280006);
+        if (next is Theatre5AdventureStatus.PvpMatched or Theatre5AdventureStatus.PvpExtraChoice)
+            Require(adventure is Theatre5PvpAdventureData, 20280006);
+        if (next == Theatre5AdventureStatus.SkillChoice)
+            Require(adventure.SkillChoiceData is not null, 20281001);
+        else
+            adventure.SkillChoiceData = null;
+        adventure.Status = (int)next;
+    }
+
+    internal static void EnterSkillChoice(Theatre5AdventureData adventure, Theatre5SkillChoiceData skillChoice)
+    {
+        adventure.SkillChoiceData = skillChoice;
+        TransitionStatus(adventure, Theatre5AdventureStatus.SkillChoice);
+    }
+
+    internal static void CompleteSkillChoice(Theatre5AdventureData adventure) =>
+        TransitionStatus(adventure, Theatre5AdventureStatus.Shopping);
+
+    internal static void RequireStatus(Theatre5AdventureData adventure, Theatre5AdventureStatus expected, int errorCode) =>
+        Require(ReadStatus(adventure) == expected, errorCode);
+
+    internal static void RequireStatus(Theatre5AdventureData adventure, Theatre5AdventureStatus first, Theatre5AdventureStatus second, int errorCode)
+    {
+        Theatre5AdventureStatus status = ReadStatus(adventure);
+        Require(status == first || status == second, errorCode);
+    }
+
+    internal static void RequireNotInBattleOrMatch(Theatre5AdventureData adventure, int errorCode = 20280006) =>
+        Require(ReadStatus(adventure) is not (Theatre5AdventureStatus.PvpMatched or Theatre5AdventureStatus.InBattle), errorCode);
+
+    internal static Theatre5SkillChoiceData RequireSkillChoice(Theatre5AdventureData adventure, int errorCode = 20281001)
+    {
+        Require(ReadStatus(adventure) == Theatre5AdventureStatus.SkillChoice && adventure.SkillChoiceData is not null, errorCode);
+        return adventure.SkillChoiceData!;
+    }
+
+    internal static Theatre5AdventureStatus ExpectedPreBattleStatus(Theatre5Mode mode) =>
+        mode == Theatre5Mode.Pvp ? Theatre5AdventureStatus.PvpMatched : Theatre5AdventureStatus.Shopping;
+
     internal static int ConfigInt(string key, int index = 0) => Convert.ToInt32(
         Rows<Theatre5ConfigTable>().Single(row => row.Key == key).Values[index], CultureInfo.InvariantCulture);
 
     private static bool FeatureAvailable(Session session) => Rows<FunctionalOpenTable>()
         .Single(row => row.Id == 10491).Condition.Where(id => id > 0).All(id => IsConditionMet(session, id));
 
-    internal static void EnsureAvailable(Session session, int? requiredMode = null)
+    internal static void EnsureAvailable(Session session, Theatre5Mode? requiredMode = null)
     {
         Require(FeatureAvailable(session), 20280001);
         var data = session.player.Theatre5.Data;
-        Require(data.ActivityId > 0 && data.PvpType is 1 or 2, 20280001);
-        if (requiredMode.HasValue) Require(data.PvpType == requiredMode, 20280006);
+        Require(data.ActivityId > 0, 20280001);
+        Theatre5Mode mode = CurrentMode(data);
+        if (requiredMode.HasValue) Require(mode == requiredMode.Value, 20280006);
         // Local calendar authorization is limited to 34/35/46401; no other season is opened.
         var activity = Rows<Theatre5ActivityTable>().Single(row => row.Id == data.ActivityId);
         Require(Convert.ToInt32(activity.TimeId, CultureInfo.InvariantCulture) == 46401, 20280001);
@@ -37,7 +125,7 @@ internal static partial class Theatre5Module
             if (m.State.Epoch == 0) m.State.Epoch = 1;
             if (m.Data.ActivityId == 0)
                 m.Data.ActivityId = Rows<Theatre5ActivityTable>().Single(row => row.TimeId == 46401).Id;
-            if (m.Data.PvpType == 0) m.Data.PvpType = 2;
+            if (m.Data.PvpType == 0) SetMode(m.Data, Theatre5Mode.Pve);
             // PvpCondition is authored zero for all playable rows; membership does not grant account characters.
             foreach (var character in Rows<Theatre5CharacterTable>().Where(row => row.Priority > 0))
             {
@@ -52,14 +140,15 @@ internal static partial class Theatre5Module
             if (m.Data.PvpAdventureData is { } pvp)
             {
                 m.State.PvpInitialRating ??= pvp.NormalOriginRating;
-                if (pvp.Status == 8) pvp.NormalOriginRating = ProjectPvpFinish(m).Rating;
+                if (ReadStatus(pvp) == Theatre5AdventureStatus.PvpExtraChoice) pvp.NormalOriginRating = ProjectPvpFinish(m).Rating;
             }
-            if (m.Data.PvpAdventureData is { Status: 2, ShopData: null, SkillChoiceData: null })
+            if (m.Data.PvpAdventureData is { ShopData: null, SkillChoiceData: null } pendingPvp
+                && ReadStatus(pendingPvp) == Theatre5AdventureStatus.Initialized)
             {
                 // InitGame and EnterShop are separate client calls. Only fresh login closes a
                 // disconnected half-step; live Init must not push into the not-yet-created adventure.
                 int selectedMode = m.Data.PvpType;
-                m.Data.PvpType = 1;
+                SetMode(m.Data, Theatre5Mode.Pvp);
                 EnterShop(m);
                 m.Data.PvpType = selectedMode;
             }
@@ -75,19 +164,19 @@ internal static partial class Theatre5Module
 
     internal static Theatre5AdventureData Adventure(Mutation m)
     {
-        Theatre5AdventureData? adventure = m.Data.PvpType == 1 ? m.Data.PvpAdventureData : m.Data.PveAdventureData;
+        Theatre5AdventureData? adventure = TryGetAdventure(m.Data);
         Require(adventure is not null, 20280007);
         return adventure;
     }
 
-    internal static Theatre5AdventureData InitializeAdventure(Mutation m, int mode, int characterId)
+    internal static Theatre5AdventureData InitializeAdventure(Mutation m, Theatre5Mode mode, int characterId)
     {
-        Require(mode is 1 or 2 && mode == m.Data.PvpType, 20280006);
-        Require(mode == 1 ? m.Data.Characters.ContainsKey(characterId) : m.Data.PveCharacters.ContainsKey(characterId),
-            mode == 1 ? 20280002 : 20282021);
+        Require(TryReadMode(m.Data.PvpType, out Theatre5Mode activeMode) && mode == activeMode, 20280006);
+        Require(mode == Theatre5Mode.Pvp ? m.Data.Characters.ContainsKey(characterId) : m.Data.PveCharacters.ContainsKey(characterId),
+            mode == Theatre5Mode.Pvp ? 20280002 : 20282021);
         Theatre5AdventureData adventure;
         m.State.RunId = checked(m.State.RunId + 1);
-        if (mode == 1)
+        if (mode == Theatre5Mode.Pvp)
         {
             m.State.PvpRunId = m.State.RunId;
             m.State.PvpAttempt = null;
@@ -111,14 +200,14 @@ internal static partial class Theatre5Module
             adventure = m.Data.PveAdventureData = new();
         }
         adventure.CharacterId = characterId;
-        adventure.Status = 2;
+        TransitionStatus(adventure, Theatre5AdventureStatus.Initialized);
         adventure.RoundNum = 1;
-        adventure.Version = mode == 2 ? ConfigInt("PveVersion") : m.Data.ActivityId;
-        adventure.Health = ConfigInt(mode == 1 ? "PvpHealth" : "PveHealth");
+        adventure.Version = mode == Theatre5Mode.Pve ? ConfigInt("PveVersion") : m.Data.ActivityId;
+        adventure.Health = ConfigInt(mode == Theatre5Mode.Pvp ? "PvpHealth" : "PveHealth");
         adventure.CharacterLv = 1;
         adventure.CharacterExp = ConfigInt("CharacterInitExp");
         InitializeBag(m, adventure);
-        if (mode == 1) InitializeProgression(m);
+        if (mode == Theatre5Mode.Pvp) InitializeProgression(m);
         return adventure;
     }
 
@@ -128,7 +217,7 @@ internal static partial class Theatre5Module
         {
             EnsureAvailable(session);
             // Native authorization remains bound to its own run; switching never clears either run.
-            m.Data.PvpType = m.Data.PvpType == 1 ? 2 : 1;
+            SetMode(m.Data, CurrentMode(m.Data) == Theatre5Mode.Pvp ? Theatre5Mode.Pve : Theatre5Mode.Pvp);
         });
 
     [RequestPacketHandler("Theatre5CharacterSkinSetRequest")]
@@ -136,14 +225,15 @@ internal static partial class Theatre5Module
         Handle<Theatre5CharacterSkinSetRequest, Theatre5CharacterSkinSetResponse>(session, packet, (m, request, response) =>
         {
             EnsureAvailable(session);
+            Theatre5Mode mode = CurrentMode(m.Data);
             var config = Rows<Theatre5CharacterTable>().SingleOrDefault(row => row.Id == request.CharacterId && row.Priority > 0);
             Require(config is not null, 20280004);
-            Require(m.Data.PvpType == 1 ? m.Data.Characters.ContainsKey(request.CharacterId)
+            Require(mode == Theatre5Mode.Pvp ? m.Data.Characters.ContainsKey(request.CharacterId)
                 : m.Data.PveCharacters.ContainsKey(request.CharacterId), 20280002);
             Require(config.FashionIds.Contains(request.FashionId), 20280004);
             Require(Rows<Theatre5CharacterFashionTable>().Any(row => row.Id == request.FashionId), 20280004);
             // Theatre5 story coatings are free inside this mode; this does not grant account fashions.
-            if (m.Data.PvpType == 1) m.Data.Characters[request.CharacterId].FashionId = request.FashionId;
+            if (mode == Theatre5Mode.Pvp) m.Data.Characters[request.CharacterId].FashionId = request.FashionId;
             else m.Data.PveCharacters[request.CharacterId].FashionId = request.FashionId;
         });
 }

@@ -334,12 +334,15 @@ internal static partial class Theatre5Module
         }
     }
 
-    private static long ActiveModeRunId(PlayerTheatre5State state) => state.Data.PvpType switch
-    {
-        1 => state.PvpRunId,
-        2 => state.PveRunId,
-        _ => 0
-    };
+    private static long ActiveModeRunId(PlayerTheatre5State state) =>
+        TryReadMode(state.Data.PvpType, out Theatre5Mode mode)
+            ? mode switch
+            {
+                Theatre5Mode.Pvp => state.PvpRunId,
+                Theatre5Mode.Pve => state.PveRunId,
+                _ => 0
+            }
+            : 0;
 
     private static void StoreReceipt(PlayerTheatre5State state, int packetId, Theatre5RequestReceipt receipt)
     {

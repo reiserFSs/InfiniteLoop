@@ -18,16 +18,16 @@ internal static partial class Theatre5Module
     public static void Theatre5InitGame(Session session, Packet.Request packet) =>
         Handle<Theatre5InitGameRequest, Theatre5InitGameResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 1);
+            EnsureAvailable(session, Theatre5Mode.Pvp);
             Require(m.Data.PvpAdventureData is null, 20280009);
-            response.PvpAdventureData = (Theatre5PvpAdventureData)InitializeAdventure(m, 1, request.CharacterId);
+            response.PvpAdventureData = (Theatre5PvpAdventureData)InitializeAdventure(m, Theatre5Mode.Pvp, request.CharacterId);
         });
 
     [RequestPacketHandler("XTheatre5QueryRankRequest")]
     public static void Theatre5QueryRank(Session session, Packet.Request packet) =>
         Handle<XTheatre5QueryRankRequest, XTheatre5QueryRankResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 1);
+            EnsureAvailable(session, Theatre5Mode.Pvp);
             Require(request.CharacterId == 0 || Rows<Theatre5CharacterTable>()
                 .Any(row => row.Id == request.CharacterId && row.Priority > 0), 20280014);
             // ponytail: full persisted-board scan; add indexed score projections when population requires it.
@@ -58,15 +58,15 @@ internal static partial class Theatre5Module
     public static void Theatre5Match(Session session, Packet.Request packet) =>
         Handle<Theatre5MatchRequest, Theatre5MatchResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 1);
+            EnsureAvailable(session, Theatre5Mode.Pvp);
             var adventure = (Theatre5PvpAdventureData)Adventure(m);
-            if (adventure.Status == 5)
+            if (ReadStatus(adventure) == Theatre5AdventureStatus.PvpMatched)
             {
                 Require(adventure.EnemyData is not null && m.State.PvpOpponent is not null, 20281012);
             }
             else
             {
-                Require(adventure.Status == 4, 20281001);
+                RequireStatus(adventure, Theatre5AdventureStatus.Shopping, 20281001);
                 Require(adventure.BagData.TempItemDict.Count == 0, 20281006);
                 Require(adventure.RandomRelics.Count == 0, 20283006);
                 Require(adventure.ChooseMissions.Count == 0 && adventure.Missioning?.MissionState != 2, 20285007);
@@ -74,7 +74,7 @@ internal static partial class Theatre5Module
                 Require(!CanLevelUp(m), 20283009);
                 PreparePvpOpponent(m);
                 adventure.LeaveShopCnt = checked(adventure.LeaveShopCnt + 1);
-                adventure.Status = 5;
+                TransitionStatus(adventure, Theatre5AdventureStatus.PvpMatched);
             }
             response.EnemyData = adventure.EnemyData;
             response.LeaveShopCnt = adventure.LeaveShopCnt;
@@ -112,7 +112,7 @@ internal static partial class Theatre5Module
             var character = player.Theatre5.Data.Characters[run.CharacterId];
             m.State.PvpOpponent = BuildPlayerActor(player, run, character.FashionId);
             var sourceState = Clone(player.Theatre5);
-            sourceState.Data.PvpType = 1;
+            SetMode(sourceState.Data, Theatre5Mode.Pvp);
             FreezeOpponentBuffs(player, sourceState, m.State.PvpOpponent);
             m.State.PvpOpponentPlayerId = checked((int)player.PlayerData.Id);
             m.State.PvpOpponentRobotId = 0;
@@ -159,7 +159,7 @@ internal static partial class Theatre5Module
             var robotState = new PlayerTheatre5State
             {
                 PvpWinCount = cups, PvpLoseCount = defeats,
-                Data = new() { PvpType = 1, PvpAdventureData = robotRun }
+                Data = new() { PvpType = (int)Theatre5Mode.Pvp, PvpAdventureData = robotRun }
             };
             robotState.Data.Characters[robot.CharacterId] = new() { Id = robot.CharacterId, Rating = robot.Score };
             FreezeOpponentBuffs(null, robotState, m.State.PvpOpponent);
@@ -192,12 +192,16 @@ internal static partial class Theatre5Module
     {
         var adventure = m.Data.PvpAdventureData;
         Require(adventure is not null, 20280007);
-        Require(adventure.Status is 2 or 3 or 4 or 5 or 6 or 7, 20280006);
+        Require(ReadStatus(adventure) is Theatre5AdventureStatus.Initialized or Theatre5AdventureStatus.SkillChoice
+            or Theatre5AdventureStatus.Shopping or Theatre5AdventureStatus.PvpMatched
+            or Theatre5AdventureStatus.InBattle or Theatre5AdventureStatus.RoundSettled, 20280006);
         Require(report.SettleState is >= 0 and <= 3, 20280017);
         if (report.SettleState == 3)
         {
             // Relog interruption restarts the already-frozen opponent, never consumes an outcome.
-            adventure.Status = m.State.PvpOpponent is not null ? 5 : 7;
+            TransitionStatus(adventure, m.State.PvpOpponent is not null
+                ? Theatre5AdventureStatus.PvpMatched
+                : Theatre5AdventureStatus.RoundSettled);
             FillPvpResult(m, result);
             return;
         }
@@ -240,8 +244,10 @@ internal static partial class Theatre5Module
         bool normalComplete = adventure.TrophyNum >= ConfigInt("PvpTarget");
         bool final = retreat || adventure.Health == 0
             || adventure.IsPvpExtra && adventure.TrophyNum >= ConfigInt("PvpExtraTarget");
-        adventure.Status = !final && normalComplete && !adventure.IsPvpExtra ? 8 : 7;
-        if (adventure.Status == 8) adventure.NormalOriginRating = ProjectPvpFinish(m).Rating;
+        TransitionStatus(adventure, !final && normalComplete && !adventure.IsPvpExtra
+            ? Theatre5AdventureStatus.PvpExtraChoice
+            : Theatre5AdventureStatus.RoundSettled);
+        if (ReadStatus(adventure) == Theatre5AdventureStatus.PvpExtraChoice) adventure.NormalOriginRating = ProjectPvpFinish(m).Rating;
         FillPvpResult(m, result);
         if (final) FinishPvp(m, result);
     }
@@ -256,7 +262,7 @@ internal static partial class Theatre5Module
         result.TrophyNum = adventure.TrophyNum;
         result.Health = adventure.Health;
         result.IsPvpExtra = adventure.IsPvpExtra;
-        result.IsPvpExtraChoice = adventure.Status == 8;
+        result.IsPvpExtraChoice = ReadStatus(adventure) == Theatre5AdventureStatus.PvpExtraChoice;
         result.NormalOriginRating = adventure.NormalOriginRating;
         result.Rating = character.Rating;
         result.RankProtectNum = character.RankProtectNum;
@@ -321,14 +327,14 @@ internal static partial class Theatre5Module
     public static void Theatre5SettleExtraChoice(Session session, Packet.Request packet) =>
         Handle<Theatre5SettleExtraChoiceRequest, Theatre5SettleExtraChoiceResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 1);
+            EnsureAvailable(session, Theatre5Mode.Pvp);
             var adventure = m.Data.PvpAdventureData;
-            Require(adventure is not null && adventure.Status == 8 && !adventure.IsPvpExtra, 20285017);
+            Require(adventure is not null && ReadStatus(adventure) == Theatre5AdventureStatus.PvpExtraChoice && !adventure.IsPvpExtra, 20285017);
             response.SettleResult = new();
             if (request.IsExtra)
             {
                 adventure.IsPvpExtra = true;
-                adventure.Status = 7;
+                TransitionStatus(adventure, Theatre5AdventureStatus.RoundSettled);
                 FillPvpResult(m, response.SettleResult);
             }
             else FinishPvp(m, response.SettleResult);

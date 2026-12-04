@@ -33,6 +33,14 @@ namespace AscNet.GameServer.Handlers;
 //     client source fixes its domain, and the binding is policy, not a recovered retail mapping);
 //   * a promotion battle is free of stamina cost, and a loss never deducts while the promotion gate
 //     is open - the client's own authored tips say the score is locked (ScoreDetailDesc5/6).
+internal enum Theatre6PvpLadderPhase
+{
+    Normal = 0,
+    AdvanceUnlocked = 1,
+    AdvanceLocked = 2,
+    InAdvanceBattle = 3
+}
+
 internal static class Theatre6PvpModule
 {
     // XCode.Theatre6 (EN bytes/share/text/CodeText.json).
@@ -121,24 +129,48 @@ internal static class Theatre6PvpModule
         return 0;
     }
 
-    // The challenge state the client derives in XTheatre6Control:IsPVPChallengeState: the rank's own
-    // score ceiling is reached, a next rank exists, and that rank is enterable right now. Theatre6PvpRank.TimeId 0
-    // means enterable (the client returns true for an invalid id); Theatre6PvpActivity.TimeId 0 instead means the
-    // season is closed (Theatre6Module.LoadAvailability).
-    private static bool IsChallengeState(Theatre6PvpState s, DateTimeOffset now)
+    // Projects the authoritative ladder phase from persisted Theatre6PvpState + schedule clock.
+    // Theatre6PvpRank.TimeId 0 means enterable (the client returns true for an invalid id);
+    // Theatre6PvpActivity.TimeId 0 instead means the season is closed (Theatre6Module.LoadAvailability).
+    private static Theatre6PvpLadderPhase ReadLadderPhase(Theatre6PvpState s, DateTimeOffset now)
     {
+        if (s.Battle is { Finished: false, Phase: PlayerStateInAdvanceBattle })
+            return Theatre6PvpLadderPhase.InAdvanceBattle;
         Theatre6PvpRankTable? rank = Rank(s.RankId);
-        if (rank is null || s.Score < rank.MaxScore) return false;
+        if (rank is null || s.Score < rank.MaxScore)
+            return Theatre6PvpLadderPhase.Normal;
         Theatre6PvpRankTable? next = NextRank(rank.Id);
-        if (next is null) return false;
-        return next.TimeId is not int timeId || timeId <= 0 || ActivityScheduleService.IsOpen(timeId, now);
+        if (next is not null && (next.TimeId is not int timeId || timeId <= 0 || ActivityScheduleService.IsOpen(timeId, now)))
+            return Theatre6PvpLadderPhase.AdvanceUnlocked;
+        return Theatre6PvpLadderPhase.AdvanceLocked;
     }
 
-    private static int BattlePhaseAfter(Theatre6PvpState s, DateTimeOffset now)
+    private static int ToBattlePhaseWire(Theatre6PvpLadderPhase phase) => phase switch
     {
-        Theatre6PvpRankTable? rank = Rank(s.RankId);
-        if (rank is null || s.Score < rank.MaxScore) return BattlePhaseNormal;
-        return IsChallengeState(s, now) ? BattlePhaseAdvanceUnlocked : BattlePhaseAdvanceLocked;
+        Theatre6PvpLadderPhase.Normal => BattlePhaseNormal,
+        Theatre6PvpLadderPhase.AdvanceUnlocked => BattlePhaseAdvanceUnlocked,
+        Theatre6PvpLadderPhase.AdvanceLocked => BattlePhaseAdvanceLocked,
+        Theatre6PvpLadderPhase.InAdvanceBattle => BattlePhaseAdvanceUnlocked,
+        _ => throw new InvalidOperationException($"Unexpected Theatre6PvpLadderPhase {phase}.")
+    };
+
+    private static void ResolveBattleEntryPhase(Theatre6PvpLadderPhase currentPhase, out bool isAdvanceBattle, out int wirePlayerState)
+    {
+        Require(currentPhase != Theatre6PvpLadderPhase.InAdvanceBattle, AlreadyInBattle);
+        isAdvanceBattle = currentPhase == Theatre6PvpLadderPhase.AdvanceUnlocked;
+        wirePlayerState = isAdvanceBattle ? PlayerStateInAdvanceBattle : PlayerStateInit;
+    }
+
+    private static int CommitPostBattlePhase(Theatre6PvpState s, Theatre6BattleState battle, int oldRankId, DateTimeOffset now)
+    {
+        battle.Finished = true;
+        Theatre6PvpLadderPhase phaseAfter = ReadLadderPhase(s, now);
+        int wireBattlePhase = ToBattlePhaseWire(phaseAfter);
+        battle.Phase = wireBattlePhase;
+        s.PlayerState = phaseAfter is not Theatre6PvpLadderPhase.Normal && s.RankId == oldRankId
+            ? PlayerStateInAdvanceBattle
+            : PlayerStateInit;
+        return wireBattlePhase;
     }
 
     #region Handlers
@@ -204,7 +236,8 @@ internal static class Theatre6PvpModule
             Require(s.Battle is not { Finished: false }, AlreadyInBattle);
             // A pending promotion must be fought, not rerolled: the client hides the refresh control
             // while it is in the challenge state.
-            Require(!IsChallengeState(s, DateTimeOffset.UtcNow), PromotionInProgress);
+            Theatre6PvpLadderPhase ladderPhase = ReadLadderPhase(s, DateTimeOffset.UtcNow);
+            Require(ladderPhase is not (Theatre6PvpLadderPhase.AdvanceUnlocked or Theatre6PvpLadderPhase.InAdvanceBattle), PromotionInProgress);
             long stamp = Now();
             Require(stamp - s.LastRefreshTime >= Cfg("RefreshMatchCd"), RefreshCd);
             if (stamp - s.RefreshPeriodStart >= Cfg("RefreshMatchPeriodSeconds"))
@@ -261,8 +294,7 @@ internal static class Theatre6PvpModule
             // LOCAL_POLICY: a promotion battle is free; every other attack costs the authored stamina
             // price. The client performs the same distinction (it hides the energy panel and skips the
             // stamina check while it is in the challenge state).
-            bool challenge = IsChallengeState(s, now);
-            int phase = challenge ? PlayerStateInAdvanceBattle : PlayerStateInit;
+            ResolveBattleEntryPhase(ReadLadderPhase(s, now), out bool challenge, out int phase);
             if (!challenge)
             {
                 int cost = Cfg("ActionPointPerCost");
@@ -607,19 +639,21 @@ internal static class Theatre6PvpModule
         // give-up path always settles through the fail branch.
         bool finalWin = !interrupted && roundCount > 0 && wins * 2 > roundCount;
         bool allWin = roundCount == MatchOfferCount && wins == MatchOfferCount;
-        bool advanceBattle = battle.Phase == PlayerStateInAdvanceBattle;
+        Theatre6PvpLadderPhase prePhase = ReadLadderPhase(s, now);
+        bool advanceBattle = prePhase == Theatre6PvpLadderPhase.InAdvanceBattle;
         bool promoted = advanceBattle && finalWin;
         var detail = new Theatre6ScoreDetail();
         int newScore = oldScore;
         if (promoted)
         {
-            Theatre6PvpRankTable next = NextRank(rank.Id)!;
-            s.RankId = next.Id;
+            Theatre6PvpRankTable? next = NextRank(rank.Id);
+            Require(next is not null, RankNotFound);
+            s.RankId = next!.Id;
             s.CurrentRankMinScore = RankFloor(next);
             newScore = s.CurrentRankMinScore;
             s.Score = newScore;
         }
-        else if (!advanceBattle && !IsChallengeStateLocked(s, now))
+        else if (prePhase is Theatre6PvpLadderPhase.Normal or Theatre6PvpLadderPhase.AdvanceUnlocked)
         {
             double expected = ExpectedScore(s.Score, enemy.Score);
             detail.BaseWinScore = finalWin ? rank.BaseWinScore : 0;
@@ -631,7 +665,6 @@ internal static class Theatre6PvpModule
                 s.CurrentRankMinScore, Math.Max(s.CurrentRankMinScore, rank.MaxScore));
             s.Score = newScore;
         }
-        int phaseAfter = BattlePhaseAfter(s, now);
 
         // Rank rewards are earned by reaching a rank and are granted exactly once per season: the
         // durable RewardedRanks set and the grant commit inside the same staged mutation, so a crash
@@ -687,9 +720,7 @@ internal static class Theatre6PvpModule
         bool newHistory = !s.RankRecords.TryGetValue(battleSeasonId, out Theatre6RankRecordState? previous)
             || s.Score > previous.Score || s.RankId != previous.RankId;
         s.RankRecords[battleSeasonId] = new Theatre6RankRecordState { RankId = s.RankId, Score = s.Score };
-        battle.Finished = true;
-        battle.Phase = phaseAfter;
-        s.PlayerState = s.Score >= rank.MaxScore && s.RankId == oldRank ? PlayerStateInAdvanceBattle : PlayerStateInit;
+        int phaseAfter = CommitPostBattlePhase(s, battle, oldRank, now);
         battle.Result = new Theatre6FightResultState
         {
             RoundResults = battle.RoundResults.ToList(),
@@ -743,14 +774,6 @@ internal static class Theatre6PvpModule
             });
             MarkDefenderDirty(enemy.PlayerId);
         }
-    }
-
-    // LOCAL_POLICY: the authored tips say a locked score neither gains nor loses
-    // (Theatre6PvpScoreDetailDesc5/6), which the client selects from BattlePhase 2.
-    private static bool IsChallengeStateLocked(Theatre6PvpState s, DateTimeOffset now)
-    {
-        Theatre6PvpRankTable? rank = Rank(s.RankId);
-        return rank is not null && s.Score >= rank.MaxScore && !IsChallengeState(s, now);
     }
 
     // LOCAL_POLICY: the expected-score composition of the Elo term is server-only. The K operands, the
