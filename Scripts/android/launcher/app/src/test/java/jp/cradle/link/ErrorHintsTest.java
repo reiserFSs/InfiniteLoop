@@ -32,6 +32,7 @@ public class ErrorHintsTest {
     @Test
     public void updateFailuresAreToldApartByTheirCause() {
         assertEquals(R.string.err_update_corrupt, ErrorHints.messageFor("UPDATE_FAILED", "Checksum mismatch; the update was not installed. - Export Logs"));
+        assertEquals(R.string.err_update_missing, ErrorHints.messageFor("UPDATE_FAILED", "curl: (22) The requested URL returned error: 404"));
         assertEquals(R.string.err_update_network, ErrorHints.messageFor("UPDATE_FAILED", "curl: (6) Could not resolve host: github.com"));
         assertEquals(R.string.err_no_space, ErrorHints.messageFor("UPDATE_FAILED", "tar: write error: No space left on device"));
         assertEquals(R.string.err_update_failed, ErrorHints.messageFor("UPDATE_FAILED", "something else"));

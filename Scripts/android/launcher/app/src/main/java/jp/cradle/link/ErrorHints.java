@@ -26,6 +26,7 @@ final class ErrorHints {
 
     private static int updateFailed(String detail) {
         String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("error: 404")) return R.string.err_update_missing;
         if (lower.contains("checksum") || lower.contains("incomplete") || lower.contains("unexpected end")) return R.string.err_update_corrupt;
         if (lower.contains("no space left") || lower.contains("disk quota")) return R.string.err_no_space;
         if (lower.contains("could not resolve") || lower.contains("failed to connect") || lower.contains("ssl")

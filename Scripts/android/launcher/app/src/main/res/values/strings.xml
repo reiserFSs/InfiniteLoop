@@ -86,4 +86,5 @@
     <string name="err_no_space">Not enough storage space. Free some space on the phone and try again.</string>
     <string name="err_update_packages">Installing the server\'s components failed. Check your internet connection and try again.</string>
     <string name="err_run_install">The server is not installed yet. Follow the setup steps first.</string>
+    <string name="err_update_missing">The update was not found for this version. It may not be published yet; try again later, or tap Export Logs and send the file.</string>
 </resources>
