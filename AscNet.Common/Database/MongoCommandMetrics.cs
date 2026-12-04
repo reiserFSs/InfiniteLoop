@@ -69,15 +69,29 @@ public static class MongoCommandMetrics
 
     private sealed record PendingCommand(Scope Scope, string Command, string Collection, int RequestBytes);
 
+    private abstract record ScopeState
+    {
+        public sealed record Open(Dictionary<string, Measurement> Measurements) : ScopeState;
+
+        public sealed record Closed : ScopeState
+        {
+            public static readonly Closed Instance = new();
+        }
+    }
+
     private sealed class Scope(string scenario, Scope? parent) : IDisposable
     {
-        private readonly Dictionary<string, Measurement> measurements = [];
-        private bool disposed;
+        private readonly object stateLock = new();
+        private ScopeState state = new ScopeState.Open([]);
 
         public void Record(string command, string collection, TimeSpan duration, int requestBytes, int responseBytes, long documents, bool failed)
         {
-            lock (measurements)
+            lock (stateLock)
             {
+                if (state is not ScopeState.Open open)
+                    return;
+
+                Dictionary<string, Measurement> measurements = open.Measurements;
                 string key = $"{collection}.{command}";
                 if (!measurements.TryGetValue(key, out Measurement? measurement))
                     measurements.Add(key, measurement = new Measurement());
@@ -93,32 +107,36 @@ public static class MongoCommandMetrics
 
         public void Dispose()
         {
-            if (disposed)
-                return;
-            disposed = true;
+            Dictionary<string, Measurement> measurements;
+            lock (stateLock)
+            {
+                if (state is not ScopeState.Open open)
+                    return;
+
+                state = ScopeState.Closed.Instance;
+                measurements = open.Measurements;
+            }
 
             try
             {
-                lock (measurements)
-                {
-                    if (measurements.Count == 0)
-                        return;
+                if (measurements.Count == 0)
+                    return;
 
-                    int count = measurements.Values.Sum(value => value.Count);
-                    double milliseconds = measurements.Values.Sum(value => value.Duration.TotalMilliseconds);
-                    int requestBytes = measurements.Values.Sum(value => value.RequestBytes);
-                    int responseBytes = measurements.Values.Sum(value => value.ResponseBytes);
-                    long documents = measurements.Values.Sum(value => value.Documents);
-                    int failures = measurements.Values.Sum(value => value.Failures);
-                    string breakdown = string.Join(", ", measurements.OrderBy(pair => pair.Key).Select(pair =>
-                        $"{pair.Key}: count={pair.Value.Count} ms={pair.Value.Duration.TotalMilliseconds:F2}"));
-                    Log.Info($"scenario={scenario} commands={count} ms={milliseconds:F2} requestBytes={requestBytes} responseBytes={responseBytes} documents={documents} failures={failures} [{breakdown}]");
-                }
+                int count = measurements.Values.Sum(value => value.Count);
+                double milliseconds = measurements.Values.Sum(value => value.Duration.TotalMilliseconds);
+                int requestBytes = measurements.Values.Sum(value => value.RequestBytes);
+                int responseBytes = measurements.Values.Sum(value => value.ResponseBytes);
+                long documents = measurements.Values.Sum(value => value.Documents);
+                int failures = measurements.Values.Sum(value => value.Failures);
+                string breakdown = string.Join(", ", measurements.OrderBy(pair => pair.Key).Select(pair =>
+                    $"{pair.Key}: count={pair.Value.Count} ms={pair.Value.Duration.TotalMilliseconds:F2}"));
+                Log.Info($"scenario={scenario} commands={count} ms={milliseconds:F2} requestBytes={requestBytes} responseBytes={responseBytes} documents={documents} failures={failures} [{breakdown}]");
             }
             finally
             {
-                Volatile.Write(ref Active, parent);
-                Monitor.Exit(Gate);
+                Interlocked.CompareExchange(ref Active, parent, this);
+                if (Monitor.IsEntered(Gate))
+                    Monitor.Exit(Gate);
             }
         }
     }

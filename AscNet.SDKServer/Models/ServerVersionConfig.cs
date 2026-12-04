@@ -2,23 +2,22 @@
 
 namespace AscNet.SDKServer.Models
 {
-#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider declaring as nullable.
     public class ServerVersionConfig
     {
         [JsonProperty("DocumentVersion", NullValueHandling = NullValueHandling.Ignore)]
-        public string DocumentVersion { get; set; }
+        public string DocumentVersion { get; set; } = string.Empty;
 
         [JsonProperty("LaunchModuleVersion", NullValueHandling = NullValueHandling.Ignore)]
-        public string LaunchModuleVersion { get; set; }
+        public string LaunchModuleVersion { get; set; } = string.Empty;
 
         [JsonProperty("IndexMd5", NullValueHandling = NullValueHandling.Ignore)]
-        public string IndexMd5 { get; set; }
+        public string? IndexMd5 { get; set; }
 
         [JsonProperty("IndexSha1", NullValueHandling = NullValueHandling.Ignore)]
-        public string IndexSha1 { get; set; }
+        public string IndexSha1 { get; set; } = string.Empty;
 
         [JsonProperty("LaunchIndexSha1", NullValueHandling = NullValueHandling.Ignore)]
-        public string LaunchIndexSha1 { get; set; }
+        public string LaunchIndexSha1 { get; set; } = string.Empty;
 
         [JsonProperty("Packages", NullValueHandling = NullValueHandling.Ignore)]
         public Dictionary<string, ServerVersionConfig>? Packages { get; set; }

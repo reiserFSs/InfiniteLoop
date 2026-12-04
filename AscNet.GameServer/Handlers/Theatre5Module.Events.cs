@@ -20,7 +20,7 @@ internal static partial class Theatre5Module
             if (!chapter.HasRandomEvents.Contains(eventId)) chapter.HasRandomEvents.Add(eventId);
         m.Data.HistoryChapters.TryAdd(chapter.ChapterId, new() { ChapterId = chapter.ChapterId });
         Require(m.Data.PveAdventureData != null, 20282022);
-        m.Data.PveAdventureData.Status = 1;
+        TransitionStatus(m.Data.PveAdventureData, Theatre5AdventureStatus.PveEvent);
     }
 
     private static Theatre5PveChapterLevelTable PveEventChapterLevel(Theatre5PveChapterData chapter)
@@ -48,11 +48,10 @@ internal static partial class Theatre5Module
     public static void PveEventPromote(Session session, Packet.Request packet) =>
         Handle<PveEventPromoteRequest, PveEventPromoteResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 2);
-            Require(m.Data.PvpType == 2, 20282001);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             var adventure = m.Data.PveAdventureData;
             Require(adventure != null, 20282022);
-            Require(adventure.Status == 1, 20282033);
+            RequireStatus(adventure, Theatre5AdventureStatus.PveEvent, 20282033);
             var chapter = adventure.PveChapterData;
             Require(chapter != null, 20282019);
             var level = chapter.CurPveChapterLevel;
@@ -132,7 +131,7 @@ internal static partial class Theatre5Module
             else
             {
                 if (!history.FinishEvents.Contains(root)) history.FinishEvents.Add(root);
-                adventure.Status = 2;
+                TransitionStatus(adventure, Theatre5AdventureStatus.Initialized);
             }
             response.NextEventId = next;
             // Current EN events contain no authored Exp column. Any item EXP remains
@@ -200,8 +199,7 @@ internal static partial class Theatre5Module
     public static void PveAvgPlay(Session session, Packet.Request packet) =>
         Handle<PveAvgPlayRequest, PveAvgPlayResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 2);
-            Require(m.Data.PvpType == 2, 20282001);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             var config = Rows<Theatre5PveChapterTable>().FirstOrDefault(row => row.Id == request.ChapterId);
             Require(config != null, 20282004);
             Require(m.Data.HistoryChapters.TryGetValue(request.ChapterId, out var history), 20282012);
@@ -212,7 +210,7 @@ internal static partial class Theatre5Module
                 var adventure = m.Data.PveAdventureData;
                 var chapter = adventure?.PveChapterData;
                 Require(chapter != null && chapter.ChapterId == request.ChapterId
-                    && chapter.CurPveChapterLevel?.Level == 1 && adventure!.Status == 1
+                    && chapter.CurPveChapterLevel?.Level == 1 && ReadStatus(adventure!) == Theatre5AdventureStatus.PveEvent
                     && chapter.CurPveChapterLevel.RunEvents.Count == 0, 20280006);
                 history.IsEnterAvgPlay = true;
             }
@@ -248,8 +246,7 @@ internal static partial class Theatre5Module
     public static void PveAnswerQuestion(Session session, Packet.Request packet) =>
         Handle<XTheatre5PveAnswerQuestionRequest, XTheatre5PveAnswerQuestionResponse>(session, packet, (m, request, response) =>
         {
-            EnsureAvailable(session, 2);
-            Require(m.Data.PvpType == 2, 20282001);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             Require(request.IsCorrect is 0 or 1, 20282043);
             var config = Rows<Theatre5PveDeduceScriptTable>().FirstOrDefault(row => row.Id == request.ScriptId);
             Require(config != null, 20282042);

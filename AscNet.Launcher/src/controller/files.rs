@@ -41,14 +41,24 @@ impl Kind {
     }
 }
 
-enum Folder {
-    None,
+enum FolderKind {
     Empty,
     /// Interrupted download: no PGR.exe yet, but the engine's state directory is there.
     Resumable,
-    Game,
+    Game {
+        detected: Option<Detected>,
+        pinned: Option<String>,
+    },
     NotEmpty,
     Unreadable(String),
+}
+
+enum SelectedFolder {
+    Unselected,
+    Selected {
+        dir: PathBuf,
+        kind: FolderKind,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -77,14 +87,28 @@ pub struct Slot {
     pub primary: bool,
 }
 
-pub(super) enum Inflight {
-    Inspect,
-    Run(Kind),
-}
 #[derive(PartialEq)]
 enum Stop {
     Pause,
     Cancel,
+}
+
+enum JobState {
+    Idle,
+    Inspecting,
+    Running {
+        kind: Kind,
+        stop: Option<Stop>,
+        cancel: Arc<AtomicBool>,
+        fraction: (u64, u64),
+        transfer: Option<Transfer>,
+        last_phase: Option<Discriminant<Phase>>,
+    },
+    Paused {
+        kind: Kind,
+        fraction: (u64, u64),
+        transfer: Option<Transfer>,
+    },
 }
 
 pub(super) enum Done {
@@ -112,70 +136,69 @@ pub struct Transfer {
 
 pub(super) struct Files {
     pub region: Region,
-    dir: Option<PathBuf>,
-    folder: Folder,
-    detected: Option<Detected>,
+    folder: SelectedFolder,
     plan: Vec<Text>,
-    pinned: Option<String>,
-    inflight: Option<Inflight>,
-    paused: Option<Kind>,
-    stop: Option<Stop>,
-    cancel: Arc<AtomicBool>,
-    fraction: Option<(u64, u64)>,
-    transfer: Option<Transfer>,
-    last_phase: Option<Discriminant<Phase>>,
+    job: JobState,
 }
 impl Files {
     pub fn new(region: Region) -> Self {
         Self {
             region,
-            dir: None,
-            folder: Folder::None,
-            detected: None,
+            folder: SelectedFolder::Unselected,
             plan: Vec::new(),
-            pinned: None,
-            inflight: None,
-            paused: None,
-            stop: None,
-            cancel: Arc::new(AtomicBool::new(false)),
-            fraction: None,
-            transfer: None,
-            last_phase: None,
+            job: JobState::Idle,
+        }
+    }
+    fn dir(&self) -> Option<&Path> {
+        match &self.folder {
+            SelectedFolder::Selected { dir, .. } => Some(dir),
+            SelectedFolder::Unselected => None,
         }
     }
     /// A detected edition wins over the picker: verifying a TW install against EN files would "repair" it into EN.
     fn effective_region(&self) -> Region {
-        match (&self.folder, self.detected.as_ref().and_then(|d| d.region)) {
-            (Folder::Game, Some(region)) => region,
+        match &self.folder {
+            SelectedFolder::Selected { kind: FolderKind::Game { detected: Some(d), .. }, .. } => {
+                d.region.unwrap_or(self.region)
+            }
             _ => self.region,
         }
     }
     fn locked_region(&self) -> bool {
-        matches!(self.folder, Folder::Game) && self.detected.as_ref().is_some_and(|d| d.region.is_some())
+        matches!(
+            &self.folder,
+            SelectedFolder::Selected { kind: FolderKind::Game { detected: Some(d), .. }, .. }
+                if d.region.is_some()
+        )
     }
     pub fn working(&self) -> bool {
-        self.inflight.is_some()
+        matches!(self.job, JobState::Inspecting | JobState::Running { .. })
     }
-    pub fn inflight(&self) -> Option<&Inflight> {
-        self.inflight.as_ref()
-    }
-    /// Determinate fill for a running job; `None` = busy marquee.
+    /// Determinate fill for a running or paused job; `None` = busy marquee.
     pub fn fraction_value(&self) -> Option<f32> {
-        self.fraction.filter(|&(_, total)| total > 0).map(|(done, total)| (done as f64 / total as f64).min(1.0) as f32)
+        match self.job {
+            JobState::Running { fraction: (done, total), .. }
+            | JobState::Paused { fraction: (done, total), .. }
+                if total > 0 =>
+            {
+                Some((done as f64 / total as f64).min(1.0) as f32)
+            }
+            _ => None,
+        }
     }
 }
 
-fn classify(dir: &Path) -> Folder {
+fn classify(dir: &Path) -> FolderKind {
     if crate::steam::valid_game_directory(dir) {
-        return Folder::Game;
+        return FolderKind::Game { detected: None, pinned: None };
     }
     if dir.join(STATE_DIR).is_dir() {
-        return Folder::Resumable;
+        return FolderKind::Resumable;
     }
     match fs::read_dir(dir).map(|mut entries| entries.next().is_none()) {
-        Ok(true) => Folder::Empty,
-        Ok(false) => Folder::NotEmpty,
-        Err(e) => Folder::Unreadable(e.to_string()),
+        Ok(true) => FolderKind::Empty,
+        Ok(false) => FolderKind::NotEmpty,
+        Err(e) => FolderKind::Unreadable(e.to_string()),
     }
 }
 
@@ -263,20 +286,21 @@ fn full_name(region: Region) -> &'static str {
 impl Controller {
     pub(super) fn files_view(&self) -> FilesView {
         let f = &self.files;
-        let running = matches!(f.inflight, Some(Inflight::Run(_)));
+        let running = matches!(f.job, JobState::Running { .. });
+        let stopping = matches!(f.job, JobState::Running { stop: Some(_), .. });
         let busy = self.busy.is_some();
-        let info = if running && f.stop.is_some() {
+        let info = if stopping {
             Text::FilesStopping
         } else {
-            match (&f.folder, &f.dir) {
-                (Folder::None, _) | (_, None) => Text::FilesChoose,
-                (Folder::NotEmpty, _) => Text::FilesNotEmpty,
-                (Folder::Unreadable(e), _) => Text::FilesUnreadable(e.clone()),
-                (Folder::Empty, _) => Text::FilesEmptyFolder(f.region),
-                (Folder::Resumable, _) => Text::FilesResumable,
-                (Folder::Game, _) => match &f.detected {
-                    None => Text::FilesInspecting,
-                    Some(d) => Text::FilesGame {
+            match &f.folder {
+                SelectedFolder::Unselected => Text::FilesChoose,
+                SelectedFolder::Selected { kind, .. } => match kind {
+                    FolderKind::NotEmpty => Text::FilesNotEmpty,
+                    FolderKind::Unreadable(e) => Text::FilesUnreadable(e.clone()),
+                    FolderKind::Empty => Text::FilesEmptyFolder(f.region),
+                    FolderKind::Resumable => Text::FilesResumable,
+                    FolderKind::Game { detected: None, .. } => Text::FilesInspecting,
+                    FolderKind::Game { detected: Some(d), .. } => Text::FilesGame {
                         region: d.region,
                         version: d.version.clone(),
                         steam: d.steam,
@@ -288,19 +312,22 @@ impl Controller {
         };
         FilesView {
             tiles_enabled: !busy && !f.locked_region(),
-            folder: f.dir.as_deref().map(|p| p.display().to_string()).unwrap_or_default(),
+            folder: f.dir().map(|p| p.display().to_string()).unwrap_or_default(),
             can_choose: !busy,
             info,
             plan: if running { Vec::new() } else { f.plan.clone() },
             slots: self.files_slots(),
-            transfer: (running || f.paused.is_some()).then(|| f.transfer.clone()).flatten(),
-            working_label: match f.inflight {
-                Some(Inflight::Run(kind)) if f.transfer.is_none() => Some(Text::FilesRunning(kind)),
-                Some(Inflight::Inspect) => Some(Text::FilesInspecting),
+            transfer: match &f.job {
+                JobState::Running { transfer, .. } | JobState::Paused { transfer, .. } => transfer.clone(),
+                JobState::Idle | JobState::Inspecting => None,
+            },
+            working_label: match &f.job {
+                JobState::Running { kind, transfer: None, .. } => Some(Text::FilesRunning(*kind)),
+                JobState::Inspecting => Some(Text::FilesInspecting),
                 _ => None,
             },
             fraction: f.fraction_value(),
-            paused: f.paused.is_some() && !busy,
+            paused: matches!(f.job, JobState::Paused { .. }) && !busy,
         }
     }
 
@@ -308,28 +335,30 @@ impl Controller {
         let s = &self.files;
         let slot = |label, action, enabled, primary| Slot { label, action, enabled, primary };
         let selected = self.settings.selected_game.as_deref();
-        let slots = if self.busy.is_some() {
-            match s.inflight {
-                Some(Inflight::Run(_)) => vec![
-                    slot(SlotLabel::Pause, Action::Pause, s.stop.is_none(), false),
-                    slot(SlotLabel::Cancel, Action::Cancel, s.stop.is_none(), false),
+        if self.busy.is_some() {
+            match &s.job {
+                JobState::Running { stop, .. } => vec![
+                    slot(SlotLabel::Pause, Action::Pause, stop.is_none(), false),
+                    slot(SlotLabel::Cancel, Action::Cancel, stop.is_none(), false),
                 ],
                 _ => vec![slot(SlotLabel::Working, Action::Busy, false, false)],
             }
-        } else if let Some(kind) = s.paused {
+        } else if let JobState::Paused { kind, .. } = s.job {
             vec![slot(SlotLabel::Resume, Action::Start(kind), true, true), slot(SlotLabel::Cancel, Action::Cancel, true, false)]
         } else {
-            match s.folder {
-                Folder::Empty | Folder::Resumable => vec![slot(SlotLabel::Download, Action::Start(Kind::Install), true, true)],
-                Folder::Game => {
-                    let older = match (s.detected.as_ref().and_then(|d| d.version.as_deref()), s.pinned.as_deref()) {
+            match &s.folder {
+                SelectedFolder::Selected { kind: FolderKind::Empty | FolderKind::Resumable, .. } => {
+                    vec![slot(SlotLabel::Download, Action::Start(Kind::Install), true, true)]
+                }
+                SelectedFolder::Selected { dir, kind: FolderKind::Game { detected, pinned } } => {
+                    let older = match (detected.as_ref().and_then(|d| d.version.as_deref()), pinned.as_deref()) {
                         (Some(have), Some(want)) => {
                             package::compare_versions(have, want).is_ok_and(|o| o == std::cmp::Ordering::Less)
                         }
                         _ => false,
                     };
-                    let new_to_launcher = s.dir.as_deref() != selected;
-                    let ready = s.detected.is_some();
+                    let new_to_launcher = Some(dir.as_path()) != selected;
+                    let ready = detected.is_some();
                     vec![
                         slot(SlotLabel::Verify, Action::Start(Kind::Repair), ready, ready && !older && !new_to_launcher),
                         slot(SlotLabel::Update, Action::Start(Kind::Update), ready && older, ready && older),
@@ -338,13 +367,12 @@ impl Controller {
                 }
                 _ => vec![slot(SlotLabel::Download, Action::Busy, false, false)],
             }
-        };
-        slots
+        }
     }
 
     pub(super) fn files_opened(&mut self) {
         // Offer the folder the player already selected so Verify / Update act on it directly.
-        if self.files.dir.is_none() {
+        if matches!(self.files.folder, SelectedFolder::Unselected) {
             if let Some(game) = self.settings.selected_game.clone() {
                 self.files_set_folder(game);
             }
@@ -361,15 +389,13 @@ impl Controller {
     }
 
     pub(super) fn files_set_folder(&mut self, dir: PathBuf) {
+        let kind = classify(&dir);
+        let should_inspect = matches!(kind, FolderKind::Empty | FolderKind::Resumable | FolderKind::Game { .. });
         let f = &mut self.files;
-        f.folder = classify(&dir);
-        f.dir = Some(dir);
-        f.detected = None;
+        f.folder = SelectedFolder::Selected { dir, kind };
         f.plan.clear();
-        f.paused = None;
-        f.fraction = None;
-        f.transfer = None;
-        if matches!(f.folder, Folder::Empty | Folder::Resumable | Folder::Game) {
+        f.job = JobState::Idle;
+        if should_inspect {
             self.files_inspect();
         }
     }
@@ -382,8 +408,11 @@ impl Controller {
         self.settings.region = Some(region);
         self.save();
         self.files.plan.clear();
-        self.files.paused = None;
-        if matches!(self.files.folder, Folder::Empty | Folder::Resumable) {
+        self.files.job = JobState::Idle;
+        if matches!(
+            self.files.folder,
+            SelectedFolder::Selected { kind: FolderKind::Empty | FolderKind::Resumable, .. }
+        ) {
             self.files_inspect();
         }
     }
@@ -396,7 +425,7 @@ impl Controller {
         let Some(slot) = self.files_slots().get(index).copied().filter(|s| s.enabled) else { return };
         match slot.action {
             Action::Start(kind) => {
-                if kind != Kind::Install && self.files.paused.is_none() {
+                if kind != Kind::Install && !matches!(self.files.job, JobState::Paused { .. }) {
                     if self.game_closed() {
                         self.dialog = Some(Dialog::ConfirmVerify(kind));
                     }
@@ -405,14 +434,14 @@ impl Controller {
                 }
             }
             Action::Pause => {
-                if matches!(self.files.inflight, Some(Inflight::Run(_))) {
-                    self.files.stop = Some(Stop::Pause);
-                    self.files.cancel.store(true, Ordering::SeqCst);
+                if let JobState::Running { stop, cancel, .. } = &mut self.files.job {
+                    *stop = Some(Stop::Pause);
+                    cancel.store(true, Ordering::SeqCst);
                 }
             }
             // The download keeps going (or stays paused) until the player confirms.
             Action::Cancel => {
-                let size = self.files.dir.as_deref().map_or(0, partial_size);
+                let size = self.files.dir().map_or(0, partial_size);
                 self.dialog = Some(Dialog::ConfirmCancel(fmt_bytes(size)));
             }
             Action::Busy => {}
@@ -422,24 +451,25 @@ impl Controller {
     /// The player confirmed "delete the download": a running worker is stopped first (the delete happens when it
     /// reports back, so nothing is removed under its feet); a paused job is deleted now.
     pub(super) fn files_confirm_cancel(&mut self) {
-        if matches!(self.files.inflight, Some(Inflight::Run(_))) {
-            self.files.stop = Some(Stop::Cancel);
-            self.files.cancel.store(true, Ordering::SeqCst);
-        } else if self.files.paused.is_some() {
-            self.files_discard();
+        match &mut self.files.job {
+            JobState::Running { stop, cancel, .. } => {
+                *stop = Some(Stop::Cancel);
+                cancel.store(true, Ordering::SeqCst);
+            }
+            JobState::Paused { .. } => self.files_discard(),
+            JobState::Idle | JobState::Inspecting => {}
         }
     }
 
     /// Deletes the partial download; if that fails the job stays paused (resumable) and the player is told.
     fn files_discard(&mut self) {
-        let Some(dir) = self.files.dir.clone() else { return };
+        let Some(dir) = self.files.dir().map(Path::to_path_buf) else { return };
         match discard_partial(&dir) {
             Ok(()) => {
+                let kind = classify(&dir);
                 let f = &mut self.files;
-                f.paused = None;
-                f.fraction = None;
-                f.transfer = None;
-                f.folder = classify(&dir);
+                f.job = JobState::Idle;
+                f.folder = SelectedFolder::Selected { dir, kind };
                 self.log(Text::FilesCancelled);
                 self.files_inspect();
             }
@@ -452,14 +482,15 @@ impl Controller {
 
     /// Detects the install and prices the job it would need; all network work stays off the UI thread.
     fn files_inspect(&mut self) {
-        let Some(dir) = self.files.dir.clone() else { return };
+        let SelectedFolder::Selected { dir, kind } = &self.files.folder else { return };
         if self.busy.is_some() {
             return;
         }
+        let dir = dir.clone();
+        let game = matches!(kind, FolderKind::Game { .. });
         let (generation, events) = self.begin(Busy::FilesInspect);
-        self.files.inflight = Some(Inflight::Inspect);
+        self.files.job = JobState::Inspecting;
         let region = self.files.region;
-        let game = matches!(self.files.folder, Folder::Game);
         thread::spawn(move || {
             let result = (|| {
                 let meta = metadata_path()?;
@@ -492,21 +523,21 @@ impl Controller {
     }
 
     pub(super) fn files_start_job(&mut self, kind: Kind) {
-        let Some(dir) = self.files.dir.clone() else { return };
-        if !self.game_closed() || self.busy.is_some() || self.runtime.is_some() {
+        let Some(dir) = self.files.dir().map(Path::to_path_buf) else { return };
+        if !self.game_closed() || self.busy.is_some() || self.service.is_running() {
             return;
         }
         let region = self.files.effective_region();
-        let cancel = self.files.cancel.clone();
-        cancel.store(false, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
         let (generation, events) = self.begin(Busy::Files(kind));
-        let f = &mut self.files;
-        f.inflight = Some(Inflight::Run(kind));
-        f.paused = None;
-        f.stop = None;
-        f.last_phase = None;
-        f.fraction = Some((0, 0));
-        f.transfer = None;
+        self.files.job = JobState::Running {
+            kind,
+            stop: None,
+            cancel: cancel.clone(),
+            fraction: (0, 0),
+            transfer: None,
+            last_phase: None,
+        };
         self.log(Text::FilesStarted(kind, region));
         thread::spawn(move || {
             let action = format!("Client {}", kind.log_name());
@@ -544,17 +575,16 @@ impl Controller {
     }
 
     pub(super) fn files_progress(&mut self, p: Progress) {
-        let f = &mut self.files;
-        if !matches!(f.inflight, Some(Inflight::Run(_))) {
+        let JobState::Running { fraction, transfer, last_phase, .. } = &mut self.files.job else {
             return;
-        }
+        };
         let (done, total) = if p.bytes_total > 0 {
             (p.bytes_done, p.bytes_total)
         } else {
             (p.files_done as u64, p.files_total as u64)
         };
-        f.fraction = Some((done, total));
-        f.transfer = Some(Transfer {
+        *fraction = (done, total);
+        *transfer = Some(Transfer {
             phase: p.phase,
             percent: (total > 0).then(|| (done.min(total) * 100 / total) as u32),
             bytes: (p.bytes_total > 0).then(|| fmt_pair(p.bytes_done, p.bytes_total)),
@@ -562,8 +592,8 @@ impl Controller {
             files: (p.files_total > 0).then_some((p.files_done, p.files_total)),
             current: p.current,
         });
-        if f.last_phase != Some(discriminant(&p.phase)) {
-            f.last_phase = Some(discriminant(&p.phase));
+        if *last_phase != Some(discriminant(&p.phase)) {
+            *last_phase = Some(discriminant(&p.phase));
             self.log(Text::FilesPhase(p.phase));
         }
     }
@@ -574,45 +604,48 @@ impl Controller {
             return;
         }
         self.busy = None;
-        let kind = match self.files.inflight.take() {
-            Some(Inflight::Run(kind)) => Some(kind),
-            _ => None,
-        };
+        let prev = std::mem::replace(&mut self.files.job, JobState::Idle);
         match work.result {
             Ok(WorkResult::Client(Done::Inspected { dir, detected, plan, pinned })) => {
-                if self.files.dir.as_deref() == Some(dir.as_path()) {
-                    let f = &mut self.files;
-                    f.pinned = pinned;
-                    let mut inspect_error = None;
-                    match detected {
-                        Some(Ok(d)) => {
-                            if let Some(region) = d.region {
-                                f.region = region;
+                if let SelectedFolder::Selected { dir: current_dir, kind } = &mut self.files.folder {
+                    if current_dir == &dir {
+                        let mut inspect_error = None;
+                        let is_game = if let FolderKind::Game { detected: slot_detected, pinned: slot_pinned } = kind {
+                            *slot_pinned = pinned;
+                            match detected {
+                                Some(Ok(d)) => {
+                                    if let Some(region) = d.region {
+                                        self.files.region = region;
+                                    }
+                                    *slot_detected = Some(d);
+                                }
+                                Some(Err(e)) => {
+                                    inspect_error = Some(Text::FilesInspectFailed(format!("{e:#}")));
+                                    // Detection failed: still allow verify against the picked language.
+                                    *slot_detected = Some(Detected { region: None, version: None, steam: false, launcher_patched: false });
+                                }
+                                None => {
+                                    *slot_detected = Some(Detected { region: None, version: None, steam: false, launcher_patched: false });
+                                }
                             }
-                            f.detected = Some(d);
+                            true
+                        } else {
+                            false
+                        };
+                        self.files.plan = match plan {
+                            Some(Ok(plan)) => plan_text(&plan),
+                            Some(Err(e)) => vec![Text::FilesPlanError(format!("{e:#}"))],
+                            None => inspect_error.into_iter().collect(),
+                        };
+                        let region = self.files.region;
+                        if is_game && self.settings.region != Some(region) {
+                            self.settings.region = Some(region);
+                            self.save();
                         }
-                        Some(Err(e)) => inspect_error = Some(Text::FilesInspectFailed(format!("{e:#}"))),
-                        None => {}
-                    }
-                    f.plan = match plan {
-                        Some(Ok(plan)) => plan_text(&plan),
-                        Some(Err(e)) => vec![Text::FilesPlanError(format!("{e:#}"))],
-                        None => inspect_error.into_iter().collect(),
-                    };
-                    if matches!(f.folder, Folder::Game) && f.detected.is_none() {
-                        // Detection failed: still allow verify against the picked language.
-                        f.detected = Some(Detected { region: None, version: None, steam: false, launcher_patched: false });
-                    }
-                    let region = f.region;
-                    if self.settings.region != Some(region) && matches!(self.files.folder, Folder::Game) {
-                        self.settings.region = Some(region);
-                        self.save();
                     }
                 }
             }
             Ok(WorkResult::Client(Done::Finished(outcome))) => {
-                self.files.fraction = None;
-                self.files.transfer = None;
                 let _ = local::launcher_log(&format!(
                     "Game files ready: {} repaired, {} downloaded, {} removed, {} patch files restored{}{}",
                     outcome.repaired,
@@ -628,7 +661,7 @@ impl Controller {
                     removed: outcome.deleted,
                     patch_files: outcome.document_files,
                 });
-                let Some(dir) = self.files.dir.clone().filter(|d| crate::steam::valid_game_directory(d)) else {
+                let Some(dir) = self.files.dir().map(Path::to_path_buf).filter(|d| crate::steam::valid_game_directory(d)) else {
                     return;
                 };
                 self.settings.selected_game = Some(dir);
@@ -644,21 +677,26 @@ impl Controller {
                 self.log(Text::NextSetup);
             }
             Ok(WorkResult::Client(Done::Stopped)) => {
-                let f = &mut self.files;
-                if f.stop.take() == Some(Stop::Pause) {
-                    f.paused = kind;
-                    self.log(Text::FilesPaused);
-                } else {
-                    f.paused = kind;
-                    self.files_discard();
+                if let JobState::Running { kind, stop, fraction, transfer, .. } = prev {
+                    self.files.job = JobState::Paused { kind, fraction, transfer };
+                    if stop == Some(Stop::Pause) {
+                        self.log(Text::FilesPaused);
+                    } else {
+                        self.files_discard();
+                    }
                 }
             }
             Ok(_) => {}
             Err(e) => {
                 // A failed run is resumable: offer RESUME rather than losing the job.
-                self.files.paused = kind;
+                let kind = if let JobState::Running { kind, fraction, transfer, .. } = prev {
+                    self.files.job = JobState::Paused { kind, fraction, transfer };
+                    kind
+                } else {
+                    Kind::Install
+                };
                 self.log(Text::FilesFailed);
-                self.problem(Problem::Files(kind.unwrap_or(Kind::Install)), &e);
+                self.problem(Problem::Files(kind), &e);
             }
         }
     }
@@ -689,14 +727,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ascnet-files-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        assert!(matches!(classify(&dir), Folder::Empty));
+        assert!(matches!(classify(&dir), FolderKind::Empty));
         fs::create_dir(dir.join(STATE_DIR)).unwrap();
-        assert!(matches!(classify(&dir), Folder::Resumable));
+        assert!(matches!(classify(&dir), FolderKind::Resumable));
         fs::remove_dir(dir.join(STATE_DIR)).unwrap();
         fs::write(dir.join("other.txt"), b"x").unwrap();
-        assert!(matches!(classify(&dir), Folder::NotEmpty));
+        assert!(matches!(classify(&dir), FolderKind::NotEmpty));
         fs::write(dir.join("PGR.exe"), b"x").unwrap();
-        assert!(matches!(classify(&dir), Folder::Game));
+        assert!(matches!(classify(&dir), FolderKind::Game { .. }));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -707,21 +745,17 @@ mod tests {
             settings: Settings::default(),
             build: None,
             package: None,
-            runtime: None,
             patch: None,
-            server: None,
-            update_available: None,
+            service: ServiceState::Stopped,
+            update_check: UpdateCheck::Unchecked,
             official_build: None,
-            update_error: None,
             busy: None,
-            stopping: false,
             generation: 0,
             tx,
             rx,
-            music: None,
+            bgm: BgmState::Muted,
             music_path: PathBuf::new(),
             game_running: false,
-            close_when_stopped: false,
             log: Default::default(),
             files: Files::new(Region::En),
             patch_sync: None,
@@ -733,8 +767,7 @@ mod tests {
             #[cfg(target_os = "macos")]
             mac: super::mac::Mac::inspect(),
         };
-        c.files.dir = Some(dir.to_path_buf());
-        c.files.folder = Folder::Resumable;
+        c.files.folder = SelectedFolder::Selected { dir: dir.to_path_buf(), kind: FolderKind::Resumable };
         c
     }
 
@@ -754,9 +787,18 @@ mod tests {
         c.files_action(index);
     }
 
-    fn running(c: &mut Controller) {
+    fn running(c: &mut Controller) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
         c.busy = Some(Busy::Files(Kind::Install));
-        c.files.inflight = Some(Inflight::Run(Kind::Install));
+        c.files.job = JobState::Running {
+            kind: Kind::Install,
+            stop: None,
+            cancel: cancel.clone(),
+            fraction: (0, 0),
+            transfer: None,
+            last_phase: None,
+        };
+        cancel
     }
 
     fn stopped(c: &mut Controller) {
@@ -768,16 +810,16 @@ mod tests {
     fn cancel_confirmed_stops_the_worker_then_deletes_only_the_state() {
         let dir = partial_folder("confirm");
         let mut c = controller(&dir);
-        running(&mut c);
+        let cancel = running(&mut c);
         click(&mut c, SlotLabel::Cancel);
         assert!(matches!(&c.dialog, Some(Dialog::ConfirmCancel(size)) if size == "0 MB"));
         c.answer(true);
-        assert!(c.files.cancel.load(Ordering::SeqCst));
+        assert!(cancel.load(Ordering::SeqCst));
         assert!(dir.join(STATE_DIR).exists(), "nothing is deleted before the worker has stopped");
         stopped(&mut c);
         assert!(!dir.join(STATE_DIR).exists());
         assert_eq!(fs::read(dir.join("keep.txt")).unwrap(), b"mine");
-        assert!(c.files.paused.is_none() && c.dialog.is_none());
+        assert!(!matches!(c.files.job, JobState::Paused { .. }) && c.dialog.is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -785,11 +827,11 @@ mod tests {
     fn cancel_declined_keeps_the_download_running() {
         let dir = partial_folder("decline");
         let mut c = controller(&dir);
-        running(&mut c);
+        let cancel = running(&mut c);
         click(&mut c, SlotLabel::Cancel);
         c.answer(false);
-        assert!(!c.files.cancel.load(Ordering::SeqCst));
-        assert!(c.files.stop.is_none() && c.dialog.is_none());
+        assert!(!cancel.load(Ordering::SeqCst));
+        assert!(matches!(c.files.job, JobState::Running { stop: None, .. }) && c.dialog.is_none());
         assert!(dir.join(STATE_DIR).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -802,7 +844,7 @@ mod tests {
         click(&mut c, SlotLabel::Pause);
         assert!(c.dialog.is_none());
         stopped(&mut c);
-        assert_eq!(c.files.paused, Some(Kind::Install));
+        assert!(matches!(c.files.job, JobState::Paused { kind: Kind::Install, .. }));
         assert!(dir.join(STATE_DIR).join("job.json").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -811,13 +853,13 @@ mod tests {
     fn cancel_while_paused_deletes() {
         let dir = partial_folder("paused");
         let mut c = controller(&dir);
-        c.files.paused = Some(Kind::Install);
+        c.files.job = JobState::Paused { kind: Kind::Install, fraction: (0, 0), transfer: None };
         click(&mut c, SlotLabel::Cancel);
         assert!(matches!(c.dialog, Some(Dialog::ConfirmCancel(_))));
         assert!(dir.join(STATE_DIR).exists());
         c.answer(true);
         assert!(!dir.join(STATE_DIR).exists());
-        assert!(dir.join("keep.txt").exists() && c.files.paused.is_none());
+        assert!(dir.join("keep.txt").exists() && !matches!(c.files.job, JobState::Paused { .. }));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -825,14 +867,14 @@ mod tests {
     fn failed_delete_reports_and_stays_resumable() {
         let dir = partial_folder("fail");
         let mut c = controller(&dir);
-        c.files.paused = Some(Kind::Install);
+        c.files.job = JobState::Paused { kind: Kind::Install, fraction: (0, 0), transfer: None };
         // A file where the folder should be makes the delete refuse.
         fs::remove_dir_all(dir.join(STATE_DIR)).unwrap();
         fs::write(dir.join(STATE_DIR), b"x").unwrap();
         click(&mut c, SlotLabel::Cancel);
         c.answer(true);
         assert!(matches!(c.dialog, Some(Dialog::Problem(Problem::CancelFailed, _))));
-        assert_eq!(c.files.paused, Some(Kind::Install));
+        assert!(matches!(c.files.job, JobState::Paused { kind: Kind::Install, .. }));
         assert!(dir.join(STATE_DIR).exists());
         fs::remove_dir_all(&dir).unwrap();
     }

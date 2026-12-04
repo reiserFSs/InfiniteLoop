@@ -159,13 +159,13 @@ mod summary_tests {
 
     #[test]
     fn close_waits_for_an_in_flight_stop() {
-        use super::CloseRequest;
-        assert_eq!(super::close_request(true, false, true), CloseRequest::Wait);
-        assert_eq!(super::close_request(true, true, false), CloseRequest::Wait);
-        assert_eq!(super::close_request(false, true, false), CloseRequest::AfterStop);
-        assert_eq!(super::close_request(false, true, true), CloseRequest::AfterStop);
-        assert_eq!(super::close_request(false, false, true), CloseRequest::StopServices);
-        assert_eq!(super::close_request(false, false, false), CloseRequest::Close);
+        use super::{CloseRequest, ServicePhase};
+        assert_eq!(super::close_request(true, ServicePhase::Running), CloseRequest::Wait);
+        assert_eq!(super::close_request(true, ServicePhase::Stopping), CloseRequest::Wait);
+        assert_eq!(super::close_request(true, ServicePhase::Stopped), CloseRequest::Wait);
+        assert_eq!(super::close_request(false, ServicePhase::Stopping), CloseRequest::AfterStop);
+        assert_eq!(super::close_request(false, ServicePhase::Running), CloseRequest::StopServices);
+        assert_eq!(super::close_request(false, ServicePhase::Stopped), CloseRequest::Close);
     }
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -791,15 +791,23 @@ pub enum CloseRequest {
     Close,
 }
 
-pub fn close_request(busy: bool, stopping: bool, has_runtime: bool) -> CloseRequest {
+/// Lifecycle phase of the local server and MongoDB, used when deciding how to handle a close request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServicePhase {
+    Stopped,
+    Running,
+    Stopping,
+}
+
+pub fn close_request(busy: bool, service: ServicePhase) -> CloseRequest {
     if busy {
         CloseRequest::Wait
-    } else if stopping {
-        CloseRequest::AfterStop
-    } else if has_runtime {
-        CloseRequest::StopServices
     } else {
-        CloseRequest::Close
+        match service {
+            ServicePhase::Stopping => CloseRequest::AfterStop,
+            ServicePhase::Running => CloseRequest::StopServices,
+            ServicePhase::Stopped => CloseRequest::Close,
+        }
     }
 }
 

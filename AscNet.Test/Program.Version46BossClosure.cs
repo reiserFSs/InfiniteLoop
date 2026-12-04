@@ -406,12 +406,11 @@ internal partial class Program
             harness.Session.PendingBossInshotFight = new PendingBossInshotFight
             {
                 ActivityId = activity.Id,
-                TowerId = towerConfig.Id,
+                Kind = new BossInshotFightKind.Tower(towerConfig.Id),
                 StageId = checked((uint)stageId),
                 FightId = fightId,
                 CharacterConfigId = characterConfigId,
-                CharacterId = characterId,
-                IsTower = true
+                CharacterId = characterId
             };
             object?[] settleArgs =
             [
@@ -473,11 +472,11 @@ internal partial class Program
         harness.Session.PendingBossInshotFight = new PendingBossInshotFight
         {
             ActivityId = activity.Id,
+            Kind = BossInshotFightKind.Normal.Instance,
             StageId = checked((uint)stage.StageId),
             FightId = fightId,
             CharacterConfigId = characterConfigId,
-            CharacterId = characterId,
-            IsTower = false
+            CharacterId = characterId
         };
         FightSettleRequest request = new()
         {

@@ -3,8 +3,7 @@ use libloading::Library;
 use once_cell::sync::Lazy;
 use std::ffi::{c_void, CString};
 use std::os::raw::c_char;
-use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::HWND;
 
 pub static CALLBACK: Lazy<Mutex<Option<extern "C" fn(*const c_char, *const c_char)>>> =
@@ -32,19 +31,35 @@ pub static LANGUAGE: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new(String::from(
 
 pub static GAME_HWND: Lazy<Mutex<Option<HWND>>> = Lazy::new(|| Mutex::new(None));
 
-pub static AGREEMENT_DATA: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
-pub static SDK_CONFIG: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+pub struct SdkAssets {
+    agreement: CString,
+    config: CString,
+}
 
-pub static AGREEMENT_CSTRING: Lazy<Mutex<Option<CString>>> = Lazy::new(|| Mutex::new(None));
-pub static CONFIG_CSTRING: Lazy<Mutex<Option<CString>>> = Lazy::new(|| Mutex::new(None));
+impl SdkAssets {
+    pub fn new(agreement: String, config: String) -> Self {
+        Self {
+            agreement: CString::new(agreement)
+                .expect("agreement.json must not contain interior NUL"),
+            config: CString::new(config).expect("conf.json must not contain interior NUL"),
+        }
+    }
+
+    pub fn agreement_ptr(&self) -> *const c_char {
+        self.agreement.as_ptr()
+    }
+
+    pub fn config_ptr(&self) -> *const c_char {
+        self.config.as_ptr()
+    }
+}
+
+// Single atomic publication for SDK init state and immutable CStrings so returned
+// `*const c_char` pointers remain valid for `'static`.
+pub static SDK_ASSETS: OnceLock<SdkAssets> = OnceLock::new();
 
 pub const DLL_PROCESS_ATTACH: u32 = 1;
 pub const DLL_PROCESS_DETACH: u32 = 0;
-
-pub static SDK_INITIALIZED: AtomicBool = AtomicBool::new(false);
-
-pub static SDK_INIT_FLAG_1: AtomicBool = AtomicBool::new(false);
-pub static SDK_INIT_FLAG_2: AtomicBool = AtomicBool::new(false);
 
 // The game's curl library didnt work for us so we use libcurl instead
 pub static CURL_LIB: Lazy<Library> = Lazy::new(|| {

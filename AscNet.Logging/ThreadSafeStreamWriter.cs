@@ -2,49 +2,69 @@
 {
     public class ThreadSafeStreamWriter : IDisposable
     {
-        private static ThreadSafeStreamWriter? _instance;
+        private abstract record WriterState
+        {
+            public sealed record Open(StreamWriter Writer) : WriterState;
 
-        private readonly StreamWriter _writer;
+            public sealed record Closed : WriterState
+            {
+                public static readonly Closed Instance = new();
+            }
+        }
 
-        private bool disposedValue;
+        private static readonly Lazy<ThreadSafeStreamWriter> LazyInstance = new(
+            static () => new ThreadSafeStreamWriter(),
+            LazyThreadSafetyMode.ExecutionAndPublication);
 
         // TODO: add support for configuring
-        private string _logFilePath = "log.log";
+        private readonly string _logFilePath = "log.log";
 
-        private object _lock = new object();
+        private readonly object _lock = new();
+
+        private WriterState _state;
 
         private ThreadSafeStreamWriter()
         {
-            _writer = new StreamWriter(_logFilePath, true);
+            _state = new WriterState.Open(new StreamWriter(_logFilePath, true));
         }
 
-        public static ThreadSafeStreamWriter Instance
+        public static ThreadSafeStreamWriter Instance => LazyInstance.Value;
+
+        internal static void DisposeIfCreated()
         {
-            get
-            {
-                return _instance ??= new ThreadSafeStreamWriter();
-            }
+            if (LazyInstance.IsValueCreated)
+                LazyInstance.Value.Dispose();
         }
 
         public void AppendLine(string line)
         {
             lock (_lock)
             {
-                _writer.WriteLine(line);
+                if (_state is WriterState.Open open)
+                {
+                    open.Writer.WriteLine(line);
+                }
             }
         }
 
         protected virtual void Dispose(bool disposing)
         {
-            if (!disposedValue)
+            StreamWriter? writerToDispose = null;
+            lock (_lock)
             {
+                if (_state is not WriterState.Open open)
+                    return;
+
+                _state = WriterState.Closed.Instance;
                 if (disposing)
-                {
-                    _writer.Flush();
-                    _writer.Close();
-                    _writer.Dispose();
-                }
-                disposedValue = true;
+                    writerToDispose = open.Writer;
+            }
+
+            if (writerToDispose is not null)
+            {
+                writerToDispose.Flush();
+                writerToDispose.Close();
+                writerToDispose.Dispose();
             }
         }
 

@@ -459,7 +459,7 @@ internal static partial class Theatre6Module
         Handle<Theatre6ExFloorConfirmRequest, Theatre6ExFloorConfirmResponse>(session, packet, static (mutation, request, response) =>
         {
             Theatre6RunState run = CurrentRun(mutation);
-            Require(!run.Settled, ErrAlreadySettle);
+            Require(ReadRunStatus(mutation.State, run) is Theatre6RunStatus.InProgress, ErrAlreadySettle);
             Require(run.WaitingExFloorConfirm, ErrExFloorWaiting);
             Require(TryCurrentRoom(run, out Theatre6StageTable? stage, out _, out _, out _), ErrRoomType);
             List<int> floors = AsList(stage!.FloorIds);
@@ -591,7 +591,7 @@ internal static partial class Theatre6Module
 
     internal static void AdvanceRoom(Mutation m, Theatre6RunState run, bool afterResponse = false)
     {
-        if (run.Settled)
+        if (ReadRunStatus(m.State, run) is Theatre6RunStatus.Settled)
             return;
         Require(TryCurrentRoom(run, out Theatre6StageTable? stage, out Theatre6StageFloorTable? floor, out _, out _), ErrRoomType);
 
@@ -800,8 +800,12 @@ internal static partial class Theatre6Module
     /// <summary>Terminal boundary: freezes the settlement and pushes it. Returns the frozen settlement.</summary>
     internal static Theatre6SettleData SettleRun(Mutation m, Theatre6RunState run, bool isWin, bool pushSettle = true)
     {
-        if (run.Settled)
-            return run.SettleData ?? FinalizeRun(m, run, run.IsWin);
+        if (ReadRunStatus(m.State, run) is Theatre6RunStatus.Settled(var frozenWin, var frozen))
+        {
+            if (run.SettleData is null)
+                WriteRunStatus(m.State, run, new Theatre6RunStatus.Settled(frozenWin, frozen));
+            return run.SettleData!;
+        }
 
         run.WaitingExFloorConfirm = false;
         if (isWin)

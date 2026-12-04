@@ -1,13 +1,11 @@
-use crate::globals::{GAME_HWND, SDK_INIT_FLAG_1, SDK_INIT_FLAG_2};
+use crate::globals::{GAME_HWND, SDK_ASSETS};
 use crate::ui;
-
-use std::sync::atomic::Ordering;
 
 #[no_mangle]
 pub extern "C" fn kurosdk_login() {
     println!("[KRSDK] *** kurosdk_login called ***");
 
-    if !SDK_INIT_FLAG_1.load(Ordering::SeqCst) || !SDK_INIT_FLAG_2.load(Ordering::SeqCst) {
+    if SDK_ASSETS.get().is_none() {
         println!("[KRSDK] ERROR: fail to open login dialog, has not init success");
         return;
     }

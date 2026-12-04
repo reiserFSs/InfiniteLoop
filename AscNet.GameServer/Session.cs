@@ -18,8 +18,85 @@ using Logger = AscNet.Logging.Logger;
 
 namespace AscNet.GameServer
 {
+    public sealed class AuthenticatedContext
+    {
+        private Player _player;
+        private Character _character;
+        private Stage _stage;
+        private Inventory _inventory;
+
+        public AuthenticatedContext(
+            Player player,
+            Character character,
+            Stage stage,
+            Inventory inventory,
+            string? documentVersion = null,
+            string? applicationVersion = null,
+            bool guildIdentityReady = false)
+        {
+            _player = player ?? throw new ArgumentNullException(nameof(player));
+            _character = character ?? throw new ArgumentNullException(nameof(character));
+            _stage = stage ?? throw new ArgumentNullException(nameof(stage));
+            _inventory = inventory ?? throw new ArgumentNullException(nameof(inventory));
+            DocumentVersion = documentVersion;
+            ApplicationVersion = applicationVersion;
+            GuildIdentityReady = guildIdentityReady;
+        }
+
+        public Player Player
+        {
+            get => _player;
+            set => _player = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        public Character Character
+        {
+            get => _character;
+            set => _character = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        public Stage Stage
+        {
+            get => _stage;
+            set => _stage = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        public Inventory Inventory
+        {
+            get => _inventory;
+            set => _inventory = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        public string? DocumentVersion { get; set; }
+        public string? ApplicationVersion { get; set; }
+        public bool GuildIdentityReady { get; set; }
+    }
+
+    public abstract record SessionState
+    {
+        private SessionState() { }
+
+        public sealed record Created : SessionState
+        {
+            public static readonly Created Instance = new();
+        }
+
+        public sealed record Handshaken(string? DocumentVersion, string? ApplicationVersion) : SessionState;
+
+        public sealed record Authenticated(AuthenticatedContext Context) : SessionState;
+
+        public sealed record Disconnected : SessionState
+        {
+            public static readonly Disconnected Instance = new();
+        }
+    }
+
     public partial class Session
     {
+        private SessionState _state = SessionState.Created.Instance;
+        public SessionState State => Volatile.Read(ref _state);
+        public bool IsAuthenticated => State is SessionState.Authenticated;
+
         public readonly string id;
         public readonly TcpClient client;
         // Peer address captured at accept time (the socket is unusable after disconnect); settable so tests can simulate a remote peer.
@@ -27,19 +104,334 @@ namespace AscNet.GameServer
         // A non-loopback peer is on someone else's server (FreeNotice.IsHosted); an unknown address counts as hosted.
         internal bool IsHosted => FreeNotice.IsHosted(RemoteAddress);
         internal bool IsAndroidClient { get; set; }
-        public Player player = default!;
-        public Character character = default!;
-        public Stage stage = default!;
-        public Fight? fight;
+
+        public Player player
+        {
+            get => State is SessionState.Authenticated authenticated ? authenticated.Context.Player : null!;
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                if (State is not SessionState.Authenticated authenticated)
+                    throw new InvalidOperationException("Cannot set player on an unauthenticated session; call Authenticate instead.");
+                authenticated.Context.Player = value;
+            }
+        }
+
+        public Character character
+        {
+            get => State is SessionState.Authenticated authenticated ? authenticated.Context.Character : null!;
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                if (State is not SessionState.Authenticated authenticated)
+                    throw new InvalidOperationException("Cannot set character on an unauthenticated session; call Authenticate instead.");
+                authenticated.Context.Character = value;
+            }
+        }
+
+        public Stage stage
+        {
+            get => State is SessionState.Authenticated authenticated ? authenticated.Context.Stage : null!;
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                if (State is not SessionState.Authenticated authenticated)
+                    throw new InvalidOperationException("Cannot set stage on an unauthenticated session; call Authenticate instead.");
+                authenticated.Context.Stage = value;
+            }
+        }
+
+        public Inventory inventory
+        {
+            get => State is SessionState.Authenticated authenticated ? authenticated.Context.Inventory : null!;
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                if (State is not SessionState.Authenticated authenticated)
+                    throw new InvalidOperationException("Cannot set inventory on an unauthenticated session; call Authenticate instead.");
+                authenticated.Context.Inventory = value;
+            }
+        }
+
+        private ActiveFightContext _fightContext = ActiveFightContext.Idle.Instance;
+        public ActiveFightContext FightContext => Volatile.Read(ref _fightContext);
+
+        public Fight? fight
+        {
+            get => FightContext is ActiveFightContext.Active active ? active.Fight : null;
+            set
+            {
+                if (value is not null)
+                {
+                    BeginFight(value);
+                    return;
+                }
+
+                while (true)
+                {
+                    ActiveFightContext current = Volatile.Read(ref _fightContext);
+                    if (current is not ActiveFightContext.Active)
+                        return;
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, ActiveFightContext.Idle.Instance, current), current))
+                        return;
+                }
+            }
+        }
+
+        public BossSinglePendingScore? PendingBossSingleScore
+        {
+            get => FightContext is ActiveFightContext.AwaitingBossSingleSave awaiting ? awaiting.PendingScore : null;
+            set
+            {
+                if (value is not null)
+                {
+                    CompleteBossSingleFight(value);
+                    return;
+                }
+
+                while (true)
+                {
+                    ActiveFightContext current = Volatile.Read(ref _fightContext);
+                    if (current is not ActiveFightContext.AwaitingBossSingleSave)
+                        return;
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, ActiveFightContext.Idle.Instance, current), current))
+                        return;
+                }
+            }
+        }
+
+        public PendingBossInshotFight? PendingBossInshotFight
+        {
+            get => FightContext switch
+            {
+                ActiveFightContext.Active { Binding: FightBinding.BossInshot bossInshot } => bossInshot.Pending,
+                ActiveFightContext.PendingBossInshot standalone => standalone.Pending,
+                _ => null
+            };
+            set
+            {
+                while (true)
+                {
+                    ActiveFightContext current = Volatile.Read(ref _fightContext);
+                    ActiveFightContext next;
+                    if (value is not null)
+                    {
+                        next = current is ActiveFightContext.Active active
+                            ? active with { Binding = new FightBinding.BossInshot(value) }
+                            : new ActiveFightContext.PendingBossInshot(value);
+                    }
+                    else
+                    {
+                        next = current switch
+                        {
+                            ActiveFightContext.Active { Binding: FightBinding.BossInshot } active => active with { Binding = FightBinding.Standard.Instance },
+                            ActiveFightContext.PendingBossInshot => ActiveFightContext.Idle.Instance,
+                            _ => current
+                        };
+                        if (ReferenceEquals(next, current))
+                            return;
+                    }
+
+                    if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, next, current), current))
+                        return;
+                }
+            }
+        }
+
+        public void BeginFight(Fight fight, FightBinding? binding = null)
+        {
+            ArgumentNullException.ThrowIfNull(fight);
+            Volatile.Write(ref _fightContext, new ActiveFightContext.Active(fight, binding ?? FightBinding.Standard.Instance));
+        }
+
+        public bool TryTakeFightForSettle(uint fightId, out Fight fight, out FightBinding binding)
+        {
+            while (true)
+            {
+                ActiveFightContext current = Volatile.Read(ref _fightContext);
+                if (current is not ActiveFightContext.Active active || active.Fight.FightId != fightId)
+                {
+                    fight = null!;
+                    binding = FightBinding.Standard.Instance;
+                    return false;
+                }
+
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _fightContext, ActiveFightContext.Idle.Instance, current), current))
+                {
+                    fight = active.Fight;
+                    binding = active.Binding;
+                    return true;
+                }
+            }
+        }
+
+        public Fight? TryTakeFightForSettle(uint fightId) =>
+            TryTakeFightForSettle(fightId, out Fight fight, out _) ? fight : null;
+
+        public void CompleteBossSingleFight(BossSinglePendingScore pendingScore)
+        {
+            ArgumentNullException.ThrowIfNull(pendingScore);
+            Volatile.Write(ref _fightContext, new ActiveFightContext.AwaitingBossSingleSave(pendingScore));
+        }
+
+        public void ClearActiveFight() =>
+            Volatile.Write(ref _fightContext, ActiveFightContext.Idle.Instance);
+
         public int? OpenedGuideGroupId;
+
         // Regional build identity from HandshakeRequest; null until the client handshakes.
-        public string? ClientDocumentVersion;
-        public string? ClientApplicationVersion;
-        public BossSinglePendingScore? PendingBossSingleScore;
+        public string? ClientDocumentVersion
+        {
+            get => State switch
+            {
+                SessionState.Handshaken handshaken => handshaken.DocumentVersion,
+                SessionState.Authenticated authenticated => authenticated.Context.DocumentVersion,
+                _ => null
+            };
+            set
+            {
+                while (true)
+                {
+                    SessionState current = Volatile.Read(ref _state);
+                    switch (current)
+                    {
+                        case SessionState.Created:
+                            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, new SessionState.Handshaken(value, null), current), current))
+                                return;
+                            break;
+                        case SessionState.Handshaken handshaken:
+                            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, handshaken with { DocumentVersion = value }, current), current))
+                                return;
+                            break;
+                        case SessionState.Authenticated authenticated:
+                            authenticated.Context.DocumentVersion = value;
+                            return;
+                        default:
+                            return;
+                    }
+                }
+            }
+        }
+
+        public string? ClientApplicationVersion
+        {
+            get => State switch
+            {
+                SessionState.Handshaken handshaken => handshaken.ApplicationVersion,
+                SessionState.Authenticated authenticated => authenticated.Context.ApplicationVersion,
+                _ => null
+            };
+            set
+            {
+                while (true)
+                {
+                    SessionState current = Volatile.Read(ref _state);
+                    switch (current)
+                    {
+                        case SessionState.Created:
+                            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, new SessionState.Handshaken(null, value), current), current))
+                                return;
+                            break;
+                        case SessionState.Handshaken handshaken:
+                            if (ReferenceEquals(Interlocked.CompareExchange(ref _state, handshaken with { ApplicationVersion = value }, current), current))
+                                return;
+                            break;
+                        case SessionState.Authenticated authenticated:
+                            authenticated.Context.ApplicationVersion = value;
+                            return;
+                        default:
+                            return;
+                    }
+                }
+            }
+        }
+
         public HashSet<int> PendingBossSingleRolloverStageIds { get; } = [];
-        public Inventory inventory = default!;
         public int? PendingEnterWorldChatRequestId;
         public int? PendingGetWorldChannelInfoRequestId;
+
+        public void MarkHandshaken(string? documentVersion, string? applicationVersion)
+        {
+            while (true)
+            {
+                SessionState current = Volatile.Read(ref _state);
+                if (current is SessionState.Disconnected)
+                    return;
+                if (current is SessionState.Authenticated authenticated)
+                {
+                    authenticated.Context.DocumentVersion = documentVersion;
+                    authenticated.Context.ApplicationVersion = applicationVersion;
+                    return;
+                }
+                SessionState next = new SessionState.Handshaken(documentVersion, applicationVersion);
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _state, next, current), current))
+                    return;
+            }
+        }
+
+        public AuthenticatedContext Authenticate(
+            Player player,
+            Character character,
+            Stage stage,
+            Inventory inventory,
+            bool guildIdentityReady = false)
+        {
+            ArgumentNullException.ThrowIfNull(player);
+            ArgumentNullException.ThrowIfNull(character);
+            ArgumentNullException.ThrowIfNull(stage);
+            ArgumentNullException.ThrowIfNull(inventory);
+
+            while (true)
+            {
+                SessionState current = Volatile.Read(ref _state);
+                if (current is SessionState.Disconnected)
+                    throw new InvalidOperationException("Cannot authenticate a disconnected session.");
+
+                (string? documentVersion, string? applicationVersion) = current switch
+                {
+                    SessionState.Handshaken handshaken => (handshaken.DocumentVersion, handshaken.ApplicationVersion),
+                    SessionState.Authenticated authenticated => (authenticated.Context.DocumentVersion, authenticated.Context.ApplicationVersion),
+                    _ => (null, null)
+                };
+
+                AuthenticatedContext context = new(player, character, stage, inventory, documentVersion, applicationVersion, guildIdentityReady);
+                SessionState.Authenticated next = new(context);
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _state, next, current), current))
+                    return context;
+            }
+        }
+
+        public bool TryDisconnect(out SessionState previousState)
+        {
+            while (true)
+            {
+                SessionState current = Volatile.Read(ref _state);
+                if (current is SessionState.Disconnected)
+                {
+                    previousState = current;
+                    return false;
+                }
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _state, SessionState.Disconnected.Instance, current), current))
+                {
+                    previousState = current;
+                    return true;
+                }
+            }
+        }
+
+        public bool TryDisconnect() => TryDisconnect(out _);
+
+        internal void AbortAfterUnresolvedWrite()
+        {
+            if (TryDisconnect(out SessionState previousState))
+            {
+                if (previousState is SessionState.Authenticated { Context: var auth })
+                    GuildDormRoomService.Revoke(auth.Player.PlayerData.Id);
+                Server.Instance.Sessions.TryRemove(id, out _);
+                ReleaseConnectionSlotIfHeld();
+                writer.Close();
+            }
+        }
         // BigWorld: set by DlcWorldSaveData in online engine mode, drained by LoadCompleteRequest.
         public bool PendingBigWorldLoadCompleteXRpc;
         public bool PendingBigWorldStartFightNotify;
@@ -181,12 +573,19 @@ namespace AscNet.GameServer
         private static readonly ConcurrentDictionary<long, int> ClientPacketNos = new();
         internal static void ResetClientPacketNo(long playerId) => ClientPacketNos.TryRemove(playerId, out _);
         internal static int LastClientPacketNo(long playerId, int unknown) => ClientPacketNos.GetValueOrDefault(playerId, unknown);
-        internal bool GuildIdentityReady;
+        internal bool GuildIdentityReady
+        {
+            get => State is SessionState.Authenticated authenticated && authenticated.Context.GuildIdentityReady;
+            set
+            {
+                if (State is SessionState.Authenticated authenticated)
+                    authenticated.Context.GuildIdentityReady = value;
+            }
+        }
         private bool archiveReconcilePendingRetry;
         public readonly Logger log;
         private int startState;
         private int packetNo = 0;
-        private int disconnectState;
         private int connectionSlotHeld;
         private const int DefaultIdleTimeoutMs = 120_000;
         private const int PreLoginIdleTimeoutMs = 10_000;
@@ -266,7 +665,7 @@ namespace AscNet.GameServer
             if (GetConfiguredIdleTimeoutMs() is int configuredMs)
                 return TimeSpan.FromMilliseconds(configuredMs);
 
-            return TimeSpan.FromMilliseconds(player is null ? PreLoginIdleTimeoutMs : DefaultIdleTimeoutMs);
+            return TimeSpan.FromMilliseconds(IsAuthenticated ? DefaultIdleTimeoutMs : PreLoginIdleTimeoutMs);
         }
 
         private static double GetMaxPacketsPerSec()
@@ -333,13 +732,12 @@ namespace AscNet.GameServer
         {
             lock (Handlers.GuildModule.MembershipLock)
             {
-                Player? currentPlayer = player;
-                if (currentPlayer is null || Volatile.Read(ref disconnectState) != 0)
+                if (State is not SessionState.Authenticated { Context: var auth })
                     return false;
 
-                lock (GetPlayerOperationLock(currentPlayer.PlayerData.Id))
+                lock (GetPlayerOperationLock(auth.Player.PlayerData.Id))
                 {
-                    if (Volatile.Read(ref disconnectState) != 0)
+                    if (State is SessionState.Disconnected)
                         return false;
 
                     action();
@@ -520,45 +918,43 @@ namespace AscNet.GameServer
             bool holdingMembershipLock)
         {
             using IDisposable metrics = MongoCommandMetrics.Begin(request.Name);
-            Player? currentPlayer = player;
-            if (currentPlayer is null)
+            SessionState currentState = State;
+            if (currentState is SessionState.Disconnected)
+                return;
+            if (currentState is not SessionState.Authenticated { Context: var auth })
             {
-                if (Volatile.Read(ref disconnectState) == 0)
+                if (!IsAllowedBeforeLogin(request.Name))
                 {
-                    if (!IsAllowedBeforeLogin(request.Name))
+                    log.Warn($"Rejected pre-login request: name={request.Name ?? string.Empty}, id={request.Id}");
+                    if (request.Name is { Length: > 0 and <= 128 } rejectedName
+                        && rejectedName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
                     {
-                        log.Warn($"Rejected pre-login request: name={request.Name ?? string.Empty}, id={request.Id}");
-                        if (request.Name is { Length: > 0 and <= 128 } rejectedName
-                            && rejectedName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-                        {
-                            string responseName = rejectedName.EndsWith("Request", StringComparison.Ordinal)
-                                ? rejectedName[..^7] + "Response"
-                                : rejectedName + "Response";
-                            SendResponse(responseName, MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 1 }), request.Id);
-                        }
-                        return;
+                        string responseName = rejectedName.EndsWith("Request", StringComparison.Ordinal)
+                            ? rejectedName[..^7] + "Response"
+                            : rejectedName + "Response";
+                        SendResponse(responseName, MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 1 }), request.Id);
                     }
+                    return;
+                }
 
-                    requestPacketHandler.Invoke(this, request);
-                    if (player is not null && Volatile.Read(ref disconnectState) == 0)
+                requestPacketHandler.Invoke(this, request);
+                if (State is SessionState.Authenticated { Context: var postAuth })
+                {
+                    if (request.Name == "ReconnectRequest")
                     {
-                        if (request.Name == "ReconnectRequest")
-                        {
-                            Handlers.GuildModule.RecoverParticipant(this, player.PlayerData.Id);
-                            Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
-                        }
-                        lock (GetPlayerOperationLock(player.PlayerData.Id))
-                        {
-                            Handlers.TaskModule.SendSnapshotTaskSync(this);
-                            ReconcileArchiveAfterRequest();
-                        }
+                        Handlers.GuildModule.RecoverParticipant(this, postAuth.Player.PlayerData.Id);
+                        Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
+                    }
+                    lock (GetPlayerOperationLock(postAuth.Player.PlayerData.Id))
+                    {
+                        Handlers.TaskModule.SendSnapshotTaskSync(this);
+                        ReconcileArchiveAfterRequest();
                     }
                 }
                 return;
             }
 
-            if (Volatile.Read(ref disconnectState) != 0)
-                return;
+            Player currentPlayer = auth.Player;
             // Reject foreign progress before participant recovery or reset can change the pending owner's epoch.
             if (request.Name is not ("LoginRequest" or "HandshakeRequest")
                 && ((currentPlayer.Theatre5.PendingMutation is { } pending
@@ -599,7 +995,7 @@ namespace AscNet.GameServer
 
             lock (GetPlayerOperationLock(playerId))
             {
-                if (Volatile.Read(ref disconnectState) == 0)
+                if (State is SessionState.Authenticated)
                 {
                     if (request.Name is not ("LoginRequest" or "HandshakeRequest"))
                     {
@@ -617,19 +1013,15 @@ namespace AscNet.GameServer
                     }
                     // Task handlers reconcile journals after identifying the owner, preserving Bianca's pending-intent guard.
                     // Other requests must recover and reset here before they can record new-period gameplay progress.
-                    if (character is not null && inventory is not null && stage is not null
-                        && request.Name is not ("FinishTaskRequest" or "FinishMultiTaskRequest")
+                    if (request.Name is not ("FinishTaskRequest" or "FinishMultiTaskRequest")
                         && !(request.Name == "BuyRequest"
                             && currentPlayer.Theatre.PendingMutation?.ResponseName == nameof(Handlers.BuyResponse)
                             && Handlers.TheatreModule.IsCommonShop(request.Deserialize<Handlers.BuyRequest>().ShopId)))
                         Handlers.TaskModule.EnsureMissionResets(this);
-                    if (character is not null && inventory is not null && stage is not null)
-                    {
-                        try { Handlers.MaintainerActionModule.EnsureResets(this); }
-                        catch (MongoDB.Driver.MongoException exception) { log.Warn("Maintainer Action reset could not be saved; retrying on the next request.", exception); }
-                    }
+                    try { Handlers.MaintainerActionModule.EnsureResets(this); }
+                    catch (MongoDB.Driver.MongoException exception) { log.Warn("Maintainer Action reset could not be saved; retrying on the next request.", exception); }
                     requestPacketHandler.Invoke(this, request);
-                    if (Volatile.Read(ref disconnectState) == 0)
+                    if (State is SessionState.Authenticated)
                     {
                         if (!IsReadOnlyRequest(request.Name))
                             Handlers.TaskModule.SendSnapshotTaskSync(this);
@@ -683,7 +1075,7 @@ namespace AscNet.GameServer
 
             try
             {
-                while (Volatile.Read(ref disconnectState) == 0)
+                while (State is not SessionState.Disconnected)
                 {
                     try
                     {
@@ -699,7 +1091,7 @@ namespace AscNet.GameServer
                             if (msg is null)
                             {
                                 await stream.ReadAsync(Memory<byte>.Empty, idleTimeout.Token);
-                                if (Volatile.Read(ref disconnectState) != 0)
+                                if (State is SessionState.Disconnected)
                                     break;
                                 msg = ArrayPool<byte>.Shared.Rent(InitialReceiveBufferLength);
                             }
@@ -707,7 +1099,7 @@ namespace AscNet.GameServer
                                 msg.AsMemory(prevBuf, msg.Length - prevBuf),
                                 idleTimeout.Token);
                         }
-                        catch (OperationCanceledException) when (idleTimeout.IsCancellationRequested && Volatile.Read(ref disconnectState) == 0)
+                        catch (OperationCanceledException) when (idleTimeout.IsCancellationRequested && State is not SessionState.Disconnected)
                         {
                             log.Warn($"Session {id} timed out after idle period; disconnecting.");
                             break;
@@ -806,7 +1198,7 @@ namespace AscNet.GameServer
 
                             foreach (var packet in packets)
                             {
-                                if (Volatile.Read(ref disconnectState) != 0)
+                                if (State is SessionState.Disconnected)
                                     break;
                                 try
                                 {
@@ -1226,7 +1618,7 @@ namespace AscNet.GameServer
         {
             if (!Server.Instance.Sessions.TryGetValue(id, out Session? registered)
                 || !ReferenceEquals(registered, this)
-                || Interlocked.Exchange(ref disconnectState, 1) != 0)
+                || !TryDisconnect(out SessionState previousState))
             {
                 return;
             }
@@ -1234,10 +1626,12 @@ namespace AscNet.GameServer
             using IDisposable metrics = MongoCommandMetrics.Begin("Disconnect");
             try
             {
-                if (player is not null)
-                    GuildDormRoomService.Revoke(player.PlayerData.Id);
-                if (persistState)
-                    Save();
+                if (previousState is SessionState.Authenticated { Context: var auth })
+                {
+                    GuildDormRoomService.Revoke(auth.Player.PlayerData.Id);
+                    if (persistState)
+                        SaveContext(auth);
+                }
             }
             catch (Exception exception)
             {
@@ -1290,11 +1684,17 @@ namespace AscNet.GameServer
 
         public void Save()
         {
+            if (State is SessionState.Authenticated { Context: var auth })
+                SaveContext(auth);
+        }
+
+        private void SaveContext(AuthenticatedContext auth)
+        {
             SaveAllParallel(
-                player is not null ? player.Save : null,
-                character is not null ? character.Save : null,
-                stage is not null ? stage.Save : null,
-                inventory is not null ? inventory.Save : null);
+                auth.Player.Save,
+                auth.Character.Save,
+                auth.Stage.Save,
+                auth.Inventory.Save);
 
             log.Info($"Saving session state...");
         }

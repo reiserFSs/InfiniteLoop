@@ -717,7 +717,7 @@ namespace AscNet.GameServer.Handlers
                 .Where(row => row.Type == 2 && pendingFeatureIds.Contains(row.Id))
                 .Sum(row => (long)(row.ScoreRate ?? 0));
             bossResult.TotalScore = checked((int)(bossResult.TotalScore + bossResult.TotalScore * scoreRate / 10000));
-            session.PendingBossSingleScore = new BossSinglePendingScore
+            session.CompleteBossSingleFight(new BossSinglePendingScore
             {
                 StageId = stageId,
                 StageType = stageType,
@@ -728,7 +728,7 @@ namespace AscNet.GameServer.Handlers
                 Result = bossResult,
                 Characters = characters,
                 Partners = partners
-            };
+            });
             return true;
         }
 
@@ -1869,7 +1869,7 @@ namespace AscNet.GameServer.Handlers
                 }
                 catch (Exception reloadException)
                 {
-                    session.stage = null!;
+                    session.AbortAfterUnresolvedWrite();
                     throw new AggregateException(
                         "Boss Single Stage save failed and durable state could not be reloaded.",
                         saveException,

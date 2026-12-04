@@ -15,6 +15,34 @@ namespace AscNet.GameServer.Game
         public List<int> Partners { get; init; } = new();
     }
 
+    public abstract record FightBinding
+    {
+        private FightBinding() { }
+
+        public sealed record Standard : FightBinding
+        {
+            public static readonly Standard Instance = new();
+        }
+
+        public sealed record BossInshot(PendingBossInshotFight Pending) : FightBinding;
+    }
+
+    public abstract record ActiveFightContext
+    {
+        private ActiveFightContext() { }
+
+        public sealed record Idle : ActiveFightContext
+        {
+            public static readonly Idle Instance = new();
+        }
+
+        public sealed record Active(Fight Fight, FightBinding Binding) : ActiveFightContext;
+
+        public sealed record PendingBossInshot(PendingBossInshotFight Pending) : ActiveFightContext;
+
+        public sealed record AwaitingBossSingleSave(BossSinglePendingScore PendingScore) : ActiveFightContext;
+    }
+
     public class Fight
     {
         public PreFightRequest PreFight { get; }

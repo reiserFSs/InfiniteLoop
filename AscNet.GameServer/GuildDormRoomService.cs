@@ -212,21 +212,41 @@ public static class GuildDormRoomService
 
 public sealed class GuildDormConnection
 {
+    private sealed record DormIdentity(Session Actor, long PlayerId, long GuildId, int RoomId, int ChannelId);
+
+    private abstract record DormConnectionState
+    {
+        private DormConnectionState() { }
+        public sealed record AwaitingEntry : DormConnectionState
+        {
+            public static readonly AwaitingEntry Instance = new();
+        }
+        public sealed record BoundBuffering(DormIdentity Identity, List<Packet> PendingPushes, int Bytes) : DormConnectionState;
+        public sealed record Entered(DormIdentity Identity, Task? EntryWritten) : DormConnectionState;
+        public sealed record Closed(DormIdentity? LastIdentity) : DormConnectionState;
+    }
+
     private readonly TcpClient client;
     private readonly object outbound = new();
-    private int closed;
     private int sequence;
-    private bool entered;
-    private List<Packet>? pendingPushes;
-    private int pendingBytes;
+    private DormConnectionState state = DormConnectionState.AwaitingEntry.Instance;
     private readonly PacketWriter writer;
-    private Task? entryWritten;
-    public long PlayerId { get; private set; }
-    public long GuildId { get; private set; }
-    public int RoomId { get; private set; }
-    public int ChannelId { get; private set; }
-    public Session Actor { get; private set; } = null!;
-    public bool IsClosed => Volatile.Read(ref closed) != 0;
+
+    private static DormIdentity? ExtractIdentity(DormConnectionState current) => current switch
+    {
+        DormConnectionState.BoundBuffering buffering => buffering.Identity,
+        DormConnectionState.Entered entered => entered.Identity,
+        DormConnectionState.Closed closed => closed.LastIdentity,
+        _ => null
+    };
+
+    private DormIdentity? Identity => ExtractIdentity(Volatile.Read(ref state));
+    public long PlayerId => Identity?.PlayerId ?? 0;
+    public long GuildId => Identity?.GuildId ?? 0;
+    public int RoomId => Identity?.RoomId ?? 0;
+    public int ChannelId => Identity?.ChannelId ?? 0;
+    public Session Actor => Identity?.Actor ?? null!;
+    public bool IsClosed => Volatile.Read(ref state) is DormConnectionState.Closed;
 
     internal GuildDormConnection(TcpClient client)
     {
@@ -234,54 +254,91 @@ public sealed class GuildDormConnection
         client.NoDelay = true;
         writer = new PacketWriter(client, _ => Close(), encrypted: false);
     }
+
     internal void Bind(Session actor, long uid, long guildId, int roomId, int channelId)
-    { Actor = actor; PlayerId = uid; GuildId = guildId; RoomId = roomId; ChannelId = channelId; }
+    {
+        lock (outbound)
+        {
+            if (state is not DormConnectionState.AwaitingEntry)
+                throw new InvalidOperationException("Guild dorm connection is not awaiting entry.");
+            Volatile.Write(ref state, new DormConnectionState.BoundBuffering(
+                new DormIdentity(actor, uid, guildId, roomId, channelId),
+                new List<Packet>(),
+                0));
+        }
+    }
 
     public void Send(object payload)
     {
+        bool shouldClose = false;
         lock (outbound)
         {
             Packet packet = new() { No = ++sequence, Type = Packet.ContentType.Push, Content = MessagePackSerializer.Serialize(new Packet.Push
             { Name = payload.GetType().Name, Content = MessagePackSerializer.Serialize(payload.GetType(), payload) }) };
-            if (entered) writer.Enqueue(packet);
-            else
+            switch (state)
             {
-                pendingBytes = checked(pendingBytes + packet.Content.Length);
-                if (pendingBytes > PacketCodec.MaxFrameLength) { Close(); return; }
-                (pendingPushes ??= new()).Add(packet);
+                case DormConnectionState.Entered:
+                    writer.Enqueue(packet);
+                    break;
+                case DormConnectionState.BoundBuffering buffering:
+                    int nextBytes = checked(buffering.Bytes + packet.Content.Length);
+                    if (nextBytes > PacketCodec.MaxFrameLength)
+                    {
+                        shouldClose = true;
+                        break;
+                    }
+                    buffering.PendingPushes.Add(packet);
+                    Volatile.Write(ref state, buffering with { Bytes = nextBytes });
+                    break;
+                case DormConnectionState.AwaitingEntry:
+                case DormConnectionState.Closed:
+                    break;
             }
         }
+        if (shouldClose) Close();
     }
 
     public void Respond(object payload, int id)
     {
         lock (outbound)
         {
-            Respond(payload.GetType().Name, MessagePackSerializer.Serialize(payload.GetType(), payload), id);
-            if (payload is GuildDormEnterRoomResponse { Code: 0 })
+            string name = payload.GetType().Name;
+            byte[] content = MessagePackSerializer.Serialize(payload.GetType(), payload);
+            Task? entryTask = EnqueueResponse(name, content, id);
+            if (payload is GuildDormEnterRoomResponse { Code: 0 } && state is DormConnectionState.BoundBuffering buffering)
             {
-                entered = true;
-                if (pendingPushes is not null)
-                    foreach (Packet push in pendingPushes) writer.Enqueue(push);
-                pendingPushes = null;
-                pendingBytes = 0;
+                Volatile.Write(ref state, new DormConnectionState.Entered(buffering.Identity, entryTask));
+                foreach (Packet push in buffering.PendingPushes) writer.Enqueue(push);
             }
         }
     }
+
     private void Respond(string name, byte[] content, int id)
     {
         lock (outbound)
-        {
-            Packet packet = new() { No = 0, Type = Packet.ContentType.Response, Content = MessagePackSerializer.Serialize(new Packet.Response { Id = id, Name = name, Content = content }) };
-            if (name == nameof(GuildDormEnterRoomResponse)) entryWritten = writer.Enqueue(packet, trackCompletion: true);
-            else writer.Enqueue(packet);
-        }
+            _ = EnqueueResponse(name, content, id);
     }
 
+    private Task? EnqueueResponse(string name, byte[] content, int id)
+    {
+        Packet packet = new() { No = 0, Type = Packet.ContentType.Response, Content = MessagePackSerializer.Serialize(new Packet.Response { Id = id, Name = name, Content = content }) };
+        return name == nameof(GuildDormEnterRoomResponse)
+            ? writer.Enqueue(packet, trackCompletion: true)
+            : writer.Enqueue(packet);
+    }
 
     public void Close()
     {
-        if (Interlocked.Exchange(ref closed, 1) == 0)
+        bool closedNow = false;
+        lock (outbound)
+        {
+            if (state is not DormConnectionState.Closed)
+            {
+                Volatile.Write(ref state, new DormConnectionState.Closed(ExtractIdentity(state)));
+                closedNow = true;
+            }
+        }
+        if (closedNow)
         {
             writer.Close();
             client.Close();
@@ -296,18 +353,19 @@ public sealed class GuildDormConnection
             NetworkStream stream = client.GetStream();
             while (!IsClosed)
             {
-                double timeout = PlayerId == 0 ? 10000 : Math.Max(GuildDormModule.Config.HeartbeatTimeout * 2.0, GuildDormModule.Config.MaxDisconnectTime * 1000.0);
+                bool awaitingEntry = Volatile.Read(ref state) is DormConnectionState.AwaitingEntry;
+                double timeout = awaitingEntry ? 10000 : Math.Max(GuildDormModule.Config.HeartbeatTimeout * 2.0, GuildDormModule.Config.MaxDisconnectTime * 1000.0);
                 using CancellationTokenSource idle = new(TimeSpan.FromMilliseconds(timeout));
-                phase = PlayerId == 0 ? "reading entry frame" : "reading room frame";
+                phase = awaitingEntry ? "reading entry frame" : "reading room frame";
                 Packet? packet = await PacketCodec.ReadAsync(stream, idle.Token,
-                    PlayerId == 0 ? GuildDormRoomService.HandshakeLimit : PacketCodec.MaxFrameLength,
-                    PlayerId == 0 ? GuildDormRoomService.HandshakeOptions : Packet.InboundOptions, encrypted: false);
+                    awaitingEntry ? GuildDormRoomService.HandshakeLimit : PacketCodec.MaxFrameLength,
+                    awaitingEntry ? GuildDormRoomService.HandshakeOptions : Packet.InboundOptions, encrypted: false);
                 if (packet is null)
                 {
-                    if (PlayerId == 0) Server.log.Warn("Guild dorm peer disconnected before sending an entry frame.");
+                    if (awaitingEntry) Server.log.Warn("Guild dorm peer disconnected before sending an entry frame.");
                     break;
                 }
-                if (PlayerId == 0)
+                if (awaitingEntry)
                 {
                     phase = "decoding entry request";
                     if (packet.Type != Packet.ContentType.Request)
@@ -323,9 +381,9 @@ public sealed class GuildDormConnection
                         Respond(new GuildDormEnterRoomResponse { Code = exception.Code }, request.Id);
                         break;
                     }
-                    if (entryWritten is null) break;
+                    if (Volatile.Read(ref state) is not DormConnectionState.Entered { EntryWritten: Task entryTask }) break;
                     phase = "writing entry response";
-                    await entryWritten;
+                    await entryTask;
                     phase = "joining room";
                     lock (GuildModule.MembershipLock)
                     lock (Session.GetPlayerOperationLock(PlayerId))

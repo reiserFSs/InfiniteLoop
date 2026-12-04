@@ -96,8 +96,7 @@ internal static partial class Theatre5Module
 
     internal static List<Theatre5Effect> GetRelicBattleEffects(Player? player, PlayerTheatre5State state)
     {
-        Theatre5AdventureData? adventure = state.Data.PvpType == 1
-            ? state.Data.PvpAdventureData : state.Data.PveAdventureData;
+        Theatre5AdventureData? adventure = TryGetAdventure(state.Data);
         Require(adventure != null, 20280007);
         var effects = new List<Theatre5Effect>();
         foreach (var relic in adventure.BagData.RelicDict.Values)

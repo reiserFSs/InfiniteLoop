@@ -40,11 +40,11 @@ internal static partial class Theatre5Module
     private static List<Theatre5CharacterLevelTable> ProgressionLevels(Mutation m)
     {
         int group;
-        if (m.Data.PvpType == 1)
+        if (CurrentMode(m.Data) == Theatre5Mode.Pvp)
             group = ConfigInt("PvpLevelGroup");
         else
         {
-            Require(m.Data.PvpType == 2, 20282001);
+            Require(CurrentMode(m.Data) == Theatre5Mode.Pve, 20282001);
             var chapterData = m.Data.PveAdventureData?.PveChapterData;
             Require(chapterData != null, 20282019);
             var chapter = Rows<Theatre5PveChapterTable>().FirstOrDefault(row => row.Id == chapterData.ChapterId);
@@ -61,7 +61,7 @@ internal static partial class Theatre5Module
         EnsureAvailable(m.Session);
         var adventure = Adventure(m);
         // Both skill choice and shopping host the client's interrupt queue.
-        Require(adventure.Status is 3 or 4, 20281001);
+        RequireStatus(adventure, Theatre5AdventureStatus.SkillChoice, Theatre5AdventureStatus.Shopping, 20281001);
         return adventure;
     }
 
@@ -150,7 +150,8 @@ internal static partial class Theatre5Module
         Handle<XTheatre5BuyExpRequest, XTheatre5BuyExpResponse>(session, packet, (m, request, response) =>
         {
             var adventure = ProgressionAdventure(m);
-            Require(adventure.Status == 4 && adventure.RandomRelics.Count == 0, 20283008);
+            RequireStatus(adventure, Theatre5AdventureStatus.Shopping, 20283008);
+            Require(adventure.RandomRelics.Count == 0, 20283008);
             Require(request.Exp > 0, 20283019);
             var levels = ProgressionLevels(m);
             var current = levels.FirstOrDefault(row => (row.Level ?? 0) == adventure.CharacterLv);

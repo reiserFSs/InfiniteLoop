@@ -11,10 +11,21 @@ using MongoDB.Bson.Serialization;
 
 namespace AscNet.GameServer.Handlers;
 
+internal enum MineSweepingPhase
+{
+    Prepare = 1,
+    Sweeping = 2,
+    Finished = 3,
+    Failed = 4
+}
+
 internal static class MineSweepingModule
 {
     // XMineSweepingConfigs.StageState / GridType.
-    internal const int Prepare = 1, Sweeping = 2, Finish = 3, Failed = 4;
+    internal const int Prepare = (int)MineSweepingPhase.Prepare,
+        Sweeping = (int)MineSweepingPhase.Sweeping,
+        Finish = (int)MineSweepingPhase.Finished,
+        Failed = (int)MineSweepingPhase.Failed;
     internal const int GridSafe = 1, GridMine = 2, GridFlag = 3;
 
     // EN share/text/CodeText (4.8): MineSweeping* 20134001-20134014 plus common item/server codes.
@@ -50,6 +61,81 @@ internal static class MineSweepingModule
         return allowed[Math.Min(failedCounts, allowed.Count - 1)];
     }
 
+    private static MineSweepingPhase ReadPhase(MineSweepingStageState state) =>
+        Enum.IsDefined(typeof(MineSweepingPhase), state.Status)
+            ? (MineSweepingPhase)state.Status
+            : MineSweepingPhase.Prepare;
+
+    private static void WritePhase(MineSweepingStageState state, MineSweepingPhase phase) =>
+        state.Status = (int)phase;
+
+    private static bool CanStart(MineSweepingPhase phase) =>
+        phase is MineSweepingPhase.Prepare or MineSweepingPhase.Failed;
+
+    private static void BeginSweep(MineSweepingStageTable stage, MineSweepingStageState run, MineSweepingPhase currentPhase)
+    {
+        if (currentPhase == MineSweepingPhase.Failed)
+            run.FailedCounts++; // Help 1008404: a failed stage replays free with more attempts.
+        if (run.Mines.Count == 0) run.Mines = Generate(stage);
+        WritePhase(run, MineSweepingPhase.Sweeping);
+        run.Opened = [];
+        run.Flagged = [];
+        run.WhiteGridOpenNumber = 0;
+        run.MineGridOpenNumber = 0;
+    }
+
+    private static int RevealCell(MineSweepingActivityTable activity, MineSweepingChapterTable chapter,
+        MineSweepingStageTable stage, MineSweepingState state, MineSweepingStageState run, int cell,
+        out List<int> refreshed, out bool chapterFinished)
+    {
+        refreshed = [];
+        chapterFinished = false;
+        if (ReadPhase(run) != MineSweepingPhase.Sweeping) return StageNotStart;
+        if (run.Opened.Contains(cell)) return GridIsSwept;
+        if (run.Flagged.Contains(cell)) return FlagError;
+
+        refreshed = [cell];
+        run.Opened.Add(cell);
+        if (run.Mines.Contains(cell))
+        {
+            // Help 1008403: a mine lights only itself and adds one failure progress.
+            run.MineGridOpenNumber++;
+            if (run.MineGridOpenNumber >= AllowMineNumber(stage, run.FailedCounts))
+                WritePhase(run, MineSweepingPhase.Failed);
+            return 0;
+        }
+
+        // Help 1008402: a safe tap lights every safe cell in its 3x3 area (not recursive).
+        run.WhiteGridOpenNumber++;
+        foreach (int near in Around(stage, cell))
+        {
+            if (near == cell || run.Mines.Contains(near) || run.Opened.Contains(near)) continue;
+            run.Flagged.Remove(near);
+            run.Opened.Add(near);
+            run.WhiteGridOpenNumber++;
+            refreshed.Add(near);
+        }
+        if (run.WhiteGridOpenNumber == stage.RowCount * stage.ColumnCount - MineCount(stage))
+        {
+            WritePhase(run, MineSweepingPhase.Finished);
+            run.Flagged = [];
+            // Help 1008405: clearing a stage grants its reward; a finished stage never restarts.
+            state.Pending = new() { ClaimKey = $"minesweeping:{activity.Id}:{stage.Id}:clear", RewardId = stage.RewardId };
+            chapterFinished = StageIds(chapter).All(id => id == stage.Id || ReadPhase(Stage(state, id)) == MineSweepingPhase.Finished);
+        }
+        return 0;
+    }
+
+    private static int ToggleFlag(MineSweepingStageState run, int cell, bool isFlag)
+    {
+        if (ReadPhase(run) != MineSweepingPhase.Sweeping) return StageNotStart;
+        if (run.Opened.Contains(cell)) return GridIsSwept;
+        if (run.Flagged.Contains(cell) == isFlag) return FlagError;
+        if (isFlag) run.Flagged.Add(cell);
+        else run.Flagged.Remove(cell);
+        return 0;
+    }
+
     private static MineSweepingStageInfo Info(MineSweepingStageTable stage, MineSweepingStageState state) => new()
     {
         ActivityStageId = stage.Id,
@@ -58,13 +144,13 @@ internal static class MineSweepingModule
         WhiteGridOpenNumber = state.WhiteGridOpenNumber,
         MineGridOpenNumber = state.MineGridOpenNumber,
         FailedCounts = state.FailedCounts,
-        Status = state.Status
+        Status = (int)ReadPhase(state)
     };
 
     private static int CurrentStageId(MineSweepingChapterTable chapter, MineSweepingState state)
     {
         List<int> ids = StageIds(chapter);
-        return ids.FirstOrDefault(id => Stage(state, id).Status != Finish, ids[^1]);
+        return ids.FirstOrDefault(id => ReadPhase(Stage(state, id)) != MineSweepingPhase.Finished, ids[^1]);
     }
 
     private static int RoundMines(MineSweepingStageTable stage, MineSweepingStageState state, int cell) =>
@@ -133,13 +219,14 @@ internal static class MineSweepingModule
         response.Code = Execute(session, request.ActivityChapterId, request.ActivityStageId, (activity, chapter, stage, state) =>
         {
             MineSweepingStageState run = Stage(state, stage.Id);
-            if (run.Status is not (Prepare or Failed)) return StageHadStarted;
+            MineSweepingPhase phase = ReadPhase(run);
+            if (!CanStart(phase)) return StageHadStarted;
             if (CurrentStageId(chapter, state) != stage.Id) return PreStageNotFinish;
             List<int> chain = Chain(activity);
             int index = chain.IndexOf(stage.Id);
-            if (index > 0 && Stage(state, chain[index - 1]).Status != Finish) return PreChapterNotFinish;
+            if (index > 0 && ReadPhase(Stage(state, chain[index - 1])) != MineSweepingPhase.Finished) return PreChapterNotFinish;
             int count = state.ChallengeCounts[chapter.Id] = state.ChallengeCounts.GetValueOrDefault(chapter.Id) + 1;
-            if (run.Status == Prepare)
+            if (phase == MineSweepingPhase.Prepare)
             {
                 long coins = session.inventory.Items.FirstOrDefault(item => item.Id == activity.CoinItemId)?.Count ?? 0;
                 if (coins < stage.CostCoinNum) return ItemCountNotEnough;
@@ -151,16 +238,7 @@ internal static class MineSweepingModule
                         CostItemId = activity.CoinItemId, CostCount = stage.CostCoinNum
                     };
             }
-            else
-            {
-                run.FailedCounts++; // Help 1008404: a failed stage replays free with more attempts.
-            }
-            if (run.Mines.Count == 0) run.Mines = Generate(stage);
-            run.Status = Sweeping;
-            run.Opened = [];
-            run.Flagged = [];
-            run.WhiteGridOpenNumber = 0;
-            run.MineGridOpenNumber = 0;
+            BeginSweep(stage, run, phase);
             state.Stages[stage.Id] = run;
             response.ChallengeCounts = count;
             response.ActivityStageInfo = Info(stage, run);
@@ -180,41 +258,12 @@ internal static class MineSweepingModule
         response.Code = Execute(session, request.ActivityChapterId, request.ActivityStageId, (activity, chapter, stage, state) =>
         {
             MineSweepingStageState run = Stage(state, stage.Id);
-            if (run.Status != Sweeping) return StageNotStart;
+            if (ReadPhase(run) != MineSweepingPhase.Sweeping) return StageNotStart;
             int cell = Cell(stage, request.XIndex, request.YIndex, out int bounds);
             if (bounds != 0) return bounds;
-            if (run.Opened.Contains(cell)) return GridIsSwept;
-            if (run.Flagged.Contains(cell)) return FlagError;
-            List<int> refreshed = [cell];
-            run.Opened.Add(cell);
-            if (run.Mines.Contains(cell))
-            {
-                // Help 1008403: a mine lights only itself and adds one failure progress.
-                run.MineGridOpenNumber++;
-                if (run.MineGridOpenNumber >= AllowMineNumber(stage, run.FailedCounts)) run.Status = Failed;
-            }
-            else
-            {
-                // Help 1008402: a safe tap lights every safe cell in its 3x3 area (not recursive).
-                run.WhiteGridOpenNumber++;
-                foreach (int near in Around(stage, cell))
-                {
-                    if (near == cell || run.Mines.Contains(near) || run.Opened.Contains(near)) continue;
-                    run.Flagged.Remove(near);
-                    run.Opened.Add(near);
-                    run.WhiteGridOpenNumber++;
-                    refreshed.Add(near);
-                }
-                if (run.WhiteGridOpenNumber == stage.RowCount * stage.ColumnCount - MineCount(stage))
-                {
-                    run.Status = Finish;
-                    run.Flagged = [];
-                    // Help 1008405: clearing a stage grants its reward; a finished stage never restarts.
-                    state.Pending = new() { ClaimKey = $"minesweeping:{activity.Id}:{stage.Id}:clear", RewardId = stage.RewardId };
-                    chapterFinished = StageIds(chapter).All(id => id == stage.Id || Stage(state, id).Status == Finish);
-                    finishedActivity = activity;
-                }
-            }
+            int revealCode = RevealCell(activity, chapter, stage, state, run, cell, out List<int> refreshed, out chapterFinished);
+            if (revealCode != 0) return revealCode;
+            if (chapterFinished) finishedActivity = activity;
             response.ActivityStageInfo = Info(stage, run);
             response.RefreshGridList = refreshed.Select(value => Grid(stage, run, value)).ToList();
             return 0;
@@ -234,14 +283,10 @@ internal static class MineSweepingModule
         int code = Execute(session, request.ActivityChapterId, request.ActivityStageId, (_, _, stage, state) =>
         {
             MineSweepingStageState run = Stage(state, stage.Id);
-            if (run.Status != Sweeping) return StageNotStart;
+            if (ReadPhase(run) != MineSweepingPhase.Sweeping) return StageNotStart;
             int cell = Cell(stage, request.XIndex, request.YIndex, out int bounds);
             if (bounds != 0) return bounds;
-            if (run.Opened.Contains(cell)) return GridIsSwept;
-            if (run.Flagged.Contains(cell) == request.IsFlag) return FlagError;
-            if (request.IsFlag) run.Flagged.Add(cell);
-            else run.Flagged.Remove(cell);
-            return 0;
+            return ToggleFlag(run, cell, request.IsFlag);
         }, out _);
         session.SendResponse(new MineSweepingFlagResponse { Code = code }, packet.Id);
     }

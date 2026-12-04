@@ -113,7 +113,7 @@ internal static partial class Theatre5Module
                 AddExperience(mutation, 1);
                 return;
             case 5:
-                Require(mutation.Data.PvpType == 2 && Rows<Theatre5PveDeduceClueTable>().Any(row => row.Id == item.ItemId), 20282039);
+                Require(CurrentMode(mutation.Data) == Theatre5Mode.Pve && Rows<Theatre5PveDeduceClueTable>().Any(row => row.Id == item.ItemId), 20282039);
                 mutation.Data.PveClues[item.ItemId] = new() { ClueId = item.ItemId, IsComplete = true };
                 return;
             case 7:
@@ -183,7 +183,7 @@ internal static partial class Theatre5Module
         {
             EnsureAvailable(session);
             var adventure = Adventure(mutation);
-            Require(adventure.Status is 3 or 4, 20281001);
+            RequireStatus(adventure, Theatre5AdventureStatus.SkillChoice, Theatre5AdventureStatus.Shopping, 20281001);
             Require(!(request.SrcEquipped && request.SrcIsTempItem), 20281008);
             var (source, sourceCapacity) = request.SrcIsTempItem
                 ? (adventure.BagData.TempItemDict, ConfigInt("TempItemBagGridMaxNum"))
@@ -216,7 +216,7 @@ internal static partial class Theatre5Module
         {
             EnsureAvailable(session);
             var adventure = Adventure(mutation);
-            Require(adventure.Status is 3 or 4, 20281001);
+            RequireStatus(adventure, Theatre5AdventureStatus.SkillChoice, Theatre5AdventureStatus.Shopping, 20281001);
             Require(request.GridType == 2, 20281008);
             Require(adventure.BagData.RuneGridsNum < ConfigInt("RuneGridMaxNum"), 20281010);
             int initial = ConfigInt("RuneGridMinNum"), discount = ConfigInt("PvpGridUnlockDiscount");

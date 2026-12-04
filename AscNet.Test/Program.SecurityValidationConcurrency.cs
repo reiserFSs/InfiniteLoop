@@ -47,9 +47,7 @@ namespace AscNet.Test
                 Character character = CreateDrawCompatibilityCharacter(playerId);
                 Player player = CreateDrawCompatibilityPlayer(playerId);
                 Inventory inventory = CreateDrawCompatibilityInventory(playerId, [new Item { Id = Inventory.Coin, Count = 500 }]);
-                using LoopbackSessionHarness harness = new(character, player, inventory, "pre-login-reject-test", startClientLoop: false);
-                harness.Session.player = null!;
-                harness.Session.inventory = null!;
+                using LoopbackSessionHarness harness = new(character, player, inventory, "pre-login-reject-test", startClientLoop: false, authenticate: false);
                 harness.Session.Start();
 
                 byte[] itemUseFrame = LoopbackSessionHarness.SerializeClientRequestFrame(

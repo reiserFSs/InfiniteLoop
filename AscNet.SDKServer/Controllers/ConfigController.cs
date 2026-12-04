@@ -323,7 +323,8 @@ namespace AscNet.SDKServer.Controllers
 
             remoteConfigs.AddConfig("DocumentVersion", versionConfig.DocumentVersion);
             remoteConfigs.AddConfig("LaunchModuleVersion", versionConfig.LaunchModuleVersion);
-            remoteConfigs.AddConfig("IndexMd5", versionConfig.IndexMd5);
+            if (versionConfig.IndexMd5 is not null)
+                remoteConfigs.AddConfig("IndexMd5", versionConfig.IndexMd5);
             remoteConfigs.AddConfig("IndexSha1", versionConfig.IndexSha1);
             remoteConfigs.AddConfig("LaunchIndexSha1", versionConfig.LaunchIndexSha1);
             remoteConfigs.AddConfig("ApplicationVersion", version);

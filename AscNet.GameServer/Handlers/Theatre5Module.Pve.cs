@@ -98,7 +98,7 @@ internal static partial class Theatre5Module
     public static void HandlePveStoryLinePromoteRequest(Session session, Packet.Request packet) =>
         Handle<PveStoryLinePromoteRequest, PveStoryLinePromoteResponse>(session, packet, (mutation, request, response) =>
         {
-            EnsureAvailable(session, 2);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             InitializePveState(mutation);
             var story = PveStory(mutation, request.StoryLineId);
             Require(mutation.Data.PveAdventureData?.PveChapterData == null, 20282023);
@@ -125,7 +125,7 @@ internal static partial class Theatre5Module
     public static void HandlePveChapterEnterRequest(Session session, Packet.Request packet) =>
         Handle<PveChapterEnterRequest, PveChapterEnterResponse>(session, packet, (mutation, request, response) =>
         {
-            EnsureAvailable(session, 2);
+            EnsureAvailable(session, Theatre5Mode.Pve);
             InitializePveState(mutation);
             Require(mutation.Data.PveAdventureData?.PveChapterData == null, 20282016);
             var story = PveStory(mutation, request.StoryLineId);
@@ -160,7 +160,7 @@ internal static partial class Theatre5Module
             mutation.Data.CurStoryEntranceId = entranceId;
             mutation.Data.CurPveStoryLineId = story.StoryLineId;
             story.PveCharacterId = request.CharacterId;
-            var adventure = (Theatre5PveAdventureData)InitializeAdventure(mutation, 2, request.CharacterId);
+            var adventure = (Theatre5PveAdventureData)InitializeAdventure(mutation, Theatre5Mode.Pve, request.CharacterId);
             adventure.Health = chapterConfig.Hp;
             adventure.BagData.RuneGridsNum = chapterConfig.BagRuneGridInitCount;
             var chapter = new Theatre5PveChapterData { ChapterId = chapterId,
@@ -185,7 +185,7 @@ internal static partial class Theatre5Module
         result.BeforeStoryEntranceId = mutation.Data.CurStoryEntranceId;
         if (report.SettleState == 3)
         {
-            adventure.Status = 4;
+            TransitionStatus(adventure, Theatre5AdventureStatus.Shopping);
             result.PveChapterData = Clone(chapter);
             result.Health = adventure.Health;
             result.RoundNum = adventure.RoundNum;
@@ -232,7 +232,7 @@ internal static partial class Theatre5Module
                 mutation.Grant(new RewardGrant(mutation.NextClaimKey(), [new RewardGoodsTable { Id = coin, TemplateId = coin, Count = reward.TotalCoin }]));
             }
             adventure.PveChapterData = null;
-            adventure.Status = 2;
+            TransitionStatus(adventure, Theatre5AdventureStatus.Initialized);
             story.PveChapterData = null;
             if (passed)
             {
@@ -264,7 +264,7 @@ internal static partial class Theatre5Module
         }
         else
         {
-            adventure.Status = 7;
+            TransitionStatus(adventure, Theatre5AdventureStatus.RoundSettled);
             result.PveChapterData = Clone(chapter);
         }
         result.PveStoryLineData = new Theatre5PveStoryLineData { StoryLineId = story.StoryLineId,

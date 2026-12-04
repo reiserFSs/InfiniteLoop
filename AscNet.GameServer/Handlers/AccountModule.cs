@@ -187,8 +187,7 @@ namespace AscNet.GameServer.Handlers
         public static void HandshakeRequestHandler(Session session, Packet.Request packet)
         {
             HandshakeRequest request = packet.Deserialize<HandshakeRequest>();
-            session.ClientDocumentVersion = request.DocumentVersion;
-            session.ClientApplicationVersion = request.ApplicationVersion;
+            session.MarkHandshaken(request.DocumentVersion, request.ApplicationVersion);
             // TODO: make this somehow universal, look into better architecture to handle packets
             // and automatically log their deserialized form
 
@@ -263,12 +262,11 @@ namespace AscNet.GameServer.Handlers
                 if (player.SimulatedBattlefield.BossRankPlatform != request.LoginPlatform)
                     player.SimulatedBattlefield.BossRankPlatform = request.LoginPlatform;
 
-                session.player = player;
                 session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
-                (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
-                player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet());
+                (Character character, Stage stage, Inventory inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
+                player.NormalizeEquipReferences(character.Equips.Select(equip => equip.Id).ToHashSet());
+                session.Authenticate(player, character, stage, inventory, guildIdentityReady: false);
 
-                session.GuildIdentityReady = false;
                 // BeginLogin performs a checked save, persisting the login header updates above as well.
                 GuildModule.BeginLogin(session);
 
@@ -368,21 +366,20 @@ namespace AscNet.GameServer.Handlers
                 }
 
                 session.log.Debug("Player is reconnecting...");
-                if (session.player is null
-                    || session.character is null
-                    || session.stage is null
-                    || session.inventory is null
-                    || previousSession is not null)
+                if (!session.IsAuthenticated || previousSession is not null)
                 {
                     session.log.Debug("Reassigning player props...");
-                    (session.character, session.stage, session.inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
-                    if (player.NormalizeEquipReferences(session.character.Equips.Select(equip => equip.Id).ToHashSet()))
+                    (Character character, Stage stage, Inventory inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
+                    if (player.NormalizeEquipReferences(character.Equips.Select(equip => equip.Id).ToHashSet()))
                         player.Save();
+                    if (!session.IsAuthenticated)
+                        session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
+                    session.Authenticate(player, character, stage, inventory);
                 }
-
-                if (session.player is null)
-                    session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
-                session.player = player;
+                else
+                {
+                    session.player = player;
+                }
                 session.ContinuePushSequenceFrom(request.LastMsgSeqNo);
                 session.SendResponse(new ReconnectResponse
                 {
@@ -1020,19 +1017,19 @@ namespace AscNet.GameServer.Handlers
             return new() { RedPointDatas = new(player.FunctionalEntranceRedPoints) };
         }
 
-        private static PurchaseDailyNotify BuildPurchaseDailyNotify()
+        private static PurchaseDailyNotify BuildPurchaseDailyNotify(string? region)
         {
             PurchaseDailyNotify notify = new();
             notify.FreeRewardInfoList.Add(new()
             {
                 Id = 90943,
-                Name = "Serum Daily Supply",
+                Name = PurchaseCatalog.LocalName(90943, region, "Serum Daily Supply"),
                 UiType = 6
             });
             notify.FreeRewardInfoList.Add(new()
             {
                 Id = 90944,
-                Name = "Weekly Limited Pack",
+                Name = PurchaseCatalog.LocalName(90944, region, "Weekly Limited Pack"),
                 UiType = 6
             });
 
@@ -1404,7 +1401,7 @@ namespace AscNet.GameServer.Handlers
             NotifyMails notifyMails = MailModule.BuildNotifyMails(session.player, mailNow);
             requireCheckedSave |= mailStateChanged;
             NotifyFunctionalEntranceData notifyFunctionalEntranceData = BuildFunctionalEntranceData(session.player);
-            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify();
+            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify(FreeNotice.RegionOf(session.player));
             PayModule.AddSignInNotifications(purchaseDailyNotify, session.player);
             foreach (uint id in session.player.PurchaseDailyPasses.Keys)
                 if (PayModule.RemainingDays(session.player, id) > 0
@@ -1608,9 +1605,10 @@ namespace AscNet.GameServer.Handlers
         {
             string region = FreeNotice.RegionOf(session.player);
             NotifyWorldChat loginWorldChat = new();
-            loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage($"Hello {session.player.PlayerData.Name}! {FreeNotice.FreeText(region)}\n\nTry '/help' to get started"));
+            loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(
+                ServerText.LoginGreeting(region, session.player.PlayerData.Name, FreeNotice.FreeText(region)), region));
             if (session.IsHosted)
-                loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(FreeNotice.HostedText(region)));
+                loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(FreeNotice.HostedText(region), region));
             return loginWorldChat;
         }
 

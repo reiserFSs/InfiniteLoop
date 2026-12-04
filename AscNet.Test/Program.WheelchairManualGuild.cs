@@ -160,9 +160,8 @@ internal static partial class Program
             AssertNoAvailablePacket(applicant, "Pending guild PrepareLogin stays silent");
             AssertEqual(false, State(applicant) == 3, "Pending application cannot complete join task");
             var unauthenticated = new LoopbackSessionHarness(
-                CreateDrawCompatibilityCharacter(firstUid + 30_000), sessionId: unauthenticatedSessionId);
+                CreateDrawCompatibilityCharacter(firstUid + 30_000), sessionId: unauthenticatedSessionId, authenticate: false);
             harnesses.Add(unauthenticated);
-            unauthenticated.Session.player = null!;
             unauthenticatedSessionRegistered = Server.Instance.Sessions.TryAdd(unauthenticatedSessionId, unauthenticated.Session);
             if (!unauthenticatedSessionRegistered)
                 throw new InvalidDataException("Could not register the isolated unauthenticated guild test session.");

@@ -1,45 +1,38 @@
+use super::{AtomicPlaybackState, PlaybackState};
 use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::{
     path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
+    sync::{atomic::Ordering, mpsc, Arc},
     thread::{self, JoinHandle},
 };
 
 /// Background music: plays the WAV once up to its `smpl` loop end, then repeats the loop region forever
 /// (intro, then loop). All cpal objects live on one worker thread, so `Music` can be held anywhere.
 pub struct Music {
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    muted: Arc<AtomicBool>,
+    state: Arc<AtomicPlaybackState>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Music {
     pub fn start(path: &Path) -> Result<Self> {
         let wave = Arc::new(load_wave(path)?);
-        let (stop, paused, muted) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let flags = (stop.clone(), paused.clone(), muted.clone());
+        let state = Arc::new(AtomicPlaybackState::new(PlaybackState::Playing));
+        let worker_state = state.clone();
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("launcher-music".into())
-            .spawn(move || {
-                let (stop, paused, muted) = flags;
-                match open_stream(wave, paused, muted) {
-                    Ok(stream) => {
-                        let _ = ready_tx.send(Ok(()));
-                        while !stop.load(Ordering::Acquire) {
-                            thread::park();
-                        }
-                        drop(stream);
+            .spawn(move || match open_stream(wave, worker_state.clone()) {
+                Ok(stream) => {
+                    let _ = ready_tx.send(Ok(()));
+                    while worker_state.load(Ordering::Acquire) != PlaybackState::Stopped {
+                        thread::park();
                     }
-                    Err(error) => {
-                        let _ = ready_tx.send(Err(error));
-                    }
+                    drop(stream);
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
                 }
             })
             .context("could not start music thread")?;
@@ -48,23 +41,18 @@ impl Music {
             let _ = worker.join();
             return Err(error);
         }
-        Ok(Self { stop, paused, muted, worker: Some(worker) })
+        Ok(Self { state, worker: Some(worker) })
     }
 
     /// Holds playback position; `set_paused(false)` continues where it stopped.
     pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Release);
-    }
-
-    /// Silences output while the position keeps advancing.
-    pub fn set_muted(&self, muted: bool) {
-        self.muted.store(muted, Ordering::Release);
+        self.state.set_paused(paused);
     }
 }
 
 impl Drop for Music {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.state.stop();
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             let _ = worker.join();
@@ -170,7 +158,7 @@ impl Wave {
     }
 }
 
-fn open_stream(wave: Arc<Wave>, paused: Arc<AtomicBool>, muted: Arc<AtomicBool>) -> Result<cpal::Stream> {
+fn open_stream(wave: Arc<Wave>, state: Arc<AtomicPlaybackState>) -> Result<cpal::Stream> {
     let device = cpal::default_host().default_output_device().context("no audio output device")?;
     let supported = device.default_output_config().context("could not query the audio output format")?;
     let config = supported.config();
@@ -182,7 +170,7 @@ fn open_stream(wave: Arc<Wave>, paused: Arc<AtomicBool>, muted: Arc<AtomicBool>)
         SampleFormat::I32 => build::<i32>,
         other => bail!("unsupported audio output sample format {other:?}"),
     };
-    let stream = build(&device, &config, wave, paused, muted)?;
+    let stream = build(&device, &config, wave, state)?;
     stream.play().context("could not start audio output")?;
     Ok(stream)
 }
@@ -191,8 +179,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     wave: Arc<Wave>,
-    paused: Arc<AtomicBool>,
-    muted: Arc<AtomicBool>,
+    state: Arc<AtomicPlaybackState>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
     let step = RATE / f64::from(config.sample_rate.0);
@@ -201,14 +188,15 @@ fn build<T: SizedSample + FromSample<f32>>(
         .build_output_stream(
             config,
             move |out: &mut [T], _| {
-                let silent = paused.load(Ordering::Relaxed);
-                let quiet = silent || muted.load(Ordering::Relaxed);
+                let playing = state.load(Ordering::Relaxed) == PlaybackState::Playing;
                 for frame in out.chunks_mut(channels) {
-                    let [l, r] = if silent { [0.0, 0.0] } else { wave.at(pos) };
-                    if !silent {
+                    let [l, r] = if playing {
+                        let sample = wave.at(pos);
                         pos = wave.wrap(pos + step);
-                    }
-                    let (l, r) = if quiet { (0.0, 0.0) } else { (l, r) };
+                        sample
+                    } else {
+                        [0.0, 0.0]
+                    };
                     for (ch, sample) in frame.iter_mut().enumerate() {
                         *sample = T::from_sample(match (channels, ch) {
                             (1, _) => (l + r) / 2.0,

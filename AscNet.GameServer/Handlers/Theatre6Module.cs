@@ -26,6 +26,16 @@ using SyncTask = AscNet.Common.MsgPack.NotifyTask.NotifyTaskTasks.NotifyTaskTask
 
 namespace AscNet.GameServer.Handlers;
 
+internal abstract record Theatre6RunStatus
+{
+    private Theatre6RunStatus() { }
+    internal sealed record InProgress : Theatre6RunStatus
+    {
+        internal static readonly InProgress Instance = new();
+    }
+    internal sealed record Settled(bool IsWin, Theatre6SettlementState Settlement) : Theatre6RunStatus;
+}
+
 internal static partial class Theatre6Module
 {
     // PlayMode: GamePlay = the free gameplay run, Story = the story-line run. Both may exist
@@ -233,6 +243,36 @@ internal static partial class Theatre6Module
         if (!condition) throw new ServerCodeException("Theatre6 request rejected.", code);
     }
 
+    internal static Theatre6RunStatus ReadRunStatus(Theatre6State state, Theatre6RunState run)
+    {
+        if (!run.Settled)
+            return Theatre6RunStatus.InProgress.Instance;
+        if (state.Settlements.TryGetValue(run.ModeId, out Theatre6SettlementState? settlement))
+            return new Theatre6RunStatus.Settled(settlement.IsWin, settlement);
+        Require(TryFinalize(run, out Theatre6SettlementState? fallback), CodeArchiveData);
+        fallback!.IsWin = run.IsWin;
+        return new Theatre6RunStatus.Settled(fallback.IsWin, fallback);
+    }
+
+    internal static void WriteRunStatus(Theatre6State state, Theatre6RunState run, Theatre6RunStatus status)
+    {
+        switch (status)
+        {
+            case Theatre6RunStatus.InProgress:
+                run.Settled = false;
+                run.IsWin = false;
+                run.SettleData = null;
+                break;
+            case Theatre6RunStatus.Settled(var isWin, var settlement):
+                settlement.IsWin = isWin;
+                run.IsWin = isWin;
+                run.Settled = true;
+                state.Settlements[run.ModeId] = settlement;
+                run.SettleData = BuildSettleData(settlement);
+                break;
+        }
+    }
+
     /// <summary>
     /// The run addressed by the current mode. A settled run stays readable through
     /// allowSettled until the client acknowledges it with SaveFile/GiveUpSaveFile.
@@ -242,7 +282,7 @@ internal static partial class Theatre6Module
         int mode = m.State.CurrentMode;
         Require(mode is GamePlayMode or StoryMode, CodeNoCurrentMode);
         Require(m.State.ActiveRuns.TryGetValue(mode, out Theatre6RunState? run), CodeNoCurrentMode);
-        Require(allowSettled || !run.Settled, CodeAlreadySettle);
+        Require(allowSettled || ReadRunStatus(m.State, run) is Theatre6RunStatus.InProgress, CodeAlreadySettle);
         return run;
     }
 
@@ -949,10 +989,11 @@ internal static partial class Theatre6Module
                 run.ModeId = mode;
                 changed = true;
             }
-            if (!run.Settled || run.SettleData is not null || !state.Settlements.TryGetValue(mode, out Theatre6SettlementState? settlement))
-                continue;
-            run.SettleData = BuildSettleData(settlement);
-            changed = true;
+            if (run.Settled && run.SettleData is null && state.Settlements.TryGetValue(mode, out Theatre6SettlementState? settlement))
+            {
+                WriteRunStatus(state, run, new Theatre6RunStatus.Settled(settlement.IsWin, settlement));
+                changed = true;
+            }
         }
         if (state.NextRunId != nextRunId)
         {
@@ -1173,9 +1214,12 @@ internal static partial class Theatre6Module
     {
         Theatre6State state = m.State;
         Require(run.ModeId is GamePlayMode or StoryMode, CodeNoCurrentMode);
-        if (run.Settled && state.Settlements.TryGetValue(run.ModeId, out Theatre6SettlementState? frozen))
-            return BuildSettleData(frozen);
-        Require(!run.Settled, CodeAlreadySettle);
+        if (ReadRunStatus(state, run) is Theatre6RunStatus.Settled(var frozenWin, var frozen))
+        {
+            if (run.SettleData is null)
+                WriteRunStatus(state, run, new Theatre6RunStatus.Settled(frozenWin, frozen));
+            return run.SettleData!;
+        }
         Require(TryFinalize(run, out Theatre6SettlementState? settled), CodeArchiveData);
 
         settled!.IsWin = isWin;
@@ -1192,8 +1236,6 @@ internal static partial class Theatre6Module
         run.StorySave = Clone(state.StorySave);
         run.PassStageRecords = new(state.PassStageRecords);
         run.PassDiffRecords = new(state.PassDiffRecords);
-        run.IsWin = isWin;
-        run.Settled = true;
 
         List<RewardGoods> granted = GrantSettlementRewards(m, run, settled);
         settled.Rewards = granted.Select(goods => ToStateReward(goods, firstClear)).ToList();
@@ -1203,9 +1245,8 @@ internal static partial class Theatre6Module
         int growth = granted.Where(goods => goods.TemplateId == Cfg("TalentCoin")).Sum(goods => goods.Count);
         if (growth > 0 && AddTalentExp(state, growth))
             m.Push(new NotifyTheatre6TalentLevel { Level = state.PlaySave.TalentLevel, Exp = state.PlaySave.TalentExp });
-        state.Settlements[run.ModeId] = settled;
-        run.SettleData = BuildSettleData(settled);
-        return run.SettleData;
+        WriteRunStatus(state, run, new Theatre6RunStatus.Settled(isWin, settled));
+        return run.SettleData!;
     }
 
     /// <summary>

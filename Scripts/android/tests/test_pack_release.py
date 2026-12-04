@@ -72,7 +72,7 @@ class ReleasePackagingTest(unittest.TestCase):
         self.assertIn('6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f', pack)
         self.assertIn('1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28', pack)
         for text in ('runs-on: ubuntu-24.04-arm', 'aarch64-unknown-linux-musl', '--no-binary UnityPy',
-                     'needs: arm-runtime', 'name: android-runtime'):
+                     'needs: [check, arm-runtime]', 'name: android-runtime'):
             self.assertIn(text, workflow)
         tracked = subprocess.run(['git', 'ls-files', 'Scripts/android/runtime'], cwd=android.parents[1],
                                  capture_output=True, text=True, encoding='utf-8').stdout

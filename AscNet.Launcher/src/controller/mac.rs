@@ -16,10 +16,18 @@ use std::{fs, path::PathBuf, sync::atomic::AtomicBool, thread};
 /// Most existing installs offered at once.
 const MAX_OFFERS: usize = 3;
 
+/// CrossOver and bottle status: a bottle can only exist once CrossOver is installed.
+pub(super) enum MacRuntime {
+    NoCrossOver,
+    Ready {
+        crossover: crossover::Installed,
+        bottle: bottle::Status,
+    },
+}
+
 /// What the launcher knows about the macOS runtime.
 pub(super) struct Mac {
-    pub crossover: Option<crossover::Installed>,
-    pub bottle: bottle::Status,
+    pub runtime: MacRuntime,
     /// Label and fraction of the running CrossOver or bottle step.
     pub step: Option<(Text, Option<f32>)>,
     /// The default game folder (inside the bottle) was already offered in Game files this run.
@@ -39,19 +47,24 @@ pub(super) enum StepProgress {
 
 impl Mac {
     pub fn inspect() -> Self {
-        let crossover = crossover::detect();
-        let bottle = match (&crossover, Bottle::active()) {
-            (Some(_), Ok(bottle)) => bottle.status(),
-            _ => bottle::Status::Missing,
+        let runtime = match crossover::detect() {
+            None => MacRuntime::NoCrossOver,
+            Some(crossover) => {
+                let bottle = match Bottle::active() {
+                    Ok(bottle) => bottle.status(),
+                    Err(_) => bottle::Status::Missing,
+                };
+                MacRuntime::Ready { crossover, bottle }
+            }
         };
-        Mac { crossover, bottle, step: None, offered_folder: false, found: Vec::new() }
+        Mac { runtime, step: None, offered_folder: false, found: Vec::new() }
     }
 }
 
 impl Controller {
     /// Home's big button while CrossOver or the bottle is missing; `None` once the shared flow takes over.
     pub(super) fn mac_primary(&self) -> Option<Primary> {
-        primary_for(self.mac.crossover.is_some(), self.mac.bottle == bottle::Status::Ready, self.mac_offers().len())
+        primary_for(&self.mac.runtime, self.mac_offers().len())
     }
 
     /// The big button on Home: true when this press went to CrossOver or the bottle.
@@ -67,17 +80,17 @@ impl Controller {
 
     pub(super) fn mac_home(&self) -> MacHome {
         MacHome {
-            crossover: match (&self.mac.crossover, self.busy) {
+            crossover: match (&self.mac.runtime, self.busy) {
                 (_, Some(Busy::CrossOver)) => CrossOverLabel::Working,
-                (Some(_), _) => CrossOverLabel::Ready,
-                (None, _) => CrossOverLabel::Missing,
+                (MacRuntime::Ready { .. }, _) => CrossOverLabel::Ready,
+                (MacRuntime::NoCrossOver, _) => CrossOverLabel::Missing,
             },
-            bottle: match (&self.mac.bottle, self.busy) {
+            bottle: match (&self.mac.runtime, self.busy) {
                 (_, Some(Busy::Bottle)) => BottleLabel::Working,
-                (bottle::Status::Ready, _) if self.settings.adopted_prefix.is_some() => BottleLabel::Adopted,
-                (bottle::Status::Ready, _) => BottleLabel::Ready,
-                (bottle::Status::NeedsRepair(_), _) => BottleLabel::Repair,
-                (bottle::Status::Missing, _) => BottleLabel::Missing,
+                (MacRuntime::Ready { bottle: bottle::Status::Ready, .. }, _) if self.settings.adopted_prefix.is_some() => BottleLabel::Adopted,
+                (MacRuntime::Ready { bottle: bottle::Status::Ready, .. }, _) => BottleLabel::Ready,
+                (MacRuntime::Ready { bottle: bottle::Status::NeedsRepair(_), .. }, _) => BottleLabel::Repair,
+                (MacRuntime::NoCrossOver | MacRuntime::Ready { bottle: bottle::Status::Missing, .. }, _) => BottleLabel::Missing,
             },
         }
     }
@@ -145,7 +158,8 @@ impl Controller {
         if self.busy.is_some() || !self.game_closed() {
             return;
         }
-        let Some(cx) = self.mac.crossover.clone() else { return };
+        let MacRuntime::Ready { crossover, .. } = &self.mac.runtime else { return };
+        let cx = crossover.clone();
         let (generation, events) = self.begin(Busy::Bottle);
         self.mac.step = Some((Text::WorkingBottle, None));
         self.log(Text::BottleCreating);
@@ -180,7 +194,10 @@ impl Controller {
 
     /// Game files with no game yet: offer the bottle's own game folder (`C:\Games\Punishing Gray Raven`) once per run.
     pub(super) fn mac_offer_game_folder(&mut self) {
-        if self.mac.offered_folder || self.settings.selected_game.is_some() || self.mac.bottle != bottle::Status::Ready {
+        if self.mac.offered_folder
+            || self.settings.selected_game.is_some()
+            || !matches!(self.mac.runtime, MacRuntime::Ready { bottle: bottle::Status::Ready, .. })
+        {
             return;
         }
         let Ok(bottle) = Bottle::ascnet() else { return };
@@ -276,12 +293,12 @@ impl Controller {
 
 /// Home's prerequisite button: CrossOver first; then an install already found in an existing prefix is preferred
 /// to creating a bottle; `None` once the shared flow (game, Set up, Play) takes over.
-fn primary_for(crossover: bool, bottle_ready: bool, offers: usize) -> Option<Primary> {
-    match (crossover, bottle_ready, offers) {
-        (false, ..) => Some(Primary::InstallCrossOver),
-        (_, true, _) => None,
-        (_, false, 0) => Some(Primary::CreateBottle),
-        (_, false, _) => Some(Primary::UseFound),
+fn primary_for(runtime: &MacRuntime, offers: usize) -> Option<Primary> {
+    match (runtime, offers) {
+        (MacRuntime::NoCrossOver, _) => Some(Primary::InstallCrossOver),
+        (MacRuntime::Ready { bottle: bottle::Status::Ready, .. }, _) => None,
+        (MacRuntime::Ready { .. }, 0) => Some(Primary::CreateBottle),
+        (MacRuntime::Ready { .. }, _) => Some(Primary::UseFound),
     }
 }
 
@@ -289,14 +306,24 @@ fn primary_for(crossover: bool, bottle_ready: bool, offers: usize) -> Option<Pri
 mod tests {
     use super::*;
 
+    fn fake_crossover() -> crossover::Installed {
+        crossover::Installed {
+            app: PathBuf::from("/Applications/CrossOver.app"),
+            root: PathBuf::from("/Applications/CrossOver.app/Contents/SharedSupport/CrossOver"),
+            version: "26.0.0".to_owned(),
+        }
+    }
+
     #[test]
     fn found_installs_beat_creating_a_bottle() {
-        assert_eq!(primary_for(false, false, 2), Some(Primary::InstallCrossOver));
-        assert_eq!(primary_for(true, false, 0), Some(Primary::CreateBottle));
-        assert_eq!(primary_for(true, false, 1), Some(Primary::UseFound));
-        assert_eq!(primary_for(true, false, 3), Some(Primary::UseFound));
+        let missing_bottle = MacRuntime::Ready { crossover: fake_crossover(), bottle: bottle::Status::Missing };
+        let ready_bottle = MacRuntime::Ready { crossover: fake_crossover(), bottle: bottle::Status::Ready };
+        assert_eq!(primary_for(&MacRuntime::NoCrossOver, 2), Some(Primary::InstallCrossOver));
+        assert_eq!(primary_for(&missing_bottle, 0), Some(Primary::CreateBottle));
+        assert_eq!(primary_for(&missing_bottle, 1), Some(Primary::UseFound));
+        assert_eq!(primary_for(&missing_bottle, 3), Some(Primary::UseFound));
         // adopted or AscNet bottle ready: the shared flow takes over, whatever else was found
-        assert_eq!(primary_for(true, true, 2), None);
+        assert_eq!(primary_for(&ready_bottle, 2), None);
     }
 }
 

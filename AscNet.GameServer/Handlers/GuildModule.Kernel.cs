@@ -466,31 +466,40 @@ internal partial class GuildModule
             lock (Session.GetPlayerOperationLock(participant.Uid))
             {
                 Session? online = participant.Uid == actor.player.PlayerData.Id ? actor : Server.Instance.SessionFromUID(participant.Uid);
-                using TcpClient? offlineClient = online is null ? new TcpClient() : null;
-                Session target = online ?? new Session($"guild-recovery:{participant.Uid}", offlineClient!);
                 Player persistedPlayer = AscNet.Common.Database.Player.TryFromPlayerId(participant.Uid)
                     ?? throw new InvalidDataException("Pending guild participant disappeared");
-                if (online is null) target.player = persistedPlayer;
+                Player targetPlayer = online?.player ?? persistedPlayer;
                 GuildPlayerState persistedState = persistedPlayer.GuildState ?? new();
                 SynchronizeGuildState(actor, participant.Uid, persistedState);
-                target.player.GuildState = BsonSerializer.Deserialize<GuildPlayerState>(persistedState.ToBson());
+                targetPlayer.GuildState = BsonSerializer.Deserialize<GuildPlayerState>(persistedState.ToBson());
                 if (persistedState.AppliedOperationIds.Contains(pending.Id)) continue;
                 List<RewardGrant> grants = participant.Grants.Where(grant => grant.Goods.Any(goods => goods.Count > 0) || grant.Costs.Count > 0)
                     .Select(grant => new RewardGrant(grant.ClaimKey, grant.Goods.Select((goods, index) => new RewardGoodsTable {
                         Id = goods.Id, TemplateId = goods.TemplateId, Count = goods.Count,
                         Params = index < grant.GoodsParams.Count ? grant.GoodsParams[index].ToList() : [] })
                         .Where(goods => goods.Count > 0).ToList(), grant.Costs)).ToList();
-                if (online is null && grants.Count > 0)
+                RewardApplicationResult result;
+                if (grants.Count > 0)
                 {
-                    target.inventory = Inventory.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() ?? throw new InvalidDataException("Pending guild inventory disappeared");
-                    target.character = Character.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() ?? throw new InvalidDataException("Pending guild characters disappeared");
-                    target.stage = Stage.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() ?? throw new InvalidDataException("Pending guild stages disappeared");
+                    using TcpClient? offlineClient = online is null ? new TcpClient() : null;
+                    Session target = online ?? new Session($"guild-recovery:{participant.Uid}", offlineClient!);
+                    if (online is null)
+                    {
+                        Inventory targetInventory = Inventory.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() ?? throw new InvalidDataException("Pending guild inventory disappeared");
+                        Character targetCharacter = Character.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() ?? throw new InvalidDataException("Pending guild characters disappeared");
+                        Stage targetStage = Stage.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() ?? throw new InvalidDataException("Pending guild stages disappeared");
+                        target.Authenticate(persistedPlayer, targetCharacter, targetStage, targetInventory);
+                    }
+                    result = RewardHandler.ApplyRewardsOnceAndPersist(grants, target);
                 }
-                RewardApplicationResult result = grants.Count > 0 ? RewardHandler.ApplyRewardsOnceAndPersist(grants, target) : new();
-                GuildPlayerState previousState = target.player.GuildState;
-                List<int> previousTasks = target.player.MissionProgress.ClaimedTaskIds;
-                List<PlayerMail> previousMails = target.player.Mails;
-                Dictionary<int, int> previousCounters = target.player.MissionProgress.ConditionCounters;
+                else
+                {
+                    result = new();
+                }
+                GuildPlayerState previousState = targetPlayer.GuildState;
+                List<int> previousTasks = targetPlayer.MissionProgress.ClaimedTaskIds;
+                List<PlayerMail> previousMails = targetPlayer.Mails;
+                Dictionary<int, int> previousCounters = targetPlayer.MissionProgress.ConditionCounters;
                 Dictionary<int, int> counters = new(previousCounters);
                 foreach ((int conditionId, int amount) in participant.ConditionCounters)
                     counters[conditionId] = checked(counters.GetValueOrDefault(conditionId) + amount);
@@ -502,23 +511,23 @@ internal partial class GuildModule
                 foreach (GuildRequestReceipt receipt in previousState.RequestReceipts)
                     if (!state.RequestReceipts.Any(value => value.RequestId == receipt.RequestId && value.RequestKey == receipt.RequestKey && value.ResponseName == receipt.ResponseName))
                         state.RequestReceipts.Add(receipt);
-                target.player.GuildState = state;
-                target.player.MissionProgress.ClaimedTaskIds = previousTasks.Concat(participant.ClaimedTasks).Distinct().ToList();
-                target.player.MissionProgress.ConditionCounters = counters;
-                target.player.Mails = previousMails.Concat(participant.Mails
-                    .Where(mail => !previousMails.Any(value => value.Id == mail.Id) && !target.player.MailExpireIds.Contains(mail.Id))
+                targetPlayer.GuildState = state;
+                targetPlayer.MissionProgress.ClaimedTaskIds = previousTasks.Concat(participant.ClaimedTasks).Distinct().ToList();
+                targetPlayer.MissionProgress.ConditionCounters = counters;
+                targetPlayer.Mails = previousMails.Concat(participant.Mails
+                    .Where(mail => !previousMails.Any(value => value.Id == mail.Id) && !targetPlayer.MailExpireIds.Contains(mail.Id))
                     .Select(mail => BsonSerializer.Deserialize<PlayerMail>(mail.ToBson()))).ToList();
-                try { target.player.SaveChecked(); }
+                try { targetPlayer.SaveChecked(); }
                 catch
                 {
-                    target.player.GuildState = previousState;
-                    target.player.MissionProgress.ClaimedTaskIds = previousTasks;
-                    target.player.MissionProgress.ConditionCounters = previousCounters;
-                    target.player.Mails = previousMails;
+                    targetPlayer.GuildState = previousState;
+                    targetPlayer.MissionProgress.ClaimedTaskIds = previousTasks;
+                    targetPlayer.MissionProgress.ConditionCounters = previousCounters;
+                    targetPlayer.Mails = previousMails;
                     throw;
                 }
                 SynchronizeGuildState(actor, participant.Uid, state);
-                if (online is not null) rewards.Add((target, result));
+                if (online is not null) rewards.Add((online, result));
             }
         }
         outcome.Version = current.Version;

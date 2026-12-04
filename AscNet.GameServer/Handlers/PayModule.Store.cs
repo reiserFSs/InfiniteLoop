@@ -253,6 +253,7 @@ internal partial class PayModule
                     if (pass.LastClaimDay >= day) continue;
                     long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                     var rewards = ReadPurchaseRewards(new() { ["RewardGoodsList"] = info!["DailyRewardGoodsList"] }, 1);
+                    AscNet.GameServer.Game.PurchaseCatalog.Localize(info, FreeNotice.RegionOf(session.player));
                     PlayerMail mail = new()
                     {
                         Id = $"purchase-daily:{session.player.PlayerData.Id}:{id}:{day}",

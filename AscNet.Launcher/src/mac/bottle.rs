@@ -59,12 +59,24 @@ const PGR_DWORDS: [(&str, u32); 7] = [
     ("UnitySelectMonitor_h17969598", 0),
 ];
 
+/// A CrossOver bottle owned and managed by AscNet (may be created, repaired, and deleted).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bottle {
+pub struct ManagedBottle {
     dir: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bottle {
+    Managed(ManagedBottle),
     /// A prefix that already existed (CrossOver bottle or Wine/wrapper prefix) and was chosen by the player: it is
     /// used as is, never created, repaired or reconfigured.
-    adopted: bool,
+    Adopted(PathBuf),
+}
+
+impl From<ManagedBottle> for Bottle {
+    fn from(bottle: ManagedBottle) -> Self {
+        Bottle::Managed(bottle)
+    }
 }
 
 /// The adopted prefix of this run, set by the controller from its settings.
@@ -95,9 +107,9 @@ impl std::fmt::Display for Problem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
-    /// No bottle yet: run [`Bottle::ensure`].
+    /// No bottle yet: run [`ManagedBottle::ensure`].
     Missing,
-    /// Run [`Bottle::ensure`] again; it redoes exactly these.
+    /// Run [`ManagedBottle::ensure`] again; it redoes exactly these.
     NeedsRepair(Vec<Problem>),
     Ready,
 }
@@ -126,7 +138,7 @@ struct Setup {
 impl Bottle {
     /// `~/Library/Application Support/CrossOver/Bottles/AscNet`. For testing, `ASCNET_BOTTLE=AscNet-test-<n>`
     /// selects a throwaway bottle instead (any other value is ignored, so a real bottle can never be redirected).
-    pub fn ascnet() -> Result<Bottle> {
+    pub fn ascnet() -> Result<ManagedBottle> {
         match std::env::var("ASCNET_BOTTLE") {
             Ok(name) if name.starts_with("AscNet-test-") => Bottle::named(&name),
             _ => Bottle::named(NAME),
@@ -136,8 +148,8 @@ impl Bottle {
     /// The adopted prefix when the player chose one, else [`Bottle::ascnet`].
     pub fn active() -> Result<Bottle> {
         match ADOPTED.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            Some(dir) => Ok(Bottle::adopted(dir)),
-            None => Bottle::ascnet(),
+            Some(dir) => Ok(Bottle::Adopted(dir)),
+            None => Ok(Bottle::Managed(Bottle::ascnet()?)),
         }
     }
 
@@ -147,24 +159,100 @@ impl Bottle {
     }
 
     pub fn adopted(dir: PathBuf) -> Bottle {
-        Bottle { dir, adopted: true }
+        Bottle::Adopted(dir)
     }
 
     pub fn is_adopted(&self) -> bool {
-        self.adopted
+        matches!(self, Bottle::Adopted(_))
     }
 
-    pub fn named(name: &str) -> Result<Bottle> {
+    pub fn named(name: &str) -> Result<ManagedBottle> {
         ensure!(!name.is_empty() && !name.contains(['/', '\\']), "bad bottle name {name:?}");
         let home = std::env::var_os("HOME").context("HOME is not set")?;
-        Ok(Bottle { dir: Path::new(&home).join("Library/Application Support/CrossOver/Bottles").join(name), adopted: false })
+        Ok(ManagedBottle { dir: Path::new(&home).join("Library/Application Support/CrossOver/Bottles").join(name) })
     }
 
+    pub fn name(&self) -> &str {
+        self.dir().file_name().and_then(|n| n.to_str()).unwrap_or(NAME)
+    }
+
+    /// The bottle folder (`WINEPREFIX`).
+    pub fn dir(&self) -> &Path {
+        match self {
+            Bottle::Managed(b) => &b.dir,
+            Bottle::Adopted(dir) => dir,
+        }
+    }
+
+    pub fn drive_c(&self) -> PathBuf {
+        self.dir().join("drive_c")
+    }
+
+    /// Where the pinned client lives: `C:\Games\Punishing Gray Raven` (for `download` and `install.rs`).
+    pub fn game_dir(&self) -> PathBuf {
+        self.drive_c().join("Games/Punishing Gray Raven")
+    }
+
+    /// GStreamer's plugin cache. An adopted prefix is not written to, so its cache lives in the user's caches folder.
+    pub fn gst_registry(&self) -> PathBuf {
+        match (self, std::env::var_os("HOME")) {
+            (Bottle::Adopted(_), Some(home)) => Path::new(&home).join("Library/Caches/AscNet Launcher/gstreamer-registry.bin"),
+            _ => self.dir().join("ascnet-gstreamer-registry.bin"),
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        match self {
+            Bottle::Adopted(dir) => {
+                if dir.join("system.reg").is_file() { Status::Ready } else { Status::Missing }
+            }
+            Bottle::Managed(b) => b.status(),
+        }
+    }
+
+    /// `C:\…` (or `Z:\…`) for a macOS path, through the bottle's `dosdevices` drives (longest matching target wins).
+    pub fn to_windows(&self, mac: &Path) -> Option<String> {
+        let mac = canonical(mac);
+        let best = self
+            .drives()
+            .into_iter()
+            .filter_map(|(letter, target)| mac.strip_prefix(&target).ok().map(|rest| (target.as_os_str().len(), letter, rest.to_path_buf())))
+            .max_by_key(|(len, ..)| *len)?;
+        let rest: Vec<_> = best.2.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        Some(format!("{}:\\{}", best.1.to_ascii_uppercase(), rest.join("\\")))
+    }
+
+    /// The macOS path for a Windows path such as `C:\Games\PGR\PGR.exe`.
+    pub fn to_mac(&self, windows: &str) -> Option<PathBuf> {
+        let (letter, rest) = windows.split_once(':')?;
+        let letter = letter.to_ascii_lowercase();
+        let root = self.drives().into_iter().find(|(l, _)| *l == letter)?.1;
+        let mut path = root;
+        for part in rest.split(['\\', '/']).filter(|p| !p.is_empty()) {
+            path.push(part);
+        }
+        Some(path)
+    }
+
+    /// `(letter, canonical macOS target)` for each `dosdevices/<letter>:` symlink.
+    pub(super) fn drives(&self) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = fs::read_dir(self.dir().join("dosdevices")) else { return Vec::new() };
+        entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let letter = name.strip_suffix(':').filter(|l| l.len() == 1)?.to_ascii_lowercase();
+                Some((letter, e.path().canonicalize().ok()?))
+            })
+            .collect()
+    }
+}
+
+impl ManagedBottle {
     pub fn name(&self) -> &str {
         self.dir.file_name().and_then(|n| n.to_str()).unwrap_or(NAME)
     }
 
-    /// The bottle folder (`WINEPREFIX`).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -178,18 +266,11 @@ impl Bottle {
         self.drive_c().join("Games/Punishing Gray Raven")
     }
 
-    /// GStreamer's plugin cache. An adopted prefix is not written to, so its cache lives in the user's caches folder.
-    pub fn gst_registry(&self) -> PathBuf {
-        match (self.adopted, std::env::var_os("HOME")) {
-            (true, Some(home)) => Path::new(&home).join("Library/Caches/AscNet Launcher/gstreamer-registry.bin"),
-            _ => self.dir.join("ascnet-gstreamer-registry.bin"),
-        }
+    pub fn as_bottle(&self) -> Bottle {
+        Bottle::Managed(self.clone())
     }
 
     pub fn status(&self) -> Status {
-        if self.adopted {
-            return if self.dir.join("system.reg").is_file() { Status::Ready } else { Status::Missing };
-        }
         if !self.dir.join("cxbottle.conf").is_file() || !self.dir.join("system.reg").is_file() {
             return Status::Missing;
         }
@@ -222,11 +303,11 @@ impl Bottle {
         fs::read(self.dir.join(SETUP_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    /// Creates the bottle if needed and redoes whatever [`Bottle::status`] reports. Idempotent. Blocking; ends with
+    /// Creates the bottle if needed and redoes whatever [`ManagedBottle::status`] reports. Idempotent. Blocking; ends with
     /// `Err(Cancelled)` when `cancel` is raised. Must not run while the game is.
     pub fn ensure(&self, cx: &Installed, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
         let mut report = |step, done, total| progress(Progress { step, done, total });
-        ensure!(!self.adopted, "{} is an existing prefix; AscNet does not create or repair it", self.dir.display());
+        let bottle = self.as_bottle();
         let stop = || if cancel.load(SeqCst) { Err(anyhow::Error::from(Cancelled)) } else { Ok(()) };
         if self.status() == Status::Missing {
             report(Step::Creating, 0, 0);
@@ -239,7 +320,7 @@ impl Bottle {
                 .output()
                 .context("running cxbottle")?;
             ensure!(out.status.success(), "cxbottle --create failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-            wine::run(cx, self, &["wineboot", "-u"]).context("initialising the bottle")?;
+            wine::run(cx, &bottle, &["wineboot", "-u"]).context("initialising the bottle")?;
         }
         stop()?;
         let Status::NeedsRepair(problems) = self.status() else { return Ok(()) };
@@ -253,22 +334,22 @@ impl Bottle {
             }
             if problems.contains(&Problem::VcRuntime) {
                 report(Step::VcRuntime, 0, 0);
-                self.install_vcrun(cx, &scratch, cancel, &mut |d, t| report(Step::VcRuntime, d, t))?;
+                self.install_vcrun(cx, &bottle, &scratch, cancel, &mut |d, t| report(Step::VcRuntime, d, t))?;
                 stop()?;
             }
             if problems.contains(&Problem::D3dCompiler) {
                 // The bottle lost a builtin; `wineboot -u` restores it from CrossOver's Wine.
-                wine::run(cx, self, &["wineboot", "-u"])?;
+                wine::run(cx, &bottle, &["wineboot", "-u"])?;
             }
             if problems.contains(&Problem::RetinaMode) || problems.contains(&Problem::WindowSettings) {
                 report(Step::Settings, 0, 0);
-                self.apply_settings(cx)?;
+                self.apply_settings(cx, &bottle)?;
             }
             Ok(())
         })();
         let _ = fs::remove_dir_all(&scratch);
         // Registry hives are written when wineserver exits.
-        let _ = wine::stop(cx, self);
+        let _ = wine::stop(cx, &bottle);
         result?;
         match self.status() {
             Status::Ready => Ok(()),
@@ -291,24 +372,24 @@ impl Bottle {
         Ok(())
     }
 
-    fn install_vcrun(&self, cx: &Installed, scratch: &Path, cancel: &AtomicBool, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
+    fn install_vcrun(&self, cx: &Installed, bottle: &Bottle, scratch: &Path, cancel: &AtomicBool, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<()> {
         let exe = scratch.join("vc_redist.x64.exe");
         let (url, sha) = crossover::download(VC_REDIST_URL, &exe, cancel, on_bytes)?;
         // Microsoft's CDN path is `…/<GUID>/<SHA-256 in upper case>/VC_redist.x64.exe`.
         ensure!(url.starts_with("https://download.visualstudio.microsoft.com/"), "unexpected redistributable host {url}");
         let pinned = url.rsplit('/').nth(1).unwrap_or_default().to_ascii_lowercase();
         ensure!(pinned.len() == 64 && pinned == sha, "the Visual C++ redistributable does not match the hash in its URL ({sha})");
-        let status = wine::command(cx, self).arg(&exe).args(["/install", "/quiet", "/norestart"]).status().context("running the Visual C++ installer")?;
+        let status = wine::command(cx, bottle).arg(&exe).args(["/install", "/quiet", "/norestart"]).status().context("running the Visual C++ installer")?;
         // 3010 = success, restart suggested.
         ensure!(matches!(status.code(), Some(0 | 3010)), "the Visual C++ installer failed ({status})");
         Ok(())
     }
 
-    fn apply_settings(&self, cx: &Installed) -> Result<()> {
-        wine::reg_add(cx, self, MAC_DRIVER, "RetinaMode", "REG_SZ", "N")?;
+    fn apply_settings(&self, cx: &Installed, bottle: &Bottle) -> Result<()> {
+        wine::reg_add(cx, bottle, MAC_DRIVER, "RetinaMode", "REG_SZ", "N")?;
         if !self.setup().window_settings {
             for (key, value) in PGR_DWORDS {
-                wine::reg_add(cx, self, PGR_PREFS, key, "REG_DWORD", &value.to_string())?;
+                wine::reg_add(cx, bottle, PGR_PREFS, key, "REG_DWORD", &value.to_string())?;
             }
             fs::write(self.dir.join(SETUP_FILE), serde_json::to_vec(&Setup { window_settings: true })?)?;
         }
@@ -317,47 +398,10 @@ impl Bottle {
 
     /// Deletes the bottle (`cxbottle --delete --force`).
     pub fn delete(&self, cx: &Installed) -> Result<()> {
-        let _ = wine::stop(cx, self);
+        let _ = wine::stop(cx, &self.as_bottle());
         let out = Command::new(cx.bin("cxbottle")).args(["--bottle", self.name(), "--delete", "--force"]).output().context("running cxbottle")?;
         ensure!(out.status.success(), "cxbottle --delete failed: {}", String::from_utf8_lossy(&out.stderr).trim());
         Ok(())
-    }
-
-    /// `C:\…` (or `Z:\…`) for a macOS path, through the bottle's `dosdevices` drives (longest matching target wins).
-    pub fn to_windows(&self, mac: &Path) -> Option<String> {
-        let mac = canonical(mac);
-        let best = self
-            .drives()
-            .into_iter()
-            .filter_map(|(letter, target)| mac.strip_prefix(&target).ok().map(|rest| (target.as_os_str().len(), letter, rest.to_path_buf())))
-            .max_by_key(|(len, ..)| *len)?;
-        let rest: Vec<_> = best.2.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        Some(format!("{}:\\{}", best.1.to_ascii_uppercase(), rest.join("\\")))
-    }
-
-    /// The macOS path for a Windows path such as `C:\Games\PGR\PGR.exe`.
-    pub fn to_mac(&self, windows: &str) -> Option<PathBuf> {
-        let (letter, rest) = windows.split_once(':')?;
-        let letter = letter.to_ascii_lowercase();
-        let root = self.drives().into_iter().find(|(l, _)| *l == letter)?.1;
-        let mut path = root;
-        for part in rest.split(['\\', '/']).filter(|p| !p.is_empty()) {
-            path.push(part);
-        }
-        Some(path)
-    }
-
-    /// `(letter, canonical macOS target)` for each `dosdevices/<letter>:` symlink.
-    pub(super) fn drives(&self) -> Vec<(String, PathBuf)> {
-        let Ok(entries) = fs::read_dir(self.dir.join("dosdevices")) else { return Vec::new() };
-        entries
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let letter = name.strip_suffix(':').filter(|l| l.len() == 1)?.to_ascii_lowercase();
-                Some((letter, e.path().canonicalize().ok()?))
-            })
-            .collect()
     }
 }
 
@@ -402,9 +446,10 @@ impl Bottle {
     /// ignored. With several real folders, the user `user.reg` names decides (the `AppData` shell folder, then
     /// `USERNAME` in `Volatile Environment`); if that names none of them the error asks the player to sort it out.
     pub fn local_low(&self) -> Result<PathBuf> {
-        let users = fs::canonicalize(&self.dir).with_context(|| format!("resolve {}", self.dir.display()))?.join("drive_c/users");
+        let dir = self.dir();
+        let users = fs::canonicalize(dir).with_context(|| format!("resolve {}", dir.display()))?.join("drive_c/users");
         let mut real = Vec::new();
-        for entry in fs::read_dir(&users).with_context(|| format!("The Wine prefix {} has no drive_c/users folder", self.dir.display()))? {
+        for entry in fs::read_dir(&users).with_context(|| format!("The Wine prefix {} has no drive_c/users folder", dir.display()))? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else { continue };
             if entry.file_type()?.is_dir() && !name.eq_ignore_ascii_case("Public") {
@@ -412,10 +457,10 @@ impl Bottle {
             }
         }
         let user = match real.as_slice() {
-            [] => bail!("The Wine prefix {} has no user profile under drive_c/users; start the game once so Wine creates it", self.dir.display()),
+            [] => bail!("The Wine prefix {} has no user profile under drive_c/users; start the game once so Wine creates it", dir.display()),
             [only] => only.clone(),
             _ => {
-                let reg = fs::read_to_string(self.dir.join("user.reg")).unwrap_or_default();
+                let reg = fs::read_to_string(dir.join("user.reg")).unwrap_or_default();
                 let shell = reg_value(&reg, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders", "AppData").unwrap_or_default();
                 let shell = shell.trim_matches('"').replace(r"\\", r"\");
                 let mut parts = shell.split('\\');
@@ -423,7 +468,7 @@ impl Bottle {
                 let from_env = reg_value(&reg, "Volatile Environment", "USERNAME").map(|v| v.trim_matches('"').to_owned());
                 [from_shell, from_env].into_iter().flatten()
                     .find_map(|named| real.iter().find(|r| r.eq_ignore_ascii_case(&named)).cloned())
-                    .with_context(|| format!("The Wine prefix {} has several user profiles ({}) and user.reg does not say which one the game uses; remove the unused ones", self.dir.display(), real.join(", ")))?
+                    .with_context(|| format!("The Wine prefix {} has several user profiles ({}) and user.reg does not say which one the game uses; remove the unused ones", dir.display(), real.join(", ")))?
             }
         };
         Ok(users.join(user).join("AppData/LocalLow"))
@@ -488,13 +533,13 @@ mod tests {
     #[test]
     fn maps_paths_through_dosdevices() {
         let tmp = std::env::temp_dir().join(format!("ascnet-bottle-map-{}", uuid::Uuid::new_v4()));
-        let b = Bottle { dir: tmp.join("B"), adopted: false };
-        fs::create_dir_all(b.dir.join("dosdevices")).unwrap();
+        let b = Bottle::Managed(ManagedBottle { dir: tmp.join("B") });
+        fs::create_dir_all(b.dir().join("dosdevices")).unwrap();
         fs::create_dir_all(b.drive_c().join("Games/PGR")).unwrap();
         fs::create_dir_all(tmp.join("extern")).unwrap();
-        std::os::unix::fs::symlink("../drive_c", b.dir.join("dosdevices/c:")).unwrap();
-        std::os::unix::fs::symlink("/", b.dir.join("dosdevices/z:")).unwrap();
-        std::os::unix::fs::symlink(tmp.join("extern"), b.dir.join("dosdevices/d:")).unwrap();
+        std::os::unix::fs::symlink("../drive_c", b.dir().join("dosdevices/c:")).unwrap();
+        std::os::unix::fs::symlink("/", b.dir().join("dosdevices/z:")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("extern"), b.dir().join("dosdevices/d:")).unwrap();
         assert_eq!(b.to_windows(&b.drive_c().join("Games/PGR/PGR.exe")).unwrap(), r"C:\Games\PGR\PGR.exe");
         assert_eq!(b.to_windows(&tmp.join("extern/x/y.bin")).unwrap(), r"D:\x\y.bin");
         assert!(b.to_windows(Path::new("/usr/bin/true")).unwrap().starts_with(r"Z:\usr"));
@@ -516,22 +561,23 @@ mod tests {
     #[ignore]
     fn throwaway_bottle_end_to_end() {
         let cx = crossover::detect().expect("CrossOver is not installed");
-        let bottle = Bottle::named(&format!("AscNet-test-{}", std::process::id())).unwrap();
+        let managed = Bottle::named(&format!("AscNet-test-{}", std::process::id())).unwrap();
+        let bottle = managed.as_bottle();
         let cancel = AtomicBool::new(false);
-        let guard = scopeguard(&cx, &bottle);
-        assert_eq!(bottle.status(), Status::Missing);
-        bottle.ensure(&cx, &cancel, &mut |p| eprintln!("{p:?}")).unwrap();
-        assert_eq!(bottle.status(), Status::Ready);
-        let before = fs::metadata(bottle.dir().join("user.reg")).unwrap().modified().unwrap();
-        bottle.ensure(&cx, &cancel, &mut |p| panic!("second ensure redid {p:?}")).unwrap();
-        assert_eq!(fs::metadata(bottle.dir().join("user.reg")).unwrap().modified().unwrap(), before);
+        let guard = scopeguard(&cx, &managed);
+        assert_eq!(managed.status(), Status::Missing);
+        managed.ensure(&cx, &cancel, &mut |p| eprintln!("{p:?}")).unwrap();
+        assert_eq!(managed.status(), Status::Ready);
+        let before = fs::metadata(managed.dir().join("user.reg")).unwrap().modified().unwrap();
+        managed.ensure(&cx, &cancel, &mut |p| panic!("second ensure redid {p:?}")).unwrap();
+        assert_eq!(fs::metadata(managed.dir().join("user.reg")).unwrap().modified().unwrap(), before);
         // Repair: undo Retina mode, remove a font.
         wine::reg_add(&cx, &bottle, MAC_DRIVER, "RetinaMode", "REG_SZ", "Y").unwrap();
         wine::stop(&cx, &bottle).unwrap();
-        fs::remove_file(bottle.drive_c().join("windows/Fonts/arial.ttf")).unwrap();
-        assert_eq!(bottle.status(), Status::NeedsRepair(vec![Problem::Fonts, Problem::RetinaMode]));
-        bottle.ensure(&cx, &cancel, &mut |p| eprintln!("repair {p:?}")).unwrap();
-        assert_eq!(bottle.status(), Status::Ready);
+        fs::remove_file(managed.drive_c().join("windows/Fonts/arial.ttf")).unwrap();
+        assert_eq!(managed.status(), Status::NeedsRepair(vec![Problem::Fonts, Problem::RetinaMode]));
+        managed.ensure(&cx, &cancel, &mut |p| eprintln!("repair {p:?}")).unwrap();
+        assert_eq!(managed.status(), Status::Ready);
 
         let out = wine::run_in_game_env(&cx, &bottle, Path::new("/tmp"), "cmd", &["/c", "ver"], wine::DEFAULT_PATCH_ORIGIN).unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -539,11 +585,11 @@ mod tests {
         assert!(out.status.success() && text.contains("Microsoft Windows"), "{text}");
 
         // Track a long-running "game": ping.exe copied to PGR.exe.
-        let dir = bottle.game_dir();
+        let dir = managed.game_dir();
         fs::create_dir_all(&dir).unwrap();
-        fs::copy(bottle.drive_c().join("windows/system32/ping.exe"), dir.join("PGR.exe")).unwrap_or_else(|e| panic!("no ping.exe: {e}"));
+        fs::copy(managed.drive_c().join("windows/system32/ping.exe"), dir.join("PGR.exe")).unwrap_or_else(|e| panic!("no ping.exe: {e}"));
         assert!(!wine::game_running().unwrap(), "a real PGR.exe is running; refusing to test");
-        let log = bottle.dir().join("ascnet-test.log");
+        let log = managed.dir().join("ascnet-test.log");
         let mut game = wine::launch(&cx, &bottle, &dir, "PGR.exe", &["-n".into(), "8".into(), "127.0.0.1".into()], "http://127.0.0.1:8080", &log).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(4));
         assert!(game.exited().unwrap().is_none());
@@ -554,10 +600,10 @@ mod tests {
         eprintln!("game log: {}", fs::read_to_string(&log).unwrap());
         assert_eq!(bottle.to_windows(&dir.join("PGR.exe")).unwrap(), r"C:\Games\Punishing Gray Raven\PGR.exe");
         drop(guard);
-        assert!(!bottle.dir().exists());
+        assert!(!managed.dir().exists());
     }
 
-    struct Cleanup(Installed, Bottle);
+    struct Cleanup(Installed, ManagedBottle);
     impl Drop for Cleanup {
         fn drop(&mut self) {
             if self.1.dir().exists() {
@@ -565,7 +611,7 @@ mod tests {
             }
         }
     }
-    fn scopeguard(cx: &Installed, b: &Bottle) -> Cleanup {
+    fn scopeguard(cx: &Installed, b: &ManagedBottle) -> Cleanup {
         Cleanup(cx.clone(), b.clone())
     }
 }

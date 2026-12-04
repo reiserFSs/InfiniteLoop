@@ -547,30 +547,68 @@ pub struct View {
 
 // ----- the controller -----------------------------------------------------------------------
 
+enum ServiceState {
+    Stopped,
+    Running { runtime: LocalRuntime, status: ServerStatus },
+    /// Local server and MongoDB are shutting down after the game exited.
+    Stopping { close_when_stopped: bool },
+}
+
+impl ServiceState {
+    fn is_running(&self) -> bool {
+        matches!(self, ServiceState::Running { .. })
+    }
+    fn is_stopping(&self) -> bool {
+        matches!(self, ServiceState::Stopping { .. })
+    }
+    fn phase(&self) -> local::ServicePhase {
+        match self {
+            ServiceState::Stopped => local::ServicePhase::Stopped,
+            ServiceState::Running { .. } => local::ServicePhase::Running,
+            ServiceState::Stopping { .. } => local::ServicePhase::Stopping,
+        }
+    }
+}
+
+enum UpdateCheck {
+    Unchecked,
+    Current,
+    Available,
+    Failed(#[allow(dead_code)] String),
+}
+
+struct ReadyInstall<'a> {
+    build: &'a LocalBuild,
+    package: &'a PatchPackage,
+    #[allow(dead_code)]
+    patch: &'a PatchState,
+}
+
+enum BgmState {
+    Muted,
+    WaitingForGameExit,
+    Playing(Music),
+    Unavailable,
+}
+
 pub struct Controller {
     config: DistributorConfig,
     settings: Settings,
     build: Option<LocalBuild>,
     package: Option<PatchPackage>,
-    runtime: Option<LocalRuntime>,
     patch: Option<PatchState>,
-    server: Option<ServerStatus>,
-    update_available: Option<bool>,
+    service: ServiceState,
+    update_check: UpdateCheck,
     /// `Some(true)` official build, `Some(false)` unofficial, `None` unknown (offline, no manifest): nothing is shown.
     official_build: Option<bool>,
-    update_error: Option<String>,
     busy: Option<Busy>,
-    /// Local server and MongoDB are shutting down after the game exited.
-    stopping: bool,
     generation: u64,
     tx: Sender<Event>,
     rx: Receiver<Event>,
-    music: Option<Music>,
+    bgm: BgmState,
     music_path: PathBuf,
     /// PGR.exe was running at the last game-watch tick; background music stays stopped meanwhile.
     game_running: bool,
-    /// The user asked to close while shutdown was already running.
-    close_when_stopped: bool,
     log: VecDeque<(String, Text)>,
     files: Files,
     patch_sync: Option<PatchSync>,
@@ -616,26 +654,23 @@ impl Controller {
         let music_path = exe_dir.join("background.wav");
         let (tx, rx) = mpsc::channel();
         let region = settings.region.unwrap_or_else(default_region);
+        let initial_bgm = if settings.music_muted { BgmState::Muted } else { BgmState::Unavailable };
         let mut controller = Self {
             config,
             settings,
             build: None,
             package: None,
-            runtime: None,
             patch: None,
-            server: None,
-            update_available: None,
+            service: ServiceState::Stopped,
+            update_check: UpdateCheck::Unchecked,
             official_build: None,
-            update_error: None,
             busy: None,
-            stopping: false,
             generation: 0,
             tx,
             rx,
-            music: None,
+            bgm: initial_bgm,
             music_path,
             game_running: false,
-            close_when_stopped: false,
             log: VecDeque::new(),
             files: Files::new(region),
             patch_sync: None,
@@ -651,8 +686,9 @@ impl Controller {
         if found_steam {
             controller.log(Text::GameFoundSteam);
         }
-        if !controller.settings.music_muted {
+        if !matches!(controller.bgm, BgmState::Muted) {
             if let Err(error) = controller.start_music() {
+                controller.bgm = BgmState::Unavailable;
                 eprintln!("could not start background music: {error:#}");
                 let _ = local::launcher_log(&format!("Background music unavailable: {error:#}"));
                 controller.log(Text::MusicUnavailable);
@@ -722,7 +758,7 @@ impl Controller {
         let was_running = self.game_running;
         self.game_running = running;
         if running {
-            if let Some(music) = &self.music {
+            if let BgmState::Playing(music) = &self.bgm {
                 music.set_paused(true);
                 let _ = local::launcher_log("Game started; background music paused");
             }
@@ -731,18 +767,21 @@ impl Controller {
         if local::game_exit_stops_services(was_running, running) {
             self.stop_services_after_game();
         }
-        if let Some(music) = &self.music {
-            music.set_paused(false);
-            let _ = local::launcher_log("Game closed; background music resumed");
-        } else if !self.settings.music_muted {
-            match self.start_music() {
+        match &self.bgm {
+            BgmState::Playing(music) => {
+                music.set_paused(false);
+                let _ = local::launcher_log("Game closed; background music resumed");
+            }
+            BgmState::WaitingForGameExit | BgmState::Unavailable => match self.start_music() {
                 Ok(()) => {
                     let _ = local::launcher_log("Game closed; background music started");
                 }
                 Err(e) => {
+                    self.bgm = BgmState::Unavailable;
                     let _ = local::launcher_log(&format!("Background music unavailable after the game closed: {e:#}"));
                 }
-            }
+            },
+            BgmState::Muted => {}
         }
     }
 
@@ -750,7 +789,7 @@ impl Controller {
 
     /// The big button on Home.
     pub fn primary(&mut self) {
-        if self.dialog.is_some() || self.busy.is_some() || self.runtime.is_some() || self.stopping {
+        if self.dialog.is_some() || self.busy.is_some() || self.services() {
             return;
         }
         #[cfg(target_os = "macos")]
@@ -761,11 +800,7 @@ impl Controller {
         }
         if self.settings.selected_game.is_none() {
             self.open_files();
-        } else if self.update_available == Some(true)
-            || self.build.is_none()
-            || self.package.is_none()
-            || !matches!(self.patch, Some(PatchState::Current))
-        {
+        } else if matches!(self.update_check, UpdateCheck::Available) || self.ready_install().is_none() {
             self.request_setup();
         } else if self.commit_game() {
             self.start_play();
@@ -806,10 +841,12 @@ impl Controller {
         if matches!(self.dialog, Some(Dialog::ConfirmClose { .. })) {
             return;
         }
-        match local::close_request(self.busy.is_some(), self.stopping, self.runtime.is_some()) {
+        match local::close_request(self.busy.is_some(), self.service.phase()) {
             local::CloseRequest::Wait => self.dialog = Some(Dialog::Problem(Problem::Busy, String::new())),
             local::CloseRequest::AfterStop => {
-                self.close_when_stopped = true;
+                if let ServiceState::Stopping { close_when_stopped } = &mut self.service {
+                    *close_when_stopped = true;
+                }
                 self.log(Text::ClosingAfterStop);
             }
             local::CloseRequest::StopServices => match install::game_running() {
@@ -845,29 +882,36 @@ impl Controller {
     }
 
     fn close_stopping_services(&mut self) {
-        if self.stopping {
-            self.close_when_stopped = true;
-            self.log(Text::ClosingAfterStop);
-            return;
+        match std::mem::replace(&mut self.service, ServiceState::Stopped) {
+            ServiceState::Stopping { .. } => {
+                self.service = ServiceState::Stopping { close_when_stopped: true };
+                self.log(Text::ClosingAfterStop);
+            }
+            ServiceState::Running { mut runtime, status } => {
+                if let Err(e) = runtime.stop() {
+                    self.service = ServiceState::Running { runtime, status };
+                    self.problem(Problem::Stop, &e);
+                    return;
+                }
+                self.quit = true;
+            }
+            ServiceState::Stopped => {
+                self.quit = true;
+            }
         }
-        let mut owned_runtime = self.runtime.take();
-        let stop_error = owned_runtime.as_mut().and_then(|runtime| runtime.stop().err());
-        if let Some(e) = stop_error {
-            self.runtime = owned_runtime;
-            self.problem(Problem::Stop, &e);
-            return;
-        }
-        self.quit = true;
     }
 
     fn stop_services_after_game(&mut self) {
         // The confirmation is open: it owns the decision, and taking the runtime now would
         // let the window close while `stop()` still owns the kill-on-close job.
-        if matches!(self.dialog, Some(Dialog::ConfirmClose { .. })) || self.stopping {
+        if matches!(self.dialog, Some(Dialog::ConfirmClose { .. })) || !self.service.is_running() {
             return;
         }
-        let Some(mut runtime) = self.runtime.take() else { return };
-        self.stopping = true;
+        let ServiceState::Running { mut runtime, .. } =
+            std::mem::replace(&mut self.service, ServiceState::Stopping { close_when_stopped: false })
+        else {
+            return;
+        };
         let events = self.tx.clone();
         self.log(Text::ServicesStopping);
         thread::spawn(move || {
@@ -877,8 +921,13 @@ impl Controller {
     }
 
     fn finish_services_stopped(&mut self, result: Result<()>) {
-        self.stopping = false;
-        let close_when_stopped = std::mem::take(&mut self.close_when_stopped);
+        let close_when_stopped = match std::mem::replace(&mut self.service, ServiceState::Stopped) {
+            ServiceState::Stopping { close_when_stopped } => close_when_stopped,
+            other => {
+                self.service = other;
+                false
+            }
+        };
         match result {
             Ok(()) => self.log(Text::ServicesStopped),
             Err(error) => {
@@ -934,16 +983,14 @@ impl Controller {
             return;
         }
         let muted = !on;
-        let change = if muted {
-            self.music.take();
-            Ok(())
-        } else if self.music.is_none() && !self.game_running {
+        if muted {
+            self.bgm = BgmState::Muted;
+        } else if matches!(self.bgm, BgmState::Playing(_)) {
+            // Already playing (or paused while PGR runs).
+        } else if self.game_running {
             // While PGR runs the setting is saved only; `tick` starts it when the game exits.
-            self.start_music()
-        } else {
-            Ok(())
-        };
-        if change.is_err() {
+            self.bgm = BgmState::WaitingForGameExit;
+        } else if self.start_music().is_err() {
             self.log(Text::MusicChangeFailed);
             return;
         }
@@ -958,7 +1005,7 @@ impl Controller {
     }
 
     fn start_music(&mut self) -> Result<()> {
-        self.music = Some(Music::start(&self.music_path)?);
+        self.bgm = BgmState::Playing(Music::start(&self.music_path)?);
         Ok(())
     }
 
@@ -988,7 +1035,7 @@ impl Controller {
         if self.dialog.is_some() {
             return;
         }
-        if self.busy.is_some() || self.stopping {
+        if self.busy.is_some() || self.service.is_stopping() {
             self.mods_status = Some(Text::ModsChangeFailed("Wait for the current launcher operation".to_owned()));
             return;
         }
@@ -1021,7 +1068,7 @@ impl Controller {
             self.start_refresh(true, false);
             return;
         }
-        if self.busy.is_some() || self.runtime.is_some() || self.stopping {
+        if self.busy.is_some() || self.services() {
             return;
         }
         let repository = self.config.repository_url.clone();
@@ -1093,7 +1140,7 @@ impl Controller {
         if !self.game_closed() {
             return;
         }
-        if self.busy.is_some() || self.runtime.is_some() || self.stopping {
+        if self.busy.is_some() || self.services() {
             return;
         }
         let Some(game) = self.settings.selected_game.clone() else {
@@ -1130,7 +1177,7 @@ impl Controller {
         if !self.game_closed() {
             return;
         }
-        if self.busy.is_some() || self.stopping {
+        if self.busy.is_some() || self.service.is_stopping() {
             return;
         }
         let Some(game) = self.settings.selected_game.clone() else {
@@ -1160,13 +1207,16 @@ impl Controller {
         if self.busy.is_some() {
             return;
         }
-        if let Err(block) = self.can_play() {
-            self.dialog = Some(Dialog::Problem(Problem::Blocked(block), block.to_string()));
-            return;
-        }
-        let game = self.settings.selected_game.clone().unwrap();
-        let build = self.build.clone().unwrap();
-        let package = self.package.clone().unwrap();
+        let (game, ready) = match self.can_play() {
+            Ok(ok) => ok,
+            Err(block) => {
+                self.dialog = Some(Dialog::Problem(Problem::Blocked(block), block.to_string()));
+                return;
+            }
+        };
+        let game = game.to_path_buf();
+        let build = ready.build.clone();
+        let package = ready.package.clone();
         let settings = self.settings.clone();
         let (generation, events) = self.begin(Busy::Play);
         let cancel = self.begin_patch_sync();
@@ -1239,7 +1289,7 @@ impl Controller {
             Ok(WorkResult::LauncherChecked(official, result)) => {
                 self.official_build = official;
                 let message = match result {
-                    Ok(Some(staged)) if self.runtime.is_none() => {
+                    Ok(Some(staged)) if !self.service.is_running() => {
                         match install::game_running().and_then(|running| {
                             anyhow::ensure!(!running, "PGR is running; launcher update deferred");
                             updater::launch_update(staged)
@@ -1299,31 +1349,26 @@ impl Controller {
                         notes.push(Text::FpsMigrationFailed);
                     }
                 }
-                match update {
-                    Ok(value) => {
-                        self.update_available = value;
-                        self.update_error = None;
-                    }
-                    Err(e) => {
-                        self.update_available = None;
-                        self.update_error = Some(local::summarized_error("check for source updates", &e));
-                    }
-                }
-                automatic_prepare = automatic && self.update_available == Some(true) && self.can_play().is_ok();
+                self.update_check = match update {
+                    Ok(Some(true)) => UpdateCheck::Available,
+                    Ok(Some(false)) => UpdateCheck::Current,
+                    Ok(None) => UpdateCheck::Unchecked,
+                    Err(e) => UpdateCheck::Failed(local::summarized_error("check for source updates", &e)),
+                };
+                automatic_prepare = automatic && matches!(self.update_check, UpdateCheck::Available) && self.can_play().is_ok();
                 // Not having asked for a remote check is not news.
-                match (self.update_available, &self.update_error) {
-                    (Some(true), _) => notes.push(Text::ServerUpdateAvailable),
-                    (Some(false), _) => notes.push(Text::ServerCurrent),
-                    (None, Some(_)) => notes.push(Text::ServerCheckFailed),
-                    (None, None) => {}
+                match &self.update_check {
+                    UpdateCheck::Available => notes.push(Text::ServerUpdateAvailable),
+                    UpdateCheck::Current => notes.push(Text::ServerCurrent),
+                    UpdateCheck::Failed(_) => notes.push(Text::ServerCheckFailed),
+                    UpdateCheck::Unchecked => {}
                 }
             }
             Ok(WorkResult::Prepared { build, package, patch }) => {
                 self.build = Some(build);
                 self.package = Some(package);
                 self.patch = Some(patch);
-                self.update_available = None;
-                self.update_error = None;
+                self.update_check = UpdateCheck::Unchecked;
                 notes.push(Text::SetupDone);
             }
             Ok(WorkResult::Restored) => {
@@ -1340,8 +1385,7 @@ impl Controller {
                 self.build = Some(build);
                 self.package = Some(package);
                 notes.extend(backend_notes(runtime.plan(), runtime.origin()));
-                self.runtime = Some(runtime);
-                self.server = Some(server);
+                self.service = ServiceState::Running { runtime, status: server };
                 notes.push(Text::ServerReady);
             }
             Err(e) if e.downcast_ref::<install::ElevationCancelled>().is_some() => {
@@ -1387,26 +1431,27 @@ impl Controller {
     // ----- state helpers -----
 
     fn services(&self) -> bool {
-        self.runtime.is_some() || self.stopping
+        !matches!(self.service, ServiceState::Stopped)
     }
 
-    fn can_play(&self) -> Result<(), PlayBlock> {
-        if self.settings.selected_game.is_none() {
-            return Err(PlayBlock::NoGame);
+    fn ready_install(&self) -> Option<ReadyInstall<'_>> {
+        let build = self.build.as_ref()?;
+        let package = self.package.as_ref()?;
+        let patch = self.patch.as_ref().filter(|p| matches!(p, PatchState::Current))?;
+        Some(ReadyInstall { build, package, patch })
+    }
+
+    fn can_play(&self) -> Result<(&Path, ReadyInstall<'_>), PlayBlock> {
+        let game = self.settings.selected_game.as_deref().ok_or(PlayBlock::NoGame)?;
+        let build = self.build.as_ref().ok_or(PlayBlock::NeedsBuild)?;
+        let package = self.package.as_ref().ok_or(PlayBlock::NeedsPatch)?;
+        let patch = self.patch.as_ref().filter(|p| matches!(p, PatchState::Current)).ok_or(PlayBlock::NeedsPatch)?;
+        match self.service {
+            ServiceState::Stopping { .. } => return Err(PlayBlock::Stopping),
+            ServiceState::Running { .. } => return Err(PlayBlock::AlreadyRunning),
+            ServiceState::Stopped => {}
         }
-        if self.build.is_none() {
-            return Err(PlayBlock::NeedsBuild);
-        }
-        if self.package.is_none() || !matches!(self.patch, Some(PatchState::Current)) {
-            return Err(PlayBlock::NeedsPatch);
-        }
-        if self.stopping {
-            return Err(PlayBlock::Stopping);
-        }
-        if self.runtime.is_some() {
-            return Err(PlayBlock::AlreadyRunning);
-        }
-        Ok(())
+        Ok((game, ReadyInstall { build, package, patch }))
     }
 
     /// Validates the selected folder before Setup / Play act on it.
@@ -1457,15 +1502,15 @@ impl Controller {
         let can_launch = self.can_play().is_ok();
         let primary = if self.busy.is_some() {
             Primary::Working
-        } else if self.stopping {
+        } else if self.service.is_stopping() {
             Primary::Stopping
-        } else if self.runtime.is_some() {
+        } else if self.service.is_running() {
             Primary::Running
         } else if let Some(prerequisite) = self.platform_primary() {
             prerequisite
         } else if !selected {
             Primary::SelectGame
-        } else if self.update_available == Some(true) {
+        } else if matches!(self.update_check, UpdateCheck::Available) {
             Primary::Update
         } else if !can_launch {
             Primary::Setup
@@ -1479,15 +1524,12 @@ impl Controller {
             Some(PatchState::Unsupported(_)) => PatchLabel::Unsupported,
             Some(PatchState::RepairRequired(_)) => PatchLabel::RepairNeeded,
         };
-        let server = if self.stopping {
-            ServerLabel::Stopping
-        } else {
-            match (&self.runtime, &self.server) {
-                (None, _) => ServerLabel::Stopped,
-                (Some(_), Some(s)) if s.maintenance => ServerLabel::Maintenance,
-                (Some(_), Some(s)) if s.online => ServerLabel::Running,
-                (Some(_), _) => ServerLabel::Offline,
-            }
+        let server = match &self.service {
+            ServiceState::Stopped => ServerLabel::Stopped,
+            ServiceState::Stopping { .. } => ServerLabel::Stopping,
+            ServiceState::Running { status, .. } if status.maintenance => ServerLabel::Maintenance,
+            ServiceState::Running { status, .. } if status.online => ServerLabel::Running,
+            ServiceState::Running { .. } => ServerLabel::Offline,
         };
         let mac_home = self.platform_home();
         let hint = match (primary, &self.patch) {
@@ -1513,7 +1555,7 @@ impl Controller {
         let progress = match (step, &sync) {
             (Some((_, fraction)), _) => *fraction,
             (None, Some((_, fraction))) => *fraction,
-            (None, None) => self.files.inflight().and_then(|_| self.files.fraction_value()),
+            (None, None) => self.files.working().then(|| self.files.fraction_value()).flatten(),
         };
         let home = Home {
             game: selected.then(|| (self.files.region, version.clone())),
@@ -1529,7 +1571,7 @@ impl Controller {
             mac: mac_home,
             found: self.platform_found(),
         };
-        let mods_available = self.busy.is_none() && !self.stopping;
+        let mods_available = self.busy.is_none() && !self.service.is_stopping();
         let mods_status = self.mods_status.clone().unwrap_or(if self.mods.is_empty() { Text::ModsNone } else { Text::ModsHint });
         let settings = SettingsView {
             folder: self.settings.selected_game.as_deref().map(|p| p.display().to_string()).unwrap_or_default(),
@@ -1537,7 +1579,7 @@ impl Controller {
             use_running_mongo: self.settings.use_running_mongo,
             can_check: self.busy.is_none(),
             can_setup: self.busy.is_none() && !services && selected,
-            can_restore: self.busy.is_none() && !self.stopping && selected,
+            can_restore: self.busy.is_none() && !self.service.is_stopping() && selected,
             mods_on: self.settings.client_mods_enabled,
             mods_editable: mods_available,
             mods: self
