@@ -6,6 +6,7 @@ local U = CS.UnityEngine
 local Boot = {}
 
 local ARENA_FORGE_ID = 990004
+local REGULAR_CHALLENGE_ANCHOR_CHAPTER_TYPE = 10 -- War Zone (tag 8: Regular Challenge)
 local FALLBACK_ICON = "Assets/Product/Texture/Atlas/UiMain/UiMainIconLogoCartoon.png"
 
 -- Hot reload re-runs this chunk: keep one hotkey GameObject and one GetManagers wrapper; replace callbacks in place.
@@ -56,17 +57,20 @@ local function resolveBannerIcon()
     local enumConst = rawget(_G, "XEnumConst")
     local chapterTypes = enumConst and enumConst.FuBen and enumConst.FuBen.ChapterType
     local orig = state.origGetManagers
-    if chapterTypes and orig then
+    if orig then
         local candidates = {
-            chapterTypes.Reform,
-            chapterTypes.BossSingle,
-            chapterTypes.Arena,
+            chapterTypes and chapterTypes.Reform or nil,
+            5, -- Phantom Pain Cage
+            REGULAR_CHALLENGE_ANCHOR_CHAPTER_TYPE, -- War Zone
         }
-        for _, ct in ipairs(candidates) do
-            local icon = tryIconFromChapterType(orig, ct)
-            if icon then
-                state.cachedIcon = icon
-                return icon
+        for i = 1, 3 do
+            local ct = candidates[i]
+            if ct then
+                local icon = tryIconFromChapterType(orig, ct)
+                if icon then
+                    state.cachedIcon = icon
+                    return icon
+                end
             end
         end
     end
@@ -172,11 +176,9 @@ local function installChallengeCard()
     state.getManagersHook = function(...)
         local orig = state.origGetManagers
         local result = orig(...)
-        local enumConst = rawget(_G, "XEnumConst")
-        local arenaType = enumConst and enumConst.FuBen and enumConst.FuBen.ChapterType and enumConst.FuBen.ChapterType.Arena
         local arg1, arg2 = ...
         local chapterType = (arg1 == fubenEx) and arg2 or arg1
-        if arenaType and chapterType == arenaType and type(result) == "table" then
+        if chapterType == REGULAR_CHALLENGE_ANCHOR_CHAPTER_TYPE and type(result) == "table" then
             local copy = {}
             local alreadyPresent = false
             for i = 1, #result do
