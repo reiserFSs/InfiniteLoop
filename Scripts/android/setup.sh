@@ -60,7 +60,7 @@ install_python_runtime() {
     [[ -s /mnt/mod-builder/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl ]] || die 'UnityPy ARM64 wheel is missing.'
     [[ -s /mnt/mod-builder/requirements.lock ]] || die 'Python dependency lock is missing.'
     python3 -m venv "$venv"
-    "$venv/bin/python" -m pip install --require-hashes -r /mnt/mod-builder/requirements.lock
+    "$venv/bin/python" -m pip install --progress-bar off --require-hashes -r /mnt/mod-builder/requirements.lock
 }
 
 verify_runtime() {
@@ -288,25 +288,32 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
         install|start|client-log|mod-probe|mod-install|mod-remove|mod-apply)
             log_name=$1
             [[ $log_name != start ]] || log_name=start-cradle
-            mkdir -p /sdcard/Download/InfiniteLoop
-            log=/sdcard/Download/InfiniteLoop/$log_name.log
-            tmp=$log.tmp
-            # A stale or foreign-owned log in shared storage must not stop the command itself: clear it, and if the
-            # folder still cannot be written, keep the log under Termux's own home instead.
-            rm -f -- "$tmp" 2>/dev/null || true
-            if ! : > "$tmp" 2>/dev/null; then
-                mkdir -p "$HOME/infinite-loop-logs"
-                log=$HOME/infinite-loop-logs/$log_name.log
-                tmp=$log.tmp
-            fi
+            share=/sdcard/Download/InfiniteLoop
+            mkdir -p "$share" 2>/dev/null || true
+            # The log is written under Termux's own home, where writes cannot fail. Shared storage (a FUSE mount) can
+            # return I/O errors mid-run; copying to it is best effort and must never stop the command or its pipe.
+            mkdir -p "$HOME/.cache/infinite-loop-logs"
+            work_log=$HOME/.cache/infinite-loop-logs/$log_name.log
+            : > "$work_log"
+            publish() { cp -f -- "$work_log" "$share/$1" 2>/dev/null || true; }
+            rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
+            ( while sleep 3; do publish "$log_name.log.tmp"; done ) >/dev/null 2>&1 </dev/null &
+            syncer=$!
             # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
             # (tee) as the one that failed, whichever side of the pipe really did.
             trap - ERR
             set +e
-            INFINITE_LOOP_LOGGED=1 bash "$0" "$@" 2>&1 | tee "$tmp"
+            INFINITE_LOOP_LOGGED=1 bash "$0" "$@" 2>&1 | tee "$work_log"
             code=${PIPESTATUS[0]}
             set -e
-            if (( code == 0 )) && [[ $log_name != start-cradle ]]; then rm -f "$tmp" "$log"; else mv -f "$tmp" "$log"; fi
+            kill "$syncer" 2>/dev/null || true
+            wait "$syncer" 2>/dev/null || true
+            rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
+            if (( code == 0 )) && [[ $log_name != start-cradle ]]; then
+                rm -f -- "$work_log" "$share/$log_name.log" 2>/dev/null || true
+            else
+                publish "$log_name.log"
+            fi
             exit "$code"
             ;;
     esac
