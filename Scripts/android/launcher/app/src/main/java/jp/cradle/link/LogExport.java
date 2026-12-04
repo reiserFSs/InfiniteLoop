@@ -23,6 +23,7 @@ final class LogExport {
         {"Relay log", "relay.log"},
         {"MongoDB log", "mongodb.log"},
         {"Client log (logcat)", "client.log"},
+        {"Client log command output", "client-log.log"},
     };
 
     private LogExport() { }

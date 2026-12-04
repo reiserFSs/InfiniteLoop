@@ -894,9 +894,14 @@ public final class MainActivity extends Activity {
                 && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
             String detail = "";
             if (!success) {
-                detail = result == null ? "no result" : result.getString("stderr", "");
-                if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
-                if (detail.length() > 300) detail = detail.substring(detail.length() - 300);
+                String output = result == null ? "" : result.getString("stdout", "");
+                if (output.contains("Server is not running")) {
+                    detail = "Shizuku is not running; start it and export again";
+                } else {
+                    detail = result == null ? "no result" : result.getString("stderr", "");
+                    if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
+                    if (detail.length() > 300) detail = detail.substring(detail.length() - 300);
+                }
             }
             if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed: " + detail.replace("\n", " "));
             intent.removeExtra("result");
