@@ -817,7 +817,13 @@ public final class MainActivity extends Activity {
             Bundle result = intent.getBundleExtra("result");
             boolean success = result != null && result.getInt("exitCode", -1) == 0
                 && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
-            if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed");
+            String detail = "";
+            if (!success) {
+                detail = result == null ? "no result" : result.getString("stderr", "");
+                if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
+                if (detail.length() > 300) detail = detail.substring(detail.length() - 300);
+            }
+            if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed: " + detail.replace("\n", " "));
             intent.removeExtra("result");
             return;
         }
@@ -915,9 +921,10 @@ public final class MainActivity extends Activity {
         } else if (requestCode == EXPORT_LOG_REQUEST && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri destination = data.getData();
             Uri folder = logFolder;
-            String entries = String.join("\n", recentLog);
+            String entries = "App " + currentVersion() + ", server installed " + getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", "unknown") + "\n" + String.join("\n", recentLog);
             executor.execute(() -> {
                 String result = LogExport.write(getContentResolver(), destination, folder, entries);
+                if ("App log exported".equals(result)) getPreferences(MODE_PRIVATE).edit().remove("serverLogFolder").apply();
                 ui.post(() -> Toast.makeText(this, result, Toast.LENGTH_SHORT).show());
             });
         }

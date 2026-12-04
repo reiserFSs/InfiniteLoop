@@ -41,11 +41,20 @@ final class LogExport {
     static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents) {
         List<Section> sections = new ArrayList<>();
         Map<String, Document> documents = new HashMap<>();
+        String folderNote = "Log folder: not selected";
         if (folder != null) {
             try {
                 documents = list(resolver, folder);
-            } catch (Exception ignored) { }
+                if (!hasAny(documents)) {
+                    Document nested = documents.get("InfiniteLoop");
+                    if (nested != null && nested.directory) documents = list(resolver, folder, nested.id);
+                }
+                folderNote = "Log folder: " + (documents.isEmpty() ? "empty" : String.join(", ", new java.util.TreeSet<>(documents.keySet())));
+            } catch (Exception error) {
+                folderNote = "Log folder: unreadable (" + error.getClass().getSimpleName() + ")";
+            }
         }
+        appEvents = appEvents + "\n" + folderNote;
         for (String[] source : SOURCES) {
             Document chosen = null;
             for (int index = 1; index < source.length; index++) {
@@ -70,6 +79,13 @@ final class LogExport {
         } catch (Exception ignored) {
             return "Log export failed";
         }
+    }
+
+    private static boolean hasAny(Map<String, Document> documents) {
+        for (String[] source : SOURCES) {
+            for (int index = 1; index < source.length; index++) if (documents.containsKey(source[index])) return true;
+        }
+        return false;
     }
 
     static byte[] compose(String appEvents, List<Section> sections) {
@@ -116,23 +132,30 @@ final class LogExport {
     private static final class Document {
         final String id;
         final long modified;
+        final boolean directory;
 
-        Document(String id, long modified) {
+        Document(String id, long modified, boolean directory) {
             this.id = id;
             this.modified = modified;
+            this.directory = directory;
         }
     }
 
     private static Map<String, Document> list(ContentResolver resolver, Uri folder) {
+        return list(resolver, folder, DocumentsContract.getTreeDocumentId(folder));
+    }
+
+    private static Map<String, Document> list(ContentResolver resolver, Uri folder, String parentId) {
         Map<String, Document> documents = new HashMap<>();
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder,
-            DocumentsContract.getTreeDocumentId(folder));
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId);
         String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED};
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_MIME_TYPE};
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             while (cursor != null && cursor.moveToNext()) {
-                documents.put(cursor.getString(1), new Document(cursor.getString(0), cursor.getLong(2)));
+                documents.put(cursor.getString(1), new Document(cursor.getString(0), cursor.getLong(2),
+                    DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(3))));
             }
         }
         return documents;
