@@ -394,8 +394,10 @@ public final class MainActivity extends Activity {
 
     private void refreshServerButton() {
         start.setEnabled(startDeadline == 0 && updatePhase == 0);
-        boolean runtimeOutdated = getSharedPreferences("setup", MODE_PRIVATE).getBoolean("runtimeInstalled", false)
-            && !currentVersion().equals(getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", ""));
+        SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
+        if (onlineServices > 0 && !setup.getBoolean("runtimeInstalled", false)) setup.edit().putBoolean("runtimeInstalled", true).apply();
+        boolean runtimeOutdated = setup.getBoolean("runtimeInstalled", false)
+            && !currentVersion().equals(setup.getString("runtimeVersion", ""));
         updateRuntime.setText("Update server to " + currentVersion());
         updateRuntime.setVisibility(runtimeOutdated && updatePhase == 0 ? View.VISIBLE : View.GONE);
         updateRuntime.setEnabled(startDeadline == 0 && updatePhase == 0);
