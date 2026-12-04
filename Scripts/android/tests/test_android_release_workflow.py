@@ -41,8 +41,10 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual("windows-latest", job["runs-on"])
 
     def test_all_four_signing_secrets_are_required_and_the_keystore_is_deleted(self):
-        for secret in ("ASCNET_KEYSTORE_BASE64", "ASCNET_KEYSTORE_PASSWORD", "ASCNET_KEY_ALIAS", "ASCNET_KEY_PASSWORD"):
+        for secret in ("ASCNET_KEYSTORE_BASE64", "ASCNET_KEYSTORE_PASSWORD", "ASCNET_KEY_PASSWORD"):
             self.assertIn(f"secrets.{secret}", self.text)
+        self.assertIn("vars.ASCNET_KEY_ALIAS", self.text)
+        self.assertNotIn("secrets.ASCNET_KEY_ALIAS", self.text)
         self.assertIn("Remove-Item -Force -ErrorAction SilentlyContinue $keystore", self.text)
         self.assertNotRegex(self.text, r"echo[^\n]*\$\{?KEYSTORE|echo[^\n]*PASSWORD")
 
