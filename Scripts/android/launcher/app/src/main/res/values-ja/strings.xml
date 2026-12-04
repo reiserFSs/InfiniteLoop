@@ -77,7 +77,6 @@
     <string name="err_account">アカウントを切り替えられませんでした。サーバーが起動しているか確認してください。</string>
     <string name="err_launch">ゲームを開けませんでした。</string>
     <string name="err_mod_shizuku">Shizukuが起動していません。Shizukuを開いて起動してから、もう一度MODを適用してください。</string>
-    <string name="err_mod_storage">Download/InfiniteLoop にログファイルを書き込めませんでした。Termuxを開いて termux-setup-storage を実行し、ストレージへのアクセスを許可してから、もう一度お試しください。</string>
     <string name="err_mod_phase">MODの適用が次の段階で失敗しました: %1$s。ログを書き出してファイルを送ってください。</string>
     <string name="err_mod_generic">MODの適用に失敗しました。ログを書き出してファイルを送ってください。</string>
     <string name="err_mod_running">PGRが実行中です。ゲームを完全に終了してから、MODを変更してください。</string>

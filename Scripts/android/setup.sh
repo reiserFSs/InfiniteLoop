@@ -299,6 +299,9 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
                 log=$HOME/infinite-loop-logs/$log_name.log
                 tmp=$log.tmp
             fi
+            # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
+            # (tee) as the one that failed, whichever side of the pipe really did.
+            trap - ERR
             set +e
             INFINITE_LOOP_LOGGED=1 bash "$0" "$@" 2>&1 | tee "$tmp"
             code=${PIPESTATUS[0]}

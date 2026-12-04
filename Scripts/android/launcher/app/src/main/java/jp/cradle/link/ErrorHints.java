@@ -43,15 +43,19 @@ final class ErrorHints {
         if (detail.contains("Run install first")) return R.string.err_run_install;
         if (detail.contains("Server is not running") || detail.contains("Shizuku")) return R.string.err_mod_shizuku;
         if (detail.contains("Start Infinite Loop Server and VPN") || detail.contains("Start the server once")) return R.string.err_mod_server;
-        if (detail.contains("command=tee")) return R.string.err_mod_storage;
-        if (detail.startsWith("phase=")) return R.string.err_mod_phase;
+        if (!phase(detail).isEmpty()) return R.string.err_mod_phase;
         return R.string.err_mod_generic;
     }
 
-    /** The phase named in a "phase=... status=failed ..." line, or empty. */
+    /** The phase named in the last "phase=... status=failed ..." line of the output, or empty. */
     static String phase(String detail) {
-        if (detail == null || !detail.startsWith("phase=")) return "";
-        int end = detail.indexOf(" status=");
-        return end < 0 ? "" : detail.substring("phase=".length(), end);
+        if (detail == null) return "";
+        String[] lines = detail.split("\\r?\\n");
+        for (int index = lines.length - 1; index >= 0; index--) {
+            String line = lines[index].trim();
+            int end = line.indexOf(" status=failed");
+            if (line.startsWith("phase=") && end > 0) return line.substring("phase=".length(), end);
+        }
+        return "";
     }
 }

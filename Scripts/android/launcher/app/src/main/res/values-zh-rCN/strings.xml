@@ -77,7 +77,6 @@
     <string name="err_account">无法切换账号。请确认服务器正在运行。</string>
     <string name="err_launch">无法打开游戏。</string>
     <string name="err_mod_shizuku">Shizuku 未运行。请打开 Shizuku 并启动后,再次应用 MOD。</string>
-    <string name="err_mod_storage">无法在 Download/InfiniteLoop 写入日志文件。请打开 Termux 运行 termux-setup-storage,允许存储访问后再试一次。</string>
     <string name="err_mod_phase">应用 MOD 时在以下阶段失败:%1$s。请导出日志并发送文件。</string>
     <string name="err_mod_generic">应用 MOD 失败。请导出日志并发送文件。</string>
     <string name="err_mod_running">PGR 正在运行。请完全关闭游戏后,再更改 MOD。</string>

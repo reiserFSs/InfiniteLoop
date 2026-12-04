@@ -905,6 +905,22 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** What a Termux command printed, shortened to its end: setup.sh writes its progress and errors to stdout, the rest to stderr. */
+    private static String termuxOutput(Bundle result) {
+        String output = (result.getString("stdout", "") + "\n" + result.getString("stderr", "")).trim();
+        return output.length() > 600 ? output.substring(output.length() - 600) : output;
+    }
+
+    private static String lastLines(String text, int count) {
+        String[] lines = text.split("\\r?\\n");
+        StringBuilder kept = new StringBuilder();
+        for (int index = Math.max(0, lines.length - count); index < lines.length; index++) {
+            if (kept.length() > 0) kept.append('\n');
+            kept.append(lines[index]);
+        }
+        return kept.toString();
+    }
+
     private void handleTermuxResult(Intent intent) {
         if (intent == null) return;
         if ("jp.cradle.link.UPDATE_RESULT".equals(intent.getAction())) {
@@ -916,7 +932,7 @@ public final class MainActivity extends Activity {
             if (result != null && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK && result.getInt("exitCode", -1) >= 0) {
                 getSharedPreferences("setup", MODE_PRIVATE).edit().putBoolean("termuxReady", true).apply();
             }
-            String detail = result == null ? "Termux returned no result" : result.getString("stderr", "");
+            String detail = result == null ? "Termux returned no result" : termuxOutput(result);
             if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
             finishRuntimeUpdate(success, detail);
             intent.removeExtra("result");
@@ -933,7 +949,7 @@ public final class MainActivity extends Activity {
                 if (output.contains("Server is not running")) {
                     detail = "Shizuku is not running; start it and export again";
                 } else {
-                    detail = result == null ? "no result" : result.getString("stderr", "");
+                    detail = result == null ? "no result" : termuxOutput(result);
                     if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
                     if (detail.length() > 300) detail = detail.substring(detail.length() - 300);
                 }
@@ -949,7 +965,7 @@ public final class MainActivity extends Activity {
         if (result == null) return;
         int exitCode = result.getInt("exitCode", -1);
         int errorCode = result.getInt("err", Activity.RESULT_OK);
-        String stderr = result.getString("stderr", "").trim();
+        String stderr = lastLines(termuxOutput(result), 3);
         String errorMessage = result.getString("errmsg", "").trim();
         if (exitCode == 0 && errorCode == Activity.RESULT_OK) {
             errorState.setVisibility(View.GONE);

@@ -77,7 +77,6 @@
     <string name="err_account">無法切換帳號。請確認伺服器正在執行。</string>
     <string name="err_launch">無法開啟遊戲。</string>
     <string name="err_mod_shizuku">Shizuku 未執行。請開啟 Shizuku 並啟動後,再次套用模組。</string>
-    <string name="err_mod_storage">無法在 Download/InfiniteLoop 寫入記錄檔。請開啟 Termux 執行 termux-setup-storage,允許儲存空間存取後再試一次。</string>
     <string name="err_mod_phase">套用模組時在以下階段失敗:%1$s。請匯出記錄並傳送檔案。</string>
     <string name="err_mod_generic">套用模組失敗。請匯出記錄並傳送檔案。</string>
     <string name="err_mod_running">PGR 正在執行。請完全關閉遊戲後,再變更模組。</string>

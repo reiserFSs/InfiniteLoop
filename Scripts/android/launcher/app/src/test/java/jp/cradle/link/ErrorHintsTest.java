@@ -6,9 +6,10 @@ import org.junit.Test;
 
 public class ErrorHintsTest {
     @Test
-    public void aFailedTeeBeforeAnyPhaseMeansTheLogFolderCannotBeWritten() {
-        String detail = "phase=initializing status=failed exit=1 line=274 command=tee \"$tmp\"";
-        assertEquals(R.string.err_mod_storage, ErrorHints.messageFor("MOD_APPLY", detail));
+    public void thePhaseIsTakenFromTheLastFailureLineOfSeveralLines() {
+        String detail = "Building selected MODs\nsome output\nphase=Building selected MODs status=failed exit=1 line=300 command=proot-distro";
+        assertEquals("Building selected MODs", ErrorHints.phase(detail));
+        assertEquals(R.string.err_mod_phase, ErrorHints.messageFor("MOD_APPLY", detail));
     }
 
     @Test

@@ -77,7 +77,6 @@
     <string name="err_account">Could not switch the account. Make sure the server is running.</string>
     <string name="err_launch">The game could not be opened.</string>
     <string name="err_mod_shizuku">Shizuku is not running. Open Shizuku, start it, then apply MODs again.</string>
-    <string name="err_mod_storage">Could not write the log file in Download/InfiniteLoop. Open Termux and run termux-setup-storage, allow storage access, then try again.</string>
     <string name="err_mod_phase">Applying MODs failed at: %1$s. Tap Export Logs and send the file.</string>
     <string name="err_mod_generic">Applying MODs failed. Tap Export Logs and send the file.</string>
     <string name="err_mod_running">PGR is running. Close the game completely, then change MODs.</string>
