@@ -350,9 +350,6 @@ fi
 
 apply_mods() {
     local package=$1 gm=$2 lua=$3 bundle detect_output
-    for port in 27017 8080 2335 18084; do
-        listening "$port" || die 'Start Infinite Loop Server and VPN before applying MODs.'
-    done
     mkdir -p /sdcard/Download/InfiniteLoop/mod-staging/{source,bundles}
     phase 'Detecting client Lua bundle' running
     if ! detect_output=$(python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
@@ -366,6 +363,9 @@ apply_mods() {
             remove --package "$package" --bundle "$bundle"
         return
     fi
+    for port in 27017 8080 2335 18084; do
+        listening "$port" || die 'Start Infinite Loop Server and VPN before applying MODs.'
+    done
     phase 'Staging original Lua bundle' running
     python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
         stage --package "$package" --bundle "$bundle"
@@ -492,5 +492,13 @@ case ${1:-} in
             || die 'Usage: bash setup.sh mod-apply <package> <gm:0|1> <lua:0|1>'
         apply_mods "$2" "$3" "$4"
         ;;
-    *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status|mod-probe <package>|mod-install|mod-remove <package> [bundle-name]|mod-apply <package> <gm:0|1> <lua:0|1>}' ;;
+    shizuku-status)
+        # Prints "running" when Shizuku's service answers rish, otherwise "stopped". Always exits 0.
+        if [[ -x $termux_dir/rish/rish ]]             && RISH_APPLICATION_ID=com.termux timeout 20 "$termux_dir/rish/rish" -c true >/dev/null 2>&1; then
+            echo running
+        else
+            echo stopped
+        fi
+        ;;
+    *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status|mod-probe <package>|mod-install|mod-remove <package> [bundle-name]|mod-apply <package> <gm:0|1> <lua:0|1>|shizuku-status}' ;;
 esac

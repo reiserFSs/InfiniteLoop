@@ -133,6 +133,9 @@
     <string name="language">言語</string>
     <string name="shizuku_ok">インストール済み</string>
     <string name="shizuku_missing">未インストール</string>
+    <string name="shizuku_running">起動中</string>
+    <string name="shizuku_stopped">停止中です。Shizuku を開いて起動してください(ワイヤレスデバッグ)</string>
+    <string name="shizuku_checking">確認中…</string>
     <string name="install">インストール</string>
     <string name="open_lua_folder">Lua MOD フォルダーを開く</string>
     <string name="mod_note">PGR を終了してから適用します。Shizuku が起動していて、その中で Termux が許可されている必要があります(ワイヤレスデバッグで起動、再起動後はやり直し)。</string>

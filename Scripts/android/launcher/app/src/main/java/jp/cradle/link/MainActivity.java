@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
     private static final String SETUP_PATH = "/data/data/com.termux/files/home/.local/share/infinite-loop/setup.sh";
     private static final String UNINSTALL_ACTION = "jp.cradle.link.UNINSTALL_RESULT";
+    private static final String SHIZUKU_ACTION = "jp.cradle.link.SHIZUKU_RESULT";
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
@@ -139,6 +140,9 @@ public final class MainActivity extends Activity {
     private ModSelection pendingModSelection;
     private ModSelection modWaitingRelay;
     private boolean modBusy;
+    /** Whether Shizuku's service answers rish: null until checked. */
+    private Boolean shizukuRunning;
+    private boolean shizukuChecking;
     private boolean modRestoring;
     private int modLabelRes = R.string.apply_mods;
     private boolean collectingClientLog;
@@ -284,6 +288,7 @@ public final class MainActivity extends Activity {
         backStack.addLast(screen);
         screen = target;
         if (target == Screen.EXPORT) openExport();
+        if (target == Screen.MOD) checkShizuku();
         render();
         scroll.scrollTo(0, 0);
     }
@@ -602,7 +607,7 @@ public final class MainActivity extends Activity {
         content.addView(w.divider());
         SharedPreferences mods = getSharedPreferences("client-mods", MODE_PRIVATE);
         List<String> enabled = new ArrayList<>();
-        if (mods.getBoolean("gm", true)) enabled.add(getString(R.string.gm_menu));
+        if (mods.getBoolean("gm", false)) enabled.add(getString(R.string.gm_menu));
         if (mods.getBoolean("lua", false)) enabled.add(getString(R.string.lua_mods));
         content.addView(w.row(getString(R.string.set_mod), enabled.isEmpty() ? "–" : String.join(" · ", enabled), pal.sub, w.chevronBox(), () -> go(Screen.MOD)));
         content.addView(w.divider());
@@ -714,11 +719,15 @@ public final class MainActivity extends Activity {
             install.setEnabled(!dependencyBusy);
             trailing = install;
         }
-        content.addView(w.row("Shizuku", getString(shizuku ? R.string.shizuku_ok : R.string.shizuku_missing), shizuku ? pal.up : pal.boot, trailing, null));
+        String shizukuSub = getString(!shizuku ? R.string.shizuku_missing
+            : shizukuChecking || shizukuRunning == null ? R.string.shizuku_checking
+            : shizukuRunning ? R.string.shizuku_running : R.string.shizuku_stopped);
+        int shizukuColor = !shizuku || Boolean.FALSE.equals(shizukuRunning) ? pal.boot : Boolean.TRUE.equals(shizukuRunning) ? pal.up : pal.sub;
+        content.addView(w.row("Shizuku", shizukuSub, shizukuColor, trailing, shizuku ? this::checkShizuku : null));
         if (dependencyBusy) content.addView(thinBar("dependency", dependencyFraction));
         content.addView(w.divider());
         SharedPreferences prefs = getSharedPreferences("client-mods", MODE_PRIVATE);
-        content.addView(w.toggleRow(getString(R.string.gm_menu), null, prefs.getBoolean("gm", true), checked -> {
+        content.addView(w.toggleRow(getString(R.string.gm_menu), null, prefs.getBoolean("gm", false), checked -> {
             prefs.edit().putBoolean("gm", checked).apply();
             modLabelRes = R.string.apply_mods;
             render();
@@ -736,8 +745,8 @@ public final class MainActivity extends Activity {
         LinearLayout body = padded(18);
         if (errorText != null) body.addView(w.paragraph(errorText, pal.bad), w.params(Widgets.MATCH, Widgets.WRAP, 0, 12));
         Button apply = w.wide(UiKit.PRIMARY, getString(modLabelRes), () ->
-            runTermuxMods(new ModSelection(prefs.getBoolean("gm", true), prefs.getBoolean("lua", false))));
-        apply.setEnabled(shizuku && updatePhase == 0 && !modBusy);
+            runTermuxMods(new ModSelection(prefs.getBoolean("gm", false), prefs.getBoolean("lua", false))));
+        apply.setEnabled(shizuku && !Boolean.FALSE.equals(shizukuRunning) && updatePhase == 0 && !modBusy);
         body.addView(apply);
         body.addView(w.paragraph(getString(shizuku ? R.string.mod_note : R.string.mod_need_shizuku), pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 4, 0));
         content.addView(body);
@@ -1544,6 +1553,31 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Asks Termux whether Shizuku's service is up; the answer arrives as SHIZUKU_ACTION. Silent when it cannot ask. */
+    private void checkShizuku() {
+        if (shizukuChecking || modBusy || !installed(Dependencies.Kind.SHIZUKU.packageName)) return;
+        if (!installed(TERMUX_PACKAGE) || packageDisabled(TERMUX_PACKAGE)) return;
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) return;
+        Intent command = new Intent("com.termux.RUN_COMMAND");
+        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
+        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {SETUP_PATH, "shizuku-status"});
+        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop Shizuku check");
+        Intent result = new Intent(this, MainActivity.class);
+        result.setAction(SHIZUKU_ACTION);
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
+            (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
+        try {
+            if (startForegroundService(command) == null) return;
+            shizukuChecking = true;
+            shizukuRunning = null;
+            if (screen == Screen.MOD) render();
+        } catch (RuntimeException ignored) {
+            // Not being able to ask is not an error: the MOD button still reports a stopped Shizuku when it is pressed.
+        }
+    }
+
     private boolean termuxScript(String script, int step) {
         if (!termuxReadyForCommand()) return false;
         if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
@@ -1641,6 +1675,20 @@ public final class MainActivity extends Activity {
             }
             if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed: " + detail.replace("\n", " "));
             intent.removeExtra("result");
+            return;
+        }
+        if (SHIZUKU_ACTION.equals(intent.getAction())) {
+            intent.setAction(null);
+            Bundle result = intent.getBundleExtra("result");
+            shizukuChecking = false;
+            if (result != null && result.getInt("exitCode", -1) == 0) {
+                String answer = result.getString("stdout", "").trim();
+                shizukuRunning = answer.equals("running") ? Boolean.TRUE : answer.equals("stopped") ? Boolean.FALSE : null;
+            } else {
+                shizukuRunning = null;
+            }
+            intent.removeExtra("result");
+            if (screen == Screen.MOD) render();
             return;
         }
         if (UNINSTALL_ACTION.equals(intent.getAction())) {

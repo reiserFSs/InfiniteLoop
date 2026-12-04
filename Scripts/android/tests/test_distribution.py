@@ -112,6 +112,11 @@ fi
         self.assertIn('tar -xzf "$payload" --no-same-owner -C "$stage/server"', install)
         self.assertIn('cp -a "$app/mongo" "$stage/mongo"', install)
 
+    def test_removing_mods_does_not_need_the_server(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        body = setup[setup.index("apply_mods() {"):]
+        self.assertLess(body.index("remove --package"), body.index("Start Infinite Loop Server and VPN"))
+
     def test_setup_installs_and_runs_modctl(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         self.assertIn('runtime/modctl.py', setup)
