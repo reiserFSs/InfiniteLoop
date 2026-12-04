@@ -232,13 +232,16 @@ guest_start() {
     done
     listening 8080 && listening 2335 || die 'AscNet did not start. See start-cradle.log.'
     phase 'AscNet online'
+    local tick=0
     while [[ ! -e $control/stop ]]; do
         for service in "MongoDB:$db_pid:27017" "Relay:$relay_pid:18084" "AscNet:$game_pid:8080"; do
             IFS=: read -r name pid port <<< "$service"
             process_alive "$pid" || service_exited "$name" "$pid"
-            listening "$port" || die "$name port $port stopped listening."
+            # Each port check is a connection the server logs, so check them every 10 seconds, not every half second.
+            (( tick % 20 )) || listening "$port" || die "$name port $port stopped listening."
         done
-        listening 2335 || die 'AscNet port 2335 stopped listening.'
+        (( tick % 20 )) || listening 2335 || die 'AscNet port 2335 stopped listening.'
+        tick=$((tick + 1))
         sleep .5
     done
 }

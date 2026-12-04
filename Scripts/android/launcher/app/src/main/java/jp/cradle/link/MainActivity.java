@@ -96,6 +96,26 @@ public final class MainActivity extends Activity {
     private ModSelection pendingModSelection;
     private boolean collectingClientLog;
     private byte[] inAppLogcat;
+    private long updateStartedAt;
+    private final Runnable updateProgressPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (updatePhase != 3) return;
+            Uri folder = savedLogFolder();
+            long seconds = (SystemClock.elapsedRealtime() - updateStartedAt) / 1000;
+            String elapsed = String.format(java.util.Locale.US, "%d:%02d", seconds / 60, seconds % 60);
+            executor.execute(() -> {
+                String step = LogExport.lastLine(getContentResolver(), folder, "update-progress.txt", "");
+                if ("Installing".equals(step)) {
+                    String phase = LogExport.lastLine(getContentResolver(), folder, "install.log.tmp", "phase=");
+                    if (phase != null) step = "Installing · " + phase.substring(6).replaceAll(" status=.*$", "");
+                }
+                String text = "Updating server · " + (step == null ? "working" : step) + " · " + elapsed;
+                ui.post(() -> { if (updatePhase == 3) state.setText(text); });
+            });
+            ui.postDelayed(this, 2000);
+        }
+    };
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
     private int selectedRegionIndex = 1;
     private Spinner playerSelector;
@@ -259,6 +279,12 @@ public final class MainActivity extends Activity {
         exportLogs.setText("Export Logs");
         exportLogs.setOnClickListener(view -> exportLogs());
         root.addView(exportLogs);
+
+        Button diagnostics = new Button(this);
+        diagnostics.setText("Diagnostics");
+        diagnostics.setOnClickListener(view -> new android.app.AlertDialog.Builder(this)
+            .setTitle("Diagnostics").setMessage(diagnosticsText()).setPositiveButton("OK", null).show());
+        root.addView(diagnostics);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -775,6 +801,9 @@ public final class MainActivity extends Activity {
         updatePhase = 3;
         startDeadline = 0;
         state.setText("Updating runtime to " + currentVersion() + "…");
+        updateStartedAt = SystemClock.elapsedRealtime();
+        ui.removeCallbacks(updateProgressPoll);
+        ui.postDelayed(updateProgressPoll, 2000);
         refreshServerButton();
         Intent command = new Intent("com.termux.RUN_COMMAND");
         command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
@@ -1003,13 +1032,34 @@ public final class MainActivity extends Activity {
             Uri destination = data.getData();
             Uri folder = logFolder;
             byte[] logcat = inAppLogcat;
-            String entries = "App " + currentVersion() + ", server installed " + getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", "unknown") + "\n" + String.join("\n", recentLog);
+            String entries = diagnosticsText() + "\n" + String.join("\n", recentLog);
             executor.execute(() -> {
                 String result = LogExport.write(getContentResolver(), destination, folder, entries, logcat);
                 if ("App log exported".equals(result)) getPreferences(MODE_PRIVATE).edit().remove("serverLogFolder").apply();
                 ui.post(() -> Toast.makeText(this, result, Toast.LENGTH_SHORT).show());
             });
         }
+    }
+
+    private Uri savedLogFolder() {
+        String saved = getPreferences(MODE_PRIVATE).getString("serverLogFolder", null);
+        return saved == null ? null : Uri.parse(saved);
+    }
+
+    private String diagnosticsText() {
+        String gamePackage = clientPackage(selectedRegion());
+        StringBuilder text = new StringBuilder();
+        text.append("App ").append(currentVersion()).append(", server installed ")
+            .append(getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", "unknown"));
+        text.append("\nTermux: ").append(installed(TERMUX_PACKAGE) ? "installed" : "missing")
+            .append(", run permission ").append(checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED ? "granted" : "not granted");
+        text.append("\nShizuku: ").append(installed(Dependencies.Kind.SHIZUKU.packageName) ? "installed" : "missing");
+        text.append("\nREAD_LOGS (in-app client log): ")
+            .append(checkSelfPermission("android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED ? "granted" : "not granted");
+        text.append("\nGame ").append(gamePackage).append(": ").append(installed(gamePackage) ? "installed" : "missing");
+        text.append("\nLog folder: ").append(savedLogFolder() == null ? "not selected" : "selected");
+        text.append("\nServices online: ").append(onlineServices < 0 ? "unknown" : onlineServices + "/" + SERVICE_PORTS.length);
+        return text.toString();
     }
 
     private void record(String event) {

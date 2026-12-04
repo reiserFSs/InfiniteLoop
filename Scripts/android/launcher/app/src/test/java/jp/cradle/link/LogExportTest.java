@@ -49,4 +49,12 @@ public final class LogExportTest {
         assertTrue(text.contains("loaded") && text.contains("ready") && text.contains("boom"));
         assertTrue(!text.contains("noise"));
     }
+
+    @Test
+    public void lastLineFindsTheLastMatchingLine() {
+        String text = "phase=A status=running\nphase=B status=ok\n\nnoise\n";
+        assertEquals("phase=B status=ok", LogExport.lastLine(text, "phase="));
+        assertEquals("noise", LogExport.lastLine(text, ""));
+        assertEquals(null, LogExport.lastLine("nothing", "phase="));
+    }
 }

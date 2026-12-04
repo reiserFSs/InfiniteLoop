@@ -49,6 +49,34 @@ final class LogExport {
         return kept.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** The last non-empty line of a small file in the log folder (or its InfiniteLoop subfolder), or null. */
+    static String lastLine(ContentResolver resolver, Uri folder, String name, String prefix) {
+        if (folder == null) return null;
+        try {
+            Map<String, Document> documents = list(resolver, folder);
+            Document nested = documents.get("InfiniteLoop");
+            if (!documents.containsKey(name) && nested != null && nested.directory) documents = list(resolver, folder, nested.id);
+            Document document = documents.get(name);
+            if (document == null) return null;
+            try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, document.id))) {
+                if (in == null) return null;
+                return lastLine(new String(tail(in, 16384), StandardCharsets.UTF_8), prefix);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** The last line of {@code text} that starts with {@code prefix} (any non-empty line when the prefix is empty). */
+    static String lastLine(String text, String prefix) {
+        String[] lines = text.split("\r?\n");
+        for (int index = lines.length - 1; index >= 0; index--) {
+            String line = lines[index].trim();
+            if (!line.isEmpty() && line.startsWith(prefix)) return line;
+        }
+        return null;
+    }
+
     static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents) {
         return write(resolver, destination, folder, appEvents, null);
     }
