@@ -30,10 +30,10 @@ final class ErrorHints {
         if (lower.contains("error: 404")) return R.string.err_update_missing;
         if (lower.contains("checksum") || lower.contains("incomplete") || lower.contains("unexpected end")) return R.string.err_update_corrupt;
         if (lower.contains("no space left") || lower.contains("disk quota")) return R.string.err_no_space;
-        if (lower.contains("could not resolve") || lower.contains("failed to connect") || lower.contains("ssl")
-            || lower.contains("timed out") || lower.contains("curl:") || lower.contains("connection")) return R.string.err_update_network;
+        if (lower.contains("curl:") || lower.contains("could not resolve") || lower.contains("failed to connect")
+            || lower.contains("failed to fetch")) return R.string.err_update_network;
         if (lower.contains("package unavailable") || lower.contains("package missing") || lower.contains("unable to locate package")
-            || lower.contains("dpkg") || lower.contains("apt")) return R.string.err_update_packages;
+            || lower.contains("dpkg") || lower.contains("apt-get")) return R.string.err_update_packages;
         if (lower.contains("run install first")) return R.string.err_run_install;
         return R.string.err_update_failed;
     }

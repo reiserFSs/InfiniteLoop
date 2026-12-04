@@ -9,6 +9,18 @@ repo=${1:-} tag=${2:-}
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $repo != *..* && $repo != ./* && $repo != */. ]] || die 'Invalid update repository.'
 [[ $tag =~ ^android-v[0-9]{1,6}(\.[0-9]{1,6}){0,3}$ ]] || die 'Invalid update release.'
 command -v curl >/dev/null || die 'curl is required.'
+# The launcher reads this file to show the update's progress; it is removed when the update ends.
+progress=/sdcard/Download/InfiniteLoop/update-progress.txt
+note() { { mkdir -p "${progress%/*}" && printf '%s\n' "$1" > "$progress"; } 2>/dev/null || true; }
+# A half-upgraded Termux can leave curl unable to start ("CANNOT LINK EXECUTABLE ... libcurl.so"): upgrade its packages once.
+if ! curl --version >/dev/null 2>&1; then
+    note 'Repairing Termux packages'
+    # Not `pkg`: it checks mirrors with curl and refuses to run while curl is broken. apt does not need curl.
+    export DEBIAN_FRONTEND=noninteractive
+    { apt-get update && apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; } || true
+    curl --version >/dev/null 2>&1 || die 'curl does not work. Open Termux and run: apt update && apt full-upgrade -y'
+fi
+
 command -v unzip >/dev/null || pkg install -y unzip
 # Some Termux installs lack sha256sum (it ships in coreutils): install it, and fall back to openssl or python3.
 command -v sha256sum >/dev/null || pkg install -y coreutils >/dev/null 2>&1 || true
@@ -25,23 +37,11 @@ base=https://github.com/$repo/releases/download/$tag
 work=${HOME:?}/.cache/infinite-loop-update
 rm -rf -- "$work"
 mkdir -p "$work"
-# The launcher reads this file to show the update's progress; it is removed when the update ends.
-progress=/sdcard/Download/InfiniteLoop/update-progress.txt
-note() { { mkdir -p "${progress%/*}" && printf '%s\n' "$1" > "$progress"; } 2>/dev/null || true; }
 trap 'rm -rf -- "$work"; rm -f -- "$progress" 2>/dev/null || true' EXIT
 
 fetch() {
     curl --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 3 --retry-all-errors -fsSL -o "$2" "$base/$1"
 }
-
-# A half-upgraded Termux can leave curl unable to start ("CANNOT LINK EXECUTABLE ... libcurl.so"): upgrade its packages once.
-if ! curl --version >/dev/null 2>&1; then
-    note 'Repairing Termux packages'
-    # Not `pkg`: it checks mirrors with curl and refuses to run while curl is broken. apt does not need curl.
-    export DEBIAN_FRONTEND=noninteractive
-    { apt-get update && apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef full-upgrade; } || true
-    curl --version >/dev/null 2>&1 || die 'curl does not work. Open Termux and run: apt update && apt full-upgrade -y'
-fi
 
 note 'Checking release'
 fetch SHA256SUMS "$work/SHA256SUMS"

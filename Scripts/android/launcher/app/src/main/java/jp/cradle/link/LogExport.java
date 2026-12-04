@@ -24,6 +24,8 @@ final class LogExport {
         {"MongoDB log", "mongodb.log"},
         {"Client log (logcat)", "client.log"},
         {"Client log command output", "client-log.log"},
+        {"Server install log", "install.log", "install.log.tmp"},
+        {"MOD apply log", "mod-apply.log"},
     };
 
     private LogExport() { }

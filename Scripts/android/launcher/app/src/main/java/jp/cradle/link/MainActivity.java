@@ -1081,8 +1081,10 @@ public final class MainActivity extends Activity {
     }
 
     private void reportError(String code, String detail) {
-        String message = code + " · " + detail;
-        record("ERROR " + message);
+        // The tool's output can be pages long: keep its end, where the cause is.
+        String shortDetail = detail != null && detail.length() > 400 ? "…" + detail.substring(detail.length() - 400) : detail;
+        String message = code + " · " + shortDetail;
+        record("ERROR " + code + " · " + detail);
         int hint = ErrorHints.messageFor(code, detail);
         // What to do first, in the user's language; the code and the tool's own words stay below for whoever reads the logs.
         errorState.setText(hint == 0 ? message : getString(hint, ErrorHints.phase(detail)) + "\n(" + message + ")");

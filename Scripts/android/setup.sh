@@ -133,8 +133,10 @@ guest_install() {
     local lock_hash old_venv=
     lock_hash=$(cat /mnt/mod-builder/requirements.lock /mnt/mod-builder/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl | sha256sum | cut -d' ' -f1)
     old_venv=$(readlink -f -- "$app/.venv" 2>/dev/null || true)
-    if [[ -n $old_venv && -x $old_venv/bin/python && $(cat "$old_venv/.runtime-lock" 2>/dev/null) == "$lock_hash" ]] \
-        && verify_runtime "$stage/server" "$old_venv" >/dev/null 2>&1; then
+    # Only a runtime kept under venvs/ is reusable (one inside the old app folder goes away with it), and verify_runtime
+    # may call die (exit), so it runs in a subshell.
+    if [[ $old_venv == "$base"/venvs/* && -x $old_venv/bin/python && $(cat "$old_venv/.runtime-lock" 2>/dev/null) == "$lock_hash" ]] \
+        && (verify_runtime "$stage/server" "$old_venv") >/dev/null 2>&1; then
         phase 'Reusing Python runtime' running
         ln -s "$old_venv" "$stage/server/.venv"
     else

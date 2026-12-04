@@ -37,6 +37,8 @@ public class ErrorHintsTest {
         assertEquals(R.string.err_update_network, ErrorHints.messageFor("UPDATE_FAILED", "curl: (6) Could not resolve host: github.com"));
         assertEquals(R.string.err_no_space, ErrorHints.messageFor("UPDATE_FAILED", "tar: write error: No space left on device"));
         assertEquals(R.string.err_update_failed, ErrorHints.messageFor("UPDATE_FAILED", "something else"));
+        assertEquals(R.string.err_update_failed, ErrorHints.messageFor("UPDATE_FAILED", "Server stop timed out"));
+        assertEquals(R.string.err_update_failed, ErrorHints.messageFor("UPDATE_FAILED", "Termux could not accept the command"));
     }
 
     @Test
