@@ -865,10 +865,62 @@ local function addDropdown(parent, labelText, width, flexible, items, selectedVa
     local caption = dropdown.captionText
     local face = caption.rectTransform
     face.anchorMin, face.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
-    face.offsetMin, face.offsetMax = U.Vector2(16, 0), U.Vector2(-56, 0)
+    face.offsetMin, face.offsetMax = U.Vector2(14, 0), U.Vector2(-44, 0)
     caption.resizeTextForBestFit = true
     caption.resizeTextMinSize = 16
     caption.resizeTextMaxSize = caption.fontSize
+
+    -- Re-anchor both Arrow children to the right edge so the chevron never spills out of narrow dropdowns.
+    local rootTf = go.transform
+    for i = 0, rootTf.childCount - 1 do
+        local child = rootTf:GetChild(i)
+        if child.name == "Arrow" then
+            local ar = child:GetComponent(typeof(U.RectTransform))
+            if ar then
+                ar.anchorMin, ar.anchorMax = U.Vector2(1, 0.5), U.Vector2(1, 0.5)
+                ar.pivot = U.Vector2(0.5, 0.5)
+                ar.anchoredPosition = U.Vector2(-22, 0)
+                ar.sizeDelta = U.Vector2(24, 15)
+            end
+        end
+    end
+
+    -- Align the dropdown popup template & item labels to match the dropdown's actual width.
+    local tplTf = rootTf:Find("Template")
+    if tplTf then
+        local tr = tplTf:GetComponent(typeof(U.RectTransform))
+        if tr then
+            tr.anchorMin, tr.anchorMax = U.Vector2(0, 0), U.Vector2(1, 0)
+            tr.pivot = U.Vector2(0.5, 1)
+            tr.anchoredPosition = U.Vector2(0, -2)
+            tr.sizeDelta = U.Vector2(0, 320)
+        end
+        local vp = tplTf:Find("Viewport")
+        if vp then
+            local vr = vp:GetComponent(typeof(U.RectTransform))
+            if vr then
+                vr.anchorMin, vr.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+                vr.offsetMin, vr.offsetMax = U.Vector2(0, 0), U.Vector2(0, 0)
+            end
+            local item = vp:Find("Content/Item")
+            if item then
+                local ir = item:GetComponent(typeof(U.RectTransform))
+                if ir then
+                    ir.anchorMin, ir.anchorMax = U.Vector2(0, 1), U.Vector2(1, 1)
+                    ir.offsetMin = U.Vector2(0, -68)
+                    ir.offsetMax = U.Vector2(0, 0)
+                end
+                local itemLbl = item:Find("ItemLabel")
+                if itemLbl then
+                    local lr = itemLbl:GetComponent(typeof(U.RectTransform))
+                    if lr then
+                        lr.anchorMin, lr.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+                        lr.offsetMin, lr.offsetMax = U.Vector2(14, 0), U.Vector2(-14, 0)
+                    end
+                end
+            end
+        end
+    end
     return dropdown
 end
 --endregion
