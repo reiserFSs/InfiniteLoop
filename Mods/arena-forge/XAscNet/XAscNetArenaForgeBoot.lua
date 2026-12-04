@@ -318,6 +318,86 @@ local function installAiDesyncHook()
     return true
 end
 
+local function skinSettleWin(armed, clearText)
+    local uiMgr = CS.XUiManager and CS.XUiManager.Instance
+    if not uiMgr then return end
+    local ok, ui = pcall(function() return uiMgr:FindUi("UiReformCombatSettleWin") end)
+    local luaUi = ok and ui and ui.UiProxy and ui.UiProxy.UiLuaTable
+    if not luaUi then return end
+
+    if luaUi.TxtTitle and not XTool.UObjIsNil(luaUi.TxtTitle) then
+        luaUi.TxtTitle.text = "Arena Forge"
+    end
+    if luaUi.TxtDiffTitle and not XTool.UObjIsNil(luaUi.TxtDiffTitle) then
+        luaUi.TxtDiffTitle.text = string.format("Custom Boss Rush  •  %d Wave(s), %d Boss(es)",
+            armed.waves or 1, armed.enemies or 1)
+    end
+    if luaUi.TxtWeight and not XTool.UObjIsNil(luaUi.TxtWeight) then
+        luaUi.TxtWeight.text = clearText
+        local parent = luaUi.TxtWeight.transform and luaUi.TxtWeight.transform.parent
+        if parent then
+            local UI = U.UI
+            for i = 0, parent.childCount - 1 do
+                local ch = parent:GetChild(i)
+                local t = ch:GetComponent(typeof(UI.Text))
+                if t and t ~= luaUi.TxtWeight and t ~= luaUi.TxtRewardTip then
+                    t.text = "CLEAR TIME"
+                end
+            end
+        end
+    end
+    if luaUi.TxtRewardTip and not XTool.UObjIsNil(luaUi.TxtRewardTip) then
+        luaUi.TxtRewardTip.gameObject:SetActiveEx(true)
+        luaUi.TxtRewardTip.text = armed.code or "Arena Forge Clear"
+    end
+end
+
+local function installSettleHook()
+    local data = rawget(_G, "XDataCenter")
+    local reform = data and data.Reform2ndManager
+    if not (reform and type(reform.ShowReward) == "function") then
+        return false
+    end
+
+    state.showRewardHook = function(winData, ...)
+        local orig = state.origShowReward
+        local ret = orig(winData, ...)
+
+        local forgeState = rawget(_G, "XAscNetArenaForgeState")
+        local armed = forgeState and forgeState.armed
+        local stageId = winData and winData.StageId
+        if armed and armed.active and (not armed.stageId or stageId == armed.stageId) then
+            local clearText = "CLEAR"
+            local sd = winData and winData.SettleData
+            if sd then
+                local useTime = tonumber(sd.UseTime) or tonumber(sd.FightTime)
+                if useTime and useTime > 0 then
+                    clearText = string.format("%.2fs", useTime > 1000 and (useTime / 1000) or useTime)
+                elseif tonumber(sd.SettleFrame) and tonumber(sd.StartFrame) then
+                    local frames = math.max(0, tonumber(sd.SettleFrame) - tonumber(sd.StartFrame) - (tonumber(sd.PauseFrame) or 0))
+                    clearText = string.format("%.2fs", frames / 20.0)
+                end
+            end
+            local scheduler = rawget(_G, "XScheduleManager")
+            if scheduler and scheduler.ScheduleOnce then
+                scheduler.ScheduleOnce(function() pcall(skinSettleWin, armed, clearText) end, 50)
+            else
+                pcall(skinSettleWin, armed, clearText)
+            end
+        end
+        return ret
+    end
+
+    if reform.ShowReward ~= state.wrappedShowReward then
+        state.origShowReward = reform.ShowReward
+        state.wrappedShowReward = function(winData, ...)
+            return state.showRewardHook(winData, ...)
+        end
+        reform.ShowReward = state.wrappedShowReward
+    end
+    return true
+end
+
 local function poll()
     -- Check live references rather than one-shot booleans: XDataCenter.Init() and XAttribManager.Init()
     -- can replace FubenManagerEx or CS.XFightDelegate.GetNpcBaseAttrib after XLoginManager boot / relog.
@@ -325,6 +405,10 @@ local function poll()
     local fubenEx = data and data.FubenManagerEx
     if fubenEx and type(fubenEx.GetManagers) == "function" and fubenEx.GetManagers ~= state.wrappedGetManagers then
         pcall(installChallengeCard)
+    end
+    local reform = data and data.Reform2ndManager
+    if reform and type(reform.ShowReward) == "function" and reform.ShowReward ~= state.wrappedShowReward then
+        pcall(installSettleHook)
     end
     local dlg = CS.XFightDelegate
     if dlg and dlg.GetNpcBaseAttrib and not isSameDelegate(dlg.GetNpcBaseAttrib, state.boxedGetNpcBaseAttrib) then
