@@ -39,7 +39,22 @@ final class LogExport {
         }
     }
 
+    /** The lines of a logcat dump that belong to the game: its package, Unity, crashes. */
+    static byte[] filterLogcat(String dump, String packageName) {
+        StringBuilder kept = new StringBuilder();
+        for (String line : dump.split("\n")) {
+            if (line.contains(packageName) || line.contains(" Unity ") || line.contains("AndroidRuntime")
+                || line.contains(" DEBUG ") || line.contains("libc ")) kept.append(line).append('\n');
+        }
+        return kept.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents) {
+        return write(resolver, destination, folder, appEvents, null);
+    }
+
+    /** {@code clientLogcat}, when not null, is the client section: it was read just now, unlike a client.log left by Termux. */
+    static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents, byte[] clientLogcat) {
         List<Section> sections = new ArrayList<>();
         Map<String, Document> documents = new HashMap<>();
         String folderNote = "Log folder: not selected";
@@ -68,6 +83,7 @@ final class LogExport {
                     if (in != null) body = tail(in, MAX_BYTES);
                 } catch (Exception ignored) { }
             }
+            if (clientLogcat != null && source[0].startsWith("Client log (logcat)")) body = clientLogcat;
             sections.add(new Section(source[0], body));
         }
 

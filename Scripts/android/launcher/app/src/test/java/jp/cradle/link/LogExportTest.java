@@ -40,4 +40,13 @@ public final class LogExportTest {
         assertTrue(text.contains("\nRelay log\nUnavailable.\n"));
         assertTrue(text.endsWith("\nMongoDB log\nline b\n"));
     }
+
+    @Test
+    public void filterLogcatKeepsGameAndUnityLines() {
+        String dump = "12-04 12:00:00.000 1 1 I other: noise\n12-04 12:00:01.000 2 2 I Unity   : loaded\n"
+            + "12-04 12:00:02.000 3 3 W com.game: ready\n12-04 12:00:03.000 4 4 E AndroidRuntime: boom\n";
+        String text = new String(LogExport.filterLogcat(dump, "com.game"), StandardCharsets.UTF_8);
+        assertTrue(text.contains("loaded") && text.contains("ready") && text.contains("boom"));
+        assertTrue(!text.contains("noise"));
+    }
 }

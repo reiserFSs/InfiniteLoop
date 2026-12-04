@@ -95,6 +95,7 @@ public final class MainActivity extends Activity {
     private Button applyMods;
     private ModSelection pendingModSelection;
     private boolean collectingClientLog;
+    private byte[] inAppLogcat;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
     private int selectedRegionIndex = 1;
     private Spinner playerSelector;
@@ -1001,9 +1002,10 @@ public final class MainActivity extends Activity {
         } else if (requestCode == EXPORT_LOG_REQUEST && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri destination = data.getData();
             Uri folder = logFolder;
+            byte[] logcat = inAppLogcat;
             String entries = "App " + currentVersion() + ", server installed " + getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", "unknown") + "\n" + String.join("\n", recentLog);
             executor.execute(() -> {
-                String result = LogExport.write(getContentResolver(), destination, folder, entries);
+                String result = LogExport.write(getContentResolver(), destination, folder, entries, logcat);
                 if ("App log exported".equals(result)) getPreferences(MODE_PRIVATE).edit().remove("serverLogFolder").apply();
                 ui.post(() -> Toast.makeText(this, result, Toast.LENGTH_SHORT).show());
             });
@@ -1028,9 +1030,32 @@ public final class MainActivity extends Activity {
     private void exportLogs() {
         if (collectingClientLog) return;
         String gamePackage = clientPackage(selectedRegion());
+        inAppLogcat = null;
+        if (checkSelfPermission("android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED) {
+            collectingClientLog = true;
+            Toast.makeText(this, "Collecting client log…", Toast.LENGTH_SHORT).show();
+            executor.execute(() -> {
+                byte[] collected = null;
+                try {
+                    Process process = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "20000").redirectErrorStream(true).start();
+                    try (java.io.InputStream in = process.getInputStream()) {
+                        collected = LogExport.filterLogcat(new String(LogExport.tail(in, LogExport.MAX_BYTES * 2), java.nio.charset.StandardCharsets.UTF_8), gamePackage);
+                    }
+                    process.destroy();
+                } catch (Exception exception) {
+                    collected = null;
+                }
+                byte[] result = collected;
+                ui.post(() -> {
+                    inAppLogcat = result;
+                    finishClientLog(result == null ? "Client log failed: logcat could not be read" : "Client log collected");
+                });
+            });
+            return;
+        }
         if (!installed(TERMUX_PACKAGE) || !installed(gamePackage) || !installed(Dependencies.Kind.SHIZUKU.packageName)
             || checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-            record("Client log skipped");
+            record("Client log skipped: needs Shizuku or the READ_LOGS permission");
             chooseLogExport();
             return;
         }
