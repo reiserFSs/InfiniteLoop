@@ -203,6 +203,7 @@ local function installChallengeCard()
 
     if fubenEx.GetManagers ~= state.wrappedGetManagers then
         state.origGetManagers = fubenEx.GetManagers
+        state.cachedIcon = nil
         state.wrappedGetManagers = function(...)
             return state.getManagersHook(...)
         end
@@ -294,10 +295,15 @@ local function installAiDesyncHook()
 end
 
 local function poll()
-    if not state.fubenWrapped then
+    -- Check live references rather than one-shot booleans: XDataCenter.Init() and XAttribManager.Init()
+    -- can replace FubenManagerEx or CS.XFightDelegate.GetNpcBaseAttrib after XLoginManager boot / relog.
+    local data = rawget(_G, "XDataCenter")
+    local fubenEx = data and data.FubenManagerEx
+    if fubenEx and type(fubenEx.GetManagers) == "function" and fubenEx.GetManagers ~= state.wrappedGetManagers then
         pcall(installChallengeCard)
     end
-    if not state.desyncWrapped then
+    local dlg = CS.XFightDelegate
+    if dlg and dlg.GetNpcBaseAttrib and dlg.GetNpcBaseAttrib ~= state.wrappedGetNpcBaseAttrib then
         pcall(installAiDesyncHook)
     end
     local input, key = U.Input, U.KeyCode
