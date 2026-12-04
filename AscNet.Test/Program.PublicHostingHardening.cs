@@ -48,6 +48,27 @@ namespace AscNet.Test
                 "legacy plaintext verify succeeds");
             AssertEqual(true, legacyNeedsRehash, "legacy plaintext verify signals needsRehash");
 
+            // 1a-ii. Managed PBKDF2-SHA256 fallback (used under Wine/Proton when BCryptDeriveKeyPBKDF2 throws)
+            // matches .NET Rfc2898DeriveBytes.Pbkdf2 byte-for-byte across short, >64-byte, UTF-8, and multi-block cases.
+            (string Pwd, string Salt, int Iter, int Len)[] vectors =
+            [
+                ("password", "salt", 1, 32),
+                ("password", "salt", 2, 32),
+                ("p@ssword-1", "0123456789abcdef", 4096, 32),
+                (new string('A', 80), "long-password-salt-exceeding-sha256-block-size-0123456789abcdef", 10, 48),
+                ("пароль-密码-🔑", "utf8-salt", 17, 64),
+            ];
+            foreach ((string pwd, string saltStr, int iter, int len) in vectors)
+            {
+                byte[] pwdBytes = Encoding.UTF8.GetBytes(pwd);
+                byte[] saltBytes = Encoding.UTF8.GetBytes(saltStr);
+                byte[] expected = System.Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2(
+                    pwdBytes, saltBytes, iter, System.Security.Cryptography.HashAlgorithmName.SHA256, len);
+                byte[] actual = PasswordHasher.DerivePbkdf2Sha256Managed(pwdBytes, saltBytes, iter, len);
+                AssertEqual(Convert.ToHexString(expected), Convert.ToHexString(actual),
+                    $"managed PBKDF2-SHA256 matches native ({pwd.Length}B pwd, {iter} iters, {len}B out)");
+            }
+
             // 1b. Isolated temp DB: Account.Create stores salted PBKDF2 hash + 64-char hex token,
             // and legacy plaintext account transparently migrates on Account.FromUsername(u, p).
             string databaseName = $"ascnet_pub_hardening_{Guid.NewGuid():N}";
