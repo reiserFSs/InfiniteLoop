@@ -1,6 +1,6 @@
 # Infinite Loop for Android
 
-Runs the Infinite Loop server on your phone and points the game at it. Needs an ARM64 Android phone with the Punishing: Gray Raven client installed. Root is not required.
+Runs the Infinite Loop server on your phone and points the game at it. Needs an ARM64 Android phone with the Punishing: Gray Raven client installed. Root is not required. The server runs in Termux alone; client mods additionally need Shizuku running, which on a non-rooted phone is started through Wireless debugging and must be started again after a reboot.
 
 The server runs inside [Termux](https://f-droid.org/packages/com.termux/). Client mods also need [Shizuku](https://shizuku.rikka.app/download/). The app installs both for you; the server's own dependencies (.NET, MongoDB, Python) are installed inside Termux by the **Install server** step.
 
@@ -27,11 +27,11 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
    pkg install -y curl unzip
    ```
 
-2. Download the release archive and its checksums. Replace `1.2.0` with the version you want:
+2. Download the release archive and its checksums. Replace `1.2.1` with the version you want:
 
    ```sh
    cd ~
-   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.2.0
+   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.2.1
    curl -fLO "$base/Infinite-Loop-Android.zip"
    curl -fLO "$base/SHA256SUMS"
    ```
@@ -75,7 +75,7 @@ bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> <gm:0|1> <lua:0|1
 
 ## Updates
 
-**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.2.0`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
+**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.2.1`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
 
 **Server.** After the app is updated, **Update server** appears when the installed server is older than the app. It downloads `Infinite-Loop-Android.zip` from the release `android-v<app version>`, checks it against that release's `SHA256SUMS`, and runs `setup.sh install` from it, the same as the manual steps above. The database and custom mods are kept, and the server restarts. Termux needs internet access, and the release must have both files attached.
 
