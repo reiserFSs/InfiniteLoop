@@ -24,6 +24,59 @@ local LOG_LINES = 3
 local FEEDBACK_SENDER = 88001 -- ChatModule.BuildCommandFeedback
 local TIMEOUT_SECONDS = 8
 
+local COLOR_FIGHT = U.Color(0.75, 0.14, 0.18, 1)
+local COLOR_PRIMARY = U.Color(0.14, 0.34, 0.62, 1)
+local COLOR_DARK = U.Color(0.18, 0.18, 0.20, 1)
+local COLOR_MUTED = U.Color(0.32, 0.32, 0.35, 1)
+local COLOR_DANGER = U.Color(0.58, 0.14, 0.14, 1)
+
+local DIFFICULTIES = {
+    {
+        id = 1,
+        name = "Normal",
+        shortDesc = "Lv.80 · 1.0x HP · No Buffs",
+        level = 80,
+        hpScale = 1.0,
+        atkLevel = 0,
+        hpLevel = 0,
+        color = U.Color(0.16, 0.48, 0.26, 1),
+        hex = "#1E6B38",
+    },
+    {
+        id = 2,
+        name = "Hard",
+        shortDesc = "Lv.100 · 1.5x HP · Buffs +2",
+        level = 100,
+        hpScale = 1.5,
+        atkLevel = 2,
+        hpLevel = 2,
+        color = U.Color(0.16, 0.36, 0.62, 1),
+        hex = "#23528F",
+    },
+    {
+        id = 3,
+        name = "Nightmare",
+        shortDesc = "Lv.130 · 2.5x HP · Buffs +4",
+        level = 130,
+        hpScale = 2.5,
+        atkLevel = 4,
+        hpLevel = 4,
+        color = U.Color(0.68, 0.30, 0.08, 1),
+        hex = "#9E4612",
+    },
+    {
+        id = 4,
+        name = "Hell",
+        shortDesc = "Lv.160 · 4.0x HP · Buffs +6",
+        level = 160,
+        hpScale = 4.0,
+        atkLevel = 6,
+        hpLevel = 6,
+        color = U.Color(0.65, 0.11, 0.15, 1),
+        hex = "#991A22",
+    },
+}
+
 -- Hot reload re-runs this chunk: state, registered class delegation, templates, and chat wrapper survive in _G.
 local state = rawget(_G, "XAscNetArenaForgeState")
 if not state or not state.impl then
@@ -36,16 +89,28 @@ if not state or not state.impl then
         catalogById = nil,
         stageNames = nil,
         stageId = STAGE_MIN,
-        atkLevel = 0,
-        hpLevel = 0,
+        atkLevel = 2,
+        hpLevel = 2,
+        difficulty = 2,
         waves = {{}, {}, {}},
         form = {wave = 1, npcId = "", level = "100", hp = tostring(DEFAULT_HP), count = 1, search = ""},
+        quickCode = "",
         importCode = "",
+        armed = nil,
         cmdPending = nil,
         cmdWrapper = nil,
         activeTab = 1,
     }
     rawset(_G, "XAscNetArenaForgeState", state)
+else
+    -- Ensure new fields exist when hot-reloading over an older state table.
+    if not state.difficulty then state.difficulty = 2 end
+    if state.quickCode == nil then state.quickCode = "" end
+    if state.importCode == nil then state.importCode = "" end
+    if not state.waves then state.waves = {{}, {}, {}} end
+    if not state.form then
+        state.form = {wave = 1, npcId = "", level = "100", hp = tostring(DEFAULT_HP), count = 1, search = ""}
+    end
 end
 local Ui = state.impl
 
@@ -65,6 +130,11 @@ local function formatNumber(n)
     return (out:gsub("^,", ""))
 end
 
+local function getDifficulty(id)
+    local idx = id or state.difficulty or 2
+    return DIFFICULTIES[idx] or DIFFICULTIES[2]
+end
+
 local function waveEnemyCount(wave)
     local total = 0
     for _, entry in ipairs(wave) do
@@ -73,10 +143,11 @@ local function waveEnemyCount(wave)
     return total
 end
 
-local function totalEnemyCount()
+local function totalEnemyCount(waves)
+    local src = waves or state.waves
     local total, activeWaves = 0, 0
     for w = 1, MAX_WAVES do
-        local c = waveEnemyCount(state.waves[w])
+        local c = waveEnemyCount(src[w] or {})
         if c > 0 then
             total = total + c
             activeWaves = activeWaves + 1
@@ -315,8 +386,14 @@ local function searchCatalog(query)
     local text = trim(query):lower()
     local found = {}
     if text == "" then
-        for i = 1, math.min(SEARCH_LIMIT, #catalog) do
-            found[#found + 1] = catalog[i]
+        local seenName = {}
+        for _, entry in ipairs(catalog) do
+            local nk = entry.name:lower()
+            if not seenName[nk] then
+                seenName[nk] = true
+                found[#found + 1] = entry
+                if #found >= SEARCH_LIMIT then break end
+            end
         end
         return found
     end
@@ -336,7 +413,31 @@ end
 local function resolveNpcName(npcId)
     ensureCatalog()
     local entry = state.catalogById and state.catalogById[npcId]
-    return entry and entry.name or ("Npc #" .. tostring(npcId))
+    return entry and entry.name or ("Boss #" .. tostring(npcId))
+end
+
+local function computeBossStats(entry, diff)
+    local baseHp = (entry and entry.hp and entry.hp > 0) and entry.hp or DEFAULT_HP
+    local hp = math.floor(baseHp * (diff.hpScale or 1.0))
+    if hp < 1 then hp = 1 elseif hp > MAX_HP then hp = MAX_HP end
+    local lv = diff.level or (entry and entry.level) or 100
+    if lv < 1 then lv = 1 elseif lv > MAX_LEVEL then lv = MAX_LEVEL end
+    return lv, hp
+end
+
+local function applyDifficultyToEncounter(diff)
+    state.difficulty = diff.id
+    state.atkLevel = diff.atkLevel
+    state.hpLevel = diff.hpLevel
+    ensureCatalog()
+    for w = 1, MAX_WAVES do
+        for _, slot in ipairs(state.waves[w]) do
+            local catEntry = state.catalogById and state.catalogById[slot.npcId]
+            local lv, hp = computeBossStats(catEntry, diff)
+            slot.level = lv
+            slot.hp = hp
+        end
+    end
 end
 
 local function ensureStageOptions()
@@ -354,7 +455,7 @@ local function ensureStageOptions()
 end
 --endregion
 
---region Share Code Codec
+--region Share Code Codec & Launch
 local function formatShareCode()
     local waveParts = {}
     local outIdx = 0
@@ -378,7 +479,7 @@ local function formatShareCode()
         end
     end
     if #waveParts == 0 then
-        return nil, "Add at least one enemy to a wave first."
+        return nil, "Add at least one boss to a wave first."
     end
     return string.format("AF1:%d:a%d:h%d:%s", state.stageId, state.atkLevel, state.hpLevel, table.concat(waveParts, ";"))
 end
@@ -440,6 +541,40 @@ local function parseShareCode(raw)
     end
     return {stageId = stageId, atkLevel = atkLevel, hpLevel = hpLevel, waves = waves}
 end
+
+local function armAndLaunch(code, targetStageId, activeWaves, totalEnemies)
+    sendCommand("arenaforge arm " .. code, function(reply, isErr)
+        local failed = isErr or isErrorReply(reply)
+        showReply(reply, failed)
+        if not failed then
+            state.armed = {
+                active = true,
+                code = code,
+                stageId = targetStageId,
+                waves = activeWaves or 1,
+                enemies = totalEnemies or 1,
+            }
+            pcall(XLuaUiManager.Close, UI_NAME)
+            local ok, openErr = pcall(XLuaUiManager.Open, "UiBattleRoleRoom", targetStageId)
+            if not ok then
+                local log = rawget(_G, "XLog")
+                if log then log.Error("Arena Forge: failed to open UiBattleRoleRoom: " .. tostring(openErr)) end
+                showToast("Armed! Open stage " .. tostring(targetStageId) .. " manually.", true)
+            end
+        end
+    end)
+end
+
+local function launchCurrentEncounter()
+    local code, err = formatShareCode()
+    if not code then
+        showReply(err, true)
+        return
+    end
+    local totalEnemies, activeWaves = totalEnemyCount()
+    state.importCode = code
+    armAndLaunch(code, state.stageId, activeWaves, totalEnemies)
+end
 --endregion
 
 --region Dynamic Presets
@@ -461,9 +596,9 @@ local function buildPresets()
             end
         end
     end
-    if #bosses < 4 then
+    if #bosses < 5 then
         for _, entry in ipairs(catalog) do
-            if #bosses >= 4 then break end
+            if #bosses >= 5 then break end
             bosses[#bosses + 1] = entry
         end
     end
@@ -478,46 +613,84 @@ local function buildPresets()
     local function pick(list, idx)
         return list[((idx - 1) % #list) + 1]
     end
-    local function entryOf(e, count)
-        return {npcId = e.npcId, level = e.level, hp = e.hp, count = count or 1}
+    local function entryOf(e, diff, count)
+        local lv, hp = computeBossStats(e, diff)
+        return {npcId = e.npcId, level = lv, hp = hp, count = count or 1}
     end
 
-    local b1, b2, b3, b4 = pick(bosses, 1), pick(bosses, 2), pick(bosses, 3), pick(bosses, 4)
+    local b1, b2, b3, b4, b5 = pick(bosses, 1), pick(bosses, 2), pick(bosses, 3), pick(bosses, 4), pick(bosses, 5)
     local m1, m2, m3 = pick(mobs, 1), pick(mobs, 2), pick(mobs, 3)
+
+    local dHard = DIFFICULTIES[2]
+    local dNight = DIFFICULTIES[3]
+    local dHell = DIFFICULTIES[4]
 
     return {
         {
             name = "Dual Boss Clash",
-            desc = string.format("Wave 1: %s + %s (ATK +2, HP +2)", b1.name, b2.name),
-            atkLevel = 2,
-            hpLevel = 2,
+            difficulty = dHard,
+            waveLabel = "1 Wave",
+            bossesDesc = string.format("%s + %s", b1.name, b2.name),
+            atkLevel = dHard.atkLevel,
+            hpLevel = dHard.hpLevel,
             waves = {
-                {entryOf(b1, 1), entryOf(b2, 1)},
+                {entryOf(b1, dHard, 1), entryOf(b2, dHard, 1)},
                 {},
                 {},
             },
         },
         {
             name = "3-Wave Boss Gauntlet",
-            desc = string.format("W1: %s  |  W2: %s  |  W3: %s + %s (ATK +3, HP +3)", b1.name, b2.name, b3.name, b4.name),
+            difficulty = dHard,
+            waveLabel = "3 Waves",
+            bossesDesc = string.format("W1: %s  |  W2: %s  |  W3: %s + %s", b1.name, b2.name, b3.name, b4.name),
             atkLevel = 3,
             hpLevel = 3,
             waves = {
-                {entryOf(b1, 1)},
-                {entryOf(b2, 1)},
-                {entryOf(b3, 1), entryOf(b4, 1)},
+                {entryOf(b1, dHard, 1)},
+                {entryOf(b2, dHard, 1)},
+                {entryOf(b3, dHard, 1), entryOf(b4, dHard, 1)},
             },
         },
         {
-            name = "Swarm Stress Test",
-            desc = string.format("W1: 4x %s + 4x %s  |  W2: 3x %s + %s  |  W3: 2x %s (ATK +1, HP +1)",
-                m1.name, m2.name, m3.name, b1.name, b2.name),
-            atkLevel = 1,
-            hpLevel = 1,
+            name = "Triple Threat",
+            difficulty = dNight,
+            waveLabel = "1 Wave",
+            bossesDesc = string.format("%s + %s + %s (all at once!)", b1.name, b2.name, b3.name),
+            atkLevel = dNight.atkLevel,
+            hpLevel = dNight.hpLevel,
             waves = {
-                {entryOf(m1, 4), entryOf(m2, 4)},
-                {entryOf(m3, 3), entryOf(b1, 1)},
-                {entryOf(b2, 2)},
+                {entryOf(b1, dNight, 1), entryOf(b2, dNight, 1), entryOf(b3, dNight, 1)},
+                {},
+                {},
+            },
+        },
+        {
+            name = "Nightmare Rush",
+            difficulty = dNight,
+            waveLabel = "3 Waves",
+            bossesDesc = string.format("W1: %s + %s  |  W2: %s + %s  |  W3: %s + %s",
+                b2.name, b3.name, b4.name, b5.name, b1.name, b2.name),
+            atkLevel = 5,
+            hpLevel = 5,
+            waves = {
+                {entryOf(b2, dNight, 1), entryOf(b3, dNight, 1)},
+                {entryOf(b4, dNight, 1), entryOf(b5, dNight, 1)},
+                {entryOf(b1, dNight, 1), entryOf(b2, dNight, 1)},
+            },
+        },
+        {
+            name = "Hellfire Swarm",
+            difficulty = dHell,
+            waveLabel = "3 Waves",
+            bossesDesc = string.format("W1: 4x %s + 4x %s  |  W2: 2x %s + %s  |  W3: %s + %s",
+                m1.name, m2.name, m3.name, b1.name, b2.name, b3.name),
+            atkLevel = dHell.atkLevel,
+            hpLevel = dHell.hpLevel,
+            waves = {
+                {entryOf(m1, dHell, 4), entryOf(m2, dHell, 4)},
+                {entryOf(m3, dHell, 2), entryOf(b1, dHell, 1)},
+                {entryOf(b2, dHell, 1), entryOf(b3, dHell, 1)},
             },
         },
     }
@@ -603,30 +776,15 @@ local function words(parent, value, size, color)
     return text
 end
 
-local function button(parent, label, callback)
-    local go = clone("btnBlack", parent)
-    local component = go:GetComponent(typeof(CS.XUiComponent.XUiButton))
-    component:SetNameByGroup(0, label)
-    component.CallBack = callback
-    local texts = go:GetComponentsInChildren(typeof(UI.Text), true)
-    for t = 0, texts.Length - 1 do
-        texts[t].resizeTextForBestFit = true
-        texts[t].resizeTextMinSize = 18
-        texts[t].resizeTextMaxSize = texts[t].fontSize
-    end
-    layoutElement(go, 364, 101)
-    return component
-end
-
-local function smallButton(parent, label, width, color, callback)
-    local go, rect = object("SmallBtn", parent)
-    go:AddComponent(typeof(UI.Image)).color = color or U.Color(0.18, 0.18, 0.18, 1)
-    layoutElement(go, width or 130, 56)
+local function actionButton(parent, label, width, height, color, fontSize, callback)
+    local go, rect = object("ActionBtn", parent)
+    go:AddComponent(typeof(UI.Image)).color = color or COLOR_DARK
+    layoutElement(go, width or 150, height or 60)
     group(go, true, 0, 12, 8, 12, 8).childForceExpandWidth = true
-    local txt = words(rect, label, 24, U.Color(1, 1, 1, 1))
+    local txt = words(rect, label, fontSize or 26, U.Color(1, 1, 1, 1))
     txt.alignment = U.TextAnchor.MiddleCenter
     go:AddComponent(typeof(UI.Button)).onClick:AddListener(callback)
-    return go
+    return go, txt
 end
 
 local function addCard(content, name, title, subtitle)
@@ -642,11 +800,12 @@ local function addCard(content, name, title, subtitle)
     local head, headRect = object("Head", rect)
     head:AddComponent(typeof(UI.Image)).color = U.Color(0, 0, 0, 1)
     group(head, true, 4, 28, 14).childForceExpandWidth = true
-    words(headRect, title, 36, U.Color(1, 1, 1, 1))
+    words(headRect, title, 34, U.Color(1, 1, 1, 1))
+    local subText = nil
     if subtitle and subtitle ~= "" then
-        words(headRect, subtitle, 24, U.Color(0.85, 0.85, 0.85, 1))
+        subText = words(headRect, subtitle, 22, U.Color(0.84, 0.84, 0.84, 1))
     end
-    return rect
+    return rect, subText
 end
 
 local function addRule(card)
@@ -658,16 +817,18 @@ local function addFieldCell(parent, labelText, width, flexible)
     local go, rect = object("Field", parent)
     group(go, true, 4).childForceExpandWidth = true
     layoutElement(go, width, nil, flexible or 0)
-    local label = words(rect, labelText, 22, U.Color(0.2, 0.2, 0.2, 1))
-    label.alignment = U.TextAnchor.LowerLeft
-    layoutElement(label.gameObject, nil, 36)
+    if labelText and labelText ~= "" then
+        local label = words(rect, labelText, 22, U.Color(0.2, 0.2, 0.2, 1))
+        label.alignment = U.TextAnchor.LowerLeft
+        layoutElement(label.gameObject, nil, 32)
+    end
     return rect
 end
 
 local function addInputField(parent, labelText, width, flexible, opts)
     local rect = addFieldCell(parent, labelText, width, flexible)
     local go = clone("input", rect)
-    layoutElement(go, nil, 72)
+    layoutElement(go, nil, opts.height or 68)
     local input = go:GetComponent(typeof(UI.InputField))
     input.contentType = opts.numeric and UI.InputField.ContentType.IntegerNumber or UI.InputField.ContentType.Standard
     input.characterLimit = opts.limit or 40
@@ -684,7 +845,7 @@ end
 local function addDropdown(parent, labelText, width, flexible, items, selectedValue, onSelect)
     local rect = addFieldCell(parent, labelText, width, flexible)
     local go = clone("select", rect)
-    layoutElement(go, nil, 82)
+    layoutElement(go, nil, 78)
     local dropdown = go:GetComponent(typeof(UI.Dropdown))
     dropdown.onValueChanged:RemoveAllListeners()
     dropdown:ClearOptions()
@@ -712,18 +873,279 @@ local function addDropdown(parent, labelText, width, flexible, items, selectedVa
 end
 --endregion
 
---region Tab 1: Waves
-local function buildWavesTab(self)
-    local catalog = ensureCatalog()
-    local inputs = {}
+--region Tab 1: Quick Play
+local function buildQuickPlayTab(self)
+    -- Card 1: Featured Boss Rushes (1-click FIGHT!)
+    local presets = buildPresets()
+    local rushCard = addCard(self.Content, "FeaturedRushesCard", "Featured Boss Rushes",
+        "Pick a fight and jump straight into Battle Role Room in one click.")
 
-    -- Card 1: Searchable Boss/Enemy Catalog
-    local searchCard = addCard(self.Content, "CatalogCard", "Boss & Enemy Catalog",
-        string.format("%d entries loaded from game tables. Click a match to fill NpcId, Level, and HP.", #catalog))
-    local searchRow, searchRect = object("SearchRow", searchCard)
-    group(searchRow, false, 20, 28, 14).childForceExpandWidth = true
-    local matchesGo, matchesRect = object("Matches", searchCard)
-    group(matchesGo, true, 6, 28, 0, 28, 16).childForceExpandWidth = true
+    if #presets == 0 then
+        local emptyRow, emptyRect = object("NoPresets", rushCard)
+        group(emptyRow, true, 0, 28, 18).childForceExpandWidth = true
+        words(emptyRect, "Boss catalog is empty; try Build Fight or paste a share code below.", 24, U.Color(0.4, 0.4, 0.4, 1))
+    else
+        for idx, preset in ipairs(presets) do
+            if idx > 1 then addRule(rushCard) end
+            local pRow, pRect = object("PresetRow" .. idx, rushCard)
+            group(pRow, false, 20, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
+
+            local infoGo, infoRect = object("Info", pRect)
+            group(infoGo, true, 4).childForceExpandWidth = true
+            layoutElement(infoGo, 500, nil, 1)
+
+            local headerLine = string.format("%s   <color=%s>[%s · %s]</color>",
+                preset.name, preset.difficulty.hex, preset.difficulty.name, preset.waveLabel)
+            words(infoRect, headerLine, 28, U.Color(0.08, 0.08, 0.08, 1))
+            words(infoRect, preset.bossesDesc, 22, U.Color(0.35, 0.35, 0.35, 1))
+
+            local chosen = preset
+            actionButton(pRect, "FIGHT", 180, 68, COLOR_FIGHT, 28, function()
+                state.difficulty = chosen.difficulty.id
+                state.atkLevel = chosen.atkLevel
+                state.hpLevel = chosen.hpLevel
+                state.waves = {{}, {}, {}}
+                for w = 1, MAX_WAVES do
+                    for _, e in ipairs(chosen.waves[w] or {}) do
+                        table.insert(state.waves[w], {npcId = e.npcId, level = e.level, hp = e.hp, count = e.count})
+                    end
+                end
+                launchCurrentEncounter()
+            end)
+        end
+    end
+
+    local pad1 = object("Pad", rushCard)
+    layoutElement(pad1, nil, 10)
+
+    -- Card 2: Play a Friend's Code
+    local friendCard = addCard(self.Content, "FriendCodeCard", "Play a Friend's Code",
+        "Paste an AF1:... share code from Discord or a friend and launch in one click.")
+
+    local codeRow, codeRect = object("FriendCodeRow", friendCard)
+    group(codeRow, false, 16, 28, 18).childAlignment = U.TextAnchor.MiddleLeft
+
+    local codeInput = addInputField(codeRect, nil, 500, 1, {
+        numeric = false,
+        limit = 256,
+        height = 68,
+        placeholder = "AF1:30162552:a2:h2:w1=...",
+        value = state.quickCode,
+        onChange = function(v) state.quickCode = v end,
+    })
+
+    actionButton(codeRect, "Paste", 150, 68, COLOR_DARK, 26, function()
+        local clip = trim(U.GUIUtility.systemCopyBuffer)
+        if clip == "" then
+            showToast("Clipboard is empty.", true)
+            return
+        end
+        state.quickCode = clip
+        if codeInput then codeInput.text = clip end
+        showToast("Pasted share code.", false)
+    end)
+
+    actionButton(codeRect, "FIGHT", 180, 68, COLOR_FIGHT, 28, function()
+        local raw = codeInput and codeInput.text or state.quickCode
+        local parsed, err = parseShareCode(raw)
+        if not parsed then
+            showReply(err, true)
+            return
+        end
+        state.stageId = parsed.stageId
+        state.atkLevel = parsed.atkLevel
+        state.hpLevel = parsed.hpLevel
+        state.waves = parsed.waves
+        local canonical = formatShareCode() or trim(raw)
+        state.quickCode = canonical
+        state.importCode = canonical
+        local totalEnemies, activeWaves = totalEnemyCount()
+        armAndLaunch(canonical, state.stageId, activeWaves, totalEnemies)
+    end)
+
+    local pad2 = object("Pad", friendCard)
+    layoutElement(pad2, nil, 10)
+end
+--endregion
+
+--region Tab 2: Build Fight
+local function formatWaveSummary(wave)
+    if #wave == 0 then return nil end
+    local parts = {}
+    for _, entry in ipairs(wave) do
+        parts[#parts + 1] = string.format("%s x%d", resolveNpcName(entry.npcId), entry.count or 1)
+    end
+    return table.concat(parts, ", ")
+end
+
+local function buildComposerTab(self)
+    local activeDiff = getDifficulty()
+
+    -- Card 1: Difficulty Preset Selector
+    local diffCard, diffSubText = addCard(self.Content, "DifficultyCard", "Difficulty",
+        string.format("%s — %s", activeDiff.name, activeDiff.shortDesc))
+
+    local diffRow, diffRect = object("DiffRow", diffCard)
+    group(diffRow, false, 16, 28, 16).childAlignment = U.TextAnchor.MiddleLeft
+
+    local diffButtons = {}
+    local renderEncounter -- forward declared so difficulty change refreshes encounter subtitle too
+
+    local function refreshDifficultyVisuals()
+        local current = getDifficulty()
+        if diffSubText and not XTool.UObjIsNil(diffSubText) then
+            diffSubText.text = string.format("%s — %s", current.name, current.shortDesc)
+        end
+        for _, item in ipairs(diffButtons) do
+            local isSelected = (item.diff.id == current.id)
+            local img = item.go:GetComponent(typeof(UI.Image))
+            if img then
+                img.color = isSelected and item.diff.color or COLOR_MUTED
+            end
+            if item.txt then
+                item.txt.text = isSelected and ("● " .. item.diff.name) or item.diff.name
+            end
+        end
+    end
+
+    for _, diff in ipairs(DIFFICULTIES) do
+        local chosen = diff
+        local isSelected = (chosen.id == activeDiff.id)
+        local btnGo, btnTxt = actionButton(
+            diffRect,
+            isSelected and ("● " .. chosen.name) or chosen.name,
+            200, 62,
+            isSelected and chosen.color or COLOR_MUTED,
+            26,
+            function()
+                applyDifficultyToEncounter(chosen)
+                refreshDifficultyVisuals()
+                if renderEncounter then renderEncounter() end
+                showToast(string.format("Difficulty: %s (%s)", chosen.name, chosen.shortDesc), false)
+            end
+        )
+        layoutElement(btnGo, 180, 62, 1)
+        diffButtons[#diffButtons + 1] = {diff = chosen, go = btnGo, txt = btnTxt}
+    end
+
+    -- Card 2: Your Encounter
+    local encounterCard, encounterSubText = addCard(self.Content, "EncounterCard", "Your Encounter",
+        "Add bosses below to build your fight.")
+
+    local encounterBody, encounterBodyRect = object("EncounterBody", encounterCard)
+    group(encounterBody, true, 6, 28, 12, 28, 8).childForceExpandWidth = true
+
+    renderEncounter = function()
+        clearChildren(encounterBodyRect)
+        local totalEnemies, activeWaves = totalEnemyCount()
+        local currentDiff = getDifficulty()
+        if encounterSubText and not XTool.UObjIsNil(encounterSubText) then
+            if totalEnemies == 0 then
+                encounterSubText.text = "No bosses added yet — click + W1, + W2, or + W3 below."
+            else
+                encounterSubText.text = string.format("%d wave(s), %d boss(es) ready (%s) — click FIGHT to battle!",
+                    activeWaves, totalEnemies, currentDiff.name)
+            end
+        end
+
+        for w = 1, MAX_WAVES do
+            local wave = state.waves[w]
+            local waveCount = waveEnemyCount(wave)
+            local summary = formatWaveSummary(wave)
+
+            local wBox, wRect = object("WaveBox" .. w, encounterBodyRect)
+            wBox:AddComponent(typeof(UI.Image)).color = U.Color(0.94, 0.94, 0.95, 1)
+            group(wBox, true, 6, 16, 10, 16, 10).childForceExpandWidth = true
+
+            if not summary then
+                words(wRect, string.format("Wave %d:  <color=#666666>Empty</color>", w), 24, U.Color(0.25, 0.25, 0.25, 1))
+            else
+                words(wRect,
+                    string.format("Wave %d <color=#555555>(%d/%d)</color>:  %s", w, waveCount, MAX_WAVE_ENEMIES, summary),
+                    24, U.Color(0.08, 0.08, 0.08, 1))
+
+                for idx, entry in ipairs(wave) do
+                    local eRow, eRect = object("EntryRow", wRect)
+                    group(eRow, false, 12, 12, 2).childAlignment = U.TextAnchor.MiddleLeft
+                    local label = words(eRect,
+                        string.format("• %s  x%d", resolveNpcName(entry.npcId), entry.count or 1),
+                        22, U.Color(0.18, 0.18, 0.18, 1))
+                    layoutElement(label.gameObject, 300, nil, 1)
+
+                    local waveIndex, entryIndex = w, idx
+                    actionButton(eRect, "×", 56, 44, COLOR_DANGER, 26, function()
+                        table.remove(state.waves[waveIndex], entryIndex)
+                        renderEncounter()
+                    end)
+                end
+            end
+        end
+        UI.LayoutRebuilder.ForceRebuildLayoutImmediate(self.Content)
+    end
+
+    renderEncounter()
+
+    addRule(encounterCard)
+    local actionRow, actionRect = object("EncounterActions", encounterCard)
+    group(actionRow, false, 16, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
+
+    actionButton(actionRect, "Clear", 140, 66, COLOR_MUTED, 25, function()
+        state.waves = {{}, {}, {}}
+        renderEncounter()
+        showToast("Cleared encounter.", false)
+    end)
+
+    actionButton(actionRect, "Copy Code", 190, 66, COLOR_PRIMARY, 25, function()
+        local code, err = formatShareCode()
+        if not code then
+            showReply(err, true)
+            return
+        end
+        U.GUIUtility.systemCopyBuffer = code
+        state.importCode = code
+        state.quickCode = code
+        showToast("Copied share code! Send it to friends.", false)
+        addLog("Copied: " .. code, false)
+    end)
+
+    layoutElement(object("Spacer", actionRect), 0, 0, 1)
+
+    actionButton(actionRect, "FIGHT", 220, 66, COLOR_FIGHT, 28, function()
+        launchCurrentEncounter()
+    end)
+
+    -- Card 3: Add Bosses (1-click + W1 / + W2 / + W3)
+    local bossCard = addCard(self.Content, "AddBossesCard", "Add Bosses",
+        "Click + W1, + W2, or + W3 to add a boss directly to a wave.")
+
+    local searchRow, searchRect = object("BossSearchRow", bossCard)
+    group(searchRow, false, 16, 28, 14).childForceExpandWidth = true
+
+    local matchesGo, matchesRect = object("BossMatches", bossCard)
+    group(matchesGo, true, 8, 28, 0, 28, 18).childForceExpandWidth = true
+
+    local function addBossToWave(entry, waveIdx)
+        local currentCount = waveEnemyCount(state.waves[waveIdx])
+        if currentCount + 1 > MAX_WAVE_ENEMIES then
+            showToast(string.format("Wave %d is full (%d/%d).", waveIdx, currentCount, MAX_WAVE_ENEMIES), true)
+            return
+        end
+        local diff = getDifficulty()
+        local lv, hp = computeBossStats(entry, diff)
+        local merged = false
+        for _, existing in ipairs(state.waves[waveIdx]) do
+            if existing.npcId == entry.npcId and existing.level == lv and existing.hp == hp then
+                existing.count = (existing.count or 1) + 1
+                merged = true
+                break
+            end
+        end
+        if not merged then
+            table.insert(state.waves[waveIdx], {npcId = entry.npcId, level = lv, hp = hp, count = 1})
+        end
+        renderEncounter()
+        showToast(string.format("Added %s to Wave %d.", entry.name, waveIdx), false)
+    end
 
     local function renderMatches(query)
         clearChildren(matchesRect)
@@ -731,35 +1153,33 @@ local function buildWavesTab(self)
         if #found == 0 then
             local emptyGo, emptyRect = object("NoMatch", matchesRect)
             emptyGo:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.93, 1)
-            group(emptyGo, true, 0, 14, 8, 14, 8).childForceExpandWidth = true
-            words(emptyRect, "No matching bosses or enemies.", 24, U.Color(0.35, 0.35, 0.35, 1))
+            group(emptyGo, true, 0, 16, 10, 16, 10).childForceExpandWidth = true
+            words(emptyRect, "No matching bosses found.", 24, U.Color(0.35, 0.35, 0.35, 1))
         else
             for _, entry in ipairs(found) do
-                local rowGo, rowRect = object("Match", matchesRect)
-                rowGo:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.93, 1)
-                group(rowGo, true, 0, 14, 8, 14, 8).childForceExpandWidth = true
-                local tag = entry.label ~= "" and ("  [" .. entry.label .. "]") or ""
-                local line = string.format("%s (#%d | Lv.%d)  <color=#555555>HP %s%s</color>",
-                    entry.name, entry.npcId, entry.level, formatNumber(entry.hp), tag)
-                words(rowRect, line, 24, U.Color(0.1, 0.1, 0.1, 1))
-                rowGo:AddComponent(typeof(UI.Button)).onClick:AddListener(function()
-                    state.form.npcId = tostring(entry.npcId)
-                    state.form.level = tostring(entry.level)
-                    state.form.hp = tostring(entry.hp)
-                    if inputs.npcId then inputs.npcId.text = state.form.npcId end
-                    if inputs.level then inputs.level.text = state.form.level end
-                    if inputs.hp then inputs.hp.text = state.form.hp end
-                    showToast(string.format("Selected %s (#%d)", entry.name, entry.npcId), false)
-                end)
+                local rowGo, rowRect = object("BossRow", matchesRect)
+                rowGo:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.94, 1)
+                group(rowGo, false, 10, 16, 8, 12, 8).childAlignment = U.TextAnchor.MiddleLeft
+
+                local tag = entry.isBoss and "  <color=#8A1212>[BOSS]</color>"
+                    or (entry.label ~= "" and ("  <color=#555555>[" .. entry.label .. "]</color>") or "")
+                local nameText = words(rowRect, entry.name .. tag, 25, U.Color(0.08, 0.08, 0.08, 1))
+                layoutElement(nameText.gameObject, 320, nil, 1)
+
+                local chosen = entry
+                actionButton(rowRect, "+ W1", 104, 52, COLOR_DARK, 23, function() addBossToWave(chosen, 1) end)
+                actionButton(rowRect, "+ W2", 104, 52, COLOR_DARK, 23, function() addBossToWave(chosen, 2) end)
+                actionButton(rowRect, "+ W3", 104, 52, COLOR_DARK, 23, function() addBossToWave(chosen, 3) end)
             end
         end
         UI.LayoutRebuilder.ForceRebuildLayoutImmediate(self.Content)
     end
 
-    addInputField(searchRect, "Search Catalog", 600, 1, {
+    addInputField(searchRect, nil, 600, 1, {
         numeric = false,
         limit = 60,
-        placeholder = "Filter by boss/enemy name, BOSS/Elite, or NpcId...",
+        height = 66,
+        placeholder = "Search boss name (e.g. Lamia, Roseblade, Huaxu)...",
         value = state.form.search,
         onChange = function(value)
             state.form.search = value
@@ -767,47 +1187,81 @@ local function buildWavesTab(self)
         end,
     })
     renderMatches(state.form.search)
+end
+--endregion
 
-    -- Card 2: Wave Entry Composer
-    local addCardRect = addCard(self.Content, "AddEntryCard", "Add Enemy to Wave",
-        "Compose up to 3 waves with 1-8 total enemies per wave (multi-boss supported).")
-    local fieldsRow, fieldsRect = object("FieldsRow", addCardRect)
-    group(fieldsRow, false, 18, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
+--region Tab 3: Advanced
+local function buildAdvancedTab(self)
+    local inputs = {}
 
-    addDropdown(fieldsRect, "Wave", 150, 0, {
+    -- Card 1: Arena Stage & Buff Modifiers
+    local modCard = addCard(self.Content, "AdvModifiersCard", "Arena Stage & Buffs",
+        "Fine-tune the Reform balance arena stage (30162552-30162562) and SimulateTrain ATK/HP buff tiers (0-6).")
+    local row1, rect1 = object("StageRow", modCard)
+    group(row1, false, 20, 28, 16).childAlignment = U.TextAnchor.MiddleLeft
+
+    local stageOpts = {}
+    for _, opt in ipairs(ensureStageOptions()) do
+        stageOpts[#stageOpts + 1] = {label = opt.label, value = opt.id}
+    end
+    addDropdown(rect1, "Arena Stage (30162552-30162562)", 500, 1, stageOpts, state.stageId, function(v)
+        state.stageId = v
+    end)
+
+    local buffOpts = {}
+    for b = 0, BUFF_MAX do
+        buffOpts[#buffOpts + 1] = {label = b == 0 and "0 (Off)" or ("Tier " .. tostring(b)), value = b}
+    end
+    addDropdown(rect1, "ATK Buff (0-6)", 220, 0, buffOpts, state.atkLevel, function(v)
+        state.atkLevel = v
+    end)
+    addDropdown(rect1, "HP Buff (0-6)", 220, 0, buffOpts, state.hpLevel, function(v)
+        state.hpLevel = v
+    end)
+
+    local pad1 = object("Pad", modCard)
+    layoutElement(pad1, nil, 8)
+
+    -- Card 2: Manual Enemy Override
+    local manualCard = addCard(self.Content, "AdvManualCard", "Manual Enemy Override",
+        "Add any NpcId with custom Level (1-2000), HP (1-500M), and Count (1-8).")
+    local fieldsRow, fieldsRect = object("FieldsRow", manualCard)
+    group(fieldsRow, false, 16, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
+
+    addDropdown(fieldsRect, "Wave", 145, 0, {
         {label = "Wave 1", value = 1},
         {label = "Wave 2", value = 2},
         {label = "Wave 3", value = 3},
     }, state.form.wave, function(v) state.form.wave = v end)
 
-    inputs.npcId = addInputField(fieldsRect, "NpcId", 210, 0, {
+    inputs.npcId = addInputField(fieldsRect, "NpcId", 200, 0, {
         numeric = true, limit = 10, placeholder = "NpcId", value = state.form.npcId,
         onChange = function(v) state.form.npcId = v end,
     })
-    inputs.level = addInputField(fieldsRect, "Level (1-2000)", 200, 0, {
+    inputs.level = addInputField(fieldsRect, "Level (1-2000)", 190, 0, {
         numeric = true, limit = 5, placeholder = "100", value = state.form.level,
         onChange = function(v) state.form.level = v end,
     })
-    inputs.hp = addInputField(fieldsRect, "HP (1-500M)", 260, 0, {
+    inputs.hp = addInputField(fieldsRect, "HP (1-500M)", 240, 0, {
         numeric = true, limit = 10, placeholder = tostring(DEFAULT_HP), value = state.form.hp,
         onChange = function(v) state.form.hp = v end,
     })
 
     local countOpts = {}
     for c = 1, MAX_WAVE_ENEMIES do countOpts[#countOpts + 1] = {label = tostring(c), value = c} end
-    addDropdown(fieldsRect, "Count", 150, 0, countOpts, state.form.count, function(v) state.form.count = v end)
+    addDropdown(fieldsRect, "Count", 140, 0, countOpts, state.form.count, function(v) state.form.count = v end)
 
-    local btnRow, btnRect = object("AddBtnRow", addCardRect)
-    group(btnRow, false, 20, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
-    layoutElement(object("Spacer", btnRect), 0, 0, 1)
-    button(btnRect, "Add to Wave", function()
+    local addBtnRow, addBtnRect = object("AddBtnRow", manualCard)
+    group(addBtnRow, false, 16, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
+    layoutElement(object("Spacer", addBtnRect), 0, 0, 1)
+    actionButton(addBtnRect, "Add to Wave", 220, 62, COLOR_PRIMARY, 25, function()
         local npcId = parseInt(state.form.npcId)
         local lv = parseInt(state.form.level)
         local hp = parseInt(state.form.hp)
         local w = state.form.wave or 1
         local cnt = state.form.count or 1
         if not npcId or npcId < 1 then
-            showReply("Enter or pick a valid NpcId (> 0).", true)
+            showReply("Enter a valid NpcId (> 0).", true)
             return
         end
         if not lv or lv < 1 or lv > MAX_LEVEL then
@@ -825,164 +1279,32 @@ local function buildWavesTab(self)
         end
         table.insert(state.waves[w], {npcId = npcId, level = lv, hp = hp, count = cnt})
         showToast(string.format("Added %dx %s to Wave %d.", cnt, resolveNpcName(npcId), w), false)
-        self:ShowTab(1)
+        self:ShowTab(3)
     end)
 
-    -- Card 3: Current Encounter Summary
-    local totalEnemies, activeWaves = totalEnemyCount()
-    local summaryCard = addCard(self.Content, "SummaryCard", "Current Encounter",
-        string.format("%d active wave(s), %d total enemy(s) across Waves 1-3.", activeWaves, totalEnemies))
-
-    for w = 1, MAX_WAVES do
-        addRule(summaryCard)
-        local wave = state.waves[w]
-        local count = waveEnemyCount(wave)
-        local waveHead, waveHeadRect = object("WaveHead" .. w, summaryCard)
-        group(waveHead, false, 16, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
-        words(waveHeadRect,
-            string.format("Wave %d  <color=#555555>(%d / %d enemies)</color>", w, count, MAX_WAVE_ENEMIES),
-            28, U.Color(0.08, 0.08, 0.08, 1))
-
-        if #wave == 0 then
-            local emptyRow, emptyRect = object("EmptyWave" .. w, summaryCard)
-            group(emptyRow, false, 0, 44, 6).childForceExpandWidth = true
-            words(emptyRect, "Empty", 22, U.Color(0.45, 0.45, 0.45, 1))
-        else
-            for idx, entry in ipairs(wave) do
-                local eRow, eRect = object("WaveEntry", summaryCard)
-                group(eRow, false, 16, 44, 6).childAlignment = U.TextAnchor.MiddleLeft
-                local desc = string.format("%dx  %s  <color=#555555>(#%d | Lv.%d | HP %s)</color>",
-                    entry.count, resolveNpcName(entry.npcId), entry.npcId, entry.level, formatNumber(entry.hp))
-                local txt = words(eRect, desc, 24, U.Color(0.1, 0.1, 0.1, 1))
-                layoutElement(txt.gameObject, 400, nil, 1)
-                local waveIndex, entryIndex = w, idx
-                smallButton(eRect, "Remove", 130, U.Color(0.55, 0.14, 0.14, 1), function()
-                    table.remove(state.waves[waveIndex], entryIndex)
-                    self:ShowTab(1)
-                end)
-            end
-        end
-    end
-
-    addRule(summaryCard)
-    local clearRow, clearRect = object("ClearRow", summaryCard)
-    group(clearRow, false, 20, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
-    layoutElement(object("Spacer", clearRect), 0, 0, 1)
-    button(clearRect, "Clear All", function()
-        state.waves = {{}, {}, {}}
-        showToast("Cleared all Arena Forge waves.", false)
-        self:ShowTab(1)
-    end)
-end
---endregion
-
---region Tab 2: Modifiers & Presets
-local function buildModifiersTab(self)
-    -- Card 1: Arena Stage & Buff Modifiers
-    local modCard = addCard(self.Content, "ModifiersCard", "Arena & Buff Modifiers",
-        "Select the Reform balance arena stage and SimulateTrain ATK/HP buff tiers (0-6).")
-    local row1, rect1 = object("StageRow", modCard)
-    group(row1, false, 24, 28, 16).childAlignment = U.TextAnchor.MiddleLeft
-
-    local stageOpts = {}
-    for _, opt in ipairs(ensureStageOptions()) do
-        stageOpts[#stageOpts + 1] = {label = opt.label, value = opt.id}
-    end
-    addDropdown(rect1, "Arena Stage (30162552-30162562)", 540, 1, stageOpts, state.stageId, function(v)
-        state.stageId = v
-    end)
-
-    local buffOpts = {}
-    for b = 0, BUFF_MAX do
-        buffOpts[#buffOpts + 1] = {label = b == 0 and "0 (Off)" or ("Tier " .. tostring(b)), value = b}
-    end
-    addDropdown(rect1, "ATK Buff (0-6)", 240, 0, buffOpts, state.atkLevel, function(v)
-        state.atkLevel = v
-    end)
-    addDropdown(rect1, "HP Buff (0-6)", 240, 0, buffOpts, state.hpLevel, function(v)
-        state.hpLevel = v
-    end)
-
-    local pad1 = object("Pad", modCard)
-    layoutElement(pad1, nil, 10)
-
-    -- Card 2: Dynamic Quick Presets
-    local presets = buildPresets()
-    local presetCard = addCard(self.Content, "PresetsCard", "Quick Presets",
-        "Generated dynamically from your client's boss & enemy tables.")
-
-    if #presets == 0 then
-        local emptyRow, emptyRect = object("NoPresets", presetCard)
-        group(emptyRow, true, 0, 28, 16).childForceExpandWidth = true
-        words(emptyRect, "Catalog is empty; presets unavailable.", 24, U.Color(0.4, 0.4, 0.4, 1))
-    else
-        for _, preset in ipairs(presets) do
-            addRule(presetCard)
-            local pRow, pRect = object("PresetRow", presetCard)
-            group(pRow, false, 20, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
-            local infoGo, infoRect = object("Info", pRect)
-            group(infoGo, true, 4).childForceExpandWidth = true
-            layoutElement(infoGo, 400, nil, 1)
-            words(infoRect, preset.name, 30, U.Color(0.08, 0.08, 0.08, 1))
-            words(infoRect, preset.desc, 22, U.Color(0.35, 0.35, 0.35, 1))
-            local chosen = preset
-            button(pRect, "Load Preset", function()
-                state.atkLevel = chosen.atkLevel
-                state.hpLevel = chosen.hpLevel
-                state.waves = {{}, {}, {}}
-                for w = 1, MAX_WAVES do
-                    for _, e in ipairs(chosen.waves[w] or {}) do
-                        table.insert(state.waves[w], {npcId = e.npcId, level = e.level, hp = e.hp, count = e.count})
-                    end
-                end
-                local code = formatShareCode()
-                if code then state.importCode = code end
-                showToast("Loaded preset: " .. chosen.name, false)
-                self:ShowTab(2)
-            end)
-        end
-    end
-
-    local pad2 = object("Pad", presetCard)
-    layoutElement(pad2, nil, 10)
-end
---endregion
-
---region Tab 3: Share & Launch
-local function buildShareTab(self)
+    -- Card 3: Raw Share Code & Server Controls
     local liveCode, codeErr = formatShareCode()
     if liveCode and state.importCode == "" then
         state.importCode = liveCode
     end
 
-    -- Card 1: Share Code Display, Copy & Import
-    local shareCard = addCard(self.Content, "ShareCard", "Share Code",
-        "Copy your encounter code to share, or paste an AF1:... code to import.")
+    local shareCard = addCard(self.Content, "AdvShareCard", "Share Code & Server Controls",
+        "Inspect, copy, or import raw AF1:... share codes, check Personal Bests, or disarm.")
 
-    local displayRow, displayRect = object("LiveCodeRow", shareCard)
-    group(displayRow, true, 6, 28, 14).childForceExpandWidth = true
-    words(displayRect, "Current Share Code:", 24, U.Color(0.25, 0.25, 0.25, 1))
-    local codeBox, codeBoxRect = object("CodeBox", displayRect)
-    codeBox:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.93, 1)
-    group(codeBox, true, 0, 14, 10, 14, 10).childForceExpandWidth = true
-    words(codeBoxRect, liveCode or ("<color=#8A1212>" .. tostring(codeErr) .. "</color>"), 24, U.Color(0.08, 0.08, 0.08, 1))
-
-    addRule(shareCard)
     local editRow, editRect = object("EditCodeRow", shareCard)
-    group(editRow, false, 20, 28, 14).childForceExpandWidth = true
-    local importInput = addInputField(editRect, "Import / Edit Share Code", 600, 1, {
+    group(editRow, false, 16, 28, 14).childAlignment = U.TextAnchor.MiddleLeft
+    local importInput = addInputField(editRect, "Raw Share Code", 560, 1, {
         numeric = false,
         limit = 256,
-        placeholder = "AF1:30162552:a0:h0:w1=...",
+        placeholder = liveCode or "AF1:30162552:a0:h0:w1=...",
         value = liveCode or state.importCode,
         onChange = function(v) state.importCode = v end,
     })
 
-    local shareBtns, shareBtnsRect = object("ShareBtns", shareCard)
-    group(shareBtns, false, 24, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
-    layoutElement(object("Spacer", shareBtnsRect), 0, 0, 1)
+    local ctrlRow, ctrlRect = object("CtrlRow", shareCard)
+    group(ctrlRow, false, 16, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
 
-    button(shareBtnsRect, "Copy Code", function()
+    actionButton(ctrlRect, "Copy", 140, 62, COLOR_DARK, 24, function()
         local code, err = formatShareCode()
         if not code then
             showReply(err, true)
@@ -990,12 +1312,13 @@ local function buildShareTab(self)
         end
         U.GUIUtility.systemCopyBuffer = code
         state.importCode = code
+        state.quickCode = code
         if importInput then importInput.text = code end
         showToast("Copied Arena Forge share code.", false)
         addLog("Copied: " .. code, false)
     end)
 
-    button(shareBtnsRect, "Import Code", function()
+    actionButton(ctrlRect, "Import", 150, 62, COLOR_PRIMARY, 24, function()
         local raw = importInput and importInput.text or state.importCode
         local parsed, err = parseShareCode(raw)
         if not parsed then
@@ -1006,49 +1329,15 @@ local function buildShareTab(self)
         state.atkLevel = parsed.atkLevel
         state.hpLevel = parsed.hpLevel
         state.waves = parsed.waves
-        state.importCode = formatShareCode() or raw
+        local canonical = formatShareCode() or raw
+        state.importCode = canonical
+        state.quickCode = canonical
         showToast("Imported Arena Forge encounter.", false)
-        addLog("Imported: " .. state.importCode, false)
+        addLog("Imported: " .. canonical, false)
         self:ShowTab(3)
     end)
 
-    local pad1 = object("Pad", shareCard)
-    layoutElement(pad1, nil, 10)
-
-    -- Card 2: Arm, Launch & Personal Best
-    local launchCard = addCard(self.Content, "LaunchCard", "Launch & Records",
-        "Arm the encounter on the server and jump straight into PGR's Battle Role Room.")
-
-    local launchRow, launchRect = object("LaunchRow", launchCard)
-    group(launchRow, false, 24, 28, 16).childAlignment = U.TextAnchor.MiddleLeft
-
-    button(launchRect, "Arm & Enter Battle Room", function()
-        local code, err = formatShareCode()
-        if not code then
-            showReply(err, true)
-            return
-        end
-        local targetStageId = state.stageId
-        sendCommand("arenaforge arm " .. code, function(reply, isErr)
-            local failed = isErr or isErrorReply(reply)
-            showReply(reply, failed)
-            if not failed then
-                pcall(XLuaUiManager.Close, UI_NAME)
-                local ok, openErr = pcall(XLuaUiManager.Open, "UiBattleRoleRoom", targetStageId)
-                if not ok then
-                    local log = rawget(_G, "XLog")
-                    if log then log.Error("Arena Forge: failed to open UiBattleRoleRoom: " .. tostring(openErr)) end
-                    showToast("Armed! Open stage " .. tostring(targetStageId) .. " manually.", true)
-                end
-            end
-        end)
-    end)
-
-    button(launchRect, "Disarm", function()
-        sendCommand("arenaforge clear", showReply)
-    end)
-
-    button(launchRect, "Check PB", function()
+    actionButton(ctrlRect, "Check PB", 165, 62, COLOR_DARK, 24, function()
         local code = formatShareCode()
         if code then
             sendCommand("arenaforge pb " .. code, showReply)
@@ -1057,14 +1346,46 @@ local function buildShareTab(self)
         end
     end)
 
-    local pad2 = object("Pad", launchCard)
-    layoutElement(pad2, nil, 10)
+    actionButton(ctrlRect, "Disarm", 150, 62, COLOR_DANGER, 24, function()
+        sendCommand("arenaforge clear", function(reply, isErr)
+            local failed = isErr or isErrorReply(reply)
+            if not failed then
+                state.armed = nil
+            end
+            showReply(reply, failed)
+        end)
+    end)
+
+    layoutElement(object("Spacer", ctrlRect), 0, 0, 1)
+
+    actionButton(ctrlRect, "FIGHT", 175, 62, COLOR_FIGHT, 26, function()
+        launchCurrentEncounter()
+    end)
+
+    local pad2 = object("Pad", shareCard)
+    layoutElement(pad2, nil, 8)
+
+    -- Card 4: 3-line Server Reply Log
+    local logCard = addCard(self.Content, "AdvLogCard", "Server Reply Log",
+        "Most recent 3 server replies for /arenaforge commands.")
+    local logRow, logRect = object("LogRow", logCard)
+    group(logRow, true, 0, 28, 14, 28, 18).childForceExpandWidth = true
+    local logBox, logBoxRect = object("LogBox", logRect)
+    logBox:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.94, 1)
+    group(logBox, true, 0, 16, 12, 16, 12).childForceExpandWidth = true
+    layoutElement(logBox, nil, 108)
+
+    local logText = words(logBoxRect, "No server replies yet.", 22, U.Color(0.1, 0.1, 0.1, 1))
+    logText.alignment = U.TextAnchor.UpperLeft
+    logText.verticalOverflow = U.VerticalWrapMode.Truncate
+    self.ReplyLog = logText
+    renderLog(self)
 end
 --endregion
 
 --region Screen Lifecycle
 local TAB_BUTTONS = {"BtnVoice", "BtnGraphics", "BtnFight"}
-local TAB_TITLES = {"Waves", "Modifiers & Presets", "Share & Launch"}
+local TAB_TITLES = {"Quick Play", "Build Fight", "Advanced"}
 local UNUSED = {
     "BtnOther", "BtnDownload", "BtnPush",
     "BtnFpsGame", "BtnDlcHunt", "BtnSpecialTrain", "BtnInstruction",
@@ -1113,30 +1434,12 @@ function Ui.OnStart(self)
     self.Content = transform:Find("SView /Viewport/PanelContent")
     clearChildren(self.Content)
     local layout = self.Content:GetComponent(typeof(UI.VerticalLayoutGroup))
-    layout.spacing = 32
+    layout.spacing = 28
     layout.padding = U.RectOffset(0, 0, 10, 40)
     layout.childControlWidth, layout.childControlHeight = true, true
     layout.childForceExpandWidth, layout.childForceExpandHeight = true, false
     self.Content:GetComponent(typeof(UI.ContentSizeFitter)).verticalFit = UI.ContentSizeFitter.FitMode.PreferredSize
     self.PanelOther.gameObject:SetActiveEx(true)
-
-    -- 3-line reply log at the bottom strip of the panel, matching AscNet Menu.
-    local go = clone("label", self.PanelTabToggles.transform.parent)
-    local logText = go:GetComponent(typeof(UI.Text))
-    logText.fontSize = 24
-    logText.horizontalOverflow, logText.verticalOverflow = U.HorizontalWrapMode.Wrap, U.VerticalWrapMode.Truncate
-    logText.alignment = U.TextAnchor.UpperLeft
-    logText.supportRichText = true
-    logText.raycastTarget = false
-    local rect = go:GetComponent(typeof(U.RectTransform))
-    rect.anchorMin, rect.anchorMax = U.Vector2(0, 0), U.Vector2(0, 0)
-    rect.pivot = U.Vector2(0, 0)
-    rect.sizeDelta = U.Vector2(1300, 100)
-    rect.anchoredPosition = U.Vector2(445, 10)
-    local fitter = go:GetComponent(typeof(UI.ContentSizeFitter))
-    if fitter then fitter.enabled = false end
-    self.ReplyLog = logText
-    renderLog(self)
 
     self.PanelTabToggles:SelectIndex(state.activeTab or 1)
 end
@@ -1148,13 +1451,14 @@ end
 function Ui.ShowTab(self, index)
     state.activeTab = index
     self.Title.text = "Arena Forge  -  " .. (TAB_TITLES[index] or "")
+    self.ReplyLog = nil
     clearChildren(self.Content)
     if index == 1 then
-        buildWavesTab(self)
+        buildQuickPlayTab(self)
     elseif index == 2 then
-        buildModifiersTab(self)
+        buildComposerTab(self)
     elseif index == 3 then
-        buildShareTab(self)
+        buildAdvancedTab(self)
     end
     UI.LayoutRebuilder.ForceRebuildLayoutImmediate(self.Content)
     self.Content.anchoredPosition = U.Vector2.zero

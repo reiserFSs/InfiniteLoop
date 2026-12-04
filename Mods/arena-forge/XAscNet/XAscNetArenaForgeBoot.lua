@@ -1,10 +1,14 @@
 -- Arena Forge boot: required by core's XAscNetModList at game start (every installed XAscNet/*Boot module is).
--- Registers the main screen's second-menu entry and the Ctrl+Shift+F hotkey; the UI loads on first use. Never throws.
+-- Integrates Arena Forge into Battle -> Challenge -> Regular Challenge, registers the main screen's second-menu entry,
+-- and binds the Ctrl+Shift+F hotkey; the UI loads on first use. Never throws.
 local XAscNetSubMenu = require("XAscNet/XAscNetSubMenu")
 local U = CS.UnityEngine
 local Boot = {}
 
--- Hot reload re-runs this chunk: keep one hotkey GameObject and replace its update callback.
+local ARENA_FORGE_ID = 990004
+local FALLBACK_ICON = "Assets/Product/Texture/Atlas/UiMain/UiMainIconLogoCartoon.png"
+
+-- Hot reload re-runs this chunk: keep one hotkey GameObject and one GetManagers wrapper; replace callbacks in place.
 local state = rawget(_G, "XAscNetArenaForgeBootState")
 if not state then
     state = {}
@@ -13,7 +17,203 @@ end
 
 local function forge() return require("XAscNet/XAscNetArenaForge") end
 
+local function getArmedInfo()
+    local forgeState = rawget(_G, "XAscNetArenaForgeState")
+    local armed = forgeState and forgeState.armed
+    if armed and armed.active then
+        return armed
+    end
+    return nil
+end
+
+local function tryIconFromChapterType(origGetManagers, chapterType)
+    if not (origGetManagers and chapterType) then return nil end
+    local ok, list = pcall(origGetManagers, chapterType)
+    if not (ok and type(list) == "table") then return nil end
+    for _, mgr in ipairs(list) do
+        if type(mgr) == "table" then
+            if type(mgr.ExGetIcon) == "function" then
+                local iok, icon = pcall(mgr.ExGetIcon, mgr)
+                if iok and type(icon) == "string" and icon ~= "" then
+                    return icon
+                end
+            end
+            if type(mgr.ExGetConfig) == "function" then
+                local cok, cfg = pcall(mgr.ExGetConfig, mgr)
+                if cok and type(cfg) == "table" and type(cfg.Icon) == "string" and cfg.Icon ~= "" then
+                    return cfg.Icon
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function resolveBannerIcon()
+    if type(state.cachedIcon) == "string" and state.cachedIcon ~= "" then
+        return state.cachedIcon
+    end
+    local enumConst = rawget(_G, "XEnumConst")
+    local chapterTypes = enumConst and enumConst.FuBen and enumConst.FuBen.ChapterType
+    local orig = state.origGetManagers
+    if chapterTypes and orig then
+        local candidates = {
+            chapterTypes.Reform,
+            chapterTypes.BossSingle,
+            chapterTypes.Arena,
+        }
+        for _, ct in ipairs(candidates) do
+            local icon = tryIconFromChapterType(orig, ct)
+            if icon then
+                state.cachedIcon = icon
+                return icon
+            end
+        end
+    end
+    return FALLBACK_ICON
+end
+
+local function buildChallengeManager()
+    local mgr = state.challengeManager or {}
+    state.challengeManager = mgr
+
+    function mgr:ExGetConfig()
+        return {
+            Priority = 5,
+            Id = ARENA_FORGE_ID,
+            Name = "Arena Forge",
+            Icon = resolveBannerIcon(),
+        }
+    end
+
+    function mgr:ExGetId()
+        return ARENA_FORGE_ID
+    end
+
+    function mgr:ExGetChapterType()
+        return ARENA_FORGE_ID
+    end
+
+    function mgr:ExGetName()
+        return "Arena Forge"
+    end
+
+    function mgr:ExGetIcon()
+        return resolveBannerIcon()
+    end
+
+    function mgr:ExGetProgressTip()
+        local armed = getArmedInfo()
+        if armed then
+            return string.format("Armed: %dW / %d Enemies", armed.waves or 1, armed.enemies or 1)
+        end
+        return "Custom Boss Rush"
+    end
+
+    function mgr:ExGetRunningTimeStr()
+        if getArmedInfo() then
+            return "Armed"
+        end
+        return "Always Open"
+    end
+
+    function mgr:ExGetOpenTimeStr()
+        return self:ExGetRunningTimeStr()
+    end
+
+    function mgr:ExGetRewardId()
+        return 0
+    end
+
+    function mgr:ExGetIsLocked()
+        return false
+    end
+
+    function mgr:ExGetLockTip()
+        return ""
+    end
+
+    function mgr:ExCheckIsShowRedPoint()
+        return false
+    end
+
+    function mgr:ExCheckInTime()
+        return true
+    end
+
+    function mgr:ExCheckIsFinished()
+        return false
+    end
+
+    function mgr:ExCheckIsClear()
+        return false
+    end
+
+    function mgr:ExOpenMainUi()
+        local ok, err = xpcall(function() forge().Open() end, debug.traceback)
+        if not ok then
+            local log = rawget(_G, "XLog")
+            if log then log.Error("Arena Forge Regular Challenge open failed: " .. tostring(err)) end
+        end
+    end
+
+    return mgr
+end
+
+local function installChallengeCard()
+    local data = rawget(_G, "XDataCenter")
+    local fubenEx = data and data.FubenManagerEx
+    if not (fubenEx and type(fubenEx.GetManagers) == "function") then
+        return false
+    end
+
+    local mgr = buildChallengeManager()
+
+    state.getManagersHook = function(...)
+        local orig = state.origGetManagers
+        local result = orig(...)
+        local enumConst = rawget(_G, "XEnumConst")
+        local arenaType = enumConst and enumConst.FuBen and enumConst.FuBen.ChapterType and enumConst.FuBen.ChapterType.Arena
+        local arg1, arg2 = ...
+        local chapterType = (arg1 == fubenEx) and arg2 or arg1
+        if arenaType and chapterType == arenaType and type(result) == "table" then
+            local copy = {}
+            local alreadyPresent = false
+            for i = 1, #result do
+                local item = result[i]
+                copy[i] = item
+                if item == mgr then
+                    alreadyPresent = true
+                elseif type(item) == "table" and type(item.ExGetConfig) == "function" then
+                    local ok, cfg = pcall(item.ExGetConfig, item)
+                    if ok and type(cfg) == "table" and cfg.Id == ARENA_FORGE_ID then
+                        alreadyPresent = true
+                    end
+                end
+            end
+            if not alreadyPresent then
+                copy[#copy + 1] = mgr
+            end
+            return copy
+        end
+        return result
+    end
+
+    if fubenEx.GetManagers ~= state.wrappedGetManagers then
+        state.origGetManagers = fubenEx.GetManagers
+        state.wrappedGetManagers = function(...)
+            return state.getManagersHook(...)
+        end
+        fubenEx.GetManagers = state.wrappedGetManagers
+    end
+    state.fubenWrapped = true
+    return true
+end
+
 local function poll()
+    if not state.fubenWrapped then
+        pcall(installChallengeCard)
+    end
     local input, key = U.Input, U.KeyCode
     if input.GetKeyDown(key.F)
         and (input.GetKey(key.LeftControl) or input.GetKey(key.RightControl))
@@ -28,15 +228,19 @@ local function guarded()
 end
 
 local function install()
+    local okCard, errCard = pcall(installChallengeCard)
+    if not okCard then XLog.Error("Arena Forge: Regular Challenge hook failed: " .. tostring(errCard)) end
+
     local ok, err = pcall(XAscNetSubMenu.Add, {
         key = "ascnet-arena-forge",
-        skipId = 990004,
+        skipId = ARENA_FORGE_ID,
         title = "Arena Forge",
         subtitle = "Custom Boss Rush",
-        icon = "Assets/Product/Texture/Atlas/UiMain/UiMainIconLogoCartoon.png",
+        icon = FALLBACK_ICON,
         open = function() forge().Open() end,
     })
     if not ok then XLog.Error("Arena Forge: no second-menu button: " .. tostring(err)) end
+
     -- Same bridge the game's XSceneAnimPlayer uses; independent of XScheduleManager, which boot clears.
     if not (state.behaviour and pcall(function() return state.behaviour.enabled end)) then
         local go = U.GameObject("AscNetArenaForgeHotkey")
