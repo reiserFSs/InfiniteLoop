@@ -1513,7 +1513,7 @@ impl Controller {
         let progress = match (step, &sync) {
             (Some((_, fraction)), _) => *fraction,
             (None, Some((_, fraction))) => *fraction,
-            (None, None) => self.files.inflight().and_then(|_| self.files.fraction_value()),
+            (None, None) => self.files.working().then(|| self.files.fraction_value()).flatten(),
         };
         let home = Home {
             game: selected.then(|| (self.files.region, version.clone())),

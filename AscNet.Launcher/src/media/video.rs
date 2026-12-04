@@ -1,3 +1,4 @@
+use super::{AtomicPlaybackState, PlaybackState};
 use anyhow::{anyhow, bail, Context, Result};
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
@@ -5,10 +6,7 @@ use std::{
     fs::File,
     io::BufReader,
     path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{atomic::Ordering, Arc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -23,30 +21,28 @@ pub struct Frame {
 /// Plays an H.264 mp4 in a loop on its own thread, calling `on_frame` at the file's timestamps.
 /// OpenH264 cannot reorder frames, so streams with B-frames are rejected by `start`.
 pub struct Video {
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
+    state: Arc<AtomicPlaybackState>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Video {
     pub fn start(path: &Path, on_frame: impl Fn(Frame) + Send + 'static) -> Result<Self> {
         let clip = Clip::open(path)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let paused = Arc::new(AtomicBool::new(false));
-        let (s, p) = (stop.clone(), paused.clone());
+        let state = Arc::new(AtomicPlaybackState::new(PlaybackState::Playing));
+        let worker_state = state.clone();
         let worker = thread::Builder::new()
             .name("launcher-video".into())
             .spawn(move || {
-                if let Err(error) = clip.run(&s, &p, on_frame) {
+                if let Err(error) = clip.run(&worker_state, on_frame) {
                     eprintln!("background video stopped: {error:#}");
                 }
             })
             .context("could not start video decoder thread")?;
-        Ok(Self { stop, paused, worker: Some(worker) })
+        Ok(Self { state, worker: Some(worker) })
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Release);
+        self.state.set_paused(paused);
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
@@ -55,7 +51,7 @@ impl Video {
 
 impl Drop for Video {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.state.stop();
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             let _ = worker.join();
@@ -138,19 +134,20 @@ impl Clip {
         Ok(true)
     }
 
-    fn run(&self, stop: &AtomicBool, paused: &AtomicBool, on_frame: impl Fn(Frame)) -> Result<()> {
+    fn run(&self, state: &AtomicPlaybackState, on_frame: impl Fn(Frame)) -> Result<()> {
         let slack = self.length / self.packets.len() as u32 * 2; // later than this behind: resync instead of bursting
         let mut base = Instant::now();
         loop {
             let finished = self.pass(|due, frame| {
                 loop {
-                    if stop.load(Ordering::Acquire) {
-                        return false;
-                    }
-                    if paused.load(Ordering::Acquire) {
-                        thread::park();
-                        base = Instant::now() - due; // resume: this frame is due now
-                        continue;
+                    match state.load(Ordering::Acquire) {
+                        PlaybackState::Stopped => return false,
+                        PlaybackState::Paused => {
+                            thread::park();
+                            base = Instant::now() - due; // resume: this frame is due now
+                            continue;
+                        }
+                        PlaybackState::Playing => {}
                     }
                     let now = Instant::now();
                     match (base + due).checked_duration_since(now) {

@@ -278,7 +278,6 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
         }
     };
     let full = get_list(&net, &data.index_file, &data.index_md5, &no_cancel).context("downloading the official file list")?;
-    let mut patch = None;
     let mut route = route;
     if let Some(found) = detected.as_ref().and_then(|d| d.version.as_deref()) {
         match crate::package::compare_versions(found, &source.version) {
@@ -293,8 +292,7 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
                     let list = get_list(&net, &reference.index_file, &reference.index_file_md5, &no_cancel)
                         .with_context(|| format!("downloading the {found} -> {} patch list", source.version))?;
                     validate_patch(&list)?;
-                    patch = Some(Arc::new(Patch { reference: reference.clone(), list }));
-                    route = Route::Patch;
+                    route = Route::Patch(Arc::new(Patch { reference: reference.clone(), list }));
                     note = Some(format!("Updating {found} -> {} with Kuro's patch.", source.version));
                 }
                 None => {
@@ -309,9 +307,9 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
     } else if !matches!(route, Route::Install) {
         note = Some("The installed version could not be read; verifying and repairing against the supported version.".into());
     }
-    let effective = match (&job, route) {
+    let effective = match (&job, &route) {
         (Job::Install { .. }, _) => job.clone(),
-        (_, Route::Patch) => Job::Update { dir: dir.clone() },
+        (_, Route::Patch(_)) => Job::Update { dir: dir.clone() },
         (Job::Update { .. }, _) => Job::Repair { dir: dir.clone() },
         _ => with_dir(&job, dir.clone()),
     };
@@ -324,7 +322,7 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
     let mut files = 0usize;
     let mut delete = 0usize;
     let mut covered: HashSet<&str> = HashSet::new();
-    if let Some(patch) = &patch {
+    if let Route::Patch(patch) = &route {
         let archives = patch.list.archives();
         for entry in &patch.list.resource {
             covered.insert(&entry.dest);
@@ -385,7 +383,7 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
         files,
         delete,
         note,
-        prep: Arc::new(Prep { source: source.clone(), dir, route, full, patch }),
+        prep: Arc::new(Prep { source: source.clone(), dir, route, full }),
     })
 }
 
@@ -405,7 +403,7 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
     }
     fs::create_dir_all(state.join("parts")).context("creating the resume folder")?;
     let marker = Marker {
-        kind: if matches!(prep.route, Route::Install) { "install" } else { "repair" }.into(),
+        kind: if matches!(prep.route, Route::Install) { MarkerKind::Install } else { MarkerKind::Repair },
         region: prep.source.region,
         version: prep.source.version.clone(),
     };
@@ -428,7 +426,7 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
     runner.ctx.begin(Phase::FetchingIndex, 0, 0);
     runner.tick();
     let managed = Managed::new(data);
-    match prep.route {
+    match &prep.route {
         Route::Install => {
             let all: Vec<&Entry> = prep.full.resource.iter().collect();
             runner.fix(&all, &data.base_url, false)?;
@@ -438,8 +436,7 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
             runner.fix(&scope, &data.base_url, true)?;
             runner.restore_managed(&managed, &prep.full.resource, &data.base_url)?;
         }
-        Route::Patch => {
-            let patch = prep.patch.as_ref().expect("patch route has a patch");
+        Route::Patch(patch) => {
             runner.patch(patch)?;
             let scope: Vec<&Entry> = prep.full.resource.iter().filter(|e| !managed.covers(&e.dest)).collect();
             runner.fix(&scope, &data.base_url, true)?;
@@ -802,11 +799,11 @@ fn get_list(net: &Net, path: &str, md5: &str, cancel: &AtomicBool) -> Result<Arc
 
 // ───────────────────────────── plan internals ─────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Route {
     Install,
     Repair,
-    Patch,
+    Patch(Arc<Patch>),
 }
 
 #[derive(Debug)]
@@ -815,7 +812,6 @@ struct Prep {
     dir: PathBuf,
     route: Route,
     full: Arc<FileList>,
-    patch: Option<Arc<Patch>>,
 }
 
 fn with_dir(job: &Job, dir: PathBuf) -> Job {
@@ -827,9 +823,16 @@ fn with_dir(job: &Job, dir: PathBuf) -> Job {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkerKind {
+    Install,
+    Repair,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Marker {
-    kind: String,
+    kind: MarkerKind,
     region: Region,
     version: String,
 }
@@ -843,7 +846,7 @@ fn check_install_dir(dir: &Path, source: &ClientSource) -> Result<()> {
     }
     let marker: Option<Marker> = fs::read(dir.join(STATE_DIR).join(MARKER)).ok().and_then(|b| serde_json::from_slice(&b).ok());
     match marker {
-        Some(m) if m.kind == "install" && m.region == source.region && m.version == source.version => Ok(()),
+        Some(m) if m.kind == MarkerKind::Install && m.region == source.region && m.version == source.version => Ok(()),
         _ => bail!("{} is not empty. Install needs an empty folder; use Repair or Adopt for an existing install.", dir.display()),
     }
 }
@@ -3319,5 +3322,20 @@ mod tests {
             }
             eprintln!("{} ok: {} files, {} patches", source.region.label(), full.resource.len(), source.data.patches.len());
         }
+    }
+
+    #[test]
+    fn marker_kind_preserves_lowercase_json() {
+        let install = Marker { kind: MarkerKind::Install, region: Region::En, version: "4.9.1".into() };
+        let repair = Marker { kind: MarkerKind::Repair, region: Region::Cn, version: "4.9.1".into() };
+        let install_json = serde_json::to_string(&install).unwrap();
+        let repair_json = serde_json::to_string(&repair).unwrap();
+        assert!(install_json.contains("\"kind\":\"install\""), "{install_json}");
+        assert!(repair_json.contains("\"kind\":\"repair\""), "{repair_json}");
+        let parsed: Marker = serde_json::from_str(&install_json).unwrap();
+        assert_eq!(parsed.kind, MarkerKind::Install);
+        let parsed: Marker = serde_json::from_str(&repair_json).unwrap();
+        assert_eq!(parsed.kind, MarkerKind::Repair);
+        assert!(serde_json::from_str::<Marker>(r#"{"kind":"unknown","region":"en","version":"4.9.1"}"#).is_err());
     }
 }
