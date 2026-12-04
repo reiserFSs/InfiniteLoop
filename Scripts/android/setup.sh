@@ -128,13 +128,25 @@ guest_install() {
     [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table ]] \
         || die 'Server build is incomplete.'
     mv "$stage/mongo" "$stage/server/mongo"
-    phase 'Building Python runtime' running
-    mkdir -p "$base/venvs"
-    new_venv=$(mktemp -d "$base/venvs/runtime.XXXXXXXX")
-    if ! (install_python_runtime "$new_venv" && verify_runtime "$stage/server" "$new_venv"); then
-        die 'Could not build the Python runtime.'
+    # The Python runtime depends only on the dependency lock and the bundled wheel: an update that did not change them
+    # keeps the existing one instead of downloading everything again (minutes on a slow connection).
+    local lock_hash old_venv=
+    lock_hash=$(cat /mnt/mod-builder/requirements.lock /mnt/mod-builder/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl | sha256sum | cut -d' ' -f1)
+    old_venv=$(readlink -f -- "$app/.venv" 2>/dev/null || true)
+    if [[ -n $old_venv && -x $old_venv/bin/python && $(cat "$old_venv/.runtime-lock" 2>/dev/null) == "$lock_hash" ]] \
+        && verify_runtime "$stage/server" "$old_venv" >/dev/null 2>&1; then
+        phase 'Reusing Python runtime' running
+        ln -s "$old_venv" "$stage/server/.venv"
+    else
+        phase 'Building Python runtime' running
+        mkdir -p "$base/venvs"
+        new_venv=$(mktemp -d "$base/venvs/runtime.XXXXXXXX")
+        if ! (install_python_runtime "$new_venv" && verify_runtime "$stage/server" "$new_venv"); then
+            die 'Could not build the Python runtime.'
+        fi
+        printf '%s\n' "$lock_hash" > "$new_venv/.runtime-lock"
+        ln -s "$new_venv" "$stage/server/.venv"
     fi
-    ln -s "$new_venv" "$stage/server/.venv"
     phase 'Dependencies installed'
     phase 'Runtime verified'
     if [[ -e $app || -L $app ]]; then
