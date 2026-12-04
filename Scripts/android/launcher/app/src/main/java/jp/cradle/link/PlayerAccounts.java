@@ -24,53 +24,49 @@ final class PlayerAccounts {
         final List<String> users;
         /** The UID of each account in {@link #users}, in the same order; -1 when the server did not say. */
         final List<Long> uids;
+        /** The in-game player name of each account in {@link #users}; empty when it has none yet. */
+        final List<String> names;
 
-        Listing(String current, List<String> users, List<Long> uids) {
+        Listing(String current, List<String> users, List<Long> uids, List<String> names) {
             this.current = current;
             this.users = users;
             this.uids = uids;
-        }
-
-        /** The index of the account with the highest UID (the one created last), or -1 when no UIDs are known. */
-        int latestIndex() {
-            int best = -1;
-            for (int index = 0; index < uids.size(); index++) {
-                if (uids.get(index) >= 0 && (best < 0 || uids.get(index) > uids.get(best))) best = index;
-            }
-            return best;
+            this.names = names;
         }
     }
 
-    /** The server's answer: the current account on the first line, then every account as "username", or "username<TAB>uid". */
+    /** The server's answer: the account in use on the first line, then every account as "username", or "username<TAB>uid<TAB>player name". */
     static Listing parse(String body) {
         String[] lines = body.replace("\r", "").split("\n", -1);
         List<String> users = new ArrayList<>();
         List<Long> uids = new ArrayList<>();
+        List<String> names = new ArrayList<>();
         for (int index = 1; index < lines.length; index++) {
             if (lines[index].isEmpty()) continue;
-            String name = lines[index];
+            String[] parts = lines[index].split("\t", -1);
             long uid = -1;
-            int tab = name.lastIndexOf('\t');
-            if (tab >= 0) {
+            if (parts.length > 1) {
                 try {
-                    uid = Long.parseLong(name.substring(tab + 1).trim());
-                    name = name.substring(0, tab);
+                    uid = Long.parseLong(parts[1].trim());
                 } catch (NumberFormatException ignored) {
-                    // Not a UID after all: the whole line is the name.
+                    // Not a UID: leave it unknown.
                 }
             }
-            if (!name.isEmpty() && !users.contains(name)) {
-                users.add(name);
+            if (!parts[0].isEmpty() && !users.contains(parts[0])) {
+                users.add(parts[0]);
                 uids.add(uid);
+                names.add(parts.length > 2 ? parts[2].trim() : "");
             }
         }
-        return new Listing(lines[0], users, uids);
+        return new Listing(lines[0], users, uids, names);
     }
 
-    /** The account to switch to: the one chosen earlier, when it still exists and is not already in use; otherwise null. */
-    static String pending(Listing listing, String saved) {
-        if (saved == null || saved.isEmpty() || saved.equals(listing.current)) return null;
-        return listing.users.contains(saved) ? saved : null;
+    /** What the account list shows: the player name (or the username before the player has one), the UID, and a mark on the account in use. */
+    static String label(Listing listing, int index, String plain, String marked) {
+        String name = listing.names.get(index).isEmpty() ? listing.users.get(index) : listing.names.get(index);
+        long uid = listing.uids.get(index);
+        if (uid < 0) return name;
+        return String.format(java.util.Locale.ROOT, listing.users.get(index).equals(listing.current) ? marked : plain, name, uid);
     }
 
     static Listing list() throws IOException {

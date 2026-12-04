@@ -166,9 +166,12 @@ namespace AscNet.SDKServer.Controllers
             {
                 if (!AndroidLocalMode) return Results.NotFound();
                 if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                // Newest first (the highest UID is the account created last), each as "username<TAB>uid".
-                IEnumerable<string> users = Account.UsernamesWithUid().OrderByDescending(x => x.Uid).Select(x => $"{x.Username}\t{x.Uid}");
-                string current = androidPlayUser ?? Environment.GetEnvironmentVariable(GateFallbackUsernameEnv) ?? "";
+                // The account in use first, then the rest the Android game used most recently first, then the others newest first;
+                // each as "username<TAB>uid<TAB>player name".
+                string current = AndroidCurrentUser() ?? Environment.GetEnvironmentVariable(GateFallbackUsernameEnv) ?? "";
+                IEnumerable<string> users = Account.AndroidListing()
+                    .OrderByDescending(x => x.AndroidLastUsed).ThenByDescending(x => x.Uid)
+                    .Select(x => $"{x.Username}\t{x.Uid}\t{PlayerNameOf(x.Uid)}");
                 return Results.Text(string.Join('\n', users.Prepend(current)) + "\n");
             });
             app.MapPost("/api/AscNet/android/player", (HttpContext ctx, [FromQuery] string username) =>
@@ -177,6 +180,7 @@ namespace AscNet.SDKServer.Controllers
                 if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (Account.FromUsername(username) is null) return Results.NotFound();
                 androidPlayUser = username;
+                Account.FromUsername(username)?.MarkAndroidUsed();
                 return Results.Ok();
             });
         }
@@ -265,9 +269,26 @@ namespace AscNet.SDKServer.Controllers
             return host;
         }
 
+        // The account the Android launcher chose, or else the one the game used last (kept in the database across restarts).
+        private static string? AndroidCurrentUser() => androidPlayUser ?? Account.AndroidLastUsedUsername();
+
+        private static string PlayerNameOf(long uid) =>
+            (Player.TryFromPlayerId(uid)?.PlayerData?.Name ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+
         private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
-            if (androidGate && AndroidLocalMode && androidPlayUser is { } chosen && Account.FromUsername(chosen) is { } picked)
+            Account? account = ResolveGateFallbackAccount(userId, androidGate);
+            if (androidGate && AndroidLocalMode && account is not null)
+            {
+                androidPlayUser = account.Username;
+                account.MarkAndroidUsed();
+            }
+            return account;
+        }
+
+        private static Account? ResolveGateFallbackAccount(int userId, bool androidGate)
+        {
+            if (androidGate && AndroidLocalMode && AndroidCurrentUser() is { } chosen && Account.FromUsername(chosen) is { } picked)
                 return picked;
 
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);

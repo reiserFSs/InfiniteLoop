@@ -270,6 +270,14 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             mkdir -p /sdcard/Download/InfiniteLoop
             log=/sdcard/Download/InfiniteLoop/$log_name.log
             tmp=$log.tmp
+            # A stale or foreign-owned log in shared storage must not stop the command itself: clear it, and if the
+            # folder still cannot be written, keep the log under Termux's own home instead.
+            rm -f -- "$tmp" 2>/dev/null || true
+            if ! : > "$tmp" 2>/dev/null; then
+                mkdir -p "$HOME/infinite-loop-logs"
+                log=$HOME/infinite-loop-logs/$log_name.log
+                tmp=$log.tmp
+            fi
             set +e
             INFINITE_LOOP_LOGGED=1 bash "$0" "$@" 2>&1 | tee "$tmp"
             code=${PIPESTATUS[0]}

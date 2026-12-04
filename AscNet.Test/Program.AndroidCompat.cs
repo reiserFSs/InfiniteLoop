@@ -110,16 +110,16 @@ namespace AscNet.Test
                     string[] lines = (await client.GetStringAsync("/api/AscNet/android/players")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
                     AssertEqual(first.Username, lines[0], "account list starts with the current account");
                     foreach (Account account in accounts)
-                        if (!lines.Contains($"{account.Username}\t{account.Uid}"))
+                        if (!lines.Any(line => line.StartsWith($"{account.Username}\t{account.Uid}\t", StringComparison.Ordinal)))
                             throw new InvalidDataException($"Account list lost {account.Username}.");
-                    long[] listedUids = lines.Skip(1).Select(line => long.Parse(line[(line.LastIndexOf('\t') + 1)..])).ToArray();
-                    if (!listedUids.SequenceEqual(listedUids.OrderByDescending(uid => uid)))
-                        throw new InvalidDataException("Account list is not newest first.");
                     using (HttpResponseMessage missing = await client.PostAsync(select($"missing-{suffix}"), null))
                         AssertEqual(HttpStatusCode.NotFound, missing.StatusCode, "choosing an unknown account");
 
                     using (HttpResponseMessage choose = await client.PostAsync(select(second.Username), null))
                         AssertEqual(HttpStatusCode.OK, choose.StatusCode, "choosing an account");
+                    string[] afterChoice = (await client.GetStringAsync("/api/AscNet/android/players")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                    AssertEqual(second.Username, afterChoice[0], "account list starts with the chosen account");
+                    AssertEqual(second.Username, afterChoice[1].Split('\t')[0], "the chosen account is the last used, so it is listed first");
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate uses the chosen account",
                         secondPlayer.Token, "/api/Login/Login-jp-android");
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "PC gate ignores the chosen account",

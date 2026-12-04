@@ -33,9 +33,23 @@ namespace AscNet.Common.Database
             return collection.AsQueryable().Select(x => x.Username).ToList();
         }
 
-        public static List<(string Username, long Uid)> UsernamesWithUid()
+        public static List<(string Username, long Uid, long AndroidLastUsed)> AndroidListing()
         {
-            return collection.AsQueryable().Select(x => new { x.Username, x.Uid }).ToList().Select(x => (x.Username, x.Uid)).ToList();
+            return collection.AsQueryable().Select(x => new { x.Username, x.Uid, x.AndroidLastUsed }).ToList()
+                .Select(x => (x.Username, x.Uid, x.AndroidLastUsed)).ToList();
+        }
+
+        /// <summary>The account the Android game last signed in as (or the launcher last chose); null when none was.</summary>
+        public static string? AndroidLastUsedUsername()
+        {
+            return collection.AsQueryable().Where(x => x.AndroidLastUsed > 0).OrderByDescending(x => x.AndroidLastUsed)
+                .Select(x => x.Username).FirstOrDefault();
+        }
+
+        public void MarkAndroidUsed()
+        {
+            AndroidLastUsed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            collection.UpdateOne(x => x.Id == Id, Builders<Account>.Update.Set(x => x.AndroidLastUsed, AndroidLastUsed));
         }
 
         public static Account? FromUsername(string username, string password)
@@ -157,5 +171,9 @@ namespace AscNet.Common.Database
         [BsonElement("token")]
         [BsonRequired]
         public string Token { get; set; }
+
+        [BsonElement("androidLastUsed")]
+        [BsonIgnoreIfDefault]
+        public long AndroidLastUsed { get; set; }
     }
 }

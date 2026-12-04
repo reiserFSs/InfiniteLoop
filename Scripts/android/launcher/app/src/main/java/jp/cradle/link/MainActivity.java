@@ -377,10 +377,8 @@ public final class MainActivity extends Activity {
             String failure = null;
             try {
                 PlayerAccounts.Listing listing = PlayerAccounts.list();
-                String wanted = PlayerAccounts.pending(listing, getSharedPreferences("play", MODE_PRIVATE).getString("user", null));
-                if (wanted != null) PlayerAccounts.select(wanted);
                 found = listing;
-                current = wanted != null ? wanted : listing.current;
+                current = listing.current;
             } catch (java.io.IOException error) {
                 failure = String.valueOf(error.getMessage());
             }
@@ -396,12 +394,8 @@ public final class MainActivity extends Activity {
                     playerNames.clear();
                     playerNames.addAll(shown.users);
                     List<String> labels = new ArrayList<>();
-                    int latest = shown.latestIndex();
                     for (int position = 0; position < shown.users.size(); position++) {
-                        long uid = shown.uids.get(position);
-                        if (uid < 0) labels.add(shown.users.get(position));
-                        else labels.add(getString(position == latest && shown.users.size() > 1 ? R.string.account_label_latest : R.string.account_label,
-                                shown.users.get(position), uid));
+                        labels.add(PlayerAccounts.label(shown, position, getString(R.string.account_label), getString(R.string.account_label_last)));
                     }
                     playerCurrent = active;
                     playerSelector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
@@ -416,7 +410,6 @@ public final class MainActivity extends Activity {
 
     private void selectPlayer(String username) {
         playerCurrent = username;
-        getSharedPreferences("play", MODE_PRIVATE).edit().putString("user", username).apply();
         updateExecutor.execute(() -> {
             try {
                 PlayerAccounts.select(username);
