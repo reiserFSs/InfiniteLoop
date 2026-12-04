@@ -84,8 +84,26 @@
     <string name="err_update_corrupt">下载的更新文件已损坏或不完整。请再试一次;若再次出现,请导出日志并发送文件。</string>
     <string name="err_update_network">无法下载更新。请检查网络连接后再试一次。</string>
     <string name="err_no_space">存储空间不足。请清理手机空间后再试一次。</string>
-    <string name="err_update_packages">安装服务器组件失败。请检查网络连接后再试一次。</string>
+    <string name="err_update_packages">安装服务器组件失败。请导出日志并发送文件。</string>
     <string name="err_run_install">尚未安装服务器。请先按照设置步骤操作。</string>
     <string name="err_update_missing">找不到此版本的更新文件,可能尚未发布。请稍后再试,或导出日志并发送文件。</string>
     <string name="err_termux_packages">Termux 的软件包过旧或版本不一致。请打开 Termux,运行  apt update &amp;&amp; apt full-upgrade -y  并等待完成,然后再试一次。</string>
+    <string name="updating_server_step">正在更新服务器 · %1$s · %2$s</string>
+    <string name="progress_working">处理中</string>
+    <string name="progress_repair">正在修复 Termux 软件包</string>
+    <string name="progress_check">正在检查版本</string>
+    <string name="progress_download">下载中 %1$s</string>
+    <string name="progress_verify">验证中</string>
+    <string name="progress_unpack">解压中</string>
+    <string name="progress_install">安装中</string>
+    <string name="progress_prepare">正在准备 Termux</string>
+    <string name="progress_network">正在检查网络</string>
+    <string name="progress_ubuntu">正在安装 Ubuntu</string>
+    <string name="progress_pkgs_present">系统软件包已安装</string>
+    <string name="progress_pkgs_install">正在安装系统软件包</string>
+    <string name="progress_python_reuse">沿用 Python 运行环境</string>
+    <string name="progress_python_install">正在安装 Python 软件包</string>
+    <string name="progress_deps_done">依赖包已安装</string>
+    <string name="progress_verified">运行环境已验证</string>
+    <string name="progress_complete">设置完成</string>
 </resources>

@@ -84,8 +84,26 @@
     <string name="err_update_corrupt">The downloaded update is damaged or incomplete. Try again; if it happens again, tap Export Logs and send the file.</string>
     <string name="err_update_network">Could not download the update. Check your internet connection and try again.</string>
     <string name="err_no_space">Not enough storage space. Free some space on the phone and try again.</string>
-    <string name="err_update_packages">Installing the server\'s components failed. Check your internet connection and try again.</string>
+    <string name="err_update_packages">Installing the server\'s components failed. Tap Export Logs and send the file.</string>
     <string name="err_run_install">The server is not installed yet. Follow the setup steps first.</string>
     <string name="err_update_missing">The update was not found for this version. It may not be published yet; try again later, or tap Export Logs and send the file.</string>
     <string name="err_termux_packages">Termux\'s packages are out of date or mismatched. Open Termux, run  apt update &amp;&amp; apt full-upgrade -y  and wait for it to finish, then try again.</string>
+    <string name="updating_server_step">Updating server · %1$s · %2$s</string>
+    <string name="progress_working">working</string>
+    <string name="progress_repair">Repairing Termux packages</string>
+    <string name="progress_check">Checking release</string>
+    <string name="progress_download">Downloading %1$s</string>
+    <string name="progress_verify">Verifying</string>
+    <string name="progress_unpack">Unpacking</string>
+    <string name="progress_install">Installing</string>
+    <string name="progress_prepare">Preparing Termux</string>
+    <string name="progress_network">Checking network</string>
+    <string name="progress_ubuntu">Installing Ubuntu</string>
+    <string name="progress_pkgs_present">System packages already installed</string>
+    <string name="progress_pkgs_install">Installing system packages</string>
+    <string name="progress_python_reuse">Reusing Python runtime</string>
+    <string name="progress_python_install">Installing Python packages</string>
+    <string name="progress_deps_done">Dependencies installed</string>
+    <string name="progress_verified">Runtime verified</string>
+    <string name="progress_complete">Setup complete</string>
 </resources>

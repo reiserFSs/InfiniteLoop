@@ -1,0 +1,36 @@
+package jp.cradle.link;
+
+/** Maps the step names that update-runtime.sh and setup.sh print to the string shown in the user's language. */
+final class ProgressSteps {
+    private static final String DOWNLOADING = "Downloading ";
+
+    private ProgressSteps() { }
+
+    /** The resource id for a step name, or 0 when the name is not one of ours (it is then shown as it is). */
+    static int stringFor(String step) {
+        if (step == null) return R.string.progress_working;
+        switch (step) {
+            case "Repairing Termux packages": return R.string.progress_repair;
+            case "Checking release": return R.string.progress_check;
+            case "Verifying": return R.string.progress_verify;
+            case "Unpacking": return R.string.progress_unpack;
+            case "Installing": return R.string.progress_install;
+            case "Preparing Termux": return R.string.progress_prepare;
+            case "Checking network": return R.string.progress_network;
+            case "Installing Ubuntu": return R.string.progress_ubuntu;
+            case "System packages already installed": return R.string.progress_pkgs_present;
+            case "Installing system packages": return R.string.progress_pkgs_install;
+            case "Reusing Python runtime": return R.string.progress_python_reuse;
+            case "Installing Python packages": return R.string.progress_python_install;
+            case "Dependencies installed": return R.string.progress_deps_done;
+            case "Runtime verified": return R.string.progress_verified;
+            case "Setup complete": return R.string.progress_complete;
+            default: return 0;
+        }
+    }
+
+    /** "42%" or "12 MB" for a "Downloading 42%" step, otherwise null. */
+    static String downloadAmount(String step) {
+        return step != null && step.startsWith(DOWNLOADING) ? step.substring(DOWNLOADING.length()) : null;
+    }
+}

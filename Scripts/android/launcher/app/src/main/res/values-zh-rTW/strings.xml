@@ -84,8 +84,26 @@
     <string name="err_update_corrupt">下載的更新檔已損毀或不完整。請再試一次;若再次發生,請匯出記錄並傳送檔案。</string>
     <string name="err_update_network">無法下載更新。請檢查網路連線後再試一次。</string>
     <string name="err_no_space">儲存空間不足。請清出手機空間後再試一次。</string>
-    <string name="err_update_packages">安裝伺服器元件失敗。請檢查網路連線後再試一次。</string>
+    <string name="err_update_packages">安裝伺服器元件失敗。請匯出記錄並傳送檔案。</string>
     <string name="err_run_install">尚未安裝伺服器。請先依照設定步驟操作。</string>
     <string name="err_update_missing">找不到此版本的更新檔,可能尚未發布。請稍後再試,或匯出記錄並傳送檔案。</string>
     <string name="err_termux_packages">Termux 的套件過舊或版本不一致。請開啟 Termux,執行  apt update &amp;&amp; apt full-upgrade -y  並等待完成,然後再試一次。</string>
+    <string name="updating_server_step">正在更新伺服器 · %1$s · %2$s</string>
+    <string name="progress_working">處理中</string>
+    <string name="progress_repair">正在修復 Termux 套件</string>
+    <string name="progress_check">正在檢查版本</string>
+    <string name="progress_download">下載中 %1$s</string>
+    <string name="progress_verify">驗證中</string>
+    <string name="progress_unpack">解壓縮中</string>
+    <string name="progress_install">安裝中</string>
+    <string name="progress_prepare">正在準備 Termux</string>
+    <string name="progress_network">正在檢查網路</string>
+    <string name="progress_ubuntu">正在安裝 Ubuntu</string>
+    <string name="progress_pkgs_present">系統套件已安裝</string>
+    <string name="progress_pkgs_install">正在安裝系統套件</string>
+    <string name="progress_python_reuse">沿用 Python 執行環境</string>
+    <string name="progress_python_install">正在安裝 Python 套件</string>
+    <string name="progress_deps_done">相依套件已安裝</string>
+    <string name="progress_verified">執行環境已驗證</string>
+    <string name="progress_complete">設定完成</string>
 </resources>

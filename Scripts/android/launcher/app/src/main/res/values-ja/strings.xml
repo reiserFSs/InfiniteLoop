@@ -84,8 +84,26 @@
     <string name="err_update_corrupt">ダウンロードした更新ファイルが壊れているか、不完全です。もう一度お試しください。繰り返す場合はログを書き出してファイルを送ってください。</string>
     <string name="err_update_network">更新をダウンロードできませんでした。インターネット接続を確認して、もう一度お試しください。</string>
     <string name="err_no_space">保存容量が足りません。端末の空き容量を増やして、もう一度お試しください。</string>
-    <string name="err_update_packages">サーバーの部品のインストールに失敗しました。インターネット接続を確認して、もう一度お試しください。</string>
+    <string name="err_update_packages">サーバーの部品のインストールに失敗しました。ログを書き出してファイルを送ってください。</string>
     <string name="err_run_install">サーバーがまだインストールされていません。先にセットアップの手順を進めてください。</string>
     <string name="err_update_missing">このバージョンの更新ファイルが見つかりません。まだ公開されていない可能性があります。しばらくしてからお試しいただくか、ログを書き出してファイルを送ってください。</string>
     <string name="err_termux_packages">Termuxのパッケージが古いか、組み合わせが合っていません。Termuxを開いて  apt update &amp;&amp; apt full-upgrade -y  を実行し、終わるまで待ってから、もう一度お試しください。</string>
+    <string name="updating_server_step">サーバーを更新中 · %1$s · %2$s</string>
+    <string name="progress_working">処理中</string>
+    <string name="progress_repair">Termuxのパッケージを修復中</string>
+    <string name="progress_check">リリースを確認中</string>
+    <string name="progress_download">ダウンロード中 %1$s</string>
+    <string name="progress_verify">検証中</string>
+    <string name="progress_unpack">展開中</string>
+    <string name="progress_install">インストール中</string>
+    <string name="progress_prepare">Termuxを準備中</string>
+    <string name="progress_network">ネットワークを確認中</string>
+    <string name="progress_ubuntu">Ubuntuをインストール中</string>
+    <string name="progress_pkgs_present">システムパッケージは導入済み</string>
+    <string name="progress_pkgs_install">システムパッケージをインストール中</string>
+    <string name="progress_python_reuse">Pythonランタイムを再利用</string>
+    <string name="progress_python_install">Pythonパッケージをインストール中</string>
+    <string name="progress_deps_done">依存パッケージのインストール完了</string>
+    <string name="progress_verified">ランタイムを検証済み</string>
+    <string name="progress_complete">セットアップ完了</string>
 </resources>

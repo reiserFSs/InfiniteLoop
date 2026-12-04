@@ -51,4 +51,18 @@ public class ErrorHintsTest {
     public void unknownCodesFallBackToNoMessage() {
         assertEquals(0, ErrorHints.messageFor("SOMETHING_NEW", "x"));
     }
+
+    @Test
+    public void aFailedNetworkCheckIsExplainedAsAConnectionProblem() {
+        assertEquals(R.string.err_update_network, ErrorHints.messageFor("UPDATE_FAILED",
+            "Network check failed: could not resolve host github.com (Ubuntu image). Connect to the internet and try again."));
+        assertEquals(R.string.err_update_network, ErrorHints.messageFor("UPDATE_FAILED",
+            "Network check failed: timed out connecting to packages.termux.dev (Termux packages)."));
+    }
+
+    @Test
+    public void aMissingOrBrokenBundledPackageSetIsAComponentsFailure() {
+        assertEquals(R.string.err_update_packages, ErrorHints.messageFor("UPDATE_FAILED", "The offline package set is missing from the release."));
+        assertEquals(R.string.err_update_packages, ErrorHints.messageFor("UPDATE_FAILED", "Could not install the bundled Python packages."));
+    }
 }

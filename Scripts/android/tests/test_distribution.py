@@ -27,6 +27,8 @@ class DistributionTests(unittest.TestCase):
         for scenario in ("usable", "broken", "missing"):
             with self.subTest(scenario=scenario):
                 result = self.run_setup_helper("ensure_distro", f'''distro=infinite-loop
+phase() {{ :; }}
+need_network() {{ :; }}
 proot-distro() {{
   case "$1" in
     login) [[ {scenario} == usable ]] || {{ echo original-login-error >&2; return 1; }} ;;
@@ -76,7 +78,8 @@ ln -s "$base/venvs/runtime.old" "$app/.venv"
 mkdir -p "$root/src/Configs" "$root/src/table"
 printf new > "$root/src/AscNet.dll"; touch "$root/src/relay.py"
 tar -czf "$root/payload.tgz" -C "$root/src" .
-apt-get() {{ :; }}
+dpkg() {{ :; }}
+install_guest_packages() {{ :; }}
 phase() {{ :; }}
 die() {{ echo "$*" >&2; exit 1; }}
 install_python_runtime() {{ [[ {scenario} != failed ]]; }}
@@ -172,6 +175,35 @@ fi
         self.assertIn('publish "$log_name.log"', setup)
         self.assertIn('if ! detect_output=$(python3', setup)
         self.assertIn('printf \'%s\\n\' "$detect_output" >&2', setup)
+
+    def test_install_needs_nothing_from_the_network_inside_the_guest(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        guest = setup[setup.index("install_python_runtime() {"):setup.index("enable_client_debug() {")]
+        # Python wheels and Ubuntu packages come from the release, never from PyPI or the Ubuntu mirrors.
+        self.assertIn("--no-index --find-links /mnt/mod-builder/wheels", guest)
+        self.assertIn("--require-hashes", guest)
+        self.assertIn("Dir::Etc::sourcelist", guest)
+        self.assertIn("file:%s ./", guest)
+        for network in ("curl", "wget", "apt-cache", "pgp.mongodb.com", "repo.mongodb.org", "ports.ubuntu.com", "pypi.org",
+                        "gpg --", "apt-get download", "apt-get satisfy"):
+            self.assertNotIn(network, guest)
+        self.assertNotIn("apt-get install -y --no-install-recommends curl", setup)
+        # What still needs Termux's network is checked first, in seconds, with a message that names the host.
+        self.assertIn("--connect-timeout 5 --max-time 10", setup)
+        self.assertIn("Network check failed: could not resolve host", setup)
+        self.assertIn("need_network 'Ubuntu image'", setup)
+        self.assertIn("need_network 'Termux packages'", setup)
+        self.assertIn('--bind "$script_dir/runtime/debs:/mnt/guest-debs"', setup)
+        self.assertIn('install -m 0600 "$script_dir"/runtime/wheels/*.whl', setup)
+        self.assertIn("aspnetcore-runtime-8.0", setup)
+        self.assertNotIn("aspnetcore-runtime-10.0", setup)
+
+    def test_one_database_folder_is_never_created_or_removed_by_install(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        self.assertEqual(2, setup.count('"$base/db"'), "only mkdir and mongod's --dbpath name the database folder")
+        self.assertNotRegex(setup, r"\bdb-[A-Za-z]")
+        self.assertNotRegex(setup, r"rm[^\n]*\bdb\b")
+        self.assertNotRegex(setup, r"mv[^\n]*/db\b")
 
     def test_runtime_recovery_contract(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")

@@ -41,6 +41,16 @@ if (Get-ChildItem -LiteralPath $publish -Recurse -Force -File | Where-Object {
 }) { throw "Unexpected runtime material in $publish" }
 Invoke-Checked tar @('-czf', (Join-Path $package 'server-arm64.tar.gz'), '-C', $publish, '.')
 
+# The phone installs nothing from the network: the Python wheels and the Ubuntu packages the guest needs are bundled here.
+# They are generated for every release (never committed), and the release fails when either set is incomplete.
+$python = if ($env:ASCNET_PYTHON) { $env:ASCNET_PYTHON } elseif (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
+$runtimeSource = Join-Path $PSScriptRoot 'runtime'
+$unitypyWheel = Join-Path $runtimeSource 'wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl'
+if (-not (Test-Path -LiteralPath $unitypyWheel -PathType Leaf)) { throw 'Missing the UnityPy wheel: build it first (see .github/workflows/android-release.yml).' }
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'build', '--pins', (Join-Path $runtimeSource 'requirements.txt'),
+    '--wheels', (Join-Path $runtimeSource 'wheels'), '--lock', (Join-Path $runtimeSource 'requirements.lock'))
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'build', '--out', (Join-Path $runtimeSource 'debs'))
+
 $launcher = Join-Path $PSScriptRoot 'launcher'
 Invoke-Checked $Gradle @('-p', $launcher, ':app:assembleRelease', '--console=plain', '--no-daemon')
 Copy-Item -LiteralPath (Join-Path $launcher 'app/build/outputs/apk/release/app-release.apk') -Destination (Join-Path $package 'Infinite-Loop.apk')
@@ -77,12 +87,10 @@ try {
     $apk.Dispose()
 }
 if ((Get-FileHash -LiteralPath $dexPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rishDexSha256) { throw 'rish_shizuku.dex does not match its pinned hash.' }
-# The wheel is built per release, so its hash goes into the lock that ships with it.
-$lockPath = Join-Path $packageRuntime 'requirements.lock'
-$wheelSha256 = (Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash.ToLowerInvariant()
-$lock = [IO.File]::ReadAllText($lockPath)
-if (-not $lock.Contains('@UNITYPY_SHA256@')) { throw 'requirements.lock lost its UnityPy hash placeholder.' }
-[IO.File]::WriteAllText($lockPath, $lock.Replace('@UNITYPY_SHA256@', $wheelSha256), [Text.UTF8Encoding]::new($false))
+# What was copied must still be complete: the lock is satisfiable from the bundled wheels alone and every bundled package is intact.
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'verify', '--wheels', (Join-Path $packageRuntime 'wheels'),
+    '--lock', (Join-Path $packageRuntime 'requirements.lock'))
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'check', '--out', (Join-Path $packageRuntime 'debs'))
 Copy-Item -LiteralPath (Join-Path $root 'Scripts/pgr_gm_bundle.py') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'Scripts/pgr_bundles.py') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'Mods') -Destination (Join-Path $package 'Mods') -Recurse

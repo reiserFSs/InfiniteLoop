@@ -106,11 +106,15 @@ public final class MainActivity extends Activity {
             String elapsed = String.format(java.util.Locale.US, "%d:%02d", seconds / 60, seconds % 60);
             executor.execute(() -> {
                 String step = LogExport.lastLine(getContentResolver(), folder, "update-progress.txt", "");
+                String label;
                 if ("Installing".equals(step)) {
                     String phase = LogExport.lastLine(getContentResolver(), folder, "install.log.tmp", "phase=");
-                    if (phase != null) step = "Installing · " + phase.substring(6).replaceAll(" status=.*$", "");
+                    label = getString(R.string.progress_install);
+                    if (phase != null) label += " · " + localizedStep(phase.substring(6).replaceAll(" status=.*$", ""));
+                } else {
+                    label = localizedStep(step);
                 }
-                String text = "Updating server · " + (step == null ? "working" : step) + " · " + elapsed;
+                String text = getString(R.string.updating_server_step, label, elapsed);
                 ui.post(() -> { if (updatePhase == 3) state.setText(text); });
             });
             ui.postDelayed(this, 2000);
@@ -1110,6 +1114,14 @@ public final class MainActivity extends Activity {
             case "App log exported": return getString(R.string.app_log_exported);
             default: return getString(R.string.log_export_failed);
         }
+    }
+
+    /** A step name from the install scripts in the user's language; unknown names are shown as they are. */
+    private String localizedStep(String step) {
+        String amount = ProgressSteps.downloadAmount(step);
+        if (amount != null) return getString(R.string.progress_download, amount);
+        int id = ProgressSteps.stringFor(step);
+        return id == 0 ? step : getString(id);
     }
 
     private void record(String event) {

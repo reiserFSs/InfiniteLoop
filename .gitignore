@@ -381,6 +381,8 @@ AscNet.Patch/VersionShim/obj/
 Scripts/android/moddetect/target/
 Scripts/android/runtime/moddetect-aarch64
 Scripts/android/runtime/wheels/*.whl
+Scripts/android/runtime/debs/
+Scripts/android/runtime/requirements.lock
 Scripts/android/runtime/rish/rish_shizuku.dex
 
 # macOS metadata

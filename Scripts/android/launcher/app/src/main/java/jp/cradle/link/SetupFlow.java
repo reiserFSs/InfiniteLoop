@@ -47,10 +47,11 @@ final class SetupFlow {
     /**
      * Termux refuses commands from other apps until allow-external-apps is set, and an app cannot set it for
      * Termux, so the user runs this one harmless line once. It also asks for Termux's storage permission, which
-     * setup.sh needs for /sdcard/Download/InfiniteLoop (logs and Mod staging). Everything after that is done by the launcher.
+     * setup.sh needs for /sdcard/Download/InfiniteLoop (logs and Mod staging). It asks only when shared storage is not
+     * readable yet: termux-setup-storage stops at a (y/n) question when ~/storage already exists, hence the yes. Everything after that is done by the launcher.
      */
     static final String BOOTSTRAP_COMMAND =
-        "termux-setup-storage; mkdir -p ~/.termux && { grep -qx 'allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null"
+        "ls /sdcard/Download >/dev/null 2>&1 || yes | termux-setup-storage; mkdir -p ~/.termux && { grep -qx 'allow-external-apps=true' ~/.termux/termux.properties 2>/dev/null"
             + " || echo 'allow-external-apps=true' >> ~/.termux/termux.properties; }; termux-reload-settings";
 
     private SetupFlow() { }

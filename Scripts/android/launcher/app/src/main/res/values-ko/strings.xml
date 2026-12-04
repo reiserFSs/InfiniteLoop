@@ -84,8 +84,26 @@
     <string name="err_update_corrupt">다운로드한 업데이트 파일이 손상되었거나 불완전합니다. 다시 시도해 주세요. 반복되면 로그를 내보내 파일을 보내 주세요.</string>
     <string name="err_update_network">업데이트를 다운로드할 수 없습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.</string>
     <string name="err_no_space">저장 공간이 부족합니다. 휴대폰 공간을 확보한 뒤 다시 시도해 주세요.</string>
-    <string name="err_update_packages">서버 구성 요소 설치에 실패했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.</string>
+    <string name="err_update_packages">서버 구성 요소 설치에 실패했습니다. 로그를 내보내 파일을 보내 주세요.</string>
     <string name="err_run_install">서버가 아직 설치되지 않았습니다. 먼저 설정 단계를 진행해 주세요.</string>
     <string name="err_update_missing">이 버전의 업데이트를 찾을 수 없습니다. 아직 공개되지 않았을 수 있습니다. 나중에 다시 시도하거나 로그를 내보내 파일을 보내 주세요.</string>
     <string name="err_termux_packages">Termux 패키지가 오래되었거나 버전이 맞지 않습니다. Termux를 열어  apt update &amp;&amp; apt full-upgrade -y  를 실행하고 끝날 때까지 기다린 뒤 다시 시도해 주세요.</string>
+    <string name="updating_server_step">서버 업데이트 중 · %1$s · %2$s</string>
+    <string name="progress_working">처리 중</string>
+    <string name="progress_repair">Termux 패키지 복구 중</string>
+    <string name="progress_check">릴리스 확인 중</string>
+    <string name="progress_download">다운로드 중 %1$s</string>
+    <string name="progress_verify">확인 중</string>
+    <string name="progress_unpack">압축 해제 중</string>
+    <string name="progress_install">설치 중</string>
+    <string name="progress_prepare">Termux 준비 중</string>
+    <string name="progress_network">네트워크 확인 중</string>
+    <string name="progress_ubuntu">Ubuntu 설치 중</string>
+    <string name="progress_pkgs_present">시스템 패키지가 이미 설치됨</string>
+    <string name="progress_pkgs_install">시스템 패키지 설치 중</string>
+    <string name="progress_python_reuse">Python 런타임 재사용</string>
+    <string name="progress_python_install">Python 패키지 설치 중</string>
+    <string name="progress_deps_done">종속 패키지 설치 완료</string>
+    <string name="progress_verified">런타임 확인 완료</string>
+    <string name="progress_complete">설정 완료</string>
 </resources>
