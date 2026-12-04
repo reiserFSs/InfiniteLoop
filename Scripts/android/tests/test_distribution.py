@@ -112,6 +112,14 @@ fi
         self.assertIn('tar -xzf "$payload" --no-same-owner -C "$stage/server"', install)
         self.assertIn('cp -a "$app/mongo" "$stage/mongo"', install)
 
+    def test_shizuku_status_tells_stopped_from_unknown(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        body = setup[setup.index("shizuku-status)"):]
+        body = body[:body.index(";;")]
+        self.assertIn("Server is not running", body)
+        self.assertIn("echo unknown", body)
+        self.assertIn("echo running", body)
+
     def test_removing_mods_does_not_need_the_server(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         body = setup[setup.index("apply_mods() {"):]

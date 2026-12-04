@@ -130,6 +130,12 @@ class ModControlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             detected_bundle("../bad.uab\n")
 
+    def test_running_game_is_reported_on_stdout_not_by_exit_code(self):
+        script = detector_script("com.herogame.gplay.punishing.grayraven.jp")
+        self.assertIn("echo 'PGR_RUNNING'; exit 0", script)
+        with self.assertRaisesRegex(RuntimeError, "Close PGR before changing MODs."):
+            detected_bundle("PGR_RUNNING\n")
+
     def test_store_builds_of_every_region_are_supported(self):
         for package in (
             "com.kurogame.gplay.punishing.grayraven.en",

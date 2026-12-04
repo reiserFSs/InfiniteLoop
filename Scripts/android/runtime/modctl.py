@@ -21,6 +21,7 @@ STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix"
 BUNDLE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/bundles"
 SOURCE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/source"
 DETECTOR_SHARED = "/sdcard/Download/InfiniteLoop/moddetect-aarch64"
+PGR_RUNNING = "PGR_RUNNING"
 DETECTOR_EXECUTABLE = "/data/local/tmp/infinite-loop-moddetect"
 
 
@@ -86,8 +87,10 @@ def detector_script(package_name: str) -> str:
         raise ValueError(f"unsupported package: {package_name}")
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
+    # rish does not reliably pass the exit code or stderr back, so the running game is reported on stdout.
     return (
-        "set -eu; " + stopped_script(package_name)
+        "set -eu; "
+        + f"if pidof '{package_name}' >/dev/null 2>&1; then echo '{PGR_RUNNING}'; exit 0; fi; "
         + f"test -f '{DETECTOR_SHARED}'; "
         + f"cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
         + f"chmod 0755 '{DETECTOR_EXECUTABLE}'; "
@@ -96,6 +99,8 @@ def detector_script(package_name: str) -> str:
 
 
 def detected_bundle(output: str) -> str:
+    if PGR_RUNNING in output.splitlines():
+        raise RuntimeError("Close PGR before changing MODs.")
     matches = [
         line.strip()
         for line in output.splitlines()

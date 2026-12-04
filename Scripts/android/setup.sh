@@ -493,11 +493,16 @@ case ${1:-} in
         apply_mods "$2" "$3" "$4"
         ;;
     shizuku-status)
-        # Prints "running" when Shizuku's service answers rish, otherwise "stopped". Always exits 0.
-        if [[ -x $termux_dir/rish/rish ]]             && RISH_APPLICATION_ID=com.termux timeout 20 "$termux_dir/rish/rish" -c true >/dev/null 2>&1; then
-            echo running
-        else
+        # "running": rish reaches Shizuku. "stopped": Shizuku says its server is not running.
+        # "unknown": anything else, such as Termux not being allowed in Shizuku. Always exits 0.
+        if [[ ! -x $termux_dir/rish/rish ]]; then
             echo stopped
+        elif output=$(RISH_APPLICATION_ID=com.termux timeout 20 "$termux_dir/rish/rish" -c true 2>&1); then
+            echo running
+        elif [[ $output == *"Server is not running"* ]]; then
+            echo stopped
+        else
+            echo unknown
         fi
         ;;
     *) die 'Usage: bash setup.sh {install <server-arm64.tar.gz>|start|stop|status|mod-probe <package>|mod-install|mod-remove <package> [bundle-name]|mod-apply <package> <gm:0|1> <lua:0|1>|shizuku-status}' ;;

@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private static final String SETUP_PATH = "/data/data/com.termux/files/home/.local/share/infinite-loop/setup.sh";
     private static final String UNINSTALL_ACTION = "jp.cradle.link.UNINSTALL_RESULT";
     private static final String SHIZUKU_ACTION = "jp.cradle.link.SHIZUKU_RESULT";
+    private static final long SHIZUKU_CHECK_TIMEOUT_MS = 30_000;
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
@@ -143,6 +144,7 @@ public final class MainActivity extends Activity {
     /** Whether Shizuku's service answers rish: null until checked. */
     private Boolean shizukuRunning;
     private boolean shizukuChecking;
+    private long shizukuCheckedAt;
     private boolean modRestoring;
     private int modLabelRes = R.string.apply_mods;
     private boolean collectingClientLog;
@@ -719,9 +721,10 @@ public final class MainActivity extends Activity {
             install.setEnabled(!dependencyBusy);
             trailing = install;
         }
-        String shizukuSub = getString(!shizuku ? R.string.shizuku_missing
-            : shizukuChecking || shizukuRunning == null ? R.string.shizuku_checking
-            : shizukuRunning ? R.string.shizuku_running : R.string.shizuku_stopped);
+        String shizukuSub = !shizuku ? getString(R.string.shizuku_missing)
+            : shizukuChecking ? getString(R.string.shizuku_checking)
+            : shizukuRunning == null ? null
+            : getString(shizukuRunning ? R.string.shizuku_running : R.string.shizuku_stopped);
         int shizukuColor = !shizuku || Boolean.FALSE.equals(shizukuRunning) ? pal.boot : Boolean.TRUE.equals(shizukuRunning) ? pal.up : pal.sub;
         content.addView(w.row("Shizuku", shizukuSub, shizukuColor, trailing, shizuku ? this::checkShizuku : null));
         if (dependencyBusy) content.addView(thinBar("dependency", dependencyFraction));
@@ -1555,9 +1558,16 @@ public final class MainActivity extends Activity {
 
     /** Asks Termux whether Shizuku's service is up; the answer arrives as SHIZUKU_ACTION. Silent when it cannot ask. */
     private void checkShizuku() {
-        if (shizukuChecking || modBusy || !installed(Dependencies.Kind.SHIZUKU.packageName)) return;
-        if (!installed(TERMUX_PACKAGE) || packageDisabled(TERMUX_PACKAGE)) return;
-        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) return;
+        boolean inFlight = shizukuChecking && SystemClock.elapsedRealtime() - shizukuCheckedAt < SHIZUKU_CHECK_TIMEOUT_MS;
+        if (inFlight || modBusy || !installed(Dependencies.Kind.SHIZUKU.packageName)) return;
+        // Nothing can ask Termux: show no state rather than a "checking" label that never ends.
+        if (!installed(TERMUX_PACKAGE) || packageDisabled(TERMUX_PACKAGE)
+            || checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            shizukuChecking = false;
+            shizukuRunning = null;
+            if (screen == Screen.MOD) render();
+            return;
+        }
         Intent command = new Intent("com.termux.RUN_COMMAND");
         command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
         command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
@@ -1571,6 +1581,7 @@ public final class MainActivity extends Activity {
         try {
             if (startForegroundService(command) == null) return;
             shizukuChecking = true;
+            shizukuCheckedAt = SystemClock.elapsedRealtime();
             shizukuRunning = null;
             if (screen == Screen.MOD) render();
         } catch (RuntimeException ignored) {
