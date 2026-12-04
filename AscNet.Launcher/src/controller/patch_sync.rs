@@ -20,12 +20,28 @@ use std::{
 /// or until the player cancels.
 const CHECK_BUDGET: Duration = Duration::from_secs(30);
 
+enum PatchSyncPhase {
+    Checking,
+    Updating {
+        /// "Updating the game's patch files (N GB)…" once the check found work.
+        label: Text,
+        fraction: Option<f32>,
+    },
+}
+
 /// Controller state while the worker is in its patch-file step.
 pub(super) struct PatchSync {
     pub(super) cancel: Arc<AtomicBool>,
-    /// "Updating the game's patch files (N GB)…" once the check found work; the normal busy label before.
-    label: Option<Text>,
-    fraction: Option<f32>,
+    phase: PatchSyncPhase,
+}
+
+/// Clears the check-watchdog flag on drop so the watchdog thread exits even on early return or panic.
+struct WatchdogGuard(Arc<AtomicBool>);
+
+impl Drop for WatchdogGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 pub(super) enum PatchSyncEvent {
@@ -40,7 +56,7 @@ impl Controller {
     /// Call right after `begin(Busy::Setup | Busy::Play)`; the returned flag goes to the worker.
     pub(super) fn begin_patch_sync(&mut self) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
-        self.patch_sync = Some(PatchSync { cancel: cancel.clone(), label: None, fraction: None });
+        self.patch_sync = Some(PatchSync { cancel: cancel.clone(), phase: PatchSyncPhase::Checking });
         cancel
     }
 
@@ -56,14 +72,14 @@ impl Controller {
             PatchSyncEvent::Updating(size) => {
                 let text = Text::PatchFilesUpdating(size);
                 if let Some(sync) = &mut self.patch_sync {
-                    sync.label = Some(text.clone());
+                    sync.phase = PatchSyncPhase::Updating { label: text.clone(), fraction: None };
                 }
                 self.log(text);
             }
             PatchSyncEvent::Progress(p) => {
-                if let Some(sync) = &mut self.patch_sync {
+                if let Some(PatchSync { phase: PatchSyncPhase::Updating { fraction, .. }, .. }) = &mut self.patch_sync {
                     let (done, total) = if p.bytes_total > 0 { (p.bytes_done, p.bytes_total) } else { (p.files_done as u64, p.files_total as u64) };
-                    sync.fraction = (total > 0).then(|| (done.min(total) as f64 / total as f64) as f32);
+                    *fraction = (total > 0).then(|| (done.min(total) as f64 / total as f64) as f32);
                 }
             }
             PatchSyncEvent::Ended => self.patch_sync = None,
@@ -73,7 +89,10 @@ impl Controller {
 
     /// (label override, fraction) for the Home busy line while the step is running.
     pub(super) fn patch_sync_view(&self) -> Option<(Option<Text>, Option<f32>)> {
-        self.patch_sync.as_ref().map(|s| (s.label.clone(), s.fraction))
+        self.patch_sync.as_ref().map(|s| match &s.phase {
+            PatchSyncPhase::Checking => (None, None),
+            PatchSyncPhase::Updating { label, fraction } => (Some(label.clone()), *fraction),
+        })
     }
 }
 
@@ -126,26 +145,24 @@ pub(super) fn sync_game(game: &Path, fallback: Region, cancel: Arc<AtomicBool>, 
             }
         });
     }
+    let guard = WatchdogGuard(checking);
     run(
         events,
         || {
-            let result = (|| {
-                let sources = download::sources(&files::metadata_path()?)?;
-                let region = download::detect(game).ok().and_then(|d| d.region).unwrap_or(fallback);
-                let source = sources.into_iter().find(|s| s.region() == region).with_context(|| format!("no pinned client for {region:?}"))?;
-                let found = download::check_document(&source, game, &check_cancel).map_err(|e| {
-                    if check_cancel.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
-                        anyhow::anyhow!("checking the patch files took longer than {} s", CHECK_BUDGET.as_secs())
-                    } else {
-                        e
-                    }
-                })?;
-                let bytes = found.as_ref().map(|p| p.bytes);
-                *pending.borrow_mut() = found;
-                Ok(bytes)
-            })();
-            checking.store(false, Ordering::SeqCst);
-            result
+            let _guard = guard;
+            let sources = download::sources(&files::metadata_path()?)?;
+            let region = download::detect(game).ok().and_then(|d| d.region).unwrap_or(fallback);
+            let source = sources.into_iter().find(|s| s.region() == region).with_context(|| format!("no pinned client for {region:?}"))?;
+            let found = download::check_document(&source, game, &check_cancel).map_err(|e| {
+                if check_cancel.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                    anyhow::anyhow!("checking the patch files took longer than {} s", CHECK_BUDGET.as_secs())
+                } else {
+                    e
+                }
+            })?;
+            let bytes = found.as_ref().map(|p| p.bytes);
+            *pending.borrow_mut() = found;
+            Ok(bytes)
         },
         |progress| download::update_document(pending.take().expect("check found work"), &cancel, progress),
     );
@@ -228,5 +245,24 @@ mod tests {
         });
         let events = drain(&rx);
         assert!(events.iter().filter(|e| *e == "progress").count() <= 1, "{events:?}");
+    }
+
+    #[test]
+    fn watchdog_guard_clears_flag_on_drop_and_unwind() {
+        let flag = Arc::new(AtomicBool::new(true));
+        {
+            let _guard = WatchdogGuard(flag.clone());
+            assert!(flag.load(Ordering::SeqCst));
+        }
+        assert!(!flag.load(Ordering::SeqCst));
+
+        let flag = Arc::new(AtomicBool::new(true));
+        let f = flag.clone();
+        let res = std::panic::catch_unwind(move || {
+            let _guard = WatchdogGuard(f);
+            panic!("simulated unwind");
+        });
+        assert!(res.is_err());
+        assert!(!flag.load(Ordering::SeqCst));
     }
 }

@@ -524,7 +524,7 @@ impl Controller {
 
     pub(super) fn files_start_job(&mut self, kind: Kind) {
         let Some(dir) = self.files.dir().map(Path::to_path_buf) else { return };
-        if !self.game_closed() || self.busy.is_some() || self.runtime.is_some() {
+        if !self.game_closed() || self.busy.is_some() || self.service.is_running() {
             return;
         }
         let region = self.files.effective_region();
@@ -745,21 +745,17 @@ mod tests {
             settings: Settings::default(),
             build: None,
             package: None,
-            runtime: None,
             patch: None,
-            server: None,
-            update_available: None,
+            service: ServiceState::Stopped,
+            update_check: UpdateCheck::Unchecked,
             official_build: None,
-            update_error: None,
             busy: None,
-            stopping: false,
             generation: 0,
             tx,
             rx,
-            music: None,
+            bgm: BgmState::Muted,
             music_path: PathBuf::new(),
             game_running: false,
-            close_when_stopped: false,
             log: Default::default(),
             files: Files::new(Region::En),
             patch_sync: None,
