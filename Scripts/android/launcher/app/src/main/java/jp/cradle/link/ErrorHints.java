@@ -1,0 +1,41 @@
+package jp.cradle.link;
+
+/** Maps an internal error code (and the tool's last output line) to the string that tells the user what to do. */
+final class ErrorHints {
+    private ErrorHints() { }
+
+    /** The resource id of the explanation, or 0 when the error is only shown as code and detail. */
+    static int messageFor(String code, String detail) {
+        String text = detail == null ? "" : detail;
+        switch (code) {
+            case "SERVER_START_TIMEOUT": case "SERVER_STOP_TIMEOUT": return R.string.err_server_timeout;
+            case "TERMUX_MISSING": return R.string.err_termux_missing;
+            case "TERMUX_PERMISSION": return R.string.err_termux_permission;
+            case "TERMUX_SERVICE": case "TERMUX_START_BLOCKED": return R.string.err_termux_blocked;
+            case "MOD_SERVER": return R.string.err_mod_server;
+            case "MOD_CLIENT": return R.string.err_mod_client;
+            case "UPDATE_FAILED": return R.string.err_update_failed;
+            case "APP_UPDATE": case "DEPENDENCY": return R.string.err_download;
+            case "RELAY": case "RELAY_DISPATCH": return R.string.err_relay;
+            case "ACCOUNT_SELECT": return R.string.err_account;
+            case "LAUNCH": return R.string.err_launch;
+            case "MOD_APPLY": return modApply(text);
+            default: return 0;
+        }
+    }
+
+    private static int modApply(String detail) {
+        if (detail.contains("Server is not running") || detail.contains("Shizuku")) return R.string.err_mod_shizuku;
+        if (detail.contains("Start Infinite Loop Server and VPN") || detail.contains("Start the server once")) return R.string.err_mod_server;
+        if (detail.contains("command=tee")) return R.string.err_mod_storage;
+        if (detail.startsWith("phase=")) return R.string.err_mod_phase;
+        return R.string.err_mod_generic;
+    }
+
+    /** The phase named in a "phase=... status=failed ..." line, or empty. */
+    static String phase(String detail) {
+        if (detail == null || !detail.startsWith("phase=")) return "";
+        int end = detail.indexOf(" status=");
+        return end < 0 ? "" : detail.substring("phase=".length(), end);
+    }
+}

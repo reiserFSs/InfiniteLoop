@@ -65,4 +65,19 @@
     <string name="step_busy_hint">Please wait.</string>
     <string name="account_label">%1$s · UID %2$d</string>
     <string name="account_label_last">%1$s · UID %2$d · last used</string>
+    <string name="err_server_timeout">The server did not respond in time. Tap Diagnostics, or Export Logs and send the file.</string>
+    <string name="err_termux_missing">Termux is not installed. Follow the setup steps above.</string>
+    <string name="err_termux_permission">Termux has not allowed this app to control it. Allow it when asked, then try again.</string>
+    <string name="err_termux_blocked">Termux could not be started. Open Termux once, then try again.</string>
+    <string name="err_mod_server">Start the server and relay first, then apply MODs.</string>
+    <string name="err_mod_client">The game client is not installed on this phone.</string>
+    <string name="err_update_failed">The server update failed. Check your connection, then try again, or tap Export Logs and send the file.</string>
+    <string name="err_download">Download failed. Check your connection and try again.</string>
+    <string name="err_relay">The relay could not be started. Stop and start the server, then try again.</string>
+    <string name="err_account">Could not switch the account. Make sure the server is running.</string>
+    <string name="err_launch">The game could not be opened.</string>
+    <string name="err_mod_shizuku">Shizuku is not running. Open Shizuku, start it, then apply MODs again.</string>
+    <string name="err_mod_storage">Could not write the log file in Download/InfiniteLoop. Open Termux and run termux-setup-storage, allow storage access, then try again.</string>
+    <string name="err_mod_phase">Applying MODs failed at: %1$s. Tap Export Logs and send the file.</string>
+    <string name="err_mod_generic">Applying MODs failed. Tap Export Logs and send the file.</string>
 </resources>

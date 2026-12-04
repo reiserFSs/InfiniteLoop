@@ -10,7 +10,15 @@ repo=${1:-} tag=${2:-}
 [[ $tag =~ ^android-v[0-9]{1,6}(\.[0-9]{1,6}){0,3}$ ]] || die 'Invalid update release.'
 command -v curl >/dev/null || die 'curl is required.'
 command -v unzip >/dev/null || pkg install -y unzip
-command -v sha256sum >/dev/null || die 'sha256sum is required.'
+# Some Termux installs lack sha256sum (it ships in coreutils): install it, and fall back to openssl or python3.
+command -v sha256sum >/dev/null || pkg install -y coreutils >/dev/null 2>&1 || true
+sha256() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{ print tolower($1) }'
+    elif command -v openssl >/dev/null; then openssl dgst -sha256 "$1" | awk '{ print tolower($NF) }'
+    elif command -v python3 >/dev/null; then python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+    else die 'No tool to check the download was found (sha256sum, openssl or python3). In Termux run: pkg install coreutils'
+    fi
+}
 
 archive=Infinite-Loop-Android.zip
 base=https://github.com/$repo/releases/download/$tag
@@ -42,7 +50,7 @@ while kill -0 "$download" 2>/dev/null; do
 done
 wait "$download"
 note 'Verifying'
-actual=$(sha256sum "$work/$archive" | awk '{ print tolower($1) }')
+actual=$(sha256 "$work/$archive")
 [[ $actual == "$expected" ]] || die 'Checksum mismatch; the update was not installed.'
 
 note 'Unpacking'

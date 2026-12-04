@@ -65,4 +65,19 @@
     <string name="step_busy_hint">請稍候。</string>
     <string name="account_label">%1$s · UID %2$d</string>
     <string name="account_label_last">%1$s · UID %2$d · 上次使用</string>
+    <string name="err_server_timeout">伺服器未在時間內回應。請點選「診斷」,或匯出記錄並傳送檔案。</string>
+    <string name="err_termux_missing">尚未安裝 Termux。請依照上方的設定步驟操作。</string>
+    <string name="err_termux_permission">Termux 尚未允許此應用程式控制它。出現詢問時請允許,然後再試一次。</string>
+    <string name="err_termux_blocked">無法啟動 Termux。請先開啟一次 Termux,然後再試一次。</string>
+    <string name="err_mod_server">請先啟動伺服器和中繼,再套用模組。</string>
+    <string name="err_mod_client">此手機上未安裝遊戲用戶端。</string>
+    <string name="err_update_failed">伺服器更新失敗。請檢查網路連線後再試一次,或匯出記錄並傳送檔案。</string>
+    <string name="err_download">下載失敗。請檢查網路連線後再試一次。</string>
+    <string name="err_relay">無法啟動中繼。請停止伺服器後再重新啟動。</string>
+    <string name="err_account">無法切換帳號。請確認伺服器正在執行。</string>
+    <string name="err_launch">無法開啟遊戲。</string>
+    <string name="err_mod_shizuku">Shizuku 未執行。請開啟 Shizuku 並啟動後,再次套用模組。</string>
+    <string name="err_mod_storage">無法在 Download/InfiniteLoop 寫入記錄檔。請開啟 Termux 執行 termux-setup-storage,允許儲存空間存取後再試一次。</string>
+    <string name="err_mod_phase">套用模組時在以下階段失敗:%1$s。請匯出記錄並傳送檔案。</string>
+    <string name="err_mod_generic">套用模組失敗。請匯出記錄並傳送檔案。</string>
 </resources>

@@ -65,4 +65,19 @@
     <string name="step_busy_hint">请稍候。</string>
     <string name="account_label">%1$s · UID %2$d</string>
     <string name="account_label_last">%1$s · UID %2$d · 上次使用</string>
+    <string name="err_server_timeout">服务器未在规定时间内响应。请点击“诊断”,或导出日志并发送文件。</string>
+    <string name="err_termux_missing">尚未安装 Termux。请按照上方的设置步骤操作。</string>
+    <string name="err_termux_permission">Termux 尚未允许此应用控制它。出现询问时请允许,然后再试一次。</string>
+    <string name="err_termux_blocked">无法启动 Termux。请先打开一次 Termux,然后再试一次。</string>
+    <string name="err_mod_server">请先启动服务器和中继,再应用 MOD。</string>
+    <string name="err_mod_client">此手机上未安装游戏客户端。</string>
+    <string name="err_update_failed">服务器更新失败。请检查网络连接后再试一次,或导出日志并发送文件。</string>
+    <string name="err_download">下载失败。请检查网络连接后再试一次。</string>
+    <string name="err_relay">无法启动中继。请停止服务器后重新启动。</string>
+    <string name="err_account">无法切换账号。请确认服务器正在运行。</string>
+    <string name="err_launch">无法打开游戏。</string>
+    <string name="err_mod_shizuku">Shizuku 未运行。请打开 Shizuku 并启动后,再次应用 MOD。</string>
+    <string name="err_mod_storage">无法在 Download/InfiniteLoop 写入日志文件。请打开 Termux 运行 termux-setup-storage,允许存储访问后再试一次。</string>
+    <string name="err_mod_phase">应用 MOD 时在以下阶段失败:%1$s。请导出日志并发送文件。</string>
+    <string name="err_mod_generic">应用 MOD 失败。请导出日志并发送文件。</string>
 </resources>
