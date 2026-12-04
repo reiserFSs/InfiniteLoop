@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -30,31 +31,13 @@ namespace AscNet.SDKServer.Controllers
                 if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
                     return rateLimitedBody!;
 
-                AuthRequest? req = await ReadAuthRequest(ctx);
-
-                if (req is null)
+                return await ReadAuthCredentials(ctx) switch
                 {
-                    return JsonConvert.SerializeObject(new
-                    {
-                        code = -1,
-                        msg = "Invalid request"
-                    });
-                }
-
-                try
-                {
-                    Account account = Account.Create(req.Username, req.Password);
-
-                    return AccountResponse(account);
-                }
-                catch (ArgumentException)
-                {
-                    return JsonConvert.SerializeObject(new
-                    {
-                        code = -1,
-                        msg = "Username is already registered!"
-                    });
-                }
+                    AuthParseResult<AuthCredentials>.PayloadTooLarge => RejectAuthRequest(ctx, StatusCodes.Status413PayloadTooLarge),
+                    AuthParseResult<AuthCredentials>.BadRequest => RejectAuthRequest(ctx, StatusCodes.Status400BadRequest),
+                    AuthParseResult<AuthCredentials>.Ok(var credentials) => RegisterAccount(credentials),
+                    _ => throw new UnreachableException()
+                };
             });
 
             app.MapPost("/api/AscNet/login", async (HttpContext ctx) =>
@@ -62,29 +45,13 @@ namespace AscNet.SDKServer.Controllers
                 if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
                     return rateLimitedBody!;
 
-                AuthRequest? req = await ReadAuthRequest(ctx);
-
-                if (req is null)
+                return await ReadAuthCredentials(ctx) switch
                 {
-                    return JsonConvert.SerializeObject(new
-                    {
-                        code = -1,
-                        msg = "Invalid request"
-                    });
-                }
-
-                Account? account = Account.FromUsername(req.Username, req.Password);
-
-                if (account == null)
-                {
-                    return JsonConvert.SerializeObject(new
-                    {
-                        code = -1,
-                        msg = "Invalid credentials!"
-                    });
-                }
-
-                return AccountResponse(account);
+                    AuthParseResult<AuthCredentials>.PayloadTooLarge => RejectAuthRequest(ctx, StatusCodes.Status413PayloadTooLarge),
+                    AuthParseResult<AuthCredentials>.BadRequest => RejectAuthRequest(ctx, StatusCodes.Status400BadRequest),
+                    AuthParseResult<AuthCredentials>.Ok(var credentials) => LoginAccount(credentials),
+                    _ => throw new UnreachableException()
+                };
             });
 
             app.MapPost("/api/AscNet/verify", async (HttpContext ctx) =>
@@ -92,29 +59,13 @@ namespace AscNet.SDKServer.Controllers
                 if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
                     return rateLimitedBody!;
 
-                AuthRequest? req = await ReadAuthRequest(ctx, verify: true);
-
-                if (req is null)
+                return await ReadAuthToken(ctx) switch
                 {
-                    return JsonConvert.SerializeObject(new
-                    {
-                        code = -1,
-                        msg = "Invalid request"
-                    });
-                }
-
-                Account? account = Account.FromToken(req.Token);
-
-                if (account == null)
-                {
-                    return JsonConvert.SerializeObject(new
-                    {
-                        code = -1,
-                        msg = "Invalid credentials!"
-                    });
-                }
-
-                return AccountResponse(account);
+                    AuthParseResult<AuthToken>.PayloadTooLarge => RejectAuthRequest(ctx, StatusCodes.Status413PayloadTooLarge),
+                    AuthParseResult<AuthToken>.BadRequest => RejectAuthRequest(ctx, StatusCodes.Status400BadRequest),
+                    AuthParseResult<AuthToken>.Ok(var token) => VerifyAccountToken(token),
+                    _ => throw new UnreachableException()
+                };
             });
 
             string HandleGateLogin(HttpContext ctx, [FromQuery] int loginType, [FromQuery] int userId, [FromQuery] string token, [FromQuery] string? clientIp, [FromQuery] string? region)
@@ -190,14 +141,35 @@ namespace AscNet.SDKServer.Controllers
         // room for escaped/unicode credentials while bounding both known-length and chunked input.
         private const int MaxAuthBodyBytes = 16 * 1024;
 
-        private static async Task<AuthRequest?> ReadAuthRequest(HttpContext context, bool verify = false)
+        private sealed record AuthCredentials(string Username, string Password);
+        private sealed record AuthToken(string Token);
+
+        private abstract record AuthParseResult<T>
+        {
+            private AuthParseResult() { }
+
+            public sealed record Ok(T Value) : AuthParseResult<T>;
+            public sealed record BadRequest : AuthParseResult<T>;
+            public sealed record PayloadTooLarge : AuthParseResult<T>;
+        }
+
+        private static Task<AuthParseResult<AuthCredentials>> ReadAuthCredentials(HttpContext context) =>
+            ReadAuthRequest(context, static req =>
+                !string.IsNullOrEmpty(req.Username) && !string.IsNullOrEmpty(req.Password)
+                    ? new AuthCredentials(req.Username, req.Password)
+                    : null);
+
+        private static Task<AuthParseResult<AuthToken>> ReadAuthToken(HttpContext context) =>
+            ReadAuthRequest(context, static req =>
+                !string.IsNullOrEmpty(req.Token)
+                    ? new AuthToken(req.Token)
+                    : null);
+
+        private static async Task<AuthParseResult<T>> ReadAuthRequest<T>(HttpContext context, Func<AuthRequest, T?> parse) where T : class
         {
             context.RequestAborted.ThrowIfCancellationRequested();
             if (context.Request.ContentLength > MaxAuthBodyBytes)
-            {
-                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                return null;
-            }
+                return new AuthParseResult<T>.PayloadTooLarge();
 
             byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxAuthBodyBytes + 1);
             try
@@ -209,18 +181,13 @@ namespace AscNet.SDKServer.Controllers
                 {
                     length += read;
                     if (length > MaxAuthBodyBytes)
-                    {
-                        context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-                        return null;
-                    }
+                        return new AuthParseResult<T>.PayloadTooLarge();
                 }
 
                 context.RequestAborted.ThrowIfCancellationRequested();
                 AuthRequest? request = JsonConvert.DeserializeObject<AuthRequest>(Encoding.UTF8.GetString(buffer, 0, length));
-                if (request is not null && (verify
-                    ? !string.IsNullOrEmpty(request.Token)
-                    : !string.IsNullOrEmpty(request.Username) && !string.IsNullOrEmpty(request.Password)))
-                    return request;
+                if (request is not null && parse(request) is { } parsed)
+                    return new AuthParseResult<T>.Ok(parsed);
             }
             catch (JsonException)
             {
@@ -228,16 +195,73 @@ namespace AscNet.SDKServer.Controllers
             }
             catch (BadHttpRequestException ex) when (ex.StatusCode is 400 or 413)
             {
-                context.Response.StatusCode = ex.StatusCode;
-                return null;
+                return ex.StatusCode == StatusCodes.Status413PayloadTooLarge
+                    ? new AuthParseResult<T>.PayloadTooLarge()
+                    : new AuthParseResult<T>.BadRequest();
             }
             finally
             {
                 System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
 
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            return null;
+            return new AuthParseResult<T>.BadRequest();
+        }
+
+        private static string RejectAuthRequest(HttpContext ctx, int statusCode)
+        {
+            ctx.Response.StatusCode = statusCode;
+            return JsonConvert.SerializeObject(new
+            {
+                code = -1,
+                msg = "Invalid request"
+            });
+        }
+
+        private static string RegisterAccount(AuthCredentials credentials)
+        {
+            try
+            {
+                Account account = Account.Create(credentials.Username, credentials.Password);
+                return AccountResponse(account);
+            }
+            catch (ArgumentException)
+            {
+                return JsonConvert.SerializeObject(new
+                {
+                    code = -1,
+                    msg = "Username is already registered!"
+                });
+            }
+        }
+
+        private static string LoginAccount(AuthCredentials credentials)
+        {
+            Account? account = Account.FromUsername(credentials.Username, credentials.Password);
+            if (account is null)
+            {
+                return JsonConvert.SerializeObject(new
+                {
+                    code = -1,
+                    msg = "Invalid credentials!"
+                });
+            }
+
+            return AccountResponse(account);
+        }
+
+        private static string VerifyAccountToken(AuthToken token)
+        {
+            Account? account = Account.FromToken(token.Token);
+            if (account is null)
+            {
+                return JsonConvert.SerializeObject(new
+                {
+                    code = -1,
+                    msg = "Invalid credentials!"
+                });
+            }
+
+            return AccountResponse(account);
         }
 
         private static string AccountResponse(Account account) => JsonConvert.SerializeObject(new

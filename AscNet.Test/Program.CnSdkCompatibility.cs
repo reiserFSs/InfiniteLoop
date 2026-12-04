@@ -164,14 +164,23 @@ internal partial class Program
         await using WebApplication app = CreateKuroSdkTestApp();
         Type controller = Type.GetType("AscNet.SDKServer.Controllers.KuroSdkController, AscNet.SDKServer", throwOnError: true)!;
         var method = controller.GetMethod("CnLoginResponse", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-        var unwrap = controller.GetMethod("CnAutoTokenAccessToken", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var parseToken = controller.GetMethod("ParseCnAutoToken", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         foreach (string token in new[] { "first-token", "second-token" })
         {
-            AssertEqual(token, (string?)unwrap.Invoke(null, [token]), "bare account token accepted");
-            AssertEqual(token, (string?)unwrap.Invoke(null, [$"0.{token}.1"]), "wrapped token accepted without expiry check");
+            object rawParsed = parseToken.Invoke(null, [token])!;
+            AssertEqual("Raw", rawParsed.GetType().Name, "bare account token parsed as Raw");
+            AssertEqual(token, (string?)rawParsed.GetType().GetProperty("Token")!.GetValue(rawParsed), "bare account token accepted");
+
+            object wrappedParsed = parseToken.Invoke(null, [$"0.{token}.1"])!;
+            AssertEqual("Wrapped", wrappedParsed.GetType().Name, "wrapped token parsed as Wrapped");
+            AssertEqual(token, (string?)wrappedParsed.GetType().GetProperty("Token")!.GetValue(wrappedParsed), "wrapped token accepted without expiry check");
+            AssertEqual(1L, (long)wrappedParsed.GetType().GetProperty("Expiry")!.GetValue(wrappedParsed)!, "wrapped token expiry captured");
         }
-        foreach (string malformed in new[] { "0..1", "1.token.1", "0.token.invalid", "0.token.1.extra" })
-            AssertEqual<string?>(null, (string?)unwrap.Invoke(null, [malformed]), "malformed token wrapper rejected");
+        foreach (string? malformed in new string?[] { null, "", "0..1", "1.token.1", "0.token.invalid", "0.token.1.extra" })
+        {
+            object invalidParsed = parseToken.Invoke(null, [malformed])!;
+            AssertEqual("Invalid", invalidParsed.GetType().Name, "malformed token wrapper rejected");
+        }
         app.MapGet("/test/cn-login-response", (Microsoft.AspNetCore.Http.HttpContext ctx) =>
         {
             long uid = long.Parse(ctx.Request.Query["uid"].ToString());
