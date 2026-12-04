@@ -80,4 +80,5 @@
     <string name="err_mod_storage">Download/InfiniteLoop にログファイルを書き込めませんでした。Termuxを開いて termux-setup-storage を実行し、ストレージへのアクセスを許可してから、もう一度お試しください。</string>
     <string name="err_mod_phase">MODの適用が次の段階で失敗しました: %1$s。ログを書き出してファイルを送ってください。</string>
     <string name="err_mod_generic">MODの適用に失敗しました。ログを書き出してファイルを送ってください。</string>
+    <string name="err_mod_running">PGRが実行中です。ゲームを完全に終了してから、MODを変更してください。</string>
 </resources>

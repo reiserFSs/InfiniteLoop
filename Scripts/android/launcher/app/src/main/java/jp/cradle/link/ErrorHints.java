@@ -25,6 +25,7 @@ final class ErrorHints {
     }
 
     private static int modApply(String detail) {
+        if (detail.contains("Close PGR")) return R.string.err_mod_running;
         if (detail.contains("Server is not running") || detail.contains("Shizuku")) return R.string.err_mod_shizuku;
         if (detail.contains("Start Infinite Loop Server and VPN") || detail.contains("Start the server once")) return R.string.err_mod_server;
         if (detail.contains("command=tee")) return R.string.err_mod_storage;

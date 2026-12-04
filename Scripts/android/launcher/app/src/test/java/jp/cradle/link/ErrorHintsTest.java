@@ -12,6 +12,11 @@ public class ErrorHintsTest {
     }
 
     @Test
+    public void aRunningGameIsToldToClose() {
+        assertEquals(R.string.err_mod_running, ErrorHints.messageFor("MOD_APPLY", "Close PGR before changing MODs."));
+    }
+
+    @Test
     public void shizukuNotRunningIsRecognised() {
         assertEquals(R.string.err_mod_shizuku, ErrorHints.messageFor("MOD_APPLY", "Server is not running"));
     }

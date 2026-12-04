@@ -80,4 +80,5 @@
     <string name="err_mod_storage">Could not write the log file in Download/InfiniteLoop. Open Termux and run termux-setup-storage, allow storage access, then try again.</string>
     <string name="err_mod_phase">Applying MODs failed at: %1$s. Tap Export Logs and send the file.</string>
     <string name="err_mod_generic">Applying MODs failed. Tap Export Logs and send the file.</string>
+    <string name="err_mod_running">PGR is running. Close the game completely, then change MODs.</string>
 </resources>
