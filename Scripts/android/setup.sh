@@ -77,10 +77,16 @@ verify_runtime() {
 guest_install() {
     local payload=$1 stage= new_venv= replaced_app=
     mkdir -p "$base"
-    phase 'Installing all dependencies' running
-    apt-get -o Acquire::Retries=3 update
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-        curl ca-certificates gnupg aspnetcore-runtime-10.0 python3 python3-venv
+    # An update finds these already installed: skip apt, which is slow in proot and needs the network.
+    if dpkg -s curl ca-certificates gnupg aspnetcore-runtime-10.0 python3 python3-venv >/dev/null 2>&1; then
+        phase 'System packages already installed' running
+    else
+        phase 'Updating package lists' running
+        apt-get -o Acquire::Retries=3 update
+        phase 'Installing system packages' running
+        DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            curl ca-certificates gnupg aspnetcore-runtime-10.0 python3 python3-venv
+    fi
     stage=$(mktemp -d "$base/.setup.XXXXXXXX")
     cleanup_guest_install() {
         local code=$?
@@ -122,6 +128,7 @@ guest_install() {
     [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table ]] \
         || die 'Server build is incomplete.'
     mv "$stage/mongo" "$stage/server/mongo"
+    phase 'Building Python runtime' running
     mkdir -p "$base/venvs"
     new_venv=$(mktemp -d "$base/venvs/runtime.XXXXXXXX")
     if ! (install_python_runtime "$new_venv" && verify_runtime "$stage/server" "$new_venv"); then
