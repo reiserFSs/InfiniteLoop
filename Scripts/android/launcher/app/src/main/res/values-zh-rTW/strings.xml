@@ -81,4 +81,9 @@
     <string name="err_mod_phase">套用模組時在以下階段失敗:%1$s。請匯出記錄並傳送檔案。</string>
     <string name="err_mod_generic">套用模組失敗。請匯出記錄並傳送檔案。</string>
     <string name="err_mod_running">PGR 正在執行。請完全關閉遊戲後,再變更模組。</string>
+    <string name="err_update_corrupt">下載的更新檔已損毀或不完整。請再試一次;若再次發生,請匯出記錄並傳送檔案。</string>
+    <string name="err_update_network">無法下載更新。請檢查網路連線後再試一次。</string>
+    <string name="err_no_space">儲存空間不足。請清出手機空間後再試一次。</string>
+    <string name="err_update_packages">安裝伺服器元件失敗。請檢查網路連線後再試一次。</string>
+    <string name="err_run_install">尚未安裝伺服器。請先依照設定步驟操作。</string>
 </resources>

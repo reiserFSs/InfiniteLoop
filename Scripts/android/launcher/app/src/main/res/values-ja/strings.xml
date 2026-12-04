@@ -81,4 +81,9 @@
     <string name="err_mod_phase">MODの適用が次の段階で失敗しました: %1$s。ログを書き出してファイルを送ってください。</string>
     <string name="err_mod_generic">MODの適用に失敗しました。ログを書き出してファイルを送ってください。</string>
     <string name="err_mod_running">PGRが実行中です。ゲームを完全に終了してから、MODを変更してください。</string>
+    <string name="err_update_corrupt">ダウンロードした更新ファイルが壊れているか、不完全です。もう一度お試しください。繰り返す場合はログを書き出してファイルを送ってください。</string>
+    <string name="err_update_network">更新をダウンロードできませんでした。インターネット接続を確認して、もう一度お試しください。</string>
+    <string name="err_no_space">保存容量が足りません。端末の空き容量を増やして、もう一度お試しください。</string>
+    <string name="err_update_packages">サーバーの部品のインストールに失敗しました。インターネット接続を確認して、もう一度お試しください。</string>
+    <string name="err_run_install">サーバーがまだインストールされていません。先にセットアップの手順を進めてください。</string>
 </resources>

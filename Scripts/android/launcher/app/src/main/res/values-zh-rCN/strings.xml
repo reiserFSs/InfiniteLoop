@@ -81,4 +81,9 @@
     <string name="err_mod_phase">应用 MOD 时在以下阶段失败:%1$s。请导出日志并发送文件。</string>
     <string name="err_mod_generic">应用 MOD 失败。请导出日志并发送文件。</string>
     <string name="err_mod_running">PGR 正在运行。请完全关闭游戏后,再更改 MOD。</string>
+    <string name="err_update_corrupt">下载的更新文件已损坏或不完整。请再试一次;若再次出现,请导出日志并发送文件。</string>
+    <string name="err_update_network">无法下载更新。请检查网络连接后再试一次。</string>
+    <string name="err_no_space">存储空间不足。请清理手机空间后再试一次。</string>
+    <string name="err_update_packages">安装服务器组件失败。请检查网络连接后再试一次。</string>
+    <string name="err_run_install">尚未安装服务器。请先按照设置步骤操作。</string>
 </resources>

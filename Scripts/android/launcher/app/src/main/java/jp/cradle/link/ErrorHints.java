@@ -14,7 +14,7 @@ final class ErrorHints {
             case "TERMUX_SERVICE": case "TERMUX_START_BLOCKED": return R.string.err_termux_blocked;
             case "MOD_SERVER": return R.string.err_mod_server;
             case "MOD_CLIENT": return R.string.err_mod_client;
-            case "UPDATE_FAILED": return R.string.err_update_failed;
+            case "UPDATE_FAILED": return updateFailed(text);
             case "APP_UPDATE": case "DEPENDENCY": return R.string.err_download;
             case "RELAY": case "RELAY_DISPATCH": return R.string.err_relay;
             case "ACCOUNT_SELECT": return R.string.err_account;
@@ -24,8 +24,21 @@ final class ErrorHints {
         }
     }
 
+    private static int updateFailed(String detail) {
+        String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("checksum") || lower.contains("incomplete") || lower.contains("unexpected end")) return R.string.err_update_corrupt;
+        if (lower.contains("no space left") || lower.contains("disk quota")) return R.string.err_no_space;
+        if (lower.contains("could not resolve") || lower.contains("failed to connect") || lower.contains("ssl")
+            || lower.contains("timed out") || lower.contains("curl:") || lower.contains("connection")) return R.string.err_update_network;
+        if (lower.contains("package unavailable") || lower.contains("package missing") || lower.contains("unable to locate package")
+            || lower.contains("dpkg") || lower.contains("apt")) return R.string.err_update_packages;
+        if (lower.contains("run install first")) return R.string.err_run_install;
+        return R.string.err_update_failed;
+    }
+
     private static int modApply(String detail) {
         if (detail.contains("Close PGR")) return R.string.err_mod_running;
+        if (detail.contains("Run install first")) return R.string.err_run_install;
         if (detail.contains("Server is not running") || detail.contains("Shizuku")) return R.string.err_mod_shizuku;
         if (detail.contains("Start Infinite Loop Server and VPN") || detail.contains("Start the server once")) return R.string.err_mod_server;
         if (detail.contains("command=tee")) return R.string.err_mod_storage;

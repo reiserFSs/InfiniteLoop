@@ -81,4 +81,9 @@
     <string name="err_mod_phase">Applying MODs failed at: %1$s. Tap Export Logs and send the file.</string>
     <string name="err_mod_generic">Applying MODs failed. Tap Export Logs and send the file.</string>
     <string name="err_mod_running">PGR is running. Close the game completely, then change MODs.</string>
+    <string name="err_update_corrupt">The downloaded update is damaged or incomplete. Try again; if it happens again, tap Export Logs and send the file.</string>
+    <string name="err_update_network">Could not download the update. Check your internet connection and try again.</string>
+    <string name="err_no_space">Not enough storage space. Free some space on the phone and try again.</string>
+    <string name="err_update_packages">Installing the server\'s components failed. Check your internet connection and try again.</string>
+    <string name="err_run_install">The server is not installed yet. Follow the setup steps first.</string>
 </resources>
