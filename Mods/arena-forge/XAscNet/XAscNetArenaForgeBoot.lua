@@ -318,87 +318,45 @@ local function installAiDesyncHook()
     return true
 end
 
-local function skinSettleWin(pending)
+local function skinSettleWin(armed, clearText)
     local ui = XLuaUiManager and XLuaUiManager.FindTopUi and XLuaUiManager.FindTopUi("UiReformCombatSettleWin")
     local luaUi = ui and ui.UiProxy and ui.UiProxy.UiLuaTable
     if not (luaUi and luaUi.TxtTitle and not XTool.UObjIsNil(luaUi.TxtTitle)) then
         return false
     end
+    local weightOk = not (luaUi.TxtWeight and not XTool.UObjIsNil(luaUi.TxtWeight))
+        or luaUi.TxtWeight.text == clearText
+    if luaUi.TxtTitle.text == "Arena Forge" and weightOk then
+        return true
+    end
 
-    local armed = pending.armed
     luaUi.TxtTitle.text = "Arena Forge"
     if luaUi.TxtDiffTitle and not XTool.UObjIsNil(luaUi.TxtDiffTitle) then
         luaUi.TxtDiffTitle.text = string.format("Custom Boss Rush  •  %d Wave(s), %d Boss(es)",
             armed.waves or 1, armed.enemies or 1)
     end
     if luaUi.TxtWeight and not XTool.UObjIsNil(luaUi.TxtWeight) then
-        luaUi.TxtWeight.text = pending.clearText
-        local parent = luaUi.TxtWeight.transform and luaUi.TxtWeight.transform.parent
-        if parent then
-            local UI = U.UI
-            for i = 0, parent.childCount - 1 do
-                local ch = parent:GetChild(i)
-                local t = ch:GetComponent(typeof(UI.Text))
-                if t and t ~= luaUi.TxtWeight and t ~= luaUi.TxtRewardTip then
-                    t.text = "CLEAR TIME"
-                end
-            end
-        end
+        luaUi.TxtWeight.text = clearText
     end
     if luaUi.TxtRewardTip and not XTool.UObjIsNil(luaUi.TxtRewardTip) then
         luaUi.TxtRewardTip.gameObject:SetActiveEx(true)
         luaUi.TxtRewardTip.text = armed.code or "Arena Forge Clear"
     end
-    return true
-end
-
-local function installSettleHook()
-    local data = rawget(_G, "XDataCenter")
-    local reform = data and data.Reform2ndManager
-    if not (reform and type(reform.ShowReward) == "function") then
-        return false
-    end
-
-    state.showRewardHook = function(winData, ...)
-        local orig = state.origShowReward
-        local ret = orig(winData, ...)
-
-        local forgeState = rawget(_G, "XAscNetArenaForgeState")
-        local armed = forgeState and forgeState.armed
-        local stageId = winData and winData.StageId
-        if armed and armed.active and (not armed.stageId or stageId == armed.stageId) then
-            local clearText = "CLEAR"
-            local sd = winData and winData.SettleData
-            if sd then
-                local useTime = tonumber(sd.UseTime) or tonumber(sd.FightTime)
-                if useTime and useTime > 0 then
-                    clearText = string.format("%.2fs", useTime > 1000 and (useTime / 1000) or useTime)
-                elseif tonumber(sd.SettleFrame) and tonumber(sd.StartFrame) then
-                    local frames = math.max(0, tonumber(sd.SettleFrame) - tonumber(sd.StartFrame) - (tonumber(sd.PauseFrame) or 0))
-                    clearText = string.format("%.2fs", frames / 20.0)
+    -- Relabel the "Wish Mass Achieved" header wherever it sits in the settle prefab hierarchy.
+    local rootTf = luaUi.Transform or (luaUi.GameObject and luaUi.GameObject.transform)
+    if rootTf then
+        local texts = rootTf:GetComponentsInChildren(typeof(U.UI.Text), true)
+        if texts then
+            for i = 0, texts.Length - 1 do
+                local t = texts[i]
+                if t and t ~= luaUi.TxtTitle and t ~= luaUi.TxtDiffTitle and t ~= luaUi.TxtWeight and t ~= luaUi.TxtRewardTip then
+                    local s = tostring(t.text or "")
+                    if s:find("Wish Mass", 1, true) or s:find("质量", 1, true) or s:find("重量", 1, true) then
+                        t.text = "CLEAR TIME"
+                    end
                 end
             end
-            if clearText == "CLEAR" then
-                local okF, frame = pcall(function() return CS.XFight.Instance and CS.XFight.Instance.Frame end)
-                if okF and tonumber(frame) and tonumber(frame) > 0 then
-                    clearText = string.format("%.2fs", tonumber(frame) / 20.0)
-                end
-            end
-            state.pendingSettleSkin = {
-                armed = armed,
-                clearText = clearText,
-                expiresAt = U.Time.unscaledTime + 5.0,
-            }
         end
-        return ret
-    end
-
-    if reform.ShowReward ~= state.wrappedShowReward then
-        state.origShowReward = reform.ShowReward
-        state.wrappedShowReward = function(winData, ...)
-            return state.showRewardHook(winData, ...)
-        end
-        reform.ShowReward = state.wrappedShowReward
     end
     return true
 end
@@ -411,19 +369,26 @@ local function poll()
     if fubenEx and type(fubenEx.GetManagers) == "function" and fubenEx.GetManagers ~= state.wrappedGetManagers then
         pcall(installChallengeCard)
     end
-    local reform = data and data.Reform2ndManager
-    if reform and type(reform.ShowReward) == "function" and reform.ShowReward ~= state.wrappedShowReward then
-        pcall(installSettleHook)
-    end
     local dlg = CS.XFightDelegate
     if dlg and dlg.GetNpcBaseAttrib and not isSameDelegate(dlg.GetNpcBaseAttrib, state.boxedGetNpcBaseAttrib) then
         pcall(installAiDesyncHook)
     end
-    if state.pendingSettleSkin then
-        local okSkin, done = pcall(skinSettleWin, state.pendingSettleSkin)
-        if (okSkin and done) or U.Time.unscaledTime > (state.pendingSettleSkin.expiresAt or 0) then
-            state.pendingSettleSkin = nil
+    -- Track active Arena Forge fight frame count & skin UiReformCombatSettleWin directly when it opens
+    -- (XFuben captures XReform2ndManager.ShowReward at boot, so direct UI detection is immune to hook order).
+    local forgeState = rawget(_G, "XAscNetArenaForgeState")
+    local armed = forgeState and forgeState.armed
+    if armed and armed.active then
+        local fight = CS.XFight and CS.XFight.Instance or nil
+        if fight and fight.FightData and (not armed.stageId or fight.FightData.StageId == armed.stageId) then
+            local okF, frame = pcall(function() return fight.Frame end)
+            if okF and tonumber(frame) and tonumber(frame) > 0 then
+                state.lastFightFrames = tonumber(frame)
+            end
         end
+        local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
+            and string.format("%.2fs", state.lastFightFrames / 20.0)
+            or "CLEAR"
+        pcall(skinSettleWin, armed, clearText)
     end
     local input, key = U.Input, U.KeyCode
     if input.GetKeyDown(key.F)
