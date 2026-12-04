@@ -227,16 +227,37 @@ local DESYNC_PROFILES = {
     {run = 1.26, turn = 1.08},
 }
 
+local function isSameDelegate(a, b)
+    if not (a and b) then return false end
+    if a == b then return true end
+    local ok, eq = pcall(CS.System.Object.ReferenceEquals, a, b)
+    return ok and eq == true
+end
+
 local function installAiDesyncHook()
     local dlg = CS.XFightDelegate
     if not (dlg and dlg.GetNpcBaseAttrib) then
         return false
     end
+    -- Wait until XAttribManager.Init() has installed TryGetNpcBaseAttribs so we wrap the real delegate once.
+    local attribMgr = rawget(_G, "XAttribManager")
+    if attribMgr and type(attribMgr.IsInited) == "function" then
+        local okInit, inited = pcall(attribMgr.IsInited)
+        if okInit and not inited then
+            return false
+        end
+    end
 
     state.desyncHook = function(npcTemplateId, level, ...)
+        if state.inDesyncHook then
+            return nil
+        end
         local orig = state.origGetNpcBaseAttrib
-        local arr = orig(npcTemplateId, level, ...)
-        if not arr then return arr end
+        if not orig then return nil end
+        state.inDesyncHook = true
+        local okCall, arr = pcall(orig, npcTemplateId, level, ...)
+        state.inDesyncHook = false
+        if not okCall or not arr then return arr end
 
         local forgeState = rawget(_G, "XAscNetArenaForgeState")
         local armed = forgeState and forgeState.armed
@@ -283,12 +304,15 @@ local function installAiDesyncHook()
         return arr
     end
 
-    if dlg.GetNpcBaseAttrib ~= state.wrappedGetNpcBaseAttrib then
-        state.origGetNpcBaseAttrib = dlg.GetNpcBaseAttrib
+    -- Compare against the C#-boxed delegate read back after assignment (a Lua function is never == its XLua C# delegate).
+    local current = dlg.GetNpcBaseAttrib
+    if not isSameDelegate(current, state.boxedGetNpcBaseAttrib) then
+        state.origGetNpcBaseAttrib = current
         state.wrappedGetNpcBaseAttrib = function(npcTemplateId, level, ...)
             return state.desyncHook(npcTemplateId, level, ...)
         end
         dlg.GetNpcBaseAttrib = state.wrappedGetNpcBaseAttrib
+        state.boxedGetNpcBaseAttrib = dlg.GetNpcBaseAttrib
     end
     state.desyncWrapped = true
     return true
@@ -303,7 +327,7 @@ local function poll()
         pcall(installChallengeCard)
     end
     local dlg = CS.XFightDelegate
-    if dlg and dlg.GetNpcBaseAttrib and dlg.GetNpcBaseAttrib ~= state.wrappedGetNpcBaseAttrib then
+    if dlg and dlg.GetNpcBaseAttrib and not isSameDelegate(dlg.GetNpcBaseAttrib, state.boxedGetNpcBaseAttrib) then
         pcall(installAiDesyncHook)
     end
     local input, key = U.Input, U.KeyCode
