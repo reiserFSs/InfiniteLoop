@@ -135,8 +135,8 @@
     <string name="shizuku_missing">未安装</string>
     <string name="install">安装</string>
     <string name="open_lua_folder">打开 Lua 模组文件夹</string>
-    <string name="mod_note">请先关闭 PGR 再应用。</string>
-    <string name="mod_need_shizuku">安装 Shizuku 后才能应用。</string>
+    <string name="mod_note">请先关闭 PGR 再应用。需要 Shizuku 正在运行且已授权 Termux(通过无线调试启动,重启后需重新启动)。</string>
+    <string name="mod_need_shizuku">安装 Shizuku 后才能应用。它需要保持运行(通过无线调试启动,重启后需重新启动)。</string>
     <string name="run_diag">运行诊断</string>
     <string name="update_action">更新</string>
     <string name="up_to_date">已是最新</string>
@@ -196,4 +196,8 @@
     <string name="wiz_ph_system">系统软件包</string>
     <string name="wiz_ph_python">Python 软件包</string>
     <string name="wiz_ph_deploy">部署服务器</string>
+    <string name="upd_seg_prepare">准备</string>
+    <string name="upd_seg_download">下载</string>
+    <string name="upd_seg_unpack">解压</string>
+    <string name="upd_seg_install">安装</string>
 </resources>

@@ -115,6 +115,11 @@ public final class MainActivity extends Activity {
     private int updatePhase;
     private String updateDetail = "";
     private int installPhase = -1;
+    private float updateFraction = -1f;
+    private int updateStage = -1;
+    private float updateInStage = -1f;
+    private float appFraction = -1f;
+    private float dependencyFraction = -1f;
     private long updateStartedAt;
     private int selectedRegionIndex = 1;
     private String playerCurrent = "";
@@ -172,10 +177,16 @@ public final class MainActivity extends Activity {
                 }
                 String text = getString(R.string.updating_server_step, label, elapsed);
                 int phaseIndex = index;
+                float fraction = ProgressSteps.fraction(step, index);
+                int stage = ProgressSteps.stage(step);
+                float inStage = ProgressSteps.inStage(step, index);
                 ui.post(() -> {
                     if (updatePhase != 3) return;
                     updateDetail = text;
                     installPhase = phaseIndex;
+                    updateFraction = fraction;
+                    updateStage = stage;
+                    updateInStage = inStage;
                     render();
                 });
             });
@@ -366,6 +377,7 @@ public final class MainActivity extends Activity {
             Button action = w.small(getString(appUpdating ? R.string.downloading : R.string.update_action), this::installAppUpdate);
             action.setEnabled(!appUpdating);
             content.addView(w.row(currentVersion() + " → " + version, null, pal.sub, action, null));
+            if (appUpdating) content.addView(thinBar("app", appFraction));
         }
         if (runtimeOutdated() && updatePhase == 0) {
             Button action = w.small(getString(R.string.update_action), this::requestRuntimeUpdate);
@@ -380,13 +392,28 @@ public final class MainActivity extends Activity {
         headlineParams.weight = 1;
         head.addView(w.headline(getString(headlineRes())), headlineParams);
         boolean allUp = onlineServices == SERVICE_PORTS.length;
-        if (allUp && startDeadline == 0 && updatePhase == 0 && runningSince != 0) {
+        boolean updating = updatePhase == 1 || updatePhase == 3;
+        if (updating && updatePhase == 3 && updateFraction >= 0) head.addView(w.text(Math.round(updateFraction * 100) + "%", 13, pal.sub));
+        else if (allUp && startDeadline == 0 && updatePhase == 0 && runningSince != 0) {
             long minutes = (SystemClock.elapsedRealtime() - runningSince) / 60_000;
             if (minutes >= 1) head.addView(w.text(getString(R.string.minutes, (int) minutes), 13, pal.sub));
         }
         band.addView(head);
         UiKit.Chain chain = new UiKit.Chain(this, pal);
-        chain.set(CHAIN_NAMES, chainStates());
+        if (updating) {
+            int stage = updatePhase == 3 && updateStage >= 0 ? updateStage : 0;
+            float within = updatePhase == 3 && updateStage >= 0 ? updateInStage : -1f;
+            int[] stageStates = new int[4];
+            float[] stageFills = new float[4];
+            for (int index = 0; index < 4; index++) {
+                stageStates[index] = index < stage ? UiKit.STATE_UP : index == stage ? UiKit.STATE_BOOT : UiKit.STATE_OFF;
+                stageFills[index] = index == stage ? within : -1f;
+            }
+            chain.set(new String[] {getString(R.string.upd_seg_prepare), getString(R.string.upd_seg_download),
+                getString(R.string.upd_seg_unpack), getString(R.string.upd_seg_install)}, stageStates, stageFills);
+        } else {
+            chain.set(CHAIN_NAMES, chainStates());
+        }
         band.addView(chain, w.params(Widgets.MATCH, Widgets.WRAP, 18, 0));
         String detail = null;
         int detailColor = pal.sub;
@@ -440,6 +467,16 @@ public final class MainActivity extends Activity {
         content.addView(w.divider());
     }
 
+    private View thinBar(String key, float fraction) {
+        UiKit.Progress bar = new UiKit.Progress(this, pal, 6);
+        bar.set(key, fraction);
+        LinearLayout.LayoutParams params = w.params(Widgets.MATCH, w.dp(6), 4, 10);
+        params.leftMargin = w.dp(20);
+        params.rightMargin = w.dp(20);
+        bar.setLayoutParams(params);
+        return bar;
+    }
+
     private void renderWizard() {
         content.addView(w.topBar(getString(R.string.wiz_title), true, null, null, null, null));
         boolean installing = updatePhase != 0;
@@ -482,7 +519,8 @@ public final class MainActivity extends Activity {
         for (int segment = 0; segment < 4; segment++) {
             states[segment] = segment < index ? UiKit.STATE_UP : segment == index ? currentState : UiKit.STATE_OFF;
         }
-        chain.set(names, states);
+        float[] fills = {-1f, -1f, -1f, installing && updatePhase == 3 ? updateFraction : -1f};
+        chain.set(names, states, fills);
         band.addView(chain, w.params(Widgets.MATCH, Widgets.WRAP, 22, 0));
         content.addView(band, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
 
@@ -519,6 +557,7 @@ public final class MainActivity extends Activity {
             Button primary = w.wide(UiKit.PRIMARY, label, this::onWizard);
             primary.setEnabled(!dependencyBusy);
             body.addView(primary);
+            if (dependencyBusy) body.addView(thinBar("dependency", dependencyFraction), w.params(Widgets.MATCH, w.dp(6), 0, 10));
             if (wizardBase == SetupFlow.Step.TERMUX_CONFIRM) {
                 body.addView(w.wide(UiKit.OUTLINE, getString(R.string.wiz_recopy), this::copyBootstrap));
             }
@@ -676,6 +715,7 @@ public final class MainActivity extends Activity {
             trailing = install;
         }
         content.addView(w.row("Shizuku", getString(shizuku ? R.string.shizuku_ok : R.string.shizuku_missing), shizuku ? pal.up : pal.boot, trailing, null));
+        if (dependencyBusy) content.addView(thinBar("dependency", dependencyFraction));
         content.addView(w.divider());
         SharedPreferences prefs = getSharedPreferences("client-mods", MODE_PRIVATE);
         content.addView(w.toggleRow(getString(R.string.gm_menu), null, prefs.getBoolean("gm", true), checked -> {
@@ -1108,11 +1148,21 @@ public final class MainActivity extends Activity {
             return;
         }
         appUpdating = true;
+        appFraction = -1f;
         render();
         String repository = getString(R.string.update_repository);
         updateExecutor.execute(() -> {
             try {
-                File apk = AppUpdater.download(this, repository, tag);
+                int[] shownPercent = {-2};
+                File apk = AppUpdater.download(this, repository, tag, (done, total) -> {
+                    int percent = total > 0 ? (int) (done * 100 / total) : -1;
+                    if (percent == shownPercent[0]) return;
+                    shownPercent[0] = percent;
+                    ui.post(() -> {
+                        appFraction = percent < 0 ? -1f : percent / 100f;
+                        render();
+                    });
+                });
                 PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 AppUpdater.install(this, apk, result);
@@ -1164,13 +1214,21 @@ public final class MainActivity extends Activity {
         }
         dependencyBusy = true;
         dependencyStatus = getString(R.string.downloading_dep, kind.title);
+        dependencyFraction = -1f;
         refreshWizard();
         updateExecutor.execute(() -> {
             try {
-                File apk = AppUpdater.downloadDependency(this, kind, bytes -> ui.post(() -> {
-                    dependencyStatus = getString(R.string.downloading_dep_mb, kind.title, bytes >> 20);
-                    refreshWizard();
-                }));
+                long[] shownStep = {-2};
+                File apk = AppUpdater.downloadDependency(this, kind, (done, total) -> {
+                    long step = total > 0 ? done * 100 / total : done >> 20;
+                    if (step == shownStep[0]) return;
+                    shownStep[0] = step;
+                    ui.post(() -> {
+                        dependencyStatus = getString(R.string.downloading_dep_mb, kind.title, done >> 20);
+                        dependencyFraction = total > 0 ? (float) done / total : -1f;
+                        refreshWizard();
+                    });
+                });
                 PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 AppUpdater.install(this, apk, kind.packageName, result);
@@ -1357,6 +1415,9 @@ public final class MainActivity extends Activity {
         }
         updatePhase = 1;
         installPhase = -1;
+        updateFraction = -1f;
+        updateStage = -1;
+        updateInStage = -1f;
         notice = null;
         errorText = null;
         refreshServerButton();
@@ -1575,7 +1636,7 @@ public final class MainActivity extends Activity {
                 } else {
                     detail = result == null ? "no result" : termuxOutput(result);
                     if (detail.isEmpty() && result != null) detail = result.getString("errmsg", "exit " + result.getInt("exitCode", -1));
-                    if (detail.length() > 300) detail = detail.substring(detail.length() - 300);
+                    if (detail.length() > 400) detail = detail.substring(0, 160) + " … " + detail.substring(detail.length() - 200);
                 }
             }
             if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed: " + detail.replace("\n", " "));

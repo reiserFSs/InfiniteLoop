@@ -135,8 +135,8 @@
     <string name="shizuku_missing">Not installed</string>
     <string name="install">Install</string>
     <string name="open_lua_folder">Open Lua MOD folder</string>
-    <string name="mod_note">Close PGR before applying.</string>
-    <string name="mod_need_shizuku">Install Shizuku to apply.</string>
+    <string name="mod_note">Close PGR before applying. Needs Shizuku running (Wireless debugging; again after a reboot) with Termux allowed in it.</string>
+    <string name="mod_need_shizuku">Install Shizuku to apply. It must be running (Wireless debugging; again after a reboot).</string>
     <string name="run_diag">Run diagnostics</string>
     <string name="update_action">Update</string>
     <string name="up_to_date">Up to date</string>
@@ -196,4 +196,8 @@
     <string name="wiz_ph_system">System packages</string>
     <string name="wiz_ph_python">Python packages</string>
     <string name="wiz_ph_deploy">Place the server</string>
+    <string name="upd_seg_prepare">Prepare</string>
+    <string name="upd_seg_download">Download</string>
+    <string name="upd_seg_unpack">Unpack</string>
+    <string name="upd_seg_install">Install</string>
 </resources>

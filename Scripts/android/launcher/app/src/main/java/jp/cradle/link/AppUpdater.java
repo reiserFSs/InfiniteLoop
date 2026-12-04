@@ -19,7 +19,6 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.function.LongConsumer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -63,7 +62,11 @@ final class AppUpdater {
     }
 
     /** Downloads the APK of {@code tag} into the app's cache and verifies its hash, package id and version. */
-    static File download(Context context, String repository, String tag) throws IOException {
+    interface Progress {
+        void update(long done, long total);
+    }
+
+    static File download(Context context, String repository, String tag, Progress progress) throws IOException {
         if (!UpdateChecker.validRepository(repository) || UpdateChecker.versionOfTag(tag) == null) throw new IOException("Invalid update release");
         String sums = new String(read(UpdateChecker.assetUrl(repository, tag, UpdateChecker.SUMS), MAX_SUMS_BYTES), StandardCharsets.UTF_8);
         String expected = UpdateChecker.expectedHash(sums, UpdateChecker.APK);
@@ -78,11 +81,17 @@ final class AppUpdater {
             try (InputStream in = connection.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
                 byte[] buffer = new byte[16 * 1024];
                 long total = 0;
+                long reported = 0;
+                long length = connection.getContentLengthLong();
                 for (int count; (count = in.read(buffer)) > 0; ) {
                     total += count;
                     if (total > MAX_APK_BYTES) throw new IOException("Update is too large");
                     digest.update(buffer, 0, count);
                     out.write(buffer, 0, count);
+                    if (total - reported >= (64 << 10)) {
+                        reported = total;
+                        progress.update(total, length);
+                    }
                 }
             } finally {
                 connection.disconnect();
@@ -103,7 +112,7 @@ final class AppUpdater {
      * Guards: fixed repository and asset name, trusted hosts only, the release's published SHA-256 when it has one
      * (Termux does, Shizuku does not), the APK's package id, and the system installer's confirmation.
      */
-    static File downloadDependency(Context context, Dependencies.Kind kind, LongConsumer progress) throws IOException {
+    static File downloadDependency(Context context, Dependencies.Kind kind, Progress progress) throws IOException {
         List<UpdateChecker.ReleaseInfo> releases;
         try {
             releases = parse(new String(read("https://api.github.com/repos/" + kind.repository + "/releases?per_page=10", MAX_LIST_BYTES),
@@ -135,14 +144,15 @@ final class AppUpdater {
             byte[] buffer = new byte[32 * 1024];
             long total = 0;
             long reported = 0;
+            long length = connection.getContentLengthLong();
             for (int count; (count = in.read(buffer)) > 0; ) {
                 total += count;
                 if (total > MAX_DEPENDENCY_BYTES) throw new IOException("Download is too large");
                 digest.update(buffer, 0, count);
                 out.write(buffer, 0, count);
-                if (total - reported >= (1 << 20)) {
+                if (total - reported >= (128 << 10)) {
                     reported = total;
-                    progress.accept(total);
+                    progress.update(total, length);
                 }
             }
         } catch (IOException | RuntimeException exception) {

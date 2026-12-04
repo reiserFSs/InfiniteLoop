@@ -135,8 +135,8 @@
     <string name="shizuku_missing">설치되지 않음</string>
     <string name="install">설치</string>
     <string name="open_lua_folder">Lua 모드 폴더 열기</string>
-    <string name="mod_note">PGR를 종료한 뒤 적용하세요.</string>
-    <string name="mod_need_shizuku">Shizuku를 설치하면 적용할 수 있습니다.</string>
+    <string name="mod_note">PGR를 종료한 뒤 적용하세요. Shizuku가 실행 중이고 Termux가 허용되어 있어야 합니다(무선 디버깅으로 시작, 재부팅 후 다시 시작).</string>
+    <string name="mod_need_shizuku">Shizuku를 설치하면 적용할 수 있습니다. 실행 중이어야 합니다(무선 디버깅으로 시작, 재부팅 후 다시 시작).</string>
     <string name="run_diag">진단 실행</string>
     <string name="update_action">업데이트</string>
     <string name="up_to_date">최신 버전입니다</string>
@@ -196,4 +196,8 @@
     <string name="wiz_ph_system">시스템 패키지</string>
     <string name="wiz_ph_python">Python 패키지</string>
     <string name="wiz_ph_deploy">서버 배치</string>
+    <string name="upd_seg_prepare">준비</string>
+    <string name="upd_seg_download">다운로드</string>
+    <string name="upd_seg_unpack">압축 해제</string>
+    <string name="upd_seg_install">설치</string>
 </resources>

@@ -302,6 +302,124 @@ final class UiKit {
         }
     }
 
+    static final class Progress extends View {
+        private static String lastKey = "";
+        private static float lastShown;
+        private final Palette palette;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final float density;
+        private final float thickness;
+        private float target;
+        private float shown;
+        private boolean running;
+
+        Progress(Context context, Palette palette, float thicknessDp) {
+            super(context);
+            this.palette = palette;
+            density = density(context);
+            thickness = thicknessDp * density;
+        }
+
+        void set(String key, float fraction) {
+            target = fraction;
+            shown = key.equals(lastKey) ? lastShown : 0f;
+            lastKey = key;
+            requestLayout();
+            invalidate();
+            startFrames();
+        }
+
+        private void startFrames() {
+            if (running || !isAttachedToWindow() || !animationsEnabled(getContext())) return;
+            running = true;
+            postOnAnimation(frame);
+        }
+
+        private final Runnable frame = new Runnable() {
+            @Override public void run() {
+                running = false;
+                if (target >= 0) shown += (target - shown) * 0.12f;
+                invalidate();
+                startFrames();
+            }
+        };
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            startFrames();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(frame);
+            running = false;
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            setMeasuredDimension(resolveSize(0, widthSpec), Math.round(thickness));
+        }
+
+        private void parallelogram(float left, float right, float lean) {
+            path.reset();
+            path.moveTo(left + lean, 0);
+            path.lineTo(right + lean, 0);
+            path.lineTo(right - lean, thickness);
+            path.lineTo(left - lean, thickness);
+            path.close();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float lean = thickness * 0.364f / 2;
+            float left = lean;
+            float right = getWidth() - lean;
+            float span = right - left;
+            boolean animated = animationsEnabled(getContext());
+            long now = SystemClock.uptimeMillis();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(palette.off);
+            parallelogram(left, right, lean);
+            canvas.drawPath(path, paint);
+            float fillRight;
+            if (target < 0) {
+                float cycle = animated ? (now % 1400) / 1400f : 0.3f;
+                float head = left + span * (cycle * 1.4f);
+                float tail = Math.max(left, head - span * 0.35f);
+                fillRight = Math.min(right, head);
+                if (fillRight <= tail) return;
+                canvas.save();
+                parallelogram(left, right, lean);
+                canvas.clipPath(path);
+                paint.setColor(palette.boot);
+                parallelogram(tail, fillRight, lean);
+                canvas.drawPath(path, paint);
+                canvas.restore();
+                return;
+            }
+            float value = animated ? shown : target;
+            lastShown = value;
+            fillRight = left + span * Math.max(0f, Math.min(1f, value));
+            if (fillRight <= left) return;
+            canvas.save();
+            parallelogram(left, right, lean);
+            canvas.clipPath(path);
+            paint.setColor(palette.up);
+            parallelogram(left, fillRight, lean);
+            canvas.drawPath(path, paint);
+            if (animated && value < 0.995f) {
+                float sweep = (now % 1600) / 1600f;
+                float width = Math.max(span * 0.18f, 24 * density);
+                float start = left - width + (fillRight - left + width) * sweep;
+                paint.setColor(0x66FFFFFF);
+                parallelogram(Math.max(left, start), Math.min(fillRight, start + width), lean);
+                if (start + width > left && start < fillRight) canvas.drawPath(path, paint);
+            }
+            canvas.restore();
+        }
+    }
+
     static final class Chain extends View {
         private final Palette palette;
         private final Paint segment = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -309,8 +427,14 @@ final class UiKit {
         private final Path path = new Path();
         private String[] names = new String[0];
         private int[] states = new int[0];
+        private float[] fills = new float[0];
         private final float density;
         private boolean ticking;
+        private boolean framing;
+        private static int lastActive = -1;
+        private static float lastShown;
+        private int active = -1;
+        private float shown;
 
         Chain(Context context, Palette palette) {
             super(context);
@@ -321,17 +445,45 @@ final class UiKit {
         }
 
         void set(String[] names, int[] states) {
+            set(names, states, null);
+        }
+
+        void set(String[] names, int[] states, float[] fills) {
             this.names = names;
             this.states = states;
+            this.fills = fills == null ? new float[states.length] : fills;
+            if (fills == null) java.util.Arrays.fill(this.fills, -1f);
+            active = -1;
+            for (int index = 0; index < states.length; index++) {
+                if (states[index] == STATE_BOOT && this.fills[index] >= 0) active = index;
+            }
+            if (active >= 0) shown = active == lastActive ? lastShown : 0f;
+            lastActive = active;
             requestLayout();
             invalidate();
             startTick();
+            startFrames();
         }
+
+        private void startFrames() {
+            if (framing || active < 0 || !isAttachedToWindow() || !animationsEnabled(getContext())) return;
+            framing = true;
+            postOnAnimation(frame);
+        }
+
+        private final Runnable frame = new Runnable() {
+            @Override public void run() {
+                framing = false;
+                if (active >= 0) shown += (fills[active] - shown) * 0.12f;
+                invalidate();
+                startFrames();
+            }
+        };
 
         private void startTick() {
             if (ticking || !isAttachedToWindow() || !animationsEnabled(getContext())) return;
-            for (int state : states) {
-                if (state == STATE_BOOT) {
+            for (int index = 0; index < states.length; index++) {
+                if (states[index] == STATE_BOOT && fills[index] < 0) {
                     ticking = true;
                     postDelayed(tick, 500);
                     return;
@@ -350,11 +502,14 @@ final class UiKit {
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             startTick();
+            startFrames();
         }
 
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(tick);
+            removeCallbacks(frame);
             ticking = false;
+            framing = false;
             super.onDetachedFromWindow();
         }
 
@@ -378,8 +533,9 @@ final class UiKit {
             for (int index = 0; index < count; index++) {
                 float x = lean + index * (width + gap);
                 int state = states[index];
-                int color = stateColor(palette, state);
-                if (state == STATE_BOOT && animationsEnabled(getContext()) && !on) color = (color & 0x00FFFFFF) | 0x59000000;
+                boolean partial = state == STATE_BOOT && fills[index] >= 0;
+                int color = partial ? palette.off : stateColor(palette, state);
+                if (state == STATE_BOOT && !partial && animationsEnabled(getContext()) && !on) color = (color & 0x00FFFFFF) | 0x59000000;
                 segment.setColor(color);
                 path.reset();
                 path.moveTo(x + lean, 0);
@@ -388,6 +544,24 @@ final class UiKit {
                 path.lineTo(x - lean, height);
                 path.close();
                 canvas.drawPath(path, segment);
+                if (partial) {
+                    boolean animated = animationsEnabled(getContext());
+                    float value = Math.max(0f, Math.min(1f, animated && index == active ? shown : fills[index]));
+                    if (index == active) lastShown = value;
+                    canvas.save();
+                    canvas.clipPath(path);
+                    segment.setColor(palette.up);
+                    canvas.drawRect(x - lean, 0, x - lean + (width + 2 * lean) * value, height, segment);
+                    if (animated && value < 0.995f) {
+                        float sweepWidth = Math.max(width * 0.25f, 20 * density);
+                        float start = x - lean - sweepWidth + (width * value + sweepWidth) * ((SystemClock.uptimeMillis() % 1600) / 1600f);
+                        segment.setColor(0x66FFFFFF);
+                        float from = Math.max(x - lean, start);
+                        float to = Math.min(x - lean + (width + 2 * lean) * value, start + sweepWidth);
+                        if (to > from) canvas.drawRect(from, 0, to, height, segment);
+                    }
+                    canvas.restore();
+                }
                 label.setColor(state == STATE_UP || state == STATE_NOW ? palette.ink : palette.sub);
                 canvas.drawText(names[index], x - lean, height + 8 * density - metrics.ascent, label);
             }

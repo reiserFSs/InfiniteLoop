@@ -33,4 +33,61 @@ final class ProgressSteps {
     static String downloadAmount(String step) {
         return step != null && step.startsWith(DOWNLOADING) ? step.substring(DOWNLOADING.length()) : null;
     }
+
+    /** How far along the server update is, 0..1, or -1 when the step does not say. */
+    static float fraction(String step, int installPhase) {
+        if (step == null || step.isEmpty()) return -1f;
+        String amount = downloadAmount(step);
+        if (amount != null) {
+            if (!amount.endsWith("%")) return -1f;
+            try {
+                float percent = Float.parseFloat(amount.substring(0, amount.length() - 1));
+                return 0.10f + 0.50f * Math.max(0f, Math.min(100f, percent)) / 100f;
+            } catch (NumberFormatException ignored) {
+                return -1f;
+            }
+        }
+        switch (step) {
+            case "Repairing Termux packages": return 0.04f;
+            case "Checking release": return 0.08f;
+            case "Verifying": return 0.62f;
+            case "Unpacking": return 0.68f;
+            case "Installing": return installPhase < 0 ? 0.72f : 0.72f + 0.28f * (installPhase + 0.5f) / 5f;
+            default: return -1f;
+        }
+    }
+
+    /** Which of the four update stages (prepare, download, unpack, install) a step belongs to, or -1. */
+    static int stage(String step) {
+        if (step == null) return -1;
+        if (downloadAmount(step) != null) return 1;
+        switch (step) {
+            case "Repairing Termux packages": case "Checking release": return 0;
+            case "Verifying": case "Unpacking": return 2;
+            case "Installing": return 3;
+            default: return -1;
+        }
+    }
+
+    /** How far through its stage a step is, 0..1, or -1 when it does not say. */
+    static float inStage(String step, int installPhase) {
+        if (step == null) return -1f;
+        String amount = downloadAmount(step);
+        if (amount != null) {
+            if (!amount.endsWith("%")) return -1f;
+            try {
+                return Math.max(0f, Math.min(100f, Float.parseFloat(amount.substring(0, amount.length() - 1)))) / 100f;
+            } catch (NumberFormatException ignored) {
+                return -1f;
+            }
+        }
+        switch (step) {
+            case "Repairing Termux packages": return 0.3f;
+            case "Checking release": return 0.7f;
+            case "Verifying": return 0.3f;
+            case "Unpacking": return 0.7f;
+            case "Installing": return installPhase < 0 ? 0.05f : (installPhase + 0.5f) / 5f;
+            default: return -1f;
+        }
+    }
 }
