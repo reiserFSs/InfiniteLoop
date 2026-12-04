@@ -116,18 +116,34 @@ internal static partial class Program
         Ok(Create(founder, name), "create real guild");
         Guild guild = Own(founder);
         GuildAssert(guild.Name == name && guild.LeaderId == Uid(founder) && guild.MemberIds.SequenceEqual([Uid(founder)]), "creation persists only requested founder");
+        var requiredCost = costs.First(row => Inventory.IsBlackCard(row.Key));
+        // Black Card is one balance across items 2 and 3, so "one short" and "paid only" are measured on the pool.
+        void SetBlackCard(LoopbackSessionHarness player, long paidGem, long freeGem)
+        {
+            player.Session.inventory.Items.Single(row => row.Id == Inventory.PaidGem).Count = paidGem;
+            player.Session.inventory.Items.Single(row => row.Id == Inventory.FreeGem).Count = freeGem;
+            long uid = Uid(player);
+            Inventory.collection.ReplaceOne(row => row.Uid == uid, player.Session.inventory);
+        }
         var poor = scope.CreatePlayer();
-        var requiredCost = costs.First(row => row.Value > 0);
-        poor.Session.inventory.Items.Single(row => row.Id == requiredCost.Key).Count = requiredCost.Value - 1;
-        long poorUid = Uid(poor);
-        Inventory.collection.ReplaceOne(row => row.Uid == poorUid, poor.Session.inventory);
+        SetBlackCard(poor, requiredCost.Value / 2, requiredCost.Value - requiredCost.Value / 2 - 1);
         var poorBalance = Balances(poor);
         Denied(Create(poor, Name()), "one short of configured creation currency");
         GuildAssert(Guild.FindByMember(Uid(poor)) is null, "unfunded create cannot activate membership");
         SameBalances(poorBalance, poor, "insufficient creation currency cannot partially debit other costs");
+        var paidOnly = scope.CreatePlayer();
+        SetBlackCard(paidOnly, requiredCost.Value, 0);
+        Ok(Create(paidOnly, Name()), "Black Card held only as item 2 still pays the item 3 creation cost");
+        long paidOnlyUid = Uid(paidOnly);
+        GuildAssert(Guild.FindByMember(paidOnlyUid) is not null
+            && Inventory.collection.Find(row => row.Uid == paidOnlyUid).Single().SpendableCount(Inventory.FreeGem) == 0,
+            "paid-only creation spends the whole pooled Black Card cost");
         var paid = Balances(founder);
+        // Black Card (item 3) is one pooled balance with item 2; Inventory.Spend debits the paid stack first.
+        long Pooled(Dictionary<int, long> balances, int id) => Inventory.IsBlackCard(id)
+            ? balances.GetValueOrDefault(Inventory.PaidGem) + balances.GetValueOrDefault(Inventory.FreeGem) : balances.GetValueOrDefault(id);
         foreach (var cost in costs)
-            GuildAssert(unpaid.GetValueOrDefault(cost.Key) - paid.GetValueOrDefault(cost.Key) == cost.Value, "creation debits configured cost once");
+            GuildAssert(Pooled(unpaid, cost.Key) - Pooled(paid, cost.Key) == cost.Value, "creation debits configured cost once");
         _ = Create(founder, name);
         SameBalances(paid, founder, "duplicate create does not charge twice");
         Denied(Create(outsider, name), "duplicate guild name");
@@ -284,7 +300,7 @@ internal static partial class Program
         GuildAssert(Guild.collection.CountDocuments(row => row.Active && row.MemberIds.Contains(concurrentUid)) == 1, "concurrent create has one authoritative membership");
         var afterRace = Balances(concurrent);
         foreach (var cost in costs)
-            GuildAssert(beforeRace.GetValueOrDefault(cost.Key) - afterRace.GetValueOrDefault(cost.Key) == cost.Value, "concurrent duplicate create charges once");
+            GuildAssert(Pooled(beforeRace, cost.Key) - Pooled(afterRace, cost.Key) == cost.Value, "concurrent duplicate create charges once");
         Guild interrupted = Own(concurrent);
         Guild.collection.UpdateOne(row => row.Id == interrupted.Id, Builders<Guild>.Update.Set(row => row.Active, false).Set(row => row.CreationReserved, true));
         Recover(concurrent);
@@ -314,7 +330,7 @@ internal static partial class Program
         GuildAssert(Guild.collection.CountDocuments(row => row.Active && row.MemberIds.Contains(createJoinUid)) == 1, "competing paid create/free join has one winner");
         var afterCompetingCost = Balances(createJoin);
         foreach (var cost in costs)
-            GuildAssert(beforeCompetingCost.GetValueOrDefault(cost.Key) - afterCompetingCost.GetValueOrDefault(cost.Key) == (winner.Id == other.Id ? 0 : cost.Value),
+            GuildAssert(Pooled(beforeCompetingCost, cost.Key) - Pooled(afterCompetingCost, cost.Key) == (winner.Id == other.Id ? 0 : cost.Value),
                 "only winning paid creation debits its configured costs");
 
         int wishItem = TableReaderV2.Parse<AscNet.Table.V2.share.trust.CharacterTrustItemTable>().First(row => row.FavorCharacterId.Count > 0).Id;

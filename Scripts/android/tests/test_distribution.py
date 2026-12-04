@@ -73,13 +73,16 @@ touch "$app/AscNet.dll" "$base/db/save" "$base/Mods/custom"
 printf x > "$app/AscNet.dll"
 touch "$app/mongo/usr/bin/mongod"; chmod +x "$app/mongo/usr/bin/mongod"
 ln -s "$base/venvs/runtime.old" "$app/.venv"
+mkdir -p "$root/src/Configs" "$root/src/table"
+printf new > "$root/src/AscNet.dll"; touch "$root/src/relay.py"
+tar -czf "$root/payload.tgz" -C "$root/src" .
 apt-get() {{ :; }}
 phase() {{ :; }}
 die() {{ echo "$*" >&2; exit 1; }}
 install_python_runtime() {{ [[ {scenario} != failed ]]; }}
 verify_runtime() {{ :; }}
 if [[ {scenario} == switch-failed ]]; then ln() {{ return 1; }}; fi
-if (guest_install unused); then status=0; else status=$?; fi
+if (guest_install "$root/payload.tgz"); then status=0; else status=$?; fi
 test -f "$base/db/save" && test -f "$base/Mods/custom"
 if [[ {scenario} == success ]]; then
   test "$status" = 0 && test ! -e "$base/venvs/runtime.old" && test ! -e "$base/venvs/runtime.stale"
@@ -99,6 +102,13 @@ fi
         if probe.returncode:
             self.skipTest("bash does not provide real symlinks")
 
+    def test_install_always_replaces_the_server_payload(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        install = setup[setup.index("guest_install() {"):setup.index("enable_client_debug() {")]
+        self.assertNotIn("if [[ -s $app/AscNet.dll && -x $app/mongo/usr/bin/mongod ]]", install)
+        self.assertIn('tar -xzf "$payload" --no-same-owner -C "$stage/server"', install)
+        self.assertIn('cp -a "$app/mongo" "$stage/mongo"', install)
+
     def test_setup_installs_and_runs_modctl(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         self.assertIn('runtime/modctl.py', setup)
@@ -109,7 +119,7 @@ fi
         self.assertIn('bundle_args=(--bundle "$3")', setup)
         self.assertIn('pgr_gm_bundle.py', setup)
         self.assertIn('"$termux_dir/Mods"', setup)
-        self.assertIn("ASCNET_GATE_FALLBACK_USERNAME='foki'", setup)
+        self.assertIn("ASCNET_GATE_FALLBACK_USERNAME='player' ASCNET_ANDROID_LOCAL_MODE=1", setup)
         self.assertIn("unitypy-1.25.2-cp312-cp312-linux_aarch64.whl", setup)
         self.assertIn("requirements.lock", setup)
         self.assertIn("--require-hashes", setup)

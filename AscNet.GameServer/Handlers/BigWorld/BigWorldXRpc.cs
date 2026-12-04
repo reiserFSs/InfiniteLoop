@@ -136,22 +136,23 @@ namespace AscNet.GameServer.Handlers.BigWorld
             args = [];
             levelId = 0;
             actorUuid = 0;
-            object?[] rpc;
             try
             {
-                rpc = MessagePackSerializer.Deserialize<object?[]>(payload, Packet.InboundOptions);
+                object?[] rpc = MessagePackSerializer.Deserialize<object?[]>(payload, Packet.InboundOptions);
+                if (rpc.Length < 5 || rpc[0] is not string name || rpc[1] is not byte[] content)
+                    return false;
+                int parsedLevelId = ToInt(rpc[4]);
+                int parsedActorUuid = rpc.Length > 5 ? ToInt(rpc[5]) : 0;
+                rpcName = name;
+                args = content;
+                levelId = parsedLevelId;
+                actorUuid = parsedActorUuid;
+                return true;
             }
             catch (MessagePackSerializationException)
             {
                 return false;
             }
-            if (rpc.Length < 5 || rpc[0] is not string name || rpc[1] is not byte[] content)
-                return false;
-            rpcName = name;
-            args = content;
-            levelId = ToInt(rpc[4]);
-            actorUuid = rpc.Length > 5 ? ToInt(rpc[5]) : 0;
-            return true;
         }
 
         internal static int ToInt(object? value) => value switch

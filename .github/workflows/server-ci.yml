@@ -1,0 +1,108 @@
+name: Server CI
+
+on:
+  pull_request:
+    paths:
+      - "AscNet/**"
+      - "AscNet.Common/**"
+      - "AscNet.GameServer/**"
+      - "AscNet.Logging/**"
+      - "AscNet.SDKServer/**"
+      - "AscNet.Table/**"
+      - "AscNet.Test/**"
+      - "AscNet.sln"
+      - "Resources/**"
+      - "run_steam.py"
+      - "proxy.py"
+      - "test_run_steam.py"
+      - "test_proxy.py"
+      - ".github/workflows/server-ci.yml"
+  push:
+    branches: [master]
+    paths:
+      - "AscNet/**"
+      - "AscNet.Common/**"
+      - "AscNet.GameServer/**"
+      - "AscNet.Logging/**"
+      - "AscNet.SDKServer/**"
+      - "AscNet.Table/**"
+      - "AscNet.Test/**"
+      - "AscNet.sln"
+      - "Resources/**"
+      - "run_steam.py"
+      - "proxy.py"
+      - "test_run_steam.py"
+      - "test_proxy.py"
+      - ".github/workflows/server-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python-bridge:
+    name: Python bridge tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python bridge and proxy tests
+        run: python3 -m unittest -v test_run_steam.py test_proxy.py
+
+  server-test:
+    name: .NET 8 server build & tests
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+      - name: Build server and test harness
+        run: |
+          dotnet build AscNet/AscNet.csproj
+          dotnet build AscNet.Test/AscNet.Test.csproj
+      - name: Configure isolated test database
+        run: |
+          # Guild compatibility tests require a database name starting with ascnet_manual_full.
+          echo '{"Database":{"Name":"ascnet_manual_full_ci"}}' > AscNet.Test/bin/Debug/net8.0/Configs/config.json
+      - name: Run focused regression tests
+        working-directory: AscNet.Test/bin/Debug/net8.0
+        run: |
+          set -euo pipefail
+          for sw in \
+            --security-validation-only \
+            --public-hosting-only \
+            --hot-path-perf-only \
+            --table-reader-concurrency-only \
+            --shop-compat-only \
+            --character-progression-compat-only \
+            --inventory-equip-compat-only \
+            --guild-core-compat-only \
+            --login-account-compat-only \
+            --android-compat-only; do
+            echo "::group::AscNet.Test $sw"
+            dotnet AscNet.Test.dll "$sw"
+            echo "::endgroup::"
+          done

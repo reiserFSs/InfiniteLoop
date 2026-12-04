@@ -168,6 +168,17 @@ public sealed class SameColorGameRankEntry
 
     public static string BuildId(int activityId, int bossId, long playerId) =>
         $"{activityId}:{bossId}:{playerId}";
+
+    public static void EnsureIndexes()
+    {
+        collection.Indexes.CreateOne(new CreateIndexModel<SameColorGameRankEntry>(
+            Builders<SameColorGameRankEntry>.IndexKeys
+                .Ascending(entry => entry.ActivityId)
+                .Ascending(entry => entry.BossId)
+                .Descending(entry => entry.Score)
+                .Ascending(entry => entry.PlayerId),
+            new CreateIndexOptions { Name = "activity_boss_score_player" }));
+    }
 }
 
 public partial class Player

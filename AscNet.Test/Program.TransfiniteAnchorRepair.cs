@@ -33,7 +33,8 @@ internal partial class Program
                 TransfiniteModule.PrepareLogin(probe, at);
                 if (probe.Transfinite is { } s && groups[s.StageGroupId].StageId.Count == 15) { state = s; now = at; groupId = s.StageGroupId; break; }
             }
-            AssertEqual(true, state is not null, "found a 15-stage circle");
+            if (state is null)
+                throw new InvalidDataException("found a 15-stage circle");
             state.BattleInfo = null;
             state.RotateSettleInfo = null; state.LastRotateReceipt = null;
             if (viaReceipt) state.LastRotateReceipt = new() { RotationId = state.CircleId - 1, MaxStageProgressIndex = outgoing };

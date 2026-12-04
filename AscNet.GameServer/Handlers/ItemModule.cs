@@ -136,8 +136,14 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("ItemUseMultipleRequest")]
         public static void ItemUseMultipleRequestHandler(Session session, Packet.Request packet)
         {
-            ItemUseMultipleRequest request = packet.Deserialize<ItemUseMultipleRequest>();
-            if (!TryFlattenItemUses(request.UseList, out ItemUseRequest flattened))
+            if (session.player is null || session.inventory is null)
+            {
+                session.SendResponse(new ItemUseMultipleResponse { Code = 1 }, packet.Id);
+                return;
+            }
+
+            ItemUseMultipleRequest? request = packet.Deserialize<ItemUseMultipleRequest>();
+            if (request is null || !TryFlattenItemUses(session, request.UseList, out ItemUseRequest flattened))
             {
                 session.SendResponse(new ItemUseMultipleResponse { Code = 1 }, packet.Id);
                 return;
@@ -208,55 +214,89 @@ namespace AscNet.GameServer.Handlers
             return true;
         }
 
+        private const int MaxExpandedItemUseSelectionCount = 100_000;
+
         // One entry's single RewardGoods id covers that entry's count. Mixed item ids are rejected;
         // the replicated choice panel sends one item.
-        private static bool TryFlattenItemUses(IReadOnlyList<ItemUseMultipleEntry>? uses, out ItemUseRequest request)
+        private static bool TryFlattenItemUses(Session session, IReadOnlyList<ItemUseMultipleEntry>? uses, out ItemUseRequest request)
         {
             request = new ItemUseRequest();
-            if (uses is null || uses.Count == 0)
+            if (session.player is null || session.inventory is null
+                || uses is null || uses.Count == 0 || uses[0] is null)
                 return false;
 
             int id = uses[0].Id;
             int recycleTime = uses[0].RecycleTime;
-            long count = 0;
-            List<int>? selected = null;
-            foreach (ItemUseMultipleEntry entry in uses)
+            if (id <= 0 || recycleTime < 0)
+                return false;
+
+            long maxAllowedCount;
+            if (session.player.PendingItemUse is { } pending)
             {
+                if (pending.ItemId != id || pending.RecycleTime != recycleTime || pending.Count <= 0)
+                    return false;
+                maxAllowedCount = pending.Count;
+            }
+            else
+            {
+                ItemTable? item = TableReaderV2.Parse<ItemTable>().Find(row => row.Id == id);
+                List<Item> stacks = session.inventory.Items.Where(row => row.Id == id).ToList();
+                if (item is null || stacks.Count != 1 || stacks[0].Count <= 0
+                    || stacks[0].Count > Inventory.GetMaxCount(item))
+                    return false;
+                maxAllowedCount = stacks[0].Count;
+            }
+
+            long count = 0;
+            bool? hasSelection = null;
+            foreach (ItemUseMultipleEntry? entry in uses)
+            {
+                if (entry is null)
+                    return false;
                 int selectedCount = entry.SelectRewardIds?.Count ?? 0;
                 if (entry.Id != id || entry.RecycleTime != recycleTime
                     || entry.Id <= 0 || entry.Count <= 0 || entry.RecycleTime < 0
                     || (selectedCount != 0 && selectedCount != 1 && selectedCount != entry.Count))
                     return false;
+
+                bool entryHasSelection = selectedCount > 0;
+                if (hasSelection is null)
+                    hasSelection = entryHasSelection;
+                else if (hasSelection.Value != entryHasSelection)
+                    return false;
+
                 try { count = checked(count + entry.Count); }
                 catch (OverflowException) { return false; }
 
-                if (selectedCount == 0)
-                {
-                    if (selected is { Count: > 0 })
-                        return false;
-                    selected ??= [];
-                }
-                else
-                {
-                    if (selected is not null && selected.Count == 0)
-                        return false;
-                    selected ??= [];
-                    if (selectedCount == 1)
-                    {
-                        for (int index = 0; index < entry.Count; index++)
-                            selected.Add(entry.SelectRewardIds![0]);
-                    }
-                    else
-                        selected.AddRange(entry.SelectRewardIds!);
-                }
+                if (count > maxAllowedCount || count > int.MaxValue)
+                    return false;
+                if (entryHasSelection && count > MaxExpandedItemUseSelectionCount)
+                    return false;
             }
 
             if (count <= 0 || count > int.MaxValue)
                 return false;
+
+            List<int>? selected = null;
+            if (hasSelection == true)
+            {
+                selected = new List<int>((int)count);
+                foreach (ItemUseMultipleEntry entry in uses)
+                {
+                    if (entry.SelectRewardIds!.Count == 1)
+                    {
+                        for (int index = 0; index < entry.Count; index++)
+                            selected.Add(entry.SelectRewardIds[0]);
+                    }
+                    else
+                        selected.AddRange(entry.SelectRewardIds);
+                }
+            }
+
             request.Id = id;
             request.RecycleTime = recycleTime;
             request.Count = (int)count;
-            request.SelectRewardIds = selected is { Count: > 0 } ? selected : null;
+            request.SelectRewardIds = selected;
             return true;
         }
 
@@ -600,6 +640,14 @@ namespace AscNet.GameServer.Handlers
                             || RewardHandler.GetRewardType(ticket) is null)
                             return false;
                         goods.Add(ticket);
+                        return true;
+                    }
+                    if (EasterEggPolicy.Applies(item.Id))
+                    {
+                        if (!EasterEggPolicy.TryGrant(item.Id, count, out List<RewardGoodsTable> eggGoods)
+                            || eggGoods.Any(row => RewardHandler.GetRewardType(row) is null))
+                            return false;
+                        goods.AddRange(eggGoods);
                         return true;
                     }
                     if (AffectionGiftBoxPolicy.Applies(sourceId))

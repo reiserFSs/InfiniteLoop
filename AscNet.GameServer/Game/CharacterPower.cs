@@ -1,3 +1,4 @@
+using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.Table.V2.share.character;
@@ -93,14 +94,17 @@ internal static partial class CharacterPower
     }
 
     // XCharacterAgency.GetSkillPlus: also the wire shape of NpcData.CharacterSkillPlus.
-    internal static Dictionary<int, int> GetAssignmentLevels(Session session, CharacterData character)
+    internal static Dictionary<int, int> GetAssignmentLevels(Session session, CharacterData character) =>
+        GetAssignmentLevels(session.player, character);
+
+    internal static Dictionary<int, int> GetAssignmentLevels(Player player, CharacterData character)
     {
         Dictionary<int, int> result = new();
-        if (!session.player.Assign.Chapters.Any(chapter => chapter.CharacterId > 0)
+        if (!player.Assign.Chapters.Any(chapter => chapter.CharacterId > 0)
             || !PowerCharacterSkills.TryGetValue((int)character.Id, out CharacterSkillTable? skills))
             return result;
         int npcType = GetPowerNpcType(character);
-        foreach (var chapter in session.player.Assign.Chapters)
+        foreach (var chapter in player.Assign.Chapters)
         {
             if (chapter.CharacterId <= 0 || !PowerAssignChapters.TryGetValue(chapter.ChapterId, out AssignChapterTable? chapterRow)
                 || !PowerSkillPlusTypes.TryGetValue(chapterRow.SkillPlusId, out CharacterSkillTypePlusTable? plus)

@@ -8,7 +8,7 @@
 -- lookup = id search kind (XAscNetMenuLookup: the client's own localized names; the field still holds the plain id), lookupBy = id of a
 -- sibling choice field whose value is the lookup kind (unlock).
 -- A War Zone `type` choice lists exactly the encounter types the server has enemy data for (the test compares them with the server's).
--- Machine-translated (not native-reviewed) texts: u.runconfirm, f.*.hint, the shortened labels of the second design pass and everything for /character set|max, /equip enhance, /cub and /unlock.
+-- Machine-translated (not native-reviewed) texts: u.runconfirm, f.*.hint, the shortened labels of the second design pass and everything for /character set|max, /equip enhance, /cub, /unlock and /guild.
 -- Text keys: g.<group id>, c.<cmd>, c.<cmd>.help, a.<cmd>.<action id>, f.* fields, w.* warnings, u.* panel strings.
 return require("XCommon/Json").decode([==[
 {
@@ -987,6 +987,100 @@ return require("XCommon/Json").decode([==[
       }
      ]
     }
+    ,
+    {
+     "cmd": "guild",
+     "actions": [
+      {
+       "id": "add",
+       "line": [
+        "add",
+        "{kind}",
+        "{amount}"
+       ],
+       "fields": [
+        {
+         "id": "kind",
+         "arg": "Target",
+         "kind": "choice",
+         "label": "f.guildValue",
+         "sample": "exp",
+         "regex": "^(contribution|exp|beacon|merit)$|^[0-9]+$|^max$",
+         "choices": [
+          "contribution",
+          "exp",
+          "beacon",
+          "merit"
+         ]
+        },
+        {
+         "id": "amount",
+         "arg": "Amount",
+         "kind": "number",
+         "label": "f.amount",
+         "sample": "1000",
+         "regex": "^[0-9]+$"
+        }
+       ],
+       "confirm": "w.guild"
+      },
+      {
+       "id": "set",
+       "line": [
+        "set",
+        "{kind}",
+        "{amount}"
+       ],
+       "fields": [
+        {
+         "id": "kind",
+         "arg": "Target",
+         "kind": "choice",
+         "label": "f.guildValue",
+         "sample": "exp",
+         "regex": "^(contribution|exp|beacon|merit)$|^[0-9]+$|^max$",
+         "choices": [
+          "contribution",
+          "exp",
+          "beacon",
+          "merit"
+         ]
+        },
+        {
+         "id": "amount",
+         "arg": "Amount",
+         "kind": "number",
+         "label": "f.guildNew",
+         "sample": "0",
+         "regex": "^[0-9]+$"
+        }
+       ],
+       "confirm": "w.guild"
+      },
+      {
+       "id": "level",
+       "line": [
+        "level",
+        "{level}"
+       ],
+       "fields": [
+        {
+         "id": "level",
+         "arg": "Target",
+         "kind": "number",
+         "label": "f.levelMax",
+         "hint": "f.levelMax.hint",
+         "sample": "5",
+         "regex": "^(contribution|exp|beacon|merit)$|^[0-9]+$|^max$",
+         "allow": [
+          "max"
+         ]
+        }
+       ],
+       "confirm": "w.guild"
+      }
+     ]
+    }
    ]
   },
   {
@@ -1626,7 +1720,15 @@ return require("XCommon/Json").decode([==[
   "f.unlockId.hint": {"en": "ID or all", "zh-TW": "ID或all", "ko": "ID 또는 all", "ja": "IDまたは all", "zh-CN": "ID或all"},
   "f.furnitureId": {"en": "Furniture ID", "zh-TW": "家具ID", "ko": "가구 ID", "ja": "家具ID", "zh-CN": "家具ID"},
   "f.furnCount": {"en": "Count", "zh-TW": "數量", "ko": "수량", "ja": "数量", "zh-CN": "数量"},
-  "f.furnCount.hint": {"en": "Default 1", "zh-TW": "預設1", "ko": "기본값 1", "ja": "既定は1", "zh-CN": "默认1"}
+  "f.furnCount.hint": {"en": "Default 1", "zh-TW": "預設1", "ko": "기본값 1", "ja": "既定は1", "zh-CN": "默认1"},
+  "c.guild": {"en": "Guild", "zh-TW": "公會", "ko": "길드", "ja": "ギルド", "zh-CN": "公会"},
+  "c.guild.help": {"en": "Add or set your guild's contribution, Command Bureau EXP, Beacon Amplifier points and Cooperation Merit, or raise its level. Needs a guild.", "zh-TW": "增加或設定公會的貢獻、指揮局經驗、燈塔增幅點數與合作功勳,或提升公會等級。需要先加入公會。", "ko": "길드의 공헌도, 지휘국 경험치, 비콘 증폭 포인트, 협력 공훈을 추가하거나 설정하고 길드 레벨을 올립니다. 길드에 가입되어 있어야 합니다.", "ja": "ギルドの貢献度、司令局経験値、ビーコン増幅ポイント、協力功績を追加・設定し、ギルドレベルを上げます。ギルドへの加入が必要です。", "zh-CN": "增加或设置公会的贡献、指挥局经验、灯塔增幅点数与合作功勋,或提升公会等级。需要先加入公会。"},
+  "a.guild.add": {"en": "Add to a guild value", "zh-TW": "增加公會數值", "ko": "길드 수치 추가", "ja": "ギルド項目を追加", "zh-CN": "增加公会数值"},
+  "a.guild.set": {"en": "Set a guild value", "zh-TW": "設定公會數值", "ko": "길드 수치 설정", "ja": "ギルド項目を設定", "zh-CN": "设置公会数值"},
+  "a.guild.level": {"en": "Raise guild level", "zh-TW": "提升公會等級", "ko": "길드 레벨 올리기", "ja": "ギルドレベルを上げる", "zh-CN": "提升公会等级"},
+  "f.guildValue": {"en": "Value", "zh-TW": "數值", "ko": "수치", "ja": "項目", "zh-CN": "数值"},
+  "f.guildNew": {"en": "New value", "zh-TW": "新數值", "ko": "새 수치", "ja": "新しい値", "zh-CN": "新数值"},
+  "w.guild": {"en": "This changes your guild for EVERY member, not only you (contribution also counts as yours).", "zh-TW": "這會改變公會中所有成員的數值,不只是你(貢獻也會計入你自己)。", "ko": "길드의 모든 멤버에게 영향을 줍니다. 본인만 바뀌는 것이 아닙니다(공헌도는 본인 몫으로도 집계됩니다).", "ja": "自分だけでなく、ギルドの全メンバーに影響します(貢献度は自分の分にも加算されます)。", "zh-CN": "这会改变公会中所有成员的数值,不只是你(贡献也会计入你自己)。"}
  }
 }
 ]==])

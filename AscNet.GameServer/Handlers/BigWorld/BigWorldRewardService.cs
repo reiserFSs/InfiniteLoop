@@ -53,9 +53,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 .Select(row => new RewardGoodsTable { Id = row.Id, TemplateId = row.TemplateId, Count = row.Count })
                 .ToList();
             RewardApplicationResult result = RewardHandler.ApplyRewards(applied, session);
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             result.SendPushes(session);
 
             Dictionary<int, RewardGoods> appliedById = result.RewardGoods.GroupBy(goods => goods.Id)

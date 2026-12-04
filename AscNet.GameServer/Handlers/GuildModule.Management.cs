@@ -39,7 +39,7 @@ internal partial class GuildModule
     internal static void Admit(GuildMutation mutation, long uid, int rank = 4)
     {
         Guild guild = mutation.Guild;
-        Guild? existing = Guild.FindByMember(uid);
+        Guild? existing = FindMembership(uid);
         Require(existing is null || existing.Id == guild.Id, 20063033);
         Require(Player.TryFromPlayerId(uid) is not null, 20063222);
         Require(rank is 4 or 5, 20063085);
@@ -85,13 +85,13 @@ internal partial class GuildModule
         GuildWarModule.OnMembershipChanged(uid);
     }
 
-    private static GuildRecruitPlayerData RecruitPlayer(Player player, Guild? guild = null) => new()
+    private static GuildRecruitPlayerData RecruitPlayer(Player player, long guildCoin, uint guildId = 0, string guildName = "") => new()
     {
         PlayerId = player.PlayerData.Id, PlayerName = player.PlayerData.Name,
         Level = checked((int)player.PlayerData.Level), HeadPortraitId = checked((uint)player.PlayerData.CurrHeadPortraitId),
         HeadFrameId = checked((uint)player.PlayerData.CurrHeadFrameId), LastLoginTime = player.PlayerData.LastLoginTime,
-        GuildCoin = Inventory.collection.Find(inventory => inventory.Uid == player.PlayerData.Id).FirstOrDefault()?.Items.FirstOrDefault(item => item.Id == 39)?.Count ?? 0,
-        OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0, GuildId = guild?.Id ?? 0, GuildName = guild?.Name ?? string.Empty
+        GuildCoin = guildCoin,
+        OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0, GuildId = guildId, GuildName = guildName
     };
 
     [RequestPacketHandler("GuildRecruitRequest")]
@@ -103,7 +103,7 @@ internal partial class GuildModule
             Require(Rank(guild, uid) is 1 or 2, 20063159);
             Player? target = Player.TryFromPlayerId(request.PlayId);
             Require(target is not null && request.PlayId != uid, 20063161);
-            Require(Guild.FindByMember(request.PlayId) is null, 20063160);
+            Require(FindMembership(request.PlayId) is null, 20063160);
             Require(target!.PlayerData.Level >= Math.Max(guild.MinLevel, Setting("GuildPlayerRecommendLevel")), 20063161);
             guild.Invites.RemoveAll(invite => invite.ExpiresAt <= Now);
             Require(!guild.Invites.Any(invite => invite.PlayerId == request.PlayId), 20063162);
@@ -123,13 +123,23 @@ internal partial class GuildModule
         GuildListRecruitResponse response = new();
         try
         {
+            List<(uint GuildId, string GuildName, long InviterId)> invites = [];
             lock (MembershipLock)
             {
                 long uid = session.player.PlayerData.Id;
-                Require(Guild.FindByMember(uid) is null, 20063164);
+                long now = Now;
+                Require(FindMembership(uid) is null, 20063164);
                 foreach (Guild guild in Guild.AllActive())
-                    foreach (GuildInvite invite in guild.Invites.Where(invite => invite.PlayerId == uid && invite.ExpiresAt > Now))
-                        if (Player.TryFromPlayerId(invite.InviterId) is { } inviter) response.Data.Add(RecruitPlayer(inviter, guild));
+                    foreach (GuildInvite invite in guild.Invites.Where(invite => invite.PlayerId == uid && invite.ExpiresAt > now))
+                        invites.Add((guild.Id, guild.Name, invite.InviterId));
+            }
+            if (invites.Count > 0)
+            {
+                (Dictionary<long, Player> inviters, Dictionary<long, long> guildCoins) =
+                    FetchPlayersAndGuildCoins(invites.Select(invite => invite.InviterId).Distinct().ToArray());
+                foreach ((uint guildId, string guildName, long inviterId) in invites)
+                    if (inviters.TryGetValue(inviterId, out Player? inviter))
+                        response.Data.Add(RecruitPlayer(inviter, guildCoins.GetValueOrDefault(inviter.PlayerData.Id), guildId, guildName));
             }
         }
         catch (Exception exception) { response.Code = Failure(exception, 20063165); }
@@ -144,7 +154,7 @@ internal partial class GuildModule
         HandleTarget<GuildAckRecruitRequest, GuildAckRecruitResponse>(session, packet, request.GuildId > 0 ? (uint)request.GuildId : 0, (mutation, value, response) =>
         {
             long uid = session.player.PlayerData.Id;
-            Guild? membership = Guild.FindByMember(uid);
+            Guild? membership = FindMembership(uid);
             if (value.IsAgree && membership?.Id == mutation.Guild.Id && Rank(mutation.Guild, uid) != 5) return;
             Require(membership is null, 20063166);
             Require(mutation.Guild.Invites.Any(invite => invite.PlayerId == uid && invite.ExpiresAt > Now), 20063169);
@@ -167,7 +177,7 @@ internal partial class GuildModule
         HandleTarget<GuildTouristRequest, GuildTouristResponse>(session, packet, request.GuildId > 0 ? (uint)request.GuildId : 0, (mutation, value, response) =>
         {
             long uid = session.player.PlayerData.Id;
-            Guild? membership = Guild.FindByMember(uid);
+            Guild? membership = FindMembership(uid);
             if (membership?.Id == mutation.Guild.Id && Rank(mutation.Guild, uid) == 5) return;
             Require(membership is null, 20063139);
             Require(GuildOpen(session), 20063038);
@@ -313,7 +323,7 @@ internal partial class GuildModule
 
     internal static void PrepareManagement(Session session)
     {
-        Guild? guild = Guild.FindByMember(session.player.PlayerData.Id);
+        Guild? guild = FindMembership(session.player.PlayerData.Id);
         if (guild is not null) PrepareManagementTarget(session, guild);
     }
 

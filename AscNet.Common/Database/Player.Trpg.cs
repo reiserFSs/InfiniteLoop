@@ -24,6 +24,9 @@ public sealed class TrpgState
     [BsonElement("examines_passed")] public List<int> ExaminesPassed { get; set; } = new();
     /// <summary>The check in progress, if any.</summary>
     [BsonElement("examine")] public TrpgExamineState? Examine { get; set; }
+    /// <summary>Pending TRPGExaminePunish Type 1 fight stage and examine id awaiting fight settlement.</summary>
+    [BsonElement("pending_punish_stage_id")] public int PendingPunishStageId { get; set; }
+    [BsonElement("pending_punish_examine_id")] public int PendingPunishExamineId { get; set; }
     /// <summary>Monotonic counter that keeps repeatable reward claim keys unique.</summary>
     [BsonElement("reward_seq")] public long RewardSeq { get; set; }
 }

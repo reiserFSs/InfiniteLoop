@@ -1,7 +1,11 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
 using System.Net.Sockets;
 using System.Reflection.Emit;
+using System.Runtime.ExceptionServices;
 using AscNet.Common;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Database;
@@ -45,16 +49,153 @@ namespace AscNet.GameServer
         public readonly Dictionary<(uint EquipId, int Slot), ResonanceInfo> PendingEquipResonances = new();
         public readonly Dictionary<uint, (uint FashionId, int WeaponFashionId)> RandomFashionRolls = new();
         internal Dictionary<int, (int Value, int State)>? TaskSnapshotProgress;
+        internal Dictionary<uint, TaskSyncState>? LastSentTasks;
+        private HashSet<int>? cachedClaimedTaskIds;
+        private List<int>? cachedClaimedTaskIdsSource;
+        private int cachedClaimedTaskIdsCount = -1;
+        private int cachedClaimedTaskIdsFirst;
+        private int cachedClaimedTaskIdsLast;
+
+        internal HashSet<int> GetClaimedTaskIds()
+        {
+            List<int> source = player.MissionProgress.ClaimedTaskIds;
+            int count = source.Count;
+            if (cachedClaimedTaskIds is not null
+                && ReferenceEquals(cachedClaimedTaskIdsSource, source))
+            {
+                if (count == cachedClaimedTaskIdsCount
+                    && (count == 0 || (source[0] == cachedClaimedTaskIdsFirst && source[count - 1] == cachedClaimedTaskIdsLast)))
+                {
+                    return cachedClaimedTaskIds;
+                }
+
+                // Append-only fast path: incrementally add newly claimed ids without clearing or reallocating.
+                if (count > cachedClaimedTaskIdsCount
+                    && cachedClaimedTaskIdsCount > 0
+                    && source[0] == cachedClaimedTaskIdsFirst
+                    && source[cachedClaimedTaskIdsCount - 1] == cachedClaimedTaskIdsLast)
+                {
+                    for (int i = cachedClaimedTaskIdsCount; i < count; i++)
+                        cachedClaimedTaskIds.Add(source[i]);
+                    cachedClaimedTaskIdsCount = count;
+                    cachedClaimedTaskIdsLast = source[count - 1];
+                    return cachedClaimedTaskIds;
+                }
+            }
+
+            cachedClaimedTaskIds ??= new HashSet<int>(count);
+            cachedClaimedTaskIds.Clear();
+            for (int i = 0; i < count; i++)
+                cachedClaimedTaskIds.Add(source[i]);
+            cachedClaimedTaskIdsSource = source;
+            cachedClaimedTaskIdsCount = count;
+            if (count > 0)
+            {
+                cachedClaimedTaskIdsFirst = source[0];
+                cachedClaimedTaskIdsLast = source[count - 1];
+            }
+            return cachedClaimedTaskIds;
+        }
+
+        internal void InvalidateClaimedTaskIdsCache()
+        {
+            cachedClaimedTaskIdsCount = -1;
+            cachedClaimedTaskIdsSource = null;
+        }
+
+        internal readonly struct TaskSyncState : IEquatable<TaskSyncState>
+        {
+            public readonly int State;
+            public readonly uint ScheduleId;
+            public readonly int ScheduleValue;
+            public readonly int ActivityId;
+            public readonly int ActivateTime;
+            public readonly (uint Id, int Value)[]? ExtraSchedules;
+
+            public TaskSyncState(int state, uint scheduleId, int scheduleValue, int activityId = 0, int activateTime = 0)
+            {
+                State = state;
+                ScheduleId = scheduleId;
+                ScheduleValue = scheduleValue;
+                ActivityId = activityId;
+                ActivateTime = activateTime;
+                ExtraSchedules = null;
+            }
+
+            public static TaskSyncState FromLoginTask(NotifyTaskData.NotifyTaskDataTaskData.NotifyTaskDataTaskDataTask task)
+            {
+                if (task.Schedule.Count == 1)
+                {
+                    var s = task.Schedule[0];
+                    return new TaskSyncState(task.State, s.Id, s.Value, task.ActivityId, task.ActivateTime);
+                }
+                var extra = new (uint Id, int Value)[task.Schedule.Count];
+                for (int i = 0; i < extra.Length; i++)
+                    extra[i] = (task.Schedule[i].Id, task.Schedule[i].Value);
+                return new TaskSyncState(task.State, task.ActivityId, task.ActivateTime, extra);
+            }
+
+            public static TaskSyncState FromSyncTask(NotifyTask.NotifyTaskTasks.NotifyTaskTasksTask task)
+            {
+                if (task.Schedule.Count == 1)
+                {
+                    var s = task.Schedule[0];
+                    return new TaskSyncState(task.State, s.Id, s.Value, task.ActivityId, task.ActivateTime);
+                }
+                var extra = new (uint Id, int Value)[task.Schedule.Count];
+                for (int i = 0; i < extra.Length; i++)
+                    extra[i] = (task.Schedule[i].Id, task.Schedule[i].Value);
+                return new TaskSyncState(task.State, task.ActivityId, task.ActivateTime, extra);
+            }
+
+            private TaskSyncState(int state, int activityId, int activateTime, (uint Id, int Value)[] extraSchedules)
+            {
+                State = state;
+                ScheduleId = 0;
+                ScheduleValue = 0;
+                ActivityId = activityId;
+                ActivateTime = activateTime;
+                ExtraSchedules = extraSchedules;
+            }
+
+            public bool Equals(TaskSyncState other)
+            {
+                if (State != other.State || ActivityId != other.ActivityId || ActivateTime != other.ActivateTime)
+                    return false;
+                if (ExtraSchedules is null && other.ExtraSchedules is null)
+                    return ScheduleId == other.ScheduleId && ScheduleValue == other.ScheduleValue;
+                if (ExtraSchedules is null || other.ExtraSchedules is null || ExtraSchedules.Length != other.ExtraSchedules.Length)
+                    return false;
+                for (int i = 0; i < ExtraSchedules.Length; i++)
+                    if (ExtraSchedules[i] != other.ExtraSchedules[i])
+                        return false;
+                return true;
+            }
+
+            public override bool Equals(object? obj) => obj is TaskSyncState other && Equals(other);
+
+            public override int GetHashCode() => HashCode.Combine(State, ScheduleId, ScheduleValue, ActivityId, ActivateTime);
+        }
         // Highest client Packet.No received per player, surviving the session. The client's ReCall(ReconnectResponse.RequestNo)
         // drops every cached request numbered <= that value and resends the rest, so it must be what the server really received.
         private static readonly ConcurrentDictionary<long, int> ClientPacketNos = new();
         internal static void ResetClientPacketNo(long playerId) => ClientPacketNos.TryRemove(playerId, out _);
         internal static int LastClientPacketNo(long playerId, int unknown) => ClientPacketNos.GetValueOrDefault(playerId, unknown);
         internal bool GuildIdentityReady;
+        private bool archiveReconcilePendingRetry;
         public readonly Logger log;
         private int startState;
         private int packetNo = 0;
         private int disconnectState;
+        private int connectionSlotHeld;
+        private const int DefaultIdleTimeoutMs = 120_000;
+        private const int PreLoginIdleTimeoutMs = 10_000;
+        private const int DefaultSendTimeoutMs = 15_000;
+        private const double DefaultMaxPacketsPerSec = 150.0;
+        private const double DefaultPacketBurst = 400.0;
+        private double rateLimitTokens;
+        private long rateLimitLastRefillTimestamp;
+        private bool rateLimitInitialized;
         private const int InitialReceiveBufferLength = 1 << 16;
         private const int MaxReceivePacketLength = PacketCodec.MaxFrameLength;
         private static readonly object BigWorldPacketDumpLock = new();
@@ -71,7 +212,18 @@ namespace AscNet.GameServer
         {
             this.id = id;
             client = tcpClient;
-            RemoteAddress = (tcpClient.Client.RemoteEndPoint as System.Net.IPEndPoint)?.Address;
+            RemoteAddress = (tcpClient.Client.RemoteEndPoint as IPEndPoint)?.Address;
+            try
+            {
+                client.ReceiveTimeout = GetConfiguredIdleTimeoutMs() ?? DefaultIdleTimeoutMs;
+                client.SendTimeout = DefaultSendTimeoutMs;
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
             // TODO: add session based configuration? maybe from database?
             log = new(typeof(Session), id, LogLevel.DEBUG, LogLevel.DEBUG);
             log.LogLevelColor[LogLevel.INFO] = ConsoleColor.Cyan;
@@ -81,6 +233,89 @@ namespace AscNet.GameServer
                     log.Warn("Outbound packet delivery failed; disconnecting peer.", exception);
                 DisconnectProtocol();
             });
+        }
+
+        internal void MarkConnectionSlotAcquired() => Volatile.Write(ref connectionSlotHeld, 1);
+
+        internal void ReleaseConnectionSlotIfHeld()
+        {
+            if (Interlocked.Exchange(ref connectionSlotHeld, 0) == 1)
+                Server.Instance.ReleaseConnectionSlot(RemoteAddress);
+        }
+
+        internal Task CompleteOutboundAsync() => writer.CompleteAsync();
+
+        internal void ForceCloseTransport() => writer.Close();
+
+        private static bool IsTruthyEnv(string name)
+        {
+            string? value = Environment.GetEnvironmentVariable(name);
+            return string.Equals(value, "1", StringComparison.Ordinal)
+                || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int? GetConfiguredIdleTimeoutMs()
+        {
+            string? raw = Environment.GetEnvironmentVariable("ASCNET_TCP_IDLE_TIMEOUT_MS");
+            return int.TryParse(raw, out int value) && value > 0 ? value : null;
+        }
+
+        private TimeSpan GetReadIdleTimeout()
+        {
+            if (GetConfiguredIdleTimeoutMs() is int configuredMs)
+                return TimeSpan.FromMilliseconds(configuredMs);
+
+            return TimeSpan.FromMilliseconds(player is null ? PreLoginIdleTimeoutMs : DefaultIdleTimeoutMs);
+        }
+
+        private static double GetMaxPacketsPerSec()
+        {
+            string? raw = Environment.GetEnvironmentVariable("ASCNET_MAX_PACKETS_PER_SEC");
+            return double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value)
+                && value > 0
+                ? value
+                : DefaultMaxPacketsPerSec;
+        }
+
+        private bool TryConsumePacketToken()
+        {
+            IPAddress? remote = RemoteAddress;
+            if (remote is not null)
+            {
+                IPAddress normalized = remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote;
+                if (IPAddress.IsLoopback(normalized) && !IsTruthyEnv("ASCNET_RATE_LIMIT_LOOPBACK"))
+                    return true;
+            }
+
+            double refillPerSec = GetMaxPacketsPerSec();
+            double burst = refillPerSec == DefaultMaxPacketsPerSec
+                ? DefaultPacketBurst
+                : Math.Max(1.0, Math.Ceiling(refillPerSec * (DefaultPacketBurst / DefaultMaxPacketsPerSec)));
+
+            long now = Stopwatch.GetTimestamp();
+            if (!rateLimitInitialized)
+            {
+                rateLimitTokens = burst;
+                rateLimitLastRefillTimestamp = now;
+                rateLimitInitialized = true;
+            }
+            else
+            {
+                double elapsedSeconds = (double)(now - rateLimitLastRefillTimestamp) / Stopwatch.Frequency;
+                if (elapsedSeconds > 0)
+                {
+                    rateLimitTokens = Math.Min(burst, rateLimitTokens + elapsedSeconds * refillPerSec);
+                    rateLimitLastRefillTimestamp = now;
+                }
+            }
+
+            if (rateLimitTokens < 1.0)
+                return false;
+
+            rateLimitTokens -= 1.0;
+            return true;
         }
 
         public void Start()
@@ -94,19 +329,195 @@ namespace AscNet.GameServer
         internal static object GetPlayerOperationLock(long playerId) =>
             PlayerOperationLocks.GetOrAdd(playerId, static _ => new object());
 
+        public bool TryExecuteLocked(Action action)
+        {
+            lock (Handlers.GuildModule.MembershipLock)
+            {
+                Player? currentPlayer = player;
+                if (currentPlayer is null || Volatile.Read(ref disconnectState) != 0)
+                    return false;
+
+                lock (GetPlayerOperationLock(currentPlayer.PlayerData.Id))
+                {
+                    if (Volatile.Read(ref disconnectState) != 0)
+                        return false;
+
+                    action();
+                    return true;
+                }
+            }
+        }
+
+        private static bool IsAllowedBeforeLogin(string? requestName) =>
+            requestName is "HandshakeRequest"
+                or "LoginRequest"
+                or "ReconnectRequest"
+                or "Ping"
+                or "EnterWorldChatRequest"
+                or "GetWorldChannelInfoRequest";
+
+        private static bool IsGuildDomainRequest(string? requestName) =>
+            requestName is not null
+            && (requestName.StartsWith("Guild", StringComparison.Ordinal)
+                || requestName.StartsWith("XGuild", StringComparison.Ordinal));
+
+        private static bool IsTheatre6DomainRequest(string? requestName) =>
+            requestName is not null
+            && (requestName.StartsWith("Theatre6", StringComparison.Ordinal)
+                || requestName.StartsWith("Dlc", StringComparison.Ordinal));
+
+        // Requests that can acquire GuildModule.MembershipLock inside their handler must take it before
+        // PlayerOperationLock to preserve the global lock order (MembershipLock -> PlayerOperationLock).
+        private bool RequiresGuildMembershipLock(Packet.Request request)
+        {
+            string? requestName = request.Name;
+            if (string.IsNullOrEmpty(requestName))
+                return false;
+
+            if (IsGuildDomainRequest(requestName))
+                return true;
+
+            switch (requestName)
+            {
+                case "LoginRequest":
+                case "ReconnectRequest":
+                case "ReportGuildRequest":
+                case "ApplyFriendRequest":
+                case "OperationApplyFriendRequest":
+                case "DeleteFriendRequest":
+                case "FriendRemarkRequest":
+                case "BlockPlayerRequest":
+                case "RemoveBlacklistRequest":
+                case "GetSpecifyPlayerInfoRequest":
+                case "GetRecommendPlayerListRequest":
+                case "SaveEmojiPackageIdRequest":
+                case "GetGiftsRequest":
+                case "GetAllGiftsRequest":
+                case "ReportRequest":
+                case "OfflineMessageRequest":
+                case "SendChatRequest":
+                // ShopModule.BuyGuildGoods acquires MembershipLock via GuildModule.Handle for guild shops.
+                case "BuyRequest":
+                    return true;
+
+                case "FinishTaskRequest":
+                    if (player is null)
+                        return false;
+                    try
+                    {
+                        Handlers.FinishTaskRequest req = request.Deserialize<Handlers.FinishTaskRequest>();
+                        return Handlers.GuildWarModule.TryGetTaskProgress(this, req.TaskId, out _, out _);
+                    }
+                    catch
+                    {
+                        return true;
+                    }
+
+                case "FinishMultiTaskRequest":
+                    if (player is null)
+                        return false;
+                    try
+                    {
+                        Handlers.FinishMultiTaskRequest req = request.Deserialize<Handlers.FinishMultiTaskRequest>();
+                        return req.TaskIds is not null
+                            && req.TaskIds.Any(taskId => Handlers.GuildWarModule.TryGetTaskProgress(this, taskId, out _, out _));
+                    }
+                    catch
+                    {
+                        return true;
+                    }
+
+                case "PreFightRequest":
+                    if (player is null)
+                        return false;
+                    try
+                    {
+                        PreFightRequest req = request.Deserialize<PreFightRequest>();
+                        return req.PreFightData is not null
+                            && (req.PreFightData.GuildWarUid != 0
+                                || Handlers.GuildBossModule.IsCombatStage(req.PreFightData.StageId)
+                                || Handlers.GuildWarModule.IsCombatStage(req.PreFightData.StageId));
+                    }
+                    catch
+                    {
+                        return true;
+                    }
+
+                case "FightSettleRequest":
+                    if (player is null)
+                        return false;
+                    if (player.GuildState.Boss.Attempt is not null)
+                        return true;
+                    try
+                    {
+                        Handlers.FightSettleRequest req = request.Deserialize<Handlers.FightSettleRequest>();
+                        return req.Result is null
+                            || Handlers.GuildBossModule.IsCombatStage(req.Result.StageId)
+                            || Handlers.GuildWarModule.IsCombatStage(req.Result.StageId);
+                    }
+                    catch
+                    {
+                        // Malformed failed-fight telemetry uses FightModule's fallback parser which can still settle guild fights.
+                        return true;
+                    }
+
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsReadOnlyRequest(string? requestName) =>
+            requestName is "HeartbeatRequest"
+                or "Ping"
+                or "ClientVersionRequest"
+                or "GetWorldChannelInfoRequest"
+                or "EnterWorldChatRequest"
+                or "OfflineMessageRequest"
+                or "GetShopInfoRequest"
+                or "GetShopListRequest"
+                or "GetSpecifyPlayerInfoRequest"
+                or "GetRecommendPlayerListRequest"
+                or "GetEmojiPackageIdRequest"
+                or "GuildListRecommendRequest"
+                or "GuildFindRequest"
+                or "GuildListDetailRequest"
+                or "GuildMemberDetailRequest"
+                or "GuildListChatRequest"
+                or "GuildListNewsRequest"
+                or "GuildListRankRequest"
+                or "GuildRecruitRecommendRequest"
+                or "GuildListApplyRequest"
+                or "GuildListRecruitRequest"
+                or "GuildListScriptRequest"
+                or "GuildListTalentRequest"
+                or "GuildListWishRequest"
+                or "GuildDormRoomChannelDataRequest"
+                or "GuildWarCanMoveRequest"
+                or "GuildWarAssistCharacterListRequest"
+                or "GuildWarOpenRankRequest"
+                or "Theatre6PvpGetBattleRecordsRequest";
+
+        private static bool ShouldSkipArchiveReconcile(string? requestName) =>
+            IsReadOnlyRequest(requestName) || requestName == "FightHeartbeatRequest";
+
         private void InvokeRequestHandler(
             RequestPacketHandlerDelegate requestPacketHandler,
             Packet.Request request)
         {
-            // ponytail: all dispatch shares one guild gate, including login and post-hooks;
-            // replace with proven operation routing if cross-player throughput becomes a bottleneck.
-            lock (Handlers.GuildModule.MembershipLock)
-                InvokeRequestHandlerLocked(requestPacketHandler, request);
+            if (RequiresGuildMembershipLock(request))
+            {
+                lock (Handlers.GuildModule.MembershipLock)
+                    InvokeRequestHandlerCore(requestPacketHandler, request, holdingMembershipLock: true);
+                return;
+            }
+
+            InvokeRequestHandlerCore(requestPacketHandler, request, holdingMembershipLock: false);
         }
 
-        private void InvokeRequestHandlerLocked(
+        private void InvokeRequestHandlerCore(
             RequestPacketHandlerDelegate requestPacketHandler,
-            Packet.Request request)
+            Packet.Request request,
+            bool holdingMembershipLock)
         {
             using IDisposable metrics = MongoCommandMetrics.Begin(request.Name);
             Player? currentPlayer = player;
@@ -114,9 +525,28 @@ namespace AscNet.GameServer
             {
                 if (Volatile.Read(ref disconnectState) == 0)
                 {
+                    if (!IsAllowedBeforeLogin(request.Name))
+                    {
+                        log.Warn($"Rejected pre-login request: name={request.Name ?? string.Empty}, id={request.Id}");
+                        if (request.Name is { Length: > 0 and <= 128 } rejectedName
+                            && rejectedName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                        {
+                            string responseName = rejectedName.EndsWith("Request", StringComparison.Ordinal)
+                                ? rejectedName[..^7] + "Response"
+                                : rejectedName + "Response";
+                            SendResponse(responseName, MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 1 }), request.Id);
+                        }
+                        return;
+                    }
+
                     requestPacketHandler.Invoke(this, request);
                     if (player is not null && Volatile.Read(ref disconnectState) == 0)
                     {
+                        if (request.Name == "ReconnectRequest")
+                        {
+                            Handlers.GuildModule.RecoverParticipant(this, player.PlayerData.Id);
+                            Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
+                        }
                         lock (GetPlayerOperationLock(player.PlayerData.Id))
                         {
                             Handlers.TaskModule.SendSnapshotTaskSync(this);
@@ -129,8 +559,7 @@ namespace AscNet.GameServer
 
             if (Volatile.Read(ref disconnectState) != 0)
                 return;
-            // Dispatch already holds MembershipLock. Reject foreign progress before
-            // participant recovery or reset can change the pending owner's epoch.
+            // Reject foreign progress before participant recovery or reset can change the pending owner's epoch.
             if (request.Name is not ("LoginRequest" or "HandshakeRequest")
                 && ((currentPlayer.Theatre5.PendingMutation is { } pending
                         && pending.ResponseName is not (nameof(Handlers.FinishTaskResponse) or nameof(Handlers.FinishMultiTaskResponse))
@@ -148,11 +577,27 @@ namespace AscNet.GameServer
                 SendResponse(responseName, MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 1 }), request.Id);
                 return;
             }
-            Handlers.GuildModule.RecoverParticipant(this, currentPlayer.PlayerData.Id);
-            if (request.Name is not ("LoginRequest" or "HandshakeRequest"))
-                Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
 
-            lock (GetPlayerOperationLock(currentPlayer.PlayerData.Id))
+            long playerId = currentPlayer.PlayerData.Id;
+            if (request.Name is "LoginRequest" or "ReconnectRequest"
+                || IsGuildDomainRequest(request.Name)
+                || Handlers.GuildModule.NeedsRecovery(playerId))
+            {
+                if (holdingMembershipLock)
+                    Handlers.GuildModule.RecoverParticipant(this, playerId);
+                else
+                    lock (Handlers.GuildModule.MembershipLock)
+                        Handlers.GuildModule.RecoverParticipant(this, playerId);
+            }
+            if (request.Name is not ("LoginRequest" or "HandshakeRequest")
+                && (request.Name == "ReconnectRequest"
+                    || IsTheatre6DomainRequest(request.Name)
+                    || Handlers.Theatre6PvpModule.NeedsRecovery(playerId)))
+            {
+                Handlers.Theatre6PvpModule.RecoverPendingDefense(this);
+            }
+
+            lock (GetPlayerOperationLock(playerId))
             {
                 if (Volatile.Read(ref disconnectState) == 0)
                 {
@@ -186,8 +631,10 @@ namespace AscNet.GameServer
                     requestPacketHandler.Invoke(this, request);
                     if (Volatile.Read(ref disconnectState) == 0)
                     {
-                        Handlers.TaskModule.SendSnapshotTaskSync(this);
-                        ReconcileArchiveAfterRequest();
+                        if (!IsReadOnlyRequest(request.Name))
+                            Handlers.TaskModule.SendSnapshotTaskSync(this);
+                        if (archiveReconcilePendingRetry || !ShouldSkipArchiveReconcile(request.Name))
+                            ReconcileArchiveAfterRequest();
                     }
                 }
             }
@@ -198,10 +645,12 @@ namespace AscNet.GameServer
             try
             {
                 Handlers.ArchiveCgModule.Reconcile(this, notify: true);
+                archiveReconcilePendingRetry = false;
             }
             catch (MongoDB.Driver.MongoException exception)
             {
                 // The request has already replied; rolled-back unlocks are retried after the next request.
+                archiveReconcilePendingRetry = true;
                 log.Warn("Archive CG reconciliation could not be saved; leaving unlocks pending.", exception);
             }
         }
@@ -216,170 +665,232 @@ namespace AscNet.GameServer
             catch (ObjectDisposedException)
             {
                 DisconnectProtocol();
+                ReleaseConnectionSlotIfHeld();
                 await writer.CompleteAsync();
                 return;
             }
             catch (InvalidOperationException) when (!client.Connected)
             {
                 DisconnectProtocol();
+                ReleaseConnectionSlotIfHeld();
                 await writer.CompleteAsync();
                 return;
             }
             int prevBuf = 0;
-            byte[] msg = new byte[InitialReceiveBufferLength];
+            byte[]? msg = null;
+            CancellationTokenSource idleTimeout = new();
+            List<Packet> packets = new();
 
-            while (Volatile.Read(ref disconnectState) == 0)
+            try
             {
-                try
+                while (Volatile.Read(ref disconnectState) == 0)
                 {
-                    using CancellationTokenSource idleTimeout = new(TimeSpan.FromSeconds(10));
-                    int len = await stream.ReadAsync(
-                        msg.AsMemory(prevBuf, msg.Length - prevBuf),
-                        idleTimeout.Token);
-                    if (len <= 0)
-                        break;
-
-                    prevBuf += len;
-
-                    if (prevBuf > 0)
+                    try
                     {
-                        List<Packet> packets = new();
-
-                        int readbytes = 0;
-                        while (readbytes < prevBuf)
+                        if (!idleTimeout.TryReset())
                         {
-                            int remainingBytes = prevBuf - readbytes;
-                            if (remainingBytes < 4)
-                                break;
-
-                            int packetLen = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(readbytes, 4));
-                            if (packetLen < 1)
-                            {
-                                prevBuf = 0;
-                                readbytes = 0;
-                                break;
-                            }
-
-                            if (packetLen > MaxReceivePacketLength)
-                            {
-                                log.Error($"Packet length {packetLen} exceeds maximum receive packet length {MaxReceivePacketLength}");
-                                throw new InvalidDataException($"Packet length {packetLen} exceeds maximum receive packet length {MaxReceivePacketLength}");
-                            }
-
-                            if (packetLen > msg.Length - sizeof(int))
-                            {
-                                GrowReceiveBufferForPacket(ref msg, packetLen);
-                                break;
-                            }
-
-                            if (packetLen > remainingBytes - sizeof(int))
-                                break;
-
-                            readbytes += 4;
-                            byte[] packet = GC.AllocateUninitializedArray<byte>(packetLen);
-                            Array.Copy(msg, readbytes, packet, 0, packetLen);
-                            readbytes += packetLen;
-
-                            try
-                            {
-                                packets.Add(PacketCodec.Decode(packet));
-                            }
-                            catch (Exception ex)
-                            {
-                                log.Error($"Failed to deserialize packet: packetBytes={packetLen}, bufferedBytes={prevBuf}, error={ex.GetType().Name}");
-                            }
+                            idleTimeout.Dispose();
+                            idleTimeout = new CancellationTokenSource();
                         }
-
-                        if (readbytes > 0)
+                        idleTimeout.CancelAfter(GetReadIdleTimeout());
+                        int len;
+                        try
                         {
-                            int unreadBytes = prevBuf - readbytes;
-                            if (unreadBytes > 0)
-                                Buffer.BlockCopy(msg, readbytes, msg, 0, unreadBytes);
-                            prevBuf = unreadBytes;
-                        }
-                        else if (prevBuf == msg.Length)
-                        {
-                            int pendingPacketLen = prevBuf >= sizeof(int)
-                                ? BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(0, sizeof(int)))
-                                : 0;
-                            log.Error($"Receive buffer filled without a complete packet; bufferedBytes={prevBuf}, pendingPacketLen={pendingPacketLen}");
-                            throw new InvalidDataException($"Receive buffer filled without a complete packet; bufferedBytes={prevBuf}, pendingPacketLen={pendingPacketLen}");
-                        }
-
-                        foreach (var packet in packets)
-                        {
-                            try
+                            if (msg is null)
                             {
-                                switch (packet.Type)
+                                await stream.ReadAsync(Memory<byte>.Empty, idleTimeout.Token);
+                                if (Volatile.Read(ref disconnectState) != 0)
+                                    break;
+                                msg = ArrayPool<byte>.Shared.Rent(InitialReceiveBufferLength);
+                            }
+                            len = await stream.ReadAsync(
+                                msg.AsMemory(prevBuf, msg.Length - prevBuf),
+                                idleTimeout.Token);
+                        }
+                        catch (OperationCanceledException) when (idleTimeout.IsCancellationRequested && Volatile.Read(ref disconnectState) == 0)
+                        {
+                            log.Warn($"Session {id} timed out after idle period; disconnecting.");
+                            break;
+                        }
+                        finally
+                        {
+                            idleTimeout.CancelAfter(Timeout.Infinite);
+                        }
+                        if (len <= 0)
+                            break;
+
+                        prevBuf += len;
+
+                        if (prevBuf > 0)
+                        {
+                            packets.Clear();
+                            bool rateLimitExceeded = false;
+
+                            int readbytes = 0;
+                            while (readbytes < prevBuf)
+                            {
+                                int remainingBytes = prevBuf - readbytes;
+                                if (remainingBytes < 4)
+                                    break;
+
+                                int packetLen = BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(readbytes, 4));
+                                if (packetLen < 1)
                                 {
-                                    case Packet.ContentType.Request:
-                                        Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions);
-                                        string requestName = request.Name ?? string.Empty;
-                                        if (player is not null && packet.No > 0 && requestName != "ReconnectRequest")
-                                            ClientPacketNos.AddOrUpdate(player.PlayerData.Id, packet.No, (_, old) => Math.Max(old, packet.No));
-                                        ProbeBigWorldPacket("in", requestName, request.Content ?? [], request.Id, 0);
-                                        RequestPacketHandlerDelegate? requestPacketHandler = PacketFactory.GetRequestPacketHandler(requestName);
-                                        if (requestPacketHandler is not null)
-                                        {
-                                            // TODO: with new logger this will be unnecessary
-                                            if (ShouldLogPacket(requestName))
-                                                log.Info($"Request received: nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
-                                            InvokeRequestHandler(requestPacketHandler, request);
-                                        }
-                                        else
-                                        {
-                                            if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
-                                                log.Warn($"Request handler not found: name={System.Text.Json.JsonSerializer.Serialize(request.Name is { Length: > 128 } ? request.Name[..128] : request.Name)}, nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
-                                            // Unanswered requests hang the client's Call forever. Same Response-name rule and Code field as the
-                                            // pending-gate rejections above; 20000001 PlayerFunctionNotOpen ("Feature is not available yet") is a retail CodeText row.
-                                            // Only plausible RPC identifiers are echoed (the name is client-controlled and is logged).
-                                            if (request.Name is { Length: > 0 and <= 128 } unhandledName && unhandledName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-                                                SendResponse(
-                                                    (unhandledName.EndsWith("Request", StringComparison.Ordinal) ? unhandledName[..^7] : unhandledName) + "Response",
-                                                    MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 20000001 }), request.Id);
-                                        }
-                                        break;
+                                    log.Error($"Invalid packet length {packetLen}");
+                                    throw new InvalidDataException($"Invalid packet length {packetLen}");
+                                }
 
-                                    case Packet.ContentType.Push:
-                                        Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content, Packet.InboundOptions);
-                                        if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
-                                        {
-                                            if (IsKnownClientPush(push.Name))
-                                                log.Info($"Known client push received: nameLength={push.Name?.Length ?? 0}, contentBytes={push.Content?.Length ?? 0}");
-                                            else
-                                                log.Warn($"Client push ignored: nameLength={push.Name?.Length ?? 0}, contentBytes={push.Content?.Length ?? 0}");
-                                        }
-                                        break;
+                                if (packetLen > MaxReceivePacketLength)
+                                {
+                                    log.Error($"Packet length {packetLen} exceeds maximum receive packet length {MaxReceivePacketLength}");
+                                    throw new InvalidDataException($"Packet length {packetLen} exceeds maximum receive packet length {MaxReceivePacketLength}");
+                                }
 
-                                    case Packet.ContentType.Exception:
-                                        Packet.Exception exception = MessagePackSerializer.Deserialize<Packet.Exception>(packet.Content, Packet.InboundOptions);
-                                        log.Error($"Exception packet received: code={exception.Code}, id={exception.Id}");
-                                        break;
+                                if (packetLen > msg.Length - sizeof(int))
+                                {
+                                    GrowReceiveBufferForPacket(ref msg, prevBuf, packetLen);
+                                    break;
+                                }
 
-                                    default:
-                                        log.Error($"Unknown packet received: type={(int)packet.Type}, contentBytes={packet.Content?.Length ?? 0}");
-                                        break;
+                                if (packetLen > remainingBytes - sizeof(int))
+                                    break;
+
+                                if (!TryConsumePacketToken())
+                                {
+                                    log.Warn($"Packet rate limit exceeded for {id}; disconnecting session.");
+                                    rateLimitExceeded = true;
+                                    break;
+                                }
+
+                                readbytes += 4;
+                                byte[] packet = GC.AllocateUninitializedArray<byte>(packetLen);
+                                Array.Copy(msg, readbytes, packet, 0, packetLen);
+                                readbytes += packetLen;
+
+                                try
+                                {
+                                    packets.Add(PacketCodec.Decode(packet));
+                                }
+                                catch (Exception ex)
+                                {
+                                    log.Error($"Failed to deserialize packet: packetBytes={packetLen}, bufferedBytes={prevBuf}, error={ex.GetType().Name}");
                                 }
                             }
-                            catch (Exception ex)
-                            {
-                                log.Error($"Failed to invoke handler: type={(int)packet.Type}, contentBytes={packet.Content?.Length ?? 0}, error={ex.GetType().Name}");
-                            }
-                        }
-                    }
 
-                }
-                catch (Exception)
-                {
-                    break;
+                            if (rateLimitExceeded)
+                                break;
+
+                            if (readbytes > 0)
+                            {
+                                int unreadBytes = prevBuf - readbytes;
+                                if (unreadBytes > 0)
+                                {
+                                    Buffer.BlockCopy(msg, readbytes, msg, 0, unreadBytes);
+                                    prevBuf = unreadBytes;
+                                }
+                                else
+                                {
+                                    prevBuf = 0;
+                                    ArrayPool<byte>.Shared.Return(msg);
+                                    msg = null;
+                                }
+                            }
+                            else if (prevBuf == msg.Length)
+                            {
+                                int pendingPacketLen = prevBuf >= sizeof(int)
+                                    ? BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(0, sizeof(int)))
+                                    : 0;
+                                log.Error($"Receive buffer filled without a complete packet; bufferedBytes={prevBuf}, pendingPacketLen={pendingPacketLen}");
+                                throw new InvalidDataException($"Receive buffer filled without a complete packet; bufferedBytes={prevBuf}, pendingPacketLen={pendingPacketLen}");
+                            }
+
+                            foreach (var packet in packets)
+                            {
+                                if (Volatile.Read(ref disconnectState) != 0)
+                                    break;
+                                try
+                                {
+                                    switch (packet.Type)
+                                    {
+                                        case Packet.ContentType.Request:
+                                            Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions);
+                                            string requestName = request.Name ?? string.Empty;
+                                            if (player is not null && packet.No > 0 && requestName != "ReconnectRequest")
+                                                ClientPacketNos.AddOrUpdate(player.PlayerData.Id, packet.No, (_, old) => Math.Max(old, packet.No));
+                                            ProbeBigWorldPacket("in", requestName, request.Content ?? [], request.Id, 0);
+                                            RequestPacketHandlerDelegate? requestPacketHandler = PacketFactory.GetRequestPacketHandler(requestName);
+                                            if (requestPacketHandler is not null)
+                                            {
+                                                // TODO: with new logger this will be unnecessary
+                                                if (ShouldLogPacket(requestName))
+                                                    log.Info($"Request received: nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
+                                                InvokeRequestHandler(requestPacketHandler, request);
+                                            }
+                                            else
+                                            {
+                                                if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
+                                                    log.Warn($"Request handler not found: name={System.Text.Json.JsonSerializer.Serialize(request.Name is { Length: > 128 } ? request.Name[..128] : request.Name)}, nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
+                                                // Unanswered requests hang the client's Call forever. Same Response-name rule and Code field as the
+                                                // pending-gate rejections above; 20000001 PlayerFunctionNotOpen ("Feature is not available yet") is a retail CodeText row.
+                                                // Only plausible RPC identifiers are echoed (the name is client-controlled and is logged).
+                                                if (request.Name is { Length: > 0 and <= 128 } unhandledName && unhandledName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                                                    SendResponse(
+                                                        (unhandledName.EndsWith("Request", StringComparison.Ordinal) ? unhandledName[..^7] : unhandledName) + "Response",
+                                                        MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 20000001 }), request.Id);
+                                            }
+                                            break;
+
+                                        case Packet.ContentType.Push:
+                                            Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content, Packet.InboundOptions);
+                                            if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
+                                            {
+                                                if (IsKnownClientPush(push.Name))
+                                                    log.Info($"Known client push received: nameLength={push.Name?.Length ?? 0}, contentBytes={push.Content?.Length ?? 0}");
+                                                else
+                                                    log.Warn($"Client push ignored: nameLength={push.Name?.Length ?? 0}, contentBytes={push.Content?.Length ?? 0}");
+                                            }
+                                            break;
+
+                                        case Packet.ContentType.Exception:
+                                            Packet.Exception exception = MessagePackSerializer.Deserialize<Packet.Exception>(packet.Content, Packet.InboundOptions);
+                                            log.Error($"Exception packet received: code={exception.Code}, id={exception.Id}");
+                                            break;
+
+                                        default:
+                                            log.Error($"Unknown packet received: type={(int)packet.Type}, contentBytes={packet.Content?.Length ?? 0}");
+                                            break;
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    log.Error($"Failed to invoke handler: type={(int)packet.Type}, contentBytes={packet.Content?.Length ?? 0}, error={ex.GetType().Name}");
+                                }
+                            }
+                            packets.Clear();
+                        }
+
+                    }
+                    catch (Exception)
+                    {
+                        break;
+                    }
                 }
             }
-
-            DisconnectProtocol();
-            await writer.CompleteAsync();
+            finally
+            {
+                if (msg is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(msg);
+                    msg = null;
+                }
+                idleTimeout.Dispose();
+                DisconnectProtocol();
+                ReleaseConnectionSlotIfHeld();
+                await writer.CompleteAsync();
+            }
         }
 
-        private void GrowReceiveBufferForPacket(ref byte[] buffer, int packetLen)
+        private void GrowReceiveBufferForPacket(ref byte[] buffer, int validBytes, int packetLen)
         {
             int requiredLength = checked(packetLen + sizeof(int));
             int newLength = buffer.Length;
@@ -399,7 +910,11 @@ namespace AscNet.GameServer
                 newLength = requiredLength;
 
             log.Debug($"Growing receive buffer from {buffer.Length} to {newLength} for packetLen={packetLen}");
-            Array.Resize(ref buffer, newLength);
+            byte[] grown = ArrayPool<byte>.Shared.Rent(newLength);
+            if (validBytes > 0)
+                Buffer.BlockCopy(buffer, 0, grown, 0, validBytes);
+            ArrayPool<byte>.Shared.Return(buffer);
+            buffer = grown;
         }
 
         public static bool IsKnownClientPush(string name)
@@ -442,7 +957,9 @@ namespace AscNet.GameServer
                 });
             }
             if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
-                log.Info($"{packet.Name}{(Common.Common.config.VerboseLevel >= VerboseLevel.Debug ? (", " + JsonConvert.SerializeObject(push)) : "")}");
+                log.Info(ShouldLogPacketJson()
+                    ? $"{packet.Name}, {JsonConvert.SerializeObject(push)}"
+                    : $"{packet.Name} ({packet.Content.Length}B)");
         }
 
         public void SendPush(string name, byte[] push)
@@ -465,7 +982,9 @@ namespace AscNet.GameServer
                 });
             }
             if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
-                log.Info($"{name}{(Common.Common.config.VerboseLevel >= VerboseLevel.Debug ? (", " + FormatMessagePackContent(push)) : "")}");
+                log.Info(ShouldLogPacketJson()
+                    ? $"{name}, {FormatMessagePackContent(push)}"
+                    : $"{name} ({push.Length}B)");
         }
 
         private static readonly object EquipmentPushProbeLock = new();
@@ -625,7 +1144,9 @@ namespace AscNet.GameServer
                 Content = MessagePackSerializer.Serialize(packet)
             });
             if (ShouldLogPacket(packet.Name))
-                log.Info($"{packet.Name}{(Common.Common.config.VerboseLevel >= VerboseLevel.Debug ? (", " + JsonConvert.SerializeObject(response)) : "")}");
+                log.Info(ShouldLogPacketJson()
+                    ? $"{packet.Name}, {JsonConvert.SerializeObject(response)}"
+                    : $"{packet.Name} ({packet.Content.Length}B)");
         }
 
         public void SendResponse(string name, byte[] responseContent, int clientSeq = 0)
@@ -644,7 +1165,9 @@ namespace AscNet.GameServer
                 Content = MessagePackSerializer.Serialize(packet)
             });
             if (ShouldLogPacket(name))
-                log.Info($"{name}{(Common.Common.config.VerboseLevel >= VerboseLevel.Debug ? (", " + FormatMessagePackContent(responseContent)) : "")}");
+                log.Info(ShouldLogPacketJson()
+                    ? $"{name}, {FormatMessagePackContent(responseContent)}"
+                    : $"{name} ({responseContent.Length}B)");
         }
 
         // Heartbeats (lobby, fight, guild dorm) arrive every few seconds for the whole session; they are only
@@ -653,6 +1176,10 @@ namespace AscNet.GameServer
             Common.Common.config.VerboseLevel > VerboseLevel.Silent
             && (Common.Common.config.VerboseLevel >= VerboseLevel.SuperDebug
                 || name is null || !name.Contains("Heartbeat", StringComparison.Ordinal));
+
+        private static bool ShouldLogPacketJson() =>
+            Common.Common.config.VerboseLevel >= VerboseLevel.SuperDebug
+            || IsTruthyEnv("ASCNET_LOG_PACKET_JSON");
 
         private void Send(Packet packet)
         {
@@ -721,16 +1248,54 @@ namespace AscNet.GameServer
                 log.Warn($"{id} disconnected");
                 _ = writer.CompleteAsync();
                 Server.Instance.Sessions.TryRemove(id, out _);
+                ReleaseConnectionSlotIfHeld();
+            }
+        }
+
+        internal static void SaveAllParallel(params Action?[] saves)
+        {
+            Action? first = null;
+            List<Task>? tasks = null;
+            foreach (Action? save in saves)
+            {
+                if (save is null)
+                    continue;
+                if (first is null)
+                {
+                    first = save;
+                    continue;
+                }
+                tasks ??= new List<Task>(saves.Length) { Task.Run(first) };
+                tasks.Add(Task.Run(save));
+            }
+
+            if (tasks is null)
+            {
+                first?.Invoke();
+                return;
+            }
+
+            Task whenAll = Task.WhenAll(tasks);
+            try
+            {
+                whenAll.GetAwaiter().GetResult();
+            }
+            catch
+            {
+                if (whenAll.Exception is { InnerExceptions.Count: > 1 } aggregate)
+                    ExceptionDispatchInfo.Capture(aggregate).Throw();
+                throw;
             }
         }
 
         public void Save()
         {
-            player?.Save();
-            character?.Save();
-            stage?.Save();
-            inventory?.Save();
-            
+            SaveAllParallel(
+                player is not null ? player.Save : null,
+                character is not null ? character.Save : null,
+                stage is not null ? stage.Save : null,
+                inventory is not null ? inventory.Save : null);
+
             log.Info($"Saving session state...");
         }
     }

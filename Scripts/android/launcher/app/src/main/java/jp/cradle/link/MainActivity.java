@@ -97,6 +97,11 @@ public final class MainActivity extends Activity {
     private boolean collectingClientLog;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
     private int selectedRegionIndex = 1;
+    private Spinner playerSelector;
+    private final List<String> playerNames = new ArrayList<>();
+    private String playerCurrent = "";
+    private boolean playerSynced;
+    private boolean playerSyncing;
     private boolean visible;
     private boolean probing;
     private long startDeadline;
@@ -171,6 +176,16 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         main.addView(regionSelector);
+        playerSelector = new Spinner(this);
+        playerSelector.setVisibility(View.GONE);
+        playerSelector.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (position < 0 || position >= playerNames.size() || playerNames.get(position).equals(playerCurrent)) return;
+                selectPlayer(playerNames.get(position));
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        main.addView(playerSelector);
         state = text("Checking…", 16);
         main.addView(state);
         updateNotice = text("", 14);
@@ -289,6 +304,12 @@ public final class MainActivity extends Activity {
         if (onlineServices != online) record("Services: " + online + "/" + SERVICE_PORTS.length + " online");
         onlineServices = online;
         int total = SERVICE_PORTS.length;
+        if (online != total) {
+            playerSynced = false;
+            playerSelector.setVisibility(View.GONE);
+        } else if (!playerSynced && !playerSyncing) {
+            syncPlayers();
+        }
         if (updatePhase == 1) {
             if (online == 0) { dispatchRuntimeUpdate(); return; }
             updatePhase = 2;
@@ -318,6 +339,57 @@ public final class MainActivity extends Activity {
         refreshServerButton();
         advancePlay();
         if (startDeadline != 0) ui.postDelayed(probe, PROBE_INTERVAL_MS);
+    }
+
+    /** Fills the account list from the running server and switches it to the account chosen earlier. */
+    private void syncPlayers() {
+        playerSyncing = true;
+        updateExecutor.execute(() -> {
+            List<String> names = new ArrayList<>();
+            String current = "";
+            String failure = null;
+            try {
+                PlayerAccounts.Listing listing = PlayerAccounts.list();
+                String wanted = PlayerAccounts.pending(listing, getSharedPreferences("play", MODE_PRIVATE).getString("user", null));
+                if (wanted != null) PlayerAccounts.select(wanted);
+                names = listing.users;
+                current = wanted != null ? wanted : listing.current;
+            } catch (java.io.IOException error) {
+                failure = String.valueOf(error.getMessage());
+            }
+            List<String> shown = names;
+            String active = current;
+            String problem = failure;
+            ui.post(() -> {
+                playerSyncing = false;
+                playerSynced = true;
+                if (problem != null) {
+                    record("Accounts unavailable: " + problem);
+                } else {
+                    playerNames.clear();
+                    playerNames.addAll(shown);
+                    playerCurrent = active;
+                    playerSelector.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, playerNames));
+                    int index = playerNames.indexOf(active);
+                    if (index >= 0) playerSelector.setSelection(index);
+                    playerSelector.setVisibility(playerNames.size() > 1 ? View.VISIBLE : View.GONE);
+                }
+                advancePlay();
+            });
+        });
+    }
+
+    private void selectPlayer(String username) {
+        playerCurrent = username;
+        getSharedPreferences("play", MODE_PRIVATE).edit().putString("user", username).apply();
+        updateExecutor.execute(() -> {
+            try {
+                PlayerAccounts.select(username);
+                ui.post(() -> record("Account: " + username));
+            } catch (java.io.IOException error) {
+                ui.post(() -> reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage())));
+            }
+        });
     }
 
     private void refreshServerButton() {
@@ -583,6 +655,7 @@ public final class MainActivity extends Activity {
         }
         if (playStep == 1) {
             if (onlineServices == SERVICE_PORTS.length) {
+                if (!playerSynced) return; // the chosen account must be in place before the game signs in
                 playStep = 2;
                 if (!GameProxyVpnService.isConnected()) {
                     prepareVpn();

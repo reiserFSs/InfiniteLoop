@@ -170,7 +170,8 @@ internal partial class Program
         void Prepare() => GuildAssert(GuildRpc(a, "GuildMemberDetailRequest", new Dictionary<string, object> { ["GuildId"] = 0 }).Value<int>("Code") == 0, "Impeachment lifecycle member reload failed");
         int[] items = config["GuildImpeachCostItem"].Split('|').Select(int.Parse).ToArray();
         int[] costs = config["GuildImpeachCostCount"].Split('|').Select(int.Parse).ToArray();
-        long[] Balances(long uid) => items.Select(item => Inventory.collection.Find(row => row.Uid == uid).Single().Items.Single(row => row.Id == item).Count).ToArray();
+        // Black Card (item 3) is pooled with item 2 and debited from the paid stack first.
+        long[] Balances(long uid) => items.Select(item => Inventory.collection.Find(row => row.Uid == uid).Single().Items.Where(row => Inventory.IsBlackCard(item) ? Inventory.IsBlackCard(row.Id) : row.Id == item).Sum(row => row.Count)).ToArray();
         var before = Balances(aId);
         Petition(leader, 20063120);
         Petition(a, 20063121);

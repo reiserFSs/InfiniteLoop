@@ -101,8 +101,8 @@ internal static partial class Program
         AssertEqual(0, Buy(10007, 5).Code, "previously expired seven-day package can be purchased");
         AssertEqual(0, Buy(2059, 5).Code, "second previously expired package can be purchased");
         AssertEqual(0, Buy(2074, 8).Code, "discounted coating item can be purchased");
-        AssertEqual(1820L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
-            "debits equal displayed 24 + 128 + discounted 28");
+        AssertEqual(1918L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
+            "debits equal displayed 24 + 30 + discounted 28");
         AssertEqual(20053005, Buy(2074, 8).Code, "purchase limit remains enforced");
         AssertEqual(7L, player.PurchaseDailyPasses[10007].EndDay - player.PurchaseDailyPasses[10007].StartDay,
             "removing sales deadline does not remove sign-in entitlement duration");
@@ -113,8 +113,8 @@ internal static partial class Program
                 - (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 25200) / 86400,
                 "configured ten-day term survives unlimited sales window");
         }
-        AssertEqual(1722L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
-            "daily-mail-only packs charge their configured 68 and 30");
+        AssertEqual(1752L, inventory.Items.Single(item => item.Id == Inventory.HongKa).Count,
+            "daily-mail-only packs charge their configured 98 and 68");
         JToken firstBonus = List(3).Single(row => row.Value<uint>("Id") == 101)["FirstRewardGoods"]!;
         AssertEqual(true, firstBonus.Type == JTokenType.Object, "unconsumed first-purchase bonus is advertised");
         PurchaseResponse firstExchange = Buy(101, 3);

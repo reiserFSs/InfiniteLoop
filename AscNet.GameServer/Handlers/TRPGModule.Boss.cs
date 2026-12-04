@@ -80,6 +80,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGBossDetailRequest")]
         public static void TRPGBossDetailRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGBossDetailResponse response = new();
             if (!BossOpen) response.Code = BossNotInOpenTime;
             else
@@ -93,6 +94,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGBossPhasesRewardRequest")]
         public static void TRPGBossPhasesRewardRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGBossPhasesRewardRequest request = packet.Deserialize<TRPGBossPhasesRewardRequest>();
             TrpgShopBossState state = session.player.TrpgShopBoss;
             TRPGBossPhasesRewardTable? phase = TableReaderV2.Parse<TRPGBossPhasesRewardTable>().Find(x => x.Id == request.Id);
@@ -123,6 +125,7 @@ namespace AscNet.GameServer.Handlers
         internal static int ValidateBossPreFight(Session session, uint stageId)
         {
             if (!IsBossStage(stageId)) return 0;
+            ReconcileDailyReset(session);
             if (!BossOpen) return BossNotInOpenTime;
             return BossChallengeCount(session.player.TrpgShopBoss) >= Boss.ChallengeCount ? BossChallengeCountNotEnough : 0;
         }

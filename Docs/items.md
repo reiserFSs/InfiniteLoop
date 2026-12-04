@@ -43,7 +43,7 @@ Main Story collectible rewards are not bag items. For example, **13019636 — St
 
 Commandant level is `/level`. Item 7 is the Squad EXP counter, and `/item` does not apply it.
 
-Guild contribution (38), Command Bureau EXP (40), Beacon Amplifier Points (46), and Cooperation Merit (62723) live on the guild record. `/item` does not fund those.
+Guild contribution (38), Command Bureau EXP (40), Beacon Amplifier Points (46), and Cooperation Merit (62723) live on the guild record, so `/item` does not fund them. `/guild add|set <contribution|exp|beacon|merit> <amount>` does, through the guild module's own grant path and pushes: contribution (38) also credits the caller's member totals, Cooperation Merit is capped at `GuildShopCoinLimit` (Config.tsv), the others only by the int range. `/guild level <n|max>` raises the guild level by granting the authored Build cost (`GuildLevel.tsv`) and running the real level-up, so talent points, capacity, portraits and the max-level Build conversion follow the tables. These values are guild-wide: every member sees the change. United Achievement Points (39) is the guild coin on the player and stays `/item add 39`.
 
 ## Draw tickets
 
@@ -218,6 +218,9 @@ The server opens fixed gifts (subtype 1 or 5) and choice packs (subtype 3). A ch
 | 40905–40908, 40914–40916, 40918–40925 | Assessment Manual Shard Choice | One inver-shard from that pack's reward. Refuses with 20012005 when that shard is already at its cap |
 | 400026 | S-Rank Inver-Shard Pack | Six of one S-rank inver-shard from reward 5000232. Same cap refusal as the assessment manuals |
 | 94033 | Construct Research Surprise Fortune Bag | Event Construct R&D Tickets (50005). 10%×250, 15%×225, 20%×200, 25%×175, 30%×150, from `ConstructResearchFortuneBagPolicy.tsv` keyed on this item. Not Reward 1011 |
+| 400031, 400060 | Flaming Egg | 30,000 Cogs (1) plus equal chance of 5, 10, or 15 Event Construct R&D Tickets (50005), from `EasterEggPolicy.tsv`. Not Rewards 370000011/370000030 |
+| 400032, 400061 | Cobalt Egg | 30,000 Cogs (1) plus equal chance of 5, 10, or 15 Target Weapon R&D Tickets (50003), from `EasterEggPolicy.tsv`. Not Rewards 370000012/370000031 |
+| 400033, 400062 | Green Egg | 30,000 Cogs (1) plus equal chance of 10 Target Weapon R&D Tickets (50003) or 10 Event Construct R&D Tickets (50005), from `EasterEggPolicy.tsv`. Not Rewards 370000013/370000032 |
 | 40691 | Normal Gift Box | One random normal affection gift, equal chance: 40681 Best-Seller or 40682 Vinyl Record. Not Reward 1003 |
 | 40692 | Fine Gift Box | One random fine affection gift, equal chance: 40683 Ration Chocolate or 40684 1 Day Tour Tickets x2. Not Reward 1004 |
 | 40693 | Precious Gift Box | One random precious affection gift, equal chance among the character favorites below (40601–40646 on this patch). Each new construct adds their own gift; update this row and the Gifts table. Not Reward 1005. Quality 6 gifts 40800–40811 are not in this box |
@@ -243,7 +246,6 @@ These packs stay closed. Subtype 2 names a drop group, and those drop tables are
 | 91006 | 6★ Memory Box | Reward 9106 is absent |
 | 92000 | 2-4★ Weapon Box | Reward 9200 is absent |
 | 93000 | 5★ Weapon Box | Reward 9300 is absent |
-| 400031–400033, 400060–400062 | Flaming, Cobalt, and Green Eggs | Rewards 370000011–370000013 and 370000030–370000032 are absent. Each description grants 30,000 Cogs plus an Event Construct R&D Ticket count of 5, 10, or 15, and gives no weights |
 | 1050–1052 | New Year Present Test 1–3 | Subtype 4, params `4 1`. The red-envelope drop tables are absent |
 
 ## Gifts

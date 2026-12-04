@@ -1,4 +1,7 @@
-﻿using System.Text;
+﻿using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net;
+using System.Text;
 using AscNet.Common.Database;
 using AscNet.Common.Util;
 using AscNet.SDKServer.Models;
@@ -10,10 +13,23 @@ namespace AscNet.SDKServer.Controllers
     public class AccountController : IRegisterable
     {
         private const string GateFallbackUsernameEnv = "ASCNET_GATE_FALLBACK_USERNAME";
+        // Set by the Android launcher's setup.sh for on-device runs. A reverse proxy in front of a hosted server also
+        // connects from loopback, so loopback alone must never unlock the account endpoints below.
+        private const string AndroidLocalModeEnv = "ASCNET_ANDROID_LOCAL_MODE";
+        // The account an Android gate login maps to; set from the launcher, so it lasts until the server stops.
+        private static volatile string? androidPlayUser;
+        private const string AuthRateLimitPerMinEnv = "ASCNET_AUTH_RATE_LIMIT_PER_MIN";
+        private const string RateLimitLoopbackEnv = "ASCNET_RATE_LIMIT_LOOPBACK";
+        private const int DefaultAuthRateLimitPerMin = 20;
+        private static readonly AuthRateLimiter RateLimiter = new();
+
         public static void Register(WebApplication app)
         {
             app.MapPost("/api/AscNet/register", async (HttpContext ctx) =>
             {
+                if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
+                    return rateLimitedBody!;
+
                 AuthRequest? req = await ReadAuthRequest(ctx);
 
                 if (req is null)
@@ -43,6 +59,9 @@ namespace AscNet.SDKServer.Controllers
 
             app.MapPost("/api/AscNet/login", async (HttpContext ctx) =>
             {
+                if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
+                    return rateLimitedBody!;
+
                 AuthRequest? req = await ReadAuthRequest(ctx);
 
                 if (req is null)
@@ -70,6 +89,9 @@ namespace AscNet.SDKServer.Controllers
 
             app.MapPost("/api/AscNet/verify", async (HttpContext ctx) =>
             {
+                if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
+                    return rateLimitedBody!;
+
                 AuthRequest? req = await ReadAuthRequest(ctx, verify: true);
 
                 if (req is null)
@@ -97,12 +119,15 @@ namespace AscNet.SDKServer.Controllers
 
             string HandleGateLogin(HttpContext ctx, [FromQuery] int loginType, [FromQuery] int userId, [FromQuery] string token, [FromQuery] string? clientIp, [FromQuery] string? region)
             {
+                if (!TryCheckAuthRateLimit(ctx, out string? rateLimitedBody))
+                    return rateLimitedBody!;
+
                 try
                 {
                     Account? account = Account.FromToken(token);
 
                     bool androidGate = ClientRegions.IsAndroidGatePath(ctx.Request.Path.Value);
-                    if (account is null && ctx.Request.Path != "/api/Login/Login-cn"
+                    if (account is null && ClientRegions.FromGatePath(ctx.Request.Path.Value) != "cn"
                         && !string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase))
                         account = GateFallbackAccount(userId, androidGate);
 
@@ -135,10 +160,33 @@ namespace AscNet.SDKServer.Controllers
                 app.MapGet($"/api/Login/Login-{gateRegion}", HandleGateLogin);
             foreach (string gateRegion in ClientRegions.AndroidGateRegions)
                 app.MapGet($"/api/Login/Login-{gateRegion}-android", HandleGateLogin);
+
+            // For the Android launcher on the same phone: plain text, the current account on the first line, then every account.
+            app.MapGet("/api/AscNet/android/players", (HttpContext ctx) =>
+            {
+                if (!AndroidLocalMode) return Results.NotFound();
+                if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                List<string> users = Account.Usernames();
+                string current = androidPlayUser ?? Environment.GetEnvironmentVariable(GateFallbackUsernameEnv) ?? "";
+                return Results.Text(string.Join('\n', users.Prepend(current)) + "\n");
+            });
+            app.MapPost("/api/AscNet/android/player", (HttpContext ctx, [FromQuery] string username) =>
+            {
+                if (!AndroidLocalMode) return Results.NotFound();
+                if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (Account.FromUsername(username) is null) return Results.NotFound();
+                androidPlayUser = username;
+                return Results.Ok();
+            });
         }
 
+        private static bool AndroidLocalMode => Environment.GetEnvironmentVariable(AndroidLocalModeEnv) == "1";
+
+        private static bool IsLoopback(HttpContext ctx) =>
+            ctx.Connection.RemoteIpAddress is { } address && System.Net.IPAddress.IsLoopback(address);
+
         // Engineering limit, not a retail protocol constant: the runner sends only username/password,
-        // and AuthRequest adds only a token (generated as a 36-character GUID). 16 KiB leaves ample
+        // and AuthRequest adds only a token (generated as a 64-character hex string). 16 KiB leaves ample
         // room for escaped/unicode credentials while bounding both known-length and chunked input.
         private const int MaxAuthBodyBytes = 16 * 1024;
 
@@ -218,6 +266,9 @@ namespace AscNet.SDKServer.Controllers
 
         private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
+            if (androidGate && AndroidLocalMode && androidPlayUser is { } chosen && Account.FromUsername(chosen) is { } picked)
+                return picked;
+
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);
             if (string.IsNullOrWhiteSpace(fallbackUsername))
                 return null;
@@ -238,6 +289,143 @@ namespace AscNet.SDKServer.Controllers
             catch (ArgumentException)
             {
                 return Account.FromUsername(username);
+            }
+        }
+
+        private static bool TryCheckAuthRateLimit(HttpContext ctx, out string? rateLimitedBody)
+        {
+            if (RateLimiter.TryAcquire(ctx))
+            {
+                rateLimitedBody = null;
+                return true;
+            }
+
+            ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            ctx.Response.Headers.RetryAfter = "60";
+            ctx.Response.ContentType = "application/json; charset=utf-8";
+            rateLimitedBody = JsonConvert.SerializeObject(new
+            {
+                code = -1,
+                msg = "Too many requests"
+            });
+            return false;
+        }
+
+        internal static void ResetRateLimiter() => RateLimiter.Reset();
+
+        private sealed class AuthRateLimiter
+        {
+            private const long WindowMs = 60_000;
+            private const long PruneIntervalMs = 60_000;
+            private const int PruneCountThreshold = 10_000;
+            private const int MaxTrackedBuckets = 65_536;
+
+            private readonly ConcurrentDictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
+            private long _lastPruneTick = Environment.TickCount64;
+            private int _pruning;
+
+            public bool TryAcquire(HttpContext ctx)
+            {
+                IPAddress? remoteIp = ctx.Connection.RemoteIpAddress;
+                if (remoteIp is not null && remoteIp.IsIPv4MappedToIPv6)
+                    remoteIp = remoteIp.MapToIPv4();
+
+                bool isLoopback = remoteIp is null || IPAddress.IsLoopback(remoteIp);
+                if (isLoopback && !ShouldRateLimitLoopback())
+                    return true;
+
+                int limit = AuthRateLimitPerMinute();
+                string key = remoteIp?.ToString() ?? "loopback";
+                long now = Environment.TickCount64;
+
+                MaybePrune(now);
+
+                if (!_buckets.TryGetValue(key, out Bucket? bucket))
+                {
+                    if (_buckets.Count >= MaxTrackedBuckets)
+                    {
+                        Prune(now);
+                        if (_buckets.Count >= MaxTrackedBuckets)
+                            return false;
+                    }
+
+                    bucket = _buckets.GetOrAdd(key, static (_, tick) => new Bucket(tick), now);
+                }
+
+                lock (bucket)
+                {
+                    long cutoff = now - WindowMs;
+                    while (bucket.Timestamps.Count > 0 && bucket.Timestamps.Peek() <= cutoff)
+                        bucket.Timestamps.Dequeue();
+
+                    bucket.LastSeenTick = now;
+                    if (bucket.Timestamps.Count >= limit)
+                        return false;
+
+                    bucket.Timestamps.Enqueue(now);
+                    return true;
+                }
+            }
+
+            public void Reset()
+            {
+                _buckets.Clear();
+                Volatile.Write(ref _lastPruneTick, Environment.TickCount64);
+            }
+
+            private void MaybePrune(long now)
+            {
+                long lastPrune = Volatile.Read(ref _lastPruneTick);
+                if (now - lastPrune < PruneIntervalMs && _buckets.Count < PruneCountThreshold)
+                    return;
+
+                if (Interlocked.CompareExchange(ref _pruning, 1, 0) != 0)
+                    return;
+
+                try
+                {
+                    Prune(now);
+                }
+                finally
+                {
+                    Volatile.Write(ref _pruning, 0);
+                }
+            }
+
+            private void Prune(long now)
+            {
+                Volatile.Write(ref _lastPruneTick, now);
+                long cutoff = now - WindowMs;
+                foreach (KeyValuePair<string, Bucket> entry in _buckets)
+                {
+                    bool stale;
+                    lock (entry.Value)
+                        stale = entry.Value.LastSeenTick <= cutoff;
+
+                    if (stale)
+                        _buckets.TryRemove(entry);
+                }
+            }
+
+            private static int AuthRateLimitPerMinute()
+            {
+                string? raw = Environment.GetEnvironmentVariable(AuthRateLimitPerMinEnv);
+                if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int configured) && configured > 0)
+                    return configured;
+
+                return DefaultAuthRateLimitPerMin;
+            }
+
+            private static bool ShouldRateLimitLoopback()
+            {
+                string? raw = Environment.GetEnvironmentVariable(RateLimitLoopbackEnv);
+                return raw is "1" || string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase);
+            }
+
+            private sealed class Bucket(long createdTick)
+            {
+                public Queue<long> Timestamps { get; } = new();
+                public long LastSeenTick { get; set; } = createdTick;
             }
         }
     }

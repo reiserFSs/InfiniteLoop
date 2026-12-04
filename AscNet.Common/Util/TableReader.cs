@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
+using System.Text;
 
 namespace AscNet.Common.Util
 {
@@ -38,11 +39,160 @@ namespace AscNet.Common.Util
         abstract static string File { get; }
     }
 
+    public interface ITableRowParser<TSelf> : ITable where TSelf : ITableRowParser<TSelf>
+    {
+        abstract static int ResolveMember(string name, out bool isList);
+        abstract static TSelf ParseRow(ReadOnlySpan<char> line, ReadOnlySpan<int> colMap, TableStringPool stringPool);
+    }
+
+    public sealed class TableStringPool
+    {
+        private string?[]? _buckets;
+        private int _count;
+
+        public string Intern(ReadOnlySpan<char> value)
+        {
+            if (value.IsEmpty)
+                return string.Empty;
+
+            string?[] buckets = _buckets ??= new string?[256];
+            int mask = buckets.Length - 1;
+            int idx = string.GetHashCode(value) & mask;
+
+            while (true)
+            {
+                string? existing = buckets[idx];
+                if (existing is null)
+                {
+                    string created = value.ToString();
+                    buckets[idx] = created;
+                    if (++_count * 3 >= buckets.Length * 2)
+                        Resize();
+                    return created;
+                }
+
+                if (existing.AsSpan().SequenceEqual(value))
+                    return existing;
+
+                idx = (idx + 1) & mask;
+            }
+        }
+
+        private void Resize()
+        {
+            string?[] oldBuckets = _buckets!;
+            string?[] newBuckets = new string?[oldBuckets.Length * 2];
+            int mask = newBuckets.Length - 1;
+
+            for (int i = 0; i < oldBuckets.Length; i++)
+            {
+                string? entry = oldBuckets[i];
+                if (entry is null)
+                    continue;
+
+                int idx = string.GetHashCode(entry.AsSpan()) & mask;
+                while (newBuckets[idx] is not null)
+                    idx = (idx + 1) & mask;
+                newBuckets[idx] = entry;
+            }
+
+            _buckets = newBuckets;
+        }
+    }
+
     public static class TableReaderV2
     {
+        public static readonly List<int> EmptyIntList = new(0);
+        public static readonly List<double> EmptyDoubleList = new(0);
+        public static readonly List<string> EmptyStringList = new(0);
+
+        private delegate int ResolveMemberDelegate(string name, out bool isList);
+        private delegate T ParseRowDelegate<out T>(ReadOnlySpan<char> line, ReadOnlySpan<int> colMap, TableStringPool stringPool);
+
+        private static class ParserCache<T> where T : ITable
+        {
+            public static readonly ResolveMemberDelegate? ResolveMember;
+            public static readonly ParseRowDelegate<T>? ParseRow;
+
+            static ParserCache()
+            {
+                Type targetInterface = typeof(ITableRowParser<>).MakeGenericType(typeof(T));
+                if (targetInterface.IsAssignableFrom(typeof(T)))
+                {
+                    MethodInfo factory = typeof(TableReaderV2)
+                        .GetMethod(nameof(CreateGeneratedDelegates), BindingFlags.Static | BindingFlags.NonPublic)!
+                        .MakeGenericMethod(typeof(T));
+                    var delegates = ((ResolveMemberDelegate, ParseRowDelegate<T>))factory.Invoke(null, null)!;
+                    ResolveMember = delegates.Item1;
+                    ParseRow = delegates.Item2;
+                }
+            }
+        }
+
+        private static (ResolveMemberDelegate, ParseRowDelegate<T>) CreateGeneratedDelegates<T>()
+            where T : ITableRowParser<T>
+        {
+            return (T.ResolveMember, T.ParseRow);
+        }
+
+        public static void AddIntCell(ref List<int>? list, ref int pendingEmpty, ReadOnlySpan<char> cell)
+        {
+            if (cell.IsEmpty)
+            {
+                pendingEmpty++;
+                return;
+            }
+
+            int value = int.Parse(cell, NumberStyles.Integer, CultureInfo.InvariantCulture);
+            list ??= new List<int>(pendingEmpty + 1);
+            while (pendingEmpty > 0)
+            {
+                list.Add(0);
+                pendingEmpty--;
+            }
+            list.Add(value);
+        }
+
+        public static void AddDoubleCell(ref List<double>? list, ref int pendingEmpty, ReadOnlySpan<char> cell)
+        {
+            if (cell.IsEmpty)
+            {
+                pendingEmpty++;
+                return;
+            }
+
+            double value = double.Parse(cell, NumberStyles.Float, CultureInfo.InvariantCulture);
+            list ??= new List<double>(pendingEmpty + 1);
+            while (pendingEmpty > 0)
+            {
+                list.Add(0d);
+                pendingEmpty--;
+            }
+            list.Add(value);
+        }
+
+        public static void AddStringCell(ref List<string>? list, ref int pendingEmpty, ReadOnlySpan<char> cell, TableStringPool stringPool)
+        {
+            if (cell.IsEmpty)
+            {
+                pendingEmpty++;
+                return;
+            }
+
+            string value = stringPool.Intern(cell);
+            list ??= new List<string>(pendingEmpty + 1);
+            while (pendingEmpty > 0)
+            {
+                list.Add(string.Empty);
+                pendingEmpty--;
+            }
+            list.Add(value);
+        }
         private static readonly ConcurrentDictionary<Type, object> cache = new();
-        // ponytail: global cold-load gate; use per-table gates if concurrent cold loads become a throughput bottleneck.
-        private static readonly object coldLoadGate = new();
+        private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> indexCache = new();
+        private static readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> lookupCache = new();
+        private static readonly ConcurrentDictionary<Type, object> coldLoadGates = new();
+        private static readonly ReaderWriterLockSlim cacheResetLock = new();
         private static readonly Logger c = new(typeof(TableReaderV2), nameof(TableReaderV2), LogLevel.DEBUG, LogLevel.DEBUG);
 
         public static List<T> Parse<T>() where T : ITable
@@ -50,27 +200,108 @@ namespace AscNet.Common.Util
             if (cache.TryGetValue(typeof(T), out object? cached))
                 return (List<T>)cached;
 
-            lock (coldLoadGate)
+            cacheResetLock.EnterReadLock();
+            try
             {
                 if (cache.TryGetValue(typeof(T), out cached))
                     return (List<T>)cached;
 
-                List<T> result = new();
-
-                try
+                object gate = coldLoadGates.GetOrAdd(typeof(T), static _ => new object());
+                lock (gate)
                 {
-                    string path = JsonSnapshot.ResolvePath(T.File);
-                    ReadRows(path, result);
-                    c.Debug($"{typeof(T).Name} Loaded From {path}");
+                    if (cache.TryGetValue(typeof(T), out cached))
+                        return (List<T>)cached;
 
-                    cache.TryAdd(typeof(T), result);
+                    List<T> result = new();
+                    string? path = null;
+
+                    try
+                    {
+                        path = JsonSnapshot.ResolvePath(T.File);
+                        ReadRows(path, result);
+                        c.Debug($"{typeof(T).Name} Loaded From {path}");
+
+                        cache.TryAdd(typeof(T), result);
+                    }
+                    catch (Exception ex)
+                    {
+                        c.Error($"Failed to load {typeof(T).Name} from '{path ?? T.File}': {ex.GetType().Name}: {ex.Message}");
+                    }
+
+                    return result;
                 }
-                catch (Exception ex)
+            }
+            finally
+            {
+                cacheResetLock.ExitReadLock();
+            }
+        }
+
+        public static IReadOnlyDictionary<TKey, T> GetOrBuildIndex<T, TKey>(
+            string indexName,
+            Func<T, TKey> keySelector)
+            where T : ITable
+            where TKey : notnull
+        {
+            var cacheKey = (typeof(T), indexName, typeof(TKey));
+            if (indexCache.TryGetValue(cacheKey, out object? cached))
+                return (IReadOnlyDictionary<TKey, T>)cached;
+
+            List<T> rows = Parse<T>();
+            Dictionary<TKey, T> index = new(rows.Count);
+            foreach (T row in rows)
+                index.TryAdd(keySelector(row), row);
+
+            return cache.ContainsKey(typeof(T))
+                ? (IReadOnlyDictionary<TKey, T>)indexCache.GetOrAdd(cacheKey, index)
+                : index;
+        }
+
+        public static IReadOnlyDictionary<TKey, IReadOnlyList<T>> GetOrBuildLookup<T, TKey>(
+            string indexName,
+            Func<T, TKey> keySelector)
+            where T : ITable
+            where TKey : notnull
+        {
+            var cacheKey = (typeof(T), indexName, typeof(TKey));
+            if (lookupCache.TryGetValue(cacheKey, out object? cached))
+                return (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)cached;
+
+            List<T> rows = Parse<T>();
+            Dictionary<TKey, List<T>> grouped = new();
+            foreach (T row in rows)
+            {
+                TKey key = keySelector(row);
+                if (!grouped.TryGetValue(key, out List<T>? list))
                 {
-                    c.Error($"An error occurred: {ex.Message}");
+                    list = new List<T>();
+                    grouped[key] = list;
                 }
+                list.Add(row);
+            }
 
-                return result;
+            Dictionary<TKey, IReadOnlyList<T>> lookup = new(grouped.Count);
+            foreach (KeyValuePair<TKey, List<T>> pair in grouped)
+                lookup[pair.Key] = pair.Value;
+
+            return cache.ContainsKey(typeof(T))
+                ? (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)lookupCache.GetOrAdd(cacheKey, lookup)
+                : lookup;
+        }
+
+        public static void ClearCache()
+        {
+            cacheResetLock.EnterWriteLock();
+            try
+            {
+                cache.Clear();
+                regionCache.Clear();
+                indexCache.Clear();
+                lookupCache.Clear();
+            }
+            finally
+            {
+                cacheResetLock.ExitWriteLock();
             }
         }
 
@@ -84,23 +315,74 @@ namespace AscNet.Common.Util
         {
             if (string.IsNullOrEmpty(region))
                 return Parse<T>();
+            if (regionCache.TryGetValue((typeof(T), region), out object? cached))
+                return (List<T>)cached;
             string overlay = JsonSnapshot.ResolvePath(Path.Combine("regions", region, T.File));
             if (!File.Exists(overlay))
                 return Parse<T>();
-            return (List<T>)regionCache.GetOrAdd((typeof(T), region), _ =>
+            cacheResetLock.EnterReadLock();
+            try
             {
-                List<T> rows = new();
-                ReadRows(overlay, rows);
-                c.Debug($"{typeof(T).Name} Loaded From {overlay}");
-                return rows;
-            });
+                return (List<T>)regionCache.GetOrAdd((typeof(T), region), _ =>
+                {
+                    List<T> rows = new();
+                    ReadRows(overlay, rows);
+                    c.Debug($"{typeof(T).Name} Loaded From {overlay}");
+                    return rows;
+                });
+            }
+            finally
+            {
+                cacheResetLock.ExitReadLock();
+            }
         }
 
         private static void ReadRows<T>(string path, List<T> result) where T : ITable
         {
-            using var reader = new StreamReader(path);
-            // Read the header line to get column names
-            string headerLine = reader.ReadLine()!;
+            using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384);
+            string? headerLine = reader.ReadLine();
+            if (headerLine is null)
+                throw new InvalidDataException("Table header line is missing.");
+
+            TableStringPool stringPool = new();
+
+            if (ParserCache<T>.ParseRow is { } parseRow)
+            {
+                int[] colMap = BuildColumnMap(headerLine, ParserCache<T>.ResolveMember!);
+                while (reader.ReadLine() is { Length: > 0 } dataLine)
+                    result.Add(parseRow(dataLine.AsSpan(), colMap, stringPool));
+                return;
+            }
+
+            ReadRowsReflection(headerLine, reader, result, stringPool);
+        }
+
+        private static int[] BuildColumnMap(string headerLine, ResolveMemberDelegate resolveMember)
+        {
+            string[] columnNames = headerLine.Split('\t');
+            int[] colMap = new int[columnNames.Length];
+            HashSet<int>? seenScalars = null;
+
+            for (int i = 0; i < columnNames.Length; i++)
+            {
+                string head = columnNames[i];
+                int bracketIdx = head.IndexOf('[');
+                string name = bracketIdx >= 0 ? head[..bracketIdx] : head;
+                int member = resolveMember(name, out bool isList);
+                if (member >= 0 && !isList)
+                {
+                    seenScalars ??= new HashSet<int>();
+                    if (!seenScalars.Add(member))
+                        member = -1;
+                }
+                colMap[i] = member;
+            }
+
+            return colMap;
+        }
+
+        private static void ReadRowsReflection<T>(string headerLine, StreamReader reader, List<T> result, TableStringPool stringPool) where T : ITable
+        {
             string[] columnNames = headerLine.Split('\t');
             var properties = columnNames
                 .Select((columnName, index) => (Property: typeof(T).GetProperty(columnName.Split('[').First()), Index: index))
@@ -109,21 +391,15 @@ namespace AscNet.Common.Util
                 .Select(group => (Property: group.Key, Columns: group.Select(column => column.Index).ToArray()))
                 .ToArray();
 
-            // Read data lines and parse them into objects
-            while (!reader.EndOfStream)
+            while (reader.ReadLine() is { Length: > 0 } dataLine)
             {
-                string dataLine = reader.ReadLine()!;
-                if (string.IsNullOrEmpty(dataLine))
-                    break;
-
                 string[] values = dataLine.Split('\t');
-
-                T obj = MapToObject<T>(properties, values);
+                T obj = MapToObject<T>(properties, values, stringPool);
                 result.Add(obj);
             }
         }
 
-        static T MapToObject<T>((PropertyInfo Property, int[] Columns)[] properties, string[] values) where T : ITable
+        static T MapToObject<T>((PropertyInfo Property, int[] Columns)[] properties, string[] values, TableStringPool stringPool) where T : ITable
         {
             T obj = Activator.CreateInstance<T>();
 
@@ -138,6 +414,16 @@ namespace AscNet.Common.Util
                         int last = columns.Length - 1;
                         while (last >= 0 && (columns[last] >= values.Length || string.IsNullOrEmpty(values[columns[last]])))
                             last--;
+                        if (last < 0)
+                        {
+                            object empty = prop.PropertyType == typeof(List<int>)
+                                ? EmptyIntList
+                                : prop.PropertyType == typeof(List<double>)
+                                    ? EmptyDoubleList
+                                    : EmptyStringList;
+                            prop.SetValue(obj, empty);
+                            continue;
+                        }
                         IList list = (IList)Activator.CreateInstance(prop.PropertyType)!;
                         for (int column = 0; column <= last; column++)
                         {
@@ -147,7 +433,7 @@ namespace AscNet.Common.Util
                             else if (list is List<double> numbers)
                                 numbers.Add(string.IsNullOrEmpty(value) ? 0 : double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture));
                             else
-                                list.Add(value);
+                                list.Add(string.IsNullOrEmpty(value) ? string.Empty : stringPool.Intern(value.AsSpan()));
                         }
                         prop.SetValue(obj, list);
                     }
@@ -167,7 +453,8 @@ namespace AscNet.Common.Util
                     }
                     else
                     {
-                        prop.SetValue(obj, values[i]);
+                        string value = values[i];
+                        prop.SetValue(obj, string.IsNullOrEmpty(value) ? string.Empty : stringPool.Intern(value.AsSpan()));
                     }
                 }
             }

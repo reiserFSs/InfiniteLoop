@@ -158,6 +158,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGEnterMazeRequest")]
         public static void TRPGEnterMazeRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGEnterMazeRequest request = packet.Deserialize<TRPGEnterMazeRequest>();
             TRPGEnterMazeResponse response = new();
             if (!TrpgMaze.Mazes.ContainsKey(request.MazeId)) response.Code = TrpgMaze.MazeIdNotExist;
@@ -173,6 +174,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGMazeSelectCardRequest")]
         public static void TRPGMazeSelectCardRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGMazeSelectCardRequest request = packet.Deserialize<TRPGMazeSelectCardRequest>();
             (int code, TRPGMazeCardResult? result) = TrpgMaze.Select(session, request.SelectPos);
             session.SendResponse(new TRPGMazeSelectCardResponse { Code = code, Result = result ?? new() }, packet.Id);

@@ -9,8 +9,8 @@ from pathlib import Path
 class ReleasePackagingTest(unittest.TestCase):
     def test_android_release_version_is_incremented(self):
         gradle = (Path(__file__).resolve().parents[1] / 'launcher/app/build.gradle.kts').read_text(encoding='utf-8')
-        self.assertIn('versionCode = 6', gradle)
-        self.assertIn('versionName = "0.4.2"', gradle)
+        self.assertIn('versionCode = 7', gradle)
+        self.assertIn('versionName = "1.0.0"', gradle)
 
     def test_runtime_cache_is_excluded_from_archive_and_manifest(self):
         script = Path(__file__).resolve().parents[1] / 'pack.ps1'
@@ -58,6 +58,23 @@ class ReleasePackagingTest(unittest.TestCase):
             self.assertNotIn('__pycache__', manifest)
             self.assertNotIn('.pyc', manifest)
             self.assertNotIn('.pyo', manifest)
+
+    def test_prebuilt_binaries_are_built_or_fetched_not_committed(self):
+        android = Path(__file__).resolve().parents[1]
+        pack = (android / 'pack.ps1').read_text(encoding='utf-8')
+        workflow = (android.parents[1] / '.github/workflows/android-release.yml').read_text(encoding='utf-8')
+        lock = (android / 'runtime/requirements.lock').read_text(encoding='utf-8')
+        self.assertIn('@UNITYPY_SHA256@', lock)
+        self.assertIn('@UNITYPY_SHA256@', pack)
+        self.assertIn('6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f', pack)
+        self.assertIn('1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28', pack)
+        for text in ('runs-on: ubuntu-24.04-arm', 'aarch64-unknown-linux-musl', '--no-binary UnityPy',
+                     'needs: arm-runtime', 'name: android-runtime'):
+            self.assertIn(text, workflow)
+        tracked = subprocess.run(['git', 'ls-files', 'Scripts/android/runtime'], cwd=android.parents[1],
+                                 capture_output=True, text=True, encoding='utf-8').stdout
+        for name in ('moddetect-aarch64', 'rish_shizuku.dex', '.whl'):
+            self.assertNotIn(name, tracked)
 
     def test_missing_signing_configuration_fails_before_build(self):
         script = Path(__file__).resolve().parents[1] / 'pack.ps1'

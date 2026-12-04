@@ -39,7 +39,46 @@ env:
   ORG_GRADLE_PROJECT_updateRepository: ${{ github.repository }}
 
 jobs:
+  # The two native pieces of the on-device runtime are built here, not committed: the detector as a static musl binary (it
+  # also runs under Android's shell) and UnityPy's extension for CPython 3.12 on Linux ARM64, which PyPI does not ship.
+  # Termux's Ubuntu 24.04 guest has the same glibc as this runner image.
+  arm-runtime:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the mod detector
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add aarch64-unknown-linux-musl
+          cargo build --release --locked --manifest-path Scripts/android/moddetect/Cargo.toml --target aarch64-unknown-linux-musl
+          mkdir -p runtime
+          cp Scripts/android/moddetect/target/aarch64-unknown-linux-musl/release/ascnet-moddetect runtime/moddetect-aarch64
+          # Static: no dynamic loader, so it runs wherever the phone's kernel does.
+          ! readelf -l runtime/moddetect-aarch64 | grep -q INTERP
+
+      - name: Build the UnityPy wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip setuptools wheel
+          mkdir -p runtime/wheels
+          python -m pip wheel --no-deps --no-binary UnityPy "UnityPy==1.25.2" -w runtime/wheels
+          test -s runtime/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-runtime
+          path: runtime
+          if-no-files-found: error
+
   release:
+    needs: arm-runtime
     # pack.ps1 finds apksigner.bat, so it needs a Windows runner.
     runs-on: windows-latest
     permissions:
@@ -71,6 +110,11 @@ jobs:
           if gh release view "android-v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "release android-v$VERSION already exists"; exit 1
           fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-runtime
+          path: Scripts/android/runtime
 
       - uses: actions/setup-java@v5
         with:

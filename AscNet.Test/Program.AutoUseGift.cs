@@ -554,11 +554,10 @@ internal static partial class Program
             AssertEqual(true, h.Session.player.PendingItemUse is null, "Matching coating stack retry clears pending");
         }
 
-        // Reasons these packs stay closed are in Docs/closed.md. The affection gift boxes are open above.
+        // Reasons these packs stay closed are in Docs/closed.md. The affection gift boxes (above) and Easter eggs (400031-400033, 400060-400062) are open via policy.
         int[] closedPacks =
         [
-            1050, 1051, 1052, 93000, 92000, 91006, 91000, 90101, 90110, 90107, 90108, 90104,
-            400031, 400032, 400033, 400060, 400061, 400062, 60003
+            1050, 1051, 1052, 93000, 92000, 91006, 91000, 90101, 90110, 90107, 90108, 90104, 60003
         ];
         using (MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(
             out _, out _, out _))

@@ -87,7 +87,7 @@ namespace AscNet.GameServer.Handlers
             ExamineUseItemAttributeError = 20104051, ExamineCharacterNoScore = 20104052, FuncExamineNotFinish = 20104013;
         // XTRPGConfigs.TRPGExamineActionType: 1-3 roll Combat/Perception/Arithmetic, 4 spends an item. ItemEffect 3 = AddExamineAttribute.
         private const int ActionConsumeItem = 4, ItemEffectAddExamineAttribute = 3, DefaultEffectItemId = -1;
-        private const int PunishDeBuff = 2, PunishLoseItem = 3, PunishGoToOrigin = 4;
+        private const int PunishFight = 1, PunishDeBuff = 2, PunishLoseItem = 3, PunishGoToOrigin = 4;
         private const int TalentExamineReward = 3, TalentPunishReduce = 5;
 
         private static List<TRPGExamineTable> Examines => TableReaderV2.Parse<TRPGExamineTable>();
@@ -100,6 +100,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGExamineRequest")]
         public static void TRPGExamineRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGExamineRequest request = packet.Deserialize<TRPGExamineRequest>();
             TRPGExamineResponse response = new();
             TrpgState state = session.player.Trpg;
@@ -117,6 +118,8 @@ namespace AscNet.GameServer.Handlers
             else
             {
                 // AscNet rule: a new check replaces an unfinished one (the client starts fresh after a relog; the endurance is already spent).
+                state.PendingPunishStageId = 0;
+                state.PendingPunishExamineId = 0;
                 state.Examine = new TrpgExamineState
                 {
                     ExamineId = examine.Id,
@@ -273,7 +276,16 @@ namespace AscNet.GameServer.Handlers
             TRPGExaminePunishTable? punish = TableReaderV2.Parse<TRPGExaminePunishTable>().Find(x => x.Id == punishId);
             if (punish is null) return 0;
 
-            if (punish.Type == PunishDeBuff)
+            if (punish.Type == PunishFight)
+            {
+                int stageId = punish.Params.FirstOrDefault();
+                if (stageId > 0)
+                {
+                    session.player.Trpg.PendingPunishStageId = stageId;
+                    session.player.Trpg.PendingPunishExamineId = examine.Id;
+                }
+            }
+            else if (punish.Type == PunishDeBuff)
             {
                 List<TRPGRoleTable> owned = TrpgTalents.OwnedRoles(session.player);
                 if (owned.Count > 0)
@@ -294,6 +306,21 @@ namespace AscNet.GameServer.Handlers
             }
             else if (punish.Type == PunishGoToOrigin) TrpgMaze.RestartCurrentLayer(session);
             return punishId;
+        }
+
+        /// <summary>AscNet policy: settles a pending TRPGExaminePunish Type 1 ambush fight; winning marks the examine passed and completes its pending maze card.</summary>
+        internal static void OnPunishFightSettled(Session session, int stageId, bool isWin)
+        {
+            TrpgState state = session.player.Trpg;
+            if (state.PendingPunishStageId == 0 || state.PendingPunishStageId != stageId) return;
+            int examineId = state.PendingPunishExamineId;
+            state.PendingPunishStageId = 0;
+            state.PendingPunishExamineId = 0;
+            if (isWin && examineId > 0 && !state.ExaminesPassed.Contains(examineId))
+                state.ExaminesPassed.Add(examineId);
+            session.player.SaveChecked();
+            if (examineId > 0)
+                TrpgMaze.OnExamineFinished(session, examineId, isWin);
         }
     }
 }

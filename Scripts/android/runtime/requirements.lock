@@ -46,7 +46,7 @@ sortedcontainers==2.4.0 --hash=sha256:a163dcaede0f1c021485e957a39245190e74249897
 texture2ddecoder==1.0.6 --hash=sha256:e83343e9ec30e2c9a5c83c1ae39ff6ec3010bf92b00ddb612f764066528f02bf
 tornado==6.4.2 --hash=sha256:1a017d239bd1bb0919f72af256a970624241f070496635784d9bf0db640d3fec
 typing_extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
-UnityPy @ file:///mnt/mod-builder/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl --hash=sha256:88f7c4138b6160e516a8b043718b8952e92b62828e2aa9f746a66e32844dc427
+UnityPy @ file:///mnt/mod-builder/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl --hash=sha256:@UNITYPY_SHA256@
 urwid==2.6.16 --hash=sha256:de14896c6df9eb759ed1fd93e0384a5279e51e0dde8f621e4083f7a8368c0797
 wcwidth==0.9.5 --hash=sha256:a631629c8a131f7fa58c99bc0630f7011bcdc385146b1ebac9d74becba2b6a90
 Werkzeug==3.1.9 --hash=sha256:6392e50c78460ba618e5b21f08a71f59c99ce99cdc6cf6e3dd7e6ccca8754fab

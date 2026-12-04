@@ -20,7 +20,7 @@
 @@ -279,3 +286,5 @@
  local function AddArchiveFunction()
 -    Panel:AddSubMenu("SVN操作\n(beta)", AddSvnFunction)
-+    if type(CS.XDebugManager.ReloadLuaTable) == "function" then
++    if CS.UnityEngine.Application.platform ~= CS.UnityEngine.RuntimePlatform.Android or type(CS.XDebugManager.ReloadLuaTable) == "function" then
 +        Panel:AddSubMenu("SVN操作\n(beta)", AddSvnFunction)
 +    end
      --Panel:AddSubMenu("萌战相关", AddMoeWar)

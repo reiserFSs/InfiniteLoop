@@ -48,7 +48,7 @@ internal partial class GuildModule
     private static int Setting(string name) => int.Parse(Config.Value[name], CultureInfo.InvariantCulture);
     private static GuildLevelTable Level(Guild guild) => TableReaderV2.Parse<GuildLevelTable>().Single(row => row.Level == guild.Level);
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-    private static Guild? Resolve(Session session, int id) => id == 0 ? Guild.FindByMember(session.player.PlayerData.Id) : id > 0 && Guild.FindById((uint)id) is { Active: true } guild ? guild : null;
+    private static Guild? Resolve(Session session, int id) => id == 0 ? FindMembership(session.player.PlayerData.Id) : id > 0 && Guild.FindById((uint)id) is { Active: true } guild ? guild : null;
     private static bool IsOnline(long id) => Server.Instance.SessionFromUID(id) is not null;
     private static void Require([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool valid, int code) { if (!valid) throw new ServerCodeException("Guild request rejected", code); }
     private static int Failure(Exception exception, int fallback) => exception is ServerCodeException code ? code.Code : fallback;
@@ -89,7 +89,7 @@ internal partial class GuildModule
 
     private static void RecoverMembershipProgress(Session session, bool sendNotification = true)
     {
-        Guild? guild = Guild.FindByMember(session.player.PlayerData.Id);
+        Guild? guild = FindMembership(session.player.PlayerData.Id);
         if (guild is null || session.player.GuildProgressRecordedId == guild.Id) return;
         TaskModule.EnsureMissionResets(session);
         session.player.GuildProgressRecordedId = guild.Id;
@@ -168,7 +168,7 @@ internal partial class GuildModule
             guild.SaveChecked();
         }
         Require(session.inventory.AppliedRewardClaims.Contains(claimKey)
-            || guild.CreationCosts.All(cost => (session.inventory.Items.FirstOrDefault(item => item.Id == cost.Key)?.Count ?? 0) >= cost.Value), 20063018);
+            || guild.CreationCosts.All(cost => session.inventory.SpendableCount(cost.Key) >= cost.Value), 20063018);
         GuildMutation mutation = new(session, guild);
         mutation.Guild.Active = true;
         mutation.Guild.CreationReserved = false;
@@ -202,7 +202,7 @@ internal partial class GuildModule
                     session.SendResponse(receipt.ResponseName, receipt.ResponseBody, packet.Id);
                     return;
                 }
-                Guild? existing = Guild.FindByMember(session.player.PlayerData.Id);
+                Guild? existing = FindMembership(session.player.PlayerData.Id);
                 if (existing is not null)
                 {
                     Require(existing.LeaderId == session.player.PlayerData.Id && existing.Name == request.GuildName
@@ -229,7 +229,7 @@ internal partial class GuildModule
                         GuildCreateTable rule = TableReaderV2.Parse<GuildCreateTable>().Single();
                         Require(ConditionSatisfied(session, rule.ConditionIds, []), 20063324);
                         Dictionary<int, int> costs = CreationCosts();
-                        Require(costs.All(cost => (session.inventory.Items.FirstOrDefault(item => item.Id == cost.Key)?.Count ?? 0) >= cost.Value), 20063018);
+                        Require(costs.All(cost => session.inventory.SpendableCount(cost.Key) >= cost.Value), 20063018);
                         GuildLevelTable initial = TableReaderV2.Parse<GuildLevelTable>().MinBy(row => row.Level)!;
                         guild = Guild.ReserveCreation(new Guild
                         {
@@ -240,6 +240,7 @@ internal partial class GuildModule
                         });
                     }
                     if (!guild.Active) CompleteCreation(session, guild, packet: packet);
+                    else SetMembershipCache(session.player.PlayerData.Id, guild.Id);
                 }
                 RecoverMembershipProgress(session);
                 session.SendPush(BuildLoginData(session));
@@ -340,25 +341,66 @@ internal partial class GuildModule
             mutation.Broadcast(new NotifyGuildEvent { Type = 5, Value = checked((uint)request.PlayId) });
         }, fallbackCode: 20063036);
 
+    private static Dictionary<long, Player> FetchPlayersByIds(IReadOnlyCollection<long> ids)
+    {
+        Dictionary<long, Player> players = new(ids.Count);
+        if (ids.Count == 0) return players;
+        foreach (Player player in Player.collection.Find(Builders<Player>.Filter.In(p => p.PlayerData.Id, ids)).ToList())
+            players.TryAdd(player.PlayerData.Id, player);
+        return players;
+    }
+
+    private static Dictionary<long, long> ExtractGuildCoins(List<Inventory> inventories)
+    {
+        Dictionary<long, long> coins = new(inventories.Count);
+        foreach (Inventory inventory in inventories)
+            // EN XGuildConfig.GuildCoin is item 39 (distinct from contribution item 38).
+            coins.TryAdd(inventory.Uid, inventory.Items.FirstOrDefault(item => item.Id == 39)?.Count ?? 0);
+        return coins;
+    }
+
+    private static Dictionary<long, long> FetchGuildCoins(IReadOnlyCollection<long> ids)
+    {
+        if (ids.Count == 0) return [];
+        return ExtractGuildCoins(Inventory.collection.Find(Builders<Inventory>.Filter.In(i => i.Uid, ids)).ToList());
+    }
+
+    private static (Dictionary<long, Player> Players, Dictionary<long, long> GuildCoins) FetchPlayersAndGuildCoins(IReadOnlyCollection<long> ids)
+    {
+        if (ids.Count == 0) return ([], []);
+        Task<List<Player>> playersTask = Player.collection.Find(Builders<Player>.Filter.In(p => p.PlayerData.Id, ids)).ToListAsync();
+        Task<List<Inventory>> inventoriesTask = Inventory.collection.Find(Builders<Inventory>.Filter.In(i => i.Uid, ids)).ToListAsync();
+        Task.WhenAll(playersTask, inventoriesTask).GetAwaiter().GetResult();
+        Dictionary<long, Player> players = new(playersTask.Result.Count);
+        foreach (Player player in playersTask.Result)
+            players.TryAdd(player.PlayerData.Id, player);
+        return (players, ExtractGuildCoins(inventoriesTask.Result));
+    }
+
     [RequestPacketHandler("GuildListApplyRequest")]
     public static void GuildListApplyRequestHandler(Session session, Packet.Request packet)
     {
         GuildListApplyResponse response = new();
-        Guild? guild = Guild.FindByMember(session.player.PlayerData.Id);
+        Guild? guild = FindMembership(session.player.PlayerData.Id);
         if (guild is null) response.Code = 20063189;
         else if (Rank(guild, session.player.PlayerData.Id) is not (1 or 2)) response.Code = 20063193;
-        else foreach (GuildApplication application in guild.Applications.Where(application => application.CreatedAt > Now - Setting("GuildApplyTimeoutSec")))
+        else
         {
-            Player? player = Player.TryFromPlayerId(application.PlayerId);
-            if (player is null) continue;
-            response.Data.Add(new
+            long cutoff = Now - Setting("GuildApplyTimeoutSec");
+            List<GuildApplication> active = guild.Applications.Where(application => application.CreatedAt > cutoff).ToList();
+            long[] applicantIds = active.Select(application => application.PlayerId).Distinct().ToArray();
+            (Dictionary<long, Player> players, Dictionary<long, long> guildCoins) = FetchPlayersAndGuildCoins(applicantIds);
+            foreach (GuildApplication application in active)
             {
-                PlayerId = player.PlayerData.Id, PlayerName = player.PlayerData.Name, Level = player.PlayerData.Level,
-                HeadPortraitId = player.PlayerData.CurrHeadPortraitId, HeadFrameId = player.PlayerData.CurrHeadFrameId,
-                // EN XGuildConfig.GuildCoin is item 39 (distinct from contribution item 38).
-                GuildCoin = Inventory.collection.Find(inventory => inventory.Uid == player.PlayerData.Id).FirstOrDefault()?.Items.FirstOrDefault(item => item.Id == 39)?.Count ?? 0,
-                LastLoginTime = player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0
-            });
+                if (!players.TryGetValue(application.PlayerId, out Player? player)) continue;
+                response.Data.Add(new
+                {
+                    PlayerId = player.PlayerData.Id, PlayerName = player.PlayerData.Name, Level = player.PlayerData.Level,
+                    HeadPortraitId = player.PlayerData.CurrHeadPortraitId, HeadFrameId = player.PlayerData.CurrHeadFrameId,
+                    GuildCoin = guildCoins.GetValueOrDefault(player.PlayerData.Id),
+                    LastLoginTime = player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0
+                });
+            }
         }
         session.SendResponse(response, packet.Id);
     }
@@ -398,19 +440,25 @@ internal partial class GuildModule
             response.CanImpeach = CanImpeach(guild, session.player.PlayerData.Id);
             response.HasImpeach = HasImpeached(guild, session.player.PlayerData.Id);
         }
-        if (guild is not null) foreach (long id in guild.MemberIds)
+        if (guild is not null)
         {
-            Player? player = id == session.player.PlayerData.Id ? session.player : Player.TryFromPlayerId(id);
-            if (player is null) continue;
-            response.MembersData.Add(new()
+            long selfId = session.player.PlayerData.Id;
+            long[] otherIds = guild.MemberIds.Where(id => id != selfId).Distinct().ToArray();
+            Dictionary<long, Player> players = FetchPlayersByIds(otherIds);
+            foreach (long id in guild.MemberIds)
             {
-                Id = checked((uint)id), Name = player.PlayerData.Name, HeadPortraitId = checked((uint)player.PlayerData.CurrHeadPortraitId),
-                HeadFrameId = (int)player.PlayerData.CurrHeadFrameId, Level = (int)player.PlayerData.Level,
-                RankLevel = Rank(guild, id), ContributeIn7Days = RecentMemberContribution(guild, id),
-                ContributeAct = guild.Members[id].ActiveContribute, ContributeHistory = guild.Members[id].TotalContribute,
-                Popularity = guild.Members[id].Popularity,
-                LastLoginTime = (uint)player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(id) ? 1 : 0
-            });
+                Player? player = id == selfId ? session.player : players.GetValueOrDefault(id);
+                if (player is null) continue;
+                response.MembersData.Add(new()
+                {
+                    Id = checked((uint)id), Name = player.PlayerData.Name, HeadPortraitId = checked((uint)player.PlayerData.CurrHeadPortraitId),
+                    HeadFrameId = (int)player.PlayerData.CurrHeadFrameId, Level = (int)player.PlayerData.Level,
+                    RankLevel = Rank(guild, id), ContributeIn7Days = RecentMemberContribution(guild, id),
+                    ContributeAct = guild.Members[id].ActiveContribute, ContributeHistory = guild.Members[id].TotalContribute,
+                    Popularity = guild.Members[id].Popularity,
+                    LastLoginTime = (uint)player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(id) ? 1 : 0
+                });
+            }
         }
         session.SendResponse(response, packet.Id);
     }

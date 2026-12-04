@@ -9,10 +9,19 @@ namespace AscNet.GameServer
 {
     public class Server
     {
+        private const int DefaultMaxConnections = 1000;
+        private const int DefaultMaxConnectionsPerIp = 10;
+        private const long RejectionLogIntervalMs = 5_000;
+
         public static Logger log;
         public readonly ConcurrentDictionary<string, Session> Sessions = new();
         private static Server? _instance;
         private readonly TcpListener listener;
+        private readonly object connectionGate = new();
+        private readonly Dictionary<IPAddress, int> connectionsByIp = new();
+        private int activeConnections;
+        private long lastRejectionLogTickMs;
+        private long suppressedRejections;
         private volatile bool isListening;
         private volatile bool isStopping;
 
@@ -41,6 +50,97 @@ namespace AscNet.GameServer
             listener = new(IPAddress.Parse(bindAddress), Common.Common.config.GameServer.Port);
         }
 
+        private static IPAddress? NormalizeAddress(IPAddress? address) =>
+            address is null ? null : (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+
+        private static int GetPositiveIntEnv(string name, int defaultValue)
+        {
+            string? raw = Environment.GetEnvironmentVariable(name);
+            return int.TryParse(raw, out int parsed) && parsed > 0 ? parsed : defaultValue;
+        }
+
+        private static bool IsTruthyEnv(string name)
+        {
+            string? value = Environment.GetEnvironmentVariable(name);
+            return string.Equals(value, "1", StringComparison.Ordinal)
+                || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool TryAcquireConnectionSlot(IPAddress? remoteAddress, out string? rejectReason)
+        {
+            int maxConnections = GetPositiveIntEnv("ASCNET_MAX_CONNECTIONS", DefaultMaxConnections);
+            int maxConnectionsPerIp = GetPositiveIntEnv("ASCNET_MAX_CONNECTIONS_PER_IP", DefaultMaxConnectionsPerIp);
+            bool limitLoopback = IsTruthyEnv("ASCNET_LIMIT_LOOPBACK_CONNECTIONS");
+            IPAddress? normalized = NormalizeAddress(remoteAddress);
+
+            lock (connectionGate)
+            {
+                if (activeConnections >= maxConnections)
+                {
+                    rejectReason = $"global cap {maxConnections} reached";
+                    return false;
+                }
+
+                if (normalized is not null && (!IPAddress.IsLoopback(normalized) || limitLoopback))
+                {
+                    if (connectionsByIp.TryGetValue(normalized, out int ipCount) && ipCount >= maxConnectionsPerIp)
+                    {
+                        rejectReason = $"per-IP cap {maxConnectionsPerIp} reached for {normalized}";
+                        return false;
+                    }
+                }
+
+                activeConnections++;
+                if (normalized is not null)
+                    connectionsByIp[normalized] = connectionsByIp.GetValueOrDefault(normalized) + 1;
+
+                rejectReason = null;
+                return true;
+            }
+        }
+
+        internal void ReleaseConnectionSlot(IPAddress? remoteAddress)
+        {
+            IPAddress? normalized = NormalizeAddress(remoteAddress);
+            lock (connectionGate)
+            {
+                if (activeConnections > 0)
+                    activeConnections--;
+
+                if (normalized is not null && connectionsByIp.TryGetValue(normalized, out int count))
+                {
+                    if (count <= 1)
+                        connectionsByIp.Remove(normalized);
+                    else
+                        connectionsByIp[normalized] = count - 1;
+                }
+            }
+        }
+
+        private void LogThrottledRejection(string peerId, string reason)
+        {
+            long now = Environment.TickCount64;
+            long suppressedToLog;
+            lock (connectionGate)
+            {
+                if (lastRejectionLogTickMs != 0 && now - lastRejectionLogTickMs < RejectionLogIntervalMs)
+                {
+                    suppressedRejections++;
+                    return;
+                }
+
+                suppressedToLog = suppressedRejections;
+                suppressedRejections = 0;
+                lastRejectionLogTickMs = now;
+            }
+
+            if (suppressedToLog > 0)
+                log.Warn($"Rejected TCP connection from {peerId}: {reason} (+{suppressedToLog} suppressed in last {RejectionLogIntervalMs / 1000}s)");
+            else
+                log.Warn($"Rejected TCP connection from {peerId}: {reason}");
+        }
+
         public void Start()
         {
             isStopping = false;
@@ -48,12 +148,13 @@ namespace AscNet.GameServer
             {
                 try
                 {
-                    TableReaderV2.Parse<CurrentTaskTable>();
-                    TableReaderV2.Parse<StoryTaskTable>();
-                    TableReaderV2.Parse<StoryTaskConditionTable>();
-                    TableReaderV2.Parse<CurrentConditionTable>();
-                    TableReaderV2.Parse<ConditionTable>();
-                    TableReaderV2.Parse<TaskTable>();
+                    Parallel.Invoke(
+                        () => TableReaderV2.Parse<CurrentTaskTable>(),
+                        () => TableReaderV2.Parse<StoryTaskTable>(),
+                        () => TableReaderV2.Parse<StoryTaskConditionTable>(),
+                        () => TableReaderV2.Parse<CurrentConditionTable>(),
+                        () => TableReaderV2.Parse<ConditionTable>(),
+                        () => TableReaderV2.Parse<TaskTable>());
                     listener.Start();
                     GuildDormRoomService.Start();
                     isListening = true;
@@ -62,14 +163,54 @@ namespace AscNet.GameServer
                     while (!isStopping)
                     {
                         TcpClient tcpClient = listener.AcceptTcpClient();
-                        string id = tcpClient.Client.RemoteEndPoint!.ToString()!;
+                        IPEndPoint? remoteEndPoint;
+                        try
+                        {
+                            remoteEndPoint = tcpClient.Client.RemoteEndPoint as IPEndPoint;
+                        }
+                        catch (SocketException)
+                        {
+                            tcpClient.Close();
+                            continue;
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            tcpClient.Close();
+                            continue;
+                        }
+
+                        string id = remoteEndPoint?.ToString() ?? Guid.NewGuid().ToString("N");
+                        IPAddress? remoteAddress = remoteEndPoint?.Address;
+
+                        if (!TryAcquireConnectionSlot(remoteAddress, out string? rejectReason))
+                        {
+                            LogThrottledRejection(id, rejectReason ?? "connection limit reached");
+                            tcpClient.Close();
+                            continue;
+                        }
 
                         log.Warn($"{id} connected");
                         Session session = new(id, tcpClient);
+                        session.MarkConnectionSlotAcquired();
                         if (Sessions.TryAdd(id, session))
-                            session.Start();
+                        {
+                            try
+                            {
+                                session.Start();
+                            }
+                            catch
+                            {
+                                Sessions.TryRemove(id, out _);
+                                session.ReleaseConnectionSlotIfHeld();
+                                tcpClient.Close();
+                                throw;
+                            }
+                        }
                         else
+                        {
+                            session.ReleaseConnectionSlotIfHeld();
                             tcpClient.Close();
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -90,8 +231,62 @@ namespace AscNet.GameServer
             isStopping = true;
             isListening = false;
             GuildDormRoomService.Stop();
-            listener.Stop();
-            foreach (Session session in Sessions.Values) session.client.Close();
+            try
+            {
+                listener.Stop();
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            Session[] activeSessions = Sessions.Values.ToArray();
+            if (activeSessions.Length == 0)
+                return;
+
+            List<Task> drainTasks = new(activeSessions.Length);
+            foreach (Session session in activeSessions)
+            {
+                try
+                {
+                    if (session.player is not null)
+                        session.SendPush(new Handlers.ShutdownNotify());
+                }
+                catch (Exception ex)
+                {
+                    log.Warn($"Failed to enqueue ShutdownNotify for {session.id}: {ex.GetType().Name}");
+                }
+
+                try
+                {
+                    session.DisconnectProtocol();
+                    drainTasks.Add(session.CompleteOutboundAsync());
+                }
+                catch (Exception ex)
+                {
+                    log.Warn($"Failed to disconnect session {session.id} during shutdown: {ex.GetType().Name}");
+                    session.ForceCloseTransport();
+                }
+            }
+
+            if (drainTasks.Count > 0)
+            {
+                try
+                {
+                    if (!Task.WhenAll(drainTasks).Wait(TimeSpan.FromSeconds(5)))
+                    {
+                        foreach (Session session in activeSessions)
+                            session.ForceCloseTransport();
+                    }
+                }
+                catch
+                {
+                    foreach (Session session in activeSessions)
+                        session.ForceCloseTransport();
+                }
+            }
         }
 
         public Session? SessionFromUID(long uid)

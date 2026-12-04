@@ -32,6 +32,13 @@ local function row(go, height)
 end
 
 function XAscNetPanel.New(opts)
+    if U.Application.platform ~= U.RuntimePlatform.Android and (opts.edge or opts.edgeLabel) then
+        -- The side drawer is for touch screens; on PC the centered window stays as it was.
+        local plain = {}
+        for key, value in pairs(opts) do plain[key] = value end
+        plain.edge, plain.edgeLabel = nil, nil
+        opts = plain
+    end
     local Panel = {}
     local root, window, handle, handleRect, handleMoved, body, title, status, current, top, building, scroll, initialized
     local stack = {}
@@ -76,7 +83,7 @@ function XAscNetPanel.New(opts)
     end
     local function button(parent, name, callback)
         local go, rect = object(name, parent)
-        local background = image(go, U.Color(0.11, 0.12, 0.14, 1))
+        local background = image(go, opts.edge and U.Color(0.11, 0.12, 0.14, 1) or U.Color(0.16, 0.20, 0.27, 1))
         local component = go:AddComponent(typeof(UI.Button))
         component.targetGraphic = background
         text(rect, "TxtName", name)
@@ -368,7 +375,9 @@ function XAscNetPanel.New(opts)
         end)
     end
     function Panel.IsOpen()
-        return root ~= nil and (not handle or window.activeSelf)
+        if root == nil then return false end
+        if handle then return window.activeSelf end
+        return root.activeSelf
     end
     function Panel.ShowHandle()
         if not opts.edgeLabel then return false end

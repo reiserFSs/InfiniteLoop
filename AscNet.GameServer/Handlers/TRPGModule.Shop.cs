@@ -110,6 +110,7 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TRPGShopBuyItemRequest")]
         public static void TRPGShopBuyItemRequestHandler(Session session, Packet.Request packet)
         {
+            ReconcileDailyReset(session);
             TRPGShopBuyItemRequest request = packet.Deserialize<TRPGShopBuyItemRequest>();
             TRPGShopBuyItemResponse response = new() { Code = BuyShopItem(session, request, out List<RewardGoods> rewardList) };
             response.RewardList = rewardList;

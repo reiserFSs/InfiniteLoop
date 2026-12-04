@@ -292,54 +292,191 @@ namespace AscNet.Common.Database
 
         public static void EnsureIndexes()
         {
-            Account.collection.Indexes.CreateMany(
-            [
-                new CreateIndexModel<Account>(Builders<Account>.IndexKeys.Ascending(account => account.Username),
-                    new CreateIndexOptions { Name = "accounts_username" }),
-                new CreateIndexModel<Account>(Builders<Account>.IndexKeys.Ascending(account => account.Token),
-                    new CreateIndexOptions { Name = "accounts_token" }),
-                new CreateIndexModel<Account>(Builders<Account>.IndexKeys.Ascending(account => account.Uid),
-                    new CreateIndexOptions { Name = "accounts_uid" })
-            ]);
-            collection.Indexes.CreateMany(
-            [
-                new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.Token),
-                    new CreateIndexOptions { Name = "players_token" }),
-                new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.PlayerData.Id),
-                    new CreateIndexOptions { Name = "players_player_data_id" }),
-                new CreateIndexModel<Player>(
-                    Builders<Player>.IndexKeys
-                        .Ascending(player => player.Theatre6.Pvp.AuthorizedSeasonId)
-                        .Ascending(player => player.Theatre6.Pvp.InitializedSeasonId)
-                        .Descending(player => player.Theatre6.Pvp.Score)
-                        .Ascending(player => player.PlayerData.Id),
-                    new CreateIndexOptions
-                    {
-                        Name = "theatre6_pvp_season_score_player",
-                        Sparse = true
-                    }),
-                new CreateIndexModel<Player>(
-                    // Multikey index for the cross-player defence outbox lookup, which is an ElemMatch on
-                    // Theatre6.Pvp.PendingDefenseOutcomes.DefenderId. The key is the stored BSON path
-                    // because it addresses an array element field, and nobody's request path should scan
-                    // every player document to find the outcomes addressed to them.
-                    Builders<Player>.IndexKeys.Ascending("theatre6.pvp.pending_defense_outs.defender_id"),
-                    new CreateIndexOptions
-                    {
-                        Name = "theatre6_pvp_pending_defense_defender",
-                        Sparse = true
-                    })
-            ]);
-            Character.collection.Indexes.CreateOne(new CreateIndexModel<Character>(
-                Builders<Character>.IndexKeys.Ascending(character => character.Uid),
-                new CreateIndexOptions { Name = "characters_uid" }));
-            Inventory.collection.Indexes.CreateOne(new CreateIndexModel<Inventory>(
-                Builders<Inventory>.IndexKeys.Ascending(inventory => inventory.Uid),
-                new CreateIndexOptions { Name = "inventory_uid" }));
-            Stage.collection.Indexes.CreateOne(new CreateIndexModel<Stage>(
-                Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
-                new CreateIndexOptions { Name = "stages_uid" }));
-            BossInshotRankEntry.EnsureIndexes();
+            Task.WhenAll(
+                Task.Run(() =>
+                {
+                    EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
+                        Builders<Account>.IndexKeys.Ascending(account => account.Username),
+                        new CreateIndexOptions { Name = "accounts_username", Unique = true }));
+                    Account.collection.Indexes.CreateOne(new CreateIndexModel<Account>(
+                        Builders<Account>.IndexKeys.Ascending(account => account.Token),
+                        new CreateIndexOptions { Name = "accounts_token" }));
+                    EnsureUniqueIndex(Account.collection, new CreateIndexModel<Account>(
+                        Builders<Account>.IndexKeys.Ascending(account => account.Uid),
+                        new CreateIndexOptions { Name = "accounts_uid", Unique = true }));
+                }),
+                Task.Run(() =>
+                {
+                    EnsureUniqueIndex(collection, new CreateIndexModel<Player>(
+                        Builders<Player>.IndexKeys.Ascending(player => player.PlayerData.Id),
+                        new CreateIndexOptions { Name = "players_player_data_id", Unique = true }));
+                    collection.Indexes.CreateMany(
+                    [
+                        new CreateIndexModel<Player>(Builders<Player>.IndexKeys.Ascending(player => player.Token),
+                            new CreateIndexOptions { Name = "players_token" }),
+                        new CreateIndexModel<Player>(
+                            Builders<Player>.IndexKeys
+                                .Ascending(player => player.Theatre6.Pvp.AuthorizedSeasonId)
+                                .Ascending(player => player.Theatre6.Pvp.InitializedSeasonId)
+                                .Descending(player => player.Theatre6.Pvp.Score)
+                                .Ascending(player => player.PlayerData.Id),
+                            new CreateIndexOptions
+                            {
+                                Name = "theatre6_pvp_season_score_player",
+                                Sparse = true
+                            }),
+                        new CreateIndexModel<Player>(
+                            // Multikey index for the cross-player defence outbox lookup, which is an ElemMatch on
+                            // Theatre6.Pvp.PendingDefenseOutcomes.DefenderId. The key is the stored BSON path
+                            // because it addresses an array element field, and nobody's request path should scan
+                            // every player document to find the outcomes addressed to them.
+                            Builders<Player>.IndexKeys.Ascending("theatre6.pvp.pending_defense_outs.defender_id"),
+                            new CreateIndexOptions
+                            {
+                                Name = "theatre6_pvp_pending_defense_defender",
+                                Sparse = true
+                            })
+                    ]);
+                }),
+                Task.Run(() => EnsureUniqueIndex(Character.collection, new CreateIndexModel<Character>(
+                    Builders<Character>.IndexKeys.Ascending(character => character.Uid),
+                    new CreateIndexOptions { Name = "characters_uid", Unique = true }))),
+                Task.Run(() => EnsureUniqueIndex(Inventory.collection, new CreateIndexModel<Inventory>(
+                    Builders<Inventory>.IndexKeys.Ascending(inventory => inventory.Uid),
+                    new CreateIndexOptions { Name = "inventory_uid", Unique = true }))),
+                Task.Run(() => EnsureUniqueIndex(Stage.collection, new CreateIndexModel<Stage>(
+                    Builders<Stage>.IndexKeys.Ascending(stage => stage.Uid),
+                    new CreateIndexOptions { Name = "stages_uid", Unique = true }))),
+                Task.Run(BossInshotRankEntry.EnsureIndexes),
+                Task.Run(TransfiniteTowerRankEntry.EnsureIndexes),
+                Task.Run(SameColorGameRankEntry.EnsureIndexes)).GetAwaiter().GetResult();
+        }
+
+        private static void EnsureUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model)
+        {
+            string indexName = model.Options?.Name
+                ?? throw new ArgumentException("Unique index must specify a name.", nameof(model));
+
+            try
+            {
+                CreateUniqueIndexWithDedup(target, model, indexName);
+            }
+            catch (MongoCommandException ex) when (ex.Code is 85 or 86) // IndexOptionsConflict / IndexKeySpecsConflict
+            {
+                BsonDocument? existing = target.Indexes.List().ToList()
+                    .FirstOrDefault(doc => doc.TryGetValue("name", out BsonValue? name) && name.IsString && name.AsString == indexName);
+                if (existing is null || existing.GetValue("unique", false).ToBoolean())
+                    throw;
+
+                try
+                {
+                    target.Indexes.DropOne(indexName);
+                }
+                catch (MongoCommandException dropEx) when (dropEx.Code == 27) // IndexNotFound
+                {
+                    // Another startup process already dropped the legacy non-unique index.
+                }
+
+                CreateUniqueIndexWithDedup(target, model, indexName);
+            }
+        }
+
+        private static void CreateUniqueIndexWithDedup<T>(IMongoCollection<T> target, CreateIndexModel<T> model, string indexName)
+        {
+            try
+            {
+                target.Indexes.CreateOne(model);
+            }
+            catch (MongoCommandException ex) when (ex.Code == 11000)
+            {
+                DeduplicateForUniqueIndex(target, model, indexName);
+                try
+                {
+                    target.Indexes.CreateOne(model);
+                }
+                catch (MongoCommandException retryEx) when (retryEx.Code == 11000)
+                {
+                    log.Error(
+                        $"Cannot create unique index '{indexName}' on '{target.CollectionNamespace.CollectionName}' after automatic deduplication.",
+                        retryEx);
+                    throw;
+                }
+            }
+        }
+
+        private static void DeduplicateForUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model, string indexName)
+        {
+            BsonDocument renderedKeys = model.Keys.Render(target.DocumentSerializer, target.Settings.SerializerRegistry);
+            string[] keyFields = renderedKeys.Names.ToArray();
+            if (keyFields.Length == 0)
+                throw new InvalidOperationException($"Unique index '{indexName}' has no key fields.");
+
+            string collectionName = target.CollectionNamespace.CollectionName;
+            string backupCollectionName = $"{collectionName}_duplicates_backup";
+            IMongoCollection<BsonDocument> rawCollection = target.Database.GetCollection<BsonDocument>(collectionName);
+            IMongoCollection<BsonDocument> backupCollection = target.Database.GetCollection<BsonDocument>(backupCollectionName);
+
+            List<BsonDocument> allDocs = rawCollection.Find(FilterDefinition<BsonDocument>.Empty).ToList();
+            int archivedCount = 0;
+
+            foreach (IGrouping<BsonArray, BsonDocument> group in allDocs.GroupBy(doc => ExtractIndexKey(doc, keyFields)))
+            {
+                List<BsonDocument> docs = group.ToList();
+                if (docs.Count <= 1)
+                    continue;
+
+                // Keep the largest document (active save) and break ties by oldest _id.
+                List<BsonDocument> duplicates = docs
+                    .Select(doc => (Doc: doc, Size: doc.ToBson().Length, Id: doc.GetValue("_id", BsonNull.Value)))
+                    .OrderByDescending(entry => entry.Size)
+                    .ThenBy(entry => entry.Id)
+                    .Skip(1)
+                    .Select(entry => entry.Doc)
+                    .ToList();
+
+                foreach (BsonDocument duplicate in duplicates)
+                {
+                    if (!duplicate.TryGetValue("_id", out BsonValue? duplicateId))
+                        continue;
+
+                    BsonDocument backupDoc = (BsonDocument)duplicate.DeepClone();
+                    backupDoc["archived_at"] = DateTime.UtcNow;
+                    backupDoc["source_index"] = indexName;
+
+                    FilterDefinition<BsonDocument> idFilter = Builders<BsonDocument>.Filter.Eq("_id", duplicateId);
+                    backupCollection.ReplaceOne(idFilter, backupDoc, new ReplaceOptions { IsUpsert = true });
+                    rawCollection.DeleteOne(idFilter);
+                    archivedCount++;
+                }
+            }
+
+            log.Warn(
+                $"Archived and removed {archivedCount} duplicate document(s) from '{collectionName}' while upgrading unique index '{indexName}' (backup collection: '{backupCollectionName}').");
+        }
+
+        private static BsonArray ExtractIndexKey(BsonDocument document, string[] keyFields)
+        {
+            BsonArray key = new(keyFields.Length);
+            foreach (string field in keyFields)
+            {
+                BsonValue value = GetBsonPathValue(document, field);
+                if (value.IsInt32)
+                    value = new BsonInt64(value.AsInt32);
+                key.Add(value);
+            }
+            return key;
+        }
+
+        private static BsonValue GetBsonPathValue(BsonDocument document, string fieldPath)
+        {
+            BsonValue current = document;
+            foreach (string segment in fieldPath.Split('.'))
+            {
+                if (current is not BsonDocument currentDoc || !currentDoc.TryGetValue(segment, out BsonValue? next))
+                    return BsonNull.Value;
+                current = next;
+            }
+            return current;
         }
 
         public static Player FromPlayerId(long id)
@@ -430,9 +567,18 @@ namespace AscNet.Common.Database
             foreach (HeadPortraitTable head in initialHeads)
                 player.AddHead(head.Id);
             
-            collection.InsertOne(player);
-
-            return player;
+            try
+            {
+                collection.InsertOne(player);
+                return player;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Player? existing = collection.Find(x => x.PlayerData.Id == id).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public void AddHead(int id)
@@ -591,8 +737,54 @@ namespace AscNet.Common.Database
             return false;
         }
 
+        [BsonIgnore]
+        private int _deferSaveDepth;
+
+        [BsonIgnore]
+        private bool _hasDeferredSave;
+
+        [BsonIgnore]
+        public bool HasDeferredSave => _hasDeferredSave;
+
+        public DeferredSaveScope BeginDeferredSave()
+        {
+            _deferSaveDepth++;
+            return new DeferredSaveScope(this);
+        }
+
+        private void EndDeferredSave()
+        {
+            if (_deferSaveDepth > 0)
+                _deferSaveDepth--;
+        }
+
+        public struct DeferredSaveScope : IDisposable
+        {
+            private Player? _player;
+
+            internal DeferredSaveScope(Player player) => _player = player;
+
+            public void Dispose()
+            {
+                Player? player = _player;
+                _player = null;
+                player?.EndDeferredSave();
+            }
+        }
+
         public void Save()
         {
+            if (_deferSaveDepth > 0)
+            {
+                _hasDeferredSave = true;
+                return;
+            }
+            SaveImmediate();
+        }
+
+        private void SaveImmediate()
+        {
+            _hasDeferredSave = false;
             ReplaceOneResult result = collection.ReplaceOne(Builders<Player>.Filter.Eq(x => x.Id, Id), this);
             // The flag means "a durable write is still owed": an unacknowledged or
             // no-match result wrote nothing, so it must not clear the retry state.
@@ -610,6 +802,7 @@ namespace AscNet.Common.Database
                 string matchCount = result.IsAcknowledged ? result.MatchedCount.ToString() : "unacknowledged";
                 throw new MongoException($"Player save for id {PlayerData.Id} matched {matchCount} documents.");
             }
+            _hasDeferredSave = false;
             if (DrawState is not null) DrawState.HasUnsavedPityRounds = false;
         }
 

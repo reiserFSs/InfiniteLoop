@@ -39,7 +39,7 @@ namespace AscNet.Test
             // Supply chests of Explore 1 (POIs 101/102/103) in levels whose ConfigGroups hold them.
             // Group ids are per sector bundle: key rows by (Sector, ConfigGroupId) like the server.
             Dictionary<(string, int), int> levelByGroup = TableReaderV2.Parse<LevelTable>()
-                .SelectMany(level => level.ConfigGroups.Select(group => ((level.SectorName.ToLowerInvariant(), group), level.Id)))
+                .SelectMany(level => level.ConfigGroups.Select(group => (((level.SectorName ?? string.Empty).ToLowerInvariant(), group), level.Id)))
                 .GroupBy(x => x.Item1).ToDictionary(g => g.Key, g => g.First().Id);
             List<BigWorldClaimedSceneObject> chests = TableReaderV2.Parse<LevelSceneObjectTable>()
                 .Where(row => row.CollectRewardId > 0 && row.CourseGroupId is 101 or 102 or 103 && levelByGroup.ContainsKey((row.Sector, row.ConfigGroupId)))
@@ -95,7 +95,7 @@ namespace AscNet.Test
             AssertEqual((value, state), (task.Schedule[0].Value, task.State), $"delta {id}");
         }
 
-        [MessagePack.MessagePackObject(true)]
+        [MessagePack.MessagePackObject(true, AllowPrivate = true)]
         public class FinishMultiTaskResponseProbe
         {
             public int Code { get; set; }

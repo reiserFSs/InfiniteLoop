@@ -370,29 +370,38 @@ internal static class BossInshotModule
                     Builders<BossInshotRankEntry>.Filter.Eq(entry => entry.ActivityId, activity.Id),
                     Builders<BossInshotRankEntry>.Filter.Eq(entry => entry.BossId, request.BossId),
                     Builders<BossInshotRankEntry>.Filter.Eq(entry => entry.CharacterId, characterId));
-            long totalCount = BossInshotRankEntry.collection.CountDocuments(participants);
             string ownId = BossInshotRankEntry.BuildId(
                 activity.Id,
                 request.BossId,
                 characterId,
                 session.player.PlayerData.Id);
-            BossInshotRankEntry? own = BossInshotRankEntry.collection
+            Task<long> totalCountTask = Task.Run(() => BossInshotRankEntry.collection.CountDocuments(participants));
+            Task<BossInshotRankEntry?> ownTask = Task.Run<BossInshotRankEntry?>(() => BossInshotRankEntry.collection
                 .Find(entry => entry.Id == ownId)
                 .Limit(1)
-                .FirstOrDefault();
-            long rank = own is null
-                ? 0
-                : BossInshotRankEntry.collection.CountDocuments(
+                .FirstOrDefault());
+            Task.WhenAll(totalCountTask, ownTask).GetAwaiter().GetResult();
+
+            long totalCount = totalCountTask.Result;
+            BossInshotRankEntry? own = ownTask.Result;
+
+            Task<long> rankTask = own is null
+                ? Task.FromResult(0L)
+                : Task.Run(() => BossInshotRankEntry.collection.CountDocuments(
                     Builders<BossInshotRankEntry>.Filter.And(
                         participants,
-                        BetterThan(own))) + 1;
-            List<BossInshotRankEntry> leaders = BossInshotRankEntry.collection.Find(participants)
+                        BetterThan(own))) + 1);
+            Task<List<BossInshotRankEntry>> leadersTask = Task.Run(() => BossInshotRankEntry.collection.Find(participants)
                 .SortByDescending(entry => entry.TowerId)
                 .ThenByDescending(entry => entry.Score)
                 .ThenBy(entry => entry.AchievedAt)
                 .ThenBy(entry => entry.PlayerId)
                 .Limit(LocalRankLimit)
-                .ToList();
+                .ToList());
+            Task.WhenAll(rankTask, leadersTask).GetAwaiter().GetResult();
+
+            long rank = rankTask.Result;
+            List<BossInshotRankEntry> leaders = leadersTask.Result;
             session.SendResponse(new BossInshotTowerQueryRankResponse
             {
                 Code = 0,
@@ -990,6 +999,7 @@ internal static class BossInshotModule
             }
         }
 
+        state.AuthorizedTimeIds = AuthorizedTimeIds(activity, state, DateTimeOffset.UtcNow);
         session.player.BossInshot = state;
         try
         {

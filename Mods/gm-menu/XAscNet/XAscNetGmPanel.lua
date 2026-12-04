@@ -4,7 +4,7 @@ local XAscNetSubMenu = require("XAscNet/XAscNetSubMenu")
 local labels = require("XAscNet/XAscNetGmLabels")
 local U = CS.UnityEngine
 local watching = false
-local bezelReady = false
+local bezelReady = U.Application.platform ~= U.RuntimePlatform.Android
 local bezelFrames = 0
 local init
 local function translate(value)

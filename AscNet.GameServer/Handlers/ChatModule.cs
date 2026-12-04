@@ -1,4 +1,5 @@
-﻿using AscNet.Common.MsgPack;
+﻿using System.Collections.Concurrent;
+using AscNet.Common.MsgPack;
 using AscNet.Common;
 using AscNet.Common.Util;
 using AscNet.GameServer.Commands;
@@ -156,6 +157,12 @@ namespace AscNet.GameServer.Handlers
 
     internal class ChatModule
     {
+        private const int DefaultWorldChannelId = 1;
+        private const int MinWorldChannelId = 1;
+        private const int MaxWorldChannelId = 7;
+        private const int ChatChannelNotExist = 20033013;
+        private static readonly ConcurrentDictionary<long, int> SelectedWorldChannels = new();
+
         [RequestPacketHandler("ReportBanChatRequest")]
         public static void ReportBanChatRequestHandler(Session session, Packet.Request packet)
         {
@@ -222,10 +229,13 @@ namespace AscNet.GameServer.Handlers
 
         private static void SendEnterWorldChatResponse(Session session, int packetId)
         {
+            int channelId = session.player is null
+                ? DefaultWorldChannelId
+                : SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
             session.SendResponse(new EnterWorldChatResponse
             {
                 Code = 0,
-                ChannelId = 1 // retail joins logical world-chat channel 1 here; this is not ChatChannelType.World
+                ChannelId = channelId
             }, packetId);
         }
 
@@ -299,33 +309,40 @@ namespace AscNet.GameServer.Handlers
 
             if (content?.StartsWith('/') == true)
             {
-                string[] commandParts = content[1..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                string commandName = commandParts.FirstOrDefault() ?? string.Empty;
+                if (!PublicHostingPolicy.CanExecuteChatCommand(session.player.PlayerData.Id))
+                {
+                    commandFeedback = "Commands are disabled on this server.";
+                }
+                else
+                {
+                    string[] commandParts = content[1..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    string commandName = commandParts.FirstOrDefault() ?? string.Empty;
 
-                try
-                {
-                    Command? command = CommandFactory.CreateCommand(commandName, session, commandParts[1..]);
-                    if (command is null)
+                    try
                     {
-                        commandFeedback = $"Invalid command {commandName}, try /help";
+                        Command? command = CommandFactory.CreateCommand(commandName, session, commandParts[1..]);
+                        if (command is null)
+                        {
+                            commandFeedback = $"Invalid command {commandName}, try /help";
+                        }
+                        else
+                        {
+                            command.Execute();
+                            commandFeedback = "Command executed!";
+                        }
                     }
-                    else
+                    catch (CommandMessageCallbackException ex)
                     {
-                        command.Execute();
-                        commandFeedback = "Command executed!";
+                        commandFeedback = ex.Message;
                     }
-                }
-                catch (CommandMessageCallbackException ex)
-                {
-                    commandFeedback = ex.Message;
-                }
-                catch (Exception ex)
-                {
+                    catch (Exception ex)
+                    {
 #if DEBUG
-                    commandFeedback = $"Command {commandName} failed to execute!, " + ex;
+                        commandFeedback = $"Command {commandName} failed to execute!, " + ex;
 #else
-                    commandFeedback = $"Command {commandName} failed to execute!, " + ex.Message;
+                        commandFeedback = $"Command {commandName} failed to execute!, " + ex.Message;
 #endif
+                    }
                 }
             }
 
@@ -400,13 +417,27 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("SelectChatChannelRequest")]
         public static void SelectChatChannelRequestHandler(Session session, Packet.Request packet)
         {
-            // SelectChatChannelRequest request = packet.Deserialize<SelectChatChannelRequest>();
-
-            // disabling channel switching because the game is cringe and we don't need it anyway.
-            session.SendResponse(new SelectChatChannelResponse()
+            SelectChatChannelRequest? request;
+            try
             {
-                Code = 20033013 // ChatChannelNotExist
-            }, packet.Id);
+                request = packet.Deserialize<SelectChatChannelRequest>();
+            }
+            catch (MessagePackSerializationException)
+            {
+                session.SendResponse(new SelectChatChannelResponse { Code = 5 }, packet.Id);
+                return;
+            }
+
+            if (request is null || request.ChannelId < MinWorldChannelId || request.ChannelId > MaxWorldChannelId)
+            {
+                session.SendResponse(new SelectChatChannelResponse { Code = ChatChannelNotExist }, packet.Id);
+                return;
+            }
+
+            if (session.player is not null)
+                SelectedWorldChannels[session.player.PlayerData.Id] = request.ChannelId;
+
+            session.SendResponse(new SelectChatChannelResponse { Code = 0 }, packet.Id);
         }
 
         public static ChatData MakeLuciaMessage(string content)

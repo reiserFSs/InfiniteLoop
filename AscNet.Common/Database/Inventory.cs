@@ -98,6 +98,9 @@ namespace AscNet.Common.Database
             return null;
         }
 
+        private static IReadOnlyDictionary<int, ItemTable> ItemsById =>
+            TableReaderV2.GetOrBuildIndex<ItemTable, int>("Id", row => row.Id);
+
         // Source Item timeliness: FromConfig(1) = StartTime+Duration, AfterGet(2) = CreateTime+Duration;
         // StartTime is authored "yyyy/M/d H:mm" read as UTC like other table times.
         // ponytail: Batch(3) has no server batch model, so it stays unrestricted; add per-batch expiry with that model.
@@ -106,7 +109,7 @@ namespace AscNet.Common.Database
 
         private static bool IsExpired(Item item, DateTimeOffset now)
         {
-            ItemTable? table = TableReaderV2.Parse<ItemTable>().Find(row => row.Id == item.Id);
+            ItemTable? table = ItemsById.GetValueOrDefault(item.Id);
             if (table?.Duration is not > 0) return false;
             long? start = table.TimelinessType switch
             {
@@ -146,9 +149,18 @@ namespace AscNet.Common.Database
                 }));
             }
 
-            collection.InsertOne(inventory);
-
-            return inventory;
+            try
+            {
+                collection.InsertOne(inventory);
+                return inventory;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Inventory? existing = collection.Find(x => x.Uid == uid).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public Item Do(int itemId, int amount)
@@ -165,7 +177,7 @@ namespace AscNet.Common.Database
                 throw new InvalidDataException($"Cannot mutate unknown client item id {itemId}.");
 
             Item? item = Items.FirstOrDefault(x => x.Id == itemId);
-            ItemTable? itemTable = TableReaderV2.Parse<ItemTable>().Find(x => x.Id == itemId);
+            ItemTable? itemTable = ItemsById.GetValueOrDefault(itemId);
             long maxCount = GetMaxCount(itemTable);
 
             if (item is not null)

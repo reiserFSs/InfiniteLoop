@@ -22,6 +22,7 @@ public static partial class ArchiveCgModule
             string.IsNullOrWhiteSpace(row.UnLockTime) || row.UnLockTime == "0" ? null :
                 DateTimeOffset.Parse(row.UnLockTime, CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal))));
+    private static readonly Lazy<Cg[]> CatalogArray = new(() => Catalog.Value.Values.ToArray());
     private static readonly Lazy<HashSet<int>> BlockedGroups = new(() =>
         TableReaderV2.Parse<CustomLoadingTable>().SelectMany(row => row.BlockGroup).ToHashSet());
 
@@ -33,7 +34,7 @@ public static partial class ArchiveCgModule
     public static HashSet<int> GetUnlockedCgs(Session session, DateTimeOffset now)
     {
         HashSet<int> unlocked = new(session.player.ArchiveUnlockedCgs);
-        foreach (Cg cg in Catalog.Value.Values)
+        foreach (Cg cg in CatalogArray.Value)
             if (!unlocked.Contains(cg.Id) && Earned(session, cg, now))
                 unlocked.Add(cg.Id);
         return unlocked;
@@ -58,7 +59,7 @@ public static partial class ArchiveCgModule
             HashSet<int>? unlocked = null;
             List<uint>? added = null;
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            foreach (Cg cg in Catalog.Value.Values)
+            foreach (Cg cg in CatalogArray.Value)
             {
                 if (previous.Contains(cg.Id) || !Earned(session, cg, now))
                     continue;

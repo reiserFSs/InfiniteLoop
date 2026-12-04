@@ -2,6 +2,7 @@
 using AscNet.Common.Util;
 using AscNet.Logging;
 using AscNet.Table.V2.share.equip;
+using AscNet.Table.V2.share.player;
 using System.Reflection;
 
 namespace AscNet.GameServer.Handlers.Drops
@@ -154,13 +155,34 @@ namespace AscNet.GameServer.Handlers.Drops
             return RandomMemoryDrop(session, count, 6);
         }
 
+        private static readonly Lazy<int> MaxCommandantLevel = new(() =>
+        {
+            int max = 1;
+            foreach (PlayerTable row in TableReaderV2.Parse<PlayerTable>())
+            {
+                if (row.Level > max)
+                    max = row.Level;
+            }
+            return max;
+        });
+
         public static IEnumerable<DropHandlerRet> RandomMemoryDrop(Session session, int count, int quality)
         {
             List<DropHandlerRet> rets = new();
-            EquipTable[] memoryPool = TableReaderV2.Parse<EquipTable>().Where(x => x.Type == 0 && x.Quality == quality).ToArray();
+            if (count <= 0)
+                return rets;
 
-            if (GetProgressiveChance((int)session.player.PlayerData.Level, quality))
+            EquipTable[] memoryPool = TableReaderV2.Parse<EquipTable>().Where(x => x.Type == 0 && x.Quality == quality).ToArray();
+            if (memoryPool.Length == 0)
+                return rets;
+
+            int level = (int)session.player.PlayerData.Level;
+            NotifyEquipDataList notifyEquipData = new();
+            for (int roll = 0; roll < count; roll++)
             {
+                if (!GetProgressiveChance(level, quality))
+                    continue;
+
                 EquipTable equip = memoryPool[Random.Shared.Next(0, memoryPool.Length)];
                 rets.Add(new()
                 {
@@ -173,24 +195,31 @@ namespace AscNet.GameServer.Handlers.Drops
 
                 EquipData? equipData = session.character.AddEquip((uint)equip.Id);
                 if (equipData is not null)
-                {
-                    NotifyEquipDataList notifyEquipData = new();
                     notifyEquipData.EquipDataList.Add(equipData);
-                    session.SendPush(notifyEquipData);
-                }
             }
+
+            if (notifyEquipData.EquipDataList.Count > 0)
+                session.SendPush(notifyEquipData);
 
             return rets;
         }
         
         #endregion
 
-        /// <summary>
-        /// TODO: Progressive chance of getting the item based on item quality and commandant level
-        /// </summary>
+        // AscNet policy: progressive drop probability scaling with Player.tsv level and memory quality (no retail drop table).
+        internal static double ComputeProgressiveChance(int level, int quality)
+        {
+            int maxLevel = Math.Max(2, MaxCommandantLevel.Value);
+            double progress = Math.Clamp((double)(level - 1) / (maxLevel - 1), 0.0, 1.0);
+            int clampedQuality = Math.Clamp(quality, 2, 6);
+            double baseChance = Math.Clamp(0.70 - 0.10 * clampedQuality, 0.10, 0.50);
+            double maxChance = Math.Clamp(baseChance + 0.50, baseChance, 1.0);
+            return baseChance + (maxChance - baseChance) * progress;
+        }
+
         static bool GetProgressiveChance(int level, int quality)
         {
-            return true;
+            return Random.Shared.NextDouble() < ComputeProgressiveChance(level, quality);
         }
     }
 

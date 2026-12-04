@@ -34,16 +34,17 @@ Rewards 1003, 1004, and 1005 pay Black Cards, Cogs, and Skill Points. Those rows
 
 94033 Construct Research Surprise Fortune Bag is not one of these boxes. It opens from the chances printed on the item: 10/15/20/25/30% for 250/225/200/175/150 Event Construct R&D Tickets (50005). Those chances are recorded in `ConstructResearchFortuneBagPolicy.tsv`, keyed on item 94033. Reward 1011 pays Cogs and Black Cards and is not that grant.
 
+400031–400033 and 400060–400062 Flaming, Cobalt, and Green Eggs are open under the same labelled equal-chance policy (`EasterEggPolicy.tsv`, keyed on item id). Rewards 370000011–370000013 and 370000030–370000032 are absent, and each item description prints 30,000 Cogs (1) plus an unweighted random ticket grant: 5/10/15 Event Construct R&D Tickets (50005) for Flaming Eggs (400031, 400060), 5/10/15 Target Weapon R&D Tickets (50003) for Cobalt Eggs (400032, 400061), and 10 Target Weapon R&D Tickets (50003) or 10 Event Construct R&D Tickets (50005) for Green Eggs (400033, 400062).
+
 ## Other packs with no drop table
 
-The same gap covers the other subtype-2 and subtype-4 packs. `Docs/items.md` lists each id. The affection gift boxes and 94033 are not in this list.
+The same gap covers the other subtype-2 and subtype-4 packs. `Docs/items.md` lists each id. The affection gift boxes, 94033, and the Easter eggs (400031–400033, 400060–400062) are not in this list.
 
 - 60003 Christmas Decor Blueprint Set. Reward 1006 is absent.
 - 90101 and 90110 Equipment Overclock Black Box (S) and (M). Reward 9011 is absent. This is separate from 60001 and 60002, which open under the uniform overclock policy in `EquipmentOverclockDropPolicy.tsv`.
 - 90104 Minor HQ Black Box, 90107 HQ Black Box (M), 90108 Memory EXP Set (S). Rewards 9014, 9017, and 9018 are absent.
 - 91000 2–4★ Memory Box. Reward 9100's only good is Serum Bundle β (L) (90033), not a memory pool.
 - 91006 6★ Memory Box, 92000 2–4★ Weapon Box, 93000 5★ Weapon Box. Rewards 9106, 9200, and 9300 are absent.
-- 400031–400033 and 400060–400062 Flaming, Cobalt, and Green Eggs. Rewards 370000011–370000013 and 370000030–370000032 are absent. Each description grants 30,000 Cogs plus an Event Construct R&D Ticket count of 5, 10, or 15, and gives no weights.
 - 1050–1052 New Year Present Test. Subtype 4, a red-envelope share chest. The client ships `RedEnvelopeNpc` only. The Cat Grab drop tables are absent.
 
 ## Fate banners
@@ -68,7 +69,7 @@ Operation Guardians is Maintainer Action (functional id 1302, `OnOpenMaintainerA
 - Mentor nodes (node type 13, events 16-19, mails 61002/61003) stay inert: the mentor system is absent, so they are never generated and `HasMentorNode` is false.
 - Other players on the board, cross-check requests and shared records are not simulated; the board shows only the owner and `MaintainerActionRecordRequest` returns only their own records.
 - A lost response to a relocation node's event cannot be replayed (the follow-up request is indistinguishable from a retry); every other accepted node event is replayed.
-- Only login creates the first board. A player who reaches the unlock condition mid-session gets the mode's data at their next login.
+- Operation Guardians initializes and pushes `NotifyMaintainerActionData` mid-session when a player reaches the unlock condition.
 
 ## Lightning and Thunder / The Meandering Three shops
 
@@ -96,7 +97,7 @@ Retail `PreFightResponse` NpcData (every mode, War Zone included) also carries `
 Hypertuned Memory (`FightEventsWithLevel` 2270101-2270106, `AwarenessSetPositions`) is the Awareness guard ("occupy") feature, not a missing table: `AwarenessChapter.FightEventId` is the grid event for chapter `Site` 1-6, `AwarenessSetPositions` is the chapter ids a guard character currently occupies (`player.Awareness.Chapters` with `CharacterId > 0`), and each deployed owned character gets one event per occupied chapter at level `1 + awakened slots` of its own equipped awareness at that Site (Magic 763745000 level 1 = +0%, +1% per level). Retail captures confirm the two states they contain (all six chapters occupied; 2 awakened slots per grid -> level 3, none -> level 1; the occupied-chapter state itself is not in any capture). Robots send empty lists; whether retail also scales by something other than awakened-slot count is unproven because no capture has 1 awakened slot or a partial occupancy.
 
 
-`CharacterSkillPlus` and the liberation-ball `MagicIds` are now sent. `CharacterSkillPlus` is `XCharacterAgency.GetSkillPlus`: every Border Pact (Assign) chapter with an occupant adds +1 to each skill of every owned non-trial character whose `CharacterSkillType` is listed by that chapter's `CharacterSkillTypePlus` row (character `Type` filtered, skill level > 0); trial robots send `{}`. The ball id is the character's persisted `MagicList` (Config `HigherLiberateLvMagicId` `199954|199956|199955`, changed by `CharacterSwitchLiberateMagicIdRequest`); a LiberateLv 5 `ExhibitionLimit.SetBallColor` character with an empty list defaults to the first id (login backfill and Super claim) — default-at-Super is inferred from captures (every LiberateLv 5 ball character carries one entry, LiberateLv 3 none). Not covered: Guild War support characters (the owner's chapter records are not wired) and `AttrRateTable {1:10000}` on dorm-defense stages 3016539x (stage-driven).
+`CharacterSkillPlus` and the liberation-ball `MagicIds` are now sent. `CharacterSkillPlus` is `XCharacterAgency.GetSkillPlus`: every Border Pact (Assign) chapter with an occupant adds +1 to each skill of every owned non-trial character whose `CharacterSkillType` is listed by that chapter's `CharacterSkillTypePlus` row (character `Type` filtered, skill level > 0); trial robots send `{}`. Guild War support characters also carry `CharacterSkillPlus` derived from the owner's persisted `Assign.Chapters`. The ball id is the character's persisted `MagicList` (Config `HigherLiberateLvMagicId` `199954|199956|199955`, changed by `CharacterSwitchLiberateMagicIdRequest`); a LiberateLv 5 `ExhibitionLimit.SetBallColor` character with an empty list defaults to the first id (login backfill and Super claim) — default-at-Super is inferred from captures (every LiberateLv 5 ball character carries one entry, LiberateLv 3 none). Not covered: `AttrRateTable {1:10000}` on `3016539x` (Transfinite `Type=83` stages; no table in `Resources/table/` defines `AttrRateTable`).
 
 ## Manual shop refresh and dorm tabs
 
@@ -144,7 +145,7 @@ No code in `CodeText.tsv` covers `SwitchRandomFashionRequest` or `EditRandomBack
 
 `UseCdKeyRequest` always returns `CdKeyInvalid` (20054001): no client table defines a code catalog and no AGENTS.md exception authorizes a local one, so no code can be redeemed.
 
-`StartAutoFightRequest`/`ObtainAutoFightRewardsRequest` (XAutoFightManager) persist `Player.AutoFightRecords`. The stage must have `AutoFightId` with an `AutoFight.tsv` row and be passed; runs are capped as `XUiNewAutoFightDialog` does (`MaxChallengeNums - PassTimesToday`, bounded by `AutoFight.Limit` when positive); AP is `RequireActionPoint` (else `FinishRequireActionPoint`) × runs; duration is the stage's `LastRecordTime` × runs. Obtaining after `CompleteTime` pays `FinishDropId` (plus the level-control row) × runs, `TeamExp`/`CardExp` (else `Finish*`) × runs, once. Not enforced because no source defines them: the `FubenManagerAutoFightPoolIsFull` cap, and `PassTimesToday` is not incremented (the server keeps no daily stage counter for ordinary fights either, so `MaxChallengeNums` stages are limited per request only). Prequel stages' separate challenge counter is not consulted. The modern client sweeps through `SweepRequest`.
+`StartAutoFightRequest`/`ObtainAutoFightRewardsRequest` (XAutoFightManager) persist `Player.AutoFightRecords`. The stage must have `AutoFightId` with an `AutoFight.tsv` row and be passed; runs are capped as `XUiNewAutoFightDialog` does (`MaxChallengeNums - PassTimesToday`, bounded by `AutoFight.Limit` when positive); AP is `RequireActionPoint` (else `FinishRequireActionPoint`) × runs; duration is the stage's `LastRecordTime` × runs. Obtaining after `CompleteTime` pays `FinishDropId` (plus the level-control row) × runs, `TeamExp`/`CardExp` (else `Finish*`) × runs, once. `PassTimesToday` is tracked with daily reset in both `FightSettle` and `StartAutoFightRequest` (persisted and pushed via `NotifyStageData`), and Prequel `CoverTable` challenge stages are consulted. Not enforced because no source defines it: the `FubenManagerAutoFightPoolIsFull` cap. The modern client sweeps through `SweepRequest`.
 
 `QueryMovieOptionsRequest`/`UpdateMovieOptionsRequest` persist `Player.MovieOptions` against `MovieRecordOptions.tsv` (unknown movie → 20241002, unlisted option → 20241003).
 
@@ -196,13 +197,15 @@ The six room requests (`GuildDormEnterRoom/ExitRoom/ChangeCharacter/FurnitureInt
 ## BossInshot select skill/talent/rank, Luosaita character move, Concert settle, Maverick3 exit
 `BossInshotQueryRankRequest` is unreachable: `XBossInshotAgency:BossInshotQueryRankRequest` has no caller (the rank UI `XUiBossInshotRank` only calls `BossInshotQueryTowerRankRequest`, served by `BossInshotTowerQueryRankRequest`), so it is not implemented.
 
-`BossInshotSelectSkillRequest` (practice stage + fight event, fire-and-forget in the client) is validated against `BossInshotSkill`/`BossInshotBoss`/`BossInshotStage` and the tutorial gate, kept per session and merged into the next practice `PreFight` event list. `BossInshotSelectTalentRequest` persists `SelectTalentIds` (padded to `BosssInshotTalentSlotMax`); a talent is unlocked when `UnlockConditionId` holds. Condition type `15309` ([characterId, score], "accumulate N Trial Levels with the character") has no client evaluator; it is read as `BossInshotCharacterState.TotalScore >= score` from the condition text, and `NotifyBossInshotData.UnlockTalentIds` now only lists unlocked hand-worn talents. The client is not re-pushed unlock changes after a fight (relog refreshes).
+`BossInshotSelectSkillRequest` (practice stage + fight event, fire-and-forget in the client) is validated against `BossInshotSkill`/`BossInshotBoss`/`BossInshotStage` and the tutorial gate, kept per session and merged into the next practice `PreFight` event list. `BossInshotSelectTalentRequest` persists `SelectTalentIds` (padded to `BosssInshotTalentSlotMax`); a talent is unlocked when `UnlockConditionId` holds. Condition type `15309` ([characterId, score], "accumulate N Trial Levels with the character") has no client evaluator; it is read as `BossInshotCharacterState.TotalScore >= score` from the condition text, and `NotifyBossInshotData.UnlockTalentIds` now only lists unlocked hand-worn talents. Post-fight settle refreshes `AuthorizedTimeIds` and pushes `NotifyBossInshotData` (including recomputed `UnlockTalentIds`) mid-session without requiring relog.
 
 `MainLineLuosaitaCharacterMoveRequest` fails closed with `20315030`: the server has no mutable Luosaita section state (login/enter/move/use-doc are capture projections keyed by stage progress) and the only authored move (`MainLineLuosaitaCharacterMove` 1: character 3401 on a section-4 block) belongs to a section the server never serves. Unknown move ids return `20315029`. Implement the move (persisted `CharacterMoveIds`, member `PosId`) together with real section state.
 
 `ConcertPreHeatingSettleRequest`: stage must belong to the active activity and its own `TimeId` window; first settle persists the stage and credits the task group through `TaskModule.RecordTableDrivenProgress`; rewards come from the normal task claim (once only). The per-stage `TimeId`s (48811-48815) have no `ActivitySchedule` row, so by AGENTS.md missing-calendar policy those stages are open for the activity window; a scheduled stage window is enforced (`20426004`). Server condition type `140001` has no client definition; one-parameter conditions are read as "stages settled" and `[target, stageId]` conditions as that stage (inference from `Task.tsv` results 1..4 and the "Perfect Tuning" task pinned to stage 109).
 
 `Maverick3ExitStageRequest` fails closed with `20240001` (`Maverick3ActivityNotOpen`): there are no Maverick3 tables, login data or stage saves server-side, so no save exists to discard.
+
+`MuralShareRewardRequest`, `MuralShareCollectRewardRequest`, `MuralShareSaveRequest`, and `MuralShareUnlockPaintingRequest` fail closed with `20214001` (`MuralShareActivityNotOpen`): no MuralShare activity, painting, or reward tables exist in `Resources/table/` and no MuralShare login data is served.
 
 ## Small reward requests (4.8)
 

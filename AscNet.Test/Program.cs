@@ -392,6 +392,21 @@ namespace AscNet.Test
                     ValidateCharacterTaskProgressCompatibility();
                     return;
                 }
+                if (args.Contains("--security-validation-only"))
+                {
+                    ValidateSecurityValidationConcurrency();
+                    return;
+                }
+                if (args.Contains("--public-hosting-only"))
+                {
+                    ValidatePublicHostingHardening();
+                    return;
+                }
+                if (args.Contains("--hot-path-perf-only"))
+                {
+                    ValidateHotPathPerfAndIndexes();
+                    return;
+                }
                 if (args.Contains("--equip-task-progress-only"))
                 {
                     ValidateEquipTaskProgressCompatibility();
@@ -902,6 +917,14 @@ namespace AscNet.Test
                     ValidateLoginAccountCompatibility();
                     return;
                 }
+                if (args.Contains("--android-compat-only"))
+                {
+                    ValidateAndroidNotifyLoginSerializer();
+                    ValidateAndroidConfigTab().GetAwaiter().GetResult();
+                    ValidateAndroidLocalModeAccounts().GetAwaiter().GetResult();
+                    ValidateGateLoginCompatibility().GetAwaiter().GetResult();
+                    return;
+                }
                 if (args.Contains("--gate-login-compat-only"))
                 {
                     ValidateGateLoginCompatibility().GetAwaiter().GetResult();
@@ -1070,6 +1093,11 @@ namespace AscNet.Test
                 if (args.Contains("--unlock-command-only"))
                 {
                     ValidateUnlockCommand();
+                    return;
+                }
+                if (args.Contains("--guild-command-only"))
+                {
+                    ValidateGuildCommand();
                     return;
                 }
                 if (args.Contains("--mode-score-tasks-only"))
@@ -1434,6 +1462,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--retail-quick-wins-only"))
+                {
+                    ValidateRetailQuickWins();
+                    return;
+                }
+
                 if (args.Contains("--bianca-theatre-compat-only"))
                 {
                     ValidateBiancaTheatreCompatibility();
@@ -1532,6 +1566,8 @@ namespace AscNet.Test
                 Step("ValidateGatherAwakenRewardCompatibility", () => ValidateGatherAwakenRewardCompatibility());
                 Step("ValidateTaskProgressCompatibility", () => ValidateTaskProgressCompatibility());
                 Step("ValidateCharacterTaskProgressCompatibility", () => ValidateCharacterTaskProgressCompatibility());
+                Step("ValidateSecurityValidationConcurrency", () => ValidateSecurityValidationConcurrency());
+                Step("ValidateHotPathPerfAndIndexes", () => ValidateHotPathPerfAndIndexes());
                 Step("ValidateEquipTaskProgressCompatibility", () => ValidateEquipTaskProgressCompatibility());
                 Step("ValidateSweepTaskProgressCompatibility", () => ValidateSweepTaskProgressCompatibility());
                 Step("ValidateShopTaskProgressCompatibility", () => ValidateShopTaskProgressCompatibility());
@@ -1573,6 +1609,7 @@ namespace AscNet.Test
                 Step("ValidatePpcAttemptCommands", () => ValidatePpcAttemptCommands());
                 Step("ValidateCubCommands", () => ValidateCubCommands());
                 Step("ValidateUnlockCommand", () => ValidateUnlockCommand());
+                Step("ValidateGuildCommand", () => ValidateGuildCommand());
                 Step("ValidateModeScoreTaskProgress", () => ValidateModeScoreTaskProgress());
                 Step("ValidateCurrentClientGuideTableCompatibility", () => ValidateCurrentClientGuideTableCompatibility());
                 Step("ValidateWheelchairManualFullCompatibility", () => ValidateWheelchairManualFullCompatibility());
@@ -1620,6 +1657,7 @@ namespace AscNet.Test
                 Step("ValidateCommandCompatibility", () => ValidateCommandCompatibility());
                 Step("ValidateSceneCommandCompatibility", () => ValidateSceneCommandCompatibility());
                 Step("ValidateMissingFeatureCompatibility", () => ValidateMissingFeatureCompatibility());
+                Step("ValidateRetailQuickWins", () => ValidateRetailQuickWins());
                 Step("ValidateFashionSuitRewardCompatibility", () => ValidateFashionSuitRewardCompatibility());
                 Step("ValidateBiancaTheatreCompatibility", () => ValidateBiancaTheatreCompatibility());
                 Step("ValidateTheatreCompatibility", () => ValidateTheatreCompatibility());
@@ -1697,6 +1735,7 @@ namespace AscNet.Test
                 Step("ValidateKuroSdkCompatibilityEndpoints", () => ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult());
                 Step("ValidateCnSdkConfiguration", () => ValidateCnSdkConfiguration().GetAwaiter().GetResult());
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
+                Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }
@@ -11230,70 +11269,109 @@ namespace AscNet.Test
             AssertEqual(0, guildRecommend.Datas.Count, "GuildListRecommendResponse empty no-guild recommendations");
             AssertEqual(0L, guildRecommend.JoinCdEnd, "GuildListRecommendResponse no-guild join cooldown");
 
-            const int votePacketId = 11_006;
-            InvokeRegisteredRequestHandler(nameof(GetVoteGroupListRequest), harness.Session, votePacketId, new GetVoteGroupListRequest());
-            GetVoteGroupListResponse voteGroupListResponse = ReadResponsePayload<GetVoteGroupListResponse>(
-                harness,
-                votePacketId,
-                nameof(GetVoteGroupListResponse),
-                "GetVoteGroupListRequest response");
-            GetVoteGroupListResponse.GetVoteGroupListResponseVoteGroup voteGroup =
-                voteGroupListResponse.VoteGroupList.Single();
-            long[] configuredVoteIds = TableReaderV2
-                .Parse<AscNet.Table.V2.share.equip.equipguide.EquipRecommendTable>()
-                .Select(row => (long)row.Id)
-                .Where(id => id > 0)
-                .Distinct()
-                .Order()
-                .ToArray();
-            AssertIntegerList(configuredVoteIds,
-                voteGroup.VoteDic.Keys.Select(Convert.ToInt64).Order().ToArray(),
-                "GetVoteGroupListResponse table-derived vote ids");
-            AssertEqual(true, configuredVoteIds.Contains(58010) && configuredVoteIds.Contains(58110),
-                "GetVoteGroupListResponse covers independently observed Equipment Guide ids");
-            AssertEqual(true, voteGroup.VoteDic.Values.All(value => Convert.ToInt64(value) == 0),
-                "GetVoteGroupListResponse neutral vote counts");
+            IMongoCollection<AscNet.Common.Database.VoteRecord> originalVoteCollection = AscNet.Common.Database.VoteRecord.collection;
+            string voteTestDbName = $"ascnet_test_vote_compat_{Guid.NewGuid():N}";
+            AscNet.Common.Database.VoteRecord.collection = AscNet.Common.Common.db.Client.GetDatabase(voteTestDbName)
+                .GetCollection<AscNet.Common.Database.VoteRecord>("vote_records");
+            try
+            {
+                const int votePacketId = 11_006;
+                InvokeRegisteredRequestHandler(nameof(GetVoteGroupListRequest), harness.Session, votePacketId, new GetVoteGroupListRequest());
+                GetVoteGroupListResponse voteGroupListResponse = ReadResponsePayload<GetVoteGroupListResponse>(
+                    harness,
+                    votePacketId,
+                    nameof(GetVoteGroupListResponse),
+                    "GetVoteGroupListRequest response");
+                AssertEqual(true, voteGroupListResponse.VoteGroupList.Count > 1,
+                    "GetVoteGroupListResponse splits EquipRecommendTable into multiple vote groups");
+                long[] configuredVoteIds = TableReaderV2
+                    .Parse<AscNet.Table.V2.share.equip.equipguide.EquipRecommendTable>()
+                    .Select(row => (long)row.Id)
+                    .Where(id => id > 0)
+                    .Distinct()
+                    .Order()
+                    .ToArray();
+                long[] responseVoteIds = voteGroupListResponse.VoteGroupList
+                    .SelectMany(group => group.VoteDic.Keys.Select(Convert.ToInt64))
+                    .Order()
+                    .ToArray();
+                AssertIntegerList(configuredVoteIds, responseVoteIds,
+                    "GetVoteGroupListResponse table-derived vote ids across all groups");
+                AssertEqual(true, configuredVoteIds.Contains(58010) && configuredVoteIds.Contains(58110),
+                    "GetVoteGroupListResponse covers independently observed Equipment Guide ids");
+                AssertEqual(true, voteGroupListResponse.VoteGroupList
+                    .SelectMany(group => group.VoteDic.Values)
+                    .All(value => Convert.ToInt64(value) == 0),
+                    "GetVoteGroupListResponse neutral vote counts on fresh isolated DB");
 
-            int selectedVoteId = checked((int)configuredVoteIds[0]);
-            InvokeRegisteredRequestHandler(
-                nameof(AddVoteRequest),
-                harness.Session,
-                11_107,
-                new AddVoteRequest { VoteId = selectedVoteId });
-            NotifyVoteData votePush = ReadPushPayload<NotifyVoteData>(
-                harness,
-                nameof(NotifyVoteData),
-                "AddVoteRequest selection push");
-            AssertEqual(1, votePush.VoteAlarmDic.Count, "AddVoteRequest push selection count");
-            AssertEqual(voteGroup.Id, votePush.VoteAlarmDic[0].Id, "AddVoteRequest push group");
-            AssertEqual(selectedVoteId, votePush.VoteAlarmDic[0].SelectId, "AddVoteRequest push selection");
-            AssertEqual(0, votePush.VoteAlarmDic[0].AlarmCount, "AddVoteRequest push alarm count");
-            AssertEqual(0, ReadResponsePayload<AddVoteResponse>(
-                harness, 11_107, nameof(AddVoteResponse), "AddVoteRequest response").Code,
-                "AddVoteResponse Code");
-            AscNet.Common.Database.Player persistedVotePlayer =
-                MongoDB.Bson.Serialization.BsonSerializer.Deserialize<AscNet.Common.Database.Player>(
-                    player.ToBson());
-            AssertEqual(selectedVoteId, persistedVotePlayer.VoteAlarmData.Single().SelectId,
-                "AddVoteRequest selection survives BSON round-trip");
+                GetVoteGroupListResponse.GetVoteGroupListResponseVoteGroup multiOptionGroup =
+                    voteGroupListResponse.VoteGroupList.First(group => group.VoteDic.Count >= 2);
+                int[] groupVoteIds = multiOptionGroup.VoteDic.Keys.Select(Convert.ToInt32).Order().ToArray();
+                int selectedVoteId = groupVoteIds[0];
+                int siblingVoteId = groupVoteIds[1];
 
-            InvokeRegisteredRequestHandler(
-                nameof(AddVoteRequest),
-                harness.Session,
-                11_108,
-                new AddVoteRequest { VoteId = checked((int)configuredVoteIds[^1]) });
-            AssertEqual(20043005, ReadResponsePayload<AddVoteResponse>(
-                harness, 11_108, nameof(AddVoteResponse), "AddVoteRequest duplicate response").Code,
-                "AddVoteRequest duplicate group rejection");
+                InvokeRegisteredRequestHandler(
+                    nameof(AddVoteRequest),
+                    harness.Session,
+                    11_107,
+                    new AddVoteRequest { VoteId = selectedVoteId });
+                NotifyVoteData votePush = ReadPushPayload<NotifyVoteData>(
+                    harness,
+                    nameof(NotifyVoteData),
+                    "AddVoteRequest selection push");
+                AssertEqual(1, votePush.VoteAlarmDic.Count, "AddVoteRequest push selection count");
+                AssertEqual(multiOptionGroup.Id, votePush.VoteAlarmDic[0].Id, "AddVoteRequest push group");
+                AssertEqual(selectedVoteId, votePush.VoteAlarmDic[0].SelectId, "AddVoteRequest push selection");
+                AssertEqual(0, votePush.VoteAlarmDic[0].AlarmCount, "AddVoteRequest push alarm count");
+                AssertEqual(0, ReadResponsePayload<AddVoteResponse>(
+                    harness, 11_107, nameof(AddVoteResponse), "AddVoteRequest response").Code,
+                    "AddVoteResponse Code");
+                AscNet.Common.Database.Player persistedVotePlayer =
+                    MongoDB.Bson.Serialization.BsonSerializer.Deserialize<AscNet.Common.Database.Player>(
+                        player.ToBson());
+                AssertEqual(selectedVoteId, persistedVotePlayer.VoteAlarmData.Single().SelectId,
+                    "AddVoteRequest selection survives BSON round-trip");
 
-            InvokeRegisteredRequestHandler(
-                nameof(AddVoteRequest),
-                harness.Session,
-                11_109,
-                new AddVoteRequest { VoteId = int.MaxValue });
-            AssertEqual(20043006, ReadResponsePayload<AddVoteResponse>(
-                harness, 11_109, nameof(AddVoteResponse), "AddVoteRequest unknown response").Code,
-                "AddVoteRequest unknown vote rejection");
+                InvokeRegisteredRequestHandler(
+                    nameof(GetVoteGroupListRequest),
+                    harness.Session,
+                    11_110,
+                    new GetVoteGroupListRequest());
+                GetVoteGroupListResponse updatedVoteGroups = ReadResponsePayload<GetVoteGroupListResponse>(
+                    harness,
+                    11_110,
+                    nameof(GetVoteGroupListResponse),
+                    "GetVoteGroupListRequest updated tally response");
+                GetVoteGroupListResponse.GetVoteGroupListResponseVoteGroup updatedGroup =
+                    updatedVoteGroups.VoteGroupList.Single(group => group.Id == multiOptionGroup.Id);
+                AssertEqual(1L, Convert.ToInt64(updatedGroup.VoteDic[selectedVoteId]),
+                    "GetVoteGroupListResponse reflects persisted vote tally");
+                AssertEqual(0L, Convert.ToInt64(updatedGroup.VoteDic[siblingVoteId]),
+                    "GetVoteGroupListResponse leaves unvoted sibling at 0");
+
+                InvokeRegisteredRequestHandler(
+                    nameof(AddVoteRequest),
+                    harness.Session,
+                    11_108,
+                    new AddVoteRequest { VoteId = siblingVoteId });
+                AssertEqual(20043005, ReadResponsePayload<AddVoteResponse>(
+                    harness, 11_108, nameof(AddVoteResponse), "AddVoteRequest duplicate response").Code,
+                    "AddVoteRequest duplicate group rejection");
+
+                InvokeRegisteredRequestHandler(
+                    nameof(AddVoteRequest),
+                    harness.Session,
+                    11_109,
+                    new AddVoteRequest { VoteId = int.MaxValue });
+                AssertEqual(20043006, ReadResponsePayload<AddVoteResponse>(
+                    harness, 11_109, nameof(AddVoteResponse), "AddVoteRequest unknown response").Code,
+                    "AddVoteRequest unknown vote rejection");
+            }
+            finally
+            {
+                AscNet.Common.Database.VoteRecord.collection = originalVoteCollection;
+                AscNet.Common.Common.db.Client.DropDatabase(voteTestDbName);
+            }
 
             const int fixedShopPacketId = 11_011;
             InvokeRegisteredRequestHandler(
@@ -15547,6 +15625,64 @@ namespace AscNet.Test
                 AssertObjectListEmpty(GetRequiredMemberValue(shopValidInfo, "ConditionIds"), $"GetShopValidInfoResponse shop {shopId} ConditionIds");
             }
 
+            foreach ((int allInfoPacketId, uint[] requestedShopIds, string label) in new (int, uint[], string)[]
+            {
+                (12_017, [502, 504], "502/504"),
+                (12_018, [1, 410], "1/410")
+            })
+            {
+                InvokeRegisteredRequestHandler(
+                    nameof(GetFixedShopAllInfoRequest),
+                    harness.Session,
+                    allInfoPacketId,
+                    new GetFixedShopAllInfoRequest { IdList = requestedShopIds.ToList() });
+                GetFixedShopAllInfoResponse allInfoResponse = ReadResponsePayload<GetFixedShopAllInfoResponse>(
+                    harness,
+                    allInfoPacketId,
+                    nameof(GetFixedShopAllInfoResponse),
+                    $"GetFixedShopAllInfoRequest {label} response");
+                long[] expectedIds = requestedShopIds.Select(id => (long)id).Order().ToArray();
+                AssertEqual(0, allInfoResponse.Code, $"GetFixedShopAllInfoResponse {label} Code");
+                AssertIntegerList(
+                    expectedIds,
+                    allInfoResponse.ShopBaseInfoList
+                        .Select(entry => Convert.ToInt64(((IDictionary<object, object>)entry)["Id"]))
+                        .Order()
+                        .ToArray(),
+                    $"GetFixedShopAllInfoResponse {label} ShopBaseInfoList ids");
+                AssertIntegerList(
+                    expectedIds,
+                    allInfoResponse.ShopValidInfos.Select(info => (long)info.Id).Order().ToArray(),
+                    $"GetFixedShopAllInfoResponse {label} ShopValidInfos ids");
+                AssertIntegerList(
+                    expectedIds,
+                    allInfoResponse.ClientShopList.Select(shop => (long)shop.Id).Order().ToArray(),
+                    $"GetFixedShopAllInfoResponse {label} ClientShopList ids");
+                foreach (uint shopId in requestedShopIds)
+                {
+                    ShopValidInfo validInfo = allInfoResponse.ShopValidInfos.Single(info => info.Id == shopId);
+                    AssertEqual(false, validInfo.IsUnShelve, $"GetFixedShopAllInfoResponse {label} shop {shopId} IsUnShelve");
+                    GetShopInfoResponse.GetShopInfoResponseClientShop clientShop = allInfoResponse.ClientShopList.Single(shop => shop.Id == shopId);
+                    AssertEqual(true, clientShop.GoodsList.Count > 0, $"GetFixedShopAllInfoResponse {label} shop {shopId} GoodsList non-empty");
+                }
+            }
+
+            const int emptyAllInfoPacketId = 12_019;
+            InvokeRegisteredRequestHandler(
+                nameof(GetFixedShopAllInfoRequest),
+                harness.Session,
+                emptyAllInfoPacketId,
+                new GetFixedShopAllInfoRequest { IdList = null });
+            GetFixedShopAllInfoResponse emptyAllInfoResponse = ReadResponsePayload<GetFixedShopAllInfoResponse>(
+                harness,
+                emptyAllInfoPacketId,
+                nameof(GetFixedShopAllInfoResponse),
+                "GetFixedShopAllInfoRequest null IdList response");
+            AssertEqual(0, emptyAllInfoResponse.Code, "GetFixedShopAllInfoResponse null IdList Code");
+            AssertEqual(0, emptyAllInfoResponse.ShopBaseInfoList.Count, "GetFixedShopAllInfoResponse null IdList ShopBaseInfoList");
+            AssertEqual(0, emptyAllInfoResponse.ShopValidInfos.Count, "GetFixedShopAllInfoResponse null IdList ShopValidInfos");
+            AssertEqual(0, emptyAllInfoResponse.ClientShopList.Count, "GetFixedShopAllInfoResponse null IdList ClientShopList");
+
             Type buyRequestType = RequiredShopMessageType("BuyRequest");
             Type buyResponseType = RequiredShopMessageType("BuyResponse");
             object buyRequest = Activator.CreateInstance(buyRequestType)
@@ -15576,6 +15712,8 @@ namespace AscNet.Test
             AssertEqual(40103, GetRequiredIntegerMember(boughtReward, "TemplateId"), "BuyResponse GoodList[0] TemplateId");
             AssertEqual(1, GetRequiredIntegerMember(boughtReward, "Count"), "BuyResponse GoodList[0] Count");
 
+            // Leap Shop 410 requires condition 770415 (any member reaches Lv.80).
+            harness.Session.character.AddCharacter(checked((uint)TableReaderV2.Parse<CharacterTable>().First().Id)).Character.Level = 80;
             SetRequiredIntegerMember(buyRequest, "ShopId", 410);
             SetRequiredIntegerMember(buyRequest, "GoodsId", 4_100_016);
             SetRequiredIntegerMember(buyRequest, "Count", 1);

@@ -81,31 +81,6 @@ guest_install() {
     apt-get -o Acquire::Retries=3 update
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         curl ca-certificates gnupg aspnetcore-runtime-10.0 python3 python3-venv
-    if [[ -s $app/AscNet.dll && -x $app/mongo/usr/bin/mongod ]]; then
-        local old_venv
-        mkdir -p "$base/venvs"
-        new_venv=$(mktemp -d "$base/venvs/runtime.XXXXXXXX")
-        if ! (install_python_runtime "$new_venv" && verify_runtime "$app" "$new_venv"); then
-            rm -rf -- "$new_venv"
-            die 'Could not build a replacement Python runtime.'
-        fi
-        phase 'Dependencies installed'
-        phase 'Runtime verified'
-        old_venv=$app/.venv.previous
-        [[ ! -e $old_venv && ! -L $old_venv ]] || die "Previous environment exists at $old_venv."
-        if [[ -L $app/.venv ]]; then readlink -f -- "$app/.venv" >/dev/null || die 'Current runtime link is invalid.'; fi
-        [[ ! -e $app/.venv && ! -L $app/.venv ]] || mv -T "$app/.venv" "$old_venv"
-        if ! ln -s "$new_venv" "$app/.venv"; then
-            [[ ! -e $old_venv && ! -L $old_venv ]] || mv -T "$old_venv" "$app/.venv"
-            rm -rf -- "$new_venv"
-            die 'Could not switch Python runtime.'
-        fi
-        if [[ -L $old_venv ]]; then unlink "$old_venv"; elif [[ -d $old_venv ]]; then rm -rf -- "$old_venv"; fi
-        cleanup_runtime_venvs "$app/.venv"
-        new_venv=
-        phase 'Setup complete'
-        return
-    fi
     stage=$(mktemp -d "$base/.setup.XXXXXXXX")
     cleanup_guest_install() {
         local code=$?
@@ -119,25 +94,29 @@ guest_install() {
     }
     trap cleanup_guest_install EXIT
 
-    curl --retry 3 --retry-all-errors -fsSL https://pgp.mongodb.com/server-7.0.asc \
-        | gpg --batch --dearmor > "$stage/mongodb-7.gpg"
-    install -m 0644 "$stage/mongodb-7.gpg" /usr/share/keyrings/infinite-loop-mongodb-7.gpg
-    printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/infinite-loop-mongodb-7.gpg] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse' \
-        > /etc/apt/sources.list.d/infinite-loop-mongodb-7.list
-    apt-get -o Acquire::Retries=3 update
+    if [[ -x $app/mongo/usr/bin/mongod ]]; then
+        cp -a "$app/mongo" "$stage/mongo"
+    else
+        curl --retry 3 --retry-all-errors -fsSL https://pgp.mongodb.com/server-7.0.asc \
+            | gpg --batch --dearmor > "$stage/mongodb-7.gpg"
+        install -m 0644 "$stage/mongodb-7.gpg" /usr/share/keyrings/infinite-loop-mongodb-7.gpg
+        printf '%s\n' 'deb [arch=arm64 signed-by=/usr/share/keyrings/infinite-loop-mongodb-7.gpg] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse' \
+            > /etc/apt/sources.list.d/infinite-loop-mongodb-7.list
+        apt-get -o Acquire::Retries=3 update
 
-    local version deb dependencies
-    version=$(apt-cache policy mongodb-org-server | awk '/Candidate:/ { print $2 }')
-    [[ $version == 7.0.* ]] || die 'MongoDB 7 package unavailable.'
-    (cd "$stage" && apt-get download "mongodb-org-server=$version")
-    local -a packages=("$stage"/mongodb-org-server_*_arm64.deb)
-    deb=${packages[0]}
-    [[ -f $deb ]] || die 'MongoDB ARM64 package missing.'
-    dependencies=$(dpkg-deb -f "$deb" Depends)
-    if [[ -n $dependencies ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get satisfy -y "$dependencies"
+        local version deb dependencies
+        version=$(apt-cache policy mongodb-org-server | awk '/Candidate:/ { print $2 }')
+        [[ $version == 7.0.* ]] || die 'MongoDB 7 package unavailable.'
+        (cd "$stage" && apt-get download "mongodb-org-server=$version")
+        local -a packages=("$stage"/mongodb-org-server_*_arm64.deb)
+        deb=${packages[0]}
+        [[ -f $deb ]] || die 'MongoDB ARM64 package missing.'
+        dependencies=$(dpkg-deb -f "$deb" Depends)
+        if [[ -n $dependencies ]]; then
+            DEBIAN_FRONTEND=noninteractive apt-get satisfy -y "$dependencies"
+        fi
+        dpkg-deb -x "$deb" "$stage/mongo"
     fi
-    dpkg-deb -x "$deb" "$stage/mongo"
     mkdir "$stage/server"
     tar -xzf "$payload" --no-same-owner -C "$stage/server"
     [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table ]] \
@@ -240,7 +219,7 @@ guest_start() {
     listening 18084 || die "Relay did not start. See $logs/relay.log."
     phase 'Relay online'
     export DOTNET_ROLL_FORWARD=Major ASCNET_GAME_BIND_ADDRESS=127.0.0.1 ASCNET_MANAGED_STDIN=1
-    export ASCNET_GATE_FALLBACK_USERNAME='foki' ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
+    export ASCNET_GATE_FALLBACK_USERNAME='player' ASCNET_ANDROID_LOCAL_MODE=1 ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
     enable_client_debug "$app/Configs/config.json"
     cd "$app"
     phase 'Starting AscNet' running

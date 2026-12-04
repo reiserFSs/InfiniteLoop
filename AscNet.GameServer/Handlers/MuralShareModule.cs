@@ -35,28 +35,31 @@ namespace AscNet.GameServer.Handlers
 
     internal class MuralShareModule
     {
+        // EN CodeText 20214001 MuralShareActivityNotOpen: no MuralShare tables or login data exist in Resources/table/.
+        private const int MuralShareActivityNotOpen = 20214001;
+
         [RequestPacketHandler("MuralShareRewardRequest")]
         public static void MuralShareRewardRequestHandler(Session session, Packet.Request packet)
         {
-            session.SendResponse(new MuralShareRewardResponse(), packet.Id);
+            session.SendResponse(new MuralShareRewardResponse { Code = MuralShareActivityNotOpen }, packet.Id);
         }
 
         [RequestPacketHandler("MuralShareCollectRewardRequest")]
         public static void MuralShareCollectRewardRequestHandler(Session session, Packet.Request packet)
         {
-            session.SendResponse(new MuralShareCollectRewardResponse(), packet.Id);
+            session.SendResponse(new MuralShareCollectRewardResponse { Code = MuralShareActivityNotOpen }, packet.Id);
         }
 
         [RequestPacketHandler("MuralShareSaveRequest")]
         public static void MuralShareSaveRequestHandler(Session session, Packet.Request packet)
         {
-            session.SendResponse(new MuralShareSaveResponse(), packet.Id);
+            session.SendResponse(new MuralShareSaveResponse { Code = MuralShareActivityNotOpen }, packet.Id);
         }
 
         [RequestPacketHandler("MuralShareUnlockPaintingRequest")]
         public static void MuralShareUnlockPaintingRequestHandler(Session session, Packet.Request packet)
         {
-            session.SendResponse(new MuralShareUnlockPaintingResponse(), packet.Id);
+            session.SendResponse(new MuralShareUnlockPaintingResponse { Code = MuralShareActivityNotOpen }, packet.Id);
         }
     }
 }

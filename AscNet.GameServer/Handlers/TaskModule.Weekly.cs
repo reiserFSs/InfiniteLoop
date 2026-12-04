@@ -33,7 +33,23 @@ internal static partial class TaskModule
     public static List<int> BuildFinishedTaskIds(Session session)
     {
         EnsureMissionResets(session);
-        return session.stage.FinishedTasks.Concat(session.player.MissionProgress.ClaimedTaskIds).Distinct().ToList();
+        List<int> finished = session.stage.FinishedTasks;
+        List<int> claimed = session.player.MissionProgress.ClaimedTaskIds;
+        if (finished.Count == 0 && claimed.Count == 0)
+            return [];
+        HashSet<int> seen = new(finished.Count + claimed.Count);
+        List<int> result = new(finished.Count + claimed.Count);
+        for (int i = 0; i < finished.Count; i++)
+        {
+            if (seen.Add(finished[i]))
+                result.Add(finished[i]);
+        }
+        for (int i = 0; i < claimed.Count; i++)
+        {
+            if (seen.Add(claimed[i]))
+                result.Add(claimed[i]);
+        }
+        return result;
     }
 
     [RequestPacketHandler("GetWeeklyActivenessRewardRequest")]
@@ -41,10 +57,16 @@ internal static partial class TaskModule
     {
         EnsureMissionResets(session);
         var response = new GetWeeklyActivenessRewardResponse();
-        var table = TableReaderV2.Parse<CurrentTaskActivenessTable>().FirstOrDefault(row => row.Type == 5);
+        CurrentActivenessByType.Value.TryGetValue(5, out CurrentTaskActivenessTable? table);
         var claimed = session.player.MissionProgress.WeeklyTaskActivenessProgress;
-        var weeklyIds = TableReaderV2.Parse<TaskTable>().Where(row => row.Tag == 1).Select(row => row.Id).ToHashSet();
-        int points = BuildFinishedTaskIds(session).Count(weeklyIds.Contains);
+        IReadOnlySet<int> weeklyIds = WeeklyTaggedTaskIds.Value;
+        int points = 0;
+        List<int> finishedIds = BuildFinishedTaskIds(session);
+        for (int i = 0; i < finishedIds.Count; i++)
+        {
+            if (weeklyIds.Contains(finishedIds[i]))
+                points++;
+        }
         var eligible = table?.Activeness.Select((value, index) => (value, index))
             .Where(entry => entry.value <= points && !claimed.Contains(entry.value)).ToList();
         if (table is null)
@@ -57,9 +79,10 @@ internal static partial class TaskModule
         {
             var applications = eligible.Select(entry => RewardHandler.ApplyRewards(RewardHandler.GetRewardGoods(table.RewardId[entry.index]), session)).ToList();
             claimed.AddRange(eligible.Select(entry => entry.value));
-            session.inventory.Save();
-            session.character.Save();
-            session.player.Save();
+            Session.SaveAllParallel(
+                session.inventory.Save,
+                session.character.Save,
+                session.player.Save);
             foreach (var application in applications) application.SendPushes(session);
             response.RewardGoodsList = applications.SelectMany(application => application.RewardGoods).ToList();
         }
@@ -71,7 +94,7 @@ internal static partial class TaskModule
     public static void SetNewPlayerTaskActiveUiRequestHandler(Session session, Packet.Request packet)
     {
         var request = packet.Deserialize<SetNewPlayerTaskActiveUiRequest>();
-        bool valid = TableReaderV2.Parse<NewPlayerTaskGroupTable>().Any(row => row.Id == request.Group);
+        bool valid = TableReaderV2.GetOrBuildIndex<NewPlayerTaskGroupTable, int>("Id", static row => row.Id).ContainsKey(request.Group);
         if (valid)
         {
             session.player.PlayerData.NewPlayerTaskActiveUi |= 1 << request.Group;

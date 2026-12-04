@@ -146,36 +146,28 @@ internal static class ChatSocialModule
 
     #region Chat gifts
     // The gift is a box of Cogs (EN Text GiftMoney*; XItemManager.ItemId.Coin).
-    private static NotifyChatMessage GiftMessage(Player sender, Character? senderCharacter, uint receiverId, ChatGiftRecord gift, int messageId)
+    private static NotifyChatMessage GiftMessage(Player sender, Character? senderCharacter, Guild? guild, uint receiverId, ChatGiftRecord gift, int messageId, long now) => new()
     {
-        Guild? guild = GuildModule.FindMembership(sender.PlayerData.Id);
-        long now = Now;
-        return new()
-        {
-            MessageId = messageId,
-            ChannelType = ChatChannelType.Private,
-            MsgType = ChatMsgType.Gift,
-            SenderId = sender.PlayerData.Id,
-            TargetId = receiverId,
-            Icon = (int)sender.PlayerData.CurrHeadPortraitId,
-            HeadFrameId = (int)sender.PlayerData.CurrHeadFrameId,
-            CreateTime = gift.CreateTime,
-            NickName = sender.PlayerData.Name,
-            NameplateId = senderCharacter?.GetCurrentWearNameplate(now) ?? 0,
-            Content = string.Empty,
-            GiftId = gift.GiftId,
-            GiftCount = gift.Count,
-            GiftStatus = (ChatGiftState)gift.Status,
-            CurrMedalId = (int)sender.PlayerData.CurrMedalId,
-            GuildRankLevel = guild is null ? 9 : GuildModule.Rank(guild, sender.PlayerData.Id),
-            GuildName = guild?.Name ?? string.Empty,
-            MentorType = 1,
-            ChatBoardId = (int)sender.PlayerData.CurrentChatBoardId
-        };
-    }
-
-    private static Character? CharacterOf(long uid) =>
-        Server.Instance.SessionFromUID((uint)uid)?.character ?? Character.collection.Find(c => c.Uid == uid).FirstOrDefault();
+        MessageId = messageId,
+        ChannelType = ChatChannelType.Private,
+        MsgType = ChatMsgType.Gift,
+        SenderId = sender.PlayerData.Id,
+        TargetId = receiverId,
+        Icon = (int)sender.PlayerData.CurrHeadPortraitId,
+        HeadFrameId = (int)sender.PlayerData.CurrHeadFrameId,
+        CreateTime = gift.CreateTime,
+        NickName = sender.PlayerData.Name,
+        NameplateId = senderCharacter?.GetCurrentWearNameplate(now) ?? 0,
+        Content = string.Empty,
+        GiftId = gift.GiftId,
+        GiftCount = gift.Count,
+        GiftStatus = (ChatGiftState)gift.Status,
+        CurrMedalId = (int)sender.PlayerData.CurrMedalId,
+        GuildRankLevel = guild is null ? 9 : GuildModule.Rank(guild, sender.PlayerData.Id),
+        GuildName = guild?.Name ?? string.Empty,
+        MentorType = 1,
+        ChatBoardId = (int)sender.PlayerData.CurrentChatBoardId
+    };
 
     private static bool Expired(ChatGiftRecord gift, long now) =>
         // XChatManager.UpdateGiftStatus: a gift older than the previous daily reset becomes Fetched.
@@ -195,11 +187,20 @@ internal static class ChatSocialModule
                 ChatSocialState own = session.player.ChatSocial;
                 List<uint> sendable = targets.Where(id => own.GiftSentDays.GetValueOrDefault(id, -1) != day).ToList();
                 Require(sendable.Count > 0, GiftAlreadySentToday);
+                Guild? senderGuild = GuildModule.FindMembership(session.player.PlayerData.Id);
+                List<long> offlineIds = sendable.Where(id => Server.Instance.SessionFromUID(id) is null).Select(id => (long)id).ToList();
+                Dictionary<long, Player> offlineReceivers = new(offlineIds.Count);
+                if (offlineIds.Count > 0)
+                {
+                    foreach (Player player in Player.collection.Find(Builders<Player>.Filter.In(p => p.PlayerData.Id, offlineIds)).ToList())
+                        offlineReceivers.TryAdd(player.PlayerData.Id, player);
+                }
                 int min = Setting("ChatGiftCountMin"), max = Setting("ChatGiftCountMax");
                 List<(uint Id, ChatGiftRecord Gift)> sent = [];
                 foreach (uint id in sendable)
                 {
-                    Player receiver = Server.Instance.SessionFromUID(id)?.player ?? Player.TryFromPlayerId(id) ?? throw new Failure(CannotSendGift);
+                    Session? targetSession = Server.Instance.SessionFromUID(id);
+                    Player receiver = targetSession?.player ?? offlineReceivers.GetValueOrDefault(id) ?? throw new Failure(CannotSendGift);
                     ChatSocialState inbox = receiver.ChatSocial;
                     ChatGiftRecord gift = new()
                     {
@@ -211,10 +212,10 @@ internal static class ChatSocialModule
                     own.GiftSentDays[id] = day;
                     session.player.SaveChecked();
                     sent.Add((id, gift));
-                    Server.Instance.SessionFromUID(id)?.SendPush(GiftMessage(session.player, session.character, id, gift, gift.GiftId));
+                    targetSession?.SendPush(GiftMessage(session.player, session.character, senderGuild, id, gift, gift.GiftId, now));
                 }
                 foreach ((uint id, ChatGiftRecord gift) in sent)
-                    session.SendPush(GiftMessage(session.player, session.character, id, gift, 0));
+                    session.SendPush(GiftMessage(session.player, session.character, senderGuild, id, gift, 0, now));
             }
             return 0;
         }
@@ -226,12 +227,50 @@ internal static class ChatSocialModule
         lock (GuildModule.MembershipLock)
         {
             long now = Now;
-            return session.player.ChatSocial.Gifts
+            List<ChatGiftRecord> pending = session.player.ChatSocial.Gifts
                 .Where(gift => gift.GiftId > afterMessageId && gift.Status == (int)ChatGiftState.WaitReceive && !Expired(gift, now))
                 .OrderBy(gift => gift.GiftId)
-                .Select(gift => GiftMessage(Player.TryFromPlayerId(gift.SenderId) ?? throw new InvalidDataException($"Gift sender {gift.SenderId} is missing."),
-                    CharacterOf(gift.SenderId), (uint)session.player.PlayerData.Id, gift, gift.GiftId))
                 .ToList();
+            if (pending.Count == 0) return [];
+            long[] senderIds = pending.Select(gift => (long)gift.SenderId).Distinct().ToArray();
+            Dictionary<long, Player> senders = new(senderIds.Length);
+            Dictionary<long, Character> characters = new(senderIds.Length);
+            List<long> offlineIds = [];
+            foreach (long senderId in senderIds)
+            {
+                if (Server.Instance.SessionFromUID((uint)senderId) is { } online)
+                {
+                    senders[senderId] = online.player;
+                    characters[senderId] = online.character;
+                }
+                else offlineIds.Add(senderId);
+            }
+            Task<List<Player>> playersTask = offlineIds.Count > 0
+                ? Player.collection.Find(Builders<Player>.Filter.In(p => p.PlayerData.Id, offlineIds)).ToListAsync()
+                : Task.FromResult<List<Player>>([]);
+            Task<List<Character>> charactersTask = offlineIds.Count > 0
+                ? Character.collection.Find(Builders<Character>.Filter.In(c => c.Uid, offlineIds)).ToListAsync()
+                : Task.FromResult<List<Character>>([]);
+            Task<List<Guild>> guildsTask = Guild.collection.Find(Builders<Guild>.Filter.And(
+                Builders<Guild>.Filter.Eq(g => g.Active, true),
+                Builders<Guild>.Filter.AnyIn(g => g.MemberIds, senderIds))).ToListAsync();
+            Task.WhenAll(playersTask, charactersTask, guildsTask).GetAwaiter().GetResult();
+            foreach (Player player in playersTask.Result) senders.TryAdd(player.PlayerData.Id, player);
+            foreach (Character character in charactersTask.Result) characters.TryAdd(character.Uid, character);
+            HashSet<long> senderIdSet = senderIds.ToHashSet();
+            Dictionary<long, Guild> senderGuilds = new(senderIds.Length);
+            foreach (Guild guild in guildsTask.Result)
+            {
+                guild.Normalize();
+                foreach (long memberId in guild.MemberIds)
+                    if (senderIdSet.Contains(memberId)) senderGuilds.TryAdd(memberId, guild);
+            }
+            uint receiverId = (uint)session.player.PlayerData.Id;
+            return pending.Select(gift => GiftMessage(
+                senders.GetValueOrDefault(gift.SenderId) ?? throw new InvalidDataException($"Gift sender {gift.SenderId} is missing."),
+                characters.GetValueOrDefault(gift.SenderId),
+                senderGuilds.GetValueOrDefault(gift.SenderId),
+                receiverId, gift, gift.GiftId, now)).ToList();
         }
     }
 

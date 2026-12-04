@@ -26,7 +26,60 @@ namespace AscNet.Common.Database
     {
         public static readonly List<CharacterLevelUpTemplate> characterLevelUpTemplates;
         public static readonly List<EquipLevelUpTemplate> equipLevelUpTemplates;
+        private static readonly Dictionary<(int Type, int Level), CharacterLevelUpTemplate> characterLevelUpByTypeAndLevel;
+        private static readonly Dictionary<int, int> characterMaxLevelByType;
+        private static readonly Dictionary<(int TemplateId, int Level), EquipLevelUpTemplate> equipLevelUpByTemplateAndLevel;
         public static IMongoCollection<Character> collection = Common.db.GetCollection<Character>("characters");
+
+        private static IReadOnlyDictionary<int, EquipTable> EquipsById =>
+            TableReaderV2.GetOrBuildIndex<EquipTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<(int EquipId, int Times), EquipBreakThroughTable> EquipBreakThroughsByEquipAndTimes =>
+            TableReaderV2.GetOrBuildIndex<EquipBreakThroughTable, (int, int)>("EquipId_Times", row => (row.EquipId, row.Times));
+        private static IReadOnlyDictionary<int, EquipResonanceTable> EquipResonancesById =>
+            TableReaderV2.GetOrBuildIndex<EquipResonanceTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, IReadOnlyList<AttribPoolTable>> AttribPoolsByPoolId =>
+            TableReaderV2.GetOrBuildLookup<AttribPoolTable, int>("PoolId", row => row.PoolId);
+        private static IReadOnlyDictionary<int, CharacterTable> CharactersById =>
+            TableReaderV2.GetOrBuildIndex<CharacterTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, CharacterSkillTable> CharacterSkillsByCharacterId =>
+            TableReaderV2.GetOrBuildIndex<CharacterSkillTable, int>("CharacterId", row => row.CharacterId);
+        private static IReadOnlyDictionary<int, CharacterSkillGroupTable> CharacterSkillGroupsById =>
+            TableReaderV2.GetOrBuildIndex<CharacterSkillGroupTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, IReadOnlyList<CharacterQualityTable>> CharacterQualitiesByCharacterId =>
+            TableReaderV2.GetOrBuildLookup<CharacterQualityTable, int>("CharacterId", row => row.CharacterId);
+        private static IReadOnlyDictionary<int, CharacterQualityFragmentTable> CharacterQualityFragmentsByQuality =>
+            TableReaderV2.GetOrBuildIndex<CharacterQualityFragmentTable, int>("Quality", row => row.Quality);
+        private static IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> CharacterSkillUpgradesBySkillId =>
+            TableReaderV2.GetOrBuildLookup<CharacterSkillUpgradeTable, int>("SkillId", row => row.SkillId);
+        private static IReadOnlyDictionary<(int SkillId, int Level), CharacterSkillUpgradeTable> CharacterSkillUpgradesBySkillAndLevel =>
+            TableReaderV2.GetOrBuildIndex<CharacterSkillUpgradeTable, (int, int)>("SkillId_Level", row => (row.SkillId, row.Level));
+        private static IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillLevelEffectTable>> CharacterSkillLevelEffectsBySkillId =>
+            TableReaderV2.GetOrBuildLookup<CharacterSkillLevelEffectTable, int>("SkillId", row => row.SkillId);
+        private static IReadOnlyDictionary<int, ConditionTable> ConditionsById =>
+            TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, IReadOnlyList<ExhibitionRewardTable>> ExhibitionRewardsByCharacterId =>
+            TableReaderV2.GetOrBuildLookup<ExhibitionRewardTable, int>("CharacterId", row => row.CharacterId);
+        private static IReadOnlyDictionary<int, IReadOnlyList<ExhibitionLimitTable>> ExhibitionLimitsByCharacterId =>
+            TableReaderV2.GetOrBuildLookup<ExhibitionLimitTable, int>("CharacterId", row => row.CharacterId);
+        private static IReadOnlyDictionary<string, AscNet.Table.V2.share.config.ConfigTable> ConfigsByKey =>
+            TableReaderV2.GetOrBuildIndex<AscNet.Table.V2.share.config.ConfigTable, string>("Key", row => row.Key);
+        private static IReadOnlyDictionary<int, FashionTable> FashionsById =>
+            TableReaderV2.GetOrBuildIndex<FashionTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, PartnerTable> PartnersById =>
+            TableReaderV2.GetOrBuildIndex<PartnerTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, PartnerSkillTable> PartnerSkillsByPartnerId =>
+            TableReaderV2.GetOrBuildIndex<PartnerSkillTable, int>("PartnerId", row => row.PartnerId);
+        private static IReadOnlyDictionary<int, PartnerMainSkillGroupTable> PartnerMainSkillGroupsById =>
+            TableReaderV2.GetOrBuildIndex<PartnerMainSkillGroupTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, IReadOnlyList<PartnerSkillEffectTable>> PartnerSkillEffectsBySkillId =>
+            TableReaderV2.GetOrBuildLookup<PartnerSkillEffectTable, int>("SkillId", row => row.SkillId);
+        private static IReadOnlyDictionary<int, EnhanceSkillTable> EnhanceSkillsByCharacterId =>
+            TableReaderV2.GetOrBuildIndex<EnhanceSkillTable, int>("CharacterId", row => row.CharacterId);
+        private static IReadOnlyDictionary<int, EnhanceSkillGroupTable> EnhanceSkillGroupsById =>
+            TableReaderV2.GetOrBuildIndex<EnhanceSkillGroupTable, int>("Id", row => row.Id);
+        private static IReadOnlyDictionary<int, IReadOnlyList<EnhanceSkillUpgradeTable>> EnhanceSkillUpgradesBySkillId =>
+            TableReaderV2.GetOrBuildLookup<EnhanceSkillUpgradeTable, int>("SkillId", row => row.SkillId);
+
         private static readonly Lazy<HashSet<int>> ownableCharacterIds = new(() =>
         {
             HashSet<int> ids = TableReaderV2.Parse<CharacterTable>()
@@ -49,10 +102,23 @@ namespace AscNet.Common.Database
                 ? JsonConvert.DeserializeObject<List<CharacterLevelUpTemplate>>(File.ReadAllText(characterLevelUpTemplatePath)) ?? new()
                 : new();
 
+            characterLevelUpByTypeAndLevel = new(characterLevelUpTemplates.Count);
+            characterMaxLevelByType = new();
+            foreach (CharacterLevelUpTemplate row in characterLevelUpTemplates)
+            {
+                characterLevelUpByTypeAndLevel.TryAdd((row.Type, row.Level), row);
+                if (!characterMaxLevelByType.TryGetValue(row.Type, out int maxLevel) || row.Level > maxLevel)
+                    characterMaxLevelByType[row.Type] = row.Level;
+            }
+
             string equipLevelUpTemplatePath = JsonSnapshot.ResolvePath("Data/EquipLevelUpTemplate.json");
             equipLevelUpTemplates = File.Exists(equipLevelUpTemplatePath)
                 ? JsonConvert.DeserializeObject<List<EquipLevelUpTemplate>>(File.ReadAllText(equipLevelUpTemplatePath)) ?? new()
                 : new();
+
+            equipLevelUpByTemplateAndLevel = new(equipLevelUpTemplates.Count);
+            foreach (EquipLevelUpTemplate row in equipLevelUpTemplates)
+                equipLevelUpByTemplateAndLevel.TryAdd((row.TemplateId, row.Level), row);
         }
 
         private uint NextEquipId => Equips.MaxBy(x => x.Id)?.Id + 1 ?? 1;
@@ -75,11 +141,19 @@ namespace AscNet.Common.Database
 
         public static int GetLiberateLevel(uint characterId, IReadOnlyCollection<int> gatherRewards)
         {
-            return TableReaderV2.Parse<ExhibitionRewardTable>()
-                .Where(reward => reward.CharacterId == (int)characterId && gatherRewards.Contains(reward.Id))
-                .Select(reward => reward.LevelId)
-                .DefaultIfEmpty()
-                .Max();
+            if (characterId > int.MaxValue
+                || !ExhibitionRewardsByCharacterId.TryGetValue((int)characterId, out IReadOnlyList<ExhibitionRewardTable>? rewards))
+            {
+                return 0;
+            }
+
+            int maxLevel = 0;
+            foreach (ExhibitionRewardTable reward in rewards)
+            {
+                if (gatherRewards.Contains(reward.Id) && reward.LevelId > maxLevel)
+                    maxLevel = reward.LevelId;
+            }
+            return maxLevel;
         }
 
         // XCharacterAgency.CheckHasSuperExhibitionBallColor reads CharacterData.MagicList against
@@ -90,10 +164,11 @@ namespace AscNet.Common.Database
         {
             const int superLiberateLevel = 5; // XEnumConst.CHARACTER.GrowUpLevel.Super
             if (character.LiberateLv < superLiberateLevel || character.MagicList.Count > 0
-                || !TableReaderV2.Parse<ExhibitionLimitTable>().Any(row => row.CharacterId == character.Id && row.SetBallColor > 0))
+                || character.Id > int.MaxValue
+                || !ExhibitionLimitsByCharacterId.TryGetValue((int)character.Id, out IReadOnlyList<ExhibitionLimitTable>? limits)
+                || !limits.Any(row => row.SetBallColor > 0))
                 return false;
-            string balls = TableReaderV2.Parse<AscNet.Table.V2.share.config.ConfigTable>()
-                .Single(row => row.Key == "HigherLiberateLvMagicId").Value;
+            string balls = ConfigsByKey["HigherLiberateLvMagicId"].Value;
             character.MagicList = [new CharacterSkill { Id = uint.Parse(balls.Split('|')[0]), Level = 1 }];
             return true;
         }
@@ -106,9 +181,11 @@ namespace AscNet.Common.Database
 
         public static EquipTable? ResolveEquipTemplate(uint templateId)
         {
-            EquipTable? exact = TableReaderV2.Parse<EquipTable>()
-                .FirstOrDefault(equip => equip.Id == templateId);
-            return exact is not null && IsOwnableEquipTemplate(exact) ? exact : null;
+            if (templateId > int.MaxValue)
+                return null;
+            return EquipsById.TryGetValue((int)templateId, out EquipTable? exact) && IsOwnableEquipTemplate(exact)
+                ? exact
+                : null;
         }
 
         public static EquipBreakThroughTable? ResolveEquipBreakThrough(uint templateId, int breakthrough)
@@ -116,39 +193,46 @@ namespace AscNet.Common.Database
             if (ResolveEquipTemplate(templateId) is null)
                 return null;
 
-            return TableReaderV2.Parse<EquipBreakThroughTable>()
-                .FirstOrDefault(row => row.EquipId == templateId && row.Times == breakthrough);
+            return EquipBreakThroughsByEquipAndTimes.GetValueOrDefault(((int)templateId, breakthrough));
         }
 
-        private bool RepairUnambiguousEquippedAttributeResonanceBindings(EquipData equip, EquipTable? equipTable)
+        private bool RepairUnambiguousEquippedAttributeResonanceBindings(
+            EquipData equip,
+            EquipTable? equipTable,
+            HashSet<uint>? ownedCharacterIds = null)
         {
-            if (equipTable is null || equipTable.Site <= 0 || equip.CharacterId <= 0
-                || !Characters.Any(character => character.Id == equip.CharacterId))
+            bool ownsCarrier = equip.CharacterId > 0 && (ownedCharacterIds is not null
+                ? ownedCharacterIds.Contains((uint)equip.CharacterId)
+                : Characters.Any(character => character.Id == equip.CharacterId));
+            if (equipTable is null || equipTable.Site <= 0 || !ownsCarrier || equip.TemplateId > int.MaxValue)
             {
                 return false;
             }
 
-            EquipResonanceTable? resonanceTable = TableReaderV2.Parse<EquipResonanceTable>()
-                .Find(row => row.Id == equip.TemplateId);
-            if (resonanceTable is null)
+            if (!EquipResonancesById.TryGetValue((int)equip.TemplateId, out EquipResonanceTable? resonanceTable))
                 return false;
 
             bool changed = false;
-            HashSet<int> validAttributeTemplates = new();
+            IReadOnlyDictionary<int, IReadOnlyList<AttribPoolTable>> attribPools = AttribPoolsByPoolId;
             foreach (ResonanceInfo resonance in (equip.ResonanceInfo ?? [])
                          .Concat(equip.UnconfirmedResonanceInfo ?? [])
                          .Where(value => value.Type == EquipResonanceType.Attrib
                              && value.CharacterId == 0 && value.Slot > 0))
             {
                 int poolId = resonanceTable.AttribPoolId.ElementAtOrDefault(resonance.Slot - 1);
-                if (poolId <= 0)
+                if (poolId <= 0 || !attribPools.TryGetValue(poolId, out IReadOnlyList<AttribPoolTable>? poolRows))
                     continue;
 
-                validAttributeTemplates.Clear();
-                validAttributeTemplates.UnionWith(TableReaderV2.Parse<AttribPoolTable>()
-                    .Where(row => row.PoolId == poolId)
-                    .Select(row => row.Id));
-                if (!validAttributeTemplates.Contains(resonance.TemplateId))
+                bool valid = false;
+                foreach (AttribPoolTable row in poolRows)
+                {
+                    if (row.Id == resonance.TemplateId)
+                    {
+                        valid = true;
+                        break;
+                    }
+                }
+                if (!valid)
                     continue;
 
                 resonance.CharacterId = equip.CharacterId;
@@ -164,8 +248,14 @@ namespace AscNet.Common.Database
 
         public static bool NormalizeEquipResonances(EquipData equip)
         {
-            EquipTable? equipTable = TableReaderV2.Parse<EquipTable>()
-                .Find(row => row.Id == equip.TemplateId);
+            EquipTable? equipTable = equip.TemplateId <= int.MaxValue
+                ? EquipsById.GetValueOrDefault((int)equip.TemplateId)
+                : null;
+            return NormalizeEquipResonances(equip, equipTable);
+        }
+
+        private static bool NormalizeEquipResonances(EquipData equip, EquipTable? equipTable)
+        {
             foreach (ResonanceInfo dropped in (equip.ResonanceInfo ?? [])
                          .Concat(equip.UnconfirmedResonanceInfo ?? [])
                          .Where(resonance => !IsValidResonance(resonance, equipTable)))
@@ -218,14 +308,17 @@ namespace AscNet.Common.Database
             if (resonance.Type != EquipResonanceType.CharacterSkill || resonance.CharacterId <= 0)
                 return false;
 
-            CharacterSkillTable? characterSkills = TableReaderV2.Parse<CharacterSkillTable>()
-                .Find(row => row.CharacterId == resonance.CharacterId);
-            if (characterSkills is null)
+            if (!CharacterSkillsByCharacterId.TryGetValue(resonance.CharacterId, out CharacterSkillTable? characterSkills))
                 return false;
 
-            return characterSkills.SkillGroupId
-                .Select(groupId => TableReaderV2.Parse<CharacterSkillGroupTable>().Find(group => group.Id == groupId))
-                .Any(group => group?.SkillId.Contains(resonance.TemplateId) == true);
+            IReadOnlyDictionary<int, CharacterSkillGroupTable> skillGroupsById = CharacterSkillGroupsById;
+            foreach (int groupId in characterSkills.SkillGroupId)
+            {
+                if (skillGroupsById.TryGetValue(groupId, out CharacterSkillGroupTable? group)
+                    && group.SkillId.Contains(resonance.TemplateId))
+                    return true;
+            }
+            return false;
         }
 
         public bool NormalizeEquipsForCurrentTables()
@@ -236,9 +329,10 @@ namespace AscNet.Common.Database
                 return true;
             }
 
-            Dictionary<uint, EquipTable> ownableEquipTemplates = TableReaderV2.Parse<EquipTable>()
-                .Where(IsOwnableEquipTemplate)
-                .ToDictionary(equip => (uint)equip.Id);
+            IReadOnlyDictionary<int, EquipTable> equipRowsById = EquipsById;
+            IReadOnlyDictionary<(int EquipId, int Times), EquipBreakThroughTable> breakThroughsByEquipAndTimes =
+                EquipBreakThroughsByEquipAndTimes;
+            HashSet<uint> ownedCharacterIds = (Characters ?? []).Select(character => character.Id).ToHashSet();
             List<EquipData> normalizedEquips = new();
             HashSet<uint> usedIds = new();
             uint nextId = 1;
@@ -249,7 +343,9 @@ namespace AscNet.Common.Database
                 // IsRecycle persists only as the client's EquipUpdateRecycleRequest mark on an unworn
                 // permanent chip; worn or Type 99 recycled rows are transient grants and are dropped.
                 if (equip.TemplateId == 0
-                    || !ownableEquipTemplates.TryGetValue(equip.TemplateId, out EquipTable? ownedTemplate)
+                    || equip.TemplateId > int.MaxValue
+                    || !equipRowsById.TryGetValue((int)equip.TemplateId, out EquipTable? ownedTemplate)
+                    || !IsOwnableEquipTemplate(ownedTemplate)
                     || (equip.IsRecycle && (equip.CharacterId != 0 || ownedTemplate.Type == 99)))
                 {
                     changed = true;
@@ -274,8 +370,7 @@ namespace AscNet.Common.Database
                     changed = true;
                 }
 
-                EquipBreakThroughTable? progression = ResolveEquipBreakThrough(equip.TemplateId, equip.Breakthrough);
-                if (progression is not null)
+                if (breakThroughsByEquipAndTimes.TryGetValue(((int)equip.TemplateId, equip.Breakthrough), out EquipBreakThroughTable? progression))
                 {
                     int clampedLevel = Math.Clamp(equip.Level, 1, progression.LevelLimit);
                     if (equip.Level != clampedLevel)
@@ -284,8 +379,7 @@ namespace AscNet.Common.Database
                         changed = true;
                     }
 
-                    EquipLevelUpTemplate? levelTemplate = equipLevelUpTemplates.FirstOrDefault(row =>
-                        row.TemplateId == progression.LevelUpTemplateId && row.Level == equip.Level);
+                    equipLevelUpByTemplateAndLevel.TryGetValue((progression.LevelUpTemplateId, equip.Level), out EquipLevelUpTemplate? levelTemplate);
                     int clampedExp = Math.Clamp(equip.Exp, 0, levelTemplate?.Exp ?? 0);
                     if (equip.Exp != clampedExp)
                     {
@@ -307,12 +401,12 @@ namespace AscNet.Common.Database
                 }
 
                 if (RepairUnambiguousEquippedAttributeResonanceBindings(
-                        equip, ownableEquipTemplates[equip.TemplateId]))
+                        equip, ownedTemplate, ownedCharacterIds))
                 {
                     changed = true;
                 }
 
-                if (NormalizeEquipResonances(equip))
+                if (NormalizeEquipResonances(equip, ownedTemplate))
                     changed = true;
 
                 if (equip.AwakeSlotList is null)
@@ -390,15 +484,15 @@ namespace AscNet.Common.Database
             }
 
 
-            Dictionary<int, PartnerTable> partnerRowsById = TableReaderV2.Parse<PartnerTable>()
-                .ToDictionary(partner => partner.Id);
+            IReadOnlyDictionary<int, PartnerTable> partnerRowsById = PartnersById;
+            HashSet<uint> ownedCharacterIds = Characters.Select(character => character.Id).ToHashSet();
             HashSet<int> carriedCharacterIds = new();
 
             foreach (PartnerData partner in Partners)
             {
                 if (partner.CharacterId != 0)
                 {
-                    bool ownsCharacter = Characters.Any(character => character.Id == partner.CharacterId);
+                    bool ownsCharacter = partner.CharacterId > 0 && ownedCharacterIds.Contains((uint)partner.CharacterId);
                     bool validTemplate = partnerRowsById.ContainsKey(partner.TemplateId);
                     if (!ownsCharacter || !validTemplate || !carriedCharacterIds.Add(partner.CharacterId))
                     {
@@ -433,16 +527,11 @@ namespace AscNet.Common.Database
                 changed |= NormalizePartnerMainSkillForCarrier(partner);
             }
 
-            Dictionary<int, CharacterTable> characterRowsById = TableReaderV2.Parse<CharacterTable>()
-                .ToDictionary(character => character.Id);
-            Dictionary<int, CharacterSkillTable> skillRowsByCharacterId = TableReaderV2.Parse<CharacterSkillTable>()
-                .ToDictionary(skill => skill.CharacterId);
-            ILookup<int, CharacterQualityTable> qualityRowsByCharacterId = TableReaderV2.Parse<CharacterQualityTable>()
-                .ToLookup(quality => quality.CharacterId);
-            Dictionary<int, EquipTable> equipRowsById = TableReaderV2.Parse<EquipTable>()
-                .ToDictionary(equip => equip.Id);
-            Dictionary<int, FashionTable> fashionRowsById = TableReaderV2.Parse<FashionTable>()
-                .ToDictionary(fashion => fashion.Id);
+            IReadOnlyDictionary<int, CharacterTable> characterRowsById = CharactersById;
+            IReadOnlyDictionary<int, CharacterSkillTable> skillRowsByCharacterId = CharacterSkillsByCharacterId;
+            IReadOnlyDictionary<int, IReadOnlyList<CharacterQualityTable>> qualityRowsByCharacterId = CharacterQualitiesByCharacterId;
+            IReadOnlyDictionary<int, EquipTable> equipRowsById = EquipsById;
+            IReadOnlyDictionary<int, FashionTable> fashionRowsById = FashionsById;
             Dictionary<int, IReadOnlyList<uint>> skillIdsByGroupId = BuildCharacterSkillIdsByGroupId(
                 TableReaderV2.Parse<CharacterSkillGroupTable>());
 
@@ -488,9 +577,9 @@ namespace AscNet.Common.Database
                 if (!characterRowsById.TryGetValue((int)character.Id, out CharacterTable? characterRow))
                     continue;
 
-                CharacterQualityTable? firstQualityRow = qualityRowsByCharacterId[(int)character.Id]
-                    .OrderBy(quality => quality.Quality)
-                    .FirstOrDefault();
+                CharacterQualityTable? firstQualityRow = qualityRowsByCharacterId.TryGetValue((int)character.Id, out IReadOnlyList<CharacterQualityTable>? qualityRows)
+                    ? qualityRows.OrderBy(quality => quality.Quality).FirstOrDefault()
+                    : null;
                 if (firstQualityRow is not null)
                 {
                     if (character.InitQuality <= 0)
@@ -682,37 +771,41 @@ namespace AscNet.Common.Database
 
         private static int InitialPartnerActiveSkillId(int templateId)
         {
-            PartnerSkillTable? skillConfig = TableReaderV2.Parse<PartnerSkillTable>()
-                .Find(row => row.PartnerId == templateId);
-            if (skillConfig is null)
+            if (!PartnerSkillsByPartnerId.TryGetValue(templateId, out PartnerSkillTable? skillConfig))
                 return 0;
 
-            return TableReaderV2.Parse<PartnerMainSkillGroupTable>()
-                .Find(group => group.Id == skillConfig.DefaultMainSkillGroupId)?
-                .SkillId.FirstOrDefault() ?? 0;
+            return PartnerMainSkillGroupsById.TryGetValue(skillConfig.DefaultMainSkillGroupId, out PartnerMainSkillGroupTable? group)
+                ? group.SkillId.FirstOrDefault()
+                : 0;
         }
 
         private static bool IsPartnerActiveSkill(int templateId, int skillId)
         {
-            PartnerSkillTable? skillConfig = TableReaderV2.Parse<PartnerSkillTable>()
-                .Find(row => row.PartnerId == templateId);
-            if (skillConfig is null)
+            if (!PartnerSkillsByPartnerId.TryGetValue(templateId, out PartnerSkillTable? skillConfig))
                 return false;
 
-            HashSet<int> mainSkillGroupIds = skillConfig.MainSkillGroupId.ToHashSet();
-            return TableReaderV2.Parse<PartnerMainSkillGroupTable>()
-                .Where(group => mainSkillGroupIds.Contains(group.Id))
-                .SelectMany(group => group.SkillId)
-                .Contains(skillId);
+            IReadOnlyDictionary<int, PartnerMainSkillGroupTable> mainGroupsById = PartnerMainSkillGroupsById;
+            foreach (int groupId in skillConfig.MainSkillGroupId)
+            {
+                if (mainGroupsById.TryGetValue(groupId, out PartnerMainSkillGroupTable? group)
+                    && group.SkillId.Contains(skillId))
+                    return true;
+            }
+            return false;
         }
 
         private static int MaxPartnerSkillLevel(int skillId)
         {
-            return TableReaderV2.Parse<PartnerSkillEffectTable>()
-                .Where(effect => effect.SkillId == skillId)
-                .Select(effect => effect.Level)
-                .DefaultIfEmpty()
-                .Max();
+            if (!PartnerSkillEffectsBySkillId.TryGetValue(skillId, out IReadOnlyList<PartnerSkillEffectTable>? effects))
+                return 0;
+
+            int maxLevel = 0;
+            foreach (PartnerSkillEffectTable effect in effects)
+            {
+                if (effect.Level > maxLevel)
+                    maxLevel = effect.Level;
+            }
+            return maxLevel;
         }
 
         private static List<CharacterSkill> BuildInitialCharacterSkills(CharacterData character, CharacterSkillTable characterSkill)
@@ -738,18 +831,13 @@ namespace AscNet.Common.Database
         }
         private sealed class CharacterSkillTableIndexes
         {
-            private Dictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>>? upgradesBySkillId;
-            private Dictionary<int, ConditionTable>? conditionsById;
             private Dictionary<int, int>? maxLevelBySkillId;
 
-            public Dictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> UpgradesBySkillId =>
-                upgradesBySkillId ??= TableReaderV2.Parse<CharacterSkillUpgradeTable>()
-                    .GroupBy(upgrade => upgrade.SkillId)
-                    .ToDictionary(group => group.Key, group => (IReadOnlyList<CharacterSkillUpgradeTable>)group.ToArray());
+            public IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> UpgradesBySkillId =>
+                CharacterSkillUpgradesBySkillId;
 
-            public Dictionary<int, ConditionTable> ConditionsById =>
-                conditionsById ??= TableReaderV2.Parse<ConditionTable>()
-                    .ToDictionary(condition => condition.Id);
+            public IReadOnlyDictionary<int, ConditionTable> ConditionsById =>
+                Character.ConditionsById;
 
             public Dictionary<int, int> MaxLevelBySkillId
             {
@@ -779,7 +867,7 @@ namespace AscNet.Common.Database
             IReadOnlyCollection<int> gatherRewards)
         {
             List<CharacterSkill> normalizedSkills = new();
-            Dictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> upgradesBySkillId = tableIndexes.UpgradesBySkillId;
+            IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> upgradesBySkillId = tableIndexes.UpgradesBySkillId;
             foreach (int skillGroupId in characterSkill.SkillGroupId.Where(skillGroupId => skillGroupId > 0).Distinct())
             {
                 if (!skillIdsByGroupId.TryGetValue(skillGroupId, out IReadOnlyList<uint>? groupSkillIds))
@@ -823,7 +911,7 @@ namespace AscNet.Common.Database
             IReadOnlyCollection<int> gatherRewards)
         {
             bool changed = false;
-            Dictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> upgradesBySkillId = tableIndexes.UpgradesBySkillId;
+            IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> upgradesBySkillId = tableIndexes.UpgradesBySkillId;
             foreach (int groupId in characterSkill.SkillGroupId.Where(id => id > 0).Distinct())
             {
                 if (!skillIdsByGroupId.TryGetValue(groupId, out IReadOnlyList<uint>? groupSkillIds))
@@ -866,9 +954,8 @@ namespace AscNet.Common.Database
 
         public bool UnlockQualityGatedSkills(CharacterData character, IReadOnlyCollection<int> gatherRewards)
         {
-            CharacterSkillTable? skillTable = TableReaderV2.Parse<CharacterSkillTable>()
-                .Find(row => row.CharacterId == character.Id);
-            if (skillTable is null)
+            if (character.Id > int.MaxValue
+                || !CharacterSkillsByCharacterId.TryGetValue((int)character.Id, out CharacterSkillTable? skillTable))
                 return false;
             Dictionary<int, IReadOnlyList<uint>> skillsByGroup = BuildCharacterSkillIdsByGroupId(
                 TableReaderV2.Parse<CharacterSkillGroupTable>());
@@ -950,15 +1037,16 @@ namespace AscNet.Common.Database
         /// </summary>
         public static List<EnhanceSkillUpgradeTable> OrderedEnhanceSkillUpgrades(int skillId)
         {
-            return TableReaderV2.Parse<EnhanceSkillUpgradeTable>()
-                .Where(row => row.SkillId == skillId)
-                .OrderBy(row => row.Id)
-                .ToList();
+            return EnhanceSkillUpgradesBySkillId.TryGetValue(skillId, out IReadOnlyList<EnhanceSkillUpgradeTable>? rows)
+                ? rows.OrderBy(row => row.Id).ToList()
+                : new();
         }
 
         public static int EnhanceSkillMaxLevel(int skillId)
         {
-            int rowCount = TableReaderV2.Parse<EnhanceSkillUpgradeTable>().Count(row => row.SkillId == skillId);
+            int rowCount = EnhanceSkillUpgradesBySkillId.TryGetValue(skillId, out IReadOnlyList<EnhanceSkillUpgradeTable>? rows)
+                ? rows.Count
+                : 0;
             return Math.Max(0, rowCount - 1);
         }
 
@@ -975,17 +1063,15 @@ namespace AscNet.Common.Database
                 return true;
             }
 
-            EnhanceSkillTable? enhanceRow = TableReaderV2.Parse<EnhanceSkillTable>()
-                .FirstOrDefault(row => row.CharacterId == (int)character.Id);
+            EnhanceSkillTable? enhanceRow = EnhanceSkillsByCharacterId.GetValueOrDefault((int)character.Id);
             Dictionary<int, int> skillToGroupId = new();
             Dictionary<int, List<int>> groupSkillsById = new();
             if (enhanceRow is not null)
             {
+                IReadOnlyDictionary<int, EnhanceSkillGroupTable> enhanceGroupsById = EnhanceSkillGroupsById;
                 foreach (int groupId in enhanceRow.SkillGroupId.Where(id => id > 0).Distinct())
                 {
-                    EnhanceSkillGroupTable? group = TableReaderV2.Parse<EnhanceSkillGroupTable>()
-                        .FirstOrDefault(row => row.Id == groupId);
-                    if (group is null)
+                    if (!enhanceGroupsById.TryGetValue(groupId, out EnhanceSkillGroupTable? group))
                         continue;
                     List<int> skills = group.SkillId.Where(id => id > 0).Distinct().ToList();
                     if (skills.Count == 0)
@@ -1055,21 +1141,26 @@ namespace AscNet.Common.Database
             // Lucia havers by default
             character.AddCharacter(1021001);
 
-            collection.InsertOne(character);
-
-            return character;
+            try
+            {
+                collection.InsertOne(character);
+                return character;
+            }
+            catch (MongoWriteException ex) when (ex.WriteError.Category == ServerErrorCategory.DuplicateKey)
+            {
+                Character? existing = collection.Find(x => x.Uid == uid).FirstOrDefault();
+                if (existing is not null)
+                    return existing;
+                throw;
+            }
         }
 
         public static CharacterQualityFragmentTable? GetMinCharacterFragment(int id)
         {
-            var characterMinQuality = TableReaderV2
-                .Parse<CharacterQualityTable>()
-                .Where(x => x.CharacterId == id)
+            int characterMinQuality = (CharacterQualitiesByCharacterId.GetValueOrDefault(id) ?? [])
                 .Min(x => x.Quality);
 
-            return TableReaderV2
-                .Parse<CharacterQualityFragmentTable>()
-                .FirstOrDefault(x => x.Quality == characterMinQuality);
+            return CharacterQualityFragmentsByQuality.GetValueOrDefault(characterMinQuality);
         }
 
         public static bool IsOwnableCharacter(uint id)
@@ -1085,9 +1176,11 @@ namespace AscNet.Common.Database
         public AddCharacterRet AddCharacter(uint id, int level = 1)
         {
             AddCharacterRet ret = new();
-            CharacterTable? character = TableReaderV2.Parse<CharacterTable>().Find(x => x.Id == id);
-            CharacterSkillTable? characterSkill = TableReaderV2.Parse<CharacterSkillTable>().Find(x => x.CharacterId == id);
-            CharacterQualityTable? characterQuality = TableReaderV2.Parse<CharacterQualityTable>().OrderBy(x => x.Quality).FirstOrDefault(x => x.CharacterId == id);
+            CharacterTable? character = id <= int.MaxValue ? CharactersById.GetValueOrDefault((int)id) : null;
+            CharacterSkillTable? characterSkill = id <= int.MaxValue ? CharacterSkillsByCharacterId.GetValueOrDefault((int)id) : null;
+            CharacterQualityTable? characterQuality = id <= int.MaxValue && CharacterQualitiesByCharacterId.TryGetValue((int)id, out IReadOnlyList<CharacterQualityTable>? qualities)
+                ? qualities.OrderBy(x => x.Quality).FirstOrDefault()
+                : null;
             if (!IsOwnableCharacter(id) || character is null || characterSkill is null || characterQuality is null)
             {
                 // CharacterManagerGetCharacterDataNotFound
@@ -1142,7 +1235,7 @@ namespace AscNet.Common.Database
 
         public CharacterData? AddCharacterExp(int characterId, int exp, int maxLvl = 0)
         {
-            var characterData = TableReaderV2.Parse<CharacterTable>().FirstOrDefault(x => x.Id == characterId);
+            CharacterTable? characterData = CharactersById.GetValueOrDefault(characterId);
             var character = Characters.FirstOrDefault(x => x.Id == characterId);
 
             if (character is null || characterData is null)
@@ -1150,10 +1243,9 @@ namespace AscNet.Common.Database
                 return character;
             }
 
-            int? highestConfiguredLevel = characterLevelUpTemplates
-                .Where(x => x.Type == characterData.LevelUpTemplateId)
-                .Select(x => (int?)x.Level)
-                .Max();
+            int? highestConfiguredLevel = characterMaxLevelByType.TryGetValue(characterData.LevelUpTemplateId, out int configuredMax)
+                ? configuredMax
+                : null;
 
             int remainingExp = Math.Max(0, exp);
             while (true)
@@ -1164,8 +1256,7 @@ namespace AscNet.Common.Database
                     break;
                 }
 
-                CharacterLevelUpTemplate? levelUpTemplate = characterLevelUpTemplates.FirstOrDefault(x => x.Level == character.Level && x.Type == characterData.LevelUpTemplateId);
-                if (levelUpTemplate is null)
+                if (!characterLevelUpByTypeAndLevel.TryGetValue((characterData.LevelUpTemplateId, character.Level), out CharacterLevelUpTemplate? levelUpTemplate))
                 {
                     break;
                 }
@@ -1177,8 +1268,7 @@ namespace AscNet.Common.Database
                     break;
                 }
 
-                bool hasNextLevelTemplate = characterLevelUpTemplates.Any(x =>
-                    x.Level == character.Level + 1 && x.Type == characterData.LevelUpTemplateId);
+                bool hasNextLevelTemplate = characterLevelUpByTypeAndLevel.ContainsKey((characterData.LevelUpTemplateId, character.Level + 1));
                 if (!hasNextLevelTemplate)
                 {
                     break;
@@ -1205,9 +1295,9 @@ namespace AscNet.Common.Database
         }
 
         public static IReadOnlyList<uint> ResolveCharacterSkillIdsForGroupId(int skillGroupId) =>
-            TableReaderV2.Parse<CharacterSkillGroupTable>()
-                .FirstOrDefault(group => group.Id == skillGroupId)?
-                .SkillId.Select(Convert.ToUInt32).ToArray() ?? [];
+            CharacterSkillGroupsById.TryGetValue(skillGroupId, out CharacterSkillGroupTable? group)
+                ? group.SkillId.Select(Convert.ToUInt32).ToArray()
+                : [];
 
         /// <summary>
         /// Highest level with a CharacterSkillLevelEffect row, i.e. the highest level the client can
@@ -1217,11 +1307,16 @@ namespace AscNet.Common.Database
         /// </summary>
         public static int CharacterSkillMaxLevel(int skillId)
         {
-            return TableReaderV2.Parse<CharacterSkillLevelEffectTable>()
-                .Where(row => row.SkillId == skillId)
-                .Select(row => row.Level)
-                .DefaultIfEmpty()
-                .Max();
+            if (!CharacterSkillLevelEffectsBySkillId.TryGetValue(skillId, out IReadOnlyList<CharacterSkillLevelEffectTable>? effects))
+                return 0;
+
+            int maxLevel = 0;
+            foreach (CharacterSkillLevelEffectTable row in effects)
+            {
+                if (row.Level > maxLevel)
+                    maxLevel = row.Level;
+            }
+            return maxLevel;
         }
 
         public UpgradeCharacterSkillResult UpgradeCharacterSkillGroup(int skillGroupId, int count, IReadOnlyCollection<int> gatherRewards)
@@ -1254,7 +1349,9 @@ namespace AscNet.Common.Database
                             // CharacterSkillMaxLevel
                             throw new ServerCodeException("Skill already maxed!", 20009014);
                         }
-                        CharacterSkillUpgradeTable? skillUpgrade = TableReaderV2.Parse<CharacterSkillUpgradeTable>().Find(x => x.SkillId == skillId && x.Level == level);
+                        CharacterSkillUpgradeTable? skillUpgrade = skillId <= int.MaxValue
+                            ? CharacterSkillUpgradesBySkillAndLevel.GetValueOrDefault(((int)skillId, level))
+                            : null;
                         // A missing or cost-less transition row marks the terminal (max) level.
                         if (skillUpgrade is null
                             || (skillUpgrade.UseCoin.GetValueOrDefault() == 0 && skillUpgrade.UseSkillPoint.GetValueOrDefault() == 0))
@@ -1293,8 +1390,7 @@ namespace AscNet.Common.Database
             if (conditionIds is null || conditionIds.Count == 0)
                 return true;
 
-            Dictionary<int, ConditionTable> conditions = TableReaderV2.Parse<ConditionTable>()
-                .ToDictionary(condition => condition.Id);
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
             return conditionIds.Where(id => id > 0)
                 .All(id => MeetsCharacterSkillCondition(character, playerLevel, id, conditions, gatherRewards, 0));
         }
@@ -1304,7 +1400,7 @@ namespace AscNet.Common.Database
             if (conditionIds is null || conditionIds.Count == 0)
                 return true;
 
-            Dictionary<int, ConditionTable> conditions = tableIndexes.ConditionsById;
+            IReadOnlyDictionary<int, ConditionTable> conditions = tableIndexes.ConditionsById;
             return conditionIds.Where(id => id > 0)
                 .All(id => MeetsCharacterSkillCondition(character, null, id, conditions, gatherRewards, 0));
         }
@@ -1328,9 +1424,9 @@ namespace AscNet.Common.Database
             {
                 // The client checks claimed exhibition milestones, not the character's cached LiberateLv.
                 11102 => condition.Params.Count >= 2
-                    && TableReaderV2.Parse<ExhibitionRewardTable>().Any(reward =>
-                        reward.CharacterId == condition.Params[0]
-                        && reward.LevelId >= condition.Params[1]
+                    && ExhibitionRewardsByCharacterId.TryGetValue(condition.Params[0], out IReadOnlyList<ExhibitionRewardTable>? rewards)
+                    && rewards.Any(reward =>
+                        reward.LevelId >= condition.Params[1]
                         && gatherRewards.Contains(reward.Id)),
                 13103 => character.Level >= condition.Params[0],
                 10101 => playerLevel is not null && playerLevel >= condition.Params[0],
@@ -1394,7 +1490,7 @@ namespace AscNet.Common.Database
 
         public EquipData? AddEquip(uint equipId, int characterId = 0, int level = 1)
         {
-            EquipTable? equip = TableReaderV2.Parse<EquipTable>().Find(x => x.Id == equipId && IsOwnableEquipTemplate(x));
+            EquipTable? equip = ResolveEquipTemplate(equipId);
             if (equip is null)
                 return null;
 
@@ -1428,7 +1524,7 @@ namespace AscNet.Common.Database
 
             if (equip is not null && equipData is not null && equipBreakThroughTable is not null)
             {
-                EquipLevelUpTemplate? levelUpTemplate = equipLevelUpTemplates.FirstOrDefault(x => x.TemplateId == equipBreakThroughTable.LevelUpTemplateId && x.Level == equip.Level);
+                equipLevelUpByTemplateAndLevel.TryGetValue((equipBreakThroughTable.LevelUpTemplateId, equip.Level), out EquipLevelUpTemplate? levelUpTemplate);
 
                 if (levelUpTemplate is not null)
                 {
@@ -1469,8 +1565,7 @@ namespace AscNet.Common.Database
 
             for (int level = currentLevel; level < clampedTargetLevel; level++)
             {
-                EquipLevelUpTemplate? levelUpTemplate = equipLevelUpTemplates.FirstOrDefault(x => x.TemplateId == equipBreakThroughTable.LevelUpTemplateId && x.Level == level);
-                if (levelUpTemplate is null)
+                if (!equipLevelUpByTemplateAndLevel.TryGetValue((equipBreakThroughTable.LevelUpTemplateId, level), out EquipLevelUpTemplate? levelUpTemplate))
                     return requiredExp;
 
                 requiredExp += Math.Max(0, levelUpTemplate.Exp - (level == currentLevel ? currentExp : 0));
@@ -1482,7 +1577,7 @@ namespace AscNet.Common.Database
             }
             else if (targetExp > 0)
             {
-                EquipLevelUpTemplate? targetLevelTemplate = equipLevelUpTemplates.FirstOrDefault(x => x.TemplateId == equipBreakThroughTable.LevelUpTemplateId && x.Level == clampedTargetLevel);
+                equipLevelUpByTemplateAndLevel.TryGetValue((equipBreakThroughTable.LevelUpTemplateId, clampedTargetLevel), out EquipLevelUpTemplate? targetLevelTemplate);
                 requiredExp += Math.Min(targetExp, targetLevelTemplate?.Exp ?? targetExp);
             }
 
@@ -1496,16 +1591,14 @@ namespace AscNet.Common.Database
             if (activeSkill is null)
                 return false;
 
-            PartnerSkillTable? skillConfig = TableReaderV2.Parse<PartnerSkillTable>()
-                .Find(row => row.PartnerId == partner.TemplateId);
+            PartnerSkillTable? skillConfig = PartnerSkillsByPartnerId.GetValueOrDefault(partner.TemplateId);
             int mainSkillGroupId = activeSkill.Id / 10;
-            PartnerMainSkillGroupTable? mainSkillGroup = TableReaderV2.Parse<PartnerMainSkillGroupTable>()
-                .Find(group => group.Id == mainSkillGroupId
-                    && (skillConfig?.MainSkillGroupId.Contains(group.Id) ?? false));
+            PartnerMainSkillGroupTable? mainSkillGroup = (skillConfig?.MainSkillGroupId.Contains(mainSkillGroupId) ?? false)
+                ? PartnerMainSkillGroupsById.GetValueOrDefault(mainSkillGroupId)
+                : null;
             int element = partner.CharacterId == 0
                 ? 1
-                : TableReaderV2.Parse<CharacterTable>()
-                    .Find(character => character.Id == partner.CharacterId)?.Element ?? 1;
+                : CharactersById.GetValueOrDefault(partner.CharacterId)?.Element ?? 1;
             int elementIndex = mainSkillGroup?.Element.IndexOf(element) ?? -1;
             if (mainSkillGroup is null || elementIndex < 0 || elementIndex >= mainSkillGroup.SkillId.Count)
                 return false;

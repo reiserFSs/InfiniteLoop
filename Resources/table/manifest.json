@@ -6990,12 +6990,13 @@
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/guild/boss/GuildBossStageRobot.tab (json sha256:e3b56a98185cc7b2611f90c8b50e3adc718beeb06fb85783a5acfb394bfdfede; tab sha256:3a47599b628a7092e244c717f7477815f4644d10a2986afb76287e6e3cf1bb65)"
       ],
       "columns": 4,
-      "rows": 79,
-      "contentSha256": "de30b3e3a3914127e81d2b251c7652890c8e79160850fa2d6d041dd64d2841cd",
+      "rows": 80,
+      "contentSha256": "c5992faa0078a0b5d48c53306e364a8e2decf99986d8b64368b5bb835b9b24cf",
       "filter": "all",
       "transformation": [
         "JSON object field order; arrays flattened to 1-based indexed columns; omitted/null cells blank; booleans encoded 1/0; source strings and hex retained verbatim",
-        "import_tables_4_9: 4.8->4.9 retail delta via project(baseline_rows); local-only cells/rows kept"
+        "import_tables_4_9: 4.8->4.9 retail delta via project(baseline_rows); local-only cells/rows kept",
+        "row 245 added from the 4.9 client JSON (also present in 4.8): it predates the 4.9 delta, so the delta import never added it, while GuildBossData rule 3 references group 245"
       ],
       "baseline": {
         "sourceSha256": {

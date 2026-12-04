@@ -7,6 +7,7 @@ using MessagePack;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
@@ -56,9 +57,11 @@ internal sealed class GuildMutation
         Inventory inventory = uid == ActorSession.player.PlayerData.Id ? ActorSession.inventory :
             Server.Instance.SessionFromUID(uid)?.inventory ?? Inventory.collection.Find(value => value.Uid == uid).FirstOrDefault()
             ?? throw new ServerCodeException("Guild inventory missing", 20063033);
-        return checked(inventory.Items.Where(item => item.Id == itemId).Sum(item => (long)item.Count)
+        bool same(int id) => Inventory.IsBlackCard(itemId) ? Inventory.IsBlackCard(id) : id == itemId;
+        return checked(inventory.SpendableCount(itemId)
             + Participants[uid].Grants.Where(grant => !inventory.AppliedRewardClaims.Contains(grant.ClaimKey))
-                .Sum(grant => grant.Goods.Where(goods => goods.TemplateId == itemId).Sum(goods => (long)goods.Count) - grant.Costs.GetValueOrDefault(itemId)));
+                .Sum(grant => grant.Goods.Where(goods => same(goods.TemplateId)).Sum(goods => (long)goods.Count)
+                    - grant.Costs.Where(cost => same(cost.Key)).Sum(cost => (long)cost.Value)));
     }
     public void AddCost(long uid, int itemId, int count)
     {
@@ -175,7 +178,74 @@ internal sealed class GuildMutation
 
 internal partial class GuildModule
 {
-    internal static Guild? FindMembership(long uid) { Guild? guild = Guild.FindByMember(uid); guild?.Normalize(); return guild; }
+    private sealed class MembershipCacheBucket(IMongoCollection<Guild> collection)
+    {
+        public IMongoCollection<Guild> Collection { get; } = collection;
+        public ConcurrentDictionary<long, long?> Entries { get; } = new();
+    }
+
+    private static readonly object MembershipCacheLock = new();
+    private static MembershipCacheBucket? MembershipCacheState;
+    private static long MembershipMutationEpoch;
+
+    private static ConcurrentDictionary<long, long?> ActiveMembershipCache()
+    {
+        IMongoCollection<Guild> current = Guild.collection;
+        MembershipCacheBucket? bucket = Volatile.Read(ref MembershipCacheState);
+        if (bucket is not null && ReferenceEquals(bucket.Collection, current))
+            return bucket.Entries;
+
+        lock (MembershipCacheLock)
+        {
+            bucket = MembershipCacheState;
+            if (bucket is null || !ReferenceEquals(bucket.Collection, current))
+            {
+                bucket = new MembershipCacheBucket(current);
+                Volatile.Write(ref MembershipCacheState, bucket);
+            }
+            return bucket.Entries;
+        }
+    }
+
+    internal static void InvalidateMembershipCache(long? playerId = null)
+    {
+        Interlocked.Increment(ref MembershipMutationEpoch);
+        ConcurrentDictionary<long, long?> cache = ActiveMembershipCache();
+        if (playerId is long uid)
+            cache.TryRemove(uid, out _);
+        else
+            cache.Clear();
+    }
+
+    private static void SetMembershipCache(long playerId, long? guildId)
+    {
+        Interlocked.Increment(ref MembershipMutationEpoch);
+        ActiveMembershipCache()[playerId] = guildId;
+    }
+
+    private static readonly ConcurrentDictionary<long, byte> DirtyParticipants = new();
+    internal static void MarkParticipantDirty(long uid) => DirtyParticipants[uid] = 0;
+    internal static bool NeedsRecovery(long uid) => DirtyParticipants.ContainsKey(uid);
+    internal static Guild? FindMembership(long uid)
+    {
+        ConcurrentDictionary<long, long?> cache = ActiveMembershipCache();
+        if (cache.TryGetValue(uid, out long? cachedGuildId))
+        {
+            if (cachedGuildId is null)
+                return null;
+            Guild? byId = Guild.FindById((uint)cachedGuildId.Value);
+            if (byId is { Active: true } && byId.MemberIds.Contains(uid))
+                return byId;
+            cache.TryRemove(uid, out _);
+        }
+
+        long epoch = Volatile.Read(ref MembershipMutationEpoch);
+        Guild? guild = Guild.FindByMember(uid);
+        guild?.Normalize();
+        if (Volatile.Read(ref MembershipMutationEpoch) == epoch)
+            cache[uid] = guild is { Active: true } ? guild.Id : null;
+        return guild;
+    }
     internal static int Rank(Guild guild, long uid) => !guild.MemberIds.Contains(uid) ? 9 : guild.LeaderId == uid ? 1 : guild.Members.GetValueOrDefault(uid)?.Rank ?? 4;
     internal static Guild RequireMembership(Session session, bool allowTourist = false)
     {
@@ -211,6 +281,7 @@ internal partial class GuildModule
     static partial void OnMembershipChangedState(long uid);
     internal static void OnMembershipChanged(long uid)
     {
+        InvalidateMembershipCache(uid);
         OnMembershipChangedState(uid);
         Session? session = Server.Instance.SessionFromUID(uid);
         if (session is null) return;
@@ -322,10 +393,14 @@ internal partial class GuildModule
                 || Stage.collection.Find(value => value.Uid == participant.Uid).FirstOrDefault() is null)
                 throw new ServerCodeException("Guild participant documents missing", 20063033);
             foreach (IGrouping<int, KeyValuePair<int, int>> costs in participant.Grants
-                .Where(grant => !inventory.AppliedRewardClaims.Contains(grant.ClaimKey)).SelectMany(grant => grant.Costs).GroupBy(cost => cost.Key))
+                .Where(grant => !inventory.AppliedRewardClaims.Contains(grant.ClaimKey)).SelectMany(grant => grant.Costs)
+                .GroupBy(cost => Inventory.IsBlackCard(cost.Key) ? Inventory.FreeGem : cost.Key))
                 Require(costs.All(cost => cost.Value > 0 && Inventory.IsValidClientItemId(cost.Key))
-                    && costs.Sum(cost => (long)cost.Value) <= (inventory.Items.FirstOrDefault(item => item.Id == costs.Key)?.Count ?? 0), 20063018);
+                    && costs.Sum(cost => (long)cost.Value) <= inventory.SpendableCount(costs.Key), 20063018);
         }
+        MarkParticipantDirty(mutation.ActorSession.player.PlayerData.Id);
+        foreach (long participantUid in mutation.Participants.Keys)
+            MarkParticipantDirty(participantUid);
         current.PendingOperation = new() { Id = mutation.OperationId, ActorId = mutation.ActorSession.player.PlayerData.Id,
             RequestId = requestId, RequestKey = key, ResponseName = responseName, ResponseBody = responseBody,
             GuildState = mutation.Guild.ToBson(), Players = mutation.Participants.Values.ToList(), Pushes = mutation.Pushes };
@@ -335,18 +410,26 @@ internal partial class GuildModule
     private static void RecoverPending(Session session, bool notify)
     {
         session.player.GuildState ??= new();
-        foreach (Guild guild in Guild.FindPendingByParticipant(session.player.PlayerData.Id)) CompletePending(session, guild, notify);
-        foreach (Guild guild in Guild.FindPendingMembershipChanges(session.player.PlayerData.Id)) CompleteMembershipChanges(guild);
+        long uid = session.player.PlayerData.Id;
+        foreach (Guild guild in Guild.FindPendingByParticipant(uid)) CompletePending(session, guild, notify);
+        foreach (Guild guild in Guild.FindPendingMembershipChanges(uid)) CompleteMembershipChanges(guild);
+        DirtyParticipants.TryRemove(uid, out _);
     }
     internal static void RecoverParticipant(Session actor, long uid)
     {
-        foreach (Guild guild in Guild.FindPendingByParticipant(uid)) CompletePending(actor, guild, false);
-        foreach (Guild guild in Guild.FindPendingMembershipChanges(uid)) CompleteMembershipChanges(guild);
+        List<Guild> pendingOps = Guild.FindPendingByParticipant(uid);
+        foreach (Guild guild in pendingOps) CompletePending(actor, guild, false);
+        List<Guild> pendingChanges = Guild.FindPendingMembershipChanges(uid);
+        foreach (Guild guild in pendingChanges) CompleteMembershipChanges(guild);
+        if (pendingOps.Count > 0 || pendingChanges.Count > 0)
+            InvalidateMembershipCache(uid);
+        DirtyParticipants.TryRemove(uid, out _);
     }
     private static void CompleteMembershipChanges(Guild guild)
     {
         foreach (long uid in guild.PendingMembershipChanges.ToArray())
         {
+            InvalidateMembershipCache(uid);
             Player? persisted = Player.TryFromPlayerId(uid);
             if (persisted is not null) SynchronizeGuildState(null, uid, persisted.GuildState ?? new());
             OnMembershipChangedState(uid);
@@ -443,8 +526,25 @@ internal partial class GuildModule
         outcome.PendingMembershipChanges = outcome.PendingMembershipChanges
             .Union(current.PendingMembershipChanges)
             .Union(current.MemberIds.Union(outcome.MemberIds).Where(uid => current.Active != outcome.Active || Rank(current, uid) != Rank(outcome, uid))).ToList();
+        foreach (long uid in outcome.PendingMembershipChanges)
+            MarkParticipantDirty(uid);
         outcome.SaveChecked();
+        if (outcome.Active)
+        {
+            foreach (long uid in outcome.MemberIds) SetMembershipCache(uid, outcome.Id);
+            foreach (long uid in current.MemberIds)
+                if (!outcome.MemberIds.Contains(uid)) SetMembershipCache(uid, null);
+        }
+        else
+        {
+            foreach (long uid in current.MemberIds.Union(outcome.MemberIds)) SetMembershipCache(uid, null);
+        }
         CompleteMembershipChanges(outcome);
+        DirtyParticipants.TryRemove(pending.ActorId, out _);
+        foreach (GuildPendingPlayer participant in pending.Players)
+            DirtyParticipants.TryRemove(participant.Uid, out _);
+        foreach (long uid in outcome.PendingMembershipChanges)
+            DirtyParticipants.TryRemove(uid, out _);
         if (!notify) return;
         foreach ((Session session, RewardApplicationResult result) in rewards) result.SendPushes(session);
         foreach (GuildPendingPush push in pending.Pushes)

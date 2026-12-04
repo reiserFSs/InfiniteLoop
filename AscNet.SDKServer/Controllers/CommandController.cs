@@ -1,4 +1,5 @@
 ﻿using AscNet.Common.Database;
+using AscNet.Common.Util;
 using AscNet.GameServer;
 using AscNet.GameServer.Commands;
 using AscNet.SDKServer.Models ;
@@ -9,10 +10,23 @@ namespace AscNet.SDKServer.Controllers
 {
     public class CommandController : IRegisterable
     {
+        private static string? GetAdminKeyHeader(HttpContext ctx)
+        {
+            return ctx.Request.Headers.TryGetValue(PublicHostingPolicy.AdminApiKeyHeaderName, out var values) && values.Count == 1
+                ? values[0]
+                : null;
+        }
+
         public static void Register(WebApplication app)
         {
             app.MapGet("/api/AscNet/commands", (HttpContext ctx) =>
             {
+                if (!PublicHostingPolicy.CanExecuteHttpCommand(GetAdminKeyHeader(ctx)))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Forbidden" }));
+                }
+
                 List<object> commands = new();
 
                 foreach (var command in CommandFactory.commands.Keys)
@@ -31,6 +45,12 @@ namespace AscNet.SDKServer.Controllers
 
             app.MapPost("/api/AscNet/command/{command}", ([FromHeader] string authorization, [FromBody] ExecuteCommandBody body, string command, HttpContext ctx) =>
             {
+                if (!PublicHostingPolicy.CanExecuteHttpCommand(GetAdminKeyHeader(ctx)))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Forbidden" }));
+                }
+
                 Player? player = Player.FromToken(authorization);
                 if (player is null)
                 {
@@ -54,7 +74,11 @@ namespace AscNet.SDKServer.Controllers
                         return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Command does not exists!" }));
                     }
 
-                    cmd.Execute();
+                    if (!session.TryExecuteLocked(cmd.Execute))
+                    {
+                        ctx.Response.StatusCode = 400;
+                        return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Player is offline!" }));
+                    }
                 }
                 catch (Exception ex)
                 {

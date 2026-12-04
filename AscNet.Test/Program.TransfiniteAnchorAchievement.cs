@@ -71,7 +71,7 @@ internal partial class Program
 
             int expected = stageIds.Sum(id => (stages[id].Score ?? 0)
                 + (stages[id].ExtraScore is > 0 && stages[id].ExtraTimeLimit > fastClear ? stages[id].ExtraScore!.Value : 0));
-            AssertEqual(expected, last!.RewardGoodsList.Single(goods => goods.TemplateId == 105).Count,
+            AssertEqual(expected, last!.RewardGoodsList!.Single(goods => goods.TemplateId == 105).Count,
                 $"anchor {anchor} run pays every stage of the group, skipped ones included");
             AssertEqual(Math.Min(expected, maxScore), h.Session.inventory.Items.Single(item => item.Id == 105).Count,
                 "Creation Operators reach the capped total");

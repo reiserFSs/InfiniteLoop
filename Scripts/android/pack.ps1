@@ -52,6 +52,37 @@ $setup = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup.sh')).Replace("`
 [IO.File]::WriteAllText((Join-Path $package 'setup.sh'), $setup, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $package
 Copy-Runtime (Join-Path $PSScriptRoot 'runtime') (Join-Path $package 'runtime')
+
+# These three are not in the repository. The Android release workflow builds the first two on an ARM64 runner and puts them
+# in Scripts/android/runtime before this script runs; the third comes from the pinned Shizuku release, checked by hash.
+$packageRuntime = Join-Path $package 'runtime'
+$detector = Join-Path $packageRuntime 'moddetect-aarch64'
+$wheel = Join-Path $packageRuntime 'wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl'
+foreach ($built in $detector, $wheel) {
+    if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "Missing $(Split-Path $built -Leaf): build it first (see .github/workflows/android-release.yml)." }
+}
+$shizukuApk = 'shizuku-v13.6.0.r1086.2650830c-release.apk'
+$shizukuSha256 = '6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f'
+$rishDexSha256 = '1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28'
+$apkPath = Join-Path $stage $shizukuApk
+Invoke-WebRequest -Uri "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/$shizukuApk" -OutFile $apkPath
+if ((Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $shizukuSha256) { throw 'Shizuku release APK does not match its pinned hash.' }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$apk = [IO.Compression.ZipFile]::OpenRead($apkPath)
+try {
+    $dexPath = Join-Path $packageRuntime 'rish/rish_shizuku.dex'
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path $dexPath -Parent)
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($apk.GetEntry('assets/rish_shizuku.dex'), $dexPath, $true)
+} finally {
+    $apk.Dispose()
+}
+if ((Get-FileHash -LiteralPath $dexPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rishDexSha256) { throw 'rish_shizuku.dex does not match its pinned hash.' }
+# The wheel is built per release, so its hash goes into the lock that ships with it.
+$lockPath = Join-Path $packageRuntime 'requirements.lock'
+$wheelSha256 = (Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash.ToLowerInvariant()
+$lock = [IO.File]::ReadAllText($lockPath)
+if (-not $lock.Contains('@UNITYPY_SHA256@')) { throw 'requirements.lock lost its UnityPy hash placeholder.' }
+[IO.File]::WriteAllText($lockPath, $lock.Replace('@UNITYPY_SHA256@', $wheelSha256), [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $root 'Scripts/pgr_gm_bundle.py') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'Scripts/pgr_bundles.py') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'Mods') -Destination (Join-Path $package 'Mods') -Recurse

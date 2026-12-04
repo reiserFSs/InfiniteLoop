@@ -142,14 +142,17 @@ internal partial class GuildModule
         session.SendResponse(response, packet.Id);
     }
 
-    internal static GuildRecruitPlayer SocialPlayer(Player player)
+    internal static GuildRecruitPlayer SocialPlayer(Player player) =>
+        SocialPlayer(player, Inventory.collection.Find(inventory => inventory.Uid == player.PlayerData.Id).FirstOrDefault()?.Items.FirstOrDefault(item => item.Id == 39)?.Count ?? 0);
+
+    private static GuildRecruitPlayer SocialPlayer(Player player, long guildCoin)
     {
         long uid = player.PlayerData.Id;
         return new GuildRecruitPlayer
         {
             PlayerId = uid, PlayerName = player.PlayerData.Name, Level = checked((int)player.PlayerData.Level),
             HeadPortraitId = checked((int)player.PlayerData.CurrHeadPortraitId), HeadFrameId = checked((int)player.PlayerData.CurrHeadFrameId),
-            GuildCoin = Inventory.collection.Find(inventory => inventory.Uid == uid).FirstOrDefault()?.Items.FirstOrDefault(item => item.Id == 39)?.Count ?? 0,
+            GuildCoin = guildCoin,
             LastLoginTime = player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(uid) ? 1 : 0
         };
     }
@@ -161,21 +164,26 @@ internal partial class GuildModule
         try
         {
             GuildRecruitRecommendRequest request = packet.Deserialize<GuildRecruitRecommendRequest>();
+            int minLevel, pageSize;
+            HashSet<long> members;
             lock (MembershipLock)
             {
                 Guild? guild = FindMembership(session.player.PlayerData.Id);
                 Require(guild is not null, 20063146);
                 Require(Rank(guild!, session.player.PlayerData.Id) is 1 or 2, 20063150);
                 Require(request.PageNo > 0, 5);
-                int minLevel = Math.Max(guild!.MinLevel, Setting("GuildPlayerRecommendLevel"));
-                int pageSize = Setting("GuildPlayerRecommendCountPage");
-                HashSet<long> members = Guild.AllActive().SelectMany(value => value.MemberIds).ToHashSet();
-                response.RecommendData = Player.collection.Find(player => player.PlayerData.Level >= minLevel).ToEnumerable()
-                    .Where(player => !members.Contains(player.PlayerData.Id) && player.GuildState.JoinCdEnd <= Now)
-                    .OrderByDescending(player => IsOnline(player.PlayerData.Id)).ThenByDescending(player => player.PlayerData.LastLoginTime).ThenBy(player => player.PlayerData.Id)
-                    .Take(Setting("GuildPlayerRecommendCount")).Skip((int)Math.Min(int.MaxValue, (long)(request.PageNo - 1) * pageSize)).Take(pageSize)
-                    .Select(SocialPlayer).ToList();
+                minLevel = Math.Max(guild!.MinLevel, Setting("GuildPlayerRecommendLevel"));
+                pageSize = Setting("GuildPlayerRecommendCountPage");
+                members = Guild.AllActive().SelectMany(value => value.MemberIds).ToHashSet();
             }
+            long now = Now;
+            List<Player> page = Player.collection.Find(player => player.PlayerData.Level >= minLevel).ToEnumerable()
+                .Where(player => !members.Contains(player.PlayerData.Id) && player.GuildState.JoinCdEnd <= now)
+                .OrderByDescending(player => IsOnline(player.PlayerData.Id)).ThenByDescending(player => player.PlayerData.LastLoginTime).ThenBy(player => player.PlayerData.Id)
+                .Take(Setting("GuildPlayerRecommendCount")).Skip((int)Math.Min(int.MaxValue, (long)(request.PageNo - 1) * pageSize)).Take(pageSize)
+                .ToList();
+            Dictionary<long, long> guildCoins = FetchGuildCoins(page.Select(player => player.PlayerData.Id).Distinct().ToArray());
+            response.RecommendData = page.Select(player => SocialPlayer(player, guildCoins.GetValueOrDefault(player.PlayerData.Id))).ToList();
         }
         catch (Exception exception) { response.Code = Failure(exception, 20063147); }
         session.SendResponse(response, packet.Id);
