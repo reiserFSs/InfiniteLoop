@@ -124,13 +124,9 @@
     <string name="set_update">更新</string>
     <string name="set_version">版本</string>
     <string name="set_uninstall">解除安裝</string>
-    <string name="set_public">公開伺服器</string>
-    <string name="public_off">關閉</string>
-    <string name="public_enable">連接公開伺服器</string>
-    <string name="public_note">預設關閉。開啟後只啟動中繼，不啟動本機遊戲伺服器。</string>
+    <string name="custom_server">自訂伺服器</string>
+    <string name="custom_server_note">開啟後，所選地區的登入會指向下方位址，只啟動中繼，不啟動本機遊戲伺服器。預設關閉。</string>
     <string name="public_address_hint">http://host:port</string>
-    <string name="public_relay_start">僅啟動中繼</string>
-    <string name="public_relay_note">請使用伺服器停止按鈕停止。</string>
     <string name="public_address_invalid">請以 http://host:port 的格式輸入位址。</string>
     <string name="region">區域</string>
     <string name="player">玩家</string>

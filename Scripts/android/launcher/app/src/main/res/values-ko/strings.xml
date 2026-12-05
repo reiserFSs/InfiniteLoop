@@ -124,13 +124,9 @@
     <string name="set_update">업데이트</string>
     <string name="set_version">버전</string>
     <string name="set_uninstall">제거</string>
-    <string name="set_public">공개 서버</string>
-    <string name="public_off">끔</string>
-    <string name="public_enable">공개 서버에 연결</string>
-    <string name="public_note">기본값은 끔입니다. 켜면 릴레이만 시작되고 로컬 게임 서버는 시작되지 않습니다.</string>
+    <string name="custom_server">사용자 지정 서버</string>
+    <string name="custom_server_note">켜면 선택한 지역의 로그인을 아래 주소로 연결하고 릴레이만 시작합니다. 로컬 게임 서버는 시작되지 않습니다. 기본값은 끔입니다.</string>
     <string name="public_address_hint">http://host:port</string>
-    <string name="public_relay_start">릴레이만 시작</string>
-    <string name="public_relay_note">중지는 서버 중지 버튼으로 합니다.</string>
     <string name="public_address_invalid">주소를 http://host:port 형식으로 입력하세요.</string>
     <string name="region">지역</string>
     <string name="player">플레이어</string>

@@ -53,7 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private enum Screen { MAIN, SETTINGS, ACCOUNT, REGION, DISPLAY, LANGUAGE, MOD, PUBLIC, DIAG, EXPORT, UNINSTALL }
+    private enum Screen { MAIN, SETTINGS, ACCOUNT, REGION, DISPLAY, LANGUAGE, MOD, DIAG, EXPORT, UNINSTALL }
 
     private static final int VPN_REQUEST = 10;
     private static final int TERMUX_PERMISSION_REQUEST = 11;
@@ -359,7 +359,6 @@ public final class MainActivity extends Activity {
             case DISPLAY: renderDisplay(); break;
             case LANGUAGE: renderLanguage(); break;
             case MOD: renderMod(); break;
-            case PUBLIC: renderPublicServer(); break;
             case DIAG: renderDiagnostics(); break;
             case EXPORT: renderExport(); break;
             case UNINSTALL: renderUninstall(); break;
@@ -409,7 +408,7 @@ public final class MainActivity extends Activity {
         if (startDeadline != 0) return stopping ? R.string.stopping : R.string.starting;
         if (lastTimedOut) return R.string.st_failed;
         if (onlineServices < 0) return R.string.checking_server;
-        if (onlineServices == SERVICE_PORTS.length) return R.string.running;
+        if (servicesReady()) return R.string.running;
         if (onlineServices == 0) return R.string.stopped;
         return R.string.services;
     }
@@ -440,7 +439,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams headlineParams = w.params(0, Widgets.WRAP);
         headlineParams.weight = 1;
         head.addView(w.headline(getString(headlineRes())), headlineParams);
-        boolean allUp = onlineServices == SERVICE_PORTS.length;
+        boolean allUp = servicesReady();
         boolean updating = updatePhase != 0;
         if (updating && updatePhase == 3) {
             runtimePercent = w.text(updateFraction >= 0 ? Math.round(updateFraction * 100) + "%" : "", 13, pal.sub);
@@ -698,7 +697,9 @@ public final class MainActivity extends Activity {
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.set_account), accountSub, pal.sub, w.chevronBox(), () -> go(Screen.ACCOUNT)));
         content.addView(w.divider());
-        content.addView(w.row(getString(R.string.region), REGIONS[selectedRegionIndex].name, pal.sub, w.chevronBox(), () -> go(Screen.REGION)));
+        String regionSub = REGIONS[selectedRegionIndex].name;
+        if (customServer()) regionSub += " · " + getSharedPreferences("public-server", MODE_PRIVATE).getString("address", "");
+        content.addView(w.row(getString(R.string.region), regionSub, pal.sub, w.chevronBox(), () -> go(Screen.REGION)));
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.set_display), themeLabel(Palette.theme(this)) + " · " + languageLabel(), pal.sub, w.chevronBox(), () -> go(Screen.DISPLAY)));
         content.addView(w.divider());
@@ -707,10 +708,6 @@ public final class MainActivity extends Activity {
         if (mods.getBoolean("gm", false)) enabled.add(getString(R.string.gm_menu));
         if (mods.getBoolean("lua", false)) enabled.add(getString(R.string.lua_mods));
         content.addView(w.row(getString(R.string.set_mod), enabled.isEmpty() ? "–" : String.join(" · ", enabled), pal.sub, w.chevronBox(), () -> go(Screen.MOD)));
-        content.addView(w.divider());
-        SharedPreferences publicServer = getSharedPreferences("public-server", MODE_PRIVATE);
-        String publicSub = publicServer.getBoolean("enabled", false) ? publicServer.getString("address", "") : getString(R.string.public_off);
-        content.addView(w.row(getString(R.string.set_public), publicSub, pal.sub, w.chevronBox(), () -> go(Screen.PUBLIC)));
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.diagnostics), null, pal.sub, w.chevronBox(), () -> go(Screen.DIAG)));
         content.addView(w.divider());
@@ -762,6 +759,28 @@ public final class MainActivity extends Activity {
             }));
             content.addView(w.divider());
         }
+        SharedPreferences prefs = getSharedPreferences("public-server", MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean("enabled", false);
+        LinearLayout body = padded(18);
+        EditText address = accountField(getString(R.string.public_address_hint));
+        address.setText(prefs.getString("address", ""));
+        address.setEnabled(enabled);
+        address.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) {
+                prefs.edit().putString("address", text.toString().trim()).apply();
+            }
+        });
+        content.addView(w.toggleRow(getString(R.string.custom_server), getString(R.string.custom_server_note), enabled, checked -> {
+            prefs.edit().putBoolean("enabled", checked).apply();
+            errorText = null;
+            render();
+        }));
+        content.addView(w.divider());
+        body.addView(address);
+        if (errorText != null) body.addView(w.paragraph(errorText, pal.bad), w.params(Widgets.MATCH, Widgets.WRAP, 0, 12));
+        content.addView(body);
     }
 
     private void renderAccount() {
@@ -873,66 +892,25 @@ public final class MainActivity extends Activity {
         content.addView(body);
     }
 
-    private void renderPublicServer() {
-        addSubScreenBar(getString(R.string.set_public));
-        SharedPreferences prefs = getSharedPreferences("public-server", MODE_PRIVATE);
-        boolean enabled = prefs.getBoolean("enabled", false);
-        content.addView(w.divider());
-        content.addView(w.toggleRow(getString(R.string.public_enable), getString(R.string.public_note), enabled, checked -> {
-            prefs.edit().putBoolean("enabled", checked).apply();
-            render();
-        }));
-        content.addView(w.divider());
-        LinearLayout body = padded(18);
-        EditText address = accountField(getString(R.string.public_address_hint));
-        address.setText(prefs.getString("address", ""));
-        address.setEnabled(enabled);
-        body.addView(address);
-        if (errorText != null) body.addView(w.paragraph(errorText, pal.bad), w.params(Widgets.MATCH, Widgets.WRAP, 0, 12));
-        Button start = w.wide(UiKit.PRIMARY, getString(R.string.public_relay_start), () -> {
-            String value = address.getText().toString().trim();
-            if (!value.matches("https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")) {
-                errorText = getString(R.string.public_address_invalid);
-                render();
-                return;
-            }
-            errorText = null;
-            prefs.edit().putString("address", value).apply();
-            runTermuxRelay(value);
-        });
-        start.setEnabled(enabled && startDeadline == 0 && updatePhase == 0);
-        body.addView(start);
-        body.addView(w.paragraph(getString(R.string.public_relay_note), pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 4, 0));
-        content.addView(body);
+    // The custom server is a layer over the selected region: the region keeps choosing the client, and
+    // its login gate is pointed at the address below. When it is on, starting the server runs the relay only.
+    private boolean customServer() {
+        return getSharedPreferences("public-server", MODE_PRIVATE).getBoolean("enabled", false);
     }
 
-    private void runTermuxRelay(String target) {
-        if (startDeadline != 0 || accountDeleting) return;
-        if (!termuxReadyForCommand()) return;
-        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-            reportError("TERMUX_PERMISSION", "Allow Termux to run commands, then try again.");
-            return;
-        }
-        Intent command = new Intent("com.termux.RUN_COMMAND");
-        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
-        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {SETUP_PATH, "relay-only", target});
-        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-        command.putExtra("com.termux.RUN_COMMAND_LABEL", "Infinite Loop");
-        command.putExtra("com.termux.RUN_COMMAND_DESCRIPTION", "Starts the relay for a public server.");
-        try {
-            if (startForegroundService(command) == null) {
-                reportError("TERMUX_SERVICE", "Termux service not found");
-                return;
-            }
-            errorText = null;
-            record("Relay-only start requested");
-            render();
-        } catch (SecurityException exception) {
-            reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
-        } catch (IllegalStateException exception) {
-            reportError("TERMUX_START_BLOCKED", exception.getClass().getSimpleName());
-        }
+    private String customAddress() {
+        String value = getSharedPreferences("public-server", MODE_PRIVATE).getString("address", "").trim();
+        return value.matches("https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?") ? value : null;
+    }
+
+    // Counts the server as ready when the services this mode needs are up.
+    private boolean servicesReady() {
+        if (customServer()) return serviceUp[SERVICE_PORTS.length - 1];
+        return onlineServices == SERVICE_PORTS.length;
+    }
+
+    private boolean playerReady() {
+        return playerSynced || customServer();
     }
 
     private void renderDiagnostics() {
@@ -1117,7 +1095,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (startDeadline != 0 || updatePhase != 0) return;
-        if (onlineServices == SERVICE_PORTS.length) {
+        if (servicesReady()) {
             togglePlay();
         } else {
             lastTimedOut = false;
@@ -1156,8 +1134,7 @@ public final class MainActivity extends Activity {
         ui.postDelayed(probe, startDeadline != 0 ? PROBE_INTERVAL_MS : IDLE_PROBE_INTERVAL_MS);
         if (onlineServices != online) record("Services: " + online + "/" + SERVICE_PORTS.length + " online");
         onlineServices = online;
-        int total = SERVICE_PORTS.length;
-        if (online == total) {
+        if (servicesReady()) {
             if (runningSince == 0) runningSince = SystemClock.elapsedRealtime();
         } else {
             runningSince = 0;
@@ -1174,7 +1151,7 @@ public final class MainActivity extends Activity {
             if (startDeadline == 0) finishRuntimeUpdate(false, "Could not stop server");
             return;
         }
-        boolean ready = online == total;
+        boolean ready = servicesReady();
         boolean finished = startDeadline != 0 && (stopping ? online == 0 : ready);
         boolean timedOut = startDeadline != 0 && !finished && SystemClock.elapsedRealtime() >= startDeadline;
         if (timedOut) {
@@ -1633,10 +1610,15 @@ public final class MainActivity extends Activity {
             checkServices();
             return;
         }
+        if (!servicesReady() && customServer() && customAddress() == null) {
+            errorText = getString(R.string.public_address_invalid);
+            render();
+            return;
+        }
         playStep = 1;
         playSawStart = false;
         errorText = null;
-        if (onlineServices != SERVICE_PORTS.length) runTermuxStack(false);
+        if (!servicesReady()) runTermuxStack(false);
         if (serviceUp[0] && !playerSynced && !playerSyncing && !accountChanging) syncPlayers();
         refreshWizard();
         advancePlay();
@@ -1648,7 +1630,7 @@ public final class MainActivity extends Activity {
             checkServices();
             return;
         }
-        if (playStep == 2 && onlineServices != SERVICE_PORTS.length) {
+        if (playStep == 2 && !servicesReady()) {
             playStep = 0;
             refreshWizard();
             return;
@@ -1659,8 +1641,8 @@ public final class MainActivity extends Activity {
         }
         if (accountChanging || playerSyncing) return;
         if (playStep == 1) {
-            if (onlineServices == SERVICE_PORTS.length) {
-                if (!playerSynced) return;
+            if (servicesReady()) {
+                if (!playerReady()) return;
                 playStep = 2;
                 if (!GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
                     prepareVpn();
@@ -1674,7 +1656,7 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        if (playStep == 2 && playerSynced && GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
+        if (playStep == 2 && playerReady() && GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
             playStep = 0;
             launchGame();
             refreshWizard();
@@ -1723,18 +1705,31 @@ public final class MainActivity extends Activity {
     private void runTermuxStack(boolean stopRequested) {
         if (startDeadline != 0 || accountDeleting) return;
         if (!termuxReadyForCommand()) return;
+        String target = null;
+        if (!stopRequested && customServer()) {
+            target = customAddress();
+            if (target == null) {
+                errorText = getString(R.string.public_address_invalid);
+                render();
+                return;
+            }
+        }
         if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] { TERMUX_RUN_PERMISSION },
                 stopRequested ? TERMUX_STOP_PERMISSION_REQUEST : TERMUX_PERMISSION_REQUEST);
             return;
         }
+        String[] arguments = stopRequested ? new String[] {SETUP_PATH, "stop"}
+            : target != null ? new String[] {SETUP_PATH, "relay-only", target}
+            : new String[] {SETUP_PATH, "start"};
         Intent command = new Intent("com.termux.RUN_COMMAND");
         command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
         command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {SETUP_PATH, stopRequested ? "stop" : "start"});
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments);
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         command.putExtra("com.termux.RUN_COMMAND_LABEL", "Infinite Loop");
-        command.putExtra("com.termux.RUN_COMMAND_DESCRIPTION", stopRequested ? "Stops the local server." : "Starts the local server.");
+        command.putExtra("com.termux.RUN_COMMAND_DESCRIPTION", stopRequested ? "Stops the local server."
+            : target != null ? "Starts the relay for a custom server." : "Starts the local server.");
         try {
             if (startForegroundService(command) == null) {
                 reportError("TERMUX_SERVICE", "Termux service not found");
