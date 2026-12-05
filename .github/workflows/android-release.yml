@@ -158,7 +158,7 @@ jobs:
 
       - name: Run Android Java tests
         shell: pwsh
-        run: ./Scripts/android/gradle.ps1 -p ./Scripts/android/launcher :app:testDebugUnitTest --console=plain --no-daemon
+        run: ./Scripts/android/gradle.ps1 @('-p', './Scripts/android/launcher', ':app:testDebugUnitTest', '--console=plain', '--no-daemon')
 
       - name: Run Android Python tests
         shell: pwsh
