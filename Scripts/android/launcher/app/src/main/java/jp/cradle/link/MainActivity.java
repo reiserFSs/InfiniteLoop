@@ -997,6 +997,7 @@ public final class MainActivity extends Activity {
         }
         if (finished) lastTimedOut = false;
         if (finished || timedOut) startDeadline = 0;
+        if (finished && stopping) stopRelayVpn();
         if (updatePhase == 2 && (finished || timedOut)) {
             if (timedOut) finishRuntimeUpdate(false, "Server stop timed out");
             else dispatchRuntimeUpdate();
@@ -1407,6 +1408,7 @@ public final class MainActivity extends Activity {
             }
             startDeadline = SystemClock.elapsedRealtime() + START_TIMEOUT_MS;
             stopping = stopRequested;
+            if (stopping) stopRelayVpn();
             lastTimedOut = false;
             record(stopping ? "Server stop requested" : "Server start requested");
             refreshServerButton();
@@ -2007,6 +2009,11 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, path, Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    private void stopRelayVpn() {
+        GameProxyVpnService.disconnect();
+        stopService(new Intent(this, GameProxyVpnService.class));
     }
 
     private void startRelayVpn() {
