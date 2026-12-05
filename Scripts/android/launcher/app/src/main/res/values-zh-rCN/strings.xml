@@ -39,6 +39,7 @@
     <string name="client_not_found">未找到 %1$s 客户端</string>
     <string name="collecting_log">正在收集客户端日志…</string>
     <string name="select_log_folder">请选择 Download / InfiniteLoop 以获取服务器日志</string>
+    <string name="select_progress_folder">请选择 Download / InfiniteLoop 以显示更新进度</string>
     <string name="log_exported">日志已导出</string>
     <string name="app_log_exported">应用日志已导出</string>
     <string name="log_export_failed">日志导出失败</string>

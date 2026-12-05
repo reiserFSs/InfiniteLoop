@@ -39,6 +39,7 @@
     <string name="client_not_found">找不到 %1$s 用戶端</string>
     <string name="collecting_log">正在收集用戶端記錄…</string>
     <string name="select_log_folder">請選擇 Download / InfiniteLoop 以取得伺服器記錄</string>
+    <string name="select_progress_folder">請選擇 Download / InfiniteLoop 以顯示更新進度</string>
     <string name="log_exported">記錄已匯出</string>
     <string name="app_log_exported">應用程式記錄已匯出</string>
     <string name="log_export_failed">記錄匯出失敗</string>

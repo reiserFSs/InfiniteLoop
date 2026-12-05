@@ -39,6 +39,7 @@
     <string name="client_not_found">%1$s client not found</string>
     <string name="collecting_log">Collecting client log…</string>
     <string name="select_log_folder">Select Downloads / InfiniteLoop for server logs</string>
+    <string name="select_progress_folder">Select Downloads / InfiniteLoop to show the update\'s progress</string>
     <string name="log_exported">Logs exported</string>
     <string name="app_log_exported">App log exported</string>
     <string name="log_export_failed">Log export failed</string>

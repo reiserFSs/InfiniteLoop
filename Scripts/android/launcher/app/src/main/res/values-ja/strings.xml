@@ -39,6 +39,7 @@
     <string name="client_not_found">%1$s のクライアントが見つかりません</string>
     <string name="collecting_log">クライアントのログを収集中…</string>
     <string name="select_log_folder">サーバーログのために Download / InfiniteLoop を選んでください</string>
+    <string name="select_progress_folder">更新の進行状況を表示するため Download / InfiniteLoop を選んでください</string>
     <string name="log_exported">ログを書き出しました</string>
     <string name="app_log_exported">アプリのログを書き出しました</string>
     <string name="log_export_failed">ログの書き出しに失敗しました</string>

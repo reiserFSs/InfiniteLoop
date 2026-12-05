@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     private static final int TERMUX_PERMISSION_REQUEST = 11;
     private static final int TERMUX_STOP_PERMISSION_REQUEST = 12;
     private static final int LOG_FOLDER_REQUEST = 13;
+    private static final int PROGRESS_FOLDER_REQUEST = 14;
     private static final int TERMUX_MOD_PERMISSION_REQUEST = 15;
     private static final int TERMUX_UPDATE_PERMISSION_REQUEST = 16;
     private static final int WIZARD_PERMISSION_REQUEST = 17;
@@ -120,6 +121,7 @@ public final class MainActivity extends Activity {
     private String updateDetail = "";
     private int installPhase = -1;
     private float updateFraction = -1f;
+    private boolean progressFolderAsked;
     private int updateStage = -1;
     private float updateInStage = -1f;
     private float appFraction = -1f;
@@ -1522,6 +1524,16 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[] {TERMUX_RUN_PERMISSION}, TERMUX_UPDATE_PERMISSION_REQUEST);
             return;
         }
+        if (savedLogFolder() == null && !progressFolderAsked) {
+            // The update's progress is read from the shared Download folder, which only a granted folder lets the launcher see.
+            progressFolderAsked = true;
+            Toast.makeText(this, R.string.select_progress_folder, Toast.LENGTH_LONG).show();
+            Intent choose = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            choose.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+            choose.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(choose, PROGRESS_FOLDER_REQUEST);
+            return;
+        }
         updatePhase = 1;
         installPhase = -1;
         updateFraction = -1f;
@@ -1910,6 +1922,16 @@ public final class MainActivity extends Activity {
             playStep = 0;
             modWaitingRelay = null;
             refreshWizard();
+        } else if (requestCode == PROGRESS_FOLDER_REQUEST) {
+            Uri chosen = resultCode == RESULT_OK && data != null ? data.getData() : null;
+            if (chosen != null) {
+                try {
+                    getContentResolver().takePersistableUriPermission(chosen, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    getPreferences(MODE_PRIVATE).edit().putString("serverLogFolder", chosen.toString()).apply();
+                } catch (SecurityException ignored) { }
+            }
+            // Updating goes on without the folder too: the bars then only show that it is working.
+            requestRuntimeUpdate();
         } else if (requestCode == LOG_FOLDER_REQUEST) {
             logFolder = resultCode == RESULT_OK && data != null ? data.getData() : null;
             if (logFolder != null) {

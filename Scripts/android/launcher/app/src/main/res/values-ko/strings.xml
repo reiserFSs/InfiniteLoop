@@ -39,6 +39,7 @@
     <string name="client_not_found">%1$s 클라이언트를 찾을 수 없습니다</string>
     <string name="collecting_log">클라이언트 로그 수집 중…</string>
     <string name="select_log_folder">서버 로그를 위해 Download / InfiniteLoop를 선택하세요</string>
+    <string name="select_progress_folder">업데이트 진행 상황을 표시하려면 Download / InfiniteLoop를 선택하세요</string>
     <string name="log_exported">로그를 내보냈습니다</string>
     <string name="app_log_exported">앱 로그를 내보냈습니다</string>
     <string name="log_export_failed">로그 내보내기에 실패했습니다</string>
