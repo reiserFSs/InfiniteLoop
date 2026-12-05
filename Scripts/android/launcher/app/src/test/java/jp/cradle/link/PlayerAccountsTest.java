@@ -312,8 +312,6 @@ public class PlayerAccountsTest {
         source.put("applications", Bson.list(Bson.doc("player_id", 3L, "created_at", 1L), Bson.doc("player_id", 9L, "created_at", 2L)));
         source.put("pending_membership_changes", Bson.list(3L, 4L));
         source.put("TouristExpiresAt", Bson.list(Bson.doc("k", 3L, "v", 1L), Bson.doc("k", 8L, "v", 2L)));
-        source.put("war", Bson.doc("Players", Bson.list(Bson.doc("Uid", 3L, "Score", 5), Bson.doc("Uid", 2L, "Score", 6)),
-            "SupportedPlayerIds", Bson.list(3, 2), "ByPlayer", Bson.doc("3", 1, "2", 2)));
         Map<String, Object> result = PlayerAccounts.scrubGuild(source, 3);
         assertNotNull(result);
         assertEquals(Arrays.asList(1L, 2L), result.get("member_ids"));
@@ -321,10 +319,6 @@ public class PlayerAccountsTest {
         assertEquals(1, ((List<Object>) result.get("applications")).size());
         assertEquals(Arrays.asList(4L), result.get("pending_membership_changes"));
         assertEquals(1, ((List<Object>) result.get("TouristExpiresAt")).size());
-        Map<String, Object> war = (Map<String, Object>) result.get("war");
-        assertEquals(1, ((List<Object>) war.get("Players")).size());
-        assertEquals(Arrays.asList(2), war.get("SupportedPlayerIds"));
-        assertEquals(Bson.doc("2", 2), war.get("ByPlayer"));
         assertEquals(Long.valueOf(1), result.get("leader_id"));
         assertEquals("g", result.get("name"));
         assertTrue(PlayerAccounts.mentions(source, 3));
@@ -374,6 +368,67 @@ public class PlayerAccountsTest {
         Map<String, Object> changed = db.of("guilds").get(1);
         assertEquals(Long.valueOf(4), Bson.asLong(changed.get("leader_id")));
         assertEquals(Long.valueOf(4), Bson.asLong(changed.get("version")));
+    }
+
+    private static Map<String, Object> warRound(boolean includePlayer2) {
+        List<Object> ids = includePlayer2 ? Bson.list(2L, 3L) : Bson.list(3L);
+        List<Object> entries = includePlayer2 ? Bson.list(Bson.doc("k", 2L, "v", 2), Bson.doc("k", 3L, "v", 2))
+            : Bson.list(Bson.doc("k", 3L, "v", 2));
+        List<Object> stations = Bson.list(Bson.doc("PlayerId", 3L, "NodeId", 2));
+        if (includePlayer2) stations.add(Bson.doc("PlayerId", 2L, "NodeId", 2));
+        return Bson.doc("RoundId", 2, "Nodes", Bson.list(Bson.doc("Uid", 2, "CurMember", 2)),
+            "Monsters", Bson.list(Bson.doc("Uid", 2, "MonsterId", 2)),
+            "Reinforcements", Bson.list(Bson.doc("Uid", 2, "SupportedPlayerIds", ids)),
+            "AttackPlan", Bson.list(2), "PlayerNodes", entries, "DefenseDic", entries,
+            "Stations", stations, "RewardParticipants", ids, "Settlement", Bson.doc("CurMember", ids));
+    }
+
+    @Test
+    public void deletingPlayer2DoesNotWriteAGuildWithOnlyMatchingEntityUids() throws IOException {
+        FakeDb db = new FakeDb();
+        db.add("accounts", account("player2", 2, 0));
+        Map<String, Object> source = guild(1, 1, 3);
+        source.put("war", Bson.doc("Rounds", Bson.list(warRound(false))));
+        db.add("guilds", source);
+
+        PlayerAccounts.delete(db, "player2");
+
+        assertEquals(1, db.of("guilds").size());
+        assertEquals(3L, db.of("guilds").get(0).get("version"));
+        assertEquals(Bson.doc("Rounds", Bson.list(warRound(false))), db.of("guilds").get(0).get("war"));
+        assertFalse(db.log.contains("replace guilds"));
+        assertFalse(db.log.contains("delete guilds"));
+        assertFalse(PlayerAccounts.mentions(source, 2));
+    }
+
+    @Test
+    public void deletingPlayer2RemovesOnlyConfirmedPlayerReferences() throws IOException {
+        FakeDb db = new FakeDb();
+        db.add("accounts", account("player2", 2, 0));
+        Map<String, Object> source = guild(1, 1, 3);
+        source.put("war", Bson.doc("Rounds", Bson.list(warRound(true), warRound(false))));
+        source.put("ContributionDays", Bson.list(Bson.doc("k", 2L, "v", 6), Bson.doc("k", 3L, "v", 2)));
+        source.put("MemberContributionDays", Bson.list(Bson.doc("PlayerId", 2L), Bson.doc("PlayerId", 3L)));
+        source.put("Wishes", Bson.list(Bson.doc("PlayerId", 2L, "Donors", Bson.list(3L)),
+            Bson.doc("PlayerId", 3L, "ItemId", 2, "Donors", Bson.list(2L, 1L))));
+        source.put("Invites", Bson.list(Bson.doc("PlayerId", 2L, "InviterId", 1L),
+            Bson.doc("PlayerId", 4L, "InviterId", 2L), Bson.doc("PlayerId", 5L, "InviterId", 3L)));
+        source.put("FuturePlayerData", Bson.doc("PlayerId", 2L, "Uid", 2));
+        db.add("guilds", source);
+
+        assertTrue(PlayerAccounts.mentions(source, 2));
+        PlayerAccounts.delete(db, "player2");
+
+        Map<String, Object> result = db.of("guilds").get(0);
+        assertEquals(4L, result.get("version"));
+        assertEquals(Bson.doc("Rounds", Bson.list(warRound(false), warRound(false))), result.get("war"));
+        assertEquals(Bson.list(Bson.doc("k", 3L, "v", 2)), result.get("ContributionDays"));
+        assertEquals(Bson.list(Bson.doc("PlayerId", 3L)), result.get("MemberContributionDays"));
+        assertEquals(Bson.list(Bson.doc("PlayerId", 3L, "ItemId", 2, "Donors", Bson.list(1L))), result.get("Wishes"));
+        assertEquals(Bson.list(Bson.doc("PlayerId", 5L, "InviterId", 3L)), result.get("Invites"));
+        assertEquals(source.get("FuturePlayerData"), result.get("FuturePlayerData"));
+        assertFalse(PlayerAccounts.mentions(result, 2));
+        assertEquals(1, db.log.stream().filter("replace guilds"::equals).count());
     }
 
     /** A database whose guilds change under the launcher a given number of times before it can write. */

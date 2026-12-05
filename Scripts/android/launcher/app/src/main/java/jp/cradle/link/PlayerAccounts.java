@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The accounts in the game server's database, read and written directly: which one the game signs in as, adding one,
@@ -230,11 +232,12 @@ final class PlayerAccounts {
         for (Map<String, Object> listed : db.find("guilds", Bson.doc(), null, null)) {
             Object id = listed.get("_id");
             Map<String, Object> guild = listed;
-            for (int attempt = 1; mentions(guild, uid); attempt++) {
+            for (int attempt = 1; ; attempt++) {
+                Map<String, Object> scrubbed = scrubGuild(guild, uid);
+                if (scrubbed == guild) break;
                 Long previous = Bson.asLong(guild.get("version"));
                 Map<String, Object> filter = Bson.doc("_id", id,
                     "version", previous == null ? Bson.doc("$exists", false) : (Object) previous);
-                Map<String, Object> scrubbed = scrubGuild(guild, uid);
                 boolean done;
                 if (scrubbed == null) {
                     done = db.delete("guilds", filter, false) == 1;
@@ -251,34 +254,8 @@ final class PlayerAccounts {
         }
     }
 
-    /** Whether the player appears anywhere in the guild document. */
     static boolean mentions(Map<String, Object> guild, long uid) {
-        Long leader = Bson.asLong(guild.get("leader_id"));
-        return (leader != null && leader == uid) || !equal(scrubFields(guild, uid, false), guild);
-    }
-
-    private static boolean equal(Object a, Object b) {
-        if (a == b) return true;
-        if (a == null || b == null) return false;
-        if (a instanceof Map && b instanceof Map) {
-            Map<?, ?> left = (Map<?, ?>) a;
-            Map<?, ?> right = (Map<?, ?>) b;
-            if (left.size() != right.size()) return false;
-            for (Map.Entry<?, ?> entry : left.entrySet())
-                if (!right.containsKey(entry.getKey()) || !equal(entry.getValue(), right.get(entry.getKey()))) return false;
-            return true;
-        }
-        if (a instanceof List && b instanceof List) {
-            List<?> left = (List<?>) a;
-            List<?> right = (List<?>) b;
-            if (left.size() != right.size()) return false;
-            for (int index = 0; index < left.size(); index++) if (!equal(left.get(index), right.get(index))) return false;
-            return true;
-        }
-        if (a instanceof Bson.Raw && b instanceof Bson.Raw) {
-            return ((Bson.Raw) a).type == ((Bson.Raw) b).type && java.util.Arrays.equals(((Bson.Raw) a).bytes, ((Bson.Raw) b).bytes);
-        }
-        return a.equals(b);
+        return scrubGuild(guild, uid) != guild;
     }
 
     /**
@@ -286,16 +263,23 @@ final class PlayerAccounts {
      * leadership goes to the longest-standing member left. Null when nobody else is left, so the guild goes too.
      */
     static Map<String, Object> scrubGuild(Map<String, Object> guild, long uid) {
-        List<Long> before = longs(guild.get("member_ids"));
-        long leader = Bson.asLong(guild.get("leader_id")) == null ? -1 : Bson.asLong(guild.get("leader_id"));
-        Map<String, Object> result = scrubFields(guild, uid, false);
+        Map<String, Object> result = Bson.doc();
+        result.putAll(guild);
+        new GuildScrub(uid).fields(result);
+        boolean removeLeader = Long.valueOf(uid).equals(Bson.asLong(guild.get("leader_id")));
+        if (!removeLeader && result.equals(guild)) return guild;
         List<Long> remaining = longs(result.get("member_ids"));
-        if (before.contains(uid) && remaining.isEmpty()) return null;
-        if (leader == uid) {
+        if (remaining.isEmpty() && longs(guild.get("member_ids")).contains(uid)) return null;
+        if (removeLeader) {
             long next = oldest(result, remaining);
             if (next < 0) return null;
             result.put("leader_id", next);
-            promote(result.get("members"), next);
+            editRecords(result, "members", pair -> {
+                if (Long.valueOf(next).equals(Bson.asLong(pair.get("k"))))
+                    editDocument(pair, "v", state -> {
+                        if (state.containsKey("Rank")) state.put("Rank", 1);
+                    });
+            });
         }
         return result;
     }
@@ -336,73 +320,102 @@ final class PlayerAccounts {
         return best;
     }
 
+    private static List<?> records(Map<String, Object> document, String field) {
+        Object value = document.get(field);
+        return value instanceof List ? (List<?>) value : java.util.Collections.emptyList();
+    }
+
     @SuppressWarnings("unchecked")
-    private static void promote(Object members, long uid) {
-        if (!(members instanceof List)) return;
-        for (Object pair : (List<Object>) members) {
-            if (!(pair instanceof Map) || !Long.valueOf(uid).equals(Bson.asLong(((Map<String, Object>) pair).get("k")))) continue;
-            Object state = ((Map<String, Object>) pair).get("v");
-            if (state instanceof Map && ((Map<String, Object>) state).containsKey("Rank")) ((Map<String, Object>) state).put("Rank", 1);
-        }
+    private static Object editedDocument(Object value, Consumer<Map<String, Object>> edit) {
+        if (!(value instanceof Map)) return value;
+        Map<String, Object> copy = Bson.doc();
+        copy.putAll((Map<String, Object>) value);
+        edit.accept(copy);
+        return copy.equals(value) ? value : copy;
     }
 
-    private static final Object REMOVE = new Object();
+    private static void editDocument(Map<String, Object> document, String field, Consumer<Map<String, Object>> edit) {
+        Object value = document.get(field);
+        Object edited = editedDocument(value, edit);
+        if (edited != value) document.put(field, edited);
+    }
 
-    /**
-     * The value without the player, or {@link #REMOVE} when the value is itself only about the player. Bare numbers in
-     * lists and {@code {k, v}} dictionary entries only count as the player inside fields that are about players
-     * ({@code inPlayers}), so an item id or a count that happens to equal the UID is left alone.
-     */
-    @SuppressWarnings("unchecked")
-    private static Object scrub(Object value, long uid, boolean inPlayers) {
-        if (value instanceof List) {
-            List<Object> kept = new ArrayList<>();
-            for (Object item : (List<Object>) value) {
-                Long number = Bson.asLong(item);
-                if (inPlayers && number != null && number == uid) continue;
-                Object cleaned = scrub(item, uid, inPlayers);
-                if (cleaned == REMOVE) continue;
-                kept.add(cleaned);
+    private static void editRecords(Map<String, Object> document, String field, Consumer<Map<String, Object>> edit) {
+        List<?> before = records(document, field);
+        List<Object> after = new ArrayList<>();
+        boolean changed = false;
+        for (Object record : before) {
+            Object edited = editedDocument(record, edit);
+            after.add(edited);
+            changed |= edited != record;
+        }
+        if (changed) document.put(field, after);
+    }
+
+    private static final class GuildScrub {
+        private final Long uid;
+
+        GuildScrub(long uid) {
+            this.uid = uid;
+        }
+
+        private boolean player(Object value) {
+            return uid.equals(Bson.asLong(value));
+        }
+
+        private void remove(Map<String, Object> document, String field, Predicate<Object> matches) {
+            List<?> before = records(document, field);
+            List<Object> after = new ArrayList<>();
+            for (Object value : before) if (!matches.test(value)) after.add(value);
+            if (after.size() != before.size()) document.put(field, after);
+        }
+
+        private void removeRecords(Map<String, Object> document, String field, String... keys) {
+            remove(document, field, value -> {
+                if (value instanceof Map)
+                    for (String key : keys) if (player(((Map<?, ?>) value).get(key))) return true;
+                return false;
+            });
+        }
+
+        void fields(Map<String, Object> guild) {
+            for (String field : new String[] {"member_ids", "pending_membership_changes", "ImpeachPetitioners"})
+                remove(guild, field, this::player);
+            for (String field : new String[] {"members", "TouristExpiresAt", "ContributionDays"})
+                removeRecords(guild, field, "k");
+            removeRecords(guild, "applications", "player_id");
+            removeRecords(guild, "Invites", "PlayerId", "InviterId");
+            removeRecords(guild, "MemberContributionDays", "PlayerId");
+            removeRecords(guild, "Wishes", "PlayerId");
+            editRecords(guild, "Wishes", wish -> remove(wish, "Donors", this::player));
+            if (player(guild.get("ImpeachLeaderId"))) {
+                guild.put("ImpeachLeaderId", 0L);
+                guild.put("ImpeachStartedAt", 0L);
+                guild.put("ImpeachEndAt", 0L);
+                guild.put("ImpeachPetitioners", Bson.list());
             }
-            return kept;
+            editDocument(guild, "pending_operation", pending -> {
+                if (player(pending.get("ActorId"))) pending.put("ActorId", 0L);
+                removeRecords(pending, "Players", "Uid");
+                removeRecords(pending, "Pushes", "Uid");
+            });
+            editDocument(guild, "Boss", boss -> {
+                removeRecords(boss, "Participants", "PlayerId");
+                removeRecords(boss, "Logs", "PlayerId");
+                editRecords(boss, "Archives", archive -> {
+                    removeRecords(archive, "Participants", "PlayerId");
+                    remove(archive, "RewardedPlayerIds", this::player);
+                });
+            });
+            editDocument(guild, "war", war -> editRecords(war, "Rounds", round -> {
+                removeRecords(round, "PlayerNodes", "k");
+                removeRecords(round, "DefenseDic", "k");
+                removeRecords(round, "Stations", "PlayerId");
+                remove(round, "RewardParticipants", this::player);
+                editDocument(round, "Settlement", settlement -> remove(settlement, "CurMember", this::player));
+                editRecords(round, "Reinforcements", reinforcement -> remove(reinforcement, "SupportedPlayerIds", this::player));
+            }));
         }
-        if (value instanceof Map) {
-            Map<String, Object> document = (Map<String, Object>) value;
-            // A dictionary entry {k: player, v: ...} or a record naming the player (player_id, PlayerId, Uid, SenderId) is only about them.
-            Long key = Bson.asLong(document.get("k"));
-            if (inPlayers && key != null && key == uid && document.containsKey("v")) return REMOVE;
-            for (Map.Entry<String, Object> entry : document.entrySet()) {
-                Long number = Bson.asLong(entry.getValue());
-                if (number != null && number == uid && namesPlayer(entry.getKey()) && !entry.getKey().equals("leader_id")) return REMOVE;
-            }
-            return scrubFields(document, uid, inPlayers);
-        }
-        return value;
-    }
-
-    private static Map<String, Object> scrubFields(Map<String, Object> document, long uid, boolean inPlayers) {
-        Map<String, Object> out = new java.util.LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : document.entrySet()) {
-            boolean about = inPlayers || aboutPlayers(entry.getKey());
-            // Dictionaries stored with the player id as a field name.
-            if (about && entry.getKey().equals(Long.toString(uid))) continue;
-            Object cleaned = scrub(entry.getValue(), uid, about);
-            if (cleaned != REMOVE) out.put(entry.getKey(), cleaned);
-        }
-        return out;
-    }
-
-    /** Whether a field holds players: member and player lists, applications, invitations, petitions, tourists. */
-    private static boolean aboutPlayers(String field) {
-        String name = field.toLowerCase(Locale.ROOT);
-        for (String word : new String[] {"member", "player", "uid", "tourist", "petitioner", "invite", "applicant", "sender"})
-            if (name.contains(word)) return true;
-        return false;
-    }
-
-    private static boolean namesPlayer(String field) {
-        String name = field.toLowerCase(Locale.ROOT).replace("_", "");
-        return name.equals("uid") || name.equals("senderid") || name.endsWith("playerid") || name.equals("memberid");
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------
