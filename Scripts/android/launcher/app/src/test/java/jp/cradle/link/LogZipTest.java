@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 public class LogZipTest {
     @Test
@@ -33,6 +34,8 @@ public class LogZipTest {
         assertTrue(LogZip.isLogFile("update-progress.txt"));
         assertFalse(LogZip.isLogFile("mod-staging"));
         assertFalse(LogZip.isLogFile("bundle.bin"));
+        assertFalse(LogZip.isLogFile("personal.txt"));
+        assertFalse(LogZip.isLogFile("another-app.log"));
     }
 
     @Test
@@ -54,6 +57,24 @@ public class LogZipTest {
         assertEquals(2, read.size());
         assertEquals("relay", read.get("server/relay.log"));
         assertEquals("app", read.get("app.txt"));
+    }
+
+    @Test
+    public void manifestReportsUnavailableSourcesAndBoundsContent() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int failures;
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            failures = LogZip.collect(zip, null, null, "x".repeat(9 << 20), null, false, null);
+        }
+        assertTrue(failures >= 2);
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
+            assertEquals("app.txt", zip.getNextEntry().getName());
+            assertEquals(8 << 20, zip.readAllBytes().length);
+            assertEquals("collect-errors.txt", zip.getNextEntry().getName());
+            String manifest = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(manifest.contains("folder: not selected"));
+            assertTrue(manifest.contains("client.log: unavailable"));
+        }
     }
 
     @Test

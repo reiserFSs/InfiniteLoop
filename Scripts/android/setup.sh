@@ -403,7 +403,7 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             : > "$work_log"
             publish() { cp -f -- "$work_log" "$share/$1" 2>/dev/null || true; }
             rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
-            ( while sleep 3; do publish "$log_name.log.tmp"; done ) >/dev/null 2>&1 </dev/null &
+            ( while sleep 15; do publish "$log_name.log.tmp"; done ) >/dev/null 2>&1 </dev/null &
             syncer=$!
             # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
             # (tee) as the one that failed, whichever side of the pipe really did.

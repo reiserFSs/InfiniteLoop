@@ -174,6 +174,7 @@ public final class MainActivity extends Activity {
     private int modLabelRes = R.string.apply_mods;
     private boolean collectingClientLog;
     private byte[] inAppLogcat;
+    private boolean freshClientLog;
     private Uri logFolder;
     private int exportPhase;
     private int exportStep;
@@ -893,15 +894,9 @@ public final class MainActivity extends Activity {
         exportSizes = null;
         Uri folder = savedLogFolder();
         if (folder == null) return;
-        String appText = diagnosticsText() + "\n" + String.join("\n", recentLog);
+        String appText = diagnosticsText() + "\n" + recentLogSnapshot();
         executor.execute(() -> {
-            Map<String, byte[]> entries = LogZip.collect(getContentResolver(), folder, appText, null, null);
-            long[] sizes = new long[3];
-            for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
-                String key = entry.getKey();
-                int slot = key.startsWith("server/") ? 0 : key.startsWith("install/") ? 1 : 2;
-                sizes[slot] += entry.getValue().length;
-            }
+            long[] sizes = LogZip.sizes(getContentResolver(), folder, appText);
             ui.post(() -> {
                 exportSizes = sizes;
                 if (screen == Screen.EXPORT) render();
@@ -916,6 +911,7 @@ public final class MainActivity extends Activity {
             band.setPadding(w.dp(20), w.dp(26), w.dp(20), w.dp(40));
             band.addView(w.headline(getString(R.string.ex_done)));
             band.addView(w.mono(exportResult.name, 12, pal.ink), w.params(Widgets.MATCH, Widgets.WRAP, 14, 0));
+            if (exportResult.failures > 0) band.addView(w.text("Some logs could not be collected (" + exportResult.failures + "). See collect-errors.txt.", 13, pal.sub));
             band.addView(w.text(LogZip.size(exportResult.size) + " · Download/InfiniteLoop", 13, pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 6, 0));
             content.addView(band, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
             LinearLayout body = padded(14);
@@ -2006,7 +2002,10 @@ public final class MainActivity extends Activity {
                     if (detail.length() > 400) detail = detail.substring(0, 160) + " … " + detail.substring(detail.length() - 200);
                 }
             }
-            if (collectingClientLog) finishClientLog(success ? "Client log collected" : "Client log failed: " + detail.replace("\n", " "));
+            if (collectingClientLog) {
+                freshClientLog = success;
+                finishClientLog(success ? "Client log collected" : "Client log failed: " + detail.replace("\n", " "));
+            }
             intent.removeExtra("result");
             return;
         }
@@ -2188,8 +2187,16 @@ public final class MainActivity extends Activity {
     }
 
     private void record(String event) {
-        if (recentLog.size() >= 100) recentLog.removeFirst();
-        recentLog.addLast(new Date() + "  " + event);
+        synchronized (recentLog) {
+            if (recentLog.size() >= 100) recentLog.removeFirst();
+            recentLog.addLast(new Date() + "  " + event);
+        }
+    }
+
+    private String recentLogSnapshot() {
+        synchronized (recentLog) {
+            return String.join("\n", recentLog);
+        }
     }
 
     private void reportError(String code, String detail) {
@@ -2213,15 +2220,23 @@ public final class MainActivity extends Activity {
     private void collectClientLog() {
         String gamePackage = clientPackage(selectedRegion());
         inAppLogcat = null;
+        freshClientLog = false;
         if (checkSelfPermission("android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED) {
             collectingClientLog = true;
             executor.execute(() -> {
                 byte[] collected = null;
                 try {
-                    Process process = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "20000").redirectErrorStream(true).start();
-                    try (InputStream in = process.getInputStream()) {
-                        collected = LogExport.filterLogcat(new String(LogExport.tail(in, LogExport.MAX_BYTES * 2), StandardCharsets.UTF_8), gamePackage);
+                    Process lookup = new ProcessBuilder("pidof", gamePackage).start();
+                    String pid;
+                    try (InputStream in = lookup.getInputStream()) {
+                        pid = new String(LogExport.tail(in, 256), StandardCharsets.UTF_8).trim().split("\\s+")[0];
                     }
+                    if (lookup.waitFor() != 0 || !pid.matches("[0-9]+")) throw new java.io.IOException("Game process not found");
+                    Process process = new ProcessBuilder("logcat", "-d", "-v", "threadtime", "--pid=" + pid, "-t", "20000").start();
+                    try (InputStream in = process.getInputStream()) {
+                        collected = LogExport.filterLogcat(new String(LogExport.tail(in, LogExport.MAX_BYTES * 2), StandardCharsets.UTF_8), pid);
+                    }
+                    if (process.waitFor() != 0) throw new java.io.IOException("logcat failed");
                     process.destroy();
                 } catch (Exception exception) {
                     collected = null;
@@ -2289,18 +2304,14 @@ public final class MainActivity extends Activity {
         render();
         Uri folder = logFolder;
         byte[] client = inAppLogcat;
-        String appText = diagnosticsText() + "\n" + String.join("\n", recentLog);
+        boolean freshClient = freshClientLog;
+        String appText = diagnosticsText() + "\n" + recentLogSnapshot();
         executor.execute(() -> {
             try {
-                Map<String, byte[]> entries = LogZip.collect(getContentResolver(), folder, appText, client, group -> ui.post(() -> {
+                LogZip.Result saved = LogZip.save(getContentResolver(), folder, appText, client, freshClient, group -> ui.post(() -> {
                     exportStep = group + 2;
                     render();
-                }));
-                ui.post(() -> {
-                    exportStep = 4;
-                    render();
-                });
-                LogZip.Result saved = LogZip.save(getContentResolver(), entries, new Date());
+                }), new Date());
                 ui.post(() -> {
                     exportResult = saved;
                     exportPhase = 2;

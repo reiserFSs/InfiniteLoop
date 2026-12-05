@@ -1,12 +1,14 @@
 package jp.cradle.link;
 
 import android.content.ContentResolver;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -41,12 +43,11 @@ final class LogExport {
         }
     }
 
-    /** The lines of a logcat dump that belong to the game: its package, Unity, crashes. */
-    static byte[] filterLogcat(String dump, String packageName) {
+    static byte[] filterLogcat(String dump, String pid) {
         StringBuilder kept = new StringBuilder();
         for (String line : dump.split("\n")) {
-            if (line.contains(packageName) || line.contains(" Unity ") || line.contains("AndroidRuntime")
-                || line.contains(" DEBUG ") || line.contains("libc ")) kept.append(line).append('\n');
+            String[] fields = line.trim().split("\\s+", 6);
+            if (fields.length >= 6 && fields[2].equals(pid)) kept.append(line).append('\n');
         }
         return kept.toString().getBytes(StandardCharsets.UTF_8);
     }
@@ -65,10 +66,7 @@ final class LogExport {
             if (!documents.containsKey(name) && nested != null && nested.directory) documents = list(resolver, folder, nested.id);
             Document document = documents.get(name);
             if (document == null) return null;
-            try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, document.id))) {
-                if (in == null) return null;
-                return lastLine(new String(tail(in, tailBytes), StandardCharsets.UTF_8), prefix);
-            }
+            return lastLine(new String(read(resolver, folder, document, tailBytes), StandardCharsets.UTF_8), prefix);
         } catch (Exception ignored) {
             return null;
         }
@@ -115,8 +113,8 @@ final class LogExport {
             }
             byte[] body = null;
             if (chosen != null) {
-                try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, chosen.id))) {
-                    if (in != null) body = tail(in, MAX_BYTES);
+                try {
+                    body = read(resolver, folder, chosen, MAX_BYTES);
                 } catch (Exception ignored) { }
             }
             if (clientLogcat != null && source[0].startsWith("Client log (logcat)")) body = clientLogcat;
@@ -158,22 +156,23 @@ final class LogExport {
 
     /** The last {@code max} bytes of the stream. */
     static byte[] tail(InputStream in, int max) throws java.io.IOException {
-        byte[] buffer = new byte[max * 2];
-        int length = 0;
+        if (max <= 0) return new byte[0];
+        byte[] buffer = new byte[max];
+        int length = 0, position = 0;
         byte[] chunk = new byte[8192];
         int count;
         while ((count = in.read(chunk)) != -1) {
-            if (length + count > buffer.length) {
-                int keep = Math.min(length, max);
-                System.arraycopy(buffer, length - keep, buffer, 0, keep);
-                length = keep;
+            for (int index = 0; index < count; index++) {
+                buffer[position] = chunk[index];
+                position = (position + 1) % max;
+                if (length < max) length++;
             }
-            System.arraycopy(chunk, 0, buffer, length, count);
-            length += count;
         }
-        int size = Math.min(length, max);
-        byte[] result = new byte[size];
-        System.arraycopy(buffer, length - size, result, 0, size);
+        byte[] result = new byte[length];
+        int start = length == max ? position : 0;
+        int first = Math.min(length, max - start);
+        System.arraycopy(buffer, start, result, 0, first);
+        System.arraycopy(buffer, 0, result, first, length - first);
         return result;
     }
 
@@ -192,7 +191,19 @@ final class LogExport {
     }
 
     static byte[] read(ContentResolver resolver, Uri folder, Document document, int max) throws java.io.IOException {
-        try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, document.id))) {
+        Uri uri = DocumentsContract.buildDocumentUriUsingTree(folder, document.id);
+        try (AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(uri, "r")) {
+            if (descriptor == null) throw new java.io.IOException("Could not open the log");
+            try (FileInputStream in = descriptor.createInputStream()) {
+                try {
+                    long size = in.getChannel().size();
+                    in.getChannel().position(Math.max(0, size - max));
+                } catch (java.io.IOException ignored) { }
+                return tail(in, max);
+            }
+        } catch (UnsupportedOperationException error) {
+        }
+        try (InputStream in = resolver.openInputStream(uri)) {
             if (in == null) throw new java.io.IOException("Could not open the log");
             return tail(in, max);
         }
@@ -202,11 +213,13 @@ final class LogExport {
         final String id;
         final long modified;
         final boolean directory;
+        final long size;
 
-        Document(String id, long modified, boolean directory) {
+        Document(String id, long modified, boolean directory, long size) {
             this.id = id;
             this.modified = modified;
             this.directory = directory;
+            this.size = size;
         }
     }
 
@@ -220,11 +233,11 @@ final class LogExport {
         String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-            DocumentsContract.Document.COLUMN_MIME_TYPE};
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE};
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             while (cursor != null && cursor.moveToNext()) {
                 documents.put(cursor.getString(1), new Document(cursor.getString(0), cursor.getLong(2),
-                    DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(3))));
+                    DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(3)), cursor.getLong(4)));
             }
         }
         return documents;

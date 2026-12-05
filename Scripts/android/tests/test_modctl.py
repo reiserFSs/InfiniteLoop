@@ -28,7 +28,7 @@ class ModControlTests(unittest.TestCase):
         script = logcat_script("com.kurogame.punishing.grayraven.en")
         self.assertIn('pidof com.kurogame.punishing.grayraven.en', script)
         self.assertIn('--pid="$pid"', script)
-        self.assertIn("grep -E com.kurogame.punishing.grayraven.en'|Unity", script)
+        self.assertIn("Game process not found", script)
         self.assertIn('logcat -d', script)
 
     def test_target_root_supports_five_regions(self):

@@ -22,6 +22,8 @@ final class LogZip {
     static final int GROUP_SERVER = 0;
     static final int GROUP_INSTALL = 1;
     static final int GROUP_APP = 2;
+    private static final int MAX_FILES = 16;
+    private static final int MAX_TOTAL = 8 << 20;
 
     interface Progress {
         void done(int group);
@@ -31,11 +33,13 @@ final class LogZip {
         final Uri uri;
         final String name;
         final long size;
+        final int failures;
 
-        Result(Uri uri, String name, long size) {
+        Result(Uri uri, String name, long size, int failures) {
             this.uri = uri;
             this.name = name;
             this.size = size;
+            this.failures = failures;
         }
     }
 
@@ -46,7 +50,10 @@ final class LogZip {
     }
 
     static boolean isLogFile(String name) {
-        return name.endsWith(".log") || name.endsWith(".tmp") || name.endsWith(".txt");
+        return java.util.Arrays.asList("start-cradle.log", "start-cradle.log.tmp", "relay.log", "mongodb.log",
+            "client.log", "client-log.log", "client-log.log.tmp", "install.log", "install.log.tmp",
+            "update-progress.txt", "mod-apply.log", "mod-apply.log.tmp", "mod-install.log",
+            "mod-remove.log", "mod-probe.log").contains(name);
     }
 
     static String fileName(Date now) {
@@ -63,38 +70,100 @@ final class LogZip {
         }
     }
 
-    static Map<String, byte[]> collect(ContentResolver resolver, Uri folder, String appText, byte[] clientLog, Progress progress) {
-        Map<String, byte[]> entries = new TreeMap<>();
+    static long[] sizes(ContentResolver resolver, Uri folder, String appText) {
+        long[] sizes = new long[3];
+        sizes[2] = appText.getBytes(StandardCharsets.UTF_8).length;
+        try {
+            for (Map.Entry<String, LogExport.Document> entry : LogExport.documents(resolver, folder).entrySet()) {
+                if (isLogFile(entry.getKey()) && !entry.getValue().directory) {
+                    sizes[isInstallLog(entry.getKey()) ? 1 : 0] += Math.min(LogExport.MAX_BYTES, Math.max(0, entry.getValue().size));
+                }
+            }
+        } catch (Exception ignored) { }
+        return sizes;
+    }
+
+    static int collect(ZipOutputStream zip, ContentResolver resolver, Uri folder, String appText, byte[] clientLog, boolean freshClientLog, Progress progress) throws IOException {
         Map<String, LogExport.Document> documents = new TreeMap<>();
-        StringBuilder errors = new StringBuilder();
+        StringBuilder manifest = new StringBuilder();
+        int failures = 0;
+        int files = 0;
+        int total = 0;
         if (folder != null) {
             try {
                 documents.putAll(LogExport.documents(resolver, folder));
+                boolean found = false;
+                for (String name : documents.keySet()) found |= isLogFile(name) && !documents.get(name).directory;
+                if (!found) throw new IOException("No known logs in selected folder");
             } catch (Exception error) {
-                errors.append("folder: ").append(error).append('\n');
+                manifest.append("folder: failed ( ").append(error.getClass().getSimpleName()).append(" )\n");
+                failures++;
             }
+        } else {
+            manifest.append("folder: not selected\n");
+            failures++;
         }
         for (int group = GROUP_SERVER; group <= GROUP_INSTALL; group++) {
             for (Map.Entry<String, LogExport.Document> entry : documents.entrySet()) {
                 String name = entry.getKey();
                 if (entry.getValue().directory || !isLogFile(name) || isInstallLog(name) != (group == GROUP_INSTALL)) continue;
+                if (name.equals("client.log") && !freshClientLog) continue;
                 String path = (group == GROUP_INSTALL ? "install/" : "server/") + name;
-                try {
-                    entries.put(path, LogExport.read(resolver, folder, entry.getValue(), LogExport.MAX_BYTES));
-                } catch (Exception error) {
-                    errors.append(path).append(": ").append(error).append('\n');
+                if (files >= MAX_FILES || total >= MAX_TOTAL) {
+                    manifest.append(path).append(": skipped (limit)\n");
+                    failures++;
+                    continue;
                 }
+                byte[] data;
+                try {
+                    data = LogExport.read(resolver, folder, entry.getValue(), Math.min(LogExport.MAX_BYTES, MAX_TOTAL - total));
+                } catch (Exception error) {
+                    manifest.append(path).append(": failed ( ").append(error.getClass().getSimpleName()).append(" )\n");
+                    failures++;
+                    continue;
+                }
+                zip.putNextEntry(new ZipEntry(path));
+                zip.write(data);
+                zip.closeEntry();
+                total += data.length;
+                files++;
+                manifest.append(path).append(": collected ").append(data.length).append(" bytes");
+                if (entry.getValue().size > data.length) manifest.append(" (tail)");
+                manifest.append('\n');
             }
             if (progress != null) progress.done(group);
         }
-        entries.put("app.txt", appText.getBytes(StandardCharsets.UTF_8));
+        byte[] app = appText.getBytes(StandardCharsets.UTF_8);
+        int appSize = Math.min(app.length, Math.max(0, MAX_TOTAL - total));
+        zip.putNextEntry(new ZipEntry("app.txt"));
+        zip.write(app, 0, appSize);
+        zip.closeEntry();
+        total += appSize;
+        manifest.append("app.txt: collected ").append(appSize).append(" bytes");
+        if (appSize < app.length) manifest.append(" (truncated)");
+        manifest.append('\n');
+        if (appSize < app.length) failures++;
         if (progress != null) progress.done(GROUP_APP);
-        if (clientLog != null) entries.put("client.log", clientLog);
-        if (errors.length() > 0) entries.put("collect-errors.txt", errors.toString().getBytes(StandardCharsets.UTF_8));
-        return entries;
+        if (clientLog != null) {
+            int length = Math.min(clientLog.length, Math.max(0, MAX_TOTAL - total));
+            zip.putNextEntry(new ZipEntry("client.log"));
+            zip.write(clientLog, 0, length);
+            zip.closeEntry();
+            manifest.append("client.log: collected ").append(length).append(" bytes");
+            if (length < clientLog.length) manifest.append(" (truncated)");
+            manifest.append('\n');
+            if (length < clientLog.length) failures++;
+        } else if (!freshClientLog || !documents.containsKey("client.log")) {
+            manifest.append("client.log: unavailable\n");
+            failures++;
+        }
+        zip.putNextEntry(new ZipEntry("collect-errors.txt"));
+        zip.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+        return failures;
     }
 
-    static Result save(ContentResolver resolver, Map<String, byte[]> entries, Date now) throws IOException {
+    static Result save(ContentResolver resolver, Uri folder, String appText, byte[] clientLog, boolean freshClientLog, Progress progress, Date now) throws IOException {
         String name = fileName(now);
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -103,9 +172,12 @@ final class LogZip {
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
         if (uri == null) throw new IOException("Could not create the file");
+        int failures;
         try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Could not open the file");
-            compose(out, entries);
+            try (ZipOutputStream zip = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+                failures = collect(zip, resolver, folder, appText, clientLog, freshClientLog, progress);
+            }
         } catch (IOException | RuntimeException error) {
             resolver.delete(uri, null, null);
             throw error;
@@ -120,7 +192,7 @@ final class LogZip {
                 name = cursor.getString(1);
             }
         }
-        return new Result(uri, name, size);
+        return new Result(uri, name, size, failures);
     }
 
     static String size(long bytes) {

@@ -168,7 +168,7 @@ def logcat_script(package_name: str) -> str:
     return (
         f"pid=$(pidof {package} | cut -d' ' -f1); "
         "if [ -n \"$pid\" ]; then logcat -d -v threadtime --pid=\"$pid\" -t 5000; "
-        f"else logcat -d -v threadtime -t 20000 | grep -E {package}'|Unity|AndroidRuntime|DEBUG'; fi"
+        "else echo 'Game process not found' >&2; exit 1; fi"
     )
 
 
