@@ -1774,8 +1774,10 @@ public final class MainActivity extends Activity {
             if (!setup.getBoolean("termuxReady", false)) setup.edit().putBoolean("bootstrapOpened", false).apply();
             setupFailed = wasWizard;
         }
-        if (!success) reportError("UPDATE_FAILED", detail + " · Export Logs");
-        checkTermuxStatus();
+        if (!success) {
+            reportError("UPDATE_FAILED", detail + " · Export Logs");
+            checkTermuxStatus();
+        }
         refreshServerButton();
         if (ModSelection.restartAfterRuntimeUpdate(success)) runTermuxStack(false);
         else if (success) checkServices();

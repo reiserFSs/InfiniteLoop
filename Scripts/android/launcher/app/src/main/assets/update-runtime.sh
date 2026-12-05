@@ -55,7 +55,7 @@ expected=$(tr -d '\r' < "$work/SHA256SUMS" | awk -v name="$archive" '$2 == name 
 [[ -n $expected ]] || die "Release has no checksum for $archive."
 total=$(curl --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 15 --max-time 30 -fsSLI "$base/$archive" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }') || total=0
 note 'Downloading 0%'
-fetch "$archive" "$work/$archive" &
+fetch "$archive" "$work/$archive" 8>&- &
 download=$!
 while kill -0 "$download" 2>/dev/null; do
     size=$(stat -c %s "$work/$archive" 2>/dev/null || echo 0)

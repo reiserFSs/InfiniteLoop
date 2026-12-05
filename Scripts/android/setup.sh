@@ -312,7 +312,7 @@ guest_start() {
 
     phase 'Starting MongoDB' running
     "$app/mongo/usr/bin/mongod" --bind_ip 127.0.0.1 --port 27017 \
-        --dbpath "$base/db" --nounixsocket 3>&- 9>&- > "$logs/mongodb.log" 2>&1 &
+        --dbpath "$base/db" --nounixsocket 3>&- 8>&- 9>&- > "$logs/mongodb.log" 2>&1 &
     db_pid=$!
     for _ in {1..20}; do
         if listening 27017; then break; fi
@@ -323,7 +323,7 @@ guest_start() {
     phase 'MongoDB online'
     phase 'Starting relay' running
     "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
-        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 9>&- > "$logs/relay.log" 2>&1 &
+        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 8>&- 9>&- > "$logs/relay.log" 2>&1 &
     relay_pid=$!
     for _ in {1..20}; do
         if listening 18084; then break; fi
@@ -337,7 +337,7 @@ guest_start() {
     enable_client_debug "$app/Configs/config.json"
     cd "$app"
     phase 'Starting AscNet' running
-    dotnet ./AscNet.dll --urls http://127.0.0.1:8080 <&3 3>&- 9>&- &
+    dotnet ./AscNet.dll --urls http://127.0.0.1:8080 <&3 3>&- 8>&- 9>&- &
     game_pid=$!
     for _ in {1..30}; do
         if listening 8080 && listening 2335; then break; fi
@@ -385,7 +385,7 @@ case ${1:-} in
         if [[ ! /proc/$$/fd/8 -ef $lock ]]; then
             exec 8>"$lock"
         fi
-        flock -n 8 || die 'Another runtime operation is active.'
+        flock -w 30 8 || die 'Another runtime operation is active.'
         ;;
 esac
 
@@ -403,7 +403,7 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             : > "$work_log"
             publish() { cp -f -- "$work_log" "$share/$1" 2>/dev/null || true; }
             rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
-            ( while sleep 15; do publish "$log_name.log.tmp"; done ) >/dev/null 2>&1 </dev/null &
+            ( while sleep 15; do publish "$log_name.log.tmp"; done ) 8>&- >/dev/null 2>&1 </dev/null &
             syncer=$!
             # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
             # (tee) as the one that failed, whichever side of the pipe really did.
@@ -518,14 +518,14 @@ case ${1:-} in
             --bind "$payload:/tmp/server-arm64.tar.gz" \
             --bind "$termux_dir/builder:/mnt/mod-builder" \
             --bind "$script_dir/runtime/debs:/mnt/guest-debs" \
-            -- /bin/bash -s -- --guest install /tmp/server-arm64.tar.gz < "$0"
+            -- /bin/bash -s -- --guest install /tmp/server-arm64.tar.gz < "$0" 8>&-
         ;;
     start)
         command -v proot-distro >/dev/null || die 'Run install first.'
         mkdir -p "$control" /sdcard/Download/InfiniteLoop
         proot-distro login "$distro" --bind "$control:/mnt/infinite-loop-control" \
             --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
-            -- /bin/bash -s -- --guest start < "$0"
+            -- /bin/bash -s -- --guest start < "$0" 8>&-
         ;;
     stop)
         [[ -d $control ]] || die 'Run install first.'
