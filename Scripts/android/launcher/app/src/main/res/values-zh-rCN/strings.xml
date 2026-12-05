@@ -106,6 +106,7 @@
     <string name="progress_python_install">正在安装 Python 软件包</string>
     <string name="progress_deps_done">依赖包已安装</string>
     <string name="progress_verified">运行环境已验证</string>
+    <string name="progress_rolled_back">已恢复到之前的运行环境</string>
     <string name="progress_complete">设置完成</string>
     <string name="st_failed">无法启动</string>
     <string name="st_updating">更新中</string>

@@ -106,6 +106,7 @@
     <string name="progress_python_install">Python 패키지 설치 중</string>
     <string name="progress_deps_done">종속 패키지 설치 완료</string>
     <string name="progress_verified">런타임 확인 완료</string>
+    <string name="progress_rolled_back">이전 런타임으로 복원했습니다</string>
     <string name="progress_complete">설정 완료</string>
     <string name="st_failed">시작할 수 없음</string>
     <string name="st_updating">업데이트 중</string>

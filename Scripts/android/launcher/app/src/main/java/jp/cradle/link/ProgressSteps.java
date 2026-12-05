@@ -24,6 +24,7 @@ final class ProgressSteps {
             case "Installing Python packages": return R.string.progress_python_install;
             case "Dependencies installed": return R.string.progress_deps_done;
             case "Runtime verified": return R.string.progress_verified;
+            case "Runtime rolled back": return R.string.progress_rolled_back;
             case "Setup complete": return R.string.progress_complete;
             default: return 0;
         }
@@ -41,6 +42,7 @@ final class ProgressSteps {
             case "Installing system packages": case "System packages already installed": return 2;
             case "Reusing Python runtime": case "Installing Python packages": return 3;
             case "Dependencies installed": case "Runtime verified": case "Setup complete": return 4;
+            case "Runtime rolled back": return 4;
             default: return -1;
         }
     }

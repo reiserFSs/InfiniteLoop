@@ -115,6 +115,7 @@
     <string name="progress_python_install">Installing Python packages</string>
     <string name="progress_deps_done">Dependencies installed</string>
     <string name="progress_verified">Runtime verified</string>
+    <string name="progress_rolled_back">Previous runtime restored</string>
     <string name="progress_complete">Setup complete</string>
     <string name="st_failed">Could not start</string>
     <string name="st_updating">Updating</string>

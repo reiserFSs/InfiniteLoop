@@ -106,6 +106,7 @@
     <string name="progress_python_install">Pythonパッケージをインストール中</string>
     <string name="progress_deps_done">依存パッケージのインストール完了</string>
     <string name="progress_verified">ランタイムを検証済み</string>
+    <string name="progress_rolled_back">以前のランタイムに戻しました</string>
     <string name="progress_complete">セットアップ完了</string>
     <string name="st_failed">起動できません</string>
     <string name="st_updating">更新中</string>

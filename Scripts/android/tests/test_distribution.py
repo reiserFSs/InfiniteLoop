@@ -1,3 +1,4 @@
+import ast
 import unittest
 import subprocess
 import shutil
@@ -14,10 +15,12 @@ class DistributionTests(unittest.TestCase):
         if not bash:
             self.skipTest("bash is unavailable")
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        match = re.search(r"(?ms)^" + name + r"\(\) \{\n.*?^\}", setup)
+        delimiters = r"\(\n.*?^\)" if name == "guest_install" else r"\{\n.*?^\}"
+        match = re.search(r"(?ms)^" + name + r"\(\) " + delimiters, setup)
         self.assertIsNotNone(match, f"missing {name} helper")
         helpers = match.group()
         if name == "guest_install":
+            helpers = helpers.replace("/mnt/", "$root/mnt/")
             cleanup = re.search(r"(?ms)^cleanup_runtime_venvs\(\) \{\n.*?^\}", setup)
             self.assertIsNotNone(cleanup)
             helpers = cleanup.group() + "\n" + helpers
@@ -78,24 +81,48 @@ ln -s "$base/venvs/runtime.old" "$app/.venv"
 mkdir -p "$root/src/Configs" "$root/src/table"
 printf new > "$root/src/AscNet.dll"; touch "$root/src/relay.py"
 tar -czf "$root/payload.tgz" -C "$root/src" .
-dpkg() {{ :; }}
+mkdir -p "$root/mnt/guest-debs" "$root/mnt/mod-builder"
+fixture_package=mongodb-org-server_7.0_arm64.deb
+printf bundled > "$root/mnt/guest-debs/$fixture_package"
+touch "$root/mnt/mod-builder/requirements.lock"
+fixture_hash=$(sha256sum < "$root/mnt/guest-debs/$fixture_package" | cut -d' ' -f1)
+python3() {{ printf '%s\\t%s\\t7.0\\n' "$fixture_package" "$fixture_hash"; }}
+dpkg-deb() {{
+  if [[ $1 == -f ]]; then echo 7.0; return; fi
+  mkdir -p "$3/usr/bin"
+  cp "$2" "$3/usr/bin/mongod"
+}}
+flock() {{ :; }}
 install_guest_packages() {{ :; }}
-phase() {{ :; }}
+phase() {{ printf '%s\\n' "$1"; }}
 die() {{ echo "$*" >&2; exit 1; }}
 install_python_runtime() {{ [[ {scenario} != failed ]]; }}
 verify_runtime() {{ :; }}
-if [[ {scenario} == switch-failed ]]; then ln() {{ return 1; }}; fi
-if (guest_install "$root/payload.tgz"); then status=0; else status=$?; fi
-test -f "$base/db/save" && test -f "$base/Mods/custom"
+if [[ {scenario} == switch-failed ]]; then
+  mv() {{ [[ $2 != "$root"/base/.setup.*/server ]] || return 1; command mv "$@"; }}
+fi
+set +e
+(set -e; guest_install "$root/payload.tgz")
+status=$?
+set -e
+test -f "$base/db/save"
+test -f "$base/Mods/custom"
 if [[ {scenario} == success ]]; then
-  test "$status" = 0 && test ! -e "$base/venvs/runtime.old" && test ! -e "$base/venvs/runtime.stale"
+  test "$status" = 0
+  test ! -e "$base/venvs/runtime.old"
+  test ! -e "$base/venvs/runtime.stale"
   test -d "$(readlink -f "$app/.venv")"
+  test "$(cat "$app/AscNet.dll")" = new
+  test "$(cat "$app/mongo/usr/bin/mongod")" = bundled
 else
-  test "$status" != 0 && test -f "$app/.venv/marker"
+  test "$status" != 0
+  test -f "$app/.venv/marker"
   test "$(readlink -f "$app/.venv")" = "$base/venvs/runtime.old"
+  test "$(cat "$app/AscNet.dll")" = x
 fi
 ''')
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("Runtime rolled back" in result.stdout.splitlines(), scenario == "switch-failed")
 
     def require_real_symlinks(self):
         bash = str(Path("C:/Program Files/Git/bin/bash.exe")) if Path("C:/Program Files/Git/bin/bash.exe").exists() else shutil.which("bash")
@@ -107,10 +134,14 @@ fi
 
     def test_install_always_replaces_the_server_payload(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        install = setup[setup.index("guest_install() {"):setup.index("enable_client_debug() {")]
+        install = setup[setup.index("guest_install() ("):setup.index("enable_client_debug() {")]
         self.assertNotIn("if [[ -s $app/AscNet.dll && -x $app/mongo/usr/bin/mongod ]]", install)
         self.assertIn('tar -xzf "$payload" --no-same-owner -C "$stage/server"', install)
-        self.assertIn('cp -a "$app/mongo" "$stage/mongo"', install)
+        self.assertIn('["mongodb"]', install)
+        self.assertIn('$(sha256sum < "$deb" | cut -d\' \' -f1) == "$expected" && $(dpkg-deb -f "$deb" Version) == "$version"', install)
+        self.assertIn('dpkg-deb -x "$deb" "$stage/mongo"', install)
+        self.assertIn('mv "$stage/mongo" "$stage/server/mongo"', install)
+        self.assertIn('mv -T "$stage/server" "$app"', install)
 
     def test_shizuku_status_tells_stopped_from_unknown(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
@@ -208,7 +239,15 @@ fi
         self.assertIn("need_network 'Termux packages'", setup)
         self.assertIn('--bind "$script_dir/runtime/debs:/mnt/guest-debs"', setup)
         self.assertIn('install -m 0600 "$script_dir"/runtime/wheels/*.whl', setup)
-        self.assertIn("aspnetcore-runtime-8.0", setup)
+        bundle = ast.parse((ANDROID / "debbundle.py").read_text(encoding="utf-8"))
+        roots = next(ast.literal_eval(node.value) for node in bundle.body
+                     if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "ROOTS"
+                                                            for target in node.targets))
+        self.assertIn("aspnetcore-runtime-8.0", roots)
+        self.assertNotIn("aspnetcore-runtime-10.0", roots)
+        self.assertIn('read -r -a roots < "$repo/install-roots.txt"', guest)
+        self.assertIn('manifest["packages"]', guest)
+        self.assertIn('apt-get "${apt[@]}" install -y --reinstall --no-install-recommends "${repairs[@]}"', guest)
         self.assertNotIn("aspnetcore-runtime-10.0", setup)
 
     def test_one_database_folder_is_never_created_or_removed_by_install(self):
