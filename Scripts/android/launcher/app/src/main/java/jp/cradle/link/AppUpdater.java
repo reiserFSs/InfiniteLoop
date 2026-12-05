@@ -194,9 +194,12 @@ final class AppUpdater {
 
     static void install(Context context, File apk, String packageName, android.app.PendingIntent result) throws IOException {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+        int previousId = context.getSharedPreferences("install-session", Context.MODE_PRIVATE).getInt("id", -1);
+        if (previousId >= 0 && installer.getSessionInfo(previousId) != null) throw new IOException("An installation is already pending");
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(packageName);
         int id = installer.createSession(params);
+        context.getSharedPreferences("install-session", Context.MODE_PRIVATE).edit().putInt("id", id).putBoolean("waiting", false).commit();
         try (PackageInstaller.Session session = installer.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
                 byte[] buffer = new byte[16 * 1024];
@@ -206,6 +209,7 @@ final class AppUpdater {
             session.commit(result.getIntentSender());
         } catch (IOException | RuntimeException exception) {
             installer.abandonSession(id);
+            context.getSharedPreferences("install-session", Context.MODE_PRIVATE).edit().clear().apply();
             throw exception;
         }
     }

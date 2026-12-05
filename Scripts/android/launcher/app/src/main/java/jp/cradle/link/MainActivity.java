@@ -68,6 +68,7 @@ public final class MainActivity extends Activity {
     private static final String SETUP_PATH = "/data/data/com.termux/files/home/.local/share/infinite-loop/setup.sh";
     private static final String UNINSTALL_ACTION = "jp.cradle.link.UNINSTALL_RESULT";
     private static final String SHIZUKU_ACTION = "jp.cradle.link.SHIZUKU_RESULT";
+    private static final String STATUS_ACTION = "jp.cradle.link.TERMUX_STATUS";
     private static final long SHIZUKU_CHECK_TIMEOUT_MS = 30_000;
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
@@ -105,6 +106,13 @@ public final class MainActivity extends Activity {
     private FrameLayout host;
     private ScrollView scroll;
     private LinearLayout content;
+    private UiKit.Progress appProgress;
+    private UiKit.Progress dependencyProgress;
+    private Button dependencyButton;
+    private UiKit.Chain runtimeChain;
+    private TextView runtimeDetail;
+    private TextView runtimePercent;
+    private LinearLayout runtimePhases;
     private Screen screen = Screen.MAIN;
     private Screen renderedScreen;
 
@@ -115,6 +123,8 @@ public final class MainActivity extends Activity {
     private boolean appUpdating;
     private String availableTag;
     private boolean dependencyBusy;
+    private boolean termuxStatusReady;
+    private boolean runtimeStatusInstalled;
     private String dependencyStatus = "";
     private SetupFlow.Step wizardStep = SetupFlow.Step.BUSY;
     private SetupFlow.Step wizardBase = SetupFlow.Step.BUSY;
@@ -211,7 +221,7 @@ public final class MainActivity extends Activity {
                         updateInStage = stage == updateStage && inStage < 0 ? updateInStage : inStage;
                         updateStage = stage;
                     }
-                    render();
+                    updateRuntimeProgress();
                 });
             });
             ui.postDelayed(this, 2000);
@@ -306,7 +316,6 @@ public final class MainActivity extends Activity {
         host.requestApplyInsets();
         showAvailableUpdate();
         refreshWizard();
-        handleTermuxResult(getIntent());
     }
 
     private void go(Screen target) {
@@ -333,6 +342,13 @@ public final class MainActivity extends Activity {
 
     private void render() {
         if (content == null) return;
+        appProgress = null;
+        dependencyProgress = null;
+        dependencyButton = null;
+        runtimeChain = null;
+        runtimeDetail = null;
+        runtimePercent = null;
+        runtimePhases = null;
         int offset = renderedScreen == screen ? scroll.getScrollY() : 0;
         content.removeAllViews();
         switch (screen) {
@@ -424,13 +440,17 @@ public final class MainActivity extends Activity {
         head.addView(w.headline(getString(headlineRes())), headlineParams);
         boolean allUp = onlineServices == SERVICE_PORTS.length;
         boolean updating = updatePhase != 0;
-        if (updating && updatePhase == 3 && updateFraction >= 0) head.addView(w.text(Math.round(updateFraction * 100) + "%", 13, pal.sub));
+        if (updating && updatePhase == 3) {
+            runtimePercent = w.text(updateFraction >= 0 ? Math.round(updateFraction * 100) + "%" : "", 13, pal.sub);
+            head.addView(runtimePercent);
+        }
         else if (allUp && startDeadline == 0 && updatePhase == 0 && runningSince != 0) {
             long minutes = (SystemClock.elapsedRealtime() - runningSince) / 60_000;
             if (minutes >= 1) head.addView(w.text(getString(R.string.minutes, (int) minutes), 13, pal.sub));
         }
         band.addView(head);
         UiKit.Chain chain = new UiKit.Chain(this, pal);
+        if (updatePhase == 3) runtimeChain = chain;
         if (updating) {
             int stage = updatePhase == 3 && updateStage >= 0 ? updateStage : 0;
             float within = updatePhase == 3 && updateStage >= 0 ? updateInStage : -1f;
@@ -454,7 +474,11 @@ public final class MainActivity extends Activity {
             detail = errorText;
             detailColor = pal.bad;
         } else if (notice != null) detail = notice;
-        if (detail != null) band.addView(w.paragraph(detail, detailColor), w.params(Widgets.MATCH, Widgets.WRAP, 16, 0));
+        if (detail != null) {
+            TextView detailView = w.paragraph(detail, detailColor);
+            if (updatePhase == 3) runtimeDetail = detailView;
+            band.addView(detailView, w.params(Widgets.MATCH, Widgets.WRAP, 16, 0));
+        }
         content.addView(band, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
 
         LinearLayout actions = padded(14);
@@ -501,11 +525,49 @@ public final class MainActivity extends Activity {
     private View thinBar(String key, float fraction) {
         UiKit.Progress bar = new UiKit.Progress(this, pal, 6);
         bar.set(key, fraction);
+        if ("app".equals(key)) appProgress = bar;
+        if ("dependency".equals(key)) dependencyProgress = bar;
         LinearLayout.LayoutParams params = w.params(Widgets.MATCH, w.dp(6), 4, 10);
         params.leftMargin = w.dp(20);
         params.rightMargin = w.dp(20);
         bar.setLayoutParams(params);
         return bar;
+    }
+
+    private void updateRuntimeProgress() {
+        if (runtimeDetail != null) runtimeDetail.setText(updateDetail);
+        if (runtimePercent != null) runtimePercent.setText(updateFraction >= 0 ? Math.round(updateFraction * 100) + "%" : "");
+        if (runtimeChain != null) {
+            if (fullScreenWizard) {
+                String[] names = {getString(R.string.wiz_seg_termux), getString(R.string.wiz_seg_allow), getString(R.string.wiz_seg_paste), getString(R.string.wiz_seg_server)};
+                runtimeChain.set(names, new int[] {UiKit.STATE_UP, UiKit.STATE_UP, UiKit.STATE_UP, UiKit.STATE_BOOT},
+                    new float[] {-1f, -1f, -1f, updateFraction});
+            } else {
+                int stage = Math.max(0, updateStage);
+                int[] states = new int[4];
+                float[] fills = new float[4];
+                for (int index = 0; index < 4; index++) {
+                    states[index] = index < stage ? UiKit.STATE_UP : index == stage ? UiKit.STATE_BOOT : UiKit.STATE_OFF;
+                    fills[index] = index == stage ? updateInStage : -1f;
+                }
+                runtimeChain.set(new String[] {getString(R.string.upd_seg_prepare), getString(R.string.upd_seg_download),
+                    getString(R.string.upd_seg_unpack), getString(R.string.upd_seg_install)}, states, fills);
+            }
+        }
+        if (runtimePhases != null) {
+            String[] phases = {getString(R.string.wiz_ph_prepare), getString(R.string.wiz_ph_ubuntu), getString(R.string.wiz_ph_system),
+                getString(R.string.wiz_ph_python), getString(R.string.wiz_ph_deploy)};
+            for (int phase = 0; phase < phases.length; phase++) {
+                int state = installPhase < 0 ? UiKit.STATE_OFF : phase < installPhase ? UiKit.STATE_UP : phase == installPhase ? UiKit.STATE_BOOT : UiKit.STATE_OFF;
+                View old = runtimePhases.getChildAt(phase);
+                if (old != null && !Integer.valueOf(state).equals(old.getTag())) {
+                    View replacement = phaseRow(phases[phase], state);
+                    replacement.setTag(state);
+                    runtimePhases.removeViewAt(phase);
+                    runtimePhases.addView(replacement, phase);
+                }
+            }
+        }
     }
 
     private void renderWizard() {
@@ -543,8 +605,11 @@ public final class MainActivity extends Activity {
         UiKit.Band band = new UiKit.Band(this, pal);
         band.setPadding(w.dp(20), w.dp(26), w.dp(20), w.dp(40));
         band.addView(w.headline(getString(titleRes)));
-        band.addView(w.paragraph(hint, failedView ? pal.bad : pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 10, 0));
+        TextView hintView = w.paragraph(hint, failedView ? pal.bad : pal.sub);
+        if (updatePhase == 3) runtimeDetail = hintView;
+        band.addView(hintView, w.params(Widgets.MATCH, Widgets.WRAP, 10, 0));
         UiKit.Chain chain = new UiKit.Chain(this, pal);
+        if (updatePhase == 3) runtimeChain = chain;
         String[] names = {getString(R.string.wiz_seg_termux), getString(R.string.wiz_seg_allow), getString(R.string.wiz_seg_paste), getString(R.string.wiz_seg_server)};
         int[] states = new int[4];
         for (int segment = 0; segment < 4; segment++) {
@@ -557,6 +622,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout body = padded(14);
         if (installing) {
+            runtimePhases = body;
             String[] phases = {getString(R.string.wiz_ph_prepare), getString(R.string.wiz_ph_ubuntu), getString(R.string.wiz_ph_system),
                 getString(R.string.wiz_ph_python), getString(R.string.wiz_ph_deploy)};
             for (int phase = 0; phase < phases.length; phase++) {
@@ -586,6 +652,7 @@ public final class MainActivity extends Activity {
             String label = dependencyBusy ? dependencyStatus
                 : wizardBase == SetupFlow.Step.NO_CLIENT ? getString(R.string.wiz_recheck) : stripNumber(getString(wizardStep.labelRes));
             Button primary = w.wide(UiKit.PRIMARY, label, this::onWizard);
+            if (dependencyBusy) dependencyButton = primary;
             primary.setEnabled(!dependencyBusy);
             body.addView(primary);
             if (dependencyBusy) body.addView(thinBar("dependency", dependencyFraction), w.params(Widgets.MATCH, w.dp(6), 0, 10));
@@ -762,6 +829,7 @@ public final class MainActivity extends Activity {
         View trailing = null;
         if (!shizuku) {
             Button install = w.small(dependencyBusy ? dependencyStatus : getString(R.string.install), () -> installDependency(Dependencies.Kind.SHIZUKU));
+            if (dependencyBusy) dependencyButton = install;
             install.setEnabled(!dependencyBusy);
             trailing = install;
         }
@@ -1351,7 +1419,7 @@ public final class MainActivity extends Activity {
                     shownPercent[0] = percent;
                     ui.post(() -> {
                         appFraction = percent < 0 ? -1f : percent / 100f;
-                        render();
+                        if (appProgress != null) appProgress.set("app", appFraction);
                     });
                 });
                 PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
@@ -1370,13 +1438,12 @@ public final class MainActivity extends Activity {
 
     private void refreshWizard() {
         SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
-        boolean serverUp = onlineServices > 0;
         SetupFlow.State current = new SetupFlow.State();
         current.termuxInstalled = installed(TERMUX_PACKAGE);
         current.termuxPermission = checkSelfPermission(TERMUX_RUN_PERMISSION) == PackageManager.PERMISSION_GRANTED;
-        current.termuxReady = serverUp || setup.getBoolean("termuxReady", false);
+        current.termuxReady = termuxStatusReady;
         current.bootstrapOpened = setup.getBoolean("bootstrapOpened", false);
-        current.runtimeInstalled = serverUp || setup.getBoolean("runtimeInstalled", false);
+        current.runtimeInstalled = termuxStatusReady && runtimeStatusInstalled;
         current.clientInstalled = installed(clientPackage(selectedRegion()));
         SetupFlow.State base = new SetupFlow.State();
         base.termuxInstalled = current.termuxInstalled;
@@ -1394,6 +1461,24 @@ public final class MainActivity extends Activity {
         fullScreenWizard = pending || noClient || setupFinished;
         if (dependencyBusy) wizardStep = SetupFlow.Step.BUSY;
         render();
+    }
+
+    private void checkTermuxStatus() {
+        termuxStatusReady = false;
+        runtimeStatusInstalled = false;
+        if (!installed(TERMUX_PACKAGE) || packageDisabled(TERMUX_PACKAGE)
+            || checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) return;
+        Intent command = new Intent("com.termux.RUN_COMMAND");
+        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
+        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {"-c",
+            "if [ -d \"$PREFIX/var/lib/proot-distro/installed-rootfs/infinite-loop\" ] && [ -f \"$HOME/.local/share/infinite-loop/setup.sh\" ]; then printf ready; else printf missing; fi"});
+        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, new Intent(STATUS_ACTION)));
+        try {
+            startForegroundService(command);
+        } catch (SecurityException | IllegalStateException ignored) {
+        }
     }
 
     private void installDependency(Dependencies.Kind kind) {
@@ -1417,7 +1502,8 @@ public final class MainActivity extends Activity {
                     ui.post(() -> {
                         dependencyStatus = getString(R.string.downloading_dep_mb, kind.title, done >> 20);
                         dependencyFraction = total > 0 ? (float) done / total : -1f;
-                        refreshWizard();
+                        if (dependencyProgress != null) dependencyProgress.set("dependency", dependencyFraction);
+                        if (dependencyButton != null) dependencyButton.setText(dependencyStatus);
                     });
                 });
                 PendingIntent result = PendingIntent.getBroadcast(this, 0, new Intent(this, InstallResultReceiver.class),
@@ -1666,10 +1752,9 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
         command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments);
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-        Intent result = new Intent(this, MainActivity.class);
+        Intent result = new Intent();
         result.setAction("jp.cradle.link.UPDATE_RESULT");
-        PendingIntent pending = PendingIntent.getActivity(this, (int) (SystemClock.elapsedRealtime() & 0x7fffffff),
-            result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
+        PendingIntent pending = TermuxResultReceiver.pending(this, result);
         command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pending);
         try {
             if (startForegroundService(command) == null) finishRuntimeUpdate(false, "Termux service not found");
@@ -1697,6 +1782,7 @@ public final class MainActivity extends Activity {
             setupFailed = wasWizard;
         }
         if (!success) reportError("UPDATE_FAILED", detail + " · Export Logs");
+        checkTermuxStatus();
         refreshServerButton();
         if (ModSelection.restartAfterRuntimeUpdate(success)) runTermuxStack(false);
         else if (success) checkServices();
@@ -1735,10 +1821,9 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop MODs");
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", "Builds and applies the selected client MODs.");
-        Intent result = new Intent(this, MainActivity.class);
+        Intent result = new Intent();
         result.setAction("jp.cradle.link.MOD_RESULT");
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
-            (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, result));
         try {
             if (startForegroundService(command) == null) {
                 reportError("TERMUX_SERVICE", "Termux service not found");
@@ -1775,12 +1860,11 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {SETUP_PATH, "shizuku-status"});
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop Shizuku check");
-        Intent result = new Intent(this, MainActivity.class);
+        Intent result = new Intent();
         result.setAction(SHIZUKU_ACTION);
         long operationId = SystemClock.elapsedRealtimeNanos();
         result.putExtra("operationId", operationId);
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
-            (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, result));
         try {
             if (startForegroundService(command) == null) return;
             shizukuChecking = true;
@@ -1812,11 +1896,10 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {"-c", script});
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop uninstall");
-        Intent result = new Intent(this, MainActivity.class);
+        Intent result = new Intent();
         result.setAction(UNINSTALL_ACTION);
         result.putExtra("step", step);
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
-            (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, result));
         try {
             if (startForegroundService(command) == null) {
                 reportError("TERMUX_SERVICE", "Termux service not found");
@@ -1875,8 +1958,24 @@ public final class MainActivity extends Activity {
         return kept.toString();
     }
 
-    private void handleTermuxResult(Intent intent) {
+    void handleTermuxResult(Intent intent) {
         if (intent == null) return;
+        if (STATUS_ACTION.equals(intent.getAction())) {
+            Bundle result = intent.getBundleExtra("result");
+            boolean success = result != null && result.getInt("exitCode", -1) == 0
+                && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
+            String output = success ? result.getString("stdout", "").trim() : "";
+            termuxStatusReady = success && ("ready".equals(output) || "missing".equals(output));
+            runtimeStatusInstalled = termuxStatusReady && "ready".equals(output);
+            if (termuxStatusReady) {
+                SharedPreferences.Editor setup = getSharedPreferences("setup", MODE_PRIVATE).edit();
+                setup.putBoolean("termuxReady", true).putBoolean("runtimeInstalled", runtimeStatusInstalled);
+                if (!runtimeStatusInstalled) setup.remove("runtimeVersion");
+                setup.apply();
+            }
+            refreshWizard();
+            return;
+        }
         if ("jp.cradle.link.UPDATE_RESULT".equals(intent.getAction())) {
             intent.setAction(null);
             Bundle result = intent.getBundleExtra("result");
@@ -1986,13 +2085,13 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleTermuxResult(intent);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == WIZARD_PERMISSION_REQUEST) {
+            checkTermuxStatus();
             refreshWizard();
             return;
         }
@@ -2147,10 +2246,9 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", ModSelection.clientLogArguments(SETUP_PATH, gamePackage));
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop client log");
-        Intent result = new Intent(this, MainActivity.class);
+        Intent result = new Intent();
         result.setAction("jp.cradle.link.CLIENT_LOG_RESULT");
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
-            (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
+        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, result));
         try {
             if (startForegroundService(command) == null) {
                 record("Client log skipped: Termux service not found");
@@ -2263,8 +2361,9 @@ public final class MainActivity extends Activity {
         super.onStart();
         visible = true;
         foreground = true;
-        Intent waiting = InstallResultReceiver.takePending();
-        if (waiting != null) startActivity(waiting);
+        TermuxResultReceiver.attach(this);
+        checkTermuxStatus();
+        InstallResultReceiver.resumePending(this);
         refreshVpnButton();
         refreshWizard();
         checkServices();
@@ -2276,6 +2375,7 @@ public final class MainActivity extends Activity {
         visible = false;
         lastServiceCheckAt = 0;
         foreground = false;
+        TermuxResultReceiver.detach(this);
         ui.removeCallbacks(probe);
         ui.removeCallbacks(updateVpnButton);
         super.onStop();

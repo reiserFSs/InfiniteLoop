@@ -313,6 +313,7 @@ final class UiKit {
         private float target;
         private float shown;
         private boolean running;
+        private String key;
 
         Progress(Context context, Palette palette, float thicknessDp) {
             super(context);
@@ -323,9 +324,9 @@ final class UiKit {
 
         void set(String key, float fraction) {
             target = fraction;
-            shown = key.equals(lastKey) ? lastShown : 0f;
+            if (!key.equals(this.key)) shown = key.equals(lastKey) ? lastShown : 0f;
+            this.key = key;
             lastKey = key;
-            requestLayout();
             invalidate();
             startFrames();
         }
@@ -462,13 +463,13 @@ final class UiKit {
                 if (states[index] == STATE_BOOT && this.fills[index] >= 0) description.append(" ").append(Math.round(this.fills[index] * 100)).append("%");
             }
             setContentDescription(description.toString());
+            int previousActive = active;
             active = -1;
             for (int index = 0; index < states.length; index++) {
                 if (states[index] == STATE_BOOT && this.fills[index] >= 0) active = index;
             }
-            if (active >= 0) shown = active == lastActive ? lastShown : 0f;
+            if (active >= 0 && active != previousActive) shown = active == lastActive ? lastShown : 0f;
             lastActive = active;
-            requestLayout();
             invalidate();
             startTick();
             startFrames();
