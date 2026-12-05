@@ -350,7 +350,7 @@ public final class MainActivity extends Activity {
         int[] states = new int[CHAIN_NAMES.length];
         for (int group = 0; group < states.length; group++) {
             if (groupUp(group)) states[group] = UiKit.STATE_UP;
-            else if (starting || updatePhase == 2) states[group] = UiKit.STATE_BOOT;
+            else if (starting) states[group] = UiKit.STATE_BOOT;
             else if (lastTimedOut) states[group] = UiKit.STATE_BAD;
             else states[group] = UiKit.STATE_OFF;
         }
@@ -394,7 +394,7 @@ public final class MainActivity extends Activity {
         headlineParams.weight = 1;
         head.addView(w.headline(getString(headlineRes())), headlineParams);
         boolean allUp = onlineServices == SERVICE_PORTS.length;
-        boolean updating = updatePhase == 1 || updatePhase == 3;
+        boolean updating = updatePhase != 0;
         if (updating && updatePhase == 3 && updateFraction >= 0) head.addView(w.text(Math.round(updateFraction * 100) + "%", 13, pal.sub));
         else if (allUp && startDeadline == 0 && updatePhase == 0 && runningSince != 0) {
             long minutes = (SystemClock.elapsedRealtime() - runningSince) / 60_000;
