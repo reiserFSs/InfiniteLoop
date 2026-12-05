@@ -16,8 +16,12 @@ public final class GameProxyVpnService extends VpnService {
     private static GameProxyVpnService active;
     private static String lastError;
     private ParcelFileDescriptor tunnel;
+    private String appliedPackage;
 
     static boolean isConnected() { return active != null; }
+    static boolean isConnectedFor(String gamePackage) {
+        return active != null && gamePackage.equals(active.appliedPackage);
+    }
     static String takeError() {
         String error = lastError;
         lastError = null;
@@ -34,26 +38,31 @@ public final class GameProxyVpnService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (tunnel == null) {
-            try {
+        try {
+            String gamePackage = intent == null ? "" : intent.getStringExtra("gamePackage");
+            if (gamePackage == null || gamePackage.isBlank()) throw new IllegalArgumentException("Game package missing");
+            if (tunnel != null && !gamePackage.equals(appliedPackage)) closeTunnel();
+            if (tunnel == null) {
                 startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                String gamePackage = intent == null ? "" : intent.getStringExtra("gamePackage");
-                if (gamePackage == null || gamePackage.isBlank()) throw new IllegalArgumentException("Game package missing");
                 tunnel = new Builder()
                     .setSession("Infinite Loop")
                     .addAddress("10.18.0.2", 32)
                     .addAllowedApplication(gamePackage)
                     .setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", 18084))
                     .establish();
-                if (tunnel != null) active = this;
+                if (tunnel != null) {
+                    appliedPackage = gamePackage;
+                    active = this;
+                }
                 else {
                     lastError = "RELAY_ESTABLISH: No tunnel returned";
                     stopSelf();
                 }
-            } catch (RuntimeException | android.content.pm.PackageManager.NameNotFoundException exception) {
-                lastError = "RELAY_START: " + exception.getClass().getSimpleName();
-                stopSelf();
             }
+        } catch (RuntimeException | android.content.pm.PackageManager.NameNotFoundException exception) {
+            lastError = "RELAY_START: " + exception.getClass().getSimpleName();
+            closeTunnel();
+            stopSelf();
         }
         return START_NOT_STICKY;
     }
@@ -83,6 +92,7 @@ public final class GameProxyVpnService extends VpnService {
 
     private void closeTunnel() {
         if (active == this) active = null;
+        appliedPackage = null;
         if (tunnel != null) {
             try {
                 tunnel.close();

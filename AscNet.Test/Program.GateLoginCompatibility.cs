@@ -74,7 +74,7 @@ namespace AscNet.Test
                         throw new InvalidOperationException("Android fallback users unexpectedly shared a player token.");
                     foreach (int userId in new[] { 101, 202 })
                     {
-                        Account androidAccount = Account.FromUsername($"{fallbackUsername}-android-{userId}")
+                        Account androidAccount = Account.FromUsername($"player-{userId}")
                             ?? throw new InvalidOperationException("Android fallback account was not created.");
                         Player.collection.DeleteOne(player => player.PlayerData.Id == androidAccount.Uid);
                         Account.collection.DeleteOne(candidate => candidate.Id == androidAccount.Id);

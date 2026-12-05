@@ -28,7 +28,7 @@ class ModControlTests(unittest.TestCase):
         script = logcat_script("com.kurogame.punishing.grayraven.en")
         self.assertIn('pidof com.kurogame.punishing.grayraven.en', script)
         self.assertIn('--pid="$pid"', script)
-        self.assertIn("grep -E com.kurogame.punishing.grayraven.en'|Unity", script)
+        self.assertIn("Game process not found", script)
         self.assertIn('logcat -d', script)
 
     def test_target_root_supports_five_regions(self):
@@ -99,8 +99,8 @@ class ModControlTests(unittest.TestCase):
         remove = remove_bundle_script(package_name, bundle_name)
         self.assertIn(f"/mod-staging/bundles/{bundle_name}", install)
         self.assertIn(f"pidof '{package_name}'", install)
-        self.assertIn(f"if [ ! -f '{target}.ascnet-backup' ]", install)
-        self.assertIn(f"mv -f '{target}.ascnet-backup' '{target}'", remove)
+        self.assertIn("--prepare-backup", install)
+        self.assertIn("--restore-backup", remove)
         self.assertIn(f"pidof '{package_name}'", remove)
         with self.assertRaises(ValueError):
             bundle_target(package_name, "../bad.uab")
@@ -110,12 +110,12 @@ class ModControlTests(unittest.TestCase):
         bundle_name = "e6b53fac297abd1a.uab"
         script = stage_bundle_script(package_name, bundle_name)
         self.assertIn(f"pidof '{package_name}'", script)
-        self.assertIn(".ascnet-backup' ]; then cp -f", script)
+        self.assertIn("--stage-original", script)
         self.assertIn("mod-staging/source/e6b53fac297abd1a.uab", script)
 
     def test_detector_uses_selected_package_and_validates_output(self):
         package_name = "com.herogame.gplay.punishing.grayraven.jp"
-        script = detector_script(package_name)
+        script = detector_script(package_name, "a" * 64)
         self.assertIn(f"/Android/data/{package_name}/files/document/matrix", script)
         self.assertIn("/data/local/tmp/infinite-loop-moddetect", script)
         self.assertEqual("e6b53fac297abd1a.uab", detected_bundle("e6b53fac297abd1a.uab\n"))
@@ -129,6 +129,23 @@ class ModControlTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             detected_bundle("../bad.uab\n")
+
+    def test_running_game_is_reported_on_stdout_not_by_exit_code(self):
+        script = detector_script("com.herogame.gplay.punishing.grayraven.jp", "a" * 64)
+        self.assertIn("echo 'PGR_RUNNING'; exit 0", script)
+        with self.assertRaisesRegex(RuntimeError, "Close PGR before changing MODs."):
+            detected_bundle("PGR_RUNNING\n")
+
+    def test_detector_hash_failure_is_reported_and_invalid_hash_rejected(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        script = detector_script(package, "a" * 64)
+        self.assertLess(script.index("sha256sum '"), script.index("chmod 0755"))
+        self.assertIn("DETECTOR_ERROR: detector SHA-256 mismatch", script)
+        self.assertIn("DETECTOR_ERROR: sha256sum unavailable", script)
+        with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+            detected_bundle("DETECTOR_ERROR: detector SHA-256 mismatch\n")
+        with self.assertRaises(ValueError):
+            detector_script(package, "bad")
 
     def test_store_builds_of_every_region_are_supported(self):
         for package in (
@@ -160,7 +177,7 @@ class ModControlTests(unittest.TestCase):
     def test_detector_covers_each_region(self):
         for package in ("com.kurogame.punishing.grayraven.en", "com.herogame.gplay.punishing.grayraven.jp", "com.kurogame.punishing.grayraven.tw", "com.kurogame.punishing.grayraven.kr", "com.kurogame.haru.kuro"):
             with self.subTest(package=package):
-                self.assertIn(f"/Android/data/{package}/files/document/matrix", detector_script(package))
+                self.assertIn(f"/Android/data/{package}/files/document/matrix", detector_script(package, "a" * 64))
 
     def test_rish_timeout_has_context(self):
         with patch("modctl.subprocess.run", side_effect=subprocess.TimeoutExpired("rish", 300)):
@@ -189,7 +206,7 @@ class ModControlTests(unittest.TestCase):
     def test_remove_restores_backup_with_one_atomic_rename(self):
         script = remove_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
         self.assertNotIn("rm -f '/sdcard/Android/data", script)
-        self.assertIn("mv -f", script)
+        self.assertIn("--restore-backup", script)
 
 
 if __name__ == "__main__":

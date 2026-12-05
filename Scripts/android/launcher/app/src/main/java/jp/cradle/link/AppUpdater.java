@@ -19,7 +19,6 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.function.LongConsumer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -31,6 +30,8 @@ import org.json.JSONObject;
  */
 final class AppUpdater {
     private static final int MAX_LIST_BYTES = 1 << 20;
+    private static final int RELEASES_PER_PAGE = 30;
+    private static final int MAX_RELEASE_PAGES = 5;
     private static final int MAX_SUMS_BYTES = 1 << 16;
     private static final long MAX_APK_BYTES = 64L << 20;
     private static final int MAX_REDIRECTS = 5;
@@ -41,8 +42,14 @@ final class AppUpdater {
     /** The tag of a newer release of {@code repository}, or null when the installed version is current. */
     static String check(String repository, String currentVersion) throws IOException, JSONException {
         if (!UpdateChecker.validRepository(repository)) throw new IOException("Invalid update repository");
-        String body = new String(read("https://api.github.com/repos/" + repository + "/releases?per_page=30", MAX_LIST_BYTES), StandardCharsets.UTF_8);
-        return UpdateChecker.newest(repository, currentVersion, parse(body));
+        List<UpdateChecker.ReleaseInfo> releases = new ArrayList<>();
+        for (int page = 1; page <= MAX_RELEASE_PAGES; page++) {
+            String url = "https://api.github.com/repos/" + repository + "/releases?per_page=" + RELEASES_PER_PAGE + "&page=" + page;
+            List<UpdateChecker.ReleaseInfo> found = parse(new String(read(url, MAX_LIST_BYTES), StandardCharsets.UTF_8));
+            releases.addAll(found);
+            if (found.size() < RELEASES_PER_PAGE) break;
+        }
+        return UpdateChecker.newest(repository, currentVersion, releases);
     }
 
     private static List<UpdateChecker.ReleaseInfo> parse(String json) throws JSONException {
@@ -63,7 +70,11 @@ final class AppUpdater {
     }
 
     /** Downloads the APK of {@code tag} into the app's cache and verifies its hash, package id and version. */
-    static File download(Context context, String repository, String tag) throws IOException {
+    interface Progress {
+        void update(long done, long total);
+    }
+
+    static File download(Context context, String repository, String tag, Progress progress) throws IOException {
         if (!UpdateChecker.validRepository(repository) || UpdateChecker.versionOfTag(tag) == null) throw new IOException("Invalid update release");
         String sums = new String(read(UpdateChecker.assetUrl(repository, tag, UpdateChecker.SUMS), MAX_SUMS_BYTES), StandardCharsets.UTF_8);
         String expected = UpdateChecker.expectedHash(sums, UpdateChecker.APK);
@@ -78,11 +89,17 @@ final class AppUpdater {
             try (InputStream in = connection.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
                 byte[] buffer = new byte[16 * 1024];
                 long total = 0;
+                long reported = 0;
+                long length = connection.getContentLengthLong();
                 for (int count; (count = in.read(buffer)) > 0; ) {
                     total += count;
                     if (total > MAX_APK_BYTES) throw new IOException("Update is too large");
                     digest.update(buffer, 0, count);
                     out.write(buffer, 0, count);
+                    if (total - reported >= (64 << 10)) {
+                        reported = total;
+                        progress.update(total, length);
+                    }
                 }
             } finally {
                 connection.disconnect();
@@ -103,11 +120,17 @@ final class AppUpdater {
      * Guards: fixed repository and asset name, trusted hosts only, the release's published SHA-256 when it has one
      * (Termux does, Shizuku does not), the APK's package id, and the system installer's confirmation.
      */
-    static File downloadDependency(Context context, Dependencies.Kind kind, LongConsumer progress) throws IOException {
+    static File downloadDependency(Context context, Dependencies.Kind kind, Progress progress) throws IOException {
         List<UpdateChecker.ReleaseInfo> releases;
         try {
-            releases = parse(new String(read("https://api.github.com/repos/" + kind.repository + "/releases?per_page=10", MAX_LIST_BYTES),
-                StandardCharsets.UTF_8));
+            releases = new ArrayList<>();
+            for (int page = 1; page <= MAX_RELEASE_PAGES; page++) {
+                String url = "https://api.github.com/repos/" + kind.repository + "/releases?per_page=" + RELEASES_PER_PAGE + "&page=" + page;
+                List<UpdateChecker.ReleaseInfo> found = parse(new String(read(url, MAX_LIST_BYTES), StandardCharsets.UTF_8));
+                releases.addAll(found);
+                if (found.size() < RELEASES_PER_PAGE) break;
+                if (Dependencies.pick(kind, releases) != null) break;
+            }
         } catch (JSONException exception) {
             throw new IOException(exception);
         }
@@ -135,14 +158,15 @@ final class AppUpdater {
             byte[] buffer = new byte[32 * 1024];
             long total = 0;
             long reported = 0;
+            long length = connection.getContentLengthLong();
             for (int count; (count = in.read(buffer)) > 0; ) {
                 total += count;
                 if (total > MAX_DEPENDENCY_BYTES) throw new IOException("Download is too large");
                 digest.update(buffer, 0, count);
                 out.write(buffer, 0, count);
-                if (total - reported >= (1 << 20)) {
+                if (total - reported >= (128 << 10)) {
                     reported = total;
-                    progress.accept(total);
+                    progress.update(total, length);
                 }
             }
         } catch (IOException | RuntimeException exception) {
@@ -184,9 +208,12 @@ final class AppUpdater {
 
     static void install(Context context, File apk, String packageName, android.app.PendingIntent result) throws IOException {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+        int previousId = context.getSharedPreferences("install-session", Context.MODE_PRIVATE).getInt("id", -1);
+        if (previousId >= 0 && installer.getSessionInfo(previousId) != null) throw new IOException("An installation is already pending");
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(packageName);
         int id = installer.createSession(params);
+        context.getSharedPreferences("install-session", Context.MODE_PRIVATE).edit().putInt("id", id).putBoolean("waiting", false).commit();
         try (PackageInstaller.Session session = installer.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
                 byte[] buffer = new byte[16 * 1024];
@@ -196,6 +223,7 @@ final class AppUpdater {
             session.commit(result.getIntentSender());
         } catch (IOException | RuntimeException exception) {
             installer.abandonSession(id);
+            context.getSharedPreferences("install-session", Context.MODE_PRIVATE).edit().clear().apply();
             throw exception;
         }
     }

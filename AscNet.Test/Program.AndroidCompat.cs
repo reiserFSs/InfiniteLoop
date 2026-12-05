@@ -3,6 +3,7 @@ using AscNet.Common.MsgPack;
 using AscNet.GameServer.Handlers;
 using MessagePack;
 using Microsoft.AspNetCore.Builder;
+using MongoDB.Bson;
 using MongoDB.Driver;
 using Newtonsoft.Json.Linq;
 using System.Net;
@@ -82,6 +83,11 @@ namespace AscNet.Test
             string? previousFallback = Environment.GetEnvironmentVariable("ASCNET_GATE_FALLBACK_USERNAME");
             string suffix = Guid.NewGuid().ToString("N");
             List<Account> accounts = new();
+            IMongoCollection<BsonDocument> settings = Common.Common.db.GetCollection<BsonDocument>("android_settings");
+            BsonDocument selection = new("_id", "selected_account");
+            BsonDocument? previousSelection = settings.Find(selection).FirstOrDefault();
+            void Choose(long uid) => settings.UpdateOne(selection, new BsonDocument("$set", new BsonDocument("uid", uid)),
+                new UpdateOptions { IsUpsert = true });
             try
             {
                 Account first = Account.Create($"android-local-a-{suffix}", suffix);
@@ -97,32 +103,21 @@ namespace AscNet.Test
                 try
                 {
                     using HttpClient client = new() { BaseAddress = new Uri(BoundAddress(app)) };
-                    string select(string name) => $"/api/AscNet/android/player?username={Uri.EscapeDataString(name)}";
-
-                    // Without the opt-in, loopback is not enough: a reverse proxy on a hosted server also connects from 127.0.0.1.
-                    Environment.SetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE", null);
-                    using (HttpResponseMessage list = await client.GetAsync("/api/AscNet/android/players"))
-                        AssertEqual(HttpStatusCode.NotFound, list.StatusCode, "account list without local mode");
-                    using (HttpResponseMessage choose = await client.PostAsync(select(second.Username), null))
-                        AssertEqual(HttpStatusCode.NotFound, choose.StatusCode, "account choice without local mode");
-
                     Environment.SetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE", "1");
-                    string[] lines = (await client.GetStringAsync("/api/AscNet/android/players")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                    AssertEqual(first.Username, lines[0], "account list starts with the current account");
-                    foreach (Account account in accounts)
-                        if (!lines.Contains(account.Username))
-                            throw new InvalidDataException($"Account list lost {account.Username}.");
-                    using (HttpResponseMessage missing = await client.PostAsync(select($"missing-{suffix}"), null))
-                        AssertEqual(HttpStatusCode.NotFound, missing.StatusCode, "choosing an unknown account");
-
-                    using (HttpResponseMessage choose = await client.PostAsync(select(second.Username), null))
-                        AssertEqual(HttpStatusCode.OK, choose.StatusCode, "choosing an account");
+                    Choose(second.Uid);
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate uses the chosen account",
+                        secondPlayer.Token, "/api/Login/Login-jp-android");
+                    await AssertGateLoginCode(client, 1, first.Token, 0, "Android gate prefers the chosen account over a valid token",
                         secondPlayer.Token, "/api/Login/Login-jp-android");
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "PC gate ignores the chosen account",
                         firstPlayer.Token, "/api/Login/Login");
 
+                    Choose(first.Uid);
+                    await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate follows a new choice without a restart",
+                        firstPlayer.Token, "/api/Login/Login-jp-android");
+
                     // Turning local mode off also turns the choice off.
+                    Choose(second.Uid);
                     Environment.SetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE", null);
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate without local mode",
                         firstPlayer.Token, "/api/Login/Login-jp-android");
@@ -134,6 +129,10 @@ namespace AscNet.Test
             }
             finally
             {
+                if (previousSelection is null)
+                    settings.DeleteOne(selection);
+                else
+                    settings.ReplaceOne(selection, previousSelection, new ReplaceOptions { IsUpsert = true });
                 foreach (Account account in accounts)
                 {
                     Player.collection.DeleteOne(player => player.PlayerData.Id == account.Uid);

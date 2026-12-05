@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string] $OutputDirectory, [string] $Gradle = 'gradle')
+param([Parameter(Mandatory)][string] $OutputDirectory)
 $ErrorActionPreference = 'Stop'
 
 $signingNames = @('ASCNET_KEYSTORE', 'ASCNET_KEYSTORE_PASSWORD', 'ASCNET_KEY_ALIAS', 'ASCNET_KEY_PASSWORD')
@@ -41,8 +41,20 @@ if (Get-ChildItem -LiteralPath $publish -Recurse -Force -File | Where-Object {
 }) { throw "Unexpected runtime material in $publish" }
 Invoke-Checked tar @('-czf', (Join-Path $package 'server-arm64.tar.gz'), '-C', $publish, '.')
 
+# The ARM64 workflow prepares and tests the complete offline dependency set before signing.
+$python = if ($env:ASCNET_PYTHON) { $env:ASCNET_PYTHON } elseif (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
+$runtimeSource = Join-Path $PSScriptRoot 'runtime'
+$dependencyLock = Join-Path $runtimeSource 'requirements.lock'
+$debs = Join-Path $runtimeSource 'debs'
+if (-not (Test-Path -LiteralPath $dependencyLock -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $debs 'MANIFEST.json') -PathType Leaf)) {
+    throw 'Offline runtime dependencies are missing. Prepare the ARM64 runtime first (see .github/workflows/android-release.yml).'
+}
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'verify', '--wheels', (Join-Path $runtimeSource 'wheels'),
+    '--lock', $dependencyLock)
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'check', '--out', $debs)
+
 $launcher = Join-Path $PSScriptRoot 'launcher'
-Invoke-Checked $Gradle @('-p', $launcher, ':app:assembleRelease', '--console=plain', '--no-daemon')
+Invoke-Checked (Join-Path $PSScriptRoot 'gradle.ps1') @('-p', $launcher, ':app:assembleRelease', '--console=plain', '--no-daemon')
 Copy-Item -LiteralPath (Join-Path $launcher 'app/build/outputs/apk/release/app-release.apk') -Destination (Join-Path $package 'Infinite-Loop.apk')
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
 $signer = Get-ChildItem -LiteralPath (Join-Path $sdk 'build-tools') -Directory | Sort-Object { [version]($_.Name -replace '-.*$','') } -Descending | ForEach-Object { Join-Path $_.FullName 'apksigner.bat' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -50,6 +62,9 @@ if (-not $signer) { throw 'Android SDK apksigner not found.' }
 Invoke-Checked $signer @('verify', '--verbose', (Join-Path $package 'Infinite-Loop.apk'))
 $setup = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup.sh')).Replace("`r`n", "`n")
 [IO.File]::WriteAllText((Join-Path $package 'setup.sh'), $setup, [Text.UTF8Encoding]::new($false))
+$appConfig = Get-Content -LiteralPath (Join-Path $launcher 'app/build.gradle.kts') -Raw
+if ($appConfig -notmatch '(?m)^\s*versionName = "([0-9.]+)"') { throw 'Cannot determine the Android runtime version.' }
+[IO.File]::WriteAllText((Join-Path $package 'runtime-version.txt'), $Matches[1] + "`n", [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $package
 Copy-Runtime (Join-Path $PSScriptRoot 'runtime') (Join-Path $package 'runtime')
 
@@ -77,12 +92,10 @@ try {
     $apk.Dispose()
 }
 if ((Get-FileHash -LiteralPath $dexPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rishDexSha256) { throw 'rish_shizuku.dex does not match its pinned hash.' }
-# The wheel is built per release, so its hash goes into the lock that ships with it.
-$lockPath = Join-Path $packageRuntime 'requirements.lock'
-$wheelSha256 = (Get-FileHash -LiteralPath $wheel -Algorithm SHA256).Hash.ToLowerInvariant()
-$lock = [IO.File]::ReadAllText($lockPath)
-if (-not $lock.Contains('@UNITYPY_SHA256@')) { throw 'requirements.lock lost its UnityPy hash placeholder.' }
-[IO.File]::WriteAllText($lockPath, $lock.Replace('@UNITYPY_SHA256@', $wheelSha256), [Text.UTF8Encoding]::new($false))
+# What was copied must still be complete: the lock is satisfiable from the bundled wheels alone and every bundled package is intact.
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'verify', '--wheels', (Join-Path $packageRuntime 'wheels'),
+    '--lock', (Join-Path $packageRuntime 'requirements.lock'))
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'check', '--out', (Join-Path $packageRuntime 'debs'))
 Copy-Item -LiteralPath (Join-Path $root 'Scripts/pgr_gm_bundle.py') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'Scripts/pgr_bundles.py') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'Mods') -Destination (Join-Path $package 'Mods') -Recurse

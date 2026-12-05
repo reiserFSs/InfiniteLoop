@@ -306,6 +306,9 @@ fn decode_with(data: &[u8], allow_plain: bool) -> Result<Decoded> {
 
 /// `total`: length of the whole bundle after the prefix (`data` may be only its head).
 fn header(data: &[u8], total: usize) -> Result<Header> {
+    if total > MAX_BUNDLE_SIZE as usize {
+        bail!("UnityFS input is too large");
+    }
     let (signature, mut offset) = cstring(data, 0)?;
     if signature != b"UnityFS" {
         bail!("not a UnityFS bundle");
@@ -433,6 +436,10 @@ fn parse_directory(data: &[u8]) -> Result<(Vec<Block>, Option<usize>)> {
             flags: be_u16(data, offset + 8)?,
         });
         offset = checked_add(offset, 10)?;
+    }
+    let total = blocks.iter().try_fold(0usize, |sum, block| checked_add(sum, block.plain))?;
+    if total > MAX_BUNDLE_SIZE as usize {
+        bail!("UnityFS payload is too large");
     }
     let nodes = be_u32(data, offset)? as usize;
     offset += 4;
@@ -823,10 +830,13 @@ struct Lazy {
 }
 impl Lazy {
     fn fill(&mut self, n: usize) -> Result<&[u8]> {
+        if n > MAX_BUNDLE_SIZE as usize {
+            bail!("serialized offset is too large");
+        }
         while self.payload.len() < n {
             let block = self.blocks.get(self.next).context("serialized data ends early")?.clone();
             let end = checked_add(self.cursor, block.compressed)?;
-            if end > self.total || block.plain > MAX_BUNDLE_SIZE as usize {
+            if end > self.total || checked_add(self.payload.len(), block.plain)? > MAX_BUNDLE_SIZE as usize {
                 bail!("truncated asset");
             }
             self.file.seek(SeekFrom::Start((self.prefix + self.cursor) as u64))?;
@@ -1028,6 +1038,27 @@ pub(crate) fn extract_text_asset<'a>(payload: &'a [u8], name: &str) -> Result<&'
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_oversized_bundle_budgets() -> Result<()> {
+        assert!(header(&[], MAX_BUNDLE_SIZE as usize + 1).is_err());
+        let mut directory = vec![0; 16];
+        directory.extend_from_slice(&2u32.to_be_bytes());
+        for size in [MAX_BUNDLE_SIZE as u32, 1] {
+            directory.extend_from_slice(&size.to_be_bytes());
+            directory.extend_from_slice(&1u32.to_be_bytes());
+            directory.extend_from_slice(&0u16.to_be_bytes());
+        }
+        directory.extend_from_slice(&0u32.to_be_bytes());
+        assert!(parse_directory(&directory).is_err());
+        let mut too_many = vec![0; 16];
+        too_many.extend_from_slice(&((MAX_BLOCKS + 1) as u32).to_be_bytes());
+        assert!(parse_directory(&too_many).is_err());
+        let file = fs::File::open(std::env::current_exe()?)?;
+        let mut lazy = Lazy { file, prefix: 0, total: 0, blocks: Vec::new(), context: None, cursor: 0, next: 0, payload: Vec::new() };
+        assert!(lazy.fill(MAX_BUNDLE_SIZE as usize + 1).is_err());
+        Ok(())
+    }
 
     fn append_asset(payload: &mut Vec<u8>, name: &[u8], content: &[u8]) {
         payload.extend_from_slice(&(name.len() as u32).to_le_bytes());

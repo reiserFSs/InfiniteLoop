@@ -1,9 +1,11 @@
 import contextlib
+import os
 import importlib.util
 import io
 import sys
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -114,6 +116,14 @@ class RewriteTests(unittest.TestCase):
         text = response.content.decode("utf-8")
         self.assertIn("http://127.0.0.1:8080/api/Login/Login-en-android", text)
         self.assertIn("https://keep.example/x", text)
+
+    def test_public_server_address_replaces_the_local_gate(self):
+        body = b"ServerListStr\t1\thttps://official.example/api/Login/Login\n"
+        case = request("com.kurogame.gplay.punishing.grayraven.en")
+        response = SimpleNamespace(status_code=200, content=body, get_content=lambda strict=True: body)
+        with unittest.mock.patch.dict(os.environ, {"CRADLE_PUBLIC_SERVER": "http://203.0.113.5:8080/"}):
+            relay.response(SimpleNamespace(request=case, response=response))
+        self.assertIn("http://203.0.113.5:8080/api/Login/Login-en-android", response.content.decode("utf-8"))
 
     def test_unmatched_and_failed_responses_are_left_alone(self):
         body = b"ServerListStr\t1\thttps://official.example/api/Login/Login\n"

@@ -1,12 +1,14 @@
 package jp.cradle.link;
 
 import android.content.ContentResolver;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -23,6 +25,9 @@ final class LogExport {
         {"Relay log", "relay.log"},
         {"MongoDB log", "mongodb.log"},
         {"Client log (logcat)", "client.log"},
+        {"Client log command output", "client-log.log"},
+        {"Server install log", "install.log", "install.log.tmp"},
+        {"MOD apply log", "mod-apply.log"},
     };
 
     private LogExport() { }
@@ -38,14 +43,83 @@ final class LogExport {
         }
     }
 
+    static byte[] filterLogcat(String dump, String pid) {
+        StringBuilder kept = new StringBuilder();
+        for (String line : dump.split("\n")) {
+            String[] fields = line.trim().split("\\s+", 6);
+            if (fields.length >= 6 && fields[2].equals(pid)) kept.append(line).append('\n');
+        }
+        return kept.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** The last non-empty line of a small file in the log folder (or its InfiniteLoop subfolder), or null. */
+    static String lastLine(ContentResolver resolver, Uri folder, String name, String prefix) {
+        return lastLine(resolver, folder, name, prefix, 16384);
+    }
+
+    /** Like the above, looking back {@code tailBytes} from the end of the file: package output can bury a marker line. */
+    static String lastLine(ContentResolver resolver, Uri folder, String name, String prefix, int tailBytes) {
+        String text = tailText(resolver, folder, name, tailBytes);
+        return text == null ? null : lastLine(text, prefix);
+    }
+
+    static List<String> lines(ContentResolver resolver, Uri folder, String name, String prefix, int tailBytes) {
+        String text = tailText(resolver, folder, name, tailBytes);
+        return text == null ? new ArrayList<>() : matchingLines(text, prefix);
+    }
+
+    private static String tailText(ContentResolver resolver, Uri folder, String name, int tailBytes) {
+        if (folder == null) return null;
+        try {
+            Map<String, Document> documents = list(resolver, folder);
+            Document nested = documents.get("InfiniteLoop");
+            if (!documents.containsKey(name) && nested != null && nested.directory) documents = list(resolver, folder, nested.id);
+            Document document = documents.get(name);
+            if (document == null) return null;
+            return new String(read(resolver, folder, document, tailBytes), StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** The last line of {@code text} that starts with {@code prefix} (any non-empty line when the prefix is empty). */
+    static String lastLine(String text, String prefix) {
+        List<String> found = matchingLines(text, prefix);
+        return found.isEmpty() ? null : found.get(found.size() - 1);
+    }
+
+    static List<String> matchingLines(String text, String prefix) {
+        // A bare CR ends a line too: curl and apt redraw their progress with it, and the next line is glued behind it.
+        List<String> found = new ArrayList<>();
+        for (String raw : text.split("\r\n|\n|\r")) {
+            String line = raw.trim();
+            if (!line.isEmpty() && line.startsWith(prefix)) found.add(line);
+        }
+        return found;
+    }
+
     static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents) {
+        return write(resolver, destination, folder, appEvents, null);
+    }
+
+    /** {@code clientLogcat}, when not null, is the client section: it was read just now, unlike a client.log left by Termux. */
+    static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents, byte[] clientLogcat) {
         List<Section> sections = new ArrayList<>();
         Map<String, Document> documents = new HashMap<>();
+        String folderNote = "Log folder: not selected";
         if (folder != null) {
             try {
                 documents = list(resolver, folder);
-            } catch (Exception ignored) { }
+                if (!hasAny(documents)) {
+                    Document nested = documents.get("InfiniteLoop");
+                    if (nested != null && nested.directory) documents = list(resolver, folder, nested.id);
+                }
+                folderNote = "Log folder: " + (documents.isEmpty() ? "empty" : String.join(", ", new java.util.TreeSet<>(documents.keySet())));
+            } catch (Exception error) {
+                folderNote = "Log folder: unreadable (" + error.getClass().getSimpleName() + ")";
+            }
         }
+        appEvents = appEvents + "\n" + folderNote;
         for (String[] source : SOURCES) {
             Document chosen = null;
             for (int index = 1; index < source.length; index++) {
@@ -54,10 +128,11 @@ final class LogExport {
             }
             byte[] body = null;
             if (chosen != null) {
-                try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, chosen.id))) {
-                    if (in != null) body = tail(in, MAX_BYTES);
+                try {
+                    body = read(resolver, folder, chosen, MAX_BYTES);
                 } catch (Exception ignored) { }
             }
+            if (clientLogcat != null && source[0].startsWith("Client log (logcat)")) body = clientLogcat;
             sections.add(new Section(source[0], body));
         }
 
@@ -72,15 +147,23 @@ final class LogExport {
         }
     }
 
+    private static boolean hasAny(Map<String, Document> documents) {
+        for (String[] source : SOURCES) {
+            for (int index = 1; index < source.length; index++) if (documents.containsKey(source[index])) return true;
+        }
+        return false;
+    }
+
     static byte[] compose(String appEvents, List<Section> sections) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        write(out, "Infinite Loop diagnostics\n\nApp events\n" + appEvents + "\n");
+        write(out, "Infinite Loop diagnostics\n\nApp events\n" + LogRedaction.text(appEvents) + "\n");
         for (Section section : sections) {
             write(out, "\n" + section.title + "\n");
             if (section.body == null) {
                 write(out, "Unavailable.\n");
             } else {
-                out.write(section.body, 0, section.body.length);
+                byte[] body = LogRedaction.bytes(section.body);
+                out.write(body, 0, body.length);
                 if (section.body.length == 0 || section.body[section.body.length - 1] != '\n') write(out, "\n");
             }
         }
@@ -89,22 +172,23 @@ final class LogExport {
 
     /** The last {@code max} bytes of the stream. */
     static byte[] tail(InputStream in, int max) throws java.io.IOException {
-        byte[] buffer = new byte[max * 2];
-        int length = 0;
+        if (max <= 0) return new byte[0];
+        byte[] buffer = new byte[max];
+        int length = 0, position = 0;
         byte[] chunk = new byte[8192];
         int count;
         while ((count = in.read(chunk)) != -1) {
-            if (length + count > buffer.length) {
-                int keep = Math.min(length, max);
-                System.arraycopy(buffer, length - keep, buffer, 0, keep);
-                length = keep;
+            for (int index = 0; index < count; index++) {
+                buffer[position] = chunk[index];
+                position = (position + 1) % max;
+                if (length < max) length++;
             }
-            System.arraycopy(chunk, 0, buffer, length, count);
-            length += count;
         }
-        int size = Math.min(length, max);
-        byte[] result = new byte[size];
-        System.arraycopy(buffer, length - size, result, 0, size);
+        byte[] result = new byte[length];
+        int start = length == max ? position : 0;
+        int first = Math.min(length, max - start);
+        System.arraycopy(buffer, start, result, 0, first);
+        System.arraycopy(buffer, 0, result, first, length - first);
         return result;
     }
 
@@ -113,26 +197,63 @@ final class LogExport {
         out.write(bytes, 0, bytes.length);
     }
 
-    private static final class Document {
+    static Map<String, Document> documents(ContentResolver resolver, Uri folder) {
+        Map<String, Document> documents = list(resolver, folder);
+        if (!hasAny(documents)) {
+            Document nested = documents.get("InfiniteLoop");
+            if (nested != null && nested.directory) documents = list(resolver, folder, nested.id);
+        }
+        return documents;
+    }
+
+    static byte[] read(ContentResolver resolver, Uri folder, Document document, int max) throws java.io.IOException {
+        Uri uri = DocumentsContract.buildDocumentUriUsingTree(folder, document.id);
+        try (AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(uri, "r")) {
+            if (descriptor == null) throw new java.io.IOException("Could not open the log");
+            try (FileInputStream in = descriptor.createInputStream()) {
+                try {
+                    long size = in.getChannel().size();
+                    in.getChannel().position(Math.max(0, size - max));
+                } catch (java.io.IOException ignored) { }
+                return tail(in, max);
+            }
+        } catch (UnsupportedOperationException error) {
+        }
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("Could not open the log");
+            return tail(in, max);
+        }
+    }
+
+    static final class Document {
         final String id;
         final long modified;
+        final boolean directory;
+        final long size;
 
-        Document(String id, long modified) {
+        Document(String id, long modified, boolean directory, long size) {
             this.id = id;
             this.modified = modified;
+            this.directory = directory;
+            this.size = size;
         }
     }
 
     private static Map<String, Document> list(ContentResolver resolver, Uri folder) {
+        return list(resolver, folder, DocumentsContract.getTreeDocumentId(folder));
+    }
+
+    private static Map<String, Document> list(ContentResolver resolver, Uri folder, String parentId) {
         Map<String, Document> documents = new HashMap<>();
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder,
-            DocumentsContract.getTreeDocumentId(folder));
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId);
         String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED};
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE};
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             while (cursor != null && cursor.moveToNext()) {
-                documents.put(cursor.getString(1), new Document(cursor.getString(0), cursor.getLong(2)));
+                documents.put(cursor.getString(1), new Document(cursor.getString(0), cursor.getLong(2),
+                    DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(3)), cursor.getLong(4)));
             }
         }
         return documents;

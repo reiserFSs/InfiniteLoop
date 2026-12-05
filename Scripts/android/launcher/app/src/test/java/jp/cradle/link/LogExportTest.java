@@ -40,4 +40,24 @@ public final class LogExportTest {
         assertTrue(text.contains("\nRelay log\nUnavailable.\n"));
         assertTrue(text.endsWith("\nMongoDB log\nline b\n"));
     }
+
+    @Test
+    public void filterLogcatKeepsOnlyTheGameProcess() {
+        String dump = "12-04 12:00:00.000 1 1 I other: noise\n12-04 12:00:01.000 2 2 I Unity   : loaded\n"
+            + "12-04 12:00:02.000 3 3 W com.game: ready\n12-04 12:00:03.000 4 4 E AndroidRuntime: boom\n";
+        String text = new String(LogExport.filterLogcat(dump, "3"), StandardCharsets.UTF_8);
+        assertTrue(text.contains("ready") && !text.contains("loaded") && !text.contains("boom"));
+        assertTrue(!text.contains("noise"));
+    }
+
+    @Test
+    public void lastLineFindsTheLastMatchingLine() {
+        String text = "phase=A status=running\nphase=B status=ok\n\nnoise\n";
+        assertEquals("phase=B status=ok", LogExport.lastLine(text, "phase="));
+        assertEquals("noise", LogExport.lastLine(text, ""));
+        assertEquals(null, LogExport.lastLine("nothing", "phase="));
+        assertEquals("phase=C status=running", LogExport.lastLine("phase=B status=ok\n##### 40%\r##### 100%\rphase=C status=running\nmore", "phase="));
+        assertEquals(java.util.Arrays.asList("phase=A status=ok", "phase=B status=ok"),
+                LogExport.matchingLines("phase=A status=ok\nnoise\n  phase=B status=ok  \n", "phase="));
+    }
 }

@@ -14,11 +14,9 @@ namespace AscNet.SDKServer.Controllers
     public class AccountController : IRegisterable
     {
         private const string GateFallbackUsernameEnv = "ASCNET_GATE_FALLBACK_USERNAME";
-        // Set by the Android launcher's setup.sh for on-device runs. A reverse proxy in front of a hosted server also
-        // connects from loopback, so loopback alone must never unlock the account endpoints below.
+        // Set by the Android launcher's setup.sh for on-device runs: the Android gate then signs in as the account the
+        // launcher chose. A hosted server never sets it, so nothing there depends on which account was used last.
         private const string AndroidLocalModeEnv = "ASCNET_ANDROID_LOCAL_MODE";
-        // The account an Android gate login maps to; set from the launcher, so it lasts until the server stops.
-        private static volatile string? androidPlayUser;
         private const string AuthRateLimitPerMinEnv = "ASCNET_AUTH_RATE_LIMIT_PER_MIN";
         private const string RateLimitLoopbackEnv = "ASCNET_RATE_LIMIT_LOOPBACK";
         private const int DefaultAuthRateLimitPerMin = 20;
@@ -75,11 +73,20 @@ namespace AscNet.SDKServer.Controllers
 
                 try
                 {
-                    Account? account = Account.FromToken(token);
-
                     bool androidGate = ClientRegions.IsAndroidGatePath(ctx.Request.Path.Value);
-                    if (account is null && ClientRegions.FromGatePath(ctx.Request.Path.Value) != "cn"
-                        && !string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase))
+                    bool cnGate = ClientRegions.FromGatePath(ctx.Request.Path.Value) == "cn"
+                        || string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase);
+                    Account? account;
+                    if (androidGate && !cnGate && AndroidLocalMode && Account.AndroidSelectedAccount() is { } picked)
+                    {
+                        account = picked;
+                    }
+                    else
+                    {
+                        account = Account.FromToken(token);
+                    }
+
+                    if (account is null && !cnGate)
                         account = GateFallbackAccount(userId, androidGate);
 
                     if (account is null)
@@ -111,30 +118,9 @@ namespace AscNet.SDKServer.Controllers
                 app.MapGet($"/api/Login/Login-{gateRegion}", HandleGateLogin);
             foreach (string gateRegion in ClientRegions.AndroidGateRegions)
                 app.MapGet($"/api/Login/Login-{gateRegion}-android", HandleGateLogin);
-
-            // For the Android launcher on the same phone: plain text, the current account on the first line, then every account.
-            app.MapGet("/api/AscNet/android/players", (HttpContext ctx) =>
-            {
-                if (!AndroidLocalMode) return Results.NotFound();
-                if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                List<string> users = Account.Usernames();
-                string current = androidPlayUser ?? Environment.GetEnvironmentVariable(GateFallbackUsernameEnv) ?? "";
-                return Results.Text(string.Join('\n', users.Prepend(current)) + "\n");
-            });
-            app.MapPost("/api/AscNet/android/player", (HttpContext ctx, [FromQuery] string username) =>
-            {
-                if (!AndroidLocalMode) return Results.NotFound();
-                if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (Account.FromUsername(username) is null) return Results.NotFound();
-                androidPlayUser = username;
-                return Results.Ok();
-            });
         }
 
         private static bool AndroidLocalMode => Environment.GetEnvironmentVariable(AndroidLocalModeEnv) == "1";
-
-        private static bool IsLoopback(HttpContext ctx) =>
-            ctx.Connection.RemoteIpAddress is { } address && System.Net.IPAddress.IsLoopback(address);
 
         // Engineering limit, not a retail protocol constant: the runner sends only username/password,
         // and AuthRequest adds only a token (generated as a 64-character hex string). 16 KiB leaves ample
@@ -290,9 +276,6 @@ namespace AscNet.SDKServer.Controllers
 
         private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
-            if (androidGate && AndroidLocalMode && androidPlayUser is { } chosen && Account.FromUsername(chosen) is { } picked)
-                return picked;
-
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);
             if (string.IsNullOrWhiteSpace(fallbackUsername))
                 return null;
@@ -301,7 +284,12 @@ namespace AscNet.SDKServer.Controllers
             if (!androidGate || account is not null)
                 return account;
 
-            string username = $"{fallbackUsername}-android-{userId}";
+            // Accounts made by earlier versions carry the fallback name; keep using them for the same device user.
+            account = Account.FromUsername($"{fallbackUsername}-android-{userId}");
+            if (account is not null)
+                return account;
+
+            string username = $"player-{userId}";
             account = Account.FromUsername(username);
             if (account is not null)
                 return account;

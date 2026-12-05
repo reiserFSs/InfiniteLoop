@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ BUNDLE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/bundles"
 SOURCE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/source"
 DETECTOR_SHARED = "/sdcard/Download/InfiniteLoop/moddetect-aarch64"
 DETECTOR_EXECUTABLE = "/data/local/tmp/infinite-loop-moddetect"
+PGR_RUNNING = "PGR_RUNNING"
 
 
 def target_root(package_name: str) -> str:
@@ -81,21 +83,33 @@ def stopped_script(package_name: str) -> str:
     )
 
 
-def detector_script(package_name: str) -> str:
+def detector_script(package_name: str, expected_hash: str) -> str:
     if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError("invalid detector SHA-256")
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
+    # rish does not reliably pass the exit code or stderr back, so the running game is reported on stdout.
     return (
-        "set -eu; " + stopped_script(package_name)
+        "set -eu; "
+        + f"if pidof '{package_name}' >/dev/null 2>&1; then echo '{PGR_RUNNING}'; exit 0; fi; "
         + f"test -f '{DETECTOR_SHARED}'; "
         + f"cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
+        + "if ! command -v sha256sum >/dev/null 2>&1; then echo 'DETECTOR_ERROR: sha256sum unavailable'; exit 1; fi; "
+        + f"actual=$(sha256sum '{DETECTOR_EXECUTABLE}') || {{ echo 'DETECTOR_ERROR: sha256sum failed'; exit 1; }}; "
+        + f"if [ \"${{actual%% *}}\" != '{expected_hash}' ]; then echo 'DETECTOR_ERROR: detector SHA-256 mismatch'; exit 1; fi; "
         + f"chmod 0755 '{DETECTOR_EXECUTABLE}'; "
         + f"'{DETECTOR_EXECUTABLE}' '{root}' '{cache}'"
     )
 
 
 def detected_bundle(output: str) -> str:
+    for line in output.splitlines():
+        if line.startswith("DETECTOR_ERROR: "):
+            raise RuntimeError(line)
+    if PGR_RUNNING in output.splitlines():
+        raise RuntimeError("Close PGR before changing MODs.")
     matches = [
         line.strip()
         for line in output.splitlines()
@@ -109,7 +123,6 @@ def detected_bundle(output: str) -> str:
 def install_bundle_script(package_name: str, bundle_name: str) -> str:
     source = f"{BUNDLE_STAGING}/{bundle_name}"
     target = bundle_target(package_name, bundle_name)
-    backup = target + ".ascnet-backup"
     temporary = target + ".ascnet-tmp"
     rollback = target + ".ascnet-rollback"
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
@@ -126,7 +139,7 @@ def install_bundle_script(package_name: str, bundle_name: str) -> str:
         f"trap \"code=\\$?; rm -f '{temporary}'; "
         f"if [ \\$code -ne 0 ] && [ -f '{rollback}' ]; then mv -f '{rollback}' '{target}'; "
         f"else rm -f '{rollback}'; fi; exit \\$code\" EXIT; "
-        f"if [ ! -f '{backup}' ]; then cp -p '{target}' '{backup}'; fi; "
+        f"'{DETECTOR_EXECUTABLE}' --prepare-backup '{root}' '{bundle_name}'; "
         f"mv -f '{temporary}' '{target}'; "
         f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
         f"rm -f '{rollback}'; trap - EXIT"
@@ -135,23 +148,22 @@ def install_bundle_script(package_name: str, bundle_name: str) -> str:
 
 def stage_bundle_script(package_name: str, bundle_name: str) -> str:
     target = bundle_target(package_name, bundle_name)
-    backup = target + ".ascnet-backup"
     staged = f"{SOURCE_STAGING}/{bundle_name}"
+    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     return (
         "set -eu; " + stopped_script(package_name)
         + f"test -f '{target}'; "
         f"mkdir -p '{SOURCE_STAGING}'; "
-        f"if [ -f '{backup}' ]; then cp -f '{backup}' '{staged}'; else cp -f '{target}' '{staged}'; fi"
+        f"'{DETECTOR_EXECUTABLE}' --stage-original '{root}' '{bundle_name}' '{staged}'"
     )
 
 
 def remove_bundle_script(package_name: str, bundle_name: str) -> str:
-    target = bundle_target(package_name, bundle_name)
-    backup = target + ".ascnet-backup"
+    bundle_target(package_name, bundle_name)
+    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     return (
         "set -eu; " + stopped_script(package_name)
-        + f"test -f '{backup}'; "
-        f"mv -f '{backup}' '{target}'"
+        + f"'{DETECTOR_EXECUTABLE}' --restore-backup '{root}' '{bundle_name}'"
     )
 
 
@@ -163,7 +175,7 @@ def logcat_script(package_name: str) -> str:
     return (
         f"pid=$(pidof {package} | cut -d' ' -f1); "
         "if [ -n \"$pid\" ]; then logcat -d -v threadtime --pid=\"$pid\" -t 5000; "
-        f"else logcat -d -v threadtime -t 20000 | grep -E {package}'|Unity|AndroidRuntime|DEBUG'; fi"
+        "else echo 'Game process not found' >&2; exit 1; fi"
     )
 
 
@@ -248,9 +260,10 @@ def main() -> int:
             detector = Path(__file__).with_name("moddetect-aarch64")
             if not detector.is_file():
                 raise ValueError(f"MOD detector missing: {detector}")
+            expected_hash = hashlib.sha256(detector.read_bytes()).hexdigest()
             Path(DETECTOR_SHARED).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(detector, DETECTOR_SHARED)
-            bundle_name = detected_bundle(RishClient(args.rish).run(detector_script(args.package)))
+            bundle_name = detected_bundle(RishClient(args.rish).run(detector_script(args.package, expected_hash)))
             if args.plain:
                 print(bundle_name)
             else:

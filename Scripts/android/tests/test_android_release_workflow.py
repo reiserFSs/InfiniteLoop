@@ -41,8 +41,10 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual("windows-latest", job["runs-on"])
 
     def test_all_four_signing_secrets_are_required_and_the_keystore_is_deleted(self):
-        for secret in ("ASCNET_KEYSTORE_BASE64", "ASCNET_KEYSTORE_PASSWORD", "ASCNET_KEY_ALIAS", "ASCNET_KEY_PASSWORD"):
+        for secret in ("ASCNET_KEYSTORE_BASE64", "ASCNET_KEYSTORE_PASSWORD", "ASCNET_KEY_PASSWORD"):
             self.assertIn(f"secrets.{secret}", self.text)
+        self.assertIn("vars.ASCNET_KEY_ALIAS", self.text)
+        self.assertNotIn("secrets.ASCNET_KEY_ALIAS", self.text)
         self.assertIn("Remove-Item -Force -ErrorAction SilentlyContinue $keystore", self.text)
         self.assertNotRegex(self.text, r"echo[^\n]*\$\{?KEYSTORE|echo[^\n]*PASSWORD")
 
@@ -54,6 +56,17 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
 
     def test_the_updater_points_at_the_repository_that_publishes(self):
         self.assertEqual("${{ github.repository }}", self.workflow["env"]["ORG_GRADLE_PROJECT_updateRepository"])
+
+    def test_release_job_runs_java_and_python_tests_before_packaging(self):
+        steps = self.workflow["jobs"]["release"]["steps"]
+        names = [step.get("name", "") for step in steps]
+        self.assertLess(names.index("Run Android Java tests"), names.index("Build, sign and package"))
+        self.assertLess(names.index("Run Android Python tests"), names.index("Build, sign and package"))
+
+    def test_packaging_uses_the_pinned_gradle_distribution(self):
+        gradle = (ROOT / "Scripts/android/gradle.ps1").read_text(encoding="utf-8")
+        self.assertIn("$version = '8.10.2'", gradle)
+        self.assertRegex(gradle, r"\$expectedHash = '[0-9a-f]{64}'")
 
 
 if __name__ == "__main__":

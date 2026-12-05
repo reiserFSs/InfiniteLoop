@@ -3,6 +3,7 @@ package jp.cradle.link;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -35,6 +36,13 @@ public final class DependenciesTest {
             asset("termux-app_v0.118.3+github-debug_armeabi-v7a.apk", TERMUX_BASE),
             asset(TERMUX_ARM64, TERMUX_BASE),
             asset(TERMUX_SUMS, TERMUX_BASE));
+    }
+
+    @Test
+    public void termuxRequirementsAreCheckedBeforeDownload() {
+        assertTrue(Dependencies.deviceIssue(new String[] {"x86_64"}, 1L << 30, Dependencies.Kind.TERMUX).contains("arm64-v8a"));
+        assertTrue(Dependencies.deviceIssue(new String[] {"arm64-v8a"}, 511L << 20, Dependencies.Kind.TERMUX).contains("512 MB"));
+        assertNull(Dependencies.deviceIssue(new String[] {"arm64-v8a"}, 512L << 20, Dependencies.Kind.TERMUX));
     }
 
     @Test

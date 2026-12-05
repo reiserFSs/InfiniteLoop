@@ -12,7 +12,7 @@ name: Android release
 # Android refuses to update an app that is signed with a different key:
 #   ASCNET_KEYSTORE_BASE64    the release keystore, base64 encoded on one line
 #   ASCNET_KEYSTORE_PASSWORD
-#   ASCNET_KEY_ALIAS
+#   ASCNET_KEY_ALIAS is a repository variable (Settings > Variables), not a secret
 #   ASCNET_KEY_PASSWORD
 on:
   push:
@@ -60,7 +60,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           KEYSTORE_BASE64: ${{ secrets.ASCNET_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ASCNET_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ASCNET_KEY_ALIAS }}
+          KEY_ALIAS: ${{ vars.ASCNET_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ASCNET_KEY_PASSWORD }}
         run: |
           set -euo pipefail
@@ -112,13 +112,27 @@ jobs:
           # Static: no dynamic loader, so it runs wherever the phone's kernel does.
           ! readelf -l runtime/moddetect-aarch64 | grep -q INTERP
 
-      - name: Build the UnityPy wheel
+      - name: Build and test offline Python and Ubuntu dependencies
         run: |
           set -euo pipefail
+          sudo apt-get install -y --no-install-recommends ubuntu-keyring gnupg
           python -m pip install --upgrade pip setuptools wheel
-          mkdir -p runtime/wheels
-          python -m pip wheel --no-deps --no-binary UnityPy "UnityPy==1.25.2" -w runtime/wheels
-          test -s runtime/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl
+          python Scripts/android/wheelhouse.py build --pins Scripts/android/runtime/requirements.txt \
+            --wheels runtime/wheels --lock runtime/requirements.lock
+          python Scripts/android/wheelhouse.py native --wheels runtime/wheels --lock runtime/requirements.lock
+          python Scripts/android/debbundle.py build --out runtime/debs
+          docker run --rm --network none --platform linux/arm64 \
+            -v "$PWD/runtime/debs:/repo:ro" ubuntu:24.04 bash -ec '
+              printf "%s\n" "deb [trusted=yes] file:/repo ./" >/tmp/ascnet.list
+              apt=(-o Dir::Etc::sourcelist=/tmp/ascnet.list -o Dir::Etc::sourceparts=- -o Acquire::Languages=none)
+              apt-get "${apt[@]}" update
+              read -r -a roots </repo/install-roots.txt
+              apt-get "${apt[@]}" install -y --no-install-recommends "${roots[@]}"
+              dpkg-deb -x /repo/mongodb-org-server_*_arm64.deb /tmp/mongo
+              /tmp/mongo/usr/bin/mongod --version
+              dotnet --list-runtimes | grep Microsoft.AspNetCore.App
+              python3 -m venv /tmp/venv
+            '
 
       - uses: actions/upload-artifact@v4
         with:
@@ -152,12 +166,29 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Android Java tests
+        shell: pwsh
+        run: ./Scripts/android/gradle.ps1 @('-p', './Scripts/android/launcher', ':app:testDebugUnitTest', '--console=plain', '--no-daemon')
+
+      - name: Run Android Python tests
+        shell: pwsh
+        env:
+          PYTHONPATH: .
+          BASH_FOR_TESTS: 'C:/Program Files/Git/usr/bin/bash.exe'
+        run: |
+          python -m pip install PyYAML==6.0.2 lz4==4.4.5
+          python -m unittest discover -s Scripts/android/tests
+
       - name: Build, sign and package
         shell: pwsh
         env:
           KEYSTORE_BASE64: ${{ secrets.ASCNET_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ASCNET_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ASCNET_KEY_ALIAS }}
+          KEY_ALIAS: ${{ vars.ASCNET_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ASCNET_KEY_PASSWORD }}
         run: |
           $keystore = Join-Path $env:RUNNER_TEMP 'release.jks'

@@ -1,6 +1,6 @@
 # Infinite Loop for Android
 
-Runs the Infinite Loop server on your phone and points the game at it. Needs an ARM64 Android phone with the Punishing: Gray Raven client installed. Root is not required.
+Runs the Infinite Loop server on your phone and points the game at it. Needs an ARM64 Android phone with the Punishing: Gray Raven client installed. Root is not required. The server runs in Termux alone; client mods additionally need Shizuku running, which on a non-rooted phone is started through Wireless debugging and must be started again after a reboot, and Termux must be allowed in Shizuku (open Shizuku, tap Use Shizuku in terminal apps, then allow Termux).
 
 The server runs inside [Termux](https://f-droid.org/packages/com.termux/). Client mods also need [Shizuku](https://shizuku.rikka.app/download/). The app installs both for you; the server's own dependencies (.NET, MongoDB, Python) are installed inside Termux by the **Install server** step.
 
@@ -23,7 +23,7 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
 1. In Termux, allow storage access and install the tools:
 
    ```sh
-   termux-setup-storage
+   ls /sdcard/Download >/dev/null 2>&1 || yes | termux-setup-storage
    pkg install -y curl unzip
    ```
 
@@ -39,7 +39,7 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
 3. Check the archive. The command must print `Infinite-Loop-Android.zip: OK`:
 
    ```sh
-   grep ' Infinite-Loop-Android.zip$' SHA256SUMS | tr -d '\r' | sha256sum -c -
+   tr -d '\r' < SHA256SUMS | grep ' Infinite-Loop-Android.zip$' | sha256sum -c -
    ```
 
 4. Unpack it and install the server. This takes a few minutes and needs internet access:
@@ -73,6 +73,10 @@ By hand, with the server and the relay running (use the package name of your reg
 bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> <gm:0|1> <lua:0|1>
 ```
 
+## Accounts
+
+**Settings → Account** lists the accounts in the server database. Tap one to play as it, **Add account** creates one from a name alone, and sliding a row to the left (or long-pressing it) deletes the account with its game data and its entries in other players' lists and in guilds. The account in use cannot be deleted. The launcher edits the database directly, so only MongoDB has to be running.
+
 ## Updates
 
 **App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.0.0`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
@@ -100,4 +104,6 @@ The built app updates from the repository that publishes it, so a fork or upstre
 
 ## Build
 
-Install .NET SDK, Android SDK 35, JDK 17+, and Gradle. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.
+Prepare the ARM64 runtime dependencies using the steps in `.github/workflows/android-release.yml`. On Linux ARM64 with Python 3.12, build the static mod detector, build and check the wheelhouse, and build the signed-index Ubuntu/MongoDB DEB set. Copy the detector, `wheels/`, `requirements.lock`, and `debs/` into `Scripts/android/runtime/`.
+
+On Windows, install the .NET SDK, Android SDK 35, JDK 17+, and PowerShell. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.

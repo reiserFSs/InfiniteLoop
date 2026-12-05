@@ -18,16 +18,24 @@ ARCHIVE = "Infinite-Loop-Android.zip"
 FAKE_CURL = """#!/usr/bin/env bash
 out=
 url=
+head=0
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --version) [[ -z ${FAKE_CURL_BROKEN:-} || -f $FAKE_REPAIRED ]] && exit 0; echo 'CANNOT LINK EXECUTABLE "curl"' >&2; exit 127 ;;
         -o) out=$2; shift 2 ;;
-        --proto|--proto-redir|--max-redirs|--retry) shift 2 ;;
+        -fsSLI) head=1; shift ;;
+        --proto|--proto-redir|--max-redirs|--retry|--connect-timeout|--speed-limit|--speed-time|--max-time|--retry-max-time) shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
     esac
 done
-printf '%s\\n' "$url" >> "$FAKE_LOG"
 src="$FAKE_RELEASE/${url##*/}"
+if [[ $head == 1 ]]; then
+    [[ -f $src ]] || exit 22
+    printf 'HTTP/2 200\\r\\ncontent-length: %s\\r\\n\\r\\n' "$(stat -c %s "$src")"
+    exit 0
+fi
+printf '%s\\n' "$url" >> "$FAKE_LOG"
 [[ -f $src ]] || exit 22
 cp "$src" "$out"
 """
@@ -49,6 +57,9 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         curl = self.bin / "curl"
         curl.write_text(FAKE_CURL, encoding="utf-8")
         curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+        flock = self.bin / "flock"
+        flock.write_text('#!/usr/bin/env bash\n[[ -z ${FAKE_LOCK_BUSY:-} ]]\n', encoding="utf-8")
+        flock.chmod(flock.stat().st_mode | stat.S_IEXEC)
 
     def publish(self, sums_hash=None, with_sums=True, files=("setup.sh", "server-arm64.tar.gz"), newline="\n"):
         archive = self.release / ARCHIVE
@@ -62,10 +73,12 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
             (self.release / "SHA256SUMS").write_bytes(
                 f"{'f' * 64}  Infinite-Loop.apk{newline}{digest.upper()}  {ARCHIVE}{newline}".encode("utf-8"))
 
-    def run_script(self, repo=REPO, tag=TAG):
-        environment = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", HOME=str(self.home),
-                           FAKE_RELEASE=str(self.release), FAKE_LOG=str(self.root / "curl.log"))
-        return subprocess.run(["bash", "-c", SCRIPT.read_text(encoding="utf-8"), "update-runtime", repo, tag],
+    def run_script(self, repo=REPO, tag=TAG, operation="", **extra):
+        environment = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(self.home),
+                           FAKE_RELEASE=str(self.release), FAKE_LOG=str(self.root / "curl.log"),
+                           FAKE_REPAIRED=str(self.root / "repaired"), **extra)
+        # BASH_FOR_TESTS: on Windows a plain "bash" can be the WSL launcher; point it at Git Bash.
+        return subprocess.run([os.environ.get("BASH_FOR_TESTS", "bash"), "-c", SCRIPT.read_text(encoding="utf-8"), "update-runtime", repo, tag, operation],
                               capture_output=True, text=True, env=environment, timeout=30)
 
     def urls(self):
@@ -81,7 +94,27 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         ran = self.marker.read_text(encoding="utf-8").split()
         self.assertEqual("install", ran[0])
         self.assertTrue(ran[1].endswith("/package/server-arm64.tar.gz"))
-        self.assertFalse((self.home / ".cache/infinite-loop-update").exists(), "work folder is cleaned up")
+        self.assertIn("/infinite-loop-update.", ran[1].replace("\\", "/"))
+        self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-update.*")))
+
+    def test_exit_status_survives_a_missing_launcher_callback(self):
+        operation = "e46e96b5-2f0a-4c1a-b2d6-50f73e172414"
+        self.publish(sums_hash="0" * 64)
+        result = self.run_script(operation=operation)
+        self.assertNotEqual(0, result.returncode)
+        status = self.home / ".cache" / "infinite-loop-updates" / operation
+        phase, seconds, code = status.read_text(encoding="utf-8").split()
+        self.assertEqual("finished", phase)
+        self.assertGreater(int(seconds), 0)
+        self.assertEqual(result.returncode, int(code))
+
+    def test_busy_runtime_does_not_start_a_download(self):
+        self.publish()
+        result = self.run_script(FAKE_LOCK_BUSY="1")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Another runtime operation is active", result.stderr)
+        self.assertEqual([], self.urls())
+        self.assertFalse(self.marker.exists())
 
     def test_a_windows_made_manifest_with_crlf_line_ends_is_read(self):
         # pack.ps1 writes SHA256SUMS with the platform newline, which is CRLF when the release is built on Windows.
@@ -111,6 +144,28 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("incomplete", result.stderr)
         self.assertFalse(self.marker.exists())
+
+    def stub_apt(self, body):
+        apt = self.bin / "apt-get"
+        apt.write_text("#!/usr/bin/env bash"+"\n"+ body, encoding="utf-8")
+        apt.chmod(apt.stat().st_mode | stat.S_IEXEC)
+
+    def test_a_broken_curl_is_repaired_with_apt_before_downloading(self):
+        self.publish()
+        log, repaired = self.root / "apt.log", self.root / "repaired"
+        self.stub_apt('echo "$*" >> ' + f"'{log}'" + "\n" + f"touch '{repaired}'" + "\n")
+        result = self.run_script(FAKE_CURL_BROKEN="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("full-upgrade", (self.root / "apt.log").read_text(encoding="utf-8"))
+        self.assertTrue(self.marker.exists())
+
+    def test_a_curl_that_stays_broken_says_what_to_run(self):
+        self.publish()
+        self.stub_apt("exit 0"+"\n")
+        result = self.run_script(FAKE_CURL_BROKEN="1")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("apt full-upgrade", result.stderr)
+        self.assertEqual([], self.urls())
 
     def test_missing_release_fails(self):
         result = self.run_script()
