@@ -59,6 +59,16 @@ final class LogExport {
 
     /** Like the above, looking back {@code tailBytes} from the end of the file: package output can bury a marker line. */
     static String lastLine(ContentResolver resolver, Uri folder, String name, String prefix, int tailBytes) {
+        String text = tailText(resolver, folder, name, tailBytes);
+        return text == null ? null : lastLine(text, prefix);
+    }
+
+    static List<String> lines(ContentResolver resolver, Uri folder, String name, String prefix, int tailBytes) {
+        String text = tailText(resolver, folder, name, tailBytes);
+        return text == null ? new ArrayList<>() : matchingLines(text, prefix);
+    }
+
+    private static String tailText(ContentResolver resolver, Uri folder, String name, int tailBytes) {
         if (folder == null) return null;
         try {
             Map<String, Document> documents = list(resolver, folder);
@@ -66,7 +76,7 @@ final class LogExport {
             if (!documents.containsKey(name) && nested != null && nested.directory) documents = list(resolver, folder, nested.id);
             Document document = documents.get(name);
             if (document == null) return null;
-            return lastLine(new String(read(resolver, folder, document, tailBytes), StandardCharsets.UTF_8), prefix);
+            return new String(read(resolver, folder, document, tailBytes), StandardCharsets.UTF_8);
         } catch (Exception ignored) {
             return null;
         }
@@ -74,13 +84,18 @@ final class LogExport {
 
     /** The last line of {@code text} that starts with {@code prefix} (any non-empty line when the prefix is empty). */
     static String lastLine(String text, String prefix) {
+        List<String> found = matchingLines(text, prefix);
+        return found.isEmpty() ? null : found.get(found.size() - 1);
+    }
+
+    static List<String> matchingLines(String text, String prefix) {
         // A bare CR ends a line too: curl and apt redraw their progress with it, and the next line is glued behind it.
-        String[] lines = text.split("\r\n|\n|\r");
-        for (int index = lines.length - 1; index >= 0; index--) {
-            String line = lines[index].trim();
-            if (!line.isEmpty() && line.startsWith(prefix)) return line;
+        List<String> found = new ArrayList<>();
+        for (String raw : text.split("\r\n|\n|\r")) {
+            String line = raw.trim();
+            if (!line.isEmpty() && line.startsWith(prefix)) found.add(line);
         }
-        return null;
+        return found;
     }
 
     static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents) {

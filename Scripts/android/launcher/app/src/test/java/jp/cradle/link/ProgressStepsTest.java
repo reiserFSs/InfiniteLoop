@@ -82,4 +82,17 @@ public class ProgressStepsTest {
         assertEquals(-1f, ProgressSteps.inStage("Downloading 7 MB", -1), 0.001f);
         assertEquals(0.5f, ProgressSteps.inStage("Installing", 2), 0.001f);
     }
+
+    @Test
+    public void theFurthestPhaseSeenDecidesTheRow() {
+        assertEquals("Installing Ubuntu", ProgressSteps.phaseName("phase=Installing Ubuntu status=running"));
+        assertEquals("Setup complete", ProgressSteps.phaseName("phase=Setup complete status=ok"));
+        assertEquals(1, ProgressSteps.furthestInstallPhase(java.util.Arrays.asList(
+                "phase=Preparing Termux status=running",
+                "phase=Checking network status=running",
+                "phase=Installing Ubuntu status=running",
+                "phase=Checking network status=running")));
+        assertEquals(-1, ProgressSteps.furthestInstallPhase(java.util.Arrays.asList("phase=Checking network status=running")));
+        assertEquals(-1, ProgressSteps.furthestInstallPhase(new java.util.ArrayList<>()));
+    }
 }

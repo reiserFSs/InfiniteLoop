@@ -57,5 +57,7 @@ public final class LogExportTest {
         assertEquals("noise", LogExport.lastLine(text, ""));
         assertEquals(null, LogExport.lastLine("nothing", "phase="));
         assertEquals("phase=C status=running", LogExport.lastLine("phase=B status=ok\n##### 40%\r##### 100%\rphase=C status=running\nmore", "phase="));
+        assertEquals(java.util.Arrays.asList("phase=A status=ok", "phase=B status=ok"),
+                LogExport.matchingLines("phase=A status=ok\nnoise\n  phase=B status=ok  \n", "phase="));
     }
 }

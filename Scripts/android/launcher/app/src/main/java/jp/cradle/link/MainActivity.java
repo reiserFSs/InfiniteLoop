@@ -199,12 +199,11 @@ public final class MainActivity extends Activity {
                 int index = -1;
                 if ("Installing".equals(step)) {
                     // apt and pip print far more than 16 KB between two phases, so look further back for the last one.
-                    String phase = LogExport.lastLine(getContentResolver(), folder, "install.log.tmp", "phase=", 262144);
+                    List<String> phases = LogExport.lines(getContentResolver(), folder, "install.log.tmp", "phase=", 262144);
                     label = getString(R.string.progress_install);
-                    if (phase != null) {
-                        String name = phase.substring(6).replaceAll(" status=.*$", "");
-                        label += " · " + localizedStep(name);
-                        index = ProgressSteps.installPhase(name);
+                    if (!phases.isEmpty()) {
+                        label += " · " + localizedStep(ProgressSteps.phaseName(phases.get(phases.size() - 1)));
+                        index = ProgressSteps.furthestInstallPhase(phases);
                     }
                 } else {
                     label = localizedStep(step);

@@ -1,5 +1,7 @@
 package jp.cradle.link;
 
+import java.util.List;
+
 /** Maps the step names that update-runtime.sh and setup.sh print to the string shown in the user's language. */
 final class ProgressSteps {
     private static final String DOWNLOADING = "Downloading ";
@@ -45,6 +47,16 @@ final class ProgressSteps {
             case "Runtime rolled back": return 4;
             default: return -1;
         }
+    }
+
+    static String phaseName(String line) {
+        return line.substring("phase=".length()).replaceAll(" status=.*$", "");
+    }
+
+    static int furthestInstallPhase(List<String> phaseLines) {
+        int furthest = -1;
+        for (String line : phaseLines) furthest = Math.max(furthest, installPhase(phaseName(line)));
+        return furthest;
     }
 
     /** The install row to show: it only ever moves forward, so a phase line that is missing or unknown keeps the last one. */

@@ -44,6 +44,12 @@ termux_mirror() {
     awk '/^deb /{ print $2; exit }' "${PREFIX:-/data/data/com.termux/files/usr}/etc/apt/sources.list" 2>/dev/null || true
 }
 
+use_official_termux_repo() {
+    local sources="${PREFIX:-/data/data/com.termux/files/usr}/etc/apt/sources.list"
+    printf '%s\n' 'deb https://packages-cf.termux.dev/apt/termux-main stable main' > "$sources"
+    apt-get update || die 'Could not update the Termux package lists from packages-cf.termux.dev.'
+}
+
 ensure_distro() {
     local login_error listing
     if login_error=$(proot-distro login "$distro" -- /usr/bin/true 2>&1); then
@@ -505,6 +511,7 @@ case ${1:-} in
             fi
         done
         phase 'Preparing Termux' running
+        use_official_termux_repo
         # The MOD tools run on Termux's own Python.
         for tool in proot-distro:proot-distro python3:python; do
             command -v "${tool%%:*}" >/dev/null && continue
