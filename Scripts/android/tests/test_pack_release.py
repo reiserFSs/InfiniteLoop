@@ -9,8 +9,8 @@ from pathlib import Path
 class ReleasePackagingTest(unittest.TestCase):
     def test_android_release_version_is_incremented(self):
         gradle = (Path(__file__).resolve().parents[1] / 'launcher/app/build.gradle.kts').read_text(encoding='utf-8')
-        self.assertIn('versionCode = 25', gradle)
-        self.assertIn('versionName = "1.2.6"', gradle)
+        self.assertIn('versionCode = 26', gradle)
+        self.assertIn('versionName = "1.2.7"', gradle)
 
     def test_runtime_cache_is_excluded_from_archive_and_manifest(self):
         script = Path(__file__).resolve().parents[1] / 'pack.ps1'
