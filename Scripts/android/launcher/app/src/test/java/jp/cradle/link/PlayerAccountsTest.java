@@ -103,6 +103,15 @@ public class PlayerAccountsTest {
         }
 
         @Override
+        @SuppressWarnings("unchecked")
+        public void upsert(String collection, Map<String, Object> filter, Map<String, Object> update) {
+            if (update(collection, filter, update, false) != 0) return;
+            Map<String, Object> document = new HashMap<>(filter);
+            document.putAll((Map<String, Object>) update.get("$set"));
+            add(collection, document);
+        }
+
+        @Override
         public long delete(String collection, Map<String, Object> filter, boolean multi) {
             long removed = 0;
             List<Map<String, Object>> rows = of(collection);
@@ -153,13 +162,14 @@ public class PlayerAccountsTest {
         db.add("accounts", account("test", 10003232, 0));
         db.add("accounts", account("second", 10003233, 100));
         db.add("accounts", account("third", 10003234, 500));
+        db.add("android_settings", Bson.doc("_id", "selected_account", "uid", 10003234L));
         db.add("players", player(10003233, "Commandant"));
         db.add("players", player(10003234, "オラクル"));
         return db;
     }
 
     @Test
-    public void theLatestUsedAccountIsCurrentAndListedFirstWithItsPlayerName() throws IOException {
+    public void theSelectedUidDeterminesCurrentWithItsPlayerName() throws IOException {
         PlayerAccounts.Listing listing = PlayerAccounts.list(threeAccounts());
         assertEquals("third", listing.current);
         assertEquals(Arrays.asList("third", "second", "test"), listing.users);
@@ -171,15 +181,15 @@ public class PlayerAccountsTest {
     }
 
     @Test
-    public void noAccountIsCurrentUntilOneHasBeenUsed() throws IOException {
+    public void noAccountIsCurrentWithoutASelectedUid() throws IOException {
         FakeDb db = new FakeDb();
-        db.add("accounts", account("only", 10000001, 0));
+        db.add("accounts", account("only", 10000001, Long.MAX_VALUE));
         assertEquals("", PlayerAccounts.list(db).current);
         assertEquals("", PlayerAccounts.list(new FakeDb()).current);
     }
 
     @Test
-    public void selectingMarksTheAccountAsUsedNowAndRefusesUnknownOnes() throws IOException {
+    public void selectingWritesTheUidAndRefusesUnknownOnes() throws IOException {
         FakeDb db = threeAccounts();
         PlayerAccounts.select(db, "test");
         assertEquals("test", PlayerAccounts.list(db).current);
@@ -189,6 +199,7 @@ public class PlayerAccountsTest {
         } catch (PlayerAccounts.Refused refused) {
             assertEquals(PlayerAccounts.Refused.MISSING, refused.reason);
         }
+        assertEquals("test", PlayerAccounts.list(db).current);
     }
 
     @Test

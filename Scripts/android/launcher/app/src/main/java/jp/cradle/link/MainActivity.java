@@ -72,6 +72,7 @@ public final class MainActivity extends Activity {
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
+    private static final ExecutorService ACCOUNT_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final int[] SERVICE_PORTS = {27017, 8080, 2335, 18084};
     private static final String[] CHAIN_NAMES = {"MongoDB", "AscNet", "Relay"};
     private static final String[] LANGUAGE_TAGS = {"", "ja", "en", "ko", "zh-CN", "zh-TW"};
@@ -131,6 +132,8 @@ public final class MainActivity extends Activity {
     private String playerCurrent = "";
     private boolean playerSynced;
     private boolean playerSyncing;
+    private boolean accountChanging;
+    private boolean accountDeleting;
     private boolean visible;
     private boolean probing;
     private long startDeadline;
@@ -256,10 +259,19 @@ public final class MainActivity extends Activity {
             unDataDone = savedInstanceState.getBoolean("unDataDone");
             unFilesDone = savedInstanceState.getBoolean("unFilesDone");
         } else {
-            String[] names = new String[REGIONS.length];
-            for (int index = 0; index < REGIONS.length; index++) names[index] = REGIONS[index].name;
-            int detected = ClientPackages.detect(names, installedClients());
-            if (detected >= 0) selectedRegionIndex = detected;
+            String savedPackage = getPreferences(MODE_PRIVATE).getString("regionPackage", "");
+            int saved = -1;
+            for (int index = 0; index < REGIONS.length; index++) {
+                if (REGIONS[index].packageName.equals(savedPackage)) saved = index;
+            }
+            if (saved >= 0) {
+                selectedRegionIndex = saved;
+            } else {
+                String[] names = new String[REGIONS.length];
+                for (int index = 0; index < REGIONS.length; index++) names[index] = REGIONS[index].name;
+                int detected = ClientPackages.detect(names, installedClients());
+                if (detected >= 0) selectedRegionIndex = detected;
+            }
         }
         getWindow().setBackgroundDrawable(new ColorDrawable(pal.ground));
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -659,6 +671,7 @@ public final class MainActivity extends Activity {
             int position = index;
             content.addView(w.radioRow(REGIONS[index].name, null, index == selectedRegionIndex, () -> {
                 selectedRegionIndex = position;
+                getPreferences(MODE_PRIVATE).edit().putString("regionPackage", REGIONS[position].packageName).apply();
                 refreshWizard();
             }));
             content.addView(w.divider());
@@ -1005,7 +1018,7 @@ public final class MainActivity extends Activity {
         }
         if (!serviceUp[0]) {
             playerSynced = false;
-        } else if (!playerSynced && !playerSyncing) {
+        } else if (!playerSynced && !playerSyncing && !accountChanging) {
             syncPlayers();
         }
         if (updatePhase == 1) {
@@ -1041,49 +1054,59 @@ public final class MainActivity extends Activity {
 
     private void syncPlayers() {
         playerSyncing = true;
-        updateExecutor.execute(() -> {
-            PlayerAccounts.Listing found = null;
-            String current = "";
+        ACCOUNT_EXECUTOR.execute(() -> {
+            PlayerAccounts.Listing listing = null;
             String failure = null;
             try {
-                PlayerAccounts.Listing listing = PlayerAccounts.list();
-                found = listing;
-                current = listing.current;
-            } catch (IOException error) {
+                listing = PlayerAccounts.list();
+            } catch (IOException | RuntimeException error) {
                 failure = String.valueOf(error.getMessage());
-            }
-            PlayerAccounts.Listing shown = found;
-            String active = current;
-            String problem = failure;
-            ui.post(() -> {
-                playerSyncing = false;
-                playerSynced = true;
-                if (problem != null) {
-                    record("Accounts unavailable: " + problem);
-                } else {
+            } finally {
+                PlayerAccounts.Listing shown = listing;
+                String problem = failure;
+                ui.post(() -> {
+                    playerSyncing = false;
+                    if (isDestroyed()) return;
+                    if (shown == null) {
+                        playerSynced = false;
+                        playStep = 0;
+                        reportError("ACCOUNT_SYNC", problem);
+                        refreshWizard();
+                        return;
+                    }
+                    playerSynced = true;
                     playerNames.clear();
                     playerLabels.clear();
                     playerNames.addAll(shown.users);
                     for (int position = 0; position < shown.users.size(); position++) {
                         playerLabels.add(PlayerAccounts.label(shown, position, getString(R.string.account_label), getString(R.string.account_label_last)));
                     }
-                    playerCurrent = active;
-                }
-                render();
-                advancePlay();
-            });
+                    playerCurrent = shown.current;
+                    render();
+                    advancePlay();
+                });
+            }
         });
     }
 
     private void selectPlayer(String username) {
-        playerCurrent = username;
-        render();
-        updateExecutor.execute(() -> {
+        if (accountChanging || playerSyncing) return;
+        accountChanging = true;
+        ACCOUNT_EXECUTOR.execute(() -> {
             try {
                 PlayerAccounts.select(username);
-                ui.post(() -> record("Account: " + username));
+                ui.post(() -> {
+                    accountChanging = false;
+                    if (isDestroyed()) return;
+                    playerCurrent = username;
+                    record("Account: " + username);
+                    syncPlayers();
+                });
             } catch (IOException error) {
                 ui.post(() -> {
+                    accountChanging = false;
+                    if (isDestroyed()) return;
+                    playStep = 0;
                     reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage()));
                     syncPlayers();
                 });
@@ -1119,20 +1142,30 @@ public final class MainActivity extends Activity {
     }
 
     private void addAccount(String username) {
-        updateExecutor.execute(() -> {
+        if (accountChanging || playerSyncing) return;
+        accountChanging = true;
+        ACCOUNT_EXECUTOR.execute(() -> {
             try {
                 PlayerAccounts.create(username);
                 ui.post(() -> {
+                    accountChanging = false;
+                    if (isDestroyed()) return;
                     record("Account added: " + username);
                     syncPlayers();
                 });
             } catch (PlayerAccounts.Refused refused) {
                 ui.post(() -> {
+                    accountChanging = false;
+                    if (isDestroyed()) return;
+                    playStep = 0;
                     Toast.makeText(this, R.string.account_name_taken, Toast.LENGTH_SHORT).show();
                     syncPlayers();
                 });
             } catch (IOException error) {
                 ui.post(() -> {
+                    accountChanging = false;
+                    if (isDestroyed()) return;
+                    playStep = 0;
                     reportError("ACCOUNT_ADD", String.valueOf(error.getMessage()));
                     syncPlayers();
                 });
@@ -1146,20 +1179,36 @@ public final class MainActivity extends Activity {
     }
 
     private void deleteAccount(String username) {
-        updateExecutor.execute(() -> {
+        if (accountChanging || playerSyncing) return;
+        if (startDeadline != 0 || updatePhase != 0 || serviceUp[1] || serviceUp[2]) {
+            reportError("ACCOUNT_DELETE", "Stop AscNet before deleting an account");
+            return;
+        }
+        accountChanging = true;
+        accountDeleting = true;
+        ACCOUNT_EXECUTOR.execute(() -> {
             try {
                 PlayerAccounts.delete(username);
                 ui.post(() -> {
+                    accountDeleting = accountChanging = false;
+                    if (isDestroyed()) return;
                     record("Account deleted: " + username);
                     syncPlayers();
                 });
             } catch (PlayerAccounts.Refused refused) {
-                if (refused.reason == PlayerAccounts.Refused.PENDING)
-                    ui.post(() -> Toast.makeText(this, R.string.account_delete_pending, Toast.LENGTH_LONG).show());
-                // Already gone, or chosen as the account in use meanwhile: the list shows the truth.
-                ui.post(this::syncPlayers);
+                ui.post(() -> {
+                    accountDeleting = accountChanging = false;
+                    if (isDestroyed()) return;
+                    if (refused.reason == PlayerAccounts.Refused.SERVER_RUNNING)
+                        reportError("ACCOUNT_DELETE", "Stop AscNet before deleting an account");
+                    if (refused.reason == PlayerAccounts.Refused.PENDING)
+                        Toast.makeText(this, R.string.account_delete_pending, Toast.LENGTH_LONG).show();
+                    syncPlayers();
+                });
             } catch (IOException error) {
                 ui.post(() -> {
+                    accountDeleting = accountChanging = false;
+                    if (isDestroyed()) return;
                     reportError("ACCOUNT_DELETE", String.valueOf(error.getMessage()));
                     syncPlayers();
                 });
@@ -1411,7 +1460,7 @@ public final class MainActivity extends Activity {
             refreshWizard();
             return;
         }
-        if (updatePhase != 0 || startDeadline != 0) return;
+        if (updatePhase != 0 || startDeadline != 0 || accountDeleting) return;
         if (onlineServices < 0) {
             checkServices();
             return;
@@ -1420,6 +1469,7 @@ public final class MainActivity extends Activity {
         playSawStart = false;
         errorText = null;
         if (onlineServices != SERVICE_PORTS.length) runTermuxStack(false);
+        if (serviceUp[0] && !playerSynced && !playerSyncing && !accountChanging) syncPlayers();
         refreshWizard();
         advancePlay();
     }
@@ -1430,6 +1480,7 @@ public final class MainActivity extends Activity {
             playSawStart = true;
             return;
         }
+        if (accountChanging || playerSyncing) return;
         if (playStep == 1) {
             if (onlineServices == SERVICE_PORTS.length) {
                 if (!playerSynced) return;
@@ -1446,7 +1497,7 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        if (playStep == 2 && GameProxyVpnService.isConnected()) {
+        if (playStep == 2 && playerSynced && GameProxyVpnService.isConnected()) {
             playStep = 0;
             launchGame();
             refreshWizard();
@@ -1493,7 +1544,7 @@ public final class MainActivity extends Activity {
     }
 
     private void runTermuxStack(boolean stopRequested) {
-        if (startDeadline != 0) return;
+        if (startDeadline != 0 || accountDeleting) return;
         if (!termuxReadyForCommand()) return;
         if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] { TERMUX_RUN_PERMISSION },

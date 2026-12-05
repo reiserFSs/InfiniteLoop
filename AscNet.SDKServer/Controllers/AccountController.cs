@@ -77,9 +77,8 @@ namespace AscNet.SDKServer.Controllers
                     bool cnGate = ClientRegions.FromGatePath(ctx.Request.Path.Value) == "cn"
                         || string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase);
                     Account? account;
-                    if (androidGate && !cnGate && AndroidLocalMode && AndroidCurrentUser() is { } chosen && Account.FromUsername(chosen) is { } picked)
+                    if (androidGate && !cnGate && AndroidLocalMode && Account.AndroidSelectedAccount() is { } picked)
                     {
-                        picked.MarkAndroidUsed();
                         account = picked;
                     }
                     else
@@ -275,23 +274,8 @@ namespace AscNet.SDKServer.Controllers
             return host;
         }
 
-        // The account the Android game signs in as: the one used or chosen last. The launcher picks one by writing the
-        // database directly, so this is read on every login and never cached.
-        private static string? AndroidCurrentUser() => Account.AndroidLastUsedUsername();
-
         private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
-            Account? account = ResolveGateFallbackAccount(userId, androidGate);
-            if (androidGate && AndroidLocalMode && account is not null)
-                account.MarkAndroidUsed();
-            return account;
-        }
-
-        private static Account? ResolveGateFallbackAccount(int userId, bool androidGate)
-        {
-            if (androidGate && AndroidLocalMode && AndroidCurrentUser() is { } chosen && Account.FromUsername(chosen) is { } picked)
-                return picked;
-
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);
             if (string.IsNullOrWhiteSpace(fallbackUsername))
                 return null;

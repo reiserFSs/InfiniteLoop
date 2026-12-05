@@ -54,11 +54,17 @@ public class BsonTest {
         wrongLength[0] = (byte) (wrongLength[0] + 1);
         byte[] unknownType = good.clone();
         unknownType[4] = 0x0D;
-        for (byte[] bad : new byte[][] {truncated, wrongLength, unknownType}) {
+        byte[] shortInt = {9, 0, 0, 0, 0x10, 'i', 0, 42, 0};
+        byte[] unterminatedName = {7, 0, 0, 0, 0x0A, 'i', 0};
+        byte[] overflowBinary = {12, 0, 0, 0, 0x05, 'b', 0, -1, -1, -1, 127, 0};
+        byte[] badString = good.clone();
+        badString[badString.length - 2] = 'x';
+        byte[] overlongChild = {13, 0, 0, 0, 0x03, 'n', 0, 6, 0, 0, 0, 0, 0};
+        for (byte[] bad : new byte[][] {truncated, wrongLength, unknownType, shortInt, unterminatedName, overflowBinary, badString, overlongChild}) {
             try {
                 Bson.decode(bad);
                 fail("Accepted damaged BSON");
-            } catch (IOException | RuntimeException expected) {
+            } catch (IOException expected) {
                 // Refused.
             }
         }

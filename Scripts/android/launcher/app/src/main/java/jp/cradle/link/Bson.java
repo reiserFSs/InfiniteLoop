@@ -3,6 +3,7 @@ package jp.cradle.link;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.BufferUnderflowException;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -127,30 +128,37 @@ final class Bson {
     /** Reads one document from the start of {@code data}. */
     static Map<String, Object> decode(byte[] data) throws IOException {
         ByteBuffer buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-        return readDocument(buffer);
+        return decode(buffer);
     }
 
     static Map<String, Object> decode(ByteBuffer buffer) throws IOException {
-        return readDocument(buffer.order(ByteOrder.LITTLE_ENDIAN));
+        try {
+            return readDocument(buffer.order(ByteOrder.LITTLE_ENDIAN), 0);
+        } catch (BufferUnderflowException error) {
+            throw new IOException("Truncated BSON value", error);
+        }
     }
 
-    private static Map<String, Object> readDocument(ByteBuffer buffer) throws IOException {
-        int start = buffer.position();
+    private static Map<String, Object> readDocument(ByteBuffer buffer, int depth) throws IOException {
+        if (depth > 100) throw new IOException("BSON nesting is too deep");
         if (buffer.remaining() < 5) throw new IOException("Truncated BSON document");
         int length = buffer.getInt();
-        if (length < 5 || length > buffer.remaining() + 4) throw new IOException("Bad BSON length " + length);
+        if (length < 5 || length - 4 > buffer.remaining()) throw new IOException("Bad BSON length " + length);
+        int end = buffer.position() + length - 4;
+        if (buffer.get(end - 1) != 0) throw new IOException("Unterminated BSON document");
+        ByteBuffer content = buffer.slice().order(ByteOrder.LITTLE_ENDIAN);
+        content.limit(length - 5);
         Map<String, Object> out = new LinkedHashMap<>();
-        while (true) {
-            int type = buffer.get() & 0xFF;
-            if (type == 0) break;
-            String name = readCString(buffer);
-            out.put(name, readValue(buffer, type));
+        while (content.hasRemaining()) {
+            int type = content.get() & 0xFF;
+            String name = readCString(content);
+            out.put(name, readValue(content, type, depth));
         }
-        if (buffer.position() - start != length) throw new IOException("BSON length does not match its content");
+        buffer.position(end);
         return out;
     }
 
-    private static Object readValue(ByteBuffer buffer, int type) throws IOException {
+    private static Object readValue(ByteBuffer buffer, int type, int depth) throws IOException {
         switch (type) {
             case 0x01: return buffer.getDouble();
             case 0x02: {
@@ -158,17 +166,18 @@ final class Bson {
                 if (length < 1 || length > buffer.remaining()) throw new IOException("Bad BSON string length");
                 byte[] text = new byte[length - 1];
                 buffer.get(text);
-                buffer.get();
+                if (buffer.get() != 0) throw new IOException("Unterminated BSON string");
                 return new String(text, StandardCharsets.UTF_8);
             }
-            case 0x03: return readDocument(buffer);
+            case 0x03: return readDocument(buffer, depth + 1);
             case 0x04: {
-                Map<String, Object> indexed = readDocument(buffer);
+                Map<String, Object> indexed = readDocument(buffer, depth + 1);
                 return new ArrayList<>(indexed.values());
             }
             case 0x05: {
                 int length = buffer.getInt();
-                if (length < 0 || length + 1 > buffer.remaining()) throw new IOException("Bad BSON binary length");
+                if (length < 0 || length > buffer.remaining() - 1 || length > Integer.MAX_VALUE - 5)
+                    throw new IOException("Bad BSON binary length");
                 byte[] raw = new byte[4 + 1 + length];
                 ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).putInt(length);
                 buffer.get(raw, 4, 1 + length);
@@ -176,7 +185,11 @@ final class Bson {
             }
             case 0x06: case 0xFF: case 0x7F: return new Raw(type, new byte[0]);
             case 0x07: return raw(buffer, type, 12);
-            case 0x08: return buffer.get() != 0;
+            case 0x08: {
+                byte value = buffer.get();
+                if (value != 0 && value != 1) throw new IOException("Invalid BSON boolean");
+                return value == 1;
+            }
             case 0x09: case 0x11: return raw(buffer, type, 8);
             case 0x0A: return null;
             case 0x10: return buffer.getInt();
@@ -195,10 +208,17 @@ final class Bson {
 
     private static String readCString(ByteBuffer buffer) throws IOException {
         int begin = buffer.position();
-        while (buffer.hasRemaining() && buffer.get() != 0) { /* scan */ }
-        int end = buffer.position() - 1;
-        if (end < begin) throw new IOException("Unterminated BSON name");
-        return new String(buffer.array(), buffer.arrayOffset() + begin, end - begin, StandardCharsets.UTF_8);
+        while (buffer.hasRemaining()) {
+            if (buffer.get() == 0) {
+                int end = buffer.position();
+                byte[] name = new byte[end - begin - 1];
+                buffer.position(begin);
+                buffer.get(name);
+                buffer.position(end);
+                return new String(name, StandardCharsets.UTF_8);
+            }
+        }
+        throw new IOException("Unterminated BSON name");
     }
 
     /** The value as a long when it is an Integer or Long. */

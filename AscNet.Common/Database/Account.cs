@@ -12,6 +12,7 @@ namespace AscNet.Common.Database
     {
         public static IMongoCollection<Account> collection = Common.db.GetCollection<Account>("accounts");
         private static IMongoCollection<BsonDocument> counters = Common.db.GetCollection<BsonDocument>("account_counters");
+        private static IMongoCollection<BsonDocument> androidSettings = Common.db.GetCollection<BsonDocument>("android_settings");
 
         public static Account? FromUID(long uid)
         {
@@ -33,17 +34,12 @@ namespace AscNet.Common.Database
             return collection.AsQueryable().Select(x => x.Username).ToList();
         }
 
-        /// <summary>The account the Android game last signed in as (or the launcher last chose); null when none was.</summary>
-        public static string? AndroidLastUsedUsername()
+        public static Account? AndroidSelectedAccount()
         {
-            return collection.AsQueryable().Where(x => x.AndroidLastUsed > 0).OrderByDescending(x => x.AndroidLastUsed).ThenByDescending(x => x.Uid)
-                .Select(x => x.Username).FirstOrDefault();
-        }
-
-        public void MarkAndroidUsed()
-        {
-            AndroidLastUsed = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            collection.UpdateOne(x => x.Id == Id, Builders<Account>.Update.Set(x => x.AndroidLastUsed, AndroidLastUsed));
+            BsonDocument? setting = androidSettings.Find(new BsonDocument("_id", "selected_account")).FirstOrDefault();
+            return setting is not null && setting.TryGetValue("uid", out BsonValue uid) && (uid.IsInt64 || uid.IsInt32)
+                ? FromUID(uid.ToInt64())
+                : null;
         }
 
         public static Account? FromUsername(string username, string password)
@@ -165,9 +161,5 @@ namespace AscNet.Common.Database
         [BsonElement("token")]
         [BsonRequired]
         public string Token { get; set; }
-
-        [BsonElement("androidLastUsed")]
-        [BsonIgnoreIfDefault]
-        public long AndroidLastUsed { get; set; }
     }
 }

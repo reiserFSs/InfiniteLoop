@@ -80,9 +80,12 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
         while (body.hasRemaining()) {
             int kind = body.get();
             if (kind == 0) {
+                if (reply != null) throw new IOException("Duplicate OP_MSG body");
                 reply = Bson.decode(body);
             } else if (kind == 1) {
+                if (body.remaining() < 4) throw new IOException("Truncated OP_MSG section");
                 int size = body.getInt();
+                if (size < 5 || size - 4 > body.remaining()) throw new IOException("Bad OP_MSG section length");
                 body.position(body.position() + size - 4);
             } else {
                 throw new IOException("Unexpected OP_MSG section " + kind);
@@ -101,6 +104,7 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
             throw new CommandException(code == null ? -1 : code.intValue(), String.valueOf(reply.get("errmsg")));
         }
         Object errors = reply.get("writeErrors");
+        if (reply.containsKey("writeConcernError")) throw new IOException("MongoDB write was not confirmed");
         if (errors instanceof List && !((List<?>) errors).isEmpty()) {
             Object first = ((List<?>) errors).get(0);
             Long code = null;
@@ -121,14 +125,22 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
         Map<String, Object> request = Bson.doc("find", collection, "filter", filter);
         if (sort != null) request.put("sort", sort);
         if (projection != null) request.put("projection", projection);
-        Map<String, Object> cursor = (Map<String, Object>) command(request).get("cursor");
+        Object cursor = command(request).get("cursor");
         List<Map<String, Object>> found = new ArrayList<>();
         String batch = "firstBatch";
         while (true) {
-            for (Object item : (List<Object>) cursor.get(batch)) found.add((Map<String, Object>) item);
-            Long id = Bson.asLong(cursor.get("id"));
-            if (id == null || id == 0) return found;
-            cursor = (Map<String, Object>) command(Bson.doc("getMore", id, "collection", collection)).get("cursor");
+            if (!(cursor instanceof Map)) throw new IOException("Missing MongoDB cursor");
+            Map<?, ?> fields = (Map<?, ?>) cursor;
+            Object rows = fields.get(batch);
+            if (!(rows instanceof List)) throw new IOException("Invalid MongoDB cursor batch");
+            for (Object item : (List<?>) rows) {
+                if (!(item instanceof Map)) throw new IOException("Invalid MongoDB cursor document");
+                found.add((Map<String, Object>) item);
+            }
+            Long id = Bson.asLong(fields.get("id"));
+            if (id == null) throw new IOException("Invalid MongoDB cursor ID");
+            if (id == 0) return found;
+            cursor = command(Bson.doc("getMore", id, "collection", collection)).get("cursor");
             batch = "nextBatch";
         }
     }
@@ -144,6 +156,13 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
             "updates", Bson.list(Bson.doc("q", filter, "u", update, "multi", multi))));
         Long matched = Bson.asLong(reply.get("n"));
         return matched == null ? 0 : matched;
+    }
+
+    @Override
+    public void upsert(String collection, Map<String, Object> filter, Map<String, Object> update) throws IOException {
+        Map<String, Object> reply = command(Bson.doc("update", collection,
+            "updates", Bson.list(Bson.doc("q", filter, "u", update, "upsert", true))));
+        if (!Long.valueOf(1).equals(Bson.asLong(reply.get("n")))) throw new IOException("MongoDB upsert was not confirmed");
     }
 
     @Override
@@ -170,6 +189,8 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
             "u", Bson.doc("$max", Bson.doc(field, floor)), "upsert", true))));
         Object value = command(Bson.doc("findAndModify", collection,
             "query", Bson.doc("_id", id), "update", Bson.doc("$inc", Bson.doc(field, 1L)), "new", true)).get("value");
-        return Bson.asLong(((Map<String, Object>) value).get(field));
+        Long result = value instanceof Map ? Bson.asLong(((Map<?, ?>) value).get(field)) : null;
+        if (result == null) throw new IOException("Invalid MongoDB counter");
+        return result;
     }
 }

@@ -1,6 +1,11 @@
 package jp.cradle.link;
 
 import java.io.IOException;
+import java.net.BindException;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,7 +21,10 @@ import java.util.function.Predicate;
 final class PlayerAccounts {
     private static final String HOST = "127.0.0.1";
     private static final int PORT = 27017;
+    private static final int ACCOUNT_MAINTENANCE_PORT = 18085;
     private static final String DATABASE = "asc_net";
+    private static final String SETTINGS = "android_settings";
+    private static final String SELECTED_ACCOUNT = "selected_account";
     private static final int TIMEOUT_MS = 4000;
     private static final int DELETE_TIMEOUT_MS = 60000;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -33,6 +41,8 @@ final class PlayerAccounts {
 
         /** Applies {@code update} to every match, or to one; returns how many matched. */
         long update(String collection, Map<String, Object> filter, Map<String, Object> update, boolean multi) throws IOException;
+
+        void upsert(String collection, Map<String, Object> filter, Map<String, Object> update) throws IOException;
 
         long delete(String collection, Map<String, Object> filter, boolean multi) throws IOException;
 
@@ -66,6 +76,7 @@ final class PlayerAccounts {
         static final int MISSING = 2;
         static final int CURRENT = 3;
         static final int PENDING = 4;
+        static final int SERVER_RUNNING = 5;
         final int reason;
 
         Refused(int reason) {
@@ -109,8 +120,22 @@ final class PlayerAccounts {
 
     static void delete(String username) throws IOException {
         // Deleting touches every player document, which takes a while on a phone.
-        try (MongoClient client = new MongoClient(HOST, PORT, DATABASE, DELETE_TIMEOUT_MS)) {
-            delete(client, username);
+        try (ServerSocket guard = new ServerSocket()) {
+            try {
+                guard.bind(new InetSocketAddress(HOST, ACCOUNT_MAINTENANCE_PORT));
+            } catch (BindException error) {
+                throw new Refused(Refused.SERVER_RUNNING);
+            }
+            for (int port : new int[] {8080, 2335}) {
+                try (Socket probe = new Socket()) {
+                    probe.connect(new InetSocketAddress(HOST, port), TIMEOUT_MS);
+                    throw new Refused(Refused.SERVER_RUNNING);
+                } catch (ConnectException stopped) {
+                }
+            }
+            try (MongoClient client = new MongoClient(HOST, PORT, DATABASE, DELETE_TIMEOUT_MS)) {
+                delete(client, username);
+            }
         }
     }
 
@@ -121,17 +146,21 @@ final class PlayerAccounts {
     // ---- operations on a database -------------------------------------------------------------------------------
 
     private static List<Map<String, Object>> accounts(Db db) throws IOException {
-        return db.find("accounts", Bson.doc(), Bson.doc("androidLastUsed", -1, "uid", -1),
-            Bson.doc("username", 1, "uid", 1, "androidLastUsed", 1));
+        return db.find("accounts", Bson.doc(), Bson.doc("uid", -1), Bson.doc("username", 1, "uid", 1));
     }
 
-    private static long used(Map<String, Object> account) {
-        Long value = Bson.asLong(account.get("androidLastUsed"));
-        return value == null ? 0 : value;
+    private static Long selectedUid(Db db) throws IOException {
+        List<Map<String, Object>> rows = db.find(SETTINGS, Bson.doc("_id", SELECTED_ACCOUNT), null, Bson.doc("uid", 1));
+        return rows.isEmpty() ? null : Bson.asLong(rows.get(0).get("uid"));
+    }
+
+    private static void setSelectedUid(Db db, long uid) throws IOException {
+        db.upsert(SETTINGS, Bson.doc("_id", SELECTED_ACCOUNT), Bson.doc("$set", Bson.doc("uid", uid)));
     }
 
     static Listing list(Db db) throws IOException {
         List<Map<String, Object>> rows = accounts(db);
+        Long selected = selectedUid(db);
         List<String> users = new ArrayList<>();
         List<Long> uids = new ArrayList<>();
         List<Object> ids = new ArrayList<>();
@@ -140,7 +169,7 @@ final class PlayerAccounts {
             Object name = row.get("username");
             Long uid = Bson.asLong(row.get("uid"));
             if (!(name instanceof String) || uid == null) continue;
-            if (users.isEmpty() && used(row) > 0) current = (String) name;
+            if (uid.equals(selected)) current = (String) name;
             users.add((String) name);
             uids.add(uid);
             ids.add(uid);
@@ -163,8 +192,10 @@ final class PlayerAccounts {
 
     /** Makes the account the one the game signs in as. */
     static void select(Db db, String username) throws IOException {
-        if (db.update("accounts", Bson.doc("username", username), Bson.doc("$set", Bson.doc("androidLastUsed", now())), false) < 1)
-            throw new Refused(Refused.MISSING);
+        List<Map<String, Object>> rows = db.find("accounts", Bson.doc("username", username), null, Bson.doc("uid", 1));
+        Long uid = rows.isEmpty() ? null : Bson.asLong(rows.get(0).get("uid"));
+        if (uid == null) throw new Refused(Refused.MISSING);
+        setSelectedUid(db, uid);
     }
 
     /** Adds an account with a random password and token, and makes it the one in use. */
@@ -179,13 +210,13 @@ final class PlayerAccounts {
         }
         long uid = db.nextValue("account_counters", "account_uid", "sequence", floor);
         try {
-            db.insert("accounts", Bson.doc("uid", uid, "username", name, "password", randomHex(), "token", randomHex(),
-                "androidLastUsed", now()));
+            db.insert("accounts", Bson.doc("uid", uid, "username", name, "password", randomHex(), "token", randomHex()));
         } catch (MongoClient.CommandException duplicate) {
             // The unique index on the username is the only one a name can break; a UID clash is a database problem.
             if (duplicate.code == 11000 && String.valueOf(duplicate.getMessage()).contains("username")) throw new Refused(Refused.TAKEN);
             throw duplicate;
         }
+        setSelectedUid(db, uid);
     }
 
     /**
@@ -199,7 +230,7 @@ final class PlayerAccounts {
             if (username.equals(row.get("username"))) uid = Bson.asLong(row.get("uid"));
         }
         if (uid == null) throw new Refused(Refused.MISSING);
-        if (list(db).current.equals(username)) throw new Refused(Refused.CURRENT);
+        if (uid.equals(selectedUid(db))) throw new Refused(Refused.CURRENT);
         if (!db.find("guilds", Bson.doc("pending_operation.ActorId", uid), null, Bson.doc("_id", 1)).isEmpty())
             throw new Refused(Refused.PENDING);
 
@@ -419,10 +450,6 @@ final class PlayerAccounts {
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------
-
-    private static long now() {
-        return System.currentTimeMillis();
-    }
 
     private static String randomHex() {
         byte[] bytes = new byte[32];

@@ -1,5 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using MongoDB.Bson;
+using System.Net;
+using System.Net.Sockets;
 using MongoDB.Driver;
 using MongoDB.Driver.Core.Connections;
 using MongoDB.Driver.Core.Events;
@@ -14,11 +16,27 @@ namespace AscNet
     {
         private static int shutdownStarted;
         private static PosixSignalRegistration? sigTermRegistration;
+        private static TcpListener? accountMaintenanceGuard;
 
         static int Main(string[] args)
         {
             if (args.Length > 0 && args[0] == "--shutdown-local-mongo")
                 return ShutdownLocalMongo(args);
+
+            if (Environment.GetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE") == "1")
+            {
+                accountMaintenanceGuard = new TcpListener(IPAddress.Loopback, 18085);
+                try
+                {
+                    accountMaintenanceGuard.ExclusiveAddressUse = true;
+                    accountMaintenanceGuard.Start();
+                }
+                catch (SocketException ex)
+                {
+                    Console.Error.WriteLine($"Cannot reserve Android account maintenance port: {ex.Message}");
+                    return 1;
+                }
+            }
 
             UseResourceWorkingDirectory();
 
