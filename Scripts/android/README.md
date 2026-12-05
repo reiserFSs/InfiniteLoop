@@ -39,7 +39,7 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
 3. Check the archive. The command must print `Infinite-Loop-Android.zip: OK`:
 
    ```sh
-   grep ' Infinite-Loop-Android.zip$' SHA256SUMS | tr -d '\r' | sha256sum -c -
+   tr -d '\r' < SHA256SUMS | grep ' Infinite-Loop-Android.zip$' | sha256sum -c -
    ```
 
 4. Unpack it and install the server. This takes a few minutes and needs internet access:

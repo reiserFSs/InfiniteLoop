@@ -39,6 +39,16 @@ class ResolverTests(unittest.TestCase):
     def index(self, *stanzas):
         return debbundle.Index(debbundle.parse_packages("\n\n".join(stanzas), "http://x/"))
 
+    def test_dependency_versions_preserve_comparison_operators(self):
+        operators = ("<<", "<=", ">=", ">>", "=")
+        for operator in operators:
+            with self.subTest(operator=operator):
+                self.assertEqual([[('x', operator, '2')]], debbundle.parse_depends(f"x ({operator} 2)"))
+
+    def test_dependency_profiles_do_not_remove_version_constraints(self):
+        self.assertEqual([[('x', '<<', '2'), ('y', '>=', '3')]],
+                         debbundle.parse_depends("x (<< 2) <!nocheck> | y (>= 3)"))
+
     def test_dependencies_met_by_the_base_are_not_bundled(self):
         index = self.index(stanza("app", "1", "libc6 (>= 2.38), lib | other"), stanza("libc6", "2.39"), stanza("lib", "1"),
                            stanza("other", "1"))

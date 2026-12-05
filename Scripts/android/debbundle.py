@@ -137,7 +137,7 @@ def parse_depends(text):
     """[[ (name, operator, version), ... one OR group ], ...]"""
     groups = []
     for chunk in text.split(","):
-        chunk = re.sub(r"\[[^\]]*\]|<[^>]*>", "", chunk).strip()
+        chunk = re.sub(r"\[[^\]]*\]|(?<![<])<(?![<=])!?[A-Za-z0-9][A-Za-z0-9+.-]*(?:\s+!?[A-Za-z0-9][A-Za-z0-9+.-]*)*\s*>(?![=>])", "", chunk).strip()
         if not chunk:
             continue
         group = []
