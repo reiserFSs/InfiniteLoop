@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -82,9 +83,11 @@ def stopped_script(package_name: str) -> str:
     )
 
 
-def detector_script(package_name: str) -> str:
+def detector_script(package_name: str, expected_hash: str) -> str:
     if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError("invalid detector SHA-256")
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
     # rish does not reliably pass the exit code or stderr back, so the running game is reported on stdout.
@@ -93,12 +96,18 @@ def detector_script(package_name: str) -> str:
         + f"if pidof '{package_name}' >/dev/null 2>&1; then echo '{PGR_RUNNING}'; exit 0; fi; "
         + f"test -f '{DETECTOR_SHARED}'; "
         + f"cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
+        + "if ! command -v sha256sum >/dev/null 2>&1; then echo 'DETECTOR_ERROR: sha256sum unavailable'; exit 1; fi; "
+        + f"actual=$(sha256sum '{DETECTOR_EXECUTABLE}') || {{ echo 'DETECTOR_ERROR: sha256sum failed'; exit 1; }}; "
+        + f"if [ \"${{actual%% *}}\" != '{expected_hash}' ]; then echo 'DETECTOR_ERROR: detector SHA-256 mismatch'; exit 1; fi; "
         + f"chmod 0755 '{DETECTOR_EXECUTABLE}'; "
         + f"'{DETECTOR_EXECUTABLE}' '{root}' '{cache}'"
     )
 
 
 def detected_bundle(output: str) -> str:
+    for line in output.splitlines():
+        if line.startswith("DETECTOR_ERROR: "):
+            raise RuntimeError(line)
     if PGR_RUNNING in output.splitlines():
         raise RuntimeError("Close PGR before changing MODs.")
     matches = [
@@ -251,9 +260,10 @@ def main() -> int:
             detector = Path(__file__).with_name("moddetect-aarch64")
             if not detector.is_file():
                 raise ValueError(f"MOD detector missing: {detector}")
+            expected_hash = hashlib.sha256(detector.read_bytes()).hexdigest()
             Path(DETECTOR_SHARED).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(detector, DETECTOR_SHARED)
-            bundle_name = detected_bundle(RishClient(args.rish).run(detector_script(args.package)))
+            bundle_name = detected_bundle(RishClient(args.rish).run(detector_script(args.package, expected_hash)))
             if args.plain:
                 print(bundle_name)
             else:

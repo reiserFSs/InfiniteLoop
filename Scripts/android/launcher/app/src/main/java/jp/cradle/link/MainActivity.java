@@ -94,6 +94,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService accountExecutor = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean destroyed;
     private final Runnable probe = this::checkServices;
     private final Runnable updateVpnButton = this::refreshVpnButton;
     private final ArrayDeque<String> recentLog = new ArrayDeque<>();
@@ -188,11 +189,11 @@ public final class MainActivity extends Activity {
     private final Runnable updateProgressPoll = new Runnable() {
         @Override
         public void run() {
-            if (updatePhase != 3) return;
+            if (destroyed || updatePhase != 3) return;
             Uri folder = savedLogFolder();
             long seconds = (SystemClock.elapsedRealtime() - updateStartedAt) / 1000;
             String elapsed = String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60);
-            executor.execute(() -> {
+            executeIfActive(executor, () -> {
                 String step = LogExport.lastLine(getContentResolver(), folder, "update-progress.txt", "");
                 String label;
                 int index = -1;
@@ -210,7 +211,7 @@ public final class MainActivity extends Activity {
                 }
                 String text = getString(R.string.updating_server_step, label, elapsed);
                 int phaseIndex = index;
-                ui.post(() -> {
+                postIfActive(() -> {
                     if (updatePhase != 3) return;
                     updateDetail = text;
                     // Progress never goes backwards: an empty or buried line in the logs keeps what was shown.
@@ -371,7 +372,7 @@ public final class MainActivity extends Activity {
             content.animate().alpha(1f).setDuration(120).start();
         }
         renderedScreen = screen;
-        scroll.post(() -> scroll.scrollTo(0, offset));
+        scroll.post(() -> { if (!destroyed) scroll.scrollTo(0, offset); });
     }
 
     private LinearLayout padded(float top) {
@@ -895,9 +896,9 @@ public final class MainActivity extends Activity {
         Uri folder = savedLogFolder();
         if (folder == null) return;
         String appText = diagnosticsText() + "\n" + recentLogSnapshot();
-        executor.execute(() -> {
+        executeIfActive(executor, () -> {
             long[] sizes = LogZip.sizes(getContentResolver(), folder, appText);
-            ui.post(() -> {
+            postIfActive(() -> {
                 exportSizes = sizes;
                 if (screen == Screen.EXPORT) render();
             });
@@ -1064,7 +1065,7 @@ public final class MainActivity extends Activity {
         ui.removeCallbacks(probe);
         if (!visible || probing) return;
         probing = true;
-        executor.execute(() -> {
+        executeIfActive(executor, () -> {
             boolean[] up = new boolean[SERVICE_PORTS.length];
             int online = 0;
             StringBuilder details = new StringBuilder();
@@ -1075,7 +1076,7 @@ public final class MainActivity extends Activity {
                 details.append(SERVICE_PORTS[i]).append(up[i] ? " online" : " offline");
             }
             int count = online;
-            ui.post(() -> {
+            postIfActive(() -> {
                 System.arraycopy(up, 0, serviceUp, 0, up.length);
                 showProgress(count, details.toString());
             });
@@ -1132,7 +1133,7 @@ public final class MainActivity extends Activity {
 
     private void syncPlayers() {
         playerSyncing = true;
-        ACCOUNT_EXECUTOR.execute(() -> {
+        executeIfActive(ACCOUNT_EXECUTOR, () -> {
             PlayerAccounts.Listing listing = null;
             String failure = null;
             try {
@@ -1142,9 +1143,8 @@ public final class MainActivity extends Activity {
             } finally {
                 PlayerAccounts.Listing shown = listing;
                 String problem = failure;
-                ui.post(() -> {
+                postIfActive(() -> {
                     playerSyncing = false;
-                    if (isDestroyed()) return;
                     if (shown == null) {
                         playerSynced = false;
                         playStep = 0;
@@ -1172,20 +1172,18 @@ public final class MainActivity extends Activity {
         accountChanging = true;
         playerCurrent = username;
         render();
-        ACCOUNT_EXECUTOR.execute(() -> {
+        executeIfActive(ACCOUNT_EXECUTOR, () -> {
             try {
                 PlayerAccounts.select(username);
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountChanging = false;
-                    if (isDestroyed()) return;
                     playerCurrent = username;
                     record("Account: " + username);
                     syncPlayers();
                 });
             } catch (IOException error) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountChanging = false;
-                    if (isDestroyed()) return;
                     playStep = 0;
                     reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage()));
                     syncPlayers();
@@ -1224,27 +1222,24 @@ public final class MainActivity extends Activity {
     private void addAccount(String username) {
         if (accountChanging || playerSyncing) return;
         accountChanging = true;
-        ACCOUNT_EXECUTOR.execute(() -> {
+        executeIfActive(ACCOUNT_EXECUTOR, () -> {
             try {
                 PlayerAccounts.create(username);
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountChanging = false;
-                    if (isDestroyed()) return;
                     record("Account added: " + username);
                     syncPlayers();
                 });
             } catch (PlayerAccounts.Refused refused) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountChanging = false;
-                    if (isDestroyed()) return;
                     playStep = 0;
                     Toast.makeText(this, R.string.account_name_taken, Toast.LENGTH_SHORT).show();
                     syncPlayers();
                 });
             } catch (IOException error) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountChanging = false;
-                    if (isDestroyed()) return;
                     playStep = 0;
                     reportError("ACCOUNT_ADD", String.valueOf(error.getMessage()));
                     syncPlayers();
@@ -1266,19 +1261,17 @@ public final class MainActivity extends Activity {
         }
         accountChanging = true;
         accountDeleting = true;
-        ACCOUNT_EXECUTOR.execute(() -> {
+        executeIfActive(ACCOUNT_EXECUTOR, () -> {
             try {
                 PlayerAccounts.delete(username);
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountDeleting = accountChanging = false;
-                    if (isDestroyed()) return;
                     record("Account deleted: " + username);
                     syncPlayers();
                 });
             } catch (PlayerAccounts.Refused refused) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountDeleting = accountChanging = false;
-                    if (isDestroyed()) return;
                     if (refused.reason == PlayerAccounts.Refused.SERVER_RUNNING)
                         reportError("ACCOUNT_DELETE", "Stop AscNet before deleting an account");
                     if (refused.reason == PlayerAccounts.Refused.PENDING)
@@ -1286,9 +1279,8 @@ public final class MainActivity extends Activity {
                     syncPlayers();
                 });
             } catch (IOException error) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     accountDeleting = accountChanging = false;
-                    if (isDestroyed()) return;
                     reportError("ACCOUNT_DELETE", String.valueOf(error.getMessage()));
                     syncPlayers();
                 });
@@ -1373,18 +1365,18 @@ public final class MainActivity extends Activity {
         SharedPreferences preferences = getSharedPreferences("app-update", MODE_PRIVATE);
         String repository = getString(R.string.update_repository);
         String current = currentVersion();
-        updateExecutor.execute(() -> {
+        executeIfActive(updateExecutor, () -> {
             try {
                 String tag = AppUpdater.check(repository, current);
                 preferences.edit().putString("availableTag", tag).putLong("lastSuccess", System.currentTimeMillis()).apply();
-                ui.post(() -> {
+                postIfActive(() -> {
                     updateChecking = false;
                     updateChecked = true;
                     updateCheckFailed = false;
                     showAvailableUpdate();
                 });
             } catch (Exception exception) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     updateChecking = false;
                     updateCheckFailed = true;
                     record("Update check failed: " + exception.getClass().getSimpleName());
@@ -1406,14 +1398,14 @@ public final class MainActivity extends Activity {
         appFraction = -1f;
         render();
         String repository = getString(R.string.update_repository);
-        updateExecutor.execute(() -> {
+        executeIfActive(updateExecutor, () -> {
             try {
                 int[] shownPercent = {-2};
                 File apk = AppUpdater.download(this, repository, tag, (done, total) -> {
                     int percent = total > 0 ? (int) (done * 100 / total) : -1;
                     if (percent == shownPercent[0]) return;
                     shownPercent[0] = percent;
-                    ui.post(() -> {
+                    postIfActive(() -> {
                         appFraction = percent < 0 ? -1f : percent / 100f;
                         if (appProgress != null) appProgress.set("app", appFraction);
                     });
@@ -1423,9 +1415,9 @@ public final class MainActivity extends Activity {
                 AppUpdater.install(this, apk, result);
                 record("Update " + tag + " handed to the installer");
             } catch (Exception exception) {
-                ui.post(() -> reportError("APP_UPDATE", exception.getClass().getSimpleName() + ": " + exception.getMessage()));
+                postIfActive(() -> reportError("APP_UPDATE", exception.getClass().getSimpleName() + ": " + exception.getMessage()));
             }
-            ui.post(() -> {
+            postIfActive(() -> {
                 appUpdating = false;
                 showAvailableUpdate();
             });
@@ -1493,14 +1485,14 @@ public final class MainActivity extends Activity {
         dependencyStatus = getString(R.string.downloading_dep, kind.title);
         dependencyFraction = -1f;
         refreshWizard();
-        updateExecutor.execute(() -> {
+        executeIfActive(updateExecutor, () -> {
             try {
                 long[] shownStep = {-2};
                 File apk = AppUpdater.downloadDependency(this, kind, (done, total) -> {
                     long step = total > 0 ? done * 100 / total : done >> 20;
                     if (step == shownStep[0]) return;
                     shownStep[0] = step;
-                    ui.post(() -> {
+                    postIfActive(() -> {
                         dependencyStatus = getString(R.string.downloading_dep_mb, kind.title, done >> 20);
                         dependencyFraction = total > 0 ? (float) done / total : -1f;
                         if (dependencyProgress != null) dependencyProgress.set("dependency", dependencyFraction);
@@ -1512,13 +1504,13 @@ public final class MainActivity extends Activity {
                 AppUpdater.install(this, apk, kind.packageName, result);
                 record(kind.title + " handed to the installer");
             } catch (Exception exception) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     reportError("DEPENDENCY", kind.title + ": " + exception.getClass().getSimpleName());
                     Toast.makeText(this, getString(R.string.download_failed, kind.title), Toast.LENGTH_LONG).show();
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(kind.releasesPage())));
                 });
             }
-            ui.post(() -> {
+            postIfActive(() -> {
                 dependencyBusy = false;
                 refreshWizard();
             });
@@ -2228,7 +2220,7 @@ public final class MainActivity extends Activity {
         freshClientLog = false;
         if (checkSelfPermission("android.permission.READ_LOGS") == PackageManager.PERMISSION_GRANTED) {
             collectingClientLog = true;
-            executor.execute(() -> {
+            executeIfActive(executor, () -> {
                 byte[] collected = null;
                 try {
                     Process lookup = new ProcessBuilder("pidof", gamePackage).start();
@@ -2247,7 +2239,7 @@ public final class MainActivity extends Activity {
                     collected = null;
                 }
                 byte[] result = collected;
-                ui.post(() -> {
+                postIfActive(() -> {
                     inAppLogcat = result;
                     finishClientLog(result == null ? "Client log failed: logcat could not be read" : "Client log collected");
                 });
@@ -2311,20 +2303,20 @@ public final class MainActivity extends Activity {
         byte[] client = inAppLogcat;
         boolean freshClient = freshClientLog;
         String appText = diagnosticsText() + "\n" + recentLogSnapshot();
-        executor.execute(() -> {
+        executeIfActive(executor, () -> {
             try {
-                LogZip.Result saved = LogZip.save(getContentResolver(), folder, appText, client, freshClient, group -> ui.post(() -> {
+                LogZip.Result saved = LogZip.save(getContentResolver(), folder, appText, client, freshClient, group -> postIfActive(() -> {
                     exportStep = group + 2;
                     render();
                 }), new Date());
-                ui.post(() -> {
+                postIfActive(() -> {
                     exportResult = saved;
                     exportPhase = 2;
                     record("Logs zip written: " + saved.name);
                     render();
                 });
             } catch (Exception exception) {
-                ui.post(() -> {
+                postIfActive(() -> {
                     exportPhase = 3;
                     record("Logs zip failed: " + exception.getClass().getSimpleName());
                     render();
@@ -2416,8 +2408,24 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
     }
 
+    private synchronized void executeIfActive(ExecutorService service, Runnable task) {
+        if (!destroyed) service.execute(task);
+    }
+
+    private synchronized void postIfActive(Runnable task) {
+        if (!destroyed) ui.post(() -> {
+            if (!destroyed) task.run();
+        });
+    }
+
     @Override
-    protected void onDestroy() {
+    protected synchronized void onDestroy() {
+        destroyed = true;
+        ui.removeCallbacks(updateProgressPoll);
+        ui.removeCallbacks(probe);
+        ui.removeCallbacks(updateVpnButton);
+        ui.removeCallbacks(clientLogTimeout);
+        ui.removeCallbacksAndMessages(null);
         executor.shutdownNow();
         updateExecutor.shutdownNow();
         accountExecutor.shutdownNow();
