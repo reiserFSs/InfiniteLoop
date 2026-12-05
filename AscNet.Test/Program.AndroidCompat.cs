@@ -97,35 +97,20 @@ namespace AscNet.Test
                 try
                 {
                     using HttpClient client = new() { BaseAddress = new Uri(BoundAddress(app)) };
-                    string select(string name) => $"/api/AscNet/android/player?username={Uri.EscapeDataString(name)}";
-
-                    // Without the opt-in, loopback is not enough: a reverse proxy on a hosted server also connects from 127.0.0.1.
-                    Environment.SetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE", null);
-                    using (HttpResponseMessage list = await client.GetAsync("/api/AscNet/android/players"))
-                        AssertEqual(HttpStatusCode.NotFound, list.StatusCode, "account list without local mode");
-                    using (HttpResponseMessage choose = await client.PostAsync(select(second.Username), null))
-                        AssertEqual(HttpStatusCode.NotFound, choose.StatusCode, "account choice without local mode");
-
+                    // The launcher chooses an account by writing androidLastUsed straight into the database; the gate reads it per login.
                     Environment.SetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE", "1");
-                    string[] lines = (await client.GetStringAsync("/api/AscNet/android/players")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                    AssertEqual(first.Username, lines[0], "account list starts with the current account");
-                    foreach (Account account in accounts)
-                        if (!lines.Any(line => line.StartsWith($"{account.Username}\t{account.Uid}\t", StringComparison.Ordinal)))
-                            throw new InvalidDataException($"Account list lost {account.Username}.");
-                    using (HttpResponseMessage missing = await client.PostAsync(select($"missing-{suffix}"), null))
-                        AssertEqual(HttpStatusCode.NotFound, missing.StatusCode, "choosing an unknown account");
-
-                    using (HttpResponseMessage choose = await client.PostAsync(select(second.Username), null))
-                        AssertEqual(HttpStatusCode.OK, choose.StatusCode, "choosing an account");
-                    string[] afterChoice = (await client.GetStringAsync("/api/AscNet/android/players")).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                    AssertEqual(second.Username, afterChoice[0], "account list starts with the chosen account");
-                    AssertEqual(second.Username, afterChoice[1].Split('\t')[0], "the chosen account is the last used, so it is listed first");
+                    second.MarkAndroidUsed();
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate uses the chosen account",
                         secondPlayer.Token, "/api/Login/Login-jp-android");
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "PC gate ignores the chosen account",
                         firstPlayer.Token, "/api/Login/Login");
 
+                    first.MarkAndroidUsed();
+                    await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate follows a new choice without a restart",
+                        firstPlayer.Token, "/api/Login/Login-jp-android");
+
                     // Turning local mode off also turns the choice off.
+                    second.MarkAndroidUsed();
                     Environment.SetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE", null);
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate without local mode",
                         firstPlayer.Token, "/api/Login/Login-jp-android");

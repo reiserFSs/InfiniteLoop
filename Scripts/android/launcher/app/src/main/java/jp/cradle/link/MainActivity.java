@@ -25,10 +25,12 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -51,7 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private enum Screen { MAIN, SETTINGS, ACCOUNT, DISPLAY, LANGUAGE, MOD, DIAG, EXPORT, UNINSTALL }
+    private enum Screen { MAIN, SETTINGS, ACCOUNT, REGION, DISPLAY, LANGUAGE, MOD, DIAG, EXPORT, UNINSTALL }
 
     private static final int VPN_REQUEST = 10;
     private static final int TERMUX_PERMISSION_REQUEST = 11;
@@ -315,6 +317,7 @@ public final class MainActivity extends Activity {
         switch (screen) {
             case SETTINGS: renderSettings(); break;
             case ACCOUNT: renderAccount(); break;
+            case REGION: renderRegion(); break;
             case DISPLAY: renderDisplay(); break;
             case LANGUAGE: renderLanguage(); break;
             case MOD: renderMod(); break;
@@ -465,7 +468,7 @@ public final class MainActivity extends Activity {
         content.addView(actions);
 
         content.addView(w.divider());
-        String account = REGIONS[selectedRegionIndex].name;
+        String account = getString(R.string.set_account);
         int accountIndex = playerNames.indexOf(playerCurrent);
         if (accountIndex >= 0 && accountIndex < playerLabels.size()) account = playerLabels.get(accountIndex);
         content.addView(w.row(account, null, pal.sub, w.chevronBox(), () -> go(Screen.ACCOUNT)));
@@ -599,11 +602,13 @@ public final class MainActivity extends Activity {
 
     private void renderSettings() {
         addSubScreenBar(getString(R.string.settings));
-        String accountSub = REGIONS[selectedRegionIndex].name;
+        String accountSub = null;
         int accountIndex = playerNames.indexOf(playerCurrent);
         if (accountIndex >= 0 && accountIndex < playerLabels.size()) accountSub = playerLabels.get(accountIndex);
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.set_account), accountSub, pal.sub, w.chevronBox(), () -> go(Screen.ACCOUNT)));
+        content.addView(w.divider());
+        content.addView(w.row(getString(R.string.region), REGIONS[selectedRegionIndex].name, pal.sub, w.chevronBox(), () -> go(Screen.REGION)));
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.set_display), themeLabel(Palette.theme(this)) + " · " + languageLabel(), pal.sub, w.chevronBox(), () -> go(Screen.DISPLAY)));
         content.addView(w.divider());
@@ -646,30 +651,42 @@ public final class MainActivity extends Activity {
         return getString(R.string.theme_system);
     }
 
-    private void renderAccount() {
-        addSubScreenBar(getString(R.string.set_account));
-        content.addView(w.section(getString(R.string.region)));
+    private void renderRegion() {
+        addSubScreenBar(getString(R.string.region));
+        content.addView(w.divider());
         for (int index = 0; index < REGIONS.length; index++) {
             int position = index;
-            content.addView(w.divider());
             content.addView(w.radioRow(REGIONS[index].name, null, index == selectedRegionIndex, () -> {
                 selectedRegionIndex = position;
                 refreshWizard();
             }));
+            content.addView(w.divider());
         }
-        content.addView(w.divider());
+    }
+
+    private void renderAccount() {
+        addSubScreenBar(getString(R.string.set_account));
         content.addView(w.section(getString(R.string.player)));
+        // Accounts are read and written in the database directly, so they only need MongoDB to be running.
+        boolean databaseUp = serviceUp[0];
+        SwipeRow.Group group = new SwipeRow.Group();
+        content.addView(w.divider());
         for (int index = 0; index < playerNames.size(); index++) {
             String name = playerNames.get(index);
+            String label = playerLabels.get(index);
+            boolean current = name.equals(playerCurrent);
+            LinearLayout row = w.radioRow(label, null, current, () -> {
+                if (!current) selectPlayer(name);
+            });
+            // The account in use cannot be deleted, so its row neither slides nor reacts to a long press.
+            content.addView(current || !databaseUp ? row
+                : new SwipeRow(this, pal, w, row, getString(R.string.un_delete), group, () -> confirmDeleteAccount(name, label)));
             content.addView(w.divider());
-            content.addView(w.radioRow(playerLabels.get(index), null, name.equals(playerCurrent), () -> {
-                if (!name.equals(playerCurrent)) selectPlayer(name);
-            }));
         }
-        if (!playerNames.isEmpty()) content.addView(w.divider());
-        TextView note = w.paragraph(getString(R.string.acct_note), pal.sub);
-        note.setPadding(w.dp(20), w.dp(14), w.dp(20), w.dp(20));
-        content.addView(note);
+        content.addView(w.row(getString(R.string.account_add), databaseUp ? null : getString(R.string.account_needs_server), pal.sub, null, () -> {
+            if (serviceUp[0]) showAddAccountDialog();
+        }));
+        content.addView(w.divider());
     }
 
     private void renderDisplay() {
@@ -893,6 +910,17 @@ public final class MainActivity extends Activity {
     }
 
     private void showDialog(CharSequence title, CharSequence body, CharSequence positive, Runnable yes, boolean cancellable) {
+        TextView message = w.paragraph(body, pal.sub);
+        message.setPadding(0, w.dp(12), w.dp(8), w.dp(8));
+        showDialog(title, message, positive, () -> {
+            if (yes != null) yes.run();
+            return true;
+        }, cancellable, cancellable ? pal.bad : pal.ink);
+    }
+
+    /** The app's dialog frame around {@code body}. {@code yes} returns false to keep the dialog open. */
+    private void showDialog(CharSequence title, View body, CharSequence positive, java.util.function.BooleanSupplier yes,
+                            boolean cancellable, int positiveColor) {
         Dialog dialog = new Dialog(this);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = w.column();
@@ -901,9 +929,7 @@ public final class MainActivity extends Activity {
         TextView heading = w.text(title, 19, pal.ink);
         heading.setTypeface(UiKit.display(pal));
         box.addView(heading);
-        TextView message = w.paragraph(body, pal.sub);
-        message.setPadding(0, w.dp(12), w.dp(8), w.dp(8));
-        box.addView(message);
+        box.addView(body);
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.END);
         if (cancellable) {
@@ -913,15 +939,15 @@ public final class MainActivity extends Activity {
             buttons.addView(cancel, w.params(Widgets.WRAP, w.dp(48)));
         }
         Button confirm = w.button(UiKit.LINK, positive, () -> {
-            dialog.dismiss();
-            if (yes != null) yes.run();
+            if (yes.getAsBoolean()) dialog.dismiss();
         });
-        confirm.setTextColor(cancellable ? pal.bad : pal.ink);
+        confirm.setTextColor(positiveColor);
         confirm.setPaintFlags(confirm.getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
         buttons.addView(confirm, w.params(Widgets.WRAP, w.dp(48)));
         box.addView(buttons);
         dialog.setContentView(box);
         dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         dialog.show();
         int width = Math.min(getResources().getDisplayMetrics().widthPixels - w.dp(40), w.dp(360));
         dialog.getWindow().setLayout(width, Widgets.WRAP);
@@ -976,7 +1002,7 @@ public final class MainActivity extends Activity {
         } else {
             runningSince = 0;
         }
-        if (online != total) {
+        if (!serviceUp[0]) {
             playerSynced = false;
         } else if (!playerSynced && !playerSyncing) {
             syncPlayers();
@@ -1056,7 +1082,84 @@ public final class MainActivity extends Activity {
                 PlayerAccounts.select(username);
                 ui.post(() -> record("Account: " + username));
             } catch (IOException error) {
-                ui.post(() -> reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage())));
+                ui.post(() -> {
+                    reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage()));
+                    syncPlayers();
+                });
+            }
+        });
+    }
+
+    private void showAddAccountDialog() {
+        EditText username = accountField(getString(R.string.account_username));
+        showDialog(getString(R.string.account_add_title), username, getString(R.string.account_add_action), () -> {
+            String name = username.getText().toString();
+            if (!PlayerAccounts.validName(name)) {
+                username.setError(getString(R.string.account_invalid_name));
+                return false;
+            }
+            addAccount(name.trim());
+            return true;
+        }, true, pal.ink);
+    }
+
+    private EditText accountField(String hint) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setHintTextColor(pal.sub);
+        field.setTextColor(pal.ink);
+        field.setTextSize(16);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(Widgets.MATCH, Widgets.WRAP);
+        params.topMargin = w.dp(12);
+        field.setLayoutParams(params);
+        return field;
+    }
+
+    private void addAccount(String username) {
+        updateExecutor.execute(() -> {
+            try {
+                PlayerAccounts.create(username);
+                ui.post(() -> {
+                    record("Account added: " + username);
+                    syncPlayers();
+                });
+            } catch (PlayerAccounts.Refused refused) {
+                ui.post(() -> {
+                    Toast.makeText(this, R.string.account_name_taken, Toast.LENGTH_SHORT).show();
+                    syncPlayers();
+                });
+            } catch (IOException error) {
+                ui.post(() -> {
+                    reportError("ACCOUNT_ADD", String.valueOf(error.getMessage()));
+                    syncPlayers();
+                });
+            }
+        });
+    }
+
+    private void confirmDeleteAccount(String username, String label) {
+        showDialog(getString(R.string.account_delete_title), getString(R.string.account_delete_body, label),
+            getString(R.string.un_delete), () -> deleteAccount(username), true);
+    }
+
+    private void deleteAccount(String username) {
+        updateExecutor.execute(() -> {
+            try {
+                PlayerAccounts.delete(username);
+                ui.post(() -> {
+                    record("Account deleted: " + username);
+                    syncPlayers();
+                });
+            } catch (PlayerAccounts.Refused refused) {
+                // Already gone, or chosen as the account in use meanwhile: the list shows the truth.
+                ui.post(this::syncPlayers);
+            } catch (IOException error) {
+                ui.post(() -> {
+                    reportError("ACCOUNT_DELETE", String.valueOf(error.getMessage()));
+                    syncPlayers();
+                });
             }
         });
     }

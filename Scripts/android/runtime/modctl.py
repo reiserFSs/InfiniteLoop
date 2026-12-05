@@ -21,8 +21,8 @@ STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix"
 BUNDLE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/bundles"
 SOURCE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/source"
 DETECTOR_SHARED = "/sdcard/Download/InfiniteLoop/moddetect-aarch64"
-PGR_RUNNING = "PGR_RUNNING"
 DETECTOR_EXECUTABLE = "/data/local/tmp/infinite-loop-moddetect"
+PGR_RUNNING = "PGR_RUNNING"
 
 
 def target_root(package_name: str) -> str:

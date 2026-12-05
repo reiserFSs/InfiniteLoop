@@ -14,11 +14,9 @@ namespace AscNet.SDKServer.Controllers
     public class AccountController : IRegisterable
     {
         private const string GateFallbackUsernameEnv = "ASCNET_GATE_FALLBACK_USERNAME";
-        // Set by the Android launcher's setup.sh for on-device runs. A reverse proxy in front of a hosted server also
-        // connects from loopback, so loopback alone must never unlock the account endpoints below.
+        // Set by the Android launcher's setup.sh for on-device runs: the Android gate then signs in as the account the
+        // launcher chose. A hosted server never sets it, so nothing there depends on which account was used last.
         private const string AndroidLocalModeEnv = "ASCNET_ANDROID_LOCAL_MODE";
-        // The account an Android gate login maps to; set from the launcher, so it lasts until the server stops.
-        private static volatile string? androidPlayUser;
         private const string AuthRateLimitPerMinEnv = "ASCNET_AUTH_RATE_LIMIT_PER_MIN";
         private const string RateLimitLoopbackEnv = "ASCNET_RATE_LIMIT_LOOPBACK";
         private const int DefaultAuthRateLimitPerMin = 20;
@@ -111,35 +109,9 @@ namespace AscNet.SDKServer.Controllers
                 app.MapGet($"/api/Login/Login-{gateRegion}", HandleGateLogin);
             foreach (string gateRegion in ClientRegions.AndroidGateRegions)
                 app.MapGet($"/api/Login/Login-{gateRegion}-android", HandleGateLogin);
-
-            // For the Android launcher on the same phone: plain text, the current account on the first line, then every account.
-            app.MapGet("/api/AscNet/android/players", (HttpContext ctx) =>
-            {
-                if (!AndroidLocalMode) return Results.NotFound();
-                if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                // The account in use first, then the rest the Android game used most recently first, then the others newest first;
-                // each as "username<TAB>uid<TAB>player name".
-                string current = AndroidCurrentUser() ?? Environment.GetEnvironmentVariable(GateFallbackUsernameEnv) ?? "";
-                IEnumerable<string> users = Account.AndroidListing()
-                    .OrderByDescending(x => x.AndroidLastUsed).ThenByDescending(x => x.Uid)
-                    .Select(x => $"{x.Username}\t{x.Uid}\t{PlayerNameOf(x.Uid)}");
-                return Results.Text(string.Join('\n', users.Prepend(current)) + "\n");
-            });
-            app.MapPost("/api/AscNet/android/player", (HttpContext ctx, [FromQuery] string username) =>
-            {
-                if (!AndroidLocalMode) return Results.NotFound();
-                if (!IsLoopback(ctx)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (Account.FromUsername(username) is null) return Results.NotFound();
-                androidPlayUser = username;
-                Account.FromUsername(username)?.MarkAndroidUsed();
-                return Results.Ok();
-            });
         }
 
         private static bool AndroidLocalMode => Environment.GetEnvironmentVariable(AndroidLocalModeEnv) == "1";
-
-        private static bool IsLoopback(HttpContext ctx) =>
-            ctx.Connection.RemoteIpAddress is { } address && System.Net.IPAddress.IsLoopback(address);
 
         // Engineering limit, not a retail protocol constant: the runner sends only username/password,
         // and AuthRequest adds only a token (generated as a 64-character hex string). 16 KiB leaves ample
@@ -293,20 +265,15 @@ namespace AscNet.SDKServer.Controllers
             return host;
         }
 
-        // The account the Android launcher chose, or else the one the game used last (kept in the database across restarts).
-        private static string? AndroidCurrentUser() => androidPlayUser ?? Account.AndroidLastUsedUsername();
-
-        private static string PlayerNameOf(long uid) =>
-            (Player.TryFromPlayerId(uid)?.PlayerData?.Name ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+        // The account the Android game signs in as: the one used or chosen last. The launcher picks one by writing the
+        // database directly, so this is read on every login and never cached.
+        private static string? AndroidCurrentUser() => Account.AndroidLastUsedUsername();
 
         private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
             Account? account = ResolveGateFallbackAccount(userId, androidGate);
             if (androidGate && AndroidLocalMode && account is not null)
-            {
-                androidPlayUser = account.Username;
                 account.MarkAndroidUsed();
-            }
             return account;
         }
 

@@ -74,7 +74,7 @@
     <string name="err_update_failed">サーバーの更新に失敗しました。通信状況を確認してもう一度お試しいただくか、ログを書き出してファイルを送ってください。</string>
     <string name="err_download">ダウンロードに失敗しました。通信状況を確認してもう一度お試しください。</string>
     <string name="err_relay">リレーを起動できませんでした。サーバーを停止してから起動し直してください。</string>
-    <string name="err_account">アカウントを切り替えられませんでした。サーバーが起動しているか確認してください。</string>
+    <string name="err_account">アカウントを切り替えられませんでした。データベースが起動しているか確認してください。</string>
     <string name="err_launch">ゲームを開けませんでした。</string>
     <string name="err_mod_shizuku">Shizukuが起動していません。Shizukuを開いて起動してから、もう一度MODを適用してください。</string>
     <string name="err_termux_disabled">Termuxが無効になっています。Androidの設定 → アプリ → Termux を開いて有効にしてから、もう一度お試しください。</string>
@@ -124,7 +124,17 @@
     <string name="set_uninstall">アンインストール</string>
     <string name="region">リージョン</string>
     <string name="player">プレイヤー</string>
-    <string name="acct_note">切り替えはサーバーの起動中に行えます。</string>
+    <string name="account_add">アカウントを追加</string>
+    <string name="account_add_title">アカウントを追加</string>
+    <string name="account_add_action">追加</string>
+    <string name="account_username">ユーザー名</string>
+    <string name="account_invalid_name">タブや改行を含まない名前を入力してください。</string>
+    <string name="account_delete_title">アカウントを削除</string>
+    <string name="account_delete_body">「%1$s」とそのゲームデータを削除します。元に戻せません。</string>
+    <string name="account_needs_server">サーバーを起動すると、アカウントを追加・削除できます。</string>
+    <string name="err_account_add">アカウントを追加できませんでした。データベースが応答していません。</string>
+    <string name="account_name_taken">その名前はすでに使われています。</string>
+    <string name="err_account_delete">アカウントを削除できませんでした。データベースが応答していません。</string>
     <string name="theme">テーマ</string>
     <string name="theme_system">端末に合わせる</string>
     <string name="theme_dark">ダーク</string>

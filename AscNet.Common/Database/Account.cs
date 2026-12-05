@@ -33,16 +33,10 @@ namespace AscNet.Common.Database
             return collection.AsQueryable().Select(x => x.Username).ToList();
         }
 
-        public static List<(string Username, long Uid, long AndroidLastUsed)> AndroidListing()
-        {
-            return collection.AsQueryable().Select(x => new { x.Username, x.Uid, x.AndroidLastUsed }).ToList()
-                .Select(x => (x.Username, x.Uid, x.AndroidLastUsed)).ToList();
-        }
-
         /// <summary>The account the Android game last signed in as (or the launcher last chose); null when none was.</summary>
         public static string? AndroidLastUsedUsername()
         {
-            return collection.AsQueryable().Where(x => x.AndroidLastUsed > 0).OrderByDescending(x => x.AndroidLastUsed)
+            return collection.AsQueryable().Where(x => x.AndroidLastUsed > 0).OrderByDescending(x => x.AndroidLastUsed).ThenByDescending(x => x.Uid)
                 .Select(x => x.Username).FirstOrDefault();
         }
 

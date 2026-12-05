@@ -74,7 +74,7 @@
     <string name="err_update_failed">服务器更新失败。请检查网络连接后再试一次,或导出日志并发送文件。</string>
     <string name="err_download">下载失败。请检查网络连接后再试一次。</string>
     <string name="err_relay">无法启动中继。请停止服务器后重新启动。</string>
-    <string name="err_account">无法切换账号。请确认服务器正在运行。</string>
+    <string name="err_account">无法切换账号。请确认数据库正在运行。</string>
     <string name="err_launch">无法打开游戏。</string>
     <string name="err_mod_shizuku">Shizuku 未运行。请打开 Shizuku 并启动后,再次应用 MOD。</string>
     <string name="err_termux_disabled">Termux 已被停用。请到 Android 设置 → 应用 → Termux 启用,然后再试一次。</string>
@@ -124,7 +124,17 @@
     <string name="set_uninstall">卸载</string>
     <string name="region">区域</string>
     <string name="player">玩家</string>
-    <string name="acct_note">服务器运行时才能切换。</string>
+    <string name="account_add">添加账号</string>
+    <string name="account_add_title">添加账号</string>
+    <string name="account_add_action">添加</string>
+    <string name="account_username">用户名</string>
+    <string name="account_invalid_name">请输入不含制表符或换行的名称。</string>
+    <string name="account_delete_title">删除账号</string>
+    <string name="account_delete_body">将删除“%1$s”及其游戏数据，此操作无法撤销。</string>
+    <string name="account_needs_server">启动服务器后即可添加或删除账号。</string>
+    <string name="err_account_add">无法添加账号。数据库没有响应。</string>
+    <string name="account_name_taken">该名称已被使用。</string>
+    <string name="err_account_delete">无法删除账号。数据库没有响应。</string>
     <string name="theme">主题</string>
     <string name="theme_system">跟随设备</string>
     <string name="theme_dark">深色</string>

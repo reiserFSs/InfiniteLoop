@@ -74,7 +74,7 @@
     <string name="err_update_failed">The server update failed. Check your connection, then try again, or tap Export Logs and send the file.</string>
     <string name="err_download">Download failed. Check your connection and try again.</string>
     <string name="err_relay">The relay could not be started. Stop and start the server, then try again.</string>
-    <string name="err_account">Could not switch the account. Make sure the server is running.</string>
+    <string name="err_account">Could not switch the account. Make sure the database is running.</string>
     <string name="err_launch">The game could not be opened.</string>
     <string name="err_mod_shizuku">Shizuku is not running. Open Shizuku, start it, then apply MODs again.</string>
     <string name="err_termux_disabled">Termux is disabled. Open Android Settings, then Apps, then Termux, and turn it on. Then try again.</string>
@@ -124,7 +124,17 @@
     <string name="set_uninstall">Uninstall</string>
     <string name="region">Region</string>
     <string name="player">Player</string>
-    <string name="acct_note">Switching works while the server is running.</string>
+    <string name="account_add">Add account</string>
+    <string name="account_add_title">Add account</string>
+    <string name="account_add_action">Add</string>
+    <string name="account_username">Username</string>
+    <string name="account_invalid_name">Enter a name with no tabs or line breaks.</string>
+    <string name="account_delete_title">Delete account</string>
+    <string name="account_delete_body">Delete \"%1$s\" and its game data? This cannot be undone.</string>
+    <string name="account_needs_server">Start the server to add or delete accounts.</string>
+    <string name="err_account_add">The account could not be added. The database is not responding.</string>
+    <string name="account_name_taken">That name is already taken.</string>
+    <string name="err_account_delete">The account could not be deleted. The database is not responding.</string>
     <string name="theme">Theme</string>
     <string name="theme_system">Follow device</string>
     <string name="theme_dark">Dark</string>

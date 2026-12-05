@@ -19,6 +19,8 @@ final class ErrorHints {
             case "APP_UPDATE": case "DEPENDENCY": return R.string.err_download;
             case "RELAY": case "RELAY_DISPATCH": return R.string.err_relay;
             case "ACCOUNT_SELECT": return R.string.err_account;
+            case "ACCOUNT_ADD": return R.string.err_account_add;
+            case "ACCOUNT_DELETE": return R.string.err_account_delete;
             case "LAUNCH": return R.string.err_launch;
             case "MOD_APPLY": return modApply(text);
             default: return 0;
