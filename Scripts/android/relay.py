@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
 from mitmproxy import http
@@ -34,6 +35,10 @@ def _config_request(request: http.Request) -> re.Match[str] | None:
     return CONFIG_PATH.fullmatch(request.path.split("?", 1)[0])
 
 
+def gate_base() -> str:
+    return os.environ.get("CRADLE_PUBLIC_SERVER", "").rstrip("/") or "http://127.0.0.1:8080"
+
+
 def region(request: http.Request) -> str | None:
     if _config_request(request) is None:
         return None
@@ -63,7 +68,7 @@ def response(flow: http.HTTPFlow) -> None:
         lines = flow.response.get_content(strict=True).decode("utf-8").splitlines(keepends=True)
     except UnicodeDecodeError:
         return
-    gate = f"http://127.0.0.1:8080/api/Login/Login-{name}-android"
+    gate = f"{gate_base()}/api/Login/Login-{name}-android"
     changed = False
     output: list[str] = []
     for line in lines:

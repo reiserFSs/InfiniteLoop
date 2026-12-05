@@ -133,6 +133,14 @@
     <string name="set_update">Update</string>
     <string name="set_version">Version</string>
     <string name="set_uninstall">Uninstall</string>
+    <string name="set_public">Public server</string>
+    <string name="public_off">Off</string>
+    <string name="public_enable">Connect to a public server</string>
+    <string name="public_note">Off by default. Only the relay starts; the local game server does not.</string>
+    <string name="public_address_hint">http://host:port</string>
+    <string name="public_relay_start">Start relay only</string>
+    <string name="public_relay_note">Stop the server with the server stop button.</string>
+    <string name="public_address_invalid">Enter the address as http://host:port.</string>
     <string name="region">Region</string>
     <string name="player">Player</string>
     <string name="account_add">Add account</string>

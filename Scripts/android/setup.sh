@@ -366,6 +366,38 @@ guest_start() {
     done
 }
 
+guest_relay_only() (
+    local target=$1 relay_pid
+    control=/mnt/infinite-loop-control
+    logs=/mnt/infinite-loop-logs
+    [[ -d $logs ]] || logs=$base
+    mkdir -p "$base"
+    exec 9>"$base/run.lock"
+    flock -n 9 || die 'Already running.'
+    [[ -f $app/relay.py && -x $app/.venv/bin/mitmdump ]] || die 'Run install first.'
+    if [[ -n $target ]]; then
+        [[ $target =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || die 'The public server address must look like http://host:port.'
+    fi
+    if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
+    listening 18084 && die 'Port 18084 is already in use.'
+    CRADLE_PUBLIC_SERVER=$target "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
+        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 8>&- 9>&- > "$logs/relay.log" 2>&1 &
+    relay_pid=$!
+    for _ in {1..20}; do
+        if listening 18084; then break; fi
+        process_alive "$relay_pid" || service_exited Relay "$relay_pid"
+        sleep 1
+    done
+    listening 18084 || die "Relay did not start. See $logs/relay.log."
+    phase 'Relay online'
+    while [[ ! -e $control/stop ]]; do
+        process_alive "$relay_pid" || service_exited Relay "$relay_pid"
+        sleep .5
+    done
+    kill "$relay_pid" 2>/dev/null || true
+    wait "$relay_pid" 2>/dev/null || true
+)
+
 if [[ ${1:-} == --guest ]]; then
     shift
     base="$HOME/.local/share/infinite-loop"
@@ -374,6 +406,7 @@ if [[ ${1:-} == --guest ]]; then
         install) shift; guest_install "$@" ;;
         packages) install_guest_packages ;;
         start) guest_start ;;
+        relay-only) guest_relay_only "${2:-}" ;;
         *) die 'Unknown container command.' ;;
     esac
     exit
@@ -397,7 +430,7 @@ esac
 
 if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
     case ${1:-} in
-        install|start|client-log|mod-probe|mod-install|mod-remove|mod-apply)
+        install|start|relay-only|client-log|mod-probe|mod-install|mod-remove|mod-apply)
             log_name=$1
             [[ $log_name != start ]] || log_name=start-cradle
             share=/sdcard/Download/InfiniteLoop
@@ -533,6 +566,14 @@ case ${1:-} in
         proot-distro login "$distro" --bind "$control:/mnt/infinite-loop-control" \
             --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
             -- /bin/bash -s -- --guest start < "$0" 8>&-
+        ;;
+    relay-only)
+        [[ $# -le 2 ]] || die 'Usage: bash setup.sh relay-only [http://host:port]'
+        command -v proot-distro >/dev/null || die 'Run install first.'
+        mkdir -p "$control" /sdcard/Download/InfiniteLoop
+        proot-distro login "$distro" --bind "$control:/mnt/infinite-loop-control" \
+            --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
+            -- /bin/bash -s -- --guest relay-only "${2:-}" < "$0" 8>&-
         ;;
     stop)
         [[ -d $control ]] || die 'Run install first.'

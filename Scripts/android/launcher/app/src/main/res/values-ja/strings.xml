@@ -124,6 +124,14 @@
     <string name="set_update">更新</string>
     <string name="set_version">バージョン</string>
     <string name="set_uninstall">アンインストール</string>
+    <string name="set_public">公開サーバー</string>
+    <string name="public_off">オフ</string>
+    <string name="public_enable">公開サーバーに接続</string>
+    <string name="public_note">初期設定はオフです。オンにするとリレーだけを起動し、ローカルのゲームサーバーは起動しません。</string>
+    <string name="public_address_hint">http://host:port</string>
+    <string name="public_relay_start">リレーだけ起動</string>
+    <string name="public_relay_note">停止はサーバーの停止ボタンで行います。</string>
+    <string name="public_address_invalid">アドレスは http://host:port の形式で入力してください。</string>
     <string name="region">リージョン</string>
     <string name="player">プレイヤー</string>
     <string name="account_add">アカウントを追加</string>

@@ -53,7 +53,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private enum Screen { MAIN, SETTINGS, ACCOUNT, REGION, DISPLAY, LANGUAGE, MOD, DIAG, EXPORT, UNINSTALL }
+    private enum Screen { MAIN, SETTINGS, ACCOUNT, REGION, DISPLAY, LANGUAGE, MOD, PUBLIC, DIAG, EXPORT, UNINSTALL }
 
     private static final int VPN_REQUEST = 10;
     private static final int TERMUX_PERMISSION_REQUEST = 11;
@@ -359,6 +359,7 @@ public final class MainActivity extends Activity {
             case DISPLAY: renderDisplay(); break;
             case LANGUAGE: renderLanguage(); break;
             case MOD: renderMod(); break;
+            case PUBLIC: renderPublicServer(); break;
             case DIAG: renderDiagnostics(); break;
             case EXPORT: renderExport(); break;
             case UNINSTALL: renderUninstall(); break;
@@ -707,6 +708,10 @@ public final class MainActivity extends Activity {
         if (mods.getBoolean("lua", false)) enabled.add(getString(R.string.lua_mods));
         content.addView(w.row(getString(R.string.set_mod), enabled.isEmpty() ? "–" : String.join(" · ", enabled), pal.sub, w.chevronBox(), () -> go(Screen.MOD)));
         content.addView(w.divider());
+        SharedPreferences publicServer = getSharedPreferences("public-server", MODE_PRIVATE);
+        String publicSub = publicServer.getBoolean("enabled", false) ? publicServer.getString("address", "") : getString(R.string.public_off);
+        content.addView(w.row(getString(R.string.set_public), publicSub, pal.sub, w.chevronBox(), () -> go(Screen.PUBLIC)));
+        content.addView(w.divider());
         content.addView(w.row(getString(R.string.diagnostics), null, pal.sub, w.chevronBox(), () -> go(Screen.DIAG)));
         content.addView(w.divider());
         String updateSub = updateChecking ? getString(R.string.progress_check)
@@ -866,6 +871,68 @@ public final class MainActivity extends Activity {
         body.addView(apply);
         body.addView(w.paragraph(getString(shizuku ? R.string.mod_note : R.string.mod_need_shizuku), pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 4, 0));
         content.addView(body);
+    }
+
+    private void renderPublicServer() {
+        addSubScreenBar(getString(R.string.set_public));
+        SharedPreferences prefs = getSharedPreferences("public-server", MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean("enabled", false);
+        content.addView(w.divider());
+        content.addView(w.toggleRow(getString(R.string.public_enable), getString(R.string.public_note), enabled, checked -> {
+            prefs.edit().putBoolean("enabled", checked).apply();
+            render();
+        }));
+        content.addView(w.divider());
+        LinearLayout body = padded(18);
+        EditText address = accountField(getString(R.string.public_address_hint));
+        address.setText(prefs.getString("address", ""));
+        address.setEnabled(enabled);
+        body.addView(address);
+        if (errorText != null) body.addView(w.paragraph(errorText, pal.bad), w.params(Widgets.MATCH, Widgets.WRAP, 0, 12));
+        Button start = w.wide(UiKit.PRIMARY, getString(R.string.public_relay_start), () -> {
+            String value = address.getText().toString().trim();
+            if (!value.matches("https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?")) {
+                errorText = getString(R.string.public_address_invalid);
+                render();
+                return;
+            }
+            errorText = null;
+            prefs.edit().putString("address", value).apply();
+            runTermuxRelay(value);
+        });
+        start.setEnabled(enabled && startDeadline == 0 && updatePhase == 0);
+        body.addView(start);
+        body.addView(w.paragraph(getString(R.string.public_relay_note), pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 4, 0));
+        content.addView(body);
+    }
+
+    private void runTermuxRelay(String target) {
+        if (startDeadline != 0 || accountDeleting) return;
+        if (!termuxReadyForCommand()) return;
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            reportError("TERMUX_PERMISSION", "Allow Termux to run commands, then try again.");
+            return;
+        }
+        Intent command = new Intent("com.termux.RUN_COMMAND");
+        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
+        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
+        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {SETUP_PATH, "relay-only", target});
+        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
+        command.putExtra("com.termux.RUN_COMMAND_LABEL", "Infinite Loop");
+        command.putExtra("com.termux.RUN_COMMAND_DESCRIPTION", "Starts the relay for a public server.");
+        try {
+            if (startForegroundService(command) == null) {
+                reportError("TERMUX_SERVICE", "Termux service not found");
+                return;
+            }
+            errorText = null;
+            record("Relay-only start requested");
+            render();
+        } catch (SecurityException exception) {
+            reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
+        } catch (IllegalStateException exception) {
+            reportError("TERMUX_START_BLOCKED", exception.getClass().getSimpleName());
+        }
     }
 
     private void renderDiagnostics() {

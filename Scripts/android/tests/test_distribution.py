@@ -207,7 +207,7 @@ fi
         self.assertIn('Relay:$relay_pid:18084', setup)
         self.assertIn('AscNet:$game_pid:8080', setup)
         self.assertIn('$name exited unexpectedly (exit $code)', setup)
-        self.assertIn('install|start|client-log|mod-probe|mod-install|mod-remove|mod-apply)', setup)
+        self.assertIn('install|start|relay-only|client-log|mod-probe|mod-install|mod-remove|mod-apply)', setup)
         self.assertIn('rm -f -- "$work_log" "$share/$log_name.log"', setup)
         self.assertIn('| tee "$work_log"', setup)
         self.assertIn('cp -f -- "$work_log" "$share/$1" 2>/dev/null || true', setup)
