@@ -30,6 +30,8 @@ import org.json.JSONObject;
  */
 final class AppUpdater {
     private static final int MAX_LIST_BYTES = 1 << 20;
+    private static final int RELEASES_PER_PAGE = 30;
+    private static final int MAX_RELEASE_PAGES = 5;
     private static final int MAX_SUMS_BYTES = 1 << 16;
     private static final long MAX_APK_BYTES = 64L << 20;
     private static final int MAX_REDIRECTS = 5;
@@ -40,8 +42,14 @@ final class AppUpdater {
     /** The tag of a newer release of {@code repository}, or null when the installed version is current. */
     static String check(String repository, String currentVersion) throws IOException, JSONException {
         if (!UpdateChecker.validRepository(repository)) throw new IOException("Invalid update repository");
-        String body = new String(read("https://api.github.com/repos/" + repository + "/releases?per_page=30", MAX_LIST_BYTES), StandardCharsets.UTF_8);
-        return UpdateChecker.newest(repository, currentVersion, parse(body));
+        List<UpdateChecker.ReleaseInfo> releases = new ArrayList<>();
+        for (int page = 1; page <= MAX_RELEASE_PAGES; page++) {
+            String url = "https://api.github.com/repos/" + repository + "/releases?per_page=" + RELEASES_PER_PAGE + "&page=" + page;
+            List<UpdateChecker.ReleaseInfo> found = parse(new String(read(url, MAX_LIST_BYTES), StandardCharsets.UTF_8));
+            releases.addAll(found);
+            if (found.size() < RELEASES_PER_PAGE) break;
+        }
+        return UpdateChecker.newest(repository, currentVersion, releases);
     }
 
     private static List<UpdateChecker.ReleaseInfo> parse(String json) throws JSONException {
@@ -115,8 +123,14 @@ final class AppUpdater {
     static File downloadDependency(Context context, Dependencies.Kind kind, Progress progress) throws IOException {
         List<UpdateChecker.ReleaseInfo> releases;
         try {
-            releases = parse(new String(read("https://api.github.com/repos/" + kind.repository + "/releases?per_page=10", MAX_LIST_BYTES),
-                StandardCharsets.UTF_8));
+            releases = new ArrayList<>();
+            for (int page = 1; page <= MAX_RELEASE_PAGES; page++) {
+                String url = "https://api.github.com/repos/" + kind.repository + "/releases?per_page=" + RELEASES_PER_PAGE + "&page=" + page;
+                List<UpdateChecker.ReleaseInfo> found = parse(new String(read(url, MAX_LIST_BYTES), StandardCharsets.UTF_8));
+                releases.addAll(found);
+                if (found.size() < RELEASES_PER_PAGE) break;
+                if (Dependencies.pick(kind, releases) != null) break;
+            }
         } catch (JSONException exception) {
             throw new IOException(exception);
         }

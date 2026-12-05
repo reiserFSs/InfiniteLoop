@@ -57,6 +57,17 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
     def test_the_updater_points_at_the_repository_that_publishes(self):
         self.assertEqual("${{ github.repository }}", self.workflow["env"]["ORG_GRADLE_PROJECT_updateRepository"])
 
+    def test_release_job_runs_java_and_python_tests_before_packaging(self):
+        steps = self.workflow["jobs"]["release"]["steps"]
+        names = [step.get("name", "") for step in steps]
+        self.assertLess(names.index("Run Android Java tests"), names.index("Build, sign and package"))
+        self.assertLess(names.index("Run Android Python tests"), names.index("Build, sign and package"))
+
+    def test_packaging_uses_the_pinned_gradle_distribution(self):
+        gradle = (ROOT / "Scripts/android/gradle.ps1").read_text(encoding="utf-8")
+        self.assertIn("$version = '8.10.2'", gradle)
+        self.assertRegex(gradle, r"\$expectedHash = '[0-9a-f]{64}'")
+
 
 if __name__ == "__main__":
     unittest.main()

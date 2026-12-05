@@ -152,6 +152,22 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Android Java tests
+        shell: pwsh
+        run: ./Scripts/android/gradle.ps1 -p ./Scripts/android/launcher :app:testDebugUnitTest --console=plain --no-daemon
+
+      - name: Run Android Python tests
+        shell: pwsh
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pip install PyYAML==6.0.2
+          python -m unittest discover -s Scripts/android/tests
+
       - name: Build, sign and package
         shell: pwsh
         env:

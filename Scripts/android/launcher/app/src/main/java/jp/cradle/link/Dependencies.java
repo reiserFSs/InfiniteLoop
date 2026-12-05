@@ -1,6 +1,7 @@
 package jp.cradle.link;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -9,6 +10,7 @@ import java.util.regex.Pattern;
  * whatever is downloaded is checked again before installing.
  */
 final class Dependencies {
+    private static final long MINIMUM_FREE_BYTES = 512L << 20;
     enum Kind {
         /** Runs the server. Only the arm64 GitHub build: the launcher itself needs an ARM64 phone. */
         // The stable release publishes "<sha256>  <apk name>" lines in termux-app_<tag>+github-debug_sha256sums. Pre-releases
@@ -43,6 +45,19 @@ final class Dependencies {
     }
 
     private Dependencies() { }
+
+    static String deviceIssue(String[] supportedAbis, long availableBytes, Kind kind) {
+        if (kind == Kind.TERMUX) {
+            boolean arm64 = false;
+            for (String abi : supportedAbis) if ("arm64-v8a".equalsIgnoreCase(abi)) arm64 = true;
+            if (!arm64) return "Termux requires an ARM64 (arm64-v8a) device. This phone's supported ABIs: " + String.join(", ", supportedAbis);
+        }
+        if (availableBytes < MINIMUM_FREE_BYTES) {
+            return String.format(Locale.ROOT, "At least 512 MB of free storage is required before downloading %s; available: %d MB.",
+                kind.title, availableBytes / (1 << 20));
+        }
+        return null;
+    }
 
     static final class Download {
         final UpdateChecker.Asset apk;

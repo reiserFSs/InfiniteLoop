@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string] $OutputDirectory, [string] $Gradle = 'gradle')
+param([Parameter(Mandatory)][string] $OutputDirectory)
 $ErrorActionPreference = 'Stop'
 
 $signingNames = @('ASCNET_KEYSTORE', 'ASCNET_KEYSTORE_PASSWORD', 'ASCNET_KEY_ALIAS', 'ASCNET_KEY_PASSWORD')
@@ -52,7 +52,7 @@ Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'build', '--
 Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'build', '--out', (Join-Path $runtimeSource 'debs'))
 
 $launcher = Join-Path $PSScriptRoot 'launcher'
-Invoke-Checked $Gradle @('-p', $launcher, ':app:assembleRelease', '--console=plain', '--no-daemon')
+Invoke-Checked (Join-Path $PSScriptRoot 'gradle.ps1') @('-p', $launcher, ':app:assembleRelease', '--console=plain', '--no-daemon')
 Copy-Item -LiteralPath (Join-Path $launcher 'app/build/outputs/apk/release/app-release.apk') -Destination (Join-Path $package 'Infinite-Loop.apk')
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
 $signer = Get-ChildItem -LiteralPath (Join-Path $sdk 'build-tools') -Directory | Sort-Object { [version]($_.Name -replace '-.*$','') } -Descending | ForEach-Object { Join-Path $_.FullName 'apksigner.bat' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1

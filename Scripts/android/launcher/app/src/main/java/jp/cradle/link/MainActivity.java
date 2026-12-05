@@ -1479,6 +1479,11 @@ public final class MainActivity extends Activity {
 
     private void installDependency(Dependencies.Kind kind) {
         if (dependencyBusy) return;
+        String deviceIssue = Dependencies.deviceIssue(android.os.Build.SUPPORTED_ABIS, getCacheDir().getUsableSpace(), kind);
+        if (deviceIssue != null) {
+            Toast.makeText(this, deviceIssue, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!getPackageManager().canRequestPackageInstalls()) {
             Toast.makeText(this, R.string.allow_install, Toast.LENGTH_LONG).show();
             startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
