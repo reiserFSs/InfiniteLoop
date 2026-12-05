@@ -241,6 +241,13 @@ public final class MainActivity extends Activity {
             startDeadline = savedInstanceState.getLong("startDeadline");
             stopping = savedInstanceState.getBoolean("stopping");
             updatePhase = savedInstanceState.getInt("updatePhase");
+            if (updatePhase == 3) {
+                // The activity was recreated mid-update (rotation, theme or language change, the system reclaiming it):
+                // the poll that reads the update's progress belonged to the old instance, so start it again.
+                updateStartedAt = SystemClock.elapsedRealtime() - savedInstanceState.getLong("updateElapsed");
+                updateDetail = getString(R.string.updating_runtime_to, currentVersion());
+                ui.postDelayed(updateProgressPoll, 500);
+            }
             screen = Screen.values()[savedInstanceState.getInt("screen", 0)];
             int[] stack = savedInstanceState.getIntArray("stack");
             if (stack != null) for (int value : stack) backStack.addLast(Screen.values()[value]);
@@ -2170,6 +2177,7 @@ public final class MainActivity extends Activity {
         outState.putLong("startDeadline", startDeadline);
         outState.putBoolean("stopping", stopping);
         outState.putInt("updatePhase", updatePhase);
+        if (updatePhase == 3) outState.putLong("updateElapsed", SystemClock.elapsedRealtime() - updateStartedAt);
         outState.putInt("screen", screen.ordinal());
         int[] stack = new int[backStack.size()];
         int position = 0;
