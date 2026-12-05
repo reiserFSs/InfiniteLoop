@@ -1597,7 +1597,7 @@ public final class MainActivity extends Activity {
     }
 
     private void requestRuntimeUpdate() {
-        if (updatePhase != 0 || startDeadline != 0) return;
+        if (updatePhase != 0 || startDeadline != 0 || unBusy != 0) return;
         if (!termuxReadyForCommand()) return;
         if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {TERMUX_RUN_PERMISSION}, TERMUX_UPDATE_PERMISSION_REQUEST);
@@ -1807,8 +1807,20 @@ public final class MainActivity extends Activity {
     }
 
     private void deleteServerData() {
+        if (updatePhase != 0 || unBusy != 0) return;
         errorText = null;
-        String script = "proot-distro remove infinite-loop >/dev/null 2>&1; rm -rf \"$HOME/.local/share/infinite-loop\" \"$HOME/.cache/infinite-loop-logs\"";
+        String script = "command -v flock >/dev/null || pkg install -y util-linux || exit $?; "
+            + "mkdir -p -- \"$HOME/.cache\" && exec 8>\"$HOME/.cache/infinite-loop-runtime.lock\" || exit $?; "
+            + "flock -n 8 || { echo 'Another runtime operation is active.' >&2; exit 1; }; "
+            + "root=\"${TERMUX__PREFIX:-${PREFIX:?}}/var/lib/proot-distro\"; "
+            + "legacy=\"$root/installed-rootfs/infinite-loop\"; container=\"$root/containers/infinite-loop\"; "
+            + "data=\"$HOME/.local/share/infinite-loop\"; logs=\"$HOME/.cache/infinite-loop-logs\"; "
+            + "absent() { [[ ! -e $1 && ! -L $1 ]]; }; "
+            + "if ! absent \"$legacy\" || ! absent \"$container\"; then proot-distro remove infinite-loop || exit $?; fi; "
+            + "absent \"$legacy\" && absent \"$container\" || { echo 'Container data still exists.' >&2; exit 1; }; "
+            + "rm -rf -- \"$data\" \"$logs\" || exit $?; "
+            + "absent \"$data\" && absent \"$logs\" || { echo 'Local data still exists.' >&2; exit 1; }; "
+            + "printf '%s\\n' server-data-absent";
         if (termuxScript(script, 3)) {
             unBusy = 3;
             record("Server data deletion requested");
@@ -1895,7 +1907,8 @@ public final class MainActivity extends Activity {
             Bundle result = intent.getBundleExtra("result");
             int step = intent.getIntExtra("step", 0);
             boolean success = result != null && result.getInt("exitCode", -1) == 0
-                && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
+                && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK
+                && (step != 3 || lastLines(result.getString("stdout", "").trim(), 1).equals("server-data-absent"));
             unBusy = 0;
             if (success) {
                 if (step == 3) {

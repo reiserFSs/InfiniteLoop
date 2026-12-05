@@ -9,8 +9,16 @@ repo=${1:-} tag=${2:-}
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $repo != *..* && $repo != ./* && $repo != */. ]] || die 'Invalid update repository.'
 [[ $tag =~ ^android-v[0-9]{1,6}(\.[0-9]{1,6}){0,3}$ ]] || die 'Invalid update release.'
 command -v curl >/dev/null || die 'curl is required.'
+command -v flock >/dev/null || pkg install -y util-linux
+command -v timeout >/dev/null || pkg install -y coreutils
+cache=${HOME:?}/.cache
+mkdir -p "$cache"
+exec 8>"$cache/infinite-loop-runtime.lock"
+flock -w 10 8 || die 'Another runtime operation is active.'
 # The launcher reads this file to show the update's progress; it is removed when the update ends.
 progress=/sdcard/Download/InfiniteLoop/update-progress.txt
+work=$(mktemp -d "$cache/infinite-loop-update.XXXXXXXX")
+trap 'rm -rf -- "$work"; rm -f -- "$progress" 2>/dev/null || true' EXIT
 note() { { mkdir -p "${progress%/*}" && printf '%s\n' "$1" > "$progress"; } 2>/dev/null || true; }
 # A half-upgraded Termux can leave curl unable to start ("CANNOT LINK EXECUTABLE ... libcurl.so"): upgrade its packages once.
 if ! curl --version >/dev/null 2>&1; then
@@ -34,13 +42,10 @@ sha256() {
 
 archive=Infinite-Loop-Android.zip
 base=https://github.com/$repo/releases/download/$tag
-work=${HOME:?}/.cache/infinite-loop-update
-rm -rf -- "$work"
-mkdir -p "$work"
-trap 'rm -rf -- "$work"; rm -f -- "$progress" 2>/dev/null || true' EXIT
-
 fetch() {
-    curl --proto '=https' --proto-redir '=https' --max-redirs 5 --retry 3 --retry-all-errors -fsSL -o "$2" "$base/$1"
+    timeout -k 5 900 curl --proto '=https' --proto-redir '=https' --max-redirs 5 \
+        --connect-timeout 15 --speed-limit 1024 --speed-time 45 --max-time 900 \
+        --retry 3 --retry-all-errors --retry-max-time 900 -fsSL -o "$2" "$base/$1"
 }
 
 note 'Checking release'
@@ -48,7 +53,7 @@ fetch SHA256SUMS "$work/SHA256SUMS"
 # pack.ps1 writes SHA256SUMS on Windows with CRLF line ends: drop the CR or no file name would match.
 expected=$(tr -d '\r' < "$work/SHA256SUMS" | awk -v name="$archive" '$2 == name && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }')
 [[ -n $expected ]] || die "Release has no checksum for $archive."
-total=$(curl --proto '=https' --proto-redir '=https' --max-redirs 5 -fsSLI "$base/$archive" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }') || total=0
+total=$(curl --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 15 --max-time 30 -fsSLI "$base/$archive" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }') || total=0
 note 'Downloading 0%'
 fetch "$archive" "$work/$archive" &
 download=$!

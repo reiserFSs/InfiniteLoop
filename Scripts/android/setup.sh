@@ -11,8 +11,8 @@ listening() { timeout 1 bash -c ': </dev/tcp/127.0.0.1/$1' _ "$1" 2>/dev/null; }
 process_alive() {
     local state
     kill -0 "$1" 2>/dev/null || return 1
-    state=$(ps -o stat= -p "$1" 2>/dev/null | awk '{print $1}')
-    [[ -n $state && $state != Z* ]]
+    state=$(ps -o stat= -p "$1" 2>/dev/null | awk '{print $1}') || return 0
+    [[ $state != Z* ]]
 }
 service_exited() {
     local name=$1 pid=$2 code=0
@@ -103,53 +103,98 @@ verify_runtime() {
 
 # The .NET runtime, Python with venv and MongoDB's libraries come from the release (runtime/debs, bound at /mnt/guest-debs),
 # installed through a local apt repository: apt never talks to the network, so nothing depends on the guest's DNS.
-install_guest_packages() {
-    local repo=/mnt/guest-debs state=/tmp/infinite-loop-apt
-    local -a roots
-    [[ -s $repo/Packages && -s $repo/install-roots.txt ]] || die 'The offline package set is missing from the release.'
+install_guest_packages() (
+    local repo=/mnt/guest-debs state rows name version file installed verification
+    local -a roots repairs=()
+    [[ -s $repo/Packages && -s $repo/install-roots.txt && -s $repo/MANIFEST.json ]] \
+        || die 'The offline package set is missing from the release.'
+    state=$(mktemp -d)
+    trap 'rm -rf -- "$state"' EXIT
     mkdir -p "$state/lists/partial"
     printf 'deb [trusted=yes] file:%s ./\n' "$repo" > "$state/sources.list"
     local -a apt=(-o Dir::Etc::sourcelist="$state/sources.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$state/lists"
         -o Acquire::AllowInsecureRepositories=true -o Acquire::Languages=none -o APT::Sandbox::User=root -o Acquire::Retries=0)
-    apt-get "${apt[@]}" update
-    read -r -a roots < "$repo/install-roots.txt"
-    DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --no-install-recommends "${roots[@]}"
-    rm -rf -- "$state"
-}
+    if ! python3 -c 'import hashlib, json' 2>/dev/null; then
+        phase 'Installing system packages' running
+        apt-get "${apt[@]}" update
+        read -r -a roots < "$repo/install-roots.txt"
+        DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --reinstall --no-install-recommends "${roots[@]}"
+    fi
+    rows=$(python3 - "$repo" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
 
-guest_install() {
+repo = Path(sys.argv[1])
+manifest = json.loads((repo / "MANIFEST.json").read_text())
+for package in manifest["packages"]:
+    filename = package["file"]
+    if Path(filename).name != filename:
+        raise SystemExit(f"Invalid package filename: {filename}")
+    with (repo / filename).open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != package["sha256"]:
+            raise SystemExit(f"Package does not match the release manifest: {filename}")
+    print(package["name"], package["version"], filename, sep="\t")
+PY
+    )
+    [[ -n $rows ]] || die 'The release manifest contains no system packages.'
+    while IFS=$'\t' read -r name version file; do
+        installed=$(dpkg-query -W -f='${Status} ${Version}' "$name" 2>/dev/null) || installed=
+        if [[ $installed != "install ok installed $version" ]] \
+            || ! verification=$(dpkg --verify "$name") \
+            || [[ -n $(awk '$2 != "c"' <<< "$verification") ]]; then
+            repairs+=("$repo/$file")
+        fi
+    done <<< "$rows"
+    if (( ${#repairs[@]} )); then
+        phase 'Installing system packages' running
+        apt-get "${apt[@]}" update
+        DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --reinstall --no-install-recommends "${repairs[@]}"
+        while IFS=$'\t' read -r name version file; do
+            [[ $(dpkg-query -W -f='${Status} ${Version}' "$name") == "install ok installed $version" ]] \
+                || die "Package was not installed at the release version: $name"
+        done <<< "$rows"
+    else
+        phase 'System packages already installed' running
+    fi
+)
+
+guest_install() (
     local payload=$1 stage= new_venv= replaced_app=
     mkdir -p "$base"
-    # An update finds these already installed and skips the step.
-    if dpkg -s aspnetcore-runtime-8.0 python3 python3-venv >/dev/null 2>&1 && [[ -x $app/mongo/usr/bin/mongod ]]; then
-        phase 'System packages already installed' running
-    else
-        phase 'Installing system packages' running
-        install_guest_packages
-    fi
+    exec 9>"$base/run.lock"
+    flock -n 9 || die 'The server is running or being installed.'
+    install_guest_packages
     stage=$(mktemp -d "$base/.setup.XXXXXXXX")
     cleanup_guest_install() {
         local code=$?
         set +e
-        [[ -z $new_venv ]] || rm -rf -- "$new_venv"
-        if [[ -n $replaced_app && -e $replaced_app && ! -e $app ]]; then
-            mv -T "$replaced_app" "$app"
+        if [[ -n $replaced_app && ( -e $replaced_app || -L $replaced_app ) && ! -e $app && ! -L $app ]]; then
+            if mv -T -- "$replaced_app" "$app"; then
+                phase 'Runtime rolled back'
+            else
+                printf 'Could not restore previous runtime; it remains at %s\n' "$replaced_app" >&2
+            fi
+        fi
+        if [[ -n $new_venv && ! $app/.venv -ef $new_venv ]]; then
+            rm -rf -- "$new_venv"
         fi
         [[ -z $stage ]] || rm -rf -- "$stage"
-        return "$code"
+        exit "$code"
     }
     trap cleanup_guest_install EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
 
-    if [[ -x $app/mongo/usr/bin/mongod ]]; then
-        cp -a "$app/mongo" "$stage/mongo"
-    else
-        local -a packages=(/mnt/guest-debs/mongodb-org-server_*_arm64.deb)
-        local deb=${packages[0]} expected
-        [[ -f $deb ]] || die 'MongoDB package is missing from the release.'
-        expected=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["mongodb"]["sha256"])' /mnt/guest-debs/MANIFEST.json)
-        [[ $(sha256sum "$deb" | cut -d' ' -f1) == "$expected" ]] || die 'MongoDB package does not match the release manifest.'
-        dpkg-deb -x "$deb" "$stage/mongo"
-    fi
+    local mongo deb expected version
+    mongo=$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1]))["mongodb"]; print(p["file"], p["sha256"], p["version"], sep="\t")' /mnt/guest-debs/MANIFEST.json)
+    IFS=$'\t' read -r deb expected version <<< "$mongo"
+    [[ $deb == mongodb-org-server_*_arm64.deb && $deb != */* ]] || die 'Invalid MongoDB package filename.'
+    deb=/mnt/guest-debs/$deb
+    [[ -f $deb ]] || die 'MongoDB package is missing from the release.'
+    [[ $(sha256sum < "$deb" | cut -d' ' -f1) == "$expected" && $(dpkg-deb -f "$deb" Version) == "$version" ]] \
+        || die 'MongoDB package does not match the release manifest.'
+    dpkg-deb -x "$deb" "$stage/mongo"
     mkdir "$stage/server"
     tar -xzf "$payload" --no-same-owner -C "$stage/server"
     [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table ]] \
@@ -184,12 +229,12 @@ guest_install() {
         mv -T "$app" "$replaced_app"
     fi
     mv -T "$stage/server" "$app"
+    new_venv=
     [[ -z $replaced_app ]] || rm -rf -- "$replaced_app"
     replaced_app=
-    new_venv=
     cleanup_runtime_venvs "$app/.venv"
     phase 'Setup complete'
-}
+)
 
 enable_client_debug() {
     "$app/.venv/bin/python" - "$1" <<'PY'
@@ -203,16 +248,40 @@ with open(path, 'w', encoding='utf-8', newline='\n') as target:
 PY
 }
 
+wait_until_stopped() {
+    local pid=$1 deadline=$((SECONDS + $2))
+    while process_alive "$pid"; do
+        (( SECONDS < deadline )) || return 1
+        sleep .2
+    done
+    wait "$pid" || true
+}
+
+stop_child() {
+    local name=$1 pid=$2
+    [[ -n $pid ]] || return 0
+    if process_alive "$pid"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        if ! wait_until_stopped "$pid" 5; then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait_until_stopped "$pid" 2 || printf 'Could not stop %s (PID %s)\n' "$name" "$pid" >&2
+        fi
+    else
+        wait "$pid" || true
+    fi
+}
+
 guest_start() {
     control=/mnt/infinite-loop-control
     logs=/mnt/infinite-loop-logs
     [[ -d $logs ]] || logs=$base
+    mkdir -p "$base"
+    exec 9>"$base/run.lock"
+    flock -n 9 || die 'Already running.'
     [[ -f $app/AscNet.dll ]] || die 'Run install first.'
     verify_runtime "$app"
     # The one database folder: install and update never create, move or delete it, so a reinstall keeps the data.
     mkdir -p "$base/db"
-    exec 9>"$base/run.lock"
-    flock -n 9 || die 'Already running.'
     if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
     for port in 27017 8080 2335 18084; do
         if listening "$port"; then die "Port $port is already in use."; fi
@@ -225,22 +294,18 @@ guest_start() {
     cleanup() {
         local result=$?
         trap - EXIT INT TERM HUP
-        if [[ -n $game_pid ]] && kill -0 "$game_pid" 2>/dev/null; then
-            printf 'shutdown\n' >&3
-            wait "$game_pid" || true
+        trap '' INT TERM HUP
+        if [[ -n $game_pid ]] && process_alive "$game_pid"; then
+            timeout 1 bash -c 'printf "shutdown\n"' >&3 || true
+            wait_until_stopped "$game_pid" 5 || true
         fi
-        if [[ -n $db_pid ]]; then
-            kill -TERM "$db_pid" 2>/dev/null || true
-            wait "$db_pid" || true
-        fi
-        if [[ -n $relay_pid ]]; then
-            kill -TERM "$relay_pid" 2>/dev/null || true
-            wait "$relay_pid" || true
-        fi
+        stop_child AscNet "$game_pid"
+        stop_child MongoDB "$db_pid"
+        stop_child Relay "$relay_pid"
         exec 3>&-
-        unlink "$fifo/commands"
-        rmdir "$fifo"
-        if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
+        rm -f -- "$fifo/commands" "$control/stop" || true
+        rmdir "$fifo" || true
+        exit "$result"
     }
     trap cleanup EXIT
     trap 'exit 0' INT TERM HUP
@@ -311,6 +376,18 @@ fi
 distro=infinite-loop
 termux_dir="$HOME/.local/share/infinite-loop"
 control="$termux_dir/control"
+
+case ${1:-} in
+    install|start)
+        command -v flock >/dev/null || pkg install -y util-linux
+        lock="$HOME/.cache/infinite-loop-runtime.lock"
+        mkdir -p -- "${lock%/*}"
+        if [[ ! /proc/$$/fd/8 -ef $lock ]]; then
+            exec 8>"$lock"
+        fi
+        flock -n 8 || die 'Another runtime operation is active.'
+        ;;
+esac
 
 if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
     case ${1:-} in

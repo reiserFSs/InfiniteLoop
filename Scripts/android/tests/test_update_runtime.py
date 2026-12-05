@@ -24,7 +24,7 @@ while [[ $# -gt 0 ]]; do
         --version) [[ -z ${FAKE_CURL_BROKEN:-} || -f $FAKE_REPAIRED ]] && exit 0; echo 'CANNOT LINK EXECUTABLE "curl"' >&2; exit 127 ;;
         -o) out=$2; shift 2 ;;
         -fsSLI) head=1; shift ;;
-        --proto|--proto-redir|--max-redirs|--retry) shift 2 ;;
+        --proto|--proto-redir|--max-redirs|--retry|--connect-timeout|--speed-limit|--speed-time|--max-time|--retry-max-time) shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
     esac
@@ -57,6 +57,9 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         curl = self.bin / "curl"
         curl.write_text(FAKE_CURL, encoding="utf-8")
         curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+        flock = self.bin / "flock"
+        flock.write_text('#!/usr/bin/env bash\n[[ -z ${FAKE_LOCK_BUSY:-} ]]\n', encoding="utf-8")
+        flock.chmod(flock.stat().st_mode | stat.S_IEXEC)
 
     def publish(self, sums_hash=None, with_sums=True, files=("setup.sh", "server-arm64.tar.gz"), newline="\n"):
         archive = self.release / ARCHIVE
@@ -91,7 +94,16 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         ran = self.marker.read_text(encoding="utf-8").split()
         self.assertEqual("install", ran[0])
         self.assertTrue(ran[1].endswith("/package/server-arm64.tar.gz"))
-        self.assertFalse((self.home / ".cache/infinite-loop-update").exists(), "work folder is cleaned up")
+        self.assertIn("/infinite-loop-update.", ran[1].replace("\\", "/"))
+        self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-update.*")))
+
+    def test_busy_runtime_does_not_start_a_download(self):
+        self.publish()
+        result = self.run_script(FAKE_LOCK_BUSY="1")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Another runtime operation is active", result.stderr)
+        self.assertEqual([], self.urls())
+        self.assertFalse(self.marker.exists())
 
     def test_a_windows_made_manifest_with_crlf_line_ends_is_read(self):
         # pack.ps1 writes SHA256SUMS with the platform newline, which is CRLF when the release is built on Windows.
