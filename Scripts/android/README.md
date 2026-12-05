@@ -104,4 +104,6 @@ The built app updates from the repository that publishes it, so a fork or upstre
 
 ## Build
 
-Install .NET SDK, Android SDK 35, JDK 17+, and Gradle. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.
+Prepare the ARM64 runtime dependencies using the steps in `.github/workflows/android-release.yml`. On Linux ARM64 with Python 3.12, build the static mod detector, build and check the wheelhouse, and build the signed-index Ubuntu/MongoDB DEB set. Copy the detector, `wheels/`, `requirements.lock`, and `debs/` into `Scripts/android/runtime/`.
+
+On Windows, install the .NET SDK, Android SDK 35, JDK 17+, and PowerShell. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.

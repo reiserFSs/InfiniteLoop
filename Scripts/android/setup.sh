@@ -40,16 +40,6 @@ need_network() {
     esac
 }
 
-termux_mirror() {
-    awk '/^deb /{ print $2; exit }' "${PREFIX:-/data/data/com.termux/files/usr}/etc/apt/sources.list" 2>/dev/null || true
-}
-
-use_official_termux_repo() {
-    local sources="${PREFIX:-/data/data/com.termux/files/usr}/etc/apt/sources.list"
-    printf '%s\n' 'deb https://packages-cf.termux.dev/apt/termux-main stable main' > "$sources"
-    apt-get update || die 'Could not update the Termux package lists from packages-cf.termux.dev.'
-}
-
 ensure_distro() {
     local login_error listing
     if login_error=$(proot-distro login "$distro" -- /usr/bin/true 2>&1); then
@@ -71,26 +61,12 @@ ensure_distro() {
     proot-distro install ubuntu:24.04 --name "$distro"
 }
 
-cleanup_runtime_venvs() {
-    local link=$1 active candidate
-    active=$(readlink -f -- "$link") || return 1
-    for candidate in "$base"/venvs/runtime.*; do
-        [[ -e $candidate || -L $candidate ]] || continue
-        [[ $(readlink -f -- "$candidate") == "$active" ]] && continue
-        if [[ -L $candidate ]]; then
-            unlink "$candidate"
-        elif [[ -d $candidate ]]; then
-            rm -rf -- "$candidate"
-        fi
-    done
-}
-
 install_python_runtime() {
     local venv=$1
     python3 -c 'import platform, sys; assert sys.version_info[:2] == (3, 12) and platform.machine() in ("aarch64", "arm64"), "Python 3.12 ARM64 is required"'
     [[ -s /mnt/mod-builder/wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl ]] || die 'UnityPy ARM64 wheel is missing.'
     [[ -s /mnt/mod-builder/requirements.lock ]] || die 'Python dependency lock is missing.'
-    python3 -m venv "$venv"
+    python3 -m venv "$venv" || die "Could not create the Python environment."
     # Every wheel is in the release: nothing is downloaded, so this works where the guest cannot resolve names.
     "$venv/bin/python" -m pip install --disable-pip-version-check --no-index --find-links /mnt/mod-builder/wheels \
         --progress-bar off --require-hashes -r /mnt/mod-builder/requirements.lock
@@ -101,16 +77,17 @@ verify_runtime() {
     [[ -s $target/AscNet.dll && -f $target/relay.py && -d $target/Configs && -d $target/table ]] \
         || die 'Server runtime is incomplete.'
     [[ -x $target/mongo/usr/bin/mongod ]] || die 'MongoDB runtime is missing.'
-    "$target/mongo/usr/bin/mongod" --version >/dev/null
-    "$venv/bin/python" -c 'import platform, sys, importlib.metadata; import Crypto, UnityPy, mitmproxy; assert sys.version_info[:2] == (3, 12) and platform.machine() in ("aarch64", "arm64"), "Python 3.12 ARM64 is required"; assert importlib.metadata.version("UnityPy") == "1.25.2", "Incorrect UnityPy version"'
-    "$venv/bin/python" -m pip check
+    "$target/mongo/usr/bin/mongod" --version >/dev/null || die "MongoDB cannot run."
+    "$venv/bin/python" -c 'import platform, sys, importlib.metadata; import Crypto, UnityPy, mitmproxy; assert sys.version_info[:2] == (3, 12) and platform.machine() in ("aarch64", "arm64"), "Python 3.12 ARM64 is required"; assert importlib.metadata.version("UnityPy") == "1.25.2", "Incorrect UnityPy version"' \
+        || die "Python runtime verification failed."
+    "$venv/bin/python" -m pip check || die "Python dependencies are incomplete."
     dotnet --list-runtimes | grep -q '^Microsoft.AspNetCore.App 8\.' || die '.NET 8 ASP.NET runtime is missing.'
 }
 
 # The .NET runtime, Python with venv and MongoDB's libraries come from the release (runtime/debs, bound at /mnt/guest-debs),
 # installed through a local apt repository: apt never talks to the network, so nothing depends on the guest's DNS.
 install_guest_packages() (
-    local repo=/mnt/guest-debs state rows name version file installed verification
+    local check_only=${1:-0} repo=/mnt/guest-debs state rows name version file installed verification
     local -a roots repairs=()
     [[ -s $repo/Packages && -s $repo/install-roots.txt && -s $repo/MANIFEST.json ]] \
         || die 'The offline package set is missing from the release.'
@@ -121,6 +98,7 @@ install_guest_packages() (
     local -a apt=(-o Dir::Etc::sourcelist="$state/sources.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$state/lists"
         -o Acquire::AllowInsecureRepositories=true -o Acquire::Languages=none -o APT::Sandbox::User=root -o Acquire::Retries=0)
     if ! python3 -c 'import hashlib, json' 2>/dev/null; then
+        (( ! check_only )) || return 42
         phase 'Installing system packages' running
         apt-get "${apt[@]}" update
         read -r -a roots < "$repo/install-roots.txt"
@@ -152,9 +130,10 @@ PY
         fi
     done <<< "$rows"
     if (( ${#repairs[@]} )); then
+        (( ! check_only )) || return 42
         phase 'Installing system packages' running
         apt-get "${apt[@]}" update
-        DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --reinstall --no-install-recommends "${repairs[@]}"
+        DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --reinstall --allow-downgrades --no-install-recommends "${repairs[@]}"
         while IFS=$'\t' read -r name version file; do
             [[ $(dpkg-query -W -f='${Status} ${Version}' "$name") == "install ok installed $version" ]] \
                 || die "Package was not installed at the release version: $name"
@@ -165,32 +144,21 @@ PY
 )
 
 guest_install() (
-    local payload=$1 stage= new_venv= replaced_app=
+    local payload=$1 previous=$2 stage new_venv=
     mkdir -p "$base"
     exec 9>"$base/run.lock"
     flock -n 9 || die 'The server is running or being installed.'
-    install_guest_packages
-    stage=$(mktemp -d "$base/.setup.XXXXXXXX")
+    stage=/mnt/infinite-loop-stage
     cleanup_guest_install() {
         local code=$?
-        set +e
-        if [[ -n $replaced_app && ( -e $replaced_app || -L $replaced_app ) && ! -e $app && ! -L $app ]]; then
-            if mv -T -- "$replaced_app" "$app"; then
-                phase 'Runtime rolled back'
-            else
-                printf 'Could not restore previous runtime; it remains at %s\n' "$replaced_app" >&2
-            fi
-        fi
-        if [[ -n $new_venv && ! $app/.venv -ef $new_venv ]]; then
-            rm -rf -- "$new_venv"
-        fi
-        [[ -z $stage ]] || rm -rf -- "$stage"
+        if (( code != 0 )) && [[ -n $new_venv ]]; then rm -rf -- "$new_venv"; fi
         exit "$code"
     }
     trap cleanup_guest_install EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    install_guest_packages "${3:-0}"
 
     local mongo deb expected version
     mongo=$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1]))["mongodb"]; print(p["file"], p["sha256"], p["version"], sep="\t")' /mnt/guest-debs/MANIFEST.json)
@@ -210,7 +178,7 @@ guest_install() (
     # did not change it keeps the existing runtime instead of reinstalling it.
     local lock_hash old_venv=
     lock_hash=$(sha256sum < /mnt/mod-builder/requirements.lock | cut -d' ' -f1)
-    old_venv=$(readlink -f -- "$app/.venv" 2>/dev/null || true)
+    old_venv=$(readlink -f -- "$previous/.venv" 2>/dev/null || true)
     # Only a runtime kept under venvs/ is reusable (one inside the old app folder goes away with it), and verify_runtime
     # may call die (exit), so it runs in a subshell.
     if [[ $old_venv == "$base"/venvs/* && -x $old_venv/bin/python && $(cat "$old_venv/.runtime-lock" 2>/dev/null) == "$lock_hash" ]] \
@@ -229,17 +197,8 @@ guest_install() (
     fi
     phase 'Dependencies installed'
     phase 'Runtime verified'
-    if [[ -e $app || -L $app ]]; then
-        replaced_app=$(mktemp -d "$base/.replaced.XXXXXXXX")
-        rmdir "$replaced_app"
-        mv -T "$app" "$replaced_app"
-    fi
-    mv -T "$stage/server" "$app"
-    new_venv=
-    [[ -z $replaced_app ]] || rm -rf -- "$replaced_app"
-    replaced_app=
-    cleanup_runtime_venvs "$app/.venv"
-    phase 'Setup complete'
+    printf '%s\n' verified > "$stage/server/.runtime-verified"
+
 )
 
 enable_client_debug() {
@@ -277,47 +236,99 @@ stop_child() {
     fi
 }
 
-guest_start() {
+runtime_control() {
     control=/mnt/infinite-loop-control
     logs=/mnt/infinite-loop-logs
     [[ -d $logs ]] || logs=$base
     mkdir -p "$base"
     exec 9>"$base/run.lock"
     flock -n 9 || die 'Already running.'
-    [[ -f $app/AscNet.dll ]] || die 'Run install first.'
+    rm -f -- "$control/stop" "$control/runtime-state" "$control/account-recovered"
     verify_runtime "$app"
-    # The one database folder: install and update never create, move or delete it, so a reinstall keeps the data.
+}
+
+publish_runtime() {
+    local state
+    state=$(mktemp "$control/.state.XXXXXXXX")
+    printf '%s\n' "$@" > "$state"
+    mv -Tf -- "$state" "$control/runtime-state"
+}
+
+start_database() {
+    local mongod=$app/mongo/usr/bin/mongod
+    local passfile=$control/db-password
     mkdir -p "$base/db"
-    if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
-    for port in 27017 8080 2335 18084; do
-        if listening "$port"; then die "Port $port is already in use."; fi
-    done
-
-    fifo=$(mktemp -d "$base/.run.XXXXXXXX")
-    mkfifo -m 600 "$fifo/commands"
-    exec 3<> "$fifo/commands"
-    db_pid= game_pid= relay_pid=
-    cleanup() {
-        local result=$?
-        trap - EXIT INT TERM HUP
-        trap '' INT TERM HUP
-        if [[ -n $game_pid ]] && process_alive "$game_pid"; then
-            timeout 1 bash -c 'printf "shutdown\n"' >&3 || true
-            wait_until_stopped "$game_pid" 5 || true
+    if [[ ! -s $control/db-initialized || ! -s $passfile ]]; then
+        # The initial user is installed over a filesystem socket in Termux's private data directory.
+        # Never expose an unauthenticated TCP port while upgrading an existing database.
+        local socket=$control/bootstrap.sock
+        rm -f -- "$socket"
+        if [[ ! -s $passfile ]]; then
+            (umask 077; head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' > "$passfile.tmp")
+            mv -T -- "$passfile.tmp" "$passfile"
         fi
-        stop_child AscNet "$game_pid"
-        stop_child MongoDB "$db_pid"
-        stop_child Relay "$relay_pid"
-        exec 3>&-
-        rm -f -- "$fifo/commands" "$control/stop" || true
-        rmdir "$fifo" || true
-        exit "$result"
-    }
-    trap cleanup EXIT
-    trap 'exit 0' INT TERM HUP
+        "$mongod" --bind_ip "$socket" --nounixsocket --dbpath "$base/db" 3>&- 8>&- 9>&- > "$logs/mongodb.log" 2>&1 &
+        db_pid=$!
+        for _ in {1..30}; do
+            [[ ! -S $socket ]] || break
+            process_alive "$db_pid" || service_exited MongoDB "$db_pid"
+            sleep 1
+        done
+        [[ -S $socket ]] || die 'MongoDB could not start for authentication setup.'
+        "$app/.venv/bin/python" - "$socket" "$passfile" <<'MONGO_BOOTSTRAP'
+import socket
+import struct
+import sys
+from pathlib import Path
 
+def i32(value):
+    return struct.pack("<i", value)
+
+def document(*elements):
+    body = b"".join(elements) + b"\0"
+    return i32(len(body) + 4) + body
+
+def field(kind, name, value):
+    return bytes([kind]) + name.encode() + b"\0" + value
+
+def string(name, value):
+    raw = value.encode() + b"\0"
+    return field(2, name, i32(len(raw)) + raw)
+
+def command(sock, body):
+    message = i32(0) + b"\0" + body
+    sock.sendall(struct.pack("<4i", len(message) + 16, 1, 0, 2013) + message)
+    source = sock.makefile("rb")
+    size, _, _, opcode = struct.unpack("<4i", source.read(16))
+    if opcode != 2013 or not 17 <= size <= 1048576:
+        raise RuntimeError("Invalid MongoDB bootstrap reply")
+    reply = source.read(size - 16)[5:]
+    # MongoDB returns ok as a BSON double.
+    return b"\x01ok\0" + struct.pack("<d", 1.0) in reply[4:]
+
+password = Path(sys.argv[2]).read_text().strip()
+if len(password) != 64 or any(character not in "0123456789abcdef" for character in password):
+    raise SystemExit("Invalid Android database credential")
+roles = document(string("0", "readWrite"), string("1", "dbAdmin"))
+def write_user(operation):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(15)
+        sock.connect(sys.argv[1])
+        return command(sock, document(string(operation, "cradle_local"), string("pwd", password),
+                                      field(4, "roles", roles), string("$db", "asc_net")))
+
+# Retrying after an interrupted bootstrap uses the same credential and safely updates an existing user.
+if not write_user("updateUser") and not write_user("createUser"):
+    raise SystemExit("MongoDB could not configure the Android database user")
+MONGO_BOOTSTRAP
+        kill -TERM "$db_pid"
+        wait_until_stopped "$db_pid" 30 || die 'MongoDB authentication setup did not stop cleanly.'
+        db_pid=
+        rm -f -- "$socket"
+        printf "ready\n" > "$control/db-initialized"
+    fi
     phase 'Starting MongoDB' running
-    "$app/mongo/usr/bin/mongod" --bind_ip 127.0.0.1 --port 27017 \
+    "$mongod" --auth --bind_ip 127.0.0.1 --port 27017 \
         --dbpath "$base/db" --nounixsocket 3>&- 8>&- 9>&- > "$logs/mongodb.log" 2>&1 &
     db_pid=$!
     for _ in {1..20}; do
@@ -327,8 +338,10 @@ guest_start() {
     done
     listening 27017 || die "MongoDB did not start. See $logs/mongodb.log."
     phase 'MongoDB online'
-    phase 'Starting relay' running
-    "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
+}
+
+relay_start() {
+    CRADLE_PUBLIC_SERVER=$1 "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
         --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 8>&- 9>&- > "$logs/relay.log" 2>&1 &
     relay_pid=$!
     for _ in {1..20}; do
@@ -338,7 +351,63 @@ guest_start() {
     done
     listening 18084 || die "Relay did not start. See $logs/relay.log."
     phase 'Relay online'
+}
+
+cleanup_services() {
+    local result=$?
+    trap - EXIT INT TERM HUP
+    trap '' INT TERM HUP
+    rm -f -- "$control/runtime-state" || true
+    if [[ -n $game_pid ]] && process_alive "$game_pid"; then
+        timeout 1 bash -c 'printf "shutdown\n"' >&3 || true
+        wait_until_stopped "$game_pid" 5 || true
+    fi
+    stop_child AscNet "$game_pid"
+    stop_child Relay "$relay_pid"
+    stop_child MongoDB "$db_pid"
+    if [[ -n $fifo ]]; then
+        exec 3>&-
+        rm -f -- "$fifo/commands" || true
+        rmdir "$fifo" || true
+    fi
+    rm -f -- "$control/stop" || true
+    exit "$result"
+}
+
+supervise_services() {
+    db_pid= game_pid= relay_pid= fifo=
+    trap cleanup_services EXIT
+    trap 'exit 0' INT TERM HUP
+}
+
+guest_start() {
+    runtime_control
+    for port in 27017 8080 2335 18084; do
+        if listening "$port"; then die "Port $port is already in use."; fi
+    done
+    supervise_services
+    fifo=$(mktemp -d "$base/.run.XXXXXXXX")
+    mkfifo -m 600 "$fifo/commands"
+    exec 3<> "$fifo/commands"
+    start_database
     export DOTNET_ROLL_FORWARD=Major ASCNET_GAME_BIND_ADDRESS=127.0.0.1 ASCNET_MANAGED_STDIN=1
+    export ASCNET_ANDROID_MONGO_PASSWORD_FILE="$control/db-password"
+    local deletion_status=0 recovery_deadline=$((SECONDS + 900))
+    (cd "$app" && dotnet ./AscNet.dll --android-check-account-deletions) || deletion_status=$?
+    if (( deletion_status == 10 )); then
+        publish_runtime recovery
+        while [[ ! -f $control/account-recovered ]]; do
+            [[ ! -e $control/stop ]] || return 0
+            (( SECONDS < recovery_deadline )) || die 'Pending account deletion recovery timed out.'
+            process_alive "$db_pid" || service_exited MongoDB "$db_pid"
+            sleep .5
+        done
+        (cd "$app" && dotnet ./AscNet.dll --android-check-account-deletions) || die 'Pending account deletion was not completed.'
+    elif (( deletion_status != 0 )); then
+        die 'Could not check for pending account deletions.'
+    fi
+    phase 'Starting relay' running
+    relay_start ""
     export ASCNET_GATE_FALLBACK_USERNAME='player' ASCNET_ANDROID_LOCAL_MODE=1 ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
     enable_client_debug "$app/Configs/config.json"
     cd "$app"
@@ -352,6 +421,7 @@ guest_start() {
     done
     listening 8080 && listening 2335 || die 'AscNet did not start. See start-cradle.log.'
     phase 'AscNet online'
+    publish_runtime local
     local tick=0
     while [[ ! -e $control/stop ]]; do
         for service in "MongoDB:$db_pid:27017" "Relay:$relay_pid:18084" "AscNet:$game_pid:8080"; do
@@ -367,46 +437,81 @@ guest_start() {
 }
 
 guest_relay_only() (
-    local target=$1 relay_pid
-    control=/mnt/infinite-loop-control
-    logs=/mnt/infinite-loop-logs
-    [[ -d $logs ]] || logs=$base
-    mkdir -p "$base"
-    exec 9>"$base/run.lock"
-    flock -n 9 || die 'Already running.'
-    [[ -f $app/relay.py && -x $app/.venv/bin/mitmdump ]] || die 'Run install first.'
+    local target=$1
+    runtime_control
     if [[ -n $target ]]; then
-        [[ $target =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || die 'The public server address must look like http://host:port.'
+        "$app/.venv/bin/python" - "$target" <<'URL_CHECK'
+import re
+import sys
+from ipaddress import IPv6Address
+from urllib.parse import urlsplit
+
+try:
+    target = sys.argv[1]
+    parsed = urlsplit(target)
+    assert parsed.scheme in ("http", "https") and parsed.netloc and not parsed.path
+    assert not parsed.query and not parsed.fragment and parsed.username is None
+    assert re.fullmatch(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", target)
+    assert parsed.port is None or 1 <= parsed.port <= 65535
+    if ":" in parsed.hostname:
+        IPv6Address(parsed.hostname)
+except (AssertionError, ValueError):
+    raise SystemExit("Invalid public server address")
+URL_CHECK
     fi
-    if [[ -e $control/stop ]]; then unlink "$control/stop"; fi
     listening 18084 && die 'Port 18084 is already in use.'
-    CRADLE_PUBLIC_SERVER=$target "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
-        --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 8>&- 9>&- > "$logs/relay.log" 2>&1 &
-    relay_pid=$!
-    for _ in {1..20}; do
-        if listening 18084; then break; fi
-        process_alive "$relay_pid" || service_exited Relay "$relay_pid"
-        sleep 1
-    done
-    listening 18084 || die "Relay did not start. See $logs/relay.log."
-    phase 'Relay online'
+    supervise_services
+    relay_start "$target"
+    publish_runtime remote "$target"
     while [[ ! -e $control/stop ]]; do
         process_alive "$relay_pid" || service_exited Relay "$relay_pid"
         sleep .5
     done
-    kill "$relay_pid" 2>/dev/null || true
-    wait "$relay_pid" 2>/dev/null || true
+)
+
+guest_maintenance() (
+    runtime_control
+    for port in 27017 8080 2335 18084; do
+        if listening "$port"; then die "Port $port is already in use."; fi
+    done
+    supervise_services
+    start_database
+    publish_runtime maintenance
+    local deadline=$((SECONDS + 900))
+    while [[ ! -e $control/stop ]] && (( SECONDS < deadline )); do
+        process_alive "$db_pid" || service_exited MongoDB "$db_pid"
+        sleep .5
+    done
 )
 
 if [[ ${1:-} == --guest ]]; then
     shift
     base="$HOME/.local/share/infinite-loop"
-    app="$base/server"
+    app=${INFINITE_LOOP_APP:-$base/server}
     case "$1" in
         install) shift; guest_install "$@" ;;
-        packages) install_guest_packages ;;
+        verify) verify_runtime "$app" ;;
+        account-create)
+            [[ -s /mnt/infinite-loop-control/db-initialized ]] || die 'Start the local database first.'
+            export ASCNET_ANDROID_MONGO_PASSWORD_FILE=/mnt/infinite-loop-control/db-password DOTNET_ROLL_FORWARD=Major
+            cd "$app"
+            dotnet ./AscNet.dll --android-create-account "${2:-}"
+            ;;
+        packages-check) install_guest_packages 1 ;;
+        prune-python)
+            target=$(readlink -f -- "$app/.venv") || exit
+            [[ -x $target/bin/python ]] || exit 1
+            for old in "$base/venvs"/runtime.*; do
+                [[ ! -d $old || $old -ef $target ]] || rm -rf -- "$old"
+            done
+            ;;
+        snapshot-system)
+            # dpkg modifies /usr, /etc and /var. Preserve the previous system view as a single generation.
+            cp -a /usr /etc /var /mnt/infinite-loop-snapshot/
+            ;;
         start) guest_start ;;
         relay-only) guest_relay_only "${2:-}" ;;
+        maintenance) guest_maintenance ;;
         *) die 'Unknown container command.' ;;
     esac
     exit
@@ -415,22 +520,56 @@ fi
 distro=infinite-loop
 termux_dir="$HOME/.local/share/infinite-loop"
 control="$termux_dir/control"
-
+release="$termux_dir/current"
+active=$termux_dir
+guest_app=/root/.local/share/infinite-loop/server
+release_bind=()
+system_bind=()
+system_paths=(usr etc var)
+bind_system() {
+    local directory=$1 name
+    for name in "${system_paths[@]}"; do
+        system_bind+=(--bind "$directory/$name:/$name")
+    done
+}
 case ${1:-} in
-    install|start)
+    install|start|relay-only|maintenance)
         command -v flock >/dev/null || pkg install -y util-linux
         lock="$HOME/.cache/infinite-loop-runtime.lock"
         mkdir -p -- "${lock%/*}"
         if [[ ! /proc/$$/fd/8 -ef $lock ]]; then
             exec 8>"$lock"
         fi
-        flock -w 30 8 || die 'Another runtime operation is active.'
+        flock -w 10 8 || die 'Another runtime operation is active.'
         ;;
 esac
 
+# MOD commands may run alongside the server. Hold their release files in place while they use them.
+case ${1:-} in
+    install|mod-probe|mod-install|mod-remove|mod-apply|client-log|shizuku-status|status|account-create)
+        if command -v flock >/dev/null; then
+            component_lock="$HOME/.cache/infinite-loop-components.lock"
+            mkdir -p "${component_lock%/*}"
+            if [[ ! /proc/$$/fd/7 -ef $component_lock ]]; then exec 7>"$component_lock"; fi
+            mode=-s
+            [[ $1 != install ]] || mode=-x
+            flock "$mode" -w 10 7 || die 'Another operation is using the runtime files.'
+        fi
+        ;;
+esac
+
+if [[ -d $release/server ]]; then
+    active=$release
+    guest_app=/mnt/infinite-loop-release/server
+    release_bind=(--bind "$active:/mnt/infinite-loop-release")
+    if [[ -d $active/system ]]; then
+        bind_system "$(realpath "$active/system")"
+    fi
+fi
+
 if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
     case ${1:-} in
-        install|start|relay-only|client-log|mod-probe|mod-install|mod-remove|mod-apply)
+        install|start|relay-only|maintenance|client-log|mod-probe|mod-install|mod-remove|mod-apply)
             log_name=$1
             [[ $log_name != start ]] || log_name=start-cradle
             share=/sdcard/Download/InfiniteLoop
@@ -442,7 +581,7 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             : > "$work_log"
             publish() { cp -f -- "$work_log" "$share/$1" 2>/dev/null || true; }
             rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
-            ( while sleep 15; do publish "$log_name.log.tmp"; done ) 8>&- >/dev/null 2>&1 </dev/null &
+            ( while sleep 15; do publish "$log_name.log.tmp"; done ) 7>&- 8>&- >/dev/null 2>&1 </dev/null &
             syncer=$!
             # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
             # (tee) as the one that failed, whichever side of the pipe really did.
@@ -468,14 +607,14 @@ apply_mods() {
     local package=$1 gm=$2 lua=$3 bundle detect_output
     mkdir -p /sdcard/Download/InfiniteLoop/mod-staging/{source,bundles}
     phase 'Detecting client Lua bundle' running
-    if ! detect_output=$(python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+    if ! detect_output=$(python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
         discover --plain --package "$package"); then
         printf '%s\n' "$detect_output" >&2
         return 1
     fi
     bundle=$detect_output
     if [[ $gm == 0 && $lua == 0 ]]; then
-        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+        python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
             remove --package "$package" --bundle "$bundle"
         return
     fi
@@ -483,15 +622,21 @@ apply_mods() {
         listening "$port" || die 'Start Infinite Loop Server and VPN before applying MODs.'
     done
     phase 'Staging original Lua bundle' running
-    python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+    python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
         stage --package "$package" --bundle "$bundle"
     phase 'Building selected MODs' running
-    proot-distro login "$distro" \
-        --bind "$termux_dir/builder:/mnt/mod-builder" \
-        --bind "$termux_dir/Mods:/mnt/mods" \
+    local managed=()
+    if [[ $active != "$termux_dir" ]]; then
+        for name in core gm-menu ascnet-menu; do
+            [[ ! -d $active/Mods/$name ]] || managed+=(--bind "$active/Mods/$name:/mnt/mods/$name")
+        done
+    fi
+    proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" \
+        --bind "$active/builder:/mnt/mod-builder" \
+        --bind "$termux_dir/Mods:/mnt/mods" "${managed[@]}" \
         --bind "/sdcard/Download/InfiniteLoop/mod-staging:/mnt/mod-staging" \
-        -- env ASCNET_MOD_GM="$gm" ASCNET_MOD_LUA="$lua" ASCNET_MOD_BUNDLE="$bundle" /bin/bash -lc '
-            python=/root/.local/share/infinite-loop/server/.venv/bin/python
+        -- env INFINITE_LOOP_APP="$guest_app" ASCNET_MOD_GM="$gm" ASCNET_MOD_LUA="$lua" ASCNET_MOD_BUNDLE="$bundle" /bin/bash -lc '
+            python=$INFINITE_LOOP_APP/.venv/bin/python
             [[ -x $python ]] || { echo "Start the server once before applying MODs." >&2; exit 1; }
             "$python" -c "import UnityPy, Crypto"
             "$python" /mnt/mod-builder/pgr_gm_bundle.py \
@@ -500,13 +645,27 @@ apply_mods() {
                 --mods /mnt/mods --gm "$ASCNET_MOD_GM" --lua "$ASCNET_MOD_LUA"
         '
     phase 'Installing selected MODs' running
-    python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+    python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
         install --package "$package" --bundle "$bundle"
+}
+
+prune_releases() {
+    local retired component
+    for retired in "$termux_dir/releases"/runtime.*; do
+        [[ -d $retired && ! $retired -ef $release ]] || continue
+        if [[ $retired/system -ef $release/system && ! -L $retired/system ]]; then
+            for component in server builder runtime rish Mods setup.sh version; do
+                rm -rf -- "$retired/$component" || true
+            done
+        else
+            rm -rf -- "$retired" || true
+        fi
+    done
 }
 
 case ${1:-} in
     install)
-        [[ $# == 2 && -f $2 ]] || die 'Usage: bash setup.sh install <server-arm64.tar.gz>'
+        [[ ( $# == 2 || $# == 3 ) && -f $2 ]] || die 'Usage: bash setup.sh install <server-arm64.tar.gz>'
         [[ $(uname -m) == aarch64 ]] || die 'Install requires an ARM64 device.'
         command -v pkg >/dev/null || die 'Run this in Termux.'
         [[ -f $script_dir/runtime/modctl.py && -f $script_dir/runtime/rish/rish \
@@ -517,69 +676,139 @@ case ${1:-} in
             && -s $script_dir/runtime/debs/Packages && -s $script_dir/runtime/debs/install-roots.txt \
             && -f $script_dir/runtime/requirements.lock ]] \
             || die 'Android runtime files are missing.'
-        mkdir -p "$control" "$termux_dir/runtime" "$termux_dir/rish" "$termux_dir/builder/wheels" \
-            /sdcard/Download/InfiniteLoop
-        if [[ $(realpath -- "$0") != "$(realpath -m -- "$termux_dir/setup.sh")" ]]; then
-            install -m 0700 "$0" "$termux_dir/setup.sh"
-        fi
-        install -m 0700 "$script_dir/runtime/modctl.py" "$termux_dir/runtime/modctl.py"
-        install -m 0700 "$script_dir/runtime/moddetect-aarch64" "$termux_dir/runtime/moddetect-aarch64"
-        install -m 0700 "$script_dir/runtime/rish/rish" "$termux_dir/rish/rish"
-        install -m 0600 "$script_dir/runtime/rish/rish_shizuku.dex" "$termux_dir/rish/rish_shizuku.dex"
-        install -m 0600 "$script_dir/runtime/rish/LICENSE" "$termux_dir/rish/LICENSE"
-        install -m 0700 "$script_dir/pgr_gm_bundle.py" "$termux_dir/builder/pgr_gm_bundle.py"
-        install -m 0600 "$script_dir/pgr_bundles.py" "$termux_dir/builder/pgr_bundles.py"
-        # The whole wheelhouse, replaced rather than merged so no stale wheel from an older release is left behind.
-        rm -rf -- "$termux_dir/builder/wheels"
-        mkdir -p "$termux_dir/builder/wheels"
-        install -m 0600 "$script_dir"/runtime/wheels/*.whl "$termux_dir/builder/wheels/"
-        install -m 0600 "$script_dir/runtime/wheels/UnityPy-LICENSE" "$termux_dir/builder/wheels/UnityPy-LICENSE"
-        install -m 0600 "$script_dir/runtime/requirements.lock" "$termux_dir/builder/requirements.lock"
-        mkdir -p "$termux_dir/Mods"
+        mkdir -p "$control" "$termux_dir/releases" "$termux_dir/Mods" /sdcard/Download/InfiniteLoop
+        prune_releases
+        stage=$(mktemp -d "$termux_dir/releases/runtime.XXXXXXXX")
+        next="$termux_dir/.next.${stage##*.}"
+        install_cleanup() {
+            local code=$?
+            rm -f -- "$next"
+            if [[ ! $stage -ef $release ]]; then
+                rm -rf -- "$stage"
+                if [[ $active != "$termux_dir" ]]; then phase 'Runtime rolled back'; fi
+            fi
+            exit "$code"
+        }
+        trap install_cleanup EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 129' HUP
+        mkdir -p "$stage/runtime" "$stage/rish" "$stage/builder/wheels" "$stage/Mods"
+        install -m 0700 "$0" "$stage/setup.sh"
+        install -m 0700 "$script_dir/runtime/"{modctl.py,moddetect-aarch64} "$stage/runtime/"
+        install -m 0700 "$script_dir/runtime/rish/rish" "$stage/rish/"
+        install -m 0600 "$script_dir/runtime/rish/"{rish_shizuku.dex,LICENSE} "$stage/rish/"
+        install -m 0700 "$script_dir/pgr_gm_bundle.py" "$stage/builder/"
+        install -m 0600 "$script_dir/pgr_bundles.py" "$stage/builder/"
+        install -m 0600 "$script_dir"/runtime/wheels/*.whl "$stage/builder/wheels/"
+        install -m 0600 "$script_dir/runtime/wheels/UnityPy-LICENSE" "$stage/builder/wheels/"
+        install -m 0600 "$script_dir/runtime/requirements.lock" "$stage/builder/"
         for managed_mod in core gm-menu ascnet-menu; do
             if [[ -d $script_dir/Mods/$managed_mod ]]; then
-                rm -rf -- "$termux_dir/Mods/$managed_mod"
-                mkdir -p "$termux_dir/Mods/$managed_mod"
-                cp -R "$script_dir/Mods/$managed_mod/." "$termux_dir/Mods/$managed_mod/"
+                cp -R -- "$script_dir/Mods/$managed_mod" "$stage/Mods/"
             fi
         done
         phase 'Preparing Termux' running
-        use_official_termux_repo
-        # The MOD tools run on Termux's own Python.
-        for tool in proot-distro:proot-distro python3:python; do
-            command -v "${tool%%:*}" >/dev/null && continue
-            mirror=$(termux_mirror)
-            [[ -z $mirror ]] || need_network 'Termux packages' "$mirror"
-            pkg install -y "${tool##*:}"
-        done
+        packages=()
+        command -v proot-distro >/dev/null || packages+=(proot-distro)
+        command -v python3 >/dev/null || packages+=(python)
+        if (( ${#packages[@]} )); then pkg install -y "${packages[@]}"; fi
         ensure_distro
         payload=$(realpath -- "$2")
-        proot-distro login "$distro" \
+        debs=(--bind "$script_dir/runtime/debs:/mnt/guest-debs")
+        check_only=0
+        if [[ -d $active/system ]] && proot-distro login "$distro" "${system_bind[@]}" "${debs[@]}" \
+            -- /bin/bash -s -- --guest packages-check < "$0" 8>&-; then
+            ln -s "$(realpath "$active/system")" "$stage/system"
+            check_only=1
+        else
+            mkdir "$stage/system"
+            proot-distro login "$distro" "${system_bind[@]}" --bind "$stage/system:/mnt/infinite-loop-snapshot" \
+                -- /bin/bash -s -- --guest snapshot-system < "$0" 8>&-
+        fi
+        system_bind=()
+        bind_system "$(realpath "$stage/system")"
+        proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" \
+            --bind "$stage:/mnt/infinite-loop-stage" \
             --bind "$payload:/tmp/server-arm64.tar.gz" \
-            --bind "$termux_dir/builder:/mnt/mod-builder" \
-            --bind "$script_dir/runtime/debs:/mnt/guest-debs" \
-            -- /bin/bash -s -- --guest install /tmp/server-arm64.tar.gz < "$0" 8>&-
+            --bind "$stage/builder:/mnt/mod-builder" \
+            "${debs[@]}" \
+            -- /bin/bash -s -- --guest install /tmp/server-arm64.tar.gz "$guest_app" "$check_only" < "$0" 8>&-
+        [[ -s $stage/server/.runtime-verified ]] || die 'Staged runtime verification did not complete.'
+        version=${3:-unknown}
+        if [[ $# == 2 && -s $script_dir/runtime-version.txt ]]; then read -r version < "$script_dir/runtime-version.txt"; fi
+        [[ $version =~ ^[A-Za-z0-9.]+$ ]] || die 'Invalid runtime version.'
+        printf '%s\n' "$version" > "$stage/version"
+        if [[ $active != "$termux_dir" || ! -e $termux_dir/setup.sh ]]; then
+            ln -s current/setup.sh "$next"
+            mv -Tf -- "$next" "$termux_dir/setup.sh"
+        fi
+        ln -s "releases/${stage##*/}" "$next"
+        # Both the guest and Termux now refer to this release through the same atomic pointer.
+        mv -Tf -- "$next" "$release"
+        if [[ ! -L $termux_dir/setup.sh ]]; then
+            ln -s current/setup.sh "$next"
+            mv -Tf -- "$next" "$termux_dir/setup.sh"
+        fi
+        phase 'Setup complete'
+        prune_releases
+        timeout -k 2 20 proot-distro login "$distro" "${system_bind[@]}" --bind "$release:/mnt/infinite-loop-release" \
+            -- env INFINITE_LOOP_APP=/mnt/infinite-loop-release/server /bin/bash -s -- --guest prune-python < "$0" 8>&- \
+            || true
         ;;
-    start)
+
+    start|relay-only|maintenance)
         command -v proot-distro >/dev/null || die 'Run install first.'
+        [[ $# == 1 || ( $1 == relay-only && $# == 2 ) ]] || die 'Invalid runtime arguments.'
         mkdir -p "$control" /sdcard/Download/InfiniteLoop
-        proot-distro login "$distro" --bind "$control:/mnt/infinite-loop-control" \
+        runtime_command=$1
+        shift
+        proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" --bind "$control:/mnt/infinite-loop-control" \
             --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
-            -- /bin/bash -s -- --guest start < "$0" 8>&-
-        ;;
-    relay-only)
-        [[ $# -le 2 ]] || die 'Usage: bash setup.sh relay-only [http://host:port]'
-        command -v proot-distro >/dev/null || die 'Run install first.'
-        mkdir -p "$control" /sdcard/Download/InfiniteLoop
-        proot-distro login "$distro" --bind "$control:/mnt/infinite-loop-control" \
-            --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
-            -- /bin/bash -s -- --guest relay-only "${2:-}" < "$0" 8>&-
+            -- env INFINITE_LOOP_APP="$guest_app" /bin/bash -s -- --guest "$runtime_command" "$@" < "$0" 8>&-
         ;;
     stop)
         [[ -d $control ]] || die 'Run install first.'
         : > "$control/stop"
         ;;
+    account-recovered)
+        [[ -f $control/runtime-state && $(head -n 1 "$control/runtime-state") == recovery ]] || exit 1
+        : > "$control/account-recovered"
+        ;;
+    account-create)
+        [[ $# == 2 ]] || die 'Usage: setup.sh account-create <username>'
+        proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" --bind "$control:/mnt/infinite-loop-control" \
+            -- env INFINITE_LOOP_APP="$guest_app" /bin/bash -s -- --guest account-create "$2" < "$0"
+        ;;
+    runtime-state)
+        lock="$HOME/.cache/infinite-loop-runtime.lock"
+        if [[ ! -e $lock ]] || flock -n "$lock" true || [[ ! -s $control/runtime-state ]]; then
+            printf 'stopped\n'
+        else
+            mode=$(head -n 1 "$control/runtime-state" 2>/dev/null) || exit 1
+            cat "$control/runtime-state"
+            if [[ $mode == local || $mode == maintenance || $mode == recovery ]]; then
+                [[ ! -s $control/db-password ]] || printf 'db-credential=%s\n' "$(cat "$control/db-password")"
+            fi
+        fi
+        ;;
     status)
+        if [[ ${2:-} == --json ]]; then
+            version=unknown
+            if [[ $active != "$termux_dir" ]]; then
+                [[ -s $active/server/.runtime-verified ]] || { printf '{"installed":false}\n'; exit; }
+                read -r version < "$active/version"
+            fi
+            [[ $version =~ ^[A-Za-z0-9.]+$ ]] || version=unknown
+            if command -v proot-distro >/dev/null && timeout -k 5 25 \
+                proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" -- env INFINITE_LOOP_APP="$guest_app" \
+                /bin/bash -s -- --guest verify < "$0" >/dev/null 2>&1; then
+                printf '{"installed":true,"version":"%s"}\n' "$version"
+            else
+                printf '{"installed":false}\n'
+            fi
+            exit
+        fi
         failed=0
         for port in 27017 8080 2335 18084; do
             if listening "$port"; then
@@ -594,13 +823,13 @@ case ${1:-} in
     mod-probe)
         [[ $# == 2 ]] || die 'Usage: bash setup.sh mod-probe <package>'
         mkdir -p /sdcard/Download/InfiniteLoop
-        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+        python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
             probe --package "$2"
         ;;
     client-log)
         [[ $# == 2 ]] || die 'Usage: bash setup.sh client-log <package>'
         mkdir -p /sdcard/Download/InfiniteLoop
-        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+        python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
             logcat --package "$2"
         ;;
     mod-install|mod-remove)
@@ -609,7 +838,7 @@ case ${1:-} in
         action=${1#mod-}
         bundle_args=()
         [[ $# == 3 ]] && bundle_args=(--bundle "$3")
-        python3 "$termux_dir/runtime/modctl.py" --rish "$termux_dir/rish/rish" \
+        python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
             "$action" --package "$2" "${bundle_args[@]}"
         ;;
     mod-apply)
@@ -620,9 +849,9 @@ case ${1:-} in
     shizuku-status)
         # "running": rish reaches Shizuku. "stopped": Shizuku says its server is not running.
         # "unknown": anything else, such as Termux not being allowed in Shizuku. Always exits 0.
-        if [[ ! -x $termux_dir/rish/rish ]]; then
+        if [[ ! -x $active/rish/rish ]]; then
             echo stopped
-        elif output=$(RISH_APPLICATION_ID=com.termux timeout 20 "$termux_dir/rish/rish" -c true 2>&1); then
+        elif output=$(RISH_APPLICATION_ID=com.termux timeout 20 "$active/rish/rish" -c true 2>&1); then
             echo running
         elif [[ $output == *"Server is not running"* ]]; then
             echo stopped

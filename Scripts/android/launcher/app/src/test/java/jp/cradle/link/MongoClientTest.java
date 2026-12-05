@@ -92,7 +92,7 @@ public class MongoClientTest {
         try (MongoClient client = client()) {
             assertEquals(2, client.update("players", Bson.doc(), Bson.doc("$set", Bson.doc("a", 1)), true));
             try {
-                client.insert("accounts", Bson.doc("username", "x"));
+                client.update("accounts", Bson.doc("username", "x"), Bson.doc("$set", Bson.doc("uid", 1)), false);
                 fail("A write error was ignored");
             } catch (MongoClient.CommandException error) {
                 assertEquals(11000, error.code);
@@ -112,17 +112,5 @@ public class MongoClientTest {
         assertEquals(Boolean.TRUE, spec.get("multi"));
     }
 
-    @Test
-    @SuppressWarnings("unchecked")
-    public void theCounterNeverLagsBehindTheHighestUidInUse() throws IOException {
-        replies.add(Bson.doc("ok", 1.0, "n", 1));
-        replies.add(Bson.doc("ok", 1.0, "value", Bson.doc("_id", "account_uid", "sequence", 10003235L)));
-        try (MongoClient client = client()) {
-            assertEquals(10003235L, client.nextValue("account_counters", "account_uid", "sequence", 10003234L));
-        }
-        Map<String, Object> raise = (Map<String, Object>) ((List<Object>) received.get(0).get("updates")).get(0);
-        assertEquals(Bson.doc("$max", Bson.doc("sequence", 10003234L)), raise.get("u"));
-        assertEquals(Boolean.TRUE, raise.get("upsert"));
-        assertEquals("findAndModify", received.get(1).keySet().iterator().next());
-    }
+
 }

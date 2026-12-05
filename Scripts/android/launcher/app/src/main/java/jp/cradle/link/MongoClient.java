@@ -8,11 +8,22 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HashMap;
+import javax.crypto.Mac;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** The database commands the launcher issues, spoken to MongoDB over one connection (OP_MSG, no authentication). */
+/** The database commands the launcher issues, spoken to MongoDB over one connection (OP_MSG). */
 final class MongoClient implements Closeable, PlayerAccounts.Db {
     /** MongoDB answered {@code ok: 0} or reported a write error. */
     static final class CommandException extends IOException {
@@ -41,6 +52,80 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
         out = socket.getOutputStream();
     }
 
+    void authenticateLocal(String password) throws IOException {
+        byte[] random = new byte[24];
+        new SecureRandom().nextBytes(random);
+        Base64.Encoder encoder = Base64.getEncoder();
+        String nonce = encoder.encodeToString(random);
+        String bare = "n=cradle_local,r=" + nonce;
+        try {
+            Map<String, Object> first = command(Bson.doc("saslStart", 1, "mechanism", "SCRAM-SHA-256",
+                "payload", binary("n,," + bare), "options", Bson.doc("skipEmptyExchange", true)));
+            String serverFirst = payload(first);
+            Map<String, String> challenge = attributes(serverFirst);
+            String serverNonce = challenge.getOrDefault("r", "");
+            int rounds = Integer.parseInt(challenge.getOrDefault("i", "0"));
+            byte[] salt = Base64.getDecoder().decode(challenge.getOrDefault("s", ""));
+            Long conversation = Bson.asLong(first.get("conversationId"));
+            if (conversation == null || !serverNonce.startsWith(nonce) || serverNonce.length() <= nonce.length()
+                || rounds < 4096 || rounds > 1_000_000 || salt.length < 8 || challenge.containsKey("m"))
+                throw new IOException("Invalid MongoDB authentication challenge");
+            String finalBare = "c=biws,r=" + serverNonce;
+            String signed = bare + "," + serverFirst + "," + finalBare;
+            PBEKeySpec key = new PBEKeySpec(password.toCharArray(), salt, rounds, 256);
+            byte[] salted;
+            try {
+                salted = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(key).getEncoded();
+            } finally {
+                key.clearPassword();
+            }
+            byte[] clientKey = hmac(salted, "Client Key");
+            byte[] storedKey = MessageDigest.getInstance("SHA-256").digest(clientKey);
+            byte[] proof = hmac(storedKey, signed);
+            for (int i = 0; i < proof.length; i++) proof[i] ^= clientKey[i];
+            byte[] expected = hmac(hmac(salted, "Server Key"), signed);
+            Map<String, Object> last = command(Bson.doc("saslContinue", 1,
+                "conversationId", conversation.intValue(), "payload", binary(finalBare + ",p=" + encoder.encodeToString(proof))));
+            byte[] signature = Base64.getDecoder().decode(attributes(payload(last)).getOrDefault("v", ""));
+            if (!MessageDigest.isEqual(expected, signature)) throw new IOException("MongoDB authentication failed");
+            if (!Boolean.TRUE.equals(last.get("done"))) {
+                last = command(Bson.doc("saslContinue", 1, "conversationId", conversation.intValue(), "payload", binary("")));
+                if (!Boolean.TRUE.equals(last.get("done"))) throw new IOException("MongoDB authentication did not complete");
+            }
+        } catch (GeneralSecurityException | IllegalArgumentException error) {
+            throw new IOException("MongoDB authentication failed", error);
+        }
+    }
+
+    private static Bson.Raw binary(String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        return new Bson.Raw(5, ByteBuffer.allocate(5 + bytes.length).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(bytes.length).put((byte) 0).put(bytes).array());
+    }
+
+    private static String payload(Map<String, Object> reply) throws IOException {
+        if (!(reply.get("payload") instanceof Bson.Raw)) throw new IOException("Missing MongoDB authentication payload");
+        Bson.Raw raw = (Bson.Raw) reply.get("payload");
+        if (raw.type != 5 || raw.bytes.length < 5 || raw.bytes[4] != 0)
+            throw new IOException("Invalid MongoDB authentication payload");
+        return new String(Arrays.copyOfRange(raw.bytes, 5, raw.bytes.length), StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, String> attributes(String message) throws IOException {
+        Map<String, String> values = new HashMap<>();
+        for (String item : message.split(",")) {
+            if (item.length() < 2 || item.charAt(1) != '=' || values.put(item.substring(0, 1), item.substring(2)) != null)
+                throw new IOException("Invalid MongoDB authentication response");
+        }
+        return values;
+    }
+
+    private static byte[] hmac(byte[] key, String message) throws GeneralSecurityException {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, "HmacSHA256"));
+        return mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+    }
+
     @Override
     public void close() {
         try {
@@ -52,6 +137,8 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
 
     /** One OP_MSG request with a single body section; returns the reply body, or throws when ok is not 1. */
     Map<String, Object> command(Map<String, Object> body) throws IOException {
+        if (body.containsKey("update") || body.containsKey("delete"))
+            body.put("writeConcern", Bson.doc("w", 1, "j", true));
         body.put("$db", database);
         byte[] payload = Bson.encode(body);
         ByteBuffer request = ByteBuffer.allocate(16 + 4 + 1 + payload.length).order(ByteOrder.LITTLE_ENDIAN);
@@ -146,11 +233,6 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
     }
 
     @Override
-    public void insert(String collection, Map<String, Object> document) throws IOException {
-        command(Bson.doc("insert", collection, "documents", Bson.list(document)));
-    }
-
-    @Override
     public long update(String collection, Map<String, Object> filter, Map<String, Object> update, boolean multi) throws IOException {
         Map<String, Object> reply = command(Bson.doc("update", collection,
             "updates", Bson.list(Bson.doc("q", filter, "u", update, "multi", multi))));
@@ -181,16 +263,4 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
         return matched != null && matched == 1;
     }
 
-    @Override
-    @SuppressWarnings("unchecked")
-    public long nextValue(String collection, Object id, String field, long floor) throws IOException {
-        // Never hand out a value at or below the highest one already in use, even if the counter lags behind it.
-        command(Bson.doc("update", collection, "updates", Bson.list(Bson.doc("q", Bson.doc("_id", id),
-            "u", Bson.doc("$max", Bson.doc(field, floor)), "upsert", true))));
-        Object value = command(Bson.doc("findAndModify", collection,
-            "query", Bson.doc("_id", id), "update", Bson.doc("$inc", Bson.doc(field, 1L)), "new", true)).get("value");
-        Long result = value instanceof Map ? Bson.asLong(((Map<?, ?>) value).get(field)) : null;
-        if (result == null) throw new IOException("Invalid MongoDB counter");
-        return result;
-    }
 }

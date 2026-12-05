@@ -20,6 +20,11 @@ namespace AscNet
 
         static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--android-check-account-deletions")
+                return CheckAndroidAccountDeletions();
+            if (args.Length > 0 && args[0] == "--android-create-account")
+                return CreateAndroidAccount(args);
+
             if (args.Length > 0 && args[0] == "--shutdown-local-mongo")
                 return ShutdownLocalMongo(args);
 
@@ -82,6 +87,45 @@ namespace AscNet
                 }) { IsBackground = true }.Start();
 
             return 0;
+        }
+
+        private static int CheckAndroidAccountDeletions()
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASCNET_ANDROID_MONGO_PASSWORD_FILE")))
+                return 2;
+            try
+            {
+                UseResourceWorkingDirectory();
+                return Account.collection.Find(account => account.DeletionPending).Limit(1).Any() ? 10 : 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Pending account deletion lookup failed ({error.GetType().Name}).");
+                return 1;
+            }
+        }
+
+        private static int CreateAndroidAccount(string[] args)
+        {
+            if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1]) || args[1].Any(char.IsControl)
+                || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ASCNET_ANDROID_MONGO_PASSWORD_FILE")))
+                return 2;
+            try
+            {
+                UseResourceWorkingDirectory();
+                string random = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+                Account.Create(args[1].Trim(), random);
+                return 0;
+            }
+            catch (ArgumentException)
+            {
+                return 3;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Android account creation failed ({error.GetType().Name}).");
+                return 1;
+            }
         }
 
         private static void RegisterShutdownHandlers()

@@ -6,8 +6,8 @@ import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -27,7 +27,6 @@ final class PlayerAccounts {
     private static final String SELECTED_ACCOUNT = "selected_account";
     private static final int TIMEOUT_MS = 4000;
     private static final int DELETE_TIMEOUT_MS = 60000;
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private PlayerAccounts() { }
 
@@ -36,8 +35,6 @@ final class PlayerAccounts {
         /** The matching documents; {@code sort} and {@code projection} may be null. */
         List<Map<String, Object>> find(String collection, Map<String, Object> filter, Map<String, Object> sort,
                                        Map<String, Object> projection) throws IOException;
-
-        void insert(String collection, Map<String, Object> document) throws IOException;
 
         /** Applies {@code update} to every match, or to one; returns how many matched. */
         long update(String collection, Map<String, Object> filter, Map<String, Object> update, boolean multi) throws IOException;
@@ -49,8 +46,6 @@ final class PlayerAccounts {
         /** Replaces the document matching {@code filter}; returns whether one matched. */
         boolean replace(String collection, Map<String, Object> filter, Map<String, Object> document) throws IOException;
 
-        /** Adds one to {@code field} of the counter {@code id}, starting it at {@code floor} when missing; returns the new value. */
-        long nextValue(String collection, Object id, String field, long floor) throws IOException;
     }
 
     static final class Listing {
@@ -72,7 +67,6 @@ final class PlayerAccounts {
 
     /** Why the database was left alone. */
     static final class Refused extends IOException {
-        static final int TAKEN = 1;
         static final int MISSING = 2;
         static final int CURRENT = 3;
         static final int PENDING = 4;
@@ -100,25 +94,20 @@ final class PlayerAccounts {
         return true;
     }
 
-    static Listing list() throws IOException {
-        try (MongoClient client = open()) {
+    static Listing list(String password, boolean maintenance) throws IOException {
+        try (MongoClient client = open(password, maintenance ? DELETE_TIMEOUT_MS : TIMEOUT_MS)) {
+            if (maintenance) recover(client);
             return list(client);
         }
     }
 
-    static void select(String username) throws IOException {
-        try (MongoClient client = open()) {
+    static void select(String username, String password) throws IOException {
+        try (MongoClient client = open(password, TIMEOUT_MS)) {
             select(client, username);
         }
     }
 
-    static void create(String username) throws IOException {
-        try (MongoClient client = open()) {
-            create(client, username);
-        }
-    }
-
-    static void delete(String username) throws IOException {
+    static void delete(String username, String password) throws IOException {
         // Deleting touches every player document, which takes a while on a phone.
         try (ServerSocket guard = new ServerSocket()) {
             try {
@@ -133,20 +122,28 @@ final class PlayerAccounts {
                 } catch (ConnectException stopped) {
                 }
             }
-            try (MongoClient client = new MongoClient(HOST, PORT, DATABASE, DELETE_TIMEOUT_MS)) {
+            try (MongoClient client = open(password, DELETE_TIMEOUT_MS)) {
                 delete(client, username);
             }
         }
     }
 
-    private static MongoClient open() throws IOException {
-        return new MongoClient(HOST, PORT, DATABASE, TIMEOUT_MS);
+    private static MongoClient open(String password, int timeout) throws IOException {
+        if (password == null || !password.matches("[0-9a-f]{64}")) throw new IOException("Android database credential is unavailable");
+        MongoClient client = new MongoClient(HOST, PORT, DATABASE, timeout);
+        try {
+            client.authenticateLocal(password);
+            return client;
+        } catch (IOException error) {
+            client.close();
+            throw error;
+        }
     }
 
     // ---- operations on a database -------------------------------------------------------------------------------
 
     private static List<Map<String, Object>> accounts(Db db) throws IOException {
-        return db.find("accounts", Bson.doc(), Bson.doc("uid", -1), Bson.doc("username", 1, "uid", 1));
+        return db.find("accounts", Bson.doc(), Bson.doc("uid", -1), Bson.doc("username", 1, "uid", 1, "deletion_pending", 1));
     }
 
     private static Long selectedUid(Db db) throws IOException {
@@ -168,14 +165,18 @@ final class PlayerAccounts {
         for (Map<String, Object> row : rows) {
             Object name = row.get("username");
             Long uid = Bson.asLong(row.get("uid"));
-            if (!(name instanceof String) || uid == null) continue;
+            if (!(name instanceof String) || uid == null || Boolean.TRUE.equals(row.get("deletion_pending"))) continue;
             if (uid.equals(selected)) current = (String) name;
             users.add((String) name);
             uids.add(uid);
             ids.add(uid);
         }
         List<String> names = new ArrayList<>();
-        for (int index = 0; index < users.size(); index++) names.add("");
+        Map<Long, Integer> positions = new HashMap<>();
+        for (int index = 0; index < uids.size(); index++) {
+            names.add("");
+            positions.putIfAbsent(uids.get(index), index);
+        }
         if (!ids.isEmpty()) {
             for (Map<String, Object> player : db.find("players", Bson.doc("player_data.id", Bson.doc("$in", ids)), null,
                 Bson.doc("_id", 0, "player_data.id", 1, "player_data.name", 1))) {
@@ -183,8 +184,8 @@ final class PlayerAccounts {
                 if (!(data instanceof Map)) continue;
                 Long id = Bson.asLong(((Map<?, ?>) data).get("id"));
                 Object name = ((Map<?, ?>) data).get("name");
-                int at = id == null ? -1 : uids.indexOf(id);
-                if (at >= 0 && name instanceof String) names.set(at, ((String) name).trim());
+                Integer at = positions.get(id);
+                if (at != null && name instanceof String) names.set(at, ((String) name).trim());
             }
         }
         return new Listing(current, users, uids, names);
@@ -192,36 +193,14 @@ final class PlayerAccounts {
 
     /** Makes the account the one the game signs in as. */
     static void select(Db db, String username) throws IOException {
-        List<Map<String, Object>> rows = db.find("accounts", Bson.doc("username", username), null, Bson.doc("uid", 1));
-        Long uid = rows.isEmpty() ? null : Bson.asLong(rows.get(0).get("uid"));
+        List<Map<String, Object>> rows = db.find("accounts", Bson.doc("username", username), null, Bson.doc("uid", 1, "deletion_pending", 1));
+        Long uid = rows.isEmpty() || Boolean.TRUE.equals(rows.get(0).get("deletion_pending")) ? null : Bson.asLong(rows.get(0).get("uid"));
         if (uid == null) throw new Refused(Refused.MISSING);
         setSelectedUid(db, uid);
     }
 
-    /** Adds an account with a random password and token, and makes it the one in use. */
-    static void create(Db db, String username) throws IOException {
-        String name = username.trim();
-        if (!validName(name)) throw new IllegalArgumentException("Invalid name");
-        long floor = 0;
-        for (Map<String, Object> row : accounts(db)) {
-            if (name.equals(row.get("username"))) throw new Refused(Refused.TAKEN);
-            Long uid = Bson.asLong(row.get("uid"));
-            if (uid != null) floor = Math.max(floor, uid);
-        }
-        long uid = db.nextValue("account_counters", "account_uid", "sequence", floor);
-        try {
-            db.insert("accounts", Bson.doc("uid", uid, "username", name, "password", randomHex(), "token", randomHex()));
-        } catch (MongoClient.CommandException duplicate) {
-            // The unique index on the username is the only one a name can break; a UID clash is a database problem.
-            if (duplicate.code == 11000 && String.valueOf(duplicate.getMessage()).contains("username")) throw new Refused(Refused.TAKEN);
-            throw duplicate;
-        }
-        setSelectedUid(db, uid);
-    }
-
     /**
-     * Deletes the account and everything that refers to it. The account itself goes last, so a failure part way leaves
-     * it listed and the deletion can simply be run again.
+     * Marks the account before deleting any owned data. Recovery can rerun the remaining work after interruption.
      */
     static void delete(Db db, String username) throws IOException {
         List<Map<String, Object>> rows = accounts(db);
@@ -234,6 +213,23 @@ final class PlayerAccounts {
         if (!db.find("guilds", Bson.doc("pending_operation.ActorId", uid), null, Bson.doc("_id", 1)).isEmpty())
             throw new Refused(Refused.PENDING);
 
+        Map<String, Object> identity = Bson.doc("username", username, "uid", uid);
+        if (db.update("accounts", identity, Bson.doc("$set", Bson.doc("deletion_pending", true)), false) != 1)
+            throw new Refused(Refused.MISSING);
+        deletePending(db, username, uid);
+    }
+
+    static void recover(Db db) throws IOException {
+        for (Map<String, Object> pending : db.find("accounts", Bson.doc("deletion_pending", true), null,
+            Bson.doc("uid", 1, "username", 1))) {
+            Long uid = Bson.asLong(pending.get("uid"));
+            Object username = pending.get("username");
+            if (uid == null || !(username instanceof String)) throw new IOException("Invalid pending account");
+            deletePending(db, (String) username, uid);
+        }
+    }
+
+    private static void deletePending(Db db, String username, long uid) throws IOException {
         removeFromGuilds(db, uid);
         // Other players keep friend lists, gift records and dorm visits that name this player.
         Map<String, Object> pull = Bson.doc();
@@ -248,7 +244,7 @@ final class PlayerAccounts {
         for (String owned : new String[] {"characters", "inventory", "stages"})
             db.delete(owned, Bson.doc("uid", uid), true);
         db.delete("players", Bson.doc("player_data.id", uid), true);
-        db.delete("accounts", Bson.doc("username", username), true);
+        db.delete("accounts", Bson.doc("username", username, "uid", uid, "deletion_pending", true), false);
     }
 
     // ---- guilds -------------------------------------------------------------------------------------------------
@@ -449,13 +445,4 @@ final class PlayerAccounts {
         }
     }
 
-    // ---- helpers ------------------------------------------------------------------------------------------------
-
-    private static String randomHex() {
-        byte[] bytes = new byte[32];
-        RANDOM.nextBytes(bytes);
-        StringBuilder out = new StringBuilder();
-        for (byte b : bytes) out.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
-        return out.toString();
-    }
 }

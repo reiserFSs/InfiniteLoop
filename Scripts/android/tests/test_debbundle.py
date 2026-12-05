@@ -67,6 +67,12 @@ class ResolverTests(unittest.TestCase):
         index = self.index(stanza("app", "1", "libcurl4"), stanza("libcurl4t64", "8", provides="libcurl4 (= 8)"))
         self.assertEqual({"app", "libcurl4t64"}, set(debbundle.resolve(index, ["app"], debbundle.State())))
 
+    def test_constraints_can_reselect_an_already_chosen_package(self):
+        index = self.index(stanza("app", "1", "libx (>= 1), helper"),
+                           stanza("helper", "1", "libx (<< 2)"),
+                           stanza("libx", "1"), stanza("libx", "2"))
+        self.assertEqual("1", debbundle.resolve(index, ["app"], debbundle.State())["libx"].version)
+
     def test_an_unavailable_dependency_is_an_error(self):
         index = self.index(stanza("app", "1", "ghost (>= 1)"))
         with self.assertRaisesRegex(debbundle.BundleError, "nothing provides ghost"):

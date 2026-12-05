@@ -23,8 +23,11 @@ import gzip
 import hashlib
 import json
 import lzma
+import os
 import re
 import sys
+import subprocess
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -33,7 +36,11 @@ UBUNTU = "https://ports.ubuntu.com/ubuntu-ports/"
 MONGODB = "https://repo.mongodb.org/apt/ubuntu/"
 SUITES = ("noble", "noble-updates", "noble-security")
 COMPONENTS = ("main", "universe", "restricted", "multiverse")
-MONGODB_INDEX = "dists/jammy/mongodb-org/7.0/multiverse/binary-arm64/Packages.gz"
+MONGODB_SUITE = "jammy/mongodb-org/7.0"
+MONGODB_INDEX = "multiverse/binary-arm64/Packages.gz"
+MONGODB_KEY = "https://pgp.mongodb.com/server-7.0.asc"
+MONGODB_FINGERPRINT = "E58830201F7DD82CD808AA84160D26BB1785BA38"
+UBUNTU_KEYRING = Path(os.environ.get("ASCNET_UBUNTU_KEYRING", "/usr/share/keyrings/ubuntu-archive-keyring.gpg"))
 ROOTS = ("aspnetcore-runtime-8.0", "python3", "python3-venv")
 MONGODB_SERVER = "mongodb-org-server"
 ARCH = "arm64"
@@ -219,8 +226,21 @@ def resolve(index, roots, base, extra_groups=()):
     for name, entries in base.provides.items():
         state.provides[name] = list(entries)
     queue = []
+    constraints = {}
 
     def pick(group):
+        if len(group) == 1 and group[0][0] in index.by_name:
+            name, operator, wanted = group[0]
+            requirements = constraints.setdefault(name, set())
+            requirements.add((operator, wanted))
+            candidates = [package for package in index.by_name[name]
+                          if all(version_ok(package.version, *constraint) for constraint in requirements)]
+            if not candidates:
+                raise BundleError(f"no version of {name} satisfies all dependency constraints")
+            current = state.versions.get(name)
+            if current is None or not all(version_ok(current, *constraint) for constraint in requirements):
+                return max(candidates, key=lambda package: _key(package.version))
+            return None
         if any(state.satisfies(*alternative) for alternative in group):
             return None
         for name, operator, wanted in group:
@@ -230,9 +250,12 @@ def resolve(index, roots, base, extra_groups=()):
         raise BundleError("nothing provides " + " | ".join(a[0] + (f" ({a[1]} {a[2]})" if a[1] else "") for a in group))
 
     def take(package):
-        if package.name in chosen:
+        if chosen.get(package.name) is package:
             return
         chosen[package.name] = package
+        state.versions[package.name] = package.version
+        for name, providers in state.provides.items():
+            state.provides[name] = [(owner, version) for owner, version in providers if owner != package.name]
         state.add(package.name, package.version, package.provides())
         queue.append(package)
 
@@ -246,7 +269,10 @@ def resolve(index, roots, base, extra_groups=()):
         if package is not None:
             take(package)
     while queue:
-        for group in queue.pop().depends():
+        selected = queue.pop()
+        if chosen.get(selected.name) is not selected:
+            continue
+        for group in selected.depends():
             package = pick(group)
             if package is not None:
                 take(package)
@@ -278,17 +304,64 @@ def fetch_bytes(url, attempts=3):
             time.sleep(2 * (attempt + 1))
 
 
-def load_index(base_url, path):
-    data = fetch_bytes(base_url + path)
-    return gzip.decompress(data).decode("utf-8") if path.endswith(".gz") else lzma.decompress(data).decode("utf-8")
+def gpg(*args):
+    try:
+        return subprocess.run(["gpg", "--batch", *map(str, args)], check=True, capture_output=True).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise BundleError("OpenPGP repository verification failed") from error
+
+
+def signed_release(base_url, suite, mongo=False):
+    with tempfile.TemporaryDirectory(prefix="android-deb-signatures-") as directory:
+        home = Path(directory)
+        signed = home / "InRelease"
+        verified = home / "Release"
+        signed.write_bytes(fetch_bytes(f"{base_url}dists/{suite}/InRelease"))
+        if mongo:
+            key = home / "mongo.asc"
+            key.write_bytes(fetch_bytes(MONGODB_KEY))
+            fields = gpg("--homedir", home, "--with-colons", "--show-keys", key).decode().splitlines()
+            fingerprints = [field.split(":")[9] for field in fields if field.startswith("fpr:")]
+            if fingerprints != [MONGODB_FINGERPRINT]:
+                raise BundleError("MongoDB repository key fingerprint does not match")
+            keyring = home / "mongo.gpg"
+            gpg("--homedir", home, "--output", keyring, "--dearmor", key)
+            key_args = ("--no-default-keyring", "--keyring", keyring)
+        else:
+            if not UBUNTU_KEYRING.is_file():
+                raise BundleError("Ubuntu archive keyring is required to build the offline DEB bundle")
+            key_args = ("--no-default-keyring", "--keyring", UBUNTU_KEYRING.resolve())
+        gpg("--homedir", home, *key_args, "--output", verified, "--decrypt", signed)
+        rows = []
+        in_hashes = False
+        for line in verified.read_text(encoding="utf-8").splitlines():
+            if not line.startswith((" ", "\t")):
+                in_hashes = line == "SHA256:"
+            elif in_hashes:
+                digest, size, relative = line.split()
+                rows.append((relative, (digest, int(size))))
+        if not rows:
+            raise BundleError(f"The signed {suite} release contains no SHA-256 indexes")
+        return dict(rows)
+
+
+def load_index(base_url, suite, path, hashes):
+    if path not in hashes:
+        raise BundleError(f"The signed {suite} release does not list {path}")
+    digest, size = hashes[path]
+    data = fetch_bytes(f"{base_url}dists/{suite}/{path}")
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise BundleError(f"{suite}/{path} does not match the signed repository index")
+    return (gzip.decompress(data) if path.endswith(".gz") else lzma.decompress(data)).decode("utf-8")
 
 
 def load_ubuntu():
     release = []
     everything = []
     for suite in SUITES:
+        hashes = signed_release(UBUNTU, suite)
         for component in COMPONENTS:
-            text = load_index(UBUNTU, f"dists/{suite}/{component}/binary-{ARCH}/Packages.xz")
+            text = load_index(UBUNTU, suite, f"{component}/binary-{ARCH}/Packages.xz", hashes)
             packages = parse_packages(text, UBUNTU)
             everything += packages
             if suite == "noble":
@@ -322,7 +395,8 @@ def build(out):
     out.mkdir(parents=True, exist_ok=True)
     release, everything = load_ubuntu()
     base = minimal_base(release)
-    mongodb = Index(parse_packages(load_index(MONGODB, MONGODB_INDEX), MONGODB))
+    mongo_hashes = signed_release(MONGODB, MONGODB_SUITE, mongo=True)
+    mongodb = Index(parse_packages(load_index(MONGODB, MONGODB_SUITE, MONGODB_INDEX, mongo_hashes), MONGODB))
     server = mongodb.best(MONGODB_SERVER)
     if server is None or not server.version.startswith("7.0."):
         raise BundleError("MongoDB 7.0 server package not found")

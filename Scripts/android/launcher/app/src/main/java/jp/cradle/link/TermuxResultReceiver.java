@@ -21,6 +21,11 @@ public final class TermuxResultReceiver extends BroadcastReceiver {
         return PendingIntent.getBroadcast(context, 0, result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE);
     }
 
+    static void clear(Context context, String action) {
+        context.getSharedPreferences("termux-operations", Context.MODE_PRIVATE).edit()
+            .remove(action).remove(action + ".result").commit();
+    }
+
     static void attach(MainActivity current) {
         activity = current;
         SharedPreferences preferences = current.getSharedPreferences("termux-operations", Context.MODE_PRIVATE);

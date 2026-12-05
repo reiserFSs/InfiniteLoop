@@ -156,13 +156,14 @@ final class LogExport {
 
     static byte[] compose(String appEvents, List<Section> sections) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        write(out, "Infinite Loop diagnostics\n\nApp events\n" + appEvents + "\n");
+        write(out, "Infinite Loop diagnostics\n\nApp events\n" + LogRedaction.text(appEvents) + "\n");
         for (Section section : sections) {
             write(out, "\n" + section.title + "\n");
             if (section.body == null) {
                 write(out, "Unavailable.\n");
             } else {
-                out.write(section.body, 0, section.body.length);
+                byte[] body = LogRedaction.bytes(section.body);
+                out.write(body, 0, body.length);
                 if (section.body.length == 0 || section.body[section.body.length - 1] != '\n') write(out, "\n");
             }
         }

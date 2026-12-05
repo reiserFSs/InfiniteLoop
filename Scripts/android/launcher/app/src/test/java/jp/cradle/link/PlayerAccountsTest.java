@@ -22,7 +22,6 @@ public class PlayerAccountsTest {
         final Map<String, List<Map<String, Object>>> data = new HashMap<>();
         final List<String> log = new ArrayList<>();
         final List<Map<String, Object>> pulls = new ArrayList<>();
-        long counter = -1;
 
         List<Map<String, Object>> of(String collection) {
             return data.computeIfAbsent(collection, key -> new ArrayList<>());
@@ -81,12 +80,6 @@ public class PlayerAccountsTest {
         }
 
         @Override
-        public void insert(String collection, Map<String, Object> document) {
-            log.add("insert " + collection);
-            add(collection, document);
-        }
-
-        @Override
         @SuppressWarnings("unchecked")
         public long update(String collection, Map<String, Object> filter, Map<String, Object> update, boolean multi) {
             long matched = 0;
@@ -140,11 +133,6 @@ public class PlayerAccountsTest {
             return false;
         }
 
-        @Override
-        public long nextValue(String collection, Object id, String field, long floor) {
-            if (counter < 0) counter = floor;
-            return ++counter;
-        }
     }
 
     private static Map<String, Object> account(String name, long uid, long used) {
@@ -203,42 +191,6 @@ public class PlayerAccountsTest {
     }
 
     @Test
-    public void aNewAccountGetsTheNextUidAnUnusableRandomPasswordAndBecomesCurrent() throws IOException {
-        FakeDb db = threeAccounts();
-        PlayerAccounts.create(db, "  fresh  ");
-        PlayerAccounts.Listing listing = PlayerAccounts.list(db);
-        assertEquals("fresh", listing.current);
-        assertEquals(Long.valueOf(10003235L), listing.uids.get(0));
-        Map<String, Object> created = db.of("accounts").get(3);
-        assertEquals(64, ((String) created.get("password")).length());
-        assertEquals(64, ((String) created.get("token")).length());
-        assertFalse(created.get("password").equals(created.get("token")));
-        PlayerAccounts.create(db, "other");
-        assertFalse(db.of("accounts").get(3).get("token").equals(db.of("accounts").get(4).get("token")));
-    }
-
-    @Test
-    public void aTakenNameIsRefusedAndABadNameNeverReachesTheDatabase() throws IOException {
-        FakeDb db = threeAccounts();
-        try {
-            PlayerAccounts.create(db, "second");
-            fail("Created a duplicate");
-        } catch (PlayerAccounts.Refused refused) {
-            assertEquals(PlayerAccounts.Refused.TAKEN, refused.reason);
-        }
-        for (String bad : new String[] {"", "   ", "a\nb", "ta\tb"}) {
-            try {
-                PlayerAccounts.create(db, bad);
-                fail("Accepted " + bad);
-            } catch (IllegalArgumentException expected) {
-                // Refused.
-            }
-        }
-        assertEquals(3, db.of("accounts").size());
-        assertTrue(db.log.isEmpty());
-    }
-
-    @Test
     public void validNamesAreNonBlankWithoutControlCharacters() {
         assertTrue(PlayerAccounts.validName("オラクル"));
         assertTrue(PlayerAccounts.validName("a b"));
@@ -285,7 +237,7 @@ public class PlayerAccountsTest {
         assertEquals(0, db.of("boss_inshot_rank_entries").size());
         assertEquals(0, db.of("transfinite_tower_rank_entries").size());
         assertEquals(1, db.of("same_color_game_rank_entries").size());
-        // The account row goes last, so a failure part way leaves it listed and the deletion can be repeated.
+        // The marked account row goes last so recovery can replay the earlier work.
         assertEquals("delete accounts", db.log.get(db.log.size() - 1));
         assertTrue(db.log.contains("update players [$pull]"));
     }
@@ -480,7 +432,7 @@ public class PlayerAccountsTest {
     }
 
     @Test
-    public void aGuildThatKeepsChangingStopsTheDeletionBeforeTheAccountGoes() {
+    public void aGuildThatKeepsChangingStopsTheDeletionBeforeTheAccountGoes() throws IOException {
         BusyDb db = twoAccountsAndAGuild();
         db.conflicts = 100;
         try {
@@ -488,6 +440,16 @@ public class PlayerAccountsTest {
             fail("Went on after losing every update");
         } catch (IOException expected) {
             assertEquals(2, db.of("accounts").size());
+            assertEquals(Boolean.TRUE, db.of("accounts").get(1).get("deletion_pending"));
+            assertFalse(PlayerAccounts.list(db).users.contains("b"));
         }
+        db.conflicts = 0;
+        try {
+            PlayerAccounts.recover(db);
+            PlayerAccounts.recover(db);
+        } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+        assertEquals(Arrays.asList("a"), db.of("accounts").stream().map(row -> row.get("username")).collect(java.util.stream.Collectors.toList()));
     }
 }
