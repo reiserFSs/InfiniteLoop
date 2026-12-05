@@ -365,6 +365,17 @@ namespace AscNet.GameServer.Handlers
             TableReaderV2.Parse<StageTable>()
                 .Where(stage => stage.StageId > 0 && stage.UnlockEventId.Any(eventId => eventId > 0))
                 .ToArray());
+        // Stage.tsv encodes every stage-unlock event as <producerStageId><digit>; PreEventId is the
+        // list of prior events consumed by a stage, not the events a stage is allowed to emit.
+        private static readonly Lazy<HashSet<int>> KnownStageUnlockEventIds = new(() =>
+            TableReaderV2.Parse<StageTable>()
+                .SelectMany(stage => stage.UnlockEventId.Concat(stage.PreEventId))
+                .Where(eventId => eventId > 0)
+                .ToHashSet());
+        private static readonly Lazy<IReadOnlyDictionary<int, int[]>> ProducedUnlockEventsByStageId = new(() =>
+            KnownStageUnlockEventIds.Value
+                .GroupBy(eventId => eventId / 10)
+                .ToDictionary(group => group.Key, group => group.ToArray()));
 
 
         private static readonly Lazy<IReadOnlyDictionary<string, int>> TeamConfigValues = new(() =>
@@ -3167,8 +3178,7 @@ namespace AscNet.GameServer.Handlers
                 foreach (object? rawEventId in req.Result.EventSet)
                 {
                     if (!TryReadProtocolInteger(rawEventId, out int eventId)
-                        || eventId <= 0
-                        || !stageTable.PreEventId.Contains(eventId))
+                        || !IsStageUnlockEventForStage(stageTable.StageId, eventId))
                     {
                         continue;
                     }
@@ -3325,6 +3335,44 @@ namespace AscNet.GameServer.Handlers
                 .OrderBy(control => Math.Abs(playerLevel - control.MaxLevel))
                 .FirstOrDefault();
         }
+        internal static bool IsStageUnlockEventForStage(int stageId, int eventId)
+        {
+            return stageId > 0
+                && eventId > 0
+                && eventId / 10 == stageId
+                && KnownStageUnlockEventIds.Value.Contains(eventId);
+        }
+
+        internal static List<int> GrantUnlockEventsForStages(AscNet.Common.Database.Stage stage, IEnumerable<StageTable> stages)
+        {
+            List<object> before = BuildUnlockedHideStages(stage);
+            stage.UnlockEvents ??= new();
+            bool addedAny = false;
+            foreach (StageTable row in stages)
+            {
+                foreach (int eventId in row.UnlockEventId)
+                {
+                    if (eventId > 0 && stage.UnlockEvents.Add(eventId))
+                        addedAny = true;
+                }
+                if (ProducedUnlockEventsByStageId.Value.TryGetValue(row.StageId, out int[]? produced))
+                {
+                    foreach (int eventId in produced)
+                    {
+                        if (stage.UnlockEvents.Add(eventId))
+                            addedAny = true;
+                    }
+                }
+            }
+            if (!addedAny)
+                return [];
+
+            return BuildUnlockedHideStages(stage)
+                .OfType<int>()
+                .Where(stageId => !before.Contains(stageId))
+                .ToList();
+        }
+
         internal static List<object> BuildUnlockedHideStages(Stage? stage)
         {
             List<object> unlockedStages = new();
