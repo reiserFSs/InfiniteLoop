@@ -76,7 +76,8 @@ final class LogExport {
 
     /** The last line of {@code text} that starts with {@code prefix} (any non-empty line when the prefix is empty). */
     static String lastLine(String text, String prefix) {
-        String[] lines = text.split("\r?\n");
+        // A bare CR ends a line too: curl and apt redraw their progress with it, and the next line is glued behind it.
+        String[] lines = text.split("\r\n|\n|\r");
         for (int index = lines.length - 1; index >= 0; index--) {
             String line = lines[index].trim();
             if (!line.isEmpty() && line.startsWith(prefix)) return line;

@@ -56,5 +56,6 @@ public final class LogExportTest {
         assertEquals("phase=B status=ok", LogExport.lastLine(text, "phase="));
         assertEquals("noise", LogExport.lastLine(text, ""));
         assertEquals(null, LogExport.lastLine("nothing", "phase="));
+        assertEquals("phase=C status=running", LogExport.lastLine("phase=B status=ok\n##### 40%\r##### 100%\rphase=C status=running\nmore", "phase="));
     }
 }
