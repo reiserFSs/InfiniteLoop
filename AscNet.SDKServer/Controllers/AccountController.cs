@@ -73,11 +73,21 @@ namespace AscNet.SDKServer.Controllers
 
                 try
                 {
-                    Account? account = Account.FromToken(token);
-
                     bool androidGate = ClientRegions.IsAndroidGatePath(ctx.Request.Path.Value);
-                    if (account is null && ClientRegions.FromGatePath(ctx.Request.Path.Value) != "cn"
-                        && !string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase))
+                    bool cnGate = ClientRegions.FromGatePath(ctx.Request.Path.Value) == "cn"
+                        || string.Equals(region, "cn", StringComparison.OrdinalIgnoreCase);
+                    Account? account;
+                    if (androidGate && !cnGate && AndroidLocalMode && AndroidCurrentUser() is { } chosen && Account.FromUsername(chosen) is { } picked)
+                    {
+                        picked.MarkAndroidUsed();
+                        account = picked;
+                    }
+                    else
+                    {
+                        account = Account.FromToken(token);
+                    }
+
+                    if (account is null && !cnGate)
                         account = GateFallbackAccount(userId, androidGate);
 
                     if (account is null)

@@ -136,6 +136,7 @@
     <string name="err_account_add">无法添加账号。数据库没有响应。</string>
     <string name="account_name_taken">该名称已被使用。</string>
     <string name="err_account_delete">无法删除账号。数据库没有响应。</string>
+    <string name="account_delete_pending">此账号发起的公会操作尚未完成。请等待操作完成后再删除账号。</string>
     <string name="theme">主题</string>
     <string name="theme_system">跟随设备</string>
     <string name="theme_dark">深色</string>

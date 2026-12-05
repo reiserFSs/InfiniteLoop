@@ -102,6 +102,8 @@ namespace AscNet.Test
                     second.MarkAndroidUsed();
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "Android gate uses the chosen account",
                         secondPlayer.Token, "/api/Login/Login-jp-android");
+                    await AssertGateLoginCode(client, 1, first.Token, 0, "Android gate prefers the chosen account over a valid token",
+                        secondPlayer.Token, "/api/Login/Login-jp-android");
                     await AssertGateLoginCode(client, 1, $"unknown-{suffix}", 0, "PC gate ignores the chosen account",
                         firstPlayer.Token, "/api/Login/Login");
 

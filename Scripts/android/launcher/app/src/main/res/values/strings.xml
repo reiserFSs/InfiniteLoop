@@ -136,6 +136,7 @@
     <string name="err_account_add">The account could not be added. The database is not responding.</string>
     <string name="account_name_taken">That name is already taken.</string>
     <string name="err_account_delete">The account could not be deleted. The database is not responding.</string>
+    <string name="account_delete_pending">This account started a guild operation that has not finished. Wait for it to finish, then delete the account.</string>
     <string name="theme">Theme</string>
     <string name="theme_system">Follow device</string>
     <string name="theme_dark">Dark</string>

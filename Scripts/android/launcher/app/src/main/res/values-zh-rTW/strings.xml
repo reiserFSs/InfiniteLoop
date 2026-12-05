@@ -136,6 +136,7 @@
     <string name="err_account_add">無法新增帳號。資料庫沒有回應。</string>
     <string name="account_name_taken">該名稱已被使用。</string>
     <string name="err_account_delete">無法刪除帳號。資料庫沒有回應。</string>
+    <string name="account_delete_pending">此帳號發起的公會操作尚未完成。請等操作完成後再刪除帳號。</string>
     <string name="theme">主題</string>
     <string name="theme_system">跟隨裝置</string>
     <string name="theme_dark">深色</string>

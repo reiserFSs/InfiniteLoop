@@ -63,6 +63,7 @@ final class PlayerAccounts {
         static final int TAKEN = 1;
         static final int MISSING = 2;
         static final int CURRENT = 3;
+        static final int PENDING = 4;
         final int reason;
 
         Refused(int reason) {
@@ -197,6 +198,8 @@ final class PlayerAccounts {
         }
         if (uid == null) throw new Refused(Refused.MISSING);
         if (list(db).current.equals(username)) throw new Refused(Refused.CURRENT);
+        if (!db.find("guilds", Bson.doc("pending_operation.ActorId", uid), null, Bson.doc("_id", 1)).isEmpty())
+            throw new Refused(Refused.PENDING);
 
         removeFromGuilds(db, uid);
         // Other players keep friend lists, gift records and dorm visits that name this player.

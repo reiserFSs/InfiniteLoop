@@ -1154,6 +1154,8 @@ public final class MainActivity extends Activity {
                     syncPlayers();
                 });
             } catch (PlayerAccounts.Refused refused) {
+                if (refused.reason == PlayerAccounts.Refused.PENDING)
+                    ui.post(() -> Toast.makeText(this, R.string.account_delete_pending, Toast.LENGTH_LONG).show());
                 // Already gone, or chosen as the account in use meanwhile: the list shows the truth.
                 ui.post(this::syncPlayers);
             } catch (IOException error) {

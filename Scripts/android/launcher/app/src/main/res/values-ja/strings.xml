@@ -136,6 +136,7 @@
     <string name="err_account_add">アカウントを追加できませんでした。データベースが応答していません。</string>
     <string name="account_name_taken">その名前はすでに使われています。</string>
     <string name="err_account_delete">アカウントを削除できませんでした。データベースが応答していません。</string>
+    <string name="account_delete_pending">このアカウントが開始したギルドの操作がまだ完了していません。操作が完了してから、アカウントを削除してください。</string>
     <string name="theme">テーマ</string>
     <string name="theme_system">端末に合わせる</string>
     <string name="theme_dark">ダーク</string>

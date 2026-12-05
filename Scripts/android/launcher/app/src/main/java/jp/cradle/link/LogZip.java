@@ -66,24 +66,31 @@ final class LogZip {
     static Map<String, byte[]> collect(ContentResolver resolver, Uri folder, String appText, byte[] clientLog, Progress progress) {
         Map<String, byte[]> entries = new TreeMap<>();
         Map<String, LogExport.Document> documents = new TreeMap<>();
+        StringBuilder errors = new StringBuilder();
         if (folder != null) {
             try {
                 documents.putAll(LogExport.documents(resolver, folder));
-            } catch (Exception ignored) { }
+            } catch (Exception error) {
+                errors.append("folder: ").append(error).append('\n');
+            }
         }
         for (int group = GROUP_SERVER; group <= GROUP_INSTALL; group++) {
             for (Map.Entry<String, LogExport.Document> entry : documents.entrySet()) {
                 String name = entry.getKey();
                 if (entry.getValue().directory || !isLogFile(name) || isInstallLog(name) != (group == GROUP_INSTALL)) continue;
+                String path = (group == GROUP_INSTALL ? "install/" : "server/") + name;
                 try {
-                    entries.put((group == GROUP_INSTALL ? "install/" : "server/") + name, LogExport.read(resolver, folder, entry.getValue(), LogExport.MAX_BYTES));
-                } catch (Exception ignored) { }
+                    entries.put(path, LogExport.read(resolver, folder, entry.getValue(), LogExport.MAX_BYTES));
+                } catch (Exception error) {
+                    errors.append(path).append(": ").append(error).append('\n');
+                }
             }
             if (progress != null) progress.done(group);
         }
         entries.put("app.txt", appText.getBytes(StandardCharsets.UTF_8));
         if (progress != null) progress.done(GROUP_APP);
         if (clientLog != null) entries.put("client.log", clientLog);
+        if (errors.length() > 0) entries.put("collect-errors.txt", errors.toString().getBytes(StandardCharsets.UTF_8));
         return entries;
     }
 
