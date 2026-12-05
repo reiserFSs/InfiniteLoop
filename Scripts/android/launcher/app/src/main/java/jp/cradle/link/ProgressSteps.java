@@ -29,6 +29,32 @@ final class ProgressSteps {
         }
     }
 
+    /**
+     * Which of the five install rows a phase that setup.sh prints belongs to (prepare, Ubuntu, system packages, Python,
+     * deploy), or -1 when the phase does not move the install forward. "Checking network" is -1 on purpose: it is
+     * printed again inside the Ubuntu download, and counting it as the first row would send the list backwards.
+     */
+    static int installPhase(String name) {
+        switch (name) {
+            case "Preparing Termux": return 0;
+            case "Installing Ubuntu": return 1;
+            case "Installing system packages": case "System packages already installed": return 2;
+            case "Reusing Python runtime": case "Installing Python packages": return 3;
+            case "Dependencies installed": case "Runtime verified": case "Setup complete": return 4;
+            default: return -1;
+        }
+    }
+
+    /** The install row to show: it only ever moves forward, so a phase line that is missing or unknown keeps the last one. */
+    static int advance(int shown, int seen) {
+        return Math.max(shown, seen);
+    }
+
+    /** The fraction to show: it only ever rises, and a step that does not say how far along it is keeps the last one. */
+    static float advance(float shown, float seen) {
+        return seen < 0 ? shown : Math.max(shown, seen);
+    }
+
     /** "42%" or "12 MB" for a "Downloading 42%" step, otherwise null. */
     static String downloadAmount(String step) {
         return step != null && step.startsWith(DOWNLOADING) ? step.substring(DOWNLOADING.length()) : null;

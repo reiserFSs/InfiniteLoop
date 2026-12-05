@@ -53,6 +53,11 @@ final class LogExport {
 
     /** The last non-empty line of a small file in the log folder (or its InfiniteLoop subfolder), or null. */
     static String lastLine(ContentResolver resolver, Uri folder, String name, String prefix) {
+        return lastLine(resolver, folder, name, prefix, 16384);
+    }
+
+    /** Like the above, looking back {@code tailBytes} from the end of the file: package output can bury a marker line. */
+    static String lastLine(ContentResolver resolver, Uri folder, String name, String prefix, int tailBytes) {
         if (folder == null) return null;
         try {
             Map<String, Document> documents = list(resolver, folder);
@@ -62,7 +67,7 @@ final class LogExport {
             if (document == null) return null;
             try (InputStream in = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(folder, document.id))) {
                 if (in == null) return null;
-                return lastLine(new String(tail(in, 16384), StandardCharsets.UTF_8), prefix);
+                return lastLine(new String(tail(in, tailBytes), StandardCharsets.UTF_8), prefix);
             }
         } catch (Exception ignored) {
             return null;

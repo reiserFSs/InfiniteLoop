@@ -173,28 +173,31 @@ public final class MainActivity extends Activity {
                 String label;
                 int index = -1;
                 if ("Installing".equals(step)) {
-                    String phase = LogExport.lastLine(getContentResolver(), folder, "install.log.tmp", "phase=");
+                    // apt and pip print far more than 16 KB between two phases, so look further back for the last one.
+                    String phase = LogExport.lastLine(getContentResolver(), folder, "install.log.tmp", "phase=", 262144);
                     label = getString(R.string.progress_install);
                     if (phase != null) {
                         String name = phase.substring(6).replaceAll(" status=.*$", "");
                         label += " · " + localizedStep(name);
-                        index = installPhaseIndex(name);
+                        index = ProgressSteps.installPhase(name);
                     }
                 } else {
                     label = localizedStep(step);
                 }
                 String text = getString(R.string.updating_server_step, label, elapsed);
                 int phaseIndex = index;
-                float fraction = ProgressSteps.fraction(step, index);
-                int stage = ProgressSteps.stage(step);
-                float inStage = ProgressSteps.inStage(step, index);
                 ui.post(() -> {
                     if (updatePhase != 3) return;
                     updateDetail = text;
-                    installPhase = phaseIndex;
-                    updateFraction = fraction;
-                    updateStage = stage;
-                    updateInStage = inStage;
+                    // Progress never goes backwards: an empty or buried line in the logs keeps what was shown.
+                    installPhase = ProgressSteps.advance(installPhase, phaseIndex);
+                    updateFraction = ProgressSteps.advance(updateFraction, ProgressSteps.fraction(step, installPhase));
+                    int stage = ProgressSteps.stage(step);
+                    if (stage >= updateStage) {
+                        float inStage = ProgressSteps.inStage(step, installPhase);
+                        updateInStage = stage == updateStage && inStage < 0 ? updateInStage : inStage;
+                        updateStage = stage;
+                    }
                     render();
                 });
             });
@@ -211,17 +214,6 @@ public final class MainActivity extends Activity {
         RegionProfile(String name, String packageName) {
             this.name = name;
             this.packageName = packageName;
-        }
-    }
-
-    private static int installPhaseIndex(String name) {
-        switch (name) {
-            case "Preparing Termux": case "Checking network": return 0;
-            case "Installing Ubuntu": return 1;
-            case "Installing system packages": case "System packages already installed": return 2;
-            case "Reusing Python runtime": case "Installing Python packages": return 3;
-            case "Dependencies installed": case "Runtime verified": case "Setup complete": return 4;
-            default: return -1;
         }
     }
 

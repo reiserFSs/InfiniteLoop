@@ -46,6 +46,31 @@ public class ProgressStepsTest {
     }
 
     @Test
+    public void everyPhaseOfTheInstallBelongsToOneOfTheFiveRows() {
+        assertEquals(0, ProgressSteps.installPhase("Preparing Termux"));
+        assertEquals(1, ProgressSteps.installPhase("Installing Ubuntu"));
+        assertEquals(2, ProgressSteps.installPhase("Installing system packages"));
+        assertEquals(2, ProgressSteps.installPhase("System packages already installed"));
+        assertEquals(3, ProgressSteps.installPhase("Installing Python packages"));
+        assertEquals(3, ProgressSteps.installPhase("Reusing Python runtime"));
+        assertEquals(4, ProgressSteps.installPhase("Setup complete"));
+        // Printed again inside the Ubuntu download; it must not pull the list back to the first row.
+        assertEquals(-1, ProgressSteps.installPhase("Checking network"));
+        assertEquals(-1, ProgressSteps.installPhase("Starting MongoDB"));
+    }
+
+    @Test
+    public void progressOnlyMovesForward() {
+        assertEquals(2, ProgressSteps.advance(2, -1));
+        assertEquals(2, ProgressSteps.advance(2, 1));
+        assertEquals(3, ProgressSteps.advance(2, 3));
+        assertEquals(0.8f, ProgressSteps.advance(0.8f, -1f), 0.0001f);
+        assertEquals(0.8f, ProgressSteps.advance(0.8f, 0.72f), 0.0001f);
+        assertEquals(0.9f, ProgressSteps.advance(0.8f, 0.9f), 0.0001f);
+        assertEquals(0.1f, ProgressSteps.advance(-1f, 0.1f), 0.0001f);
+    }
+
+    @Test
     public void stepsMapToFourStages() {
         assertEquals(0, ProgressSteps.stage("Checking release"));
         assertEquals(1, ProgressSteps.stage("Downloading 5%"));
