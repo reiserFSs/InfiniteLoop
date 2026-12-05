@@ -71,6 +71,8 @@ public final class MainActivity extends Activity {
     private static final long SHIZUKU_CHECK_TIMEOUT_MS = 30_000;
     private static final long START_TIMEOUT_MS = 120_000;
     private static final long PROBE_INTERVAL_MS = 2_000;
+    private static final long IDLE_PROBE_INTERVAL_MS = 15_000;
+    private static final long UPDATE_CHECK_INTERVAL_MS = 15 * 60_000;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
     private static final ExecutorService ACCOUNT_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final int[] SERVICE_PORTS = {27017, 8080, 2335, 18084};
@@ -89,6 +91,7 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService updateExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService accountExecutor = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable probe = this::checkServices;
     private final Runnable updateVpnButton = this::refreshVpnButton;
@@ -106,6 +109,7 @@ public final class MainActivity extends Activity {
     private Screen renderedScreen;
 
     private boolean updateChecking;
+    private static long lastUpdateCheckAt;
     private boolean appUpdating;
     private String availableTag;
     private boolean dependencyBusy;
@@ -136,6 +140,7 @@ public final class MainActivity extends Activity {
     private boolean accountDeleting;
     private boolean visible;
     private boolean probing;
+    private long lastServiceCheckAt;
     private long startDeadline;
     private boolean stopping;
     private boolean lastTimedOut;
@@ -1008,6 +1013,8 @@ public final class MainActivity extends Activity {
     private void showProgress(int online, String details) {
         probing = false;
         if (!visible) return;
+        lastServiceCheckAt = SystemClock.elapsedRealtime();
+        ui.postDelayed(probe, startDeadline != 0 ? PROBE_INTERVAL_MS : IDLE_PROBE_INTERVAL_MS);
         if (onlineServices != online) record("Services: " + online + "/" + SERVICE_PORTS.length + " online");
         onlineServices = online;
         int total = SERVICE_PORTS.length;
@@ -1049,7 +1056,6 @@ public final class MainActivity extends Activity {
         }
         refreshServerButton();
         advancePlay();
-        if (startDeadline != 0) ui.postDelayed(probe, PROBE_INTERVAL_MS);
     }
 
     private void syncPlayers() {
@@ -1092,6 +1098,8 @@ public final class MainActivity extends Activity {
     private void selectPlayer(String username) {
         if (accountChanging || playerSyncing) return;
         accountChanging = true;
+        playerCurrent = username;
+        render();
         ACCOUNT_EXECUTOR.execute(() -> {
             try {
                 PlayerAccounts.select(username);
@@ -1285,7 +1293,9 @@ public final class MainActivity extends Activity {
     }
 
     private void checkAppUpdate() {
-        if (updateChecking) return;
+        long now = SystemClock.elapsedRealtime();
+        if (updateChecking || (lastUpdateCheckAt != 0 && now - lastUpdateCheckAt < UPDATE_CHECK_INTERVAL_MS)) return;
+        lastUpdateCheckAt = now;
         updateChecking = true;
         SharedPreferences preferences = getSharedPreferences("app-update", MODE_PRIVATE);
         String repository = getString(R.string.update_repository);
@@ -1461,7 +1471,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (updatePhase != 0 || startDeadline != 0 || accountDeleting) return;
-        if (onlineServices < 0) {
+        if (onlineServices < 0 || lastServiceCheckAt == 0 || SystemClock.elapsedRealtime() - lastServiceCheckAt >= IDLE_PROBE_INTERVAL_MS) {
             checkServices();
             return;
         }
@@ -1476,6 +1486,15 @@ public final class MainActivity extends Activity {
 
     private void advancePlay() {
         if (playStep == 0 || updatePhase != 0) return;
+        if (lastServiceCheckAt == 0 || SystemClock.elapsedRealtime() - lastServiceCheckAt >= IDLE_PROBE_INTERVAL_MS) {
+            checkServices();
+            return;
+        }
+        if (playStep == 2 && onlineServices != SERVICE_PORTS.length) {
+            playStep = 0;
+            refreshWizard();
+            return;
+        }
         if (startDeadline != 0) {
             playSawStart = true;
             return;
@@ -1485,7 +1504,7 @@ public final class MainActivity extends Activity {
             if (onlineServices == SERVICE_PORTS.length) {
                 if (!playerSynced) return;
                 playStep = 2;
-                if (!GameProxyVpnService.isConnected()) {
+                if (!GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
                     prepareVpn();
                     return;
                 }
@@ -1497,7 +1516,7 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        if (playStep == 2 && playerSynced && GameProxyVpnService.isConnected()) {
+        if (playStep == 2 && playerSynced && GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
             playStep = 0;
             launchGame();
             refreshWizard();
@@ -2218,6 +2237,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         visible = false;
+        lastServiceCheckAt = 0;
         foreground = false;
         ui.removeCallbacks(probe);
         ui.removeCallbacks(updateVpnButton);
@@ -2247,6 +2267,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         executor.shutdownNow();
         updateExecutor.shutdownNow();
+        accountExecutor.shutdownNow();
         super.onDestroy();
     }
 }
