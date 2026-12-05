@@ -398,7 +398,7 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
-        private static NotifyChatMessage BuildCommandFeedback(ChatChannelType channelType, string content, string? region)
+        internal static NotifyChatMessage BuildCommandFeedback(ChatChannelType channelType, string content, string? region)
         {
             return new()
             {

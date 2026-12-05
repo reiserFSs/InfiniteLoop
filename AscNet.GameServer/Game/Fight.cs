@@ -1,4 +1,5 @@
 ﻿using AscNet.Common.MsgPack;
+using AscNet.GameServer.Handlers;
 
 namespace AscNet.GameServer.Game
 {
@@ -25,6 +26,8 @@ namespace AscNet.GameServer.Game
         }
 
         public sealed record BossInshot(PendingBossInshotFight Pending) : FightBinding;
+
+        public sealed record ArenaForge(ArenaForgeSpec Spec) : FightBinding;
     }
 
     public abstract record ActiveFightContext

@@ -11,6 +11,8 @@ namespace AscNet.Test
         private static readonly Dictionary<string, string> GmPanelSkippedCommands = new()
         {
             ["wz"] = "alias of /warzone (same class, same arguments)",
+            ["arenaforge"] = "Mods/arena-forge owns its UI",
+            ["af"] = "alias of /arenaforge (Mods/arena-forge owns its UI)",
         };
 
         // Id-taking arguments (field label ends in Id/Record/Template/Target) that have no name search, by label key. Everything else needs a lookup kind.
