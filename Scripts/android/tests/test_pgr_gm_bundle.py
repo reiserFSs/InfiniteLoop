@@ -73,8 +73,8 @@ class GmBundleTests(unittest.TestCase):
     def test_four_mod_selections_are_independent(self):
         self.assertEqual([], selected_mod_ids(MODS, gm=False, lua=False))
         self.assertEqual(["core", "gm-menu"], selected_mod_ids(MODS, gm=True, lua=False))
-        self.assertEqual(["ascnet-menu", "core"], selected_mod_ids(MODS, gm=False, lua=True))
-        self.assertEqual(["ascnet-menu", "core", "gm-menu"], selected_mod_ids(MODS, gm=True, lua=True))
+        self.assertEqual(["arena-forge", "ascnet-menu", "core"], selected_mod_ids(MODS, gm=False, lua=True))
+        self.assertEqual(["arena-forge", "ascnet-menu", "core", "gm-menu"], selected_mod_ids(MODS, gm=True, lua=True))
 
     def test_preload_runtime_contains_only_selected_modules(self):
         gm = build_preload_runtime(MODS, gm=True, lua=False)

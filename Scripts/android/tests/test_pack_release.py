@@ -15,7 +15,7 @@ class ReleasePackagingTest(unittest.TestCase):
     def test_runtime_cache_is_excluded_from_archive_and_manifest(self):
         script = Path(__file__).resolve().parents[1] / 'pack.ps1'
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(os.path.realpath(temporary))
             source = root / 'source'
             package = root / 'package'
             for name in ('modctl.py', 'wheels/example.whl', 'nested/keep.py',

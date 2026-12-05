@@ -164,8 +164,9 @@ jobs:
         shell: pwsh
         env:
           PYTHONPATH: .
+          BASH_FOR_TESTS: 'C:/Program Files/Git/bin/bash.exe'
         run: |
-          python -m pip install PyYAML==6.0.2
+          python -m pip install PyYAML==6.0.2 lz4==4.4.5
           python -m unittest discover -s Scripts/android/tests
 
       - name: Build, sign and package
