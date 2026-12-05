@@ -340,8 +340,9 @@ final class UiKit {
             @Override public void run() {
                 running = false;
                 if (target >= 0) shown += (target - shown) * 0.12f;
+                if (target >= 1f && target - shown < 0.005f) shown = target;
                 invalidate();
-                startFrames();
+                if (target < 1f || shown < target) startFrames();
             }
         };
 
@@ -453,6 +454,14 @@ final class UiKit {
             this.states = states;
             this.fills = fills == null ? new float[states.length] : fills;
             if (fills == null) java.util.Arrays.fill(this.fills, -1f);
+            StringBuilder description = new StringBuilder();
+            for (int index = 0; index < Math.min(names.length, states.length); index++) {
+                if (description.length() > 0) description.append(", ");
+                int status = states[index] == STATE_UP ? R.string.progress_done : states[index] == STATE_BOOT || states[index] == STATE_NOW ? R.string.progress_active : states[index] == STATE_BAD ? R.string.progress_failed : R.string.progress_waiting;
+                description.append(names[index]).append(": ").append(getContext().getString(status));
+                if (states[index] == STATE_BOOT && this.fills[index] >= 0) description.append(" ").append(Math.round(this.fills[index] * 100)).append("%");
+            }
+            setContentDescription(description.toString());
             active = -1;
             for (int index = 0; index < states.length; index++) {
                 if (states[index] == STATE_BOOT && this.fills[index] >= 0) active = index;
@@ -649,6 +658,14 @@ final class UiKit {
             super(context);
             this.palette = palette;
             this.checked = checked;
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName(android.widget.RadioButton.class.getName());
+            info.setCheckable(true);
+            info.setChecked(checked);
         }
 
         @Override

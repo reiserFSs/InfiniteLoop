@@ -45,6 +45,15 @@
     <string name="log_export_failed">Log export failed</string>
     <string name="install_refused">Install refused: it is signed with a different key than the copy on this phone. Uninstall that copy first, then try again.</string>
     <string name="install_failed">Install failed</string>
+    <string name="install_conflict">Install failed because the installed package conflicts with this APK, possibly due to a different signing key.</string>
+    <string name="install_incompatible">Install failed because this APK is incompatible with this device.</string>
+    <string name="update_unchecked">Update status not checked</string>
+    <string name="update_check_failed">Update check failed</string>
+    <string name="update_last_success">Last successful check: %1$s</string>
+    <string name="progress_done">Complete</string>
+    <string name="progress_active">In progress</string>
+    <string name="progress_failed">Failed</string>
+    <string name="progress_waiting">Waiting</string>
     <string name="install_failed_detail">Install failed: %1$s</string>
     <string name="step_termux_missing">1 · Install Termux</string>
     <string name="step_termux_missing_hint">Downloads Termux. Tap Install on the next screen.</string>

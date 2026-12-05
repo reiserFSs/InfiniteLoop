@@ -175,7 +175,16 @@ final class Widgets {
     }
 
     LinearLayout radioRow(CharSequence title, CharSequence sub, boolean checked, Runnable click) {
-        return row(title, sub, palette.sub, new UiKit.Radio(context, palette, checked), click);
+        LinearLayout result = row(title, sub, palette.sub, new UiKit.Radio(context, palette, checked), click);
+        result.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.RadioButton.class.getName());
+                info.setCheckable(true);
+                info.setChecked(checked);
+            }
+        });
+        return result;
     }
 
     LinearLayout toggleRow(CharSequence title, CharSequence sub, boolean checked, java.util.function.Consumer<Boolean> change) {

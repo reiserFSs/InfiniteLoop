@@ -110,6 +110,8 @@ public final class MainActivity extends Activity {
 
     private boolean updateChecking;
     private static long lastUpdateCheckAt;
+    private boolean updateCheckFailed;
+    private boolean updateChecked;
     private boolean appUpdating;
     private String availableTag;
     private boolean dependencyBusy;
@@ -157,6 +159,7 @@ public final class MainActivity extends Activity {
     private Boolean shizukuRunning;
     private boolean shizukuChecking;
     private long shizukuCheckedAt;
+    private long shizukuOperationId;
     private boolean modRestoring;
     private int modLabelRes = R.string.apply_mods;
     private boolean collectingClientLog;
@@ -638,7 +641,12 @@ public final class MainActivity extends Activity {
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.diagnostics), null, pal.sub, w.chevronBox(), () -> go(Screen.DIAG)));
         content.addView(w.divider());
-        String updateSub = availableTag != null ? currentVersion() + " → " + UpdateChecker.versionOfTag(availableTag) : getString(R.string.up_to_date);
+        String updateSub = updateChecking ? getString(R.string.progress_check)
+            : updateCheckFailed ? getString(R.string.update_check_failed)
+            : !updateChecked ? getString(R.string.update_unchecked)
+            : availableTag != null ? currentVersion() + " → " + UpdateChecker.versionOfTag(availableTag) : getString(R.string.up_to_date);
+        long lastSuccess = getSharedPreferences("app-update", MODE_PRIVATE).getLong("lastSuccess", 0);
+        if (lastSuccess > 0) updateSub += "\n" + getString(R.string.update_last_success, java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(lastSuccess)));
         View trailing = availableTag != null ? w.trailingGroup(w.dot(pal.asc ? 0xFFFF4562 : pal.brand), w.chevronBox()) : w.chevronBox();
         content.addView(w.row(getString(R.string.set_update), updateSub, pal.sub, trailing, () -> {
             if (availableTag != null) installAppUpdate();
@@ -1297,21 +1305,26 @@ public final class MainActivity extends Activity {
         if (updateChecking || (lastUpdateCheckAt != 0 && now - lastUpdateCheckAt < UPDATE_CHECK_INTERVAL_MS)) return;
         lastUpdateCheckAt = now;
         updateChecking = true;
+        if (screen == Screen.SETTINGS) render();
         SharedPreferences preferences = getSharedPreferences("app-update", MODE_PRIVATE);
         String repository = getString(R.string.update_repository);
         String current = currentVersion();
         updateExecutor.execute(() -> {
             try {
                 String tag = AppUpdater.check(repository, current);
-                preferences.edit().putString("availableTag", tag).apply();
+                preferences.edit().putString("availableTag", tag).putLong("lastSuccess", System.currentTimeMillis()).apply();
                 ui.post(() -> {
                     updateChecking = false;
+                    updateChecked = true;
+                    updateCheckFailed = false;
                     showAvailableUpdate();
                 });
             } catch (Exception exception) {
                 ui.post(() -> {
                     updateChecking = false;
+                    updateCheckFailed = true;
                     record("Update check failed: " + exception.getClass().getSimpleName());
+                    if (screen == Screen.SETTINGS) render();
                 });
             }
         });
@@ -1764,13 +1777,23 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop Shizuku check");
         Intent result = new Intent(this, MainActivity.class);
         result.setAction(SHIZUKU_ACTION);
+        long operationId = SystemClock.elapsedRealtimeNanos();
+        result.putExtra("operationId", operationId);
         command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", PendingIntent.getActivity(this,
             (int) (SystemClock.elapsedRealtime() & 0x7fffffff), result, PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE));
         try {
             if (startForegroundService(command) == null) return;
             shizukuChecking = true;
             shizukuCheckedAt = SystemClock.elapsedRealtime();
+            shizukuOperationId = operationId;
             shizukuRunning = null;
+            ui.postDelayed(() -> {
+                if (shizukuChecking && shizukuOperationId == operationId) {
+                    shizukuChecking = false;
+                    shizukuRunning = null;
+                    if (screen == Screen.MOD) render();
+                }
+            }, SHIZUKU_CHECK_TIMEOUT_MS);
             if (screen == Screen.MOD) render();
         } catch (RuntimeException ignored) {
             // Not being able to ask is not an error: the MOD button still reports a stopped Shizuku when it is pressed.
@@ -1889,6 +1912,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (SHIZUKU_ACTION.equals(intent.getAction())) {
+            if (!shizukuChecking || intent.getLongExtra("operationId", 0) != shizukuOperationId) return;
             intent.setAction(null);
             Bundle result = intent.getBundleExtra("result");
             shizukuChecking = false;

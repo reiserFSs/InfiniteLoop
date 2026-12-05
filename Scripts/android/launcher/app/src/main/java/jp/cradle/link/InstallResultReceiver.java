@@ -43,8 +43,9 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                 pending = confirm;
                 notifyUser(context);
             }
-        } else if (status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
-            Toast.makeText(context, R.string.install_refused, Toast.LENGTH_LONG).show();
+        } else if (status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE) {
+            int message = status == PackageInstaller.STATUS_FAILURE_CONFLICT ? R.string.install_conflict : R.string.install_incompatible;
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show();
         } else if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
             String detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
             Toast.makeText(context, detail == null ? context.getString(R.string.install_failed) : context.getString(R.string.install_failed_detail, detail), Toast.LENGTH_LONG).show();
