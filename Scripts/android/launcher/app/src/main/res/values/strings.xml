@@ -158,7 +158,7 @@
     <string name="shizuku_stopped">Stopped. Open Shizuku and start it (Wireless debugging)</string>
     <string name="shizuku_checking">Checking…</string>
     <string name="install">Install</string>
-    <string name="open_lua_folder">Open Lua MOD folder</string>
+    <string name="open_lua_folder">Open Lua MOD working files folder</string>
     <string name="mod_note">Close PGR before applying. Needs Shizuku running (Wireless debugging; again after a reboot) with Termux allowed in it.</string>
     <string name="mod_need_shizuku">Install Shizuku to apply. It must be running (Wireless debugging; again after a reboot).</string>
     <string name="run_diag">Run diagnostics</string>

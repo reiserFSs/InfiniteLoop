@@ -46,6 +46,65 @@ fn safe_name(name: &str) -> bool {
     bytes.len() == 20 && &bytes[16..] == b".uab" && bytes[..16].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
 }
 
+fn backup_paths(path: &Path) -> (PathBuf, PathBuf) {
+    (PathBuf::from(format!("{}.ascnet-backup", path.display())),
+     PathBuf::from(format!("{}.ascnet-backup.meta", path.display())))
+}
+
+fn backup_metadata(index_hash: &str, entry: &bundle::Entry) -> String {
+    format!("{index_hash}\n{}\n{}\n{}\n{}\n", entry.file, entry.sha1, entry.size, entry.svn)
+}
+
+fn check_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Result<()> {
+    let (backup, metadata) = backup_paths(path);
+    if fs::read_to_string(metadata)? != backup_metadata(index_hash, entry)
+        || !bundle::matches_entry(&backup, entry)? {
+        bail!("backup does not match current index: {}", path.display());
+    }
+    Ok(())
+}
+
+fn prepare_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Result<()> {
+    if !bundle::matches_entry(path, entry)? {
+        return check_backup(path, entry, index_hash);
+    }
+    let (backup, metadata) = backup_paths(path);
+    let tmp_backup = backup.with_extension("ascnet-backup.tmp");
+    let tmp_metadata = metadata.with_extension("meta.tmp");
+    fs::copy(path, &tmp_backup)?;
+    fs::write(&tmp_metadata, backup_metadata(index_hash, entry))?;
+    fs::rename(tmp_backup, backup)?;
+    fs::rename(tmp_metadata, metadata)?;
+    check_backup(path, entry, index_hash)
+}
+
+fn backup_action(root: &Path, name: &str, action: &str, destination: Option<&Path>) -> Result<()> {
+    if !safe_name(name) { bail!("invalid bundle name"); }
+    let (entries, index_hash) = load_index(root)?;
+    let entry = entries.iter().find(|entry| entry.file == name).context("bundle absent from index")?;
+    let path = root.join(name);
+    let (backup, metadata) = backup_paths(&path);
+    match action {
+        "--prepare-backup" => prepare_backup(&path, entry, &index_hash),
+        "--stage-original" => {
+            let source = if bundle::matches_entry(&path, entry)? { &path } else {
+                check_backup(&path, entry, &index_hash)?;
+                &backup
+            };
+            fs::copy(source, destination.context("missing destination")?)?;
+            Ok(())
+        }
+        "--restore-backup" => {
+            if bundle::matches_entry(&path, entry)? { bail!("bundle already matches current index"); }
+            check_backup(&path, entry, &index_hash)?;
+            fs::rename(backup, path)?;
+            fs::remove_file(metadata)?;
+            Ok(())
+        }
+        _ => bail!("invalid backup action"),
+    }
+}
+
 fn state(path: &Path, entry: &bundle::Entry) -> Result<&'static str> {
     if bundle::matches_entry(path, entry).with_context(|| format!("hash {}", path.display()))? {
         return Ok("original");
@@ -124,6 +183,13 @@ fn write_cache(cache: &Path, path: &Path, index_hash: &str, state: &str) -> Resu
 fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let first = args.next().context("usage: ascnet-moddetect <matrix-dir> [cache-file] | --verify <bundle>")?;
+    if first == "--prepare-backup" || first == "--stage-original" || first == "--restore-backup" {
+        let root = args.next().map(PathBuf::from).context("missing matrix directory")?;
+        let name = args.next().context("missing bundle name")?.into_string().map_err(|_| anyhow::anyhow!("invalid bundle name"))?;
+        let destination = args.next().map(PathBuf::from);
+        if args.next().is_some() || (first == "--stage-original") != destination.is_some() { bail!("invalid backup arguments"); }
+        return backup_action(&root, &name, first.to_str().context("invalid action")?, destination.as_deref());
+    }
     if first == "--verify" {
         let path = args.next().map(PathBuf::from).context("missing bundle path")?;
         if args.next().is_some() { bail!("too many arguments"); }
@@ -155,6 +221,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_stale_or_corrupted_backups() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ascnet-backup-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("0123456789abcdef.uab");
+        let old = b"old original";
+        let new = b"new original";
+        let old_entry = bundle::Entry { file: "0123456789abcdef.uab".into(), sha1: fingerprint(old), size: old.len() as u64, svn: 1, flag: 0 };
+        let new_entry = bundle::Entry { file: old_entry.file.clone(), sha1: fingerprint(new), size: new.len() as u64, svn: 2, flag: 0 };
+        fs::write(&path, old)?;
+        prepare_backup(&path, &old_entry, "old-index")?;
+        fs::write(&path, new)?;
+        assert!(check_backup(&path, &new_entry, "new-index").is_err());
+        prepare_backup(&path, &new_entry, "new-index")?;
+        fs::write(&path, b"modified")?;
+        assert!(check_backup(&path, &new_entry, "new-index").is_ok());
+        assert!(check_backup(&path, &new_entry, "other-index").is_err());
+        fs::write(backup_paths(&path).0, b"corrupt")?;
+        assert!(check_backup(&path, &new_entry, "new-index").is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn validates_original_and_modified_against_index() -> Result<()> {

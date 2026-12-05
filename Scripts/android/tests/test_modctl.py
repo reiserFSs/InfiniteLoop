@@ -99,8 +99,8 @@ class ModControlTests(unittest.TestCase):
         remove = remove_bundle_script(package_name, bundle_name)
         self.assertIn(f"/mod-staging/bundles/{bundle_name}", install)
         self.assertIn(f"pidof '{package_name}'", install)
-        self.assertIn(f"if [ ! -f '{target}.ascnet-backup' ]", install)
-        self.assertIn(f"mv -f '{target}.ascnet-backup' '{target}'", remove)
+        self.assertIn("--prepare-backup", install)
+        self.assertIn("--restore-backup", remove)
         self.assertIn(f"pidof '{package_name}'", remove)
         with self.assertRaises(ValueError):
             bundle_target(package_name, "../bad.uab")
@@ -110,7 +110,7 @@ class ModControlTests(unittest.TestCase):
         bundle_name = "e6b53fac297abd1a.uab"
         script = stage_bundle_script(package_name, bundle_name)
         self.assertIn(f"pidof '{package_name}'", script)
-        self.assertIn(".ascnet-backup' ]; then cp -f", script)
+        self.assertIn("--stage-original", script)
         self.assertIn("mod-staging/source/e6b53fac297abd1a.uab", script)
 
     def test_detector_uses_selected_package_and_validates_output(self):
@@ -195,7 +195,7 @@ class ModControlTests(unittest.TestCase):
     def test_remove_restores_backup_with_one_atomic_rename(self):
         script = remove_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
         self.assertNotIn("rm -f '/sdcard/Android/data", script)
-        self.assertIn("mv -f", script)
+        self.assertIn("--restore-backup", script)
 
 
 if __name__ == "__main__":

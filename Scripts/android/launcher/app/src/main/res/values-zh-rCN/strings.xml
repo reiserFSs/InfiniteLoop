@@ -149,7 +149,7 @@
     <string name="shizuku_stopped">已停止。请打开 Shizuku 并启动(无线调试)</string>
     <string name="shizuku_checking">检查中…</string>
     <string name="install">安装</string>
-    <string name="open_lua_folder">打开 Lua 模组文件夹</string>
+    <string name="open_lua_folder">打开 Lua 模组工作文件夹</string>
     <string name="mod_note">请先关闭 PGR 再应用。需要 Shizuku 正在运行且已授权 Termux(通过无线调试启动,重启后需重新启动)。</string>
     <string name="mod_need_shizuku">安装 Shizuku 后才能应用。它需要保持运行(通过无线调试启动,重启后需重新启动)。</string>
     <string name="run_diag">运行诊断</string>

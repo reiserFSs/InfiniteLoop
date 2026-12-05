@@ -114,7 +114,6 @@ def detected_bundle(output: str) -> str:
 def install_bundle_script(package_name: str, bundle_name: str) -> str:
     source = f"{BUNDLE_STAGING}/{bundle_name}"
     target = bundle_target(package_name, bundle_name)
-    backup = target + ".ascnet-backup"
     temporary = target + ".ascnet-tmp"
     rollback = target + ".ascnet-rollback"
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
@@ -131,7 +130,7 @@ def install_bundle_script(package_name: str, bundle_name: str) -> str:
         f"trap \"code=\\$?; rm -f '{temporary}'; "
         f"if [ \\$code -ne 0 ] && [ -f '{rollback}' ]; then mv -f '{rollback}' '{target}'; "
         f"else rm -f '{rollback}'; fi; exit \\$code\" EXIT; "
-        f"if [ ! -f '{backup}' ]; then cp -p '{target}' '{backup}'; fi; "
+        f"'{DETECTOR_EXECUTABLE}' --prepare-backup '{root}' '{bundle_name}'; "
         f"mv -f '{temporary}' '{target}'; "
         f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
         f"rm -f '{rollback}'; trap - EXIT"
@@ -140,23 +139,22 @@ def install_bundle_script(package_name: str, bundle_name: str) -> str:
 
 def stage_bundle_script(package_name: str, bundle_name: str) -> str:
     target = bundle_target(package_name, bundle_name)
-    backup = target + ".ascnet-backup"
     staged = f"{SOURCE_STAGING}/{bundle_name}"
+    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     return (
         "set -eu; " + stopped_script(package_name)
         + f"test -f '{target}'; "
         f"mkdir -p '{SOURCE_STAGING}'; "
-        f"if [ -f '{backup}' ]; then cp -f '{backup}' '{staged}'; else cp -f '{target}' '{staged}'; fi"
+        f"'{DETECTOR_EXECUTABLE}' --stage-original '{root}' '{bundle_name}' '{staged}'"
     )
 
 
 def remove_bundle_script(package_name: str, bundle_name: str) -> str:
-    target = bundle_target(package_name, bundle_name)
-    backup = target + ".ascnet-backup"
+    bundle_target(package_name, bundle_name)
+    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     return (
         "set -eu; " + stopped_script(package_name)
-        + f"test -f '{backup}'; "
-        f"mv -f '{backup}' '{target}'"
+        + f"'{DETECTOR_EXECUTABLE}' --restore-backup '{root}' '{bundle_name}'"
     )
 
 
