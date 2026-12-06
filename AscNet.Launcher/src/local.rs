@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -26,6 +26,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 static OPERATION: AtomicBool = AtomicBool::new(false);
 static LOG_WRITE: Mutex<()> = Mutex::new(());
+static ROOT_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 /// A backend log past this size becomes `<name>.previous.log` and a new file starts.
 pub(crate) const BACKEND_LOG_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -167,6 +168,37 @@ mod summary_tests {
         assert_eq!(super::close_request(false, ServicePhase::Running), CloseRequest::StopServices);
         assert_eq!(super::close_request(false, ServicePhase::Stopped), CloseRequest::Close);
     }
+
+    #[test]
+    fn root_override_and_validation() -> anyhow::Result<()> {
+        use super::{default_root, root, set_root_override, validate_root_dir};
+        let default = default_root()?;
+        assert_eq!(root()?, default);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("ascnet-root-test-{}-{stamp}", std::process::id()));
+        let server_dir = base.join("server");
+        let game_dir = base.join("game");
+        std::fs::create_dir_all(&game_dir)?;
+
+        assert!(validate_root_dir(std::path::Path::new("relative/path"), None).is_err());
+        #[cfg(unix)]
+        assert!(validate_root_dir(std::path::Path::new("/"), None).is_err());
+        assert!(validate_root_dir(&game_dir, Some(&game_dir)).is_err());
+        assert!(validate_root_dir(&game_dir.join("nested"), Some(&game_dir)).is_err());
+        assert!(validate_root_dir(&base, Some(&game_dir)).is_err());
+        validate_root_dir(&server_dir, Some(&game_dir))?;
+
+        set_root_override(Some(server_dir.clone()));
+        assert_eq!(root()?, server_dir);
+        set_root_override(None);
+        assert_eq!(root()?, default);
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -196,8 +228,70 @@ pub fn data_base() -> Result<PathBuf> {
     Ok(base)
 }
 
-pub fn root() -> Result<PathBuf> {
+pub fn default_root() -> Result<PathBuf> {
     Ok(data_base()?.join("AscNetLauncher").join("local"))
+}
+
+/// Overrides `root()` for the process when the player chooses a custom local server & database folder.
+pub fn set_root_override(path: Option<PathBuf>) {
+    let lock = ROOT_OVERRIDE.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = path;
+    }
+}
+
+pub fn root() -> Result<PathBuf> {
+    if let Some(custom) = ROOT_OVERRIDE
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.clone()))
+    {
+        return Ok(custom);
+    }
+    default_root()
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    let mut missing = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = parent.canonicalize() {
+            for part in missing.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+/// Checks that a chosen local server & database folder is absolute, not a bare drive/filesystem root,
+/// does not overlap the game directory, and is writable.
+pub fn validate_root_dir(path: &Path, game: Option<&Path>) -> Result<()> {
+    if !path.is_absolute() {
+        bail!("the server folder must be an absolute path");
+    }
+    if path.parent().is_none() {
+        bail!("choose a subfolder rather than a drive or filesystem root");
+    }
+    if let Some(game) = game {
+        let norm_path = normalize_path(path);
+        let norm_game = normalize_path(game);
+        if norm_path.starts_with(&norm_game) || norm_game.starts_with(&norm_path) {
+            bail!("the server folder cannot be inside or contain the game folder");
+        }
+    }
+    fs::create_dir_all(path).with_context(|| format!("create {}", path.display()))?;
+    let probe = path.join(format!(".ascnet-write-probe-{}", std::process::id()));
+    fs::write(&probe, b"ok").with_context(|| format!("write to {}", path.display()))?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
 }
 
 /// Where the launcher's shipped files live (background media, `launcher.json`, `supported-client.json`):
