@@ -34,8 +34,8 @@ CDNS = ["http://prod-encdn-ak.pgr-game.com/prod", "http://prod-encdn-aliyun.kuro
 KEY = "clEoudH0zUSDQsQa"  # EN
 IDENTIFIER, GAME_VERSION = "com.kurogame.punishing.grayraven.en", "4.9.0"  # fallbacks when document/{ver,client2cdn} are absent
 # build -> sha1 of the CDN's matrix/launch index == IndexSha1/LaunchIndexSha1 the server must serve (en49.tab)
-KNOWN = {"1746920": {"matrix": "50ea2113d905fbf63b4e3a3a4574649f3d8197dd", "launch": "c6f5818d9040d42441fdf252e2a9e7907a6cd94d"}}
-DEFAULT_BUILD = "1746920"  # what AscNet serves; a player on an older build (document/ver LeastVersionFile) gets the delta to this one
+KNOWN = {"1807562": {"matrix": "9994dfca8c7fabd14bceccee626cd9af4cc61d3c", "launch": "7d860d793c0a03cd8388bfd2df717063e457d03a"}}
+DEFAULT_BUILD = "1807562"  # what AscNet serves; a player on an older build (document/ver LeastVersionFile) gets the delta to this one
 PKG_INDEX = {"matrix": "InPkgIndex", "launch": "index"}  # package-side index per tree (XModuleUpdateInfo.ApplicationIndex)
 TIMEOUT, RETRIES, WORKERS = 60, 4, 8
 

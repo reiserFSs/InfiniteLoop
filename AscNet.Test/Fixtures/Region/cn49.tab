@@ -13,9 +13,9 @@ MemoryLimit	int	2048
 ServerListStr	string	星火服#https://haru-gf-login.kurogame.com/api/Login/Login
 CloseMsgEncrypt	bool	0
 WatermarkEnabled	bool	0
-IndexSha1	string	931df3b4e08ef3dfda850cf945f2d79f7b18da36
+IndexSha1	string	49d9d5b86bc8c1d4b03f0003ac0753758f29b0d0
 LaunchModuleVersion	string	4.9.10
-LaunchIndexSha1	string	912feabaa57a04cec7412f2b1dc68ccbc8386140
+LaunchIndexSha1	string	18bda0405167f5954fbb99a202d06b654e778908
 WatermarkType	int	0
 DownloadMethod	int	0
 DeeplinkEnabled	bool	1
@@ -31,6 +31,6 @@ IsPCPayEnable	bool	1
 UsingXTableBehaviorNodeOptimize	bool	1
 IsGPMEnabled	bool	1
 UseNewDownloader	int	3
-LeastVersionFile	string	1747049
-LeastLaunchVersion	string	1747049
-PatchedList	string	1738992,1737833,1736590
+LeastVersionFile	string	1806819
+LeastLaunchVersion	string	1806819
+PatchedList	string	1760446,1747049,1738992

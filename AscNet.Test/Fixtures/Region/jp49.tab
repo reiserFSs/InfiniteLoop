@@ -15,12 +15,12 @@ ServerListStr	string	日本サーバー#http://8.209.200.222:2333/api/Login/Logi
 CloseMsgEncrypt	bool	0
 AndroidPayCallbackUrl	string	http://prod-pay-jp.pgr-game.com/api/XPay/HeroHgAndroidPayResult
 IosPayCallbackUrl	string	http://prod-pay-jp.pgr-game.com/api/XPay/HeroHgIosPayResult
-IndexSha1	string	354d442a231b8d8f4972a54afda5b4d8eedd20a0
+IndexSha1	string	6d1ec0057f22079899947d0e172fe1994e7d5811
 WatermarkEnabled	bool	0
 PicComposition	string	empty1
 AndroidReturnEnabled	bool	0
 LaunchModuleVersion	string	4.9.9
-LaunchIndexSha1	string	da3c2e35ddfabc0fd7d4cfed61e14df44a448d89
+LaunchIndexSha1	string	7e463b6e9786299c1f5033b01d69db0f32d19943
 AccountCancellationEnable	bool	0
 AFDeepLinkEnabled	bool	0
 WatermarkType	int	0
@@ -41,6 +41,6 @@ AuthSignName	string	sign
 AuthTimeOut	int	1800
 AuthIsVolKey	string	volcdn
 UseNewDownloader	int	3
-LeastVersionFile	string	1746890
-LeastLaunchVersion	string	1746890
-PatchedList	string	1739043,1737856,1736722
+LeastVersionFile	string	1806406
+LeastLaunchVersion	string	1806406
+PatchedList	string	1760706,1746890,1739043

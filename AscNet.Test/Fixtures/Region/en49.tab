@@ -19,12 +19,12 @@ AndroidPayCallbackUrl	string	http://161.117.238.242:1300/api/XPay/HeroHgAndroidP
 IosPayCallbackUrl	string	http://161.117.238.242:1300/api/XPay/HeroHgIosPayResult
 DEEnable	bool	1
 DEFilter	string	empty
-IndexSha1	string	50ea2113d905fbf63b4e3a3a4574649f3d8197dd
+IndexSha1	string	9994dfca8c7fabd14bceccee626cd9af4cc61d3c
 WatermarkEnabled	bool	0
 PicComposition	string	empty
 IosPayCallbackList	string	http://prod-pay-en-na.pgr-game.com/api/XPay/HeroHgIosPayResult#http://prod-pay-en-eu.pgr-game.com/api/XPay/HeroHgIosPayResult#http://prod-pay-en-sea.pgr-game.com/api/XPay/HeroHgIosPayResult
 LaunchModuleVersion	string	4.9.10
-LaunchIndexSha1	string	c6f5818d9040d42441fdf252e2a9e7907a6cd94d
+LaunchIndexSha1	string	7d860d793c0a03cd8388bfd2df717063e457d03a
 DeepLinkEnabled	bool	1
 AccountCancellationEnable	bool	0
 DownloadMethod	int	1
@@ -41,6 +41,6 @@ AuthSignName	string	sign
 AuthTimeOut	int	1800
 AuthIsVolKey	string	volcdn
 UseNewDownloader	int	3
-LeastVersionFile	string	1746920
-LeastLaunchVersion	string	1746920
-PatchedList	string	1739029,1737866,1736632
+LeastVersionFile	string	1807562
+LeastLaunchVersion	string	1807562
+PatchedList	string	1760520,1746920,1739029

@@ -77,11 +77,11 @@ internal partial class Program
             using HttpClient client = new() { BaseAddress = new Uri(BoundAddress(app)) };
             (string Package, string ExpectedGate, string ExpectedCdn, string ExpectedVersionFile)[] cases =
             [
-                ("com.kurogame.gplay.punishing.grayraven.en", "/api/Login/Login-en-android", "http://prod-encdn-ak.pgr-game.com/prod", "1746920"),
-                ("com.kurogame.gplay.punishing.grayraven.tw", "/api/Login/Login-tw-android", "http://prod-twcdn-ak.pgr-game.com/prod", "1746911"),
-                ("com.kurogame.gplay.punishing.grayraven.kr", "/api/Login/Login-kr-android", "http://prod-krcdn-ak.pgr-game.com/prod", "1746907"),
-                ("com.herogame.gplay.punishing.grayraven.jp", "/api/Login/Login-jp-android", "http://prod-jpcdn-ak.pgr-game.com/prod", "1746890"),
-                ("com.kurogame.haru.hero", "/api/Login/Login-cn-android", "http://prod-zspns-txcdn.kurogame.com/prod", "1747049"),
+                ("com.kurogame.gplay.punishing.grayraven.en", "/api/Login/Login-en-android", "http://prod-encdn-ak.pgr-game.com/prod", "1807562"),
+                ("com.kurogame.gplay.punishing.grayraven.tw", "/api/Login/Login-tw-android", "http://prod-twcdn-ak.pgr-game.com/prod", "1806858"),
+                ("com.kurogame.gplay.punishing.grayraven.kr", "/api/Login/Login-kr-android", "http://prod-krcdn-ak.pgr-game.com/prod", "1806452"),
+                ("com.herogame.gplay.punishing.grayraven.jp", "/api/Login/Login-jp-android", "http://prod-jpcdn-ak.pgr-game.com/prod", "1806406"),
+                ("com.kurogame.haru.hero", "/api/Login/Login-cn-android", "http://prod-zspns-txcdn.kurogame.com/prod", "1806819"),
             ];
 
             foreach ((string package, string expectedGate, string expectedCdn, string expectedVersionFile) in cases)
