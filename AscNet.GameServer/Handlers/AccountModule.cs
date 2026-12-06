@@ -1206,7 +1206,12 @@ namespace AscNet.GameServer.Handlers
         {
             if (name == "NotifyNewActivityCalendarData")
             {
-                session.SendPush(name, SerializeStartupPayload(BuildNewActivityCalendarPayload()));
+                session.SendPush(name, SerializeStartupPayload(BuildNewActivityCalendarPayload(session)));
+                return;
+            }
+            if (name == "NotifyItemRestrictLoginData")
+            {
+                session.SendPush(name, SerializeStartupPayload(BuildItemRestrictLoginData(session)));
                 return;
             }
             if (name == nameof(NotifyWheelchairManualActivity))
@@ -1285,6 +1290,16 @@ namespace AscNet.GameServer.Handlers
                 session.player.AssistCharacterId = fallbackAssistCharacterId;
 
             return fallbackAssistCharacterId;
+        }
+
+        private static NotifyArchiveLoginData BuildNotifyArchiveLoginData(Session session)
+        {
+            NotifyArchiveLoginData data = BuildNotifyArchiveLoginData(session.player);
+            ArchiveStoryPvMailUnlocks archiveUnlocks = BuildArchiveStoryPvMailUnlocks(session);
+            data.UnlockStoryDetails = archiveUnlocks.UnlockStoryDetails;
+            data.UnlockPvDetails = archiveUnlocks.UnlockPvDetails;
+            data.UnlockMails = archiveUnlocks.UnlockMails;
+            return data;
         }
 
         private static NotifyArchiveLoginData BuildNotifyArchiveLoginData(Player player)
@@ -1478,7 +1493,7 @@ namespace AscNet.GameServer.Handlers
             {
                 EquipGuideData = session.player.EquipGuideData ?? new()
             });
-            session.SendPush(BuildNotifyArchiveLoginData(session.player));
+            session.SendPush(BuildNotifyArchiveLoginData(session));
             session.SendPush(AwarenessModule.BuildLoginData(session.player));
             session.SendPush(notifyChatLoginData);
             session.SendPush(SocialModule.BuildLoginData(session.player));
@@ -1544,7 +1559,7 @@ namespace AscNet.GameServer.Handlers
             SendCurrentEventTaskBatch(session, ArenaModule.CurrentTaskIds(session.player));
             session.SendPush(new NotifyFubenPrequelData() { FubenPrequelData = new() { RewardedStages = session.stage.PrequelRewardedStages } });
             session.SendPush(new NotifyPrequelChallengeRefreshTime() { NextRefreshTime = NextDailyRefreshTime() });
-            session.SendPush(new NotifyDailyFubenLoginData() { RefreshTime = NextDailyRefreshTime() });
+            session.SendPush(new NotifyDailyFubenLoginData() { RefreshTime = NextDailyRefreshTime(), Records = BuildDailyFubenRecords(session) });
             session.SendPush(notifyBirthdayPlot);
             FavorMemoryModule.SendLoginPushes(session);
             SendEmptyStartupPush(session, "NotifyBountyChallengeMonsterDifficultyState");
