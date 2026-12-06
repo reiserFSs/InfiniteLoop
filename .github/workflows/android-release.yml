@@ -4,7 +4,7 @@ name: Android release
 # looks for (UpdateChecker.TAG_PREFIX), together with the assets Infinite-Loop.apk and SHA256SUMS. The release also
 # carries Infinite-Loop-Android.zip, which the app's "Install server" / "Update Runtime" step downloads.
 #
-# Triggers automatically on push to master whenever versionName in Scripts/android/launcher/app/build.gradle.kts has
+# Triggers automatically on push to main whenever versionName in Scripts/android/launcher/app/build.gradle.kts has
 # no android-v<versionName> release yet (otherwise the check job skips build and release). Can also be run manually
 # via workflow_dispatch from the default branch.
 #
@@ -17,7 +17,7 @@ name: Android release
 on:
   push:
     branches:
-      - master
+      - main
   workflow_dispatch:
     inputs:
       version:
