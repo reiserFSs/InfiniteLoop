@@ -90,6 +90,7 @@ internal partial class DormModule
         foreach (PlayerDormCharacter character in session.player.Dorm.Characters.Where(x => x.DormitoryId == request.DormitoryId)) character.LastRecoveryTime = now;
         session.player.Save();
         if (request.FurnitureList.Count > 0) TaskModule.RecordTableDrivenProgress(session, [(29016, null, 1)]);
+        TaskModule.SendDormDecorTaskSync(session);
         SendCharacterRecovery(session);
         session.SendResponse(new PutFurnitureResponse(), packet.Id);
     }
