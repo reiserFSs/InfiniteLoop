@@ -116,7 +116,7 @@ namespace AscNet.GameServer.Handlers
         private static readonly HashSet<int> StageSnapshotConditionTypes =
             [15101, 15201, 15207, 15220, 15225, 15226, 15227];
         private static readonly HashSet<int> StageClearConditionTypes =
-            [15101, 15201, 15202, 15217, 15220, 15222, 15225, 15227];
+            [15101, 15201, 15202, 15217, 15220, 15221, 15222, 15225, 15227];
 
         private static IReadOnlyDictionary<int, ConditionTable> ConditionsById =>
             TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static condition => condition.Id);
@@ -2227,6 +2227,9 @@ namespace AscNet.GameServer.Handlers
         {
             15101 or 15220 or 15225 => parameters.Contains(stageId),
             15201 when parameters.Count > 1 => parameters.Skip(1).Contains(stageId),
+            // Celica's Class member tutorials (PracticeChapters 3..7: Member Battle / Omniframe / Uniframe / Collab).
+            15221 => CurrentClientStudyTables.TryGetPracticeChapterId(stageId, out int chapterId)
+                && chapterId is >= 3 and <= 7,
             // [count, stageIds...] cleared during the event (4.8 Adelyde affection task 99051).
             15222 when parameters.Count > 1 => parameters.Skip(1).Contains(stageId),
             15201 or 15217 or 15227 => true,

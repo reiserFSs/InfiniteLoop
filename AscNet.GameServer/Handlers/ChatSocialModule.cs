@@ -176,6 +176,7 @@ internal static class ChatSocialModule
     // Called from SendChatRequest for MsgType.Gift. Returns the SendChatResponse code.
     internal static int SendGifts(Session session, ChatData chat, List<long>? targetIds)
     {
+        int sentCount = 0;
         try
         {
             lock (GuildModule.MembershipLock)
@@ -214,9 +215,12 @@ internal static class ChatSocialModule
                     sent.Add((id, gift));
                     targetSession?.SendPush(GiftMessage(session.player, session.character, senderGuild, id, gift, gift.GiftId, now));
                 }
+                sentCount = sent.Count;
                 foreach ((uint id, ChatGiftRecord gift) in sent)
                     session.SendPush(GiftMessage(session.player, session.character, senderGuild, id, gift, 0, now));
             }
+            if (sentCount > 0)
+                TaskModule.RecordTableDrivenProgress(session, [(23003, null, sentCount)]);
             return 0;
         }
         catch (Failure failure) { return failure.Code; }
@@ -288,6 +292,8 @@ internal static class ChatSocialModule
         state.GiftReceivedToday += gifts.Count;
         session.player.SaveChecked();
         result.SendPushes(session);
+        if (gifts.Count > 0)
+            TaskModule.RecordTableDrivenProgress(session, [(23004, null, gifts.Count)]);
     }
 
     private static void MarkExpired(Session session, long now)

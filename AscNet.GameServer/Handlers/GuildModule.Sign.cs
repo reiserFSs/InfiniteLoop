@@ -82,6 +82,7 @@ internal partial class GuildModule
                 state.SignGuaranteeCount = 0;
                 state.SignGuaranteeThreshold = 0;
             }
+            TaskModule.RecordTableDrivenProgress(mutation, 35100, 1);
             response.GuildSignInfo = state.SignInfo;
             mutation.Push(uid, new NotifyGuildSignPlayerData { GuildSignInfo = state.SignInfo });
         }, membershipCode: 20063345); // GuildSignPlayerNotInGuild, including tourists

@@ -87,13 +87,24 @@ public static partial class ArchiveCgModule
             case 23001:
                 return ActivityScheduleService.TryGet(value, out var schedule)
                     ? (_, now) => schedule.IsOpen(now) : UnmetCondition;
-            // 10126/10150/17411 (birthday story unlocks, Theatre 4 progress) have no durable source yet.
-            // Never substitute unrelated Explore, birthday date, or generic stage records for these modes.
             case 10119:
                 return (session, _) => TRPGModule.TargetFinished(session.player, value);
-            case 10126:
+            case 10126 when row.Params.Count >= 3:
+                int cardId = row.Params[2];
+                return (session, _) => session.player.TrpgMaze?.FinishedCards.Contains(cardId) == true;
+            case 17411 when row.Params.Count >= 2:
+                int requiredEndings = row.Params[1];
+                return (session, _) =>
+                {
+                    Dictionary<int, int>? endings = session.player.Theatre4?.Data?.Endings;
+                    if (endings is null) return false;
+                    int total = value == 0
+                        ? endings.Values.Sum()
+                        : endings.GetValueOrDefault(value);
+                    return total >= requiredEndings;
+                };
+            // 10150 (birthday story unlocks) has no durable source yet.
             case 10150:
-            case 17411:
             default:
                 return UnmetCondition;
         }

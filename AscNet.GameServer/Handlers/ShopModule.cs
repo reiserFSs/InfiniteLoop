@@ -11,6 +11,7 @@ using AscNet.Table.V2.client.theatre5;
 using AscNet.Table.V2.share.theatre6;
 using AscNet.Table.V2.share.task;
 using AscNet.Table.V2.share.reward;
+using AscNet.Table.V2.share.gacha;
 using AscNet.GameServer.Game;
 using ClientShop = AscNet.Common.MsgPack.GetShopInfoResponse.GetShopInfoResponseClientShop;
 using ClientShopConsume = AscNet.Common.MsgPack.GetShopInfoResponse.GetShopInfoResponseClientShop.GetShopInfoResponseClientShopGoods.GetShopInfoResponseClientShopGoodsConsume;
@@ -957,6 +958,31 @@ namespace AscNet.GameServer.Handlers
         private static readonly Lazy<Dictionary<int, ShopConditionTable>> ShopConditions = new(() =>
             TableReaderV2.Parse<ShopConditionTable>().ToDictionary(row => row.Id));
 
+        private static readonly Lazy<Dictionary<int, GachaRewardTable[]>> GachaRareRewards = new(() =>
+        {
+            ILookup<int, GachaRewardTable> rewardsByGroup = TableReaderV2.Parse<GachaRewardTable>().ToLookup(row => row.GroupId);
+            return TableReaderV2.Parse<GachaTable>().ToDictionary(
+                gacha => gacha.Id,
+                gacha => gacha.GroupId.SelectMany(groupId => rewardsByGroup[groupId])
+                    .Where(reward => reward.Rare == 1 && reward.RewardType != 1)
+                    .ToArray());
+        });
+
+        private static bool IsGachaRareSoldOut(Player player, int gachaId)
+        {
+            if (!GachaRareRewards.Value.TryGetValue(gachaId, out GachaRewardTable[]? rareRewards) || rareRewards.Length == 0)
+                return false;
+            GachaStateInfo? state = player.Gacha?.Infos.FirstOrDefault(info => info.Id == gachaId);
+            if (state is null)
+                return false;
+            foreach (GachaRewardTable reward in rareRewards)
+            {
+                if (state.RewardTimes.GetValueOrDefault(reward.Id) < reward.UsableTimes)
+                    return false;
+            }
+            return true;
+        }
+
         private static bool IsShopConditionSatisfied(Session session, int conditionId, Guild? guild = null) =>
             IsShopConditionSatisfied(session, conditionId, new HashSet<int>(), guild);
 
@@ -993,6 +1019,7 @@ namespace AscNet.GameServer.Handlers
                     10151 when condition.Params.Count >= 2 =>
                         (session.player.Dorm?.Characters.Any(c => c.CharacterId == condition.Params[0]) == true)
                             == (condition.Params[1] > 0),
+                    10330 => IsGachaRareSoldOut(session.player, condition.Params[0]),
                     11105 => !(session.character.Fashions?.Any(f => f.Id == condition.Params[0]) == true),
                     11107 when condition.Params.Count >= 2 =>
                         session.character.Characters.Any(c => c.Quality >= condition.Params[1]),
@@ -1000,7 +1027,9 @@ namespace AscNet.GameServer.Handlers
                     11121 => !session.inventory.Items.Any(item => item.Id == condition.Params[0] && item.Count > 0),
                     16100 => (guild ?? GuildModule.FindMembership(session.player.PlayerData.Id)) is { } memberGuild
                         && memberGuild.Level >= condition.Params[0],
+                    17000 => TheatreModule.IsConditionSatisfied(session, conditionId),
                     20115 => session.character.Characters.Any(c => c.Level >= condition.Params[0]),
+                    23001 => ActivityScheduleService.IsOpen(condition.Params[0], DateTimeOffset.UtcNow),
                     _ => false
                 };
             }

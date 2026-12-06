@@ -99,6 +99,11 @@ namespace AscNet.Test
                     ValidateMaintainerActionCompatibility();
                     return;
                 }
+                if (args.Contains("--conditions-tasks-only"))
+                {
+                    ValidateConditionsAndTasksCompatibility();
+                    return;
+                }
                 if (args.Contains("--sky-tower-only"))
                 {
                     ValidateSkyTowerCompatibility();
@@ -1570,6 +1575,7 @@ namespace AscNet.Test
                 Step("ValidateTrpgMazeCompatibility", () => ValidateTrpgMazeCompatibility());
                 Step("ValidateTrpgShopBossCompatibility", () => ValidateTrpgShopBossCompatibility());
                 Step("ValidateMaintainerActionCompatibility", () => ValidateMaintainerActionCompatibility());
+                Step("ValidateConditionsAndTasksCompatibility", () => ValidateConditionsAndTasksCompatibility());
                 Step("ValidateSkyTowerCompatibility", () => ValidateSkyTowerCompatibility());
                 Step("ValidateUltimaAwakenCompatibility", () => ValidateUltimaAwakenCompatibility());
                 Step("ValidateLoadingOptionCompatibility", () => ValidateLoadingOptionCompatibility());

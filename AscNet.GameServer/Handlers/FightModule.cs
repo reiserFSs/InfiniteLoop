@@ -148,6 +148,23 @@ namespace AscNet.GameServer.Handlers
     }
 
     [MessagePackObject(true)]
+    public sealed class TeamSetTeamRequestWire
+    {
+        [MessagePackObject(true)]
+        public sealed class TeamDataWire
+        {
+            public int TeamId { get; set; }
+            public int TeamType { get; set; }
+            public int CaptainPos { get; set; }
+            public Dictionary<int, long>? TeamData { get; set; }
+            public int FirstFightPos { get; set; }
+            public string? TeamName { get; set; }
+        }
+
+        public TeamDataWire? TeamData { get; set; }
+    }
+
+    [MessagePackObject(true)]
     public sealed class FightSettleHeaderRequest
     {
         public FightSettleHeaderResult? Result { get; set; }
@@ -1423,17 +1440,31 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TeamSetTeamRequest")]
         public static void HandleTeamSetTeamRequestHandler(Session session, Packet.Request packet)
         {
-            TeamSetTeamRequest req = packet.Deserialize<TeamSetTeamRequest>();
-
-            session.player.TeamGroups[(int)session.player.PlayerData.CurrTeamId] = new()
+            TeamSetTeamRequestWire? req = packet.Deserialize<TeamSetTeamRequestWire>();
+            if (req?.TeamData is not { } teamData)
             {
-                CaptainPos = req.TeamData.CaptainPos,
-                FirstFightPos = req.TeamData.FirstFightPos,
-                TeamId = req.TeamData.TeamId,
-                TeamType = 1,
-                TeamName = req.TeamData.TeamName,
-                TeamData = req.TeamData.TeamData
+                session.SendResponse(new TeamSetTeamResponse { Code = 1 }, packet.Id);
+                return;
+            }
+
+            session.player.TeamGroups ??= new();
+            int teamId = teamData.TeamId > 0 ? teamData.TeamId : (int)session.player.PlayerData.CurrTeamId;
+            long teamType = teamData.TeamType > 0
+                ? teamData.TeamType
+                : (session.player.TeamGroups.TryGetValue(teamId, out TeamGroupDatum? existing) && existing.TeamType > 0
+                    ? existing.TeamType
+                    : 1);
+
+            session.player.TeamGroups[teamId] = new()
+            {
+                CaptainPos = teamData.CaptainPos,
+                FirstFightPos = teamData.FirstFightPos,
+                TeamId = teamId,
+                TeamType = teamType,
+                TeamName = teamData.TeamName,
+                TeamData = teamData.TeamData ?? new()
             };
+            session.player.Save();
 
             session.SendResponse(new TeamSetTeamResponse(), packet.Id);
         }
@@ -3311,7 +3342,7 @@ namespace AscNet.GameServer.Handlers
             if (updatedTrial)
                 session.SendPush(TrialModule.BuildLoginData(session.player));
             // Generic fights do not deduct ActionPoint; sweep and special-mode owners record their own costs.
-            TaskModule.RecordStageClear(session, (int)req.Result.StageId, challengeCount, 0, isFirstClear);
+            TaskModule.RecordStageClear(session, (int)responseStageId, challengeCount, 0, isFirstClear);
             GuideModule.CompleteOpenedGuideOnStageSettle(session, [req.Result.StageId, responseStageId]);
             if (isSuccessfulSettle)
                 session.SendPush(WheelchairManualModule.BuildPayload(session, DateTimeOffset.UtcNow));
