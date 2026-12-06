@@ -1556,6 +1556,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--relog-persistence-only"))
+                {
+                    ValidateRelogPersistenceCompatibility();
+                    return;
+                }
+
                 Step("ValidateFreeNotice", () => ValidateFreeNotice());
                 Step("ValidateCerberusGameCompatibility", () => ValidateCerberusGameCompatibility());
                 Step("ValidateProfileCompatibility", () => ValidateProfileCompatibility());
@@ -1762,6 +1768,7 @@ namespace AscNet.Test
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
                 Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
                 Step("ValidateSdkAndCoreRpcCompatibility", () => ValidateSdkAndCoreRpcCompatibility());
+                Step("ValidateRelogPersistenceCompatibility", () => ValidateRelogPersistenceCompatibility());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }

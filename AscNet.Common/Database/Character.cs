@@ -268,19 +268,25 @@ namespace AscNet.Common.Database
             List<ResonanceInfo> active = NormalizeResonanceList(equip.ResonanceInfo, equipTable);
             List<ResonanceInfo> pending = NormalizeResonanceList(equip.UnconfirmedResonanceInfo, equipTable);
             HashSet<int> activeSlots = active.Select(resonance => resonance.Slot).ToHashSet();
-            foreach (ResonanceInfo resonance in pending.Where(resonance =>
-                         !activeSlots.Contains(resonance.Slot)))
+            List<ResonanceInfo> remainingPending = [];
+            foreach (ResonanceInfo resonance in pending)
             {
-                active.Add(resonance);
-                activeSlots.Add(resonance.Slot);
+                if (!activeSlots.Contains(resonance.Slot))
+                {
+                    active.Add(resonance);
+                    activeSlots.Add(resonance.Slot);
+                }
+                else
+                {
+                    remainingPending.Add(resonance);
+                }
             }
-            pending.Clear();
             bool changed = equip.ResonanceInfo is null
                 || equip.UnconfirmedResonanceInfo is null
                 || !equip.ResonanceInfo.SequenceEqual(active)
-                || !equip.UnconfirmedResonanceInfo.SequenceEqual(pending);
+                || !equip.UnconfirmedResonanceInfo.SequenceEqual(remainingPending);
             equip.ResonanceInfo = active;
-            equip.UnconfirmedResonanceInfo = pending;
+            equip.UnconfirmedResonanceInfo = remainingPending;
             return changed;
         }
 

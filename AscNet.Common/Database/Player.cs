@@ -926,5 +926,8 @@ namespace AscNet.Common.Database
         [BsonElement("arena_forge_pbs")]
         [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
         public Dictionary<string, ArenaForgePbRecord> ArenaForgePbs { get; set; } = [];
+
+        [BsonElement("key_pad_setting")]
+        public PlayerKeyPadSetting? KeyPadSetting { get; set; }
     }
 }

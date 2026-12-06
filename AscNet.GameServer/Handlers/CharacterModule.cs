@@ -426,6 +426,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             SaveCharacterProgress(session);
+            TaskModule.SendTaskSync(session);
 
             session.SendResponse(new CharacterLevelUpResponse(), packet.Id);
         }
@@ -623,6 +624,7 @@ namespace AscNet.GameServer.Handlers
             session.SendPush(notifyItems);
             session.SendPush(new NotifyCharacterDataList() { CharacterDataList = { character } });
             SaveCharacterProgress(session);
+            TaskModule.SendTaskSync(session);
             session.SendResponse(new CharacterSendGiftResponse(), packet.Id);
         }
 
@@ -949,6 +951,10 @@ namespace AscNet.GameServer.Handlers
             if (changed)
             {
                 session.character.Save();
+                CharacterData? switchedCharacter = session.character.Characters
+                    .FirstOrDefault(character => character.SkillList.Any(skill => skill.Id == (uint)request.SkillId));
+                if (switchedCharacter is not null)
+                    session.SendPush(new NotifyCharacterDataList { CharacterDataList = { switchedCharacter } });
             }
 
             session.SendResponse(new CharacterSwitchSkillResponse(), packet.Id);
@@ -1354,6 +1360,13 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
+            if (session.character.Characters.Any(x => x.Id == characterData.Id))
+            {
+                // CharacterManagerCreateCharacterAlreadyExist
+                session.SendResponse(new CharacterExchangeResponse { Code = 20009022 }, packet.Id);
+                return;
+            }
+
             var composeCount = Character.GetMinCharacterFragment(characterData.Id)?.ComposeCount ?? 50;
 
             if (!session.inventory.Items.Any(x => x.Id == characterData.ItemId && x.Count >= composeCount))
@@ -1367,10 +1380,6 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            NotifyItemDataList notifyItemData = new();
-            notifyItemData.ItemDataList.Add(session.inventory.Do(characterData.ItemId, composeCount * -1));
-            session.SendPush(notifyItemData);
-
             RewardApplicationResult result;
             try
             {
@@ -1383,10 +1392,15 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
+            NotifyItemDataList notifyItemData = new();
+            notifyItemData.ItemDataList.Add(session.inventory.Do(characterData.ItemId, composeCount * -1));
+
             SaveCharacterProgress(session);
             if (result.DormFurnitureChanged || result.GatherRewardIds.Count > 0 || result.HeadPortraitData.Heads.Count > 0)
                 session.player.Save();
+            session.SendPush(notifyItemData);
             result.SendPushes(session);
+            TaskModule.SendTaskSync(session);
 
             session.SendResponse(new CharacterExchangeResponse(), packet.Id);
         }

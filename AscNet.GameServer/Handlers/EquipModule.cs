@@ -1828,26 +1828,33 @@ namespace AscNet.GameServer.Handlers
             if (usesEquipMaterial)
             {
                 resonance.IsUseEquip = true;
-                List<ResonanceInfo>? originalResonances = equip.ResonanceInfo;
-                List<ResonanceInfo>? originalUnconfirmed = equip.UnconfirmedResonanceInfo;
+                List<ResonanceInfo> originalResonances = equip.ResonanceInfo?.ToList() ?? [];
+                List<ResonanceInfo> originalUnconfirmed = equip.UnconfirmedResonanceInfo?.ToList() ?? [];
                 int materialIndex = session.character.Equips.IndexOf(materialEquip!);
                 bool commitsWeaponResonance = isSelectedWeaponSkillRequest || !hasActiveResonance;
                 try
                 {
+                    Character.NormalizeEquipResonances(equip);
+                    equip.ResonanceInfo ??= [];
+                    equip.UnconfirmedResonanceInfo ??= [];
                     if (commitsWeaponResonance)
                     {
-                        Character.NormalizeEquipResonances(equip);
-                        equip.ResonanceInfo ??= [];
                         equip.ResonanceInfo.RemoveAll(candidate => candidate.Slot == resonance.Slot);
                         equip.ResonanceInfo.Add(resonance);
+                        equip.UnconfirmedResonanceInfo.RemoveAll(candidate => candidate.Slot == resonance.Slot);
+                    }
+                    else
+                    {
+                        equip.UnconfirmedResonanceInfo.RemoveAll(candidate => candidate.Slot == resonance.Slot);
+                        equip.UnconfirmedResonanceInfo.Add(resonance);
                     }
                     session.character.Equips.RemoveAt(materialIndex);
                     session.character.SaveChecked();
                 }
                 catch (Exception exception)
                 {
-                    equip.ResonanceInfo = originalResonances!;
-                    equip.UnconfirmedResonanceInfo = originalUnconfirmed!;
+                    equip.ResonanceInfo = originalResonances;
+                    equip.UnconfirmedResonanceInfo = originalUnconfirmed;
                     if (!session.character.Equips.Contains(materialEquip!))
                         session.character.Equips.Insert(materialIndex, materialEquip!);
                     session.log.Error($"EquipResonanceRequest save failed: EquipId={request.EquipId} " +
@@ -1876,19 +1883,22 @@ namespace AscNet.GameServer.Handlers
             }
             AscNet.Common.Database.Character.NormalizeEquipResonances(equip);
             equip.ResonanceInfo ??= [];
+            equip.UnconfirmedResonanceInfo ??= [];
             bool commitsImmediately = isSelectedWeaponSkillRequest || !hasActiveResonance;
             if (commitsImmediately)
             {
                 equip.ResonanceInfo.RemoveAll(candidate => candidate.Slot == resonance.Slot);
                 equip.ResonanceInfo.Add(resonance);
+                equip.UnconfirmedResonanceInfo.RemoveAll(candidate => candidate.Slot == resonance.Slot);
                 session.PendingEquipResonances.Remove((equip.Id, resonance.Slot));
-                session.character.Save();
-
             }
             else
             {
+                equip.UnconfirmedResonanceInfo.RemoveAll(candidate => candidate.Slot == resonance.Slot);
+                equip.UnconfirmedResonanceInfo.Add(resonance);
                 session.PendingEquipResonances[(equip.Id, resonance.Slot)] = resonance;
             }
+            session.character.Save();
             if (hasMaterial)
                 session.inventory.Save();
             if (hasMaterial)
@@ -2048,6 +2058,7 @@ namespace AscNet.GameServer.Handlers
                     TemplateId = request.SelectSkillId,
                     UseItemId = request.UseItemId
                 });
+                equip.UnconfirmedResonanceInfo?.RemoveAll(candidate => candidate.Slot == request.Slot);
                 session.PendingEquipResonances.Remove((equip.Id, request.Slot));
             }
 
@@ -2362,7 +2373,8 @@ namespace AscNet.GameServer.Handlers
             var equip = session.character.Equips.Find(candidate => candidate.Id == request.EquipId);
             ResonanceInfo? pending = equip is null
                 ? null
-                : session.PendingEquipResonances.GetValueOrDefault((equip.Id, request.Slot));
+                : equip.UnconfirmedResonanceInfo?.FirstOrDefault(candidate => candidate.Slot == request.Slot)
+                  ?? session.PendingEquipResonances.GetValueOrDefault((equip.Id, request.Slot));
             if (equip is null)
             {
                 session.SendResponse(new EquipResonanceConfirmResponse { Code = 20021012 }, packet.Id);
@@ -2376,16 +2388,17 @@ namespace AscNet.GameServer.Handlers
 
             if (request.IsUse)
             {
+                equip.ResonanceInfo ??= [];
                 equip.ResonanceInfo.RemoveAll(candidate => candidate.Slot == request.Slot);
                 equip.ResonanceInfo.Add(pending);
             }
 
+            bool removedUnconfirmed = (equip.UnconfirmedResonanceInfo?.RemoveAll(candidate => candidate.Slot == request.Slot) ?? 0) > 0;
             session.PendingEquipResonances.Remove((equip.Id, request.Slot));
-            if (request.IsUse)
-            {
+            if (request.IsUse || removedUnconfirmed)
                 session.character.Save();
+            if (request.IsUse)
                 TaskModule.RecordEquipmentProgress(session, 12205, [equip]);
-            }
 
             session.SendResponse(new EquipResonanceConfirmResponse(), packet.Id);
         }

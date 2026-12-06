@@ -855,7 +855,8 @@ namespace AscNet.GameServer.Handlers
                 DlcPlayerData = new(),
                 DlcCharacterList = session.character.Characters.Select(ToDlcCharacter).ToList(),
                 RedPointRecords = session.player.RedPointRecords ?? new(),
-                AudioPlayerLoginData = AudioPlayerModule.BuildLoginData(session.player)
+                AudioPlayerLoginData = AudioPlayerModule.BuildLoginData(session.player),
+                KeyPadSetting = session.player.KeyPadSetting
             };
             if (notifyLogin.PlayerData.DisplayCharIdList.Count < 1)
                 notifyLogin.PlayerData.DisplayCharIdList.Add(notifyLogin.PlayerData.DisplayCharId);
@@ -1017,21 +1018,74 @@ namespace AscNet.GameServer.Handlers
             return new() { RedPointDatas = new(player.FunctionalEntranceRedPoints) };
         }
 
-        private static PurchaseDailyNotify BuildPurchaseDailyNotify(string? region)
+        private static readonly Lazy<PurchaseCatalog> DailyPurchaseCatalog = new(() =>
+            PurchaseCatalog.Load(JsonSnapshot.ResolvePath("Configs/client_purchases.json")));
+
+        private static int CurrentPurchaseBuyTimes(Player player, Dictionary<dynamic, dynamic> info, long now)
+        {
+            uint id = Convert.ToUInt32(info["Id"]);
+            int bought = player.PurchaseBuyTimes.GetValueOrDefault(id);
+            long last = player.PurchaseLastBuyTimes.GetValueOrDefault(id);
+            if (bought == 0 || last == 0
+                || !info.TryGetValue("ClientResetInfo", out dynamic? raw)
+                || raw is not Dictionary<dynamic, dynamic> reset)
+                return bought;
+
+            int resetOffset = int.Parse(TableReaderV2.Parse<AscNet.Table.V2.share.config.ConfigTable>()
+                .Single(row => row.Key == "DailyResetTimestamp").Value);
+            DateTime date = DateTimeOffset.FromUnixTimeSeconds(last - resetOffset).UtcDateTime;
+            DateTime today = DateTimeOffset.FromUnixTimeSeconds(now - resetOffset).UtcDateTime;
+            int resetType = reset.TryGetValue("ResetType", out dynamic? rt) && rt is not null ? Convert.ToInt32(rt) : -1;
+            int dayCount = reset.TryGetValue("DayCount", out dynamic? dc) && dc is not null ? Convert.ToInt32(dc) : 0;
+            bool elapsed = resetType switch
+            {
+                0 => date.Date < today.Date,
+                1 => date.Date.AddDays(-(((int)date.DayOfWeek + 6) % 7))
+                    < today.Date.AddDays(-(((int)today.DayOfWeek + 6) % 7)),
+                2 => date.Year < today.Year || (date.Year == today.Year && date.Month < today.Month),
+                3 => dayCount > 0 && ((now - resetOffset) / 86400) - ((last - resetOffset) / 86400) >= dayCount,
+                _ => false
+            };
+            return elapsed ? 0 : player.PurchasePeriodBuyTimes.GetValueOrDefault(id, bought);
+        }
+
+        private static PurchaseDailyNotify BuildPurchaseDailyNotify(Player player, long now)
         {
             PurchaseDailyNotify notify = new();
-            notify.FreeRewardInfoList.Add(new()
+            string? region = FreeNotice.RegionOf(player);
+            foreach (dynamic entry in DailyPurchaseCatalog.Value.List([6], now, region))
             {
-                Id = 90943,
-                Name = PurchaseCatalog.LocalName(90943, region, "Serum Daily Supply"),
-                UiType = 6
-            });
-            notify.FreeRewardInfoList.Add(new()
-            {
-                Id = 90944,
-                Name = PurchaseCatalog.LocalName(90944, region, "Weekly Limited Pack"),
-                UiType = 6
-            });
+                if (entry is not Dictionary<dynamic, dynamic> info)
+                    continue;
+                int consumeCount = info.TryGetValue("ConsumeCount", out dynamic? cc) && cc is not null
+                    ? Convert.ToInt32(cc)
+                    : 0;
+                if (consumeCount != 0
+                    || !info.TryGetValue("ClientResetInfo", out dynamic? resetRaw)
+                    || resetRaw is not Dictionary<dynamic, dynamic>
+                    || PurchaseCatalog.AvailabilityCode(info, now) != 0)
+                    continue;
+
+                int buyLimit = info.TryGetValue("BuyLimitTimes", out dynamic? bl) && bl is not null
+                    ? Convert.ToInt32(bl)
+                    : 0;
+                if (buyLimit > 0 && CurrentPurchaseBuyTimes(player, info, now) >= buyLimit)
+                    continue;
+
+                uint id = Convert.ToUInt32(info["Id"]);
+                string fallbackName = info.TryGetValue("Name", out dynamic? nameRaw) && nameRaw is not null
+                    ? Convert.ToString(nameRaw) ?? string.Empty
+                    : string.Empty;
+                int uiType = info.TryGetValue("UiType", out dynamic? uiRaw) && uiRaw is not null
+                    ? Convert.ToInt32(uiRaw)
+                    : 6;
+                notify.FreeRewardInfoList.Add(new()
+                {
+                    Id = id,
+                    Name = PurchaseCatalog.LocalName(id, region, fallbackName),
+                    UiType = uiType
+                });
+            }
 
             return notify;
         }
@@ -1401,7 +1455,7 @@ namespace AscNet.GameServer.Handlers
             NotifyMails notifyMails = MailModule.BuildNotifyMails(session.player, mailNow);
             requireCheckedSave |= mailStateChanged;
             NotifyFunctionalEntranceData notifyFunctionalEntranceData = BuildFunctionalEntranceData(session.player);
-            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify(FreeNotice.RegionOf(session.player));
+            PurchaseDailyNotify purchaseDailyNotify = BuildPurchaseDailyNotify(session.player, mailNow);
             PayModule.AddSignInNotifications(purchaseDailyNotify, session.player);
             foreach (uint id in session.player.PurchaseDailyPasses.Keys)
                 if (PayModule.RemainingDays(session.player, id) > 0
@@ -1689,6 +1743,7 @@ namespace AscNet.GameServer.Handlers
                 CollectState = character.CollectState,
                 IsEnhanceSkillNotice = character.IsEnhanceSkillNotice,
                 CharacterType = character.CharacterType,
+                LiberateAureoleId = character.LiberateAureoleId,
                 CharacterHeadInfo = new()
                 {
                     HeadFashionId = character.CharacterHeadInfo?.HeadFashionId ?? 0,
