@@ -230,7 +230,7 @@ Limits: `LastModifyTime` is also bumped by SetTeam, Reset and the rotate-settle 
 - Regression4 (homecoming/passport/survey): `share/regression4/*` (9), `client/regression4/*`, `share/holdregressionh5/HoldRegressionH5Activity`.
 - Sky Tower: `share/skytower/*` (16), `client/skytower/*` (12).
 - Reform Balance: served, see "Dreamscape Disequilibrium" below (tables imported by `Scripts/import_reform_4_9.py`).
-- Anniversary pre-heating (Time Trace): tables imported (`Scripts/import_anniversary_preheating_4_9.py`) and handlers kept, but closed (placeholder text), see "Time Trace" below.
+- Anniversary pre-heating (Time Trace): served (build 1807562 English tables), see "Time Trace" below.
 - PacMan2 client tables (7: Entity, GameConfig, AtomicEvent, EventGroup, EventRule, StageEvent, StageTips) are read only by the client; the server tables (`share/miniactivity/pacman2/PacMan2Activity`, `PacMan2Stage`) are imported, see Munchy Pixels below.
 - Bigworld scenes: `client/bigworld/mapdata/NewScene0700xx*` (13) and the NewScene0700 sector's `share/statussyncfight/scenecollider` (15) and `staticobject` (30) tables for Level01–08 and NewScene070001–070007 are not served and cannot be reached: the 4.9.1 client has no `Level`/`World`/`DlcWorld` row, `sceneconfig` ConfigGroup, map pin, Lua reference or scene asset for them (only one stray `staticprefabs/level07` prefab ships). `--big-world-49-only` fails when a Level row starts pointing at NewScene0700; then import the sector in `Scripts/import_scene_colliders_4_8.py` and add its scene config groups. The rest of 4.9 BigWorld is data only: no Lua difference to 4.8 in `dlcfight`/`xbigworld*`, no new Level/World/quest/NPC placement; the quest bundle changed `ShieldPopViewType` to 3 for environment quests 3006 and 3008–3013 (applied by `Scripts/import_bigworld_tables_4_7.py --version 4.9`).
 - Client only: `client/subpackage/ChapterDownloadConfig`, `client/video/VideoMetadata`, `client/movie/movies/*` (50).
@@ -265,10 +265,10 @@ The client formats raw window bounds (`MM.dd`, "Remaining Time: N day(s)") and h
 
 Phylotree Nexus rerun (DrawTabs 8, `DrawExtraTagGroup` 1–4): retail ran it in 4.7 (TimeIds 47912/47913) and has no 4.9 window, so it stays closed.
 
-## Time Trace (Anniversary pre-heating, 4.9): closed
-Closed because the 4.9.1 client tables (build 1739029) carry placeholder text: every `AnniversaryPreHeatingGroup`/`Content` Name/Title/Desc is `Placeholder` (7/7 groups, 27/27 contents); retail opens the groups on separate dates and ships the text later. No schedule entry exists for TimeIds 51503–51510 (activity 51503, groups 51504–51510), and `ActivityScheduleService.ClientCalendarEntries` excludes them so the Events entry "Time Trace" (`ActivityBriefGroup` 159) stays locked. Requests answer `NotOpen` (20436001) and `NotifyAnniversaryPreHeatingData` is not sent at login (the client model defaults to ActivityId 0). `AnniversaryPreHeatingModule`, `Player.AnniversaryPreHeating` and the imported tables stay in place.
+## Time Trace (Anniversary pre-heating, 4.9)
+Open: EN build 1807562 replaced the 4.9.1 placeholder text with real English titles, descriptions and artwork across all 7 groups (`Journey Keepsakes` through `Future Plans`) and 26 contents (group 107 drops content 63). `AnniversaryPreHeatingModule` serves `NotifyAnniversaryPreHeatingData`, `AnniversaryPreHeatingReadRequest`, and `AnniversaryPreHeatingRewardRequest` with persisted `Player.AnniversaryPreHeating` state and once-only claim keys.
 
-Reopen: restore the newer patch build, re-import the four tables (`Scripts/import_anniversary_preheating_4_9.py`), and add the activity/group windows (an `ActivitySchedule` row per TimeId, staggered as retail dates them) while dropping the `ClientCalendarEntries` exclusion. `--anniversary-preheating-only` covers the handlers under an injected test window and asserts the real schedule keeps 51503–51510 closed.
+AscNet policy (missing-retail policy, not retail behavior): no authoritative calendar exists for TimeIds 51503–51510 (activity 51503, groups 51504–51510), so `ActivityScheduleService.AnniversaryPreHeatingEntries` (and `MissingCalendar49` / `ClientCalendarEntries`) opens the event and all 7 chapters unbounded without an invented staggered schedule. Covered by `--anniversary-preheating-only`.
 
 ## PGR 4.9 one-click overclock exchanges
 

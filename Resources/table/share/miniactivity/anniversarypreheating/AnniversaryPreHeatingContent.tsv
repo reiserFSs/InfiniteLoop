@@ -1,28 +1,27 @@
 Id	Name	NameBg	Title	Desc	ActivityBg[1]	ActivityBg[2]	VideoId	Tag	ShowRewardId
-1	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	1	69972
-2	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	1	0
-3	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	1	69971
-4	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-5	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-11	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-12	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-13	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-14	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-21	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-22	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png	0	0	0
-23	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-31	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-32	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	1	0
-33	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-34	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-41	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-42	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-43	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-44	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-45	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-51	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-52	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-53	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		0	0	0
-61	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		10228	0	0
-62	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		10231	0	0
-63	Placeholder		Placeholder	Placeholder	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig01.png		10232	0	0
+1	Chorale Through Time		Chorale Through Time	Log in for a total of 3 days during the event period to claim all rewards, including the main scene "The First Spark", Event Construct R&D Ticket x2500, and Collectible "Honor Medal VII".	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig12.png		0	1	69972
+2	Dream's Rebirth		Dream's Rebirth	Log in for a total of 14 days during the event period to get 14 free Research attempts.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig13.png		0	1	0
+3	Operational Summary Report		Operational Summary Report	View your Anniversary Operational Summary Report during the event. Earn Black Cards for viewing it for the first time, and again for sharing it for the first time.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig14.png		0	1	69971
+4	Character Choice Research		Character Choice Research	During the event, Character Choice Research will include characters up to Helentine: Lacrimosa. The basic pool pull count will also reset.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig15.png		0	0	0
+5	Get Triple		Get Triple	Black Card first-purchase bonuses have been reset, and the bonus is now tripled!	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig16.png		0	0	0
+11	Chaos		Chaos	S-Rank Phylotree Character Chaos is coming soon!	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig1.png		0	0	0
+12	Atropos' Verdict		Atropos' Verdict	New 6★ Weapon: Atropos' Verdict (Chaos Exclusive)	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig2.png		0	0	0
+13	Tyammat		Tyammat	S-Rank CUB Tyammat is coming soon!	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig3.png		0	0	0
+14	Character Leap - Parhelion		Character Leap - Parhelion	Ishmael: Parhelion has been added to the Leap system. Access her Leap upgrades from her Training Details page. Reach the required Leap levels to unlock new skill effects and animations.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig4.png		0	0	0
+21	Odyssey of All Beings		Odyssey of All Beings	Chaos receives "Odyssey of All Beings," a new SFX Coating in the Yesterday Once More series.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig5.png		0	0	0
+22	The Sword's Reflection		The Sword's Reflection	Lucia: Inverse Crown receives "The Sword's Reflection," a new SFX Coating in the Starlit Saga series. It features an exclusive interactive Easter egg, and the gourd at her waist changes appearance based on the total number of times she performs her Signature Move with this Coating equipped.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig6A.png	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig6B.png	0	0	0
+23	Hardcore Service		Hardcore Service	Helentine: Lacrimosa receives "Hardcore Service," a new SFX Coating in the New Life series.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig7.png		0	0	0
+31	Firestorm Manual		Firestorm Manual	The manual is getting an update. Rewards including S-Rank characters Lucia: Crimson Weave and No. 21: Feral will be removed at the end of the next version. Additional rewards will include S-Rank characters Lucia: Pyroath and Vera: Geiravor.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig8A.png	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig8B.png	0	0	0
+32	Let There Be Tomorrow		Let There Be Tomorrow	Log in for a total of 7 days during the event to claim all rewards, including the "Letters of Resonant Years" portrait and the Generic - Final Alternate Coating for Bianca: Crepuscule.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig9.png		0	1	0
+33	Fledged Perfection		Fledged Perfection	Spend Rainbow Cards during the event to increase your spending progress. Reach the required milestones to claim rewards.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig10.png		0	0	0
+34	Lucia: Inverse Crown Rerun		Lucia: Inverse Crown Rerun	S-Rank Phylotree Construct Lucia: Inverse Crown is making a comeback!	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig11.png		0	0	0
+41	Hyperlink Array		Hyperlink Array	3-player co-op mode. Synchronize with teammates and forge the Hyperlink Array.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig17.png		0	0	0
+42	Stellar Rush		Stellar Rush	Stellar Rush is back! Pick your champions and feel the speed!	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig18A.png	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig18B.png	0	0	0
+43	Tactical Analysis Compilation		Tactical Analysis Compilation	Relive iconic battles and reunite with the shadows of the past.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig19.png		0	0	0
+44	Rapid Pursuit		Rapid Pursuit	Pursue the bounty targets with designated characters and overcome the challenges.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig20.png		0	0	0
+45	Wrought in Crimson		Wrought in Crimson	Reposition, recolor, and reshape the sculpture.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig21A.png	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig21B.png	0	0	0
+51	The Fruit of Humanity		The Fruit of Humanity	Raise your head before the mirror. Tell me—	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig22.png		0	0	0
+52	The Burning of Humanity		The Burning of Humanity	We both stand at opposite ends of the board—let it burn, for that suits me perfectly.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig23.png		0	0	0
+53	Stars of Humanity		Stars of Humanity	At last, I can answer the question that has haunted this century.	Assets/Product/Texture/Image/UiAnniversaryPreHeating/UiAnniversaryPreGroupBig24.png		0	0	0
+61	Main Interface Overhaul		Main Interface Overhaul	An updated main interface is coming. You'll be able to configure its style and scene independently.			10228	0	0
+62	Event Hub		Event Hub	A new and improved Event interface is coming. You'll be able to access it directly from the main interface to view all available events.			10231	0	0

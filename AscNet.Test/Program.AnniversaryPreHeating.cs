@@ -13,7 +13,7 @@ namespace AscNet.Test;
 
 internal partial class Program
 {
-    /// <summary>4.9 Time Trace: closed in the real schedule; Read/Reward requests, reward-once claim, login push and BSON reload under an injected test window.</summary>
+    /// <summary>4.9 Time Trace: open in the real schedule with build 1807562 English rows; Read/Reward requests, reward-once claim, login push, BSON reload and closed-window boundary.</summary>
     private static void ValidateAnniversaryPreHeatingCompatibility()
     {
         const long playerId = 49_610;
@@ -28,11 +28,17 @@ internal partial class Program
         AnniversaryPreHeatingActivityTable activity = TableReaderV2.Parse<AnniversaryPreHeatingActivityTable>().Single();
         AnniversaryPreHeatingGroupTable[] groups = TableReaderV2.Parse<AnniversaryPreHeatingGroupTable>()
             .Where(row => activity.GroupIds.Contains(row.Id)).ToArray();
+        AnniversaryPreHeatingContentTable[] contents = TableReaderV2.Parse<AnniversaryPreHeatingContentTable>().ToArray();
         AssertEqual(7, groups.Length, "authored Time Trace groups");
-        // Closed by user decision (4.9.1 tables are placeholder text): the real schedule has no window for 51503-51510.
+        AssertEqual(26, contents.Length, "authored Time Trace contents");
+        AssertEqual(true, groups.All(row => !string.IsNullOrWhiteSpace(row.Name) && row.Name != "Placeholder"), "group names are real English text");
+        AssertEqual(true, contents.All(row => !string.IsNullOrWhiteSpace(row.Name) && row.Name != "Placeholder"
+            && !string.IsNullOrWhiteSpace(row.Title) && row.Title != "Placeholder"
+            && !string.IsNullOrWhiteSpace(row.Desc) && row.Desc != "Placeholder"), "content text is real English");
         DateTimeOffset now = DateTimeOffset.UtcNow;
         for (int timeId = 51503; timeId <= 51510; timeId++)
-            AssertEqual(false, ActivityScheduleService.IsOpen(timeId, now), "Time Trace TimeId stays closed " + timeId);
+            AssertEqual(true, ActivityScheduleService.IsOpen(timeId, now), "Time Trace TimeId is open " + timeId);
+
         using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out _, out _, out _);
         Player player = CreateDrawCompatibilityPlayer(playerId);
         using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(playerId), player,
@@ -43,25 +49,13 @@ internal partial class Program
             InvokeRegisteredRequestHandler(name + "Request", harness.Session, ++id, request);
             return ReadResponsePayload<T>(harness, id, name + "Response", name, maxPacketsToRead: 16);
         }
-        // Closed by default: requests answer NotOpen, nothing is pushed or persisted.
-        AssertEqual(null, AnniversaryPreHeatingModule.BuildNotify(harness.Session.player, now), "closed activity sends no login push");
-        AssertEqual(20436001, Call<AnniversaryPreHeatingReadResponse>("AnniversaryPreHeatingRead",
-            new AnniversaryPreHeatingReadRequest { GroupId = groups[0].Id, ContentId = groups[0].ContentIds[0] }).Code, "closed read");
-        AssertEqual(20436001, Call<AnniversaryPreHeatingRewardResponse>("AnniversaryPreHeatingReward",
-            new AnniversaryPreHeatingRewardRequest { GroupId = groups[0].Id }).Code, "closed reward");
-        AssertEqual(0, harness.Session.player.AnniversaryPreHeating.Groups.Count, "closed requests persist nothing");
         int Read(int groupId, int contentId) => Call<AnniversaryPreHeatingReadResponse>("AnniversaryPreHeatingRead",
             new AnniversaryPreHeatingReadRequest { GroupId = groupId, ContentId = contentId }).Code;
         AnniversaryPreHeatingRewardResponse Claim(int groupId) => Call<AnniversaryPreHeatingRewardResponse>(
             "AnniversaryPreHeatingReward", new AnniversaryPreHeatingRewardRequest { GroupId = groupId });
         long Owned(int itemId) => harness.Session.inventory.Items.Where(item => item.Id == itemId).Sum(item => (long)item.Count);
 
-        // Handlers need an open window: inject one for the test only (the real schedule keeps Time Trace closed, asserted above).
-        ActivityScheduleService.TestEntries = groups.Select(group => group.TimeId).Append(activity.TimeId)
-            .Select(timeId => new ActivityScheduleEntry(timeId, 0, ActivityScheduleService.UnboundedEnd, "test-only:AnniversaryPreHeating")).ToArray();
-        try
-        {
-        // Login push: fresh state carries the activity id and no groups.
+        // Login push under the real schedule: fresh state carries the activity id and no groups.
         NotifyAnniversaryPreHeatingData fresh = AnniversaryPreHeatingModule.BuildNotify(harness.Session.player, now)!;
         AssertEqual(activity.Id, fresh.Data.ActivityId, "login push activity id");
         AssertEqual(0, fresh.Data.AnniversaryPreHeatingGroupDatas.Count, "fresh login push has no groups");
@@ -115,6 +109,14 @@ internal partial class Program
         // State is per player.
         AssertEqual(false, AnniversaryPreHeatingModule.BuildNotify(CreateDrawCompatibilityPlayer(playerId + 1), now)!
             .Data.AnniversaryPreHeatingGroupDatas.Any(), "other player starts empty");
+
+        // Closed-window boundary: an expired activity window returns NotOpen and skips the login push.
+        ActivityScheduleService.TestEntries = [new ActivityScheduleEntry(activity.TimeId, 1, 2, "test:closed-anniversary-preheating")];
+        try
+        {
+            AssertEqual(null, AnniversaryPreHeatingModule.BuildNotify(harness.Session.player, now), "closed activity sends no login push");
+            AssertEqual(20436001, Read(groups[2].Id, groups[2].ContentIds[0]), "closed read");
+            AssertEqual(20436001, Claim(groups[2].Id).Code, "closed reward");
         }
         finally { ActivityScheduleService.TestEntries = []; }
     }
