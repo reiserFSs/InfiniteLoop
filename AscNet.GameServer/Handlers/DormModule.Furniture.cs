@@ -83,6 +83,7 @@ internal partial class DormModule
                 .Select(group => (29008, (int?)group.Key, group.Count() * request.Count))
         ];
         TaskModule.RecordTableDrivenProgress(session, progress);
+        TaskModule.SendDormDecorTaskSync(session);
         session.SendPush(new NotifyItemDataList { ItemDataList = [session.inventory.Items.First(item => item.Id == Inventory.FurnitureCoin)] });
         session.SendResponse(new CreateFurnitureResponse { Count = (int)totalCost, FurnitureList = created.Select(Furniture).ToList() }, packet.Id);
     }
@@ -98,6 +99,7 @@ internal partial class DormModule
             AssignFurnitureIds(session.player.Dorm, [create.Furniture]);
         session.player.Dorm.FurnitureCreateList.Remove(create);
         session.player.Dorm.Furniture.Add(create.Furniture); Unlock(session.player.Dorm, [create.Furniture]); session.player.Save();
+        TaskModule.SendDormDecorTaskSync(session);
         session.SendResponse(new CheckCreateFurnitureResponse { Count = create.Count, FurnitureList = [Furniture(create.Furniture)] }, packet.Id);
     }
 
@@ -249,6 +251,7 @@ internal partial class DormModule
             return;
         }
         TaskModule.RecordTableDrivenProgress(session, [(29007, null, created.Count)]);
+        TaskModule.SendDormDecorTaskSync(session);
         List<Item> changedItems = costs.Keys
             .Select(id => session.inventory.Items.FirstOrDefault(item => item.Id == id))
             .OfType<Item>()
@@ -301,6 +304,7 @@ internal partial class DormModule
             session.player.SaveChecked();
             session.SendPush(new NotifyItemDataList { ItemDataList = [session.inventory.Items.First(item => item.Id == Inventory.FurnitureCoin)] });
             grant?.SendPushes(session);
+            TaskModule.SendDormDecorTaskSync(session);
             if (affectsRoom) SendCharacterRecovery(session);
             session.SendResponse(new FurnitureRemakeResponse { RemovedIds = old.Select(entry => entry.Id).ToList(), FurnitureList = remade.Select(Furniture).ToList(), RewardGoods = grant?.RewardGoods ?? [], Count = netCost }, packet.Id);
         }

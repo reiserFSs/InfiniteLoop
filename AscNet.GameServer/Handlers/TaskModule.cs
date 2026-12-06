@@ -3,6 +3,8 @@ using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.task;
+using AscNet.Table.V2.share.dormitory;
+using AscNet.Table.V2.share.dormitory.furniture;
 using AscNet.Table.V2.share.fuben.transfinite;
 using AscNet.Table.V2.share.reward;
 using AscNet.Table.V2.share.passport;
@@ -1983,6 +1985,27 @@ namespace AscNet.GameServer.Handlers
             }
             return result;
         }
+        private static readonly Lazy<Dictionary<uint, int>> DormFurnitureSuits = new(() =>
+            TableReaderV2.Parse<FurnitureTable>().ToDictionary(row => (uint)row.Id, row => row.SuitId.GetValueOrDefault()));
+
+        private static readonly Lazy<Dictionary<int, Dictionary<uint, int>>> DormTemplateRequirements = new(() =>
+            TableReaderV2.Parse<DormTemplateTable>().ToDictionary(row => row.Id, row => row.FurnitureId
+                .Where(id => id > 0).GroupBy(id => (uint)id).ToDictionary(group => group.Key, group => group.Count())));
+
+        private static int CountPlacedDecor(Dictionary<uint, int>[] rooms, int templateId)
+        {
+            if (!DormTemplateRequirements.Value.TryGetValue(templateId, out var required))
+                return 0;
+
+            return rooms.Select(room => required.Sum(item => Math.Min(item.Value, room.GetValueOrDefault(item.Key))))
+                .DefaultIfEmpty().Max();
+        }
+
+        internal static void SendDormDecorTaskSync(Session session) =>
+            PushSyncTasksDelta(session, BuildDormTaskProgress(session)
+                .Where(task => ConditionsById.GetValueOrDefault(task.ConditionId)?.Type is 29011 or 29020)
+                .Select(ToSyncTask));
+
         private static List<MissionTaskProgress> BuildDormTaskProgress(Session session)
         {
             TaskTable[] dormTasks = DormTasks.Value;
@@ -1991,6 +2014,13 @@ namespace AscNet.GameServer.Handlers
             HashSet<int> claimed = session.GetClaimedTaskIds();
             Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
             IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            PlayerDormState dorm = session.player.Dorm;
+            var unlocked = dorm.FurnitureUnlocks.Concat(dorm.Furniture.Select(furniture => furniture.ConfigId))
+                .Distinct().ToLookup(id => DormFurnitureSuits.Value.GetValueOrDefault(id));
+            var placed = dorm.Furniture.Where(furniture => furniture.DormitoryId > 0)
+                .GroupBy(furniture => furniture.DormitoryId)
+                .Select(room => room.GroupBy(furniture => furniture.ConfigId)
+                    .ToDictionary(group => group.Key, group => group.Count())).ToArray();
             DateTimeOffset now = DateTimeOffset.UtcNow;
             List<MissionTaskProgress> result = [];
             HashSet<int> completedIds = [];
@@ -2010,11 +2040,18 @@ namespace AscNet.GameServer.Handlers
                     continue;
                 }
                 int target = task.Result ?? 1;
-                int value = Math.Min(counters.GetValueOrDefault(task.Condition), target);
+                bool isDecorTask = condition?.Type is 29011 or 29020;
+                int value = condition is { Params.Count: >= 2 } ? condition.Type switch
+                {
+                    29011 => unlocked[condition.Params[1]].Count(),
+                    29020 => CountPlacedDecor(placed, condition.Params[1]),
+                    _ => counters.GetValueOrDefault(task.Condition)
+                } : counters.GetValueOrDefault(task.Condition);
+                value = Math.Min(value, target);
                 int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
                 if (isClaimed || value >= target)
                     completedIds.Add(task.Id);
-                if (state != TaskStateActive || value > 0)
+                if (isDecorTask || state != TaskStateActive || value > 0)
                     result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
             }
             for (int i = 0; i < compositeParents.Count; i++)

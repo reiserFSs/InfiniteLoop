@@ -73,6 +73,8 @@ namespace AscNet.GameServer.Handlers
 
         public void SendPushes(Session session)
         {
+            if (DormFurnitureChanged)
+                TaskModule.SendDormDecorTaskSync(session);
             bool manualChanged = ItemData.ItemDataList.Any(item => item.Id == WheelchairManualModule.ExperienceItemId)
                 && WheelchairManualModule.RefreshProgress(session);
             if (manualChanged)
