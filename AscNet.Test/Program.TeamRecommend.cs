@@ -28,7 +28,8 @@ internal partial class Program
         AscNet.Common.Database.Character character = new()
         {
             Uid = 91_801,
-            Characters = [new CharacterData { Id = (uint)characterId }]
+            Characters = [new CharacterData { Id = (uint)characterId }],
+            Equips = [], Fashions = [], Partners = []
         };
         using LoopbackSessionHarness harness = new(character, sessionId: "signature-booster-task-test");
         var evaluate = RequiredMethod(typeof(TaskModule), "EvaluateCurrentCondition",
