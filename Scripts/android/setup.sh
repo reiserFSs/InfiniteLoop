@@ -258,6 +258,7 @@ start_database() {
     local mongod=$app/mongo/usr/bin/mongod
     local passfile=$control/db-password
     mkdir -p "$base/db"
+    phase 'Starting MongoDB' running
     if [[ ! -s $control/db-initialized || ! -s $passfile ]]; then
         # The initial user is installed over a filesystem socket in Termux's private data directory.
         # Never expose an unauthenticated TCP port while upgrading an existing database.
@@ -269,16 +270,12 @@ start_database() {
         fi
         "$mongod" --bind_ip "$socket" --nounixsocket --dbpath "$base/db" 3>&- 8>&- 9>&- > "$logs/mongodb.log" 2>&1 &
         db_pid=$!
-        for _ in {1..30}; do
-            [[ ! -S $socket ]] || break
-            process_alive "$db_pid" || service_exited MongoDB "$db_pid"
-            sleep 1
-        done
-        [[ -S $socket ]] || die 'MongoDB could not start for authentication setup.'
-        "$app/.venv/bin/python" - "$socket" "$passfile" <<'MONGO_BOOTSTRAP'
+        if ! "$app/.venv/bin/python" - "$socket" "$passfile" "$db_pid" <<'MONGO_BOOTSTRAP'
+import os
 import socket
 import struct
 import sys
+import time
 from pathlib import Path
 
 def i32(value):
@@ -310,24 +307,42 @@ password = Path(sys.argv[2]).read_text().strip()
 if len(password) != 64 or any(character not in "0123456789abcdef" for character in password):
     raise SystemExit("Invalid Android database credential")
 roles = document(string("0", "readWrite"), string("1", "dbAdmin"))
+deadline = time.monotonic() + 30
+
 def write_user(operation):
-    with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(15)
-        sock.connect(sys.argv[1])
-        return command(sock, document(string(operation, "cradle_local"), string("pwd", password),
-                                      field(4, "roles", roles), string("$db", "asc_net")))
+    request = document(string(operation, "cradle_local"), string("pwd", password),
+                       field(4, "roles", roles), string("$db", "asc_net"))
+    # The socket path can appear before MongoDB starts accepting connections.
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(15)
+            try:
+                sock.connect(sys.argv[1])
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass
+            else:
+                return command(sock, request)
+        try:
+            os.kill(int(sys.argv[3]), 0)
+        except ProcessLookupError:
+            raise SystemExit("MongoDB exited before its private socket was ready")
+        time.sleep(0.25)
+    raise SystemExit("Timed out waiting for the private MongoDB socket")
 
 # Retrying after an interrupted bootstrap uses the same credential and safely updates an existing user.
 if not write_user("updateUser") and not write_user("createUser"):
     raise SystemExit("MongoDB could not configure the Android database user")
 MONGO_BOOTSTRAP
+        then
+            process_alive "$db_pid" || service_exited MongoDB "$db_pid"
+            die "MongoDB authentication setup failed. See $logs/mongodb.log."
+        fi
         kill -TERM "$db_pid"
         wait_until_stopped "$db_pid" 30 || die 'MongoDB authentication setup did not stop cleanly.'
         db_pid=
         rm -f -- "$socket"
         printf "ready\n" > "$control/db-initialized"
     fi
-    phase 'Starting MongoDB' running
     "$mongod" --auth --bind_ip 127.0.0.1 --port 27017 \
         --dbpath "$base/db" --nounixsocket 3>&- 8>&- 9>&- > "$logs/mongodb.log" 2>&1 &
     db_pid=$!

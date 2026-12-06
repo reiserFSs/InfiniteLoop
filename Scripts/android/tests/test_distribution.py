@@ -1,15 +1,54 @@
 import ast
+import io
+import struct
+import tempfile
 import unittest
 import subprocess
 import shutil
 import re
 from pathlib import Path
+from unittest import mock
 
 
 ANDROID = Path(__file__).parents[1]
 
 
 class DistributionTests(unittest.TestCase):
+    def run_mongo_bootstrap(self, transport, clock):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        code = re.search(r"(?s)<<'MONGO_BOOTSTRAP'\n(.*?)\nMONGO_BOOTSTRAP\n", setup).group(1)
+        with tempfile.TemporaryDirectory() as directory:
+            password = Path(directory) / "password"
+            password.write_text("a" * 64, encoding="utf-8")
+            with mock.patch("sys.argv", ["-", "bootstrap.sock", str(password), "42"]), \
+                 mock.patch("socket.socket", return_value=transport), mock.patch("os.kill"), \
+                 mock.patch("time.monotonic", side_effect=clock), mock.patch("time.sleep"):
+                exec(compile(code, "MongoDB bootstrap", "exec"), {})
+
+    def test_mongodb_bootstrap_retries_before_the_socket_is_listening(self):
+        transport = mock.MagicMock()
+        transport.__enter__.return_value = transport
+        transport.connect.side_effect = [FileNotFoundError(), ConnectionRefusedError(), None]
+        field = b"\x01ok\x00" + struct.pack("<d", 1.0) + b"\0"
+        reply = bytes(5) + struct.pack("<i", len(field) + 4) + field
+        transport.makefile.return_value = io.BytesIO(struct.pack("<4i", len(reply) + 16, 1, 1, 2013) + reply)
+
+        self.run_mongo_bootstrap(transport, [100, 100, 101, 102])
+
+        self.assertEqual(3, transport.connect.call_count)
+        transport.sendall.assert_called_once()
+        self.assertIn(b"updateUser", transport.sendall.call_args.args[0])
+
+    def test_mongodb_bootstrap_stops_retrying_at_the_deadline(self):
+        transport = mock.MagicMock()
+        transport.__enter__.return_value = transport
+        transport.connect.side_effect = ConnectionRefusedError()
+
+        with self.assertRaisesRegex(SystemExit, "Timed out waiting for the private MongoDB socket"):
+            self.run_mongo_bootstrap(transport, [100, 100, 130])
+
+        transport.sendall.assert_not_called()
+
     def run_setup_helper(self, name, body):
         bash = str(Path("C:/Program Files/Git/bin/bash.exe")) if Path("C:/Program Files/Git/bin/bash.exe").exists() else shutil.which("bash")
         if not bash:
