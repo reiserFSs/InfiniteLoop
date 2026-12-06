@@ -709,22 +709,101 @@ internal partial class Program
         AssertEqual(0, player.Dorm.PendingRewards.Count, "Dorm quick work retry clears pending reward");
         _ = ReadPushPayload<NotifyCharacterAttr>(harness, nameof(NotifyCharacterAttr), "Dorm quick work retry character push");
         Dictionary<int, FurnitureTable> furnitureRows = TableReaderV2.Parse<FurnitureTable>().ToDictionary(row => row.Id);
-        FurnitureRewardTable remouldReward = TableReaderV2.Parse<FurnitureRewardTable>().First(reward =>
-            player.Dorm.Furniture.Any(furniture => !furniture.IsLocked
-                && furnitureRows[(int)furniture.ConfigId].TypeId == furnitureRows[reward.FurnitureId].TypeId));
+        FurnitureTable remouldTarget = furnitureRows.Values.First(target =>
+            target.PicId is > 0 && target.PicNum is > 0
+            && !player.Dorm.FurnitureUnlocks.Contains((uint)target.Id)
+            && player.Dorm.Furniture.Any(furniture => !furniture.IsLocked
+                && furnitureRows[(int)furniture.ConfigId].TypeId == target.TypeId));
         PlayerDormFurniture remouldInput = player.Dorm.Furniture.First(furniture =>
-            !furniture.IsLocked && furnitureRows[(int)furniture.ConfigId].TypeId == furnitureRows[remouldReward.FurnitureId].TypeId);
-        remouldInput.DormitoryId = 0;
-        if (!player.Dorm.FurnitureUnlocks.Contains((uint)remouldReward.FurnitureId))
-            player.Dorm.FurnitureUnlocks.Add((uint)remouldReward.FurnitureId);
+            !furniture.IsLocked && furnitureRows[(int)furniture.ConfigId].TypeId == remouldTarget.TypeId);
+        remouldInput.DormitoryId = -1;
+        PlayerDormFurniture remouldBatchSecond = new()
+        {
+            Id = player.Dorm.NextFurnitureId++,
+            ConfigId = remouldInput.ConfigId,
+            DormitoryId = -1,
+            AttrList = remouldInput.AttrList.ToList(),
+            BaseAttrList = remouldInput.BaseAttrList.ToList()
+        };
+        player.Dorm.Furniture.Add(remouldBatchSecond);
+        int blueprintItemId = remouldTarget.PicId!.Value;
+        int blueprintNeed = remouldTarget.PicNum * 2;
+        int remouldCoinNeed = furnitureRows[(int)remouldInput.ConfigId].MoneyNum * 2;
         InvokeRegisteredRequestHandler(nameof(RemouldFurnitureRequest), harness.Session, 46_995_044,
-            new RemouldFurnitureRequest { Params = [new RemouldFurnitureParam { ItemId = remouldReward.Id, FurnitureIds = [remouldInput.Id] }] });
+            new RemouldFurnitureRequest { Params = [new RemouldFurnitureParam { ItemId = blueprintItemId, FurnitureIds = [remouldInput.Id, remouldBatchSecond.Id] }] });
+        AssertEqual(20060040, ReadResponsePayload<RemouldFurnitureResponse>(harness, 46_995_044,
+            nameof(RemouldFurnitureResponse), "Dorm remould without blueprint response").Code, "Dorm remould requires blueprint");
+        AssertNoAvailablePacket(harness, "Dorm remould without blueprint");
+        inventory.Do(blueprintItemId, blueprintNeed);
+        inventory.Do(Inventory.FurnitureCoin, remouldCoinNeed);
+        long coinBeforeRemould = inventory.Items.First(item => item.Id == Inventory.FurnitureCoin).Count;
+        long blueprintBeforeRemould = inventory.Items.First(item => item.Id == blueprintItemId).Count;
+        InvokeRegisteredRequestHandler(nameof(RemouldFurnitureRequest), harness.Session, 46_995_045,
+            new RemouldFurnitureRequest { Params = [new RemouldFurnitureParam { ItemId = blueprintItemId, FurnitureIds = [remouldInput.Id, remouldBatchSecond.Id] }] });
         _ = ReadPushPayload<NotifyTask>(harness, nameof(NotifyTask), "Dorm guide remould task push");
-        RemouldFurnitureResponse remould = ReadResponsePayload<RemouldFurnitureResponse>(harness, 46_995_044,
+        _ = ReadPushPayload<NotifyItemDataList>(harness, nameof(NotifyItemDataList), "Dorm guide remould cost push");
+        RemouldFurnitureResponse remould = ReadResponsePayload<RemouldFurnitureResponse>(harness, 46_995_045,
             nameof(RemouldFurnitureResponse), "Dorm guide remould response");
         AssertEqual(0, remould.Code, "Dorm guide remould code");
-        AssertEqual(true, remould.RemovedIds.SequenceEqual([remouldInput.Id]), "Dorm guide remould consumed furniture");
-        AssertEqual((uint)remouldReward.FurnitureId, remould.FurnitureList.Single().ConfigId, "Dorm guide remould table output");
+        AssertEqual(true, remould.RemovedIds.SequenceEqual([remouldInput.Id, remouldBatchSecond.Id]), "Dorm guide remould consumed furniture");
+        AssertEqual(2, remould.FurnitureList.Count, "Dorm batch remould creates one furniture per consumed item");
+        AssertEqual(true, remould.FurnitureList.All(entry => entry.ConfigId == (uint)remouldTarget.Id && entry.Id > 0),
+            "Dorm batch remould outputs target blueprint furniture with positive ids");
+        AssertEqual(2, remould.FurnitureList.Select(entry => entry.Id).Distinct().Count(), "Dorm batch remould assigns distinct ids");
+        AssertEqual(true, player.Dorm.FurnitureUnlocks.Contains((uint)remouldTarget.Id), "Dorm remould unlocks new target furniture");
+        AssertEqual(blueprintBeforeRemould - blueprintNeed, inventory.Items.First(item => item.Id == blueprintItemId).Count, "Dorm remould deducts blueprints");
+        AssertEqual(coinBeforeRemould - remouldCoinNeed, inventory.Items.First(item => item.Id == Inventory.FurnitureCoin).Count, "Dorm remould deducts furniture coins");
+
+        // Regression: NormalizeFurnitureIds repairs zero/duplicate ids and CheckCreateFurniture assigns positive id.
+        PlayerDormFurniture zeroIdPending = new() { Id = 0, ConfigId = remouldInput.ConfigId, DormitoryId = -1, AttrList = [10, 10, 10], BaseAttrList = [1, 1, 1] };
+        player.Dorm.FurnitureCreateList.Add(new PlayerDormFurnitureCreate { Pos = 99, EndTime = 1, Count = 1, Furniture = zeroIdPending });
+        InvokeRegisteredRequestHandler(nameof(CheckCreateFurnitureRequest), harness.Session, 46_995_046,
+            new CheckCreateFurnitureRequest { Pos = 99 });
+        CheckCreateFurnitureResponse checkCreate = ReadResponsePayload<CheckCreateFurnitureResponse>(harness, 46_995_046,
+            nameof(CheckCreateFurnitureResponse), "Dorm check create zero-id response");
+        AssertEqual(0, checkCreate.Code, "Dorm check create zero-id code");
+        AssertEqual(true, checkCreate.FurnitureList.Single().Id > 0, "Dorm check create assigns positive id");
+        PlayerDormState dupState = new()
+        {
+            NextFurnitureId = 5,
+            Furniture =
+            [
+                new PlayerDormFurniture { Id = 0, ConfigId = remouldInput.ConfigId },
+                new PlayerDormFurniture { Id = 3, ConfigId = remouldInput.ConfigId },
+                new PlayerDormFurniture { Id = 3, ConfigId = remouldInput.ConfigId }
+            ]
+        };
+        AssertEqual(true, dupState.NormalizeFurnitureIds(), "NormalizeFurnitureIds reports repair");
+        AssertEqual(3, dupState.Furniture.Select(entry => entry.Id).Distinct().Count(), "NormalizeFurnitureIds deduplicates ids");
+        AssertEqual(true, dupState.Furniture.All(entry => entry.Id > 0), "NormalizeFurnitureIds eliminates zero ids");
+
+        // Regression: FurnitureRemake supports batch (>1) and placed (in-room) furniture.
+        FurnitureCreateAttrTable remakeRecipe = TableReaderV2.Parse<FurnitureCreateAttrTable>()
+            .First(row => furnitureRows.Values.Any(furniture => furniture.TypeId == row.FurnitureType && furniture.GainType == 1));
+        FurnitureTable remakeBase = furnitureRows.Values.First(furniture => furniture.TypeId == remakeRecipe.FurnitureType && furniture.GainType == 1);
+        PlayerDormFurniture remakePlaced = new()
+        {
+            Id = player.Dorm.NextFurnitureId++, ConfigId = (uint)remakeBase.Id, DormitoryId = room.Id, X = 1, Y = 2, Angle = 1,
+            AttrList = [10, 10, 10], BaseAttrList = [remakeRecipe.MinConsume, 0, 0]
+        };
+        PlayerDormFurniture remakeFree = new()
+        {
+            Id = player.Dorm.NextFurnitureId++, ConfigId = (uint)remakeBase.Id, DormitoryId = -1,
+            AttrList = [10, 10, 10], BaseAttrList = [remakeRecipe.MinConsume, 0, 0]
+        };
+        player.Dorm.Furniture.AddRange([remakePlaced, remakeFree]);
+        inventory.Do(Inventory.FurnitureCoin, remakeRecipe.MinConsume * 4);
+        InvokeRegisteredRequestHandler(nameof(FurnitureRemakeRequest), harness.Session, 46_995_047,
+            new FurnitureRemakeRequest { FurnitureIds = [remakePlaced.Id, remakeFree.Id], CostA = remakeRecipe.MinConsume });
+        _ = ReadPushPayload<NotifyItemDataList>(harness, nameof(NotifyItemDataList), "Dorm batch remake item push");
+        _ = ReadPushPayload<NotifyItemDataList>(harness, nameof(NotifyItemDataList), "Dorm batch remake reward push");
+        _ = ReadPushPayload<NotifyDormCharacterRecovery>(harness, nameof(NotifyDormCharacterRecovery), "Dorm placed remake recovery push");
+        FurnitureRemakeResponse remakeResp = ReadResponsePayload<FurnitureRemakeResponse>(harness, 46_995_047,
+            nameof(FurnitureRemakeResponse), "Dorm batch remake response");
+        AssertEqual(0, remakeResp.Code, "Dorm batch placed remake code");
+        AssertEqual(2, remakeResp.FurnitureList.Count, "Dorm batch remake outputs two furniture");
+        AssertEqual(true, remakeResp.FurnitureList.Any(entry => entry.DormitoryId == room.Id && entry.X == 1 && entry.Y == 2 && entry.Angle == 1),
+            "Dorm placed remake preserves room placement");
         Dictionary<int, ConditionTable> dormGuideConditions = TableReaderV2.Parse<ConditionTable>()
             .Where(condition => condition.Id is >= 14001 and <= 14006).ToDictionary(condition => condition.Id);
         foreach (int conditionId in dormGuideConditions.Keys)

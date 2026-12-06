@@ -70,12 +70,28 @@ public sealed class PlayerDormState
 
     public bool NormalizeFurnitureIds()
     {
-        int maximum = Furniture.Concat(FurnitureCreateList.Select(entry => entry.Furniture).OfType<PlayerDormFurniture>())
-            .Select(entry => entry.Id).DefaultIfEmpty(0).Max();
-        int next = checked(Math.Max(0, maximum) + 1);
-        if (NextFurnitureId >= next) return false;
-        NextFurnitureId = next;
-        return true;
+        List<PlayerDormFurniture> all = Furniture
+            .Concat(FurnitureCreateList.Select(entry => entry.Furniture).OfType<PlayerDormFurniture>())
+            .ToList();
+        int maximum = all.Select(entry => entry.Id).DefaultIfEmpty(0).Max();
+        int next = checked(Math.Max(NextFurnitureId, Math.Max(0, maximum) + 1));
+        bool changed = false;
+        HashSet<int> seen = [];
+        foreach (PlayerDormFurniture entry in all)
+        {
+            if (entry.Id <= 0 || !seen.Add(entry.Id))
+            {
+                entry.Id = next++;
+                seen.Add(entry.Id);
+                changed = true;
+            }
+        }
+        if (NextFurnitureId < next)
+        {
+            NextFurnitureId = next;
+            changed = true;
+        }
+        return changed;
     }
 
 }
