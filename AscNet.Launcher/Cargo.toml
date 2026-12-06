@@ -1,6 +1,6 @@
 [package]
 name = "ascnet-launcher"
-version = "1.0.34"
+version = "1.0.35"
 edition = "2021"
 license = "GPL-3.0-only"
 
