@@ -191,7 +191,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "9cadc887f652f577ef0db36ec7333ed32a024763"
+            "Value": "302471642082e7ad34f3ea5892ed251a33b3bda6"
           },
           {
             "Key": "WatermarkEnabled",
@@ -211,7 +211,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "6b592dc3d811e46fb0dd51dd137b81807feec5a9"
+            "Value": "1fa556bd98a9ebe36a66de949d9f5909b9b1d55c"
           },
           {
             "Key": "AccountCancellationEnable",
@@ -390,7 +390,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "6d1ec0057f22079899947d0e172fe1994e7d5811"
+            "Value": "3fd1e80f3bac8ce39fe82cd1616e798a957b19c0"
           },
           {
             "Key": "WatermarkEnabled",
@@ -415,7 +415,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "7e463b6e9786299c1f5033b01d69db0f32d19943"
+            "Value": "8716eb4f6b47d0b6defddad8cc492b2dbd474a41"
           },
           {
             "Key": "AccountCancellationEnable",
@@ -593,7 +593,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "49d9d5b86bc8c1d4b03f0003ac0753758f29b0d0"
+            "Value": "2c4d34218a22821b967aa40838b9cf856cdc5847"
           },
           {
             "Key": "LaunchModuleVersion",
@@ -603,7 +603,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "18bda0405167f5954fbb99a202d06b654e778908"
+            "Value": "dcaefb0fe38314825bd813d9b008f6239e7ecb45"
           },
           {
             "Key": "WatermarkType",

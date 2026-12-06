@@ -6032,10 +6032,34 @@ namespace AscNet.Test
                 "TimeLimitActivityInfos,WeekActivityInfos",
                 string.Join(',', calendarData.Properties().Select(property => property.Name).Order(StringComparer.Ordinal)),
                 "AccountModule.DoLogin NotifyNewActivityCalendarData exact nested keys");
-            AssertEmptyJsonArray(
+            JArray timeLimitInfos = RequiredValue<JArray>(
                 calendarData,
                 "TimeLimitActivityInfos",
+                JTokenType.Array,
                 "AccountModule.DoLogin NotifyNewActivityCalendarData startup payload");
+            HashSet<long> openCalendarIdSet = openCalendarActivityIds.ToHashSet();
+            foreach (JToken entry in timeLimitInfos)
+            {
+                if (entry is not JObject info)
+                    throw new InvalidDataException("AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos entry must be an object.");
+                long entryActivityId = RequiredValue<long>(info, "ActivityId", JTokenType.Integer,
+                    "AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos entry");
+                AssertEqual(true, openCalendarIdSet.Contains(entryActivityId),
+                    $"AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos ActivityId {entryActivityId} is open");
+                JArray periodInfos = RequiredValue<JArray>(info, "PeriodInfos", JTokenType.Array,
+                    $"AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos[{entryActivityId}]");
+                AssertEqual(true, periodInfos.Count > 0,
+                    $"AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos[{entryActivityId}] has PeriodInfos");
+                foreach (JToken periodToken in periodInfos)
+                {
+                    if (periodToken is not JObject periodObj)
+                        throw new InvalidDataException("AccountModule.DoLogin NotifyNewActivityCalendarData PeriodInfos entry must be an object.");
+                    _ = RequiredValue<long>(periodObj, "PeriodId", JTokenType.Integer,
+                        $"AccountModule.DoLogin NotifyNewActivityCalendarData PeriodInfos[{entryActivityId}]");
+                    _ = RequiredValue<JArray>(periodObj, "GotRewards", JTokenType.Array,
+                        $"AccountModule.DoLogin NotifyNewActivityCalendarData PeriodInfos[{entryActivityId}]");
+                }
+            }
 
             JObject manualPayload = DeserializeStartupPushMap(
                 startupPushesByName,
