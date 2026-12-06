@@ -810,6 +810,44 @@ internal partial class Program
             AssertEqual(true, player.MissionProgress.ConditionCounters.GetValueOrDefault(conditionId) >= 1,
                 $"Dorm guide condition {conditionId} tracks");
 
+        // Regression (#83): Dorm guide parent task 14007 (type 17203) tracks 6/6, syncs live on child claim, and is claimable.
+        InvokeRegisteredRequestHandler(nameof(FinishTaskRequest), harness.Session, 46_995_048,
+            new FinishTaskRequest { TaskId = 14001 });
+        _ = ReadPushPayload<NotifyItemDataList>(harness, nameof(NotifyItemDataList), "Dorm guide child reward push");
+        NotifyTask childClaimPush = ReadPushPayload<NotifyTask>(harness, nameof(NotifyTask), "Dorm guide child claim push", maxPacketsToRead: 8);
+        AssertEqual(true, childClaimPush.Tasks.Tasks.Any(task => task.Id == 14007 && task.State == 3 && task.Schedule.Any(s => s.Id == 14007 && s.Value == 6)),
+            "Dorm guide child claim pushes parent 14007 as achieved 6/6");
+        FinishTaskResponse childClaimResp = (FinishTaskResponse)ReadResponsePayload(harness, 46_995_048,
+            nameof(FinishTaskResponse), "Dorm guide child 14001 claim response", typeof(FinishTaskResponse), maxPacketsToRead: 8);
+        AssertEqual(0, childClaimResp.Code, "Dorm guide child 14001 claim code");
+        InvokeRegisteredRequestHandler(nameof(FinishTaskRequest), harness.Session, 46_995_049,
+            new FinishTaskRequest { TaskId = 14007 });
+        FinishTaskResponse parentClaimResp = (FinishTaskResponse)ReadResponsePayload(harness, 46_995_049,
+            nameof(FinishTaskResponse), "Dorm guide parent 14007 claim response", typeof(FinishTaskResponse), maxPacketsToRead: 8);
+        AssertEqual(0, parentClaimResp.Code, "Dorm guide parent 14007 claim code");
+        AssertEqual(true, parentClaimResp.RewardGoodsList.Count > 0 && player.MissionProgress.ClaimedTaskIds.Contains(14007),
+            "Dorm guide parent 14007 grants rewards and persists claim");
+
+        // Distinct-input regression: partial 2/6 guide progress stays Active (not claimable), and Dorm daily parent 2141431 tracks 3/3.
+        long partialPlayerId = playerId + 9901;
+        Player partialDormPlayer = new() { PlayerData = new PlayerData { Id = partialPlayerId, Name = "dorm-partial", Level = 80 } };
+        partialDormPlayer.MissionProgress.ClaimedTaskIds.AddRange([14001, 14002, 2141428, 2141429, 2141430]);
+        using (LoopbackSessionHarness partialHarness = new(
+            new Character { Uid = partialPlayerId, Characters = [], Equips = [] },
+            partialDormPlayer,
+            CreateDrawCompatibilityInventory(partialPlayerId, []),
+            "dorm-17203-partial",
+            startClientLoop: false))
+        {
+            var partialLogin = TaskModule.BuildLoginTasks(partialHarness.Session);
+            var guidePartial = partialLogin.Single(task => task.Id == 14007);
+            AssertEqual(1, guidePartial.State, "Dorm guide parent 14007 stays Active at 2/6");
+            AssertEqual(2, guidePartial.Schedule.Single(s => s.Id == 14007).Value, "Dorm guide parent 14007 reports 2/6");
+            var dailyParent = partialLogin.Single(task => task.Id == 2141431);
+            AssertEqual(3, dailyParent.State, "Dorm daily parent 2141431 becomes Achieved at 3/3");
+            AssertEqual(3, dailyParent.Schedule.Single(s => s.Id == 2140687).Value, "Dorm daily parent 2141431 reports 3/3");
+        }
+
 
         foreach (PlayerDormCharacter character in player.Dorm.Characters)
             character.EventList.Clear();
