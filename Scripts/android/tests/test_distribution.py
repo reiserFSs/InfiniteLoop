@@ -21,6 +21,7 @@ class DistributionTests(unittest.TestCase):
             password = Path(directory) / "password"
             password.write_text("a" * 64, encoding="utf-8")
             with mock.patch("sys.argv", ["-", "bootstrap.sock", str(password), "42"]), \
+                 mock.patch("socket.AF_UNIX", mock.sentinel.unix_family, create=True), \
                  mock.patch("socket.socket", return_value=transport), mock.patch("os.kill"), \
                  mock.patch("time.monotonic", side_effect=clock), mock.patch("time.sleep"):
                 exec(compile(code, "MongoDB bootstrap", "exec"), {})
