@@ -82,7 +82,7 @@ internal partial class DormModule
             .. request.TypeIds.GroupBy(type => tables.Types.Single(row => row.Id == type).MinorType)
                 .Select(group => (29008, (int?)group.Key, group.Count() * request.Count))
         ];
-        TaskModule.RecordTableDrivenProgress(session, progress);
+        TaskModule.RecordTableDrivenProgress(session, progress, includeDormDecor: true);
         session.SendPush(new NotifyItemDataList { ItemDataList = [session.inventory.Items.First(item => item.Id == Inventory.FurnitureCoin)] });
         session.SendResponse(new CreateFurnitureResponse { Count = (int)totalCost, FurnitureList = created.Select(Furniture).ToList() }, packet.Id);
     }
@@ -248,7 +248,7 @@ internal partial class DormModule
             session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
             return;
         }
-        TaskModule.RecordTableDrivenProgress(session, [(29007, null, created.Count)]);
+        TaskModule.RecordTableDrivenProgress(session, [(29007, null, created.Count)], includeDormDecor: true);
         List<Item> changedItems = costs.Keys
             .Select(id => session.inventory.Items.FirstOrDefault(item => item.Id == id))
             .OfType<Item>()

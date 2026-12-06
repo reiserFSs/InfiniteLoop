@@ -3,6 +3,8 @@ using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.task;
+using AscNet.Table.V2.share.dormitory;
+using AscNet.Table.V2.share.dormitory.furniture;
 using AscNet.Table.V2.share.fuben.transfinite;
 using AscNet.Table.V2.share.reward;
 using AscNet.Table.V2.share.passport;
@@ -1368,7 +1370,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             ProcessStory(BuildStoryTaskProgress(session));
-            ProcessMission(BuildDormTaskProgress(session));
+            ProcessMission(BuildDormTaskProgress(session, includeDecorResets: !seedOnly));
             ProcessMission(BuildLifeTreeTaskProgress(session));
 
             CurrentTaskEntry[] currentEntries = CurrentTaskEntries.Value;
@@ -1983,7 +1985,23 @@ namespace AscNet.GameServer.Handlers
             }
             return result;
         }
-        private static List<MissionTaskProgress> BuildDormTaskProgress(Session session)
+        private static readonly Lazy<Dictionary<uint, int>> DormFurnitureSuits = new(() =>
+            TableReaderV2.Parse<FurnitureTable>().ToDictionary(row => (uint)row.Id, row => row.SuitId is int suitId ? suitId : 0));
+
+        private static readonly Lazy<Dictionary<int, Dictionary<uint, int>>> DormTemplateRequirements = new(() =>
+            TableReaderV2.Parse<DormTemplateTable>().ToDictionary(row => row.Id, row => row.FurnitureId
+                .Where(id => id > 0).GroupBy(id => (uint)id).ToDictionary(group => group.Key, group => group.Count())));
+
+        private static int CountPlacedDecor(Dictionary<uint, int>[] rooms, int templateId)
+        {
+            if (!DormTemplateRequirements.Value.TryGetValue(templateId, out var required))
+                return 0;
+
+            return rooms.Select(room => required.Sum(item => Math.Min(item.Value, room.GetValueOrDefault(item.Key))))
+                .DefaultIfEmpty().Max();
+        }
+
+        private static List<MissionTaskProgress> BuildDormTaskProgress(Session session, bool includeDecorResets = false)
         {
             TaskTable[] dormTasks = DormTasks.Value;
             if (dormTasks.Length == 0)
@@ -1991,6 +2009,13 @@ namespace AscNet.GameServer.Handlers
             HashSet<int> claimed = session.GetClaimedTaskIds();
             Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
             IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            PlayerDormState dorm = session.player.Dorm;
+            var unlocked = dorm.FurnitureUnlocks.Concat(dorm.Furniture.Select(furniture => furniture.ConfigId))
+                .Distinct().ToLookup(id => DormFurnitureSuits.Value.GetValueOrDefault(id));
+            var placed = dorm.Furniture.Where(furniture => furniture.DormitoryId > 0)
+                .GroupBy(furniture => furniture.DormitoryId)
+                .Select(room => room.GroupBy(furniture => furniture.ConfigId)
+                    .ToDictionary(group => group.Key, group => group.Count())).ToArray();
             DateTimeOffset now = DateTimeOffset.UtcNow;
             List<MissionTaskProgress> result = [];
             HashSet<int> completedIds = [];
@@ -2010,11 +2035,19 @@ namespace AscNet.GameServer.Handlers
                     continue;
                 }
                 int target = task.Result ?? 1;
-                int value = Math.Min(counters.GetValueOrDefault(task.Condition), target);
+                bool isDecorTask = condition?.Type is 29011 or 29020;
+                int value = condition is { Params.Count: >= 2 } ? condition.Type switch
+                {
+                    29011 => unlocked[condition.Params[1]].Count(),
+                    29020 => CountPlacedDecor(placed, condition.Params[1]),
+                    _ => counters.GetValueOrDefault(task.Condition)
+                } : counters.GetValueOrDefault(task.Condition);
+                value = Math.Min(value, target);
                 int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
                 if (isClaimed || value >= target)
                     completedIds.Add(task.Id);
-                if (state != TaskStateActive || value > 0)
+                if (state != TaskStateActive || value > 0
+                    || includeDecorResets && isDecorTask && session.LastSentTasks?.ContainsKey((uint)task.Id) == true)
                     result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
             }
             for (int i = 0; i < compositeParents.Count; i++)
@@ -2526,11 +2559,11 @@ namespace AscNet.GameServer.Handlers
             });
         }
 
-        internal static void RecordTableDrivenProgress(Session session, IEnumerable<(int ConditionType, int? Parameter, int Amount)> increments, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null)
+        internal static void RecordTableDrivenProgress(Session session, IEnumerable<(int ConditionType, int? Parameter, int Amount)> increments, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null, bool includeDormDecor = false)
         {
             if (ResolveTableDrivenAmounts(increments) is not { } resolved) return;
             (Dictionary<int, int> conditionAmounts, Dictionary<int, int> currentAmounts) = resolved;
-            RecordConditionAmounts(session, conditionAmounts, currentAmounts, sendNotification, theatre, theatre5, theatre4, theatre6);
+            RecordConditionAmounts(session, conditionAmounts, currentAmounts, sendNotification, theatre, theatre5, theatre4, theatre6, includeDormDecor);
         }
 
         // No save, push or reset: the caller owns recovery/EnsureMissionResets, the snapshot and the checked save.
@@ -2594,7 +2627,7 @@ namespace AscNet.GameServer.Handlers
             return (conditionAmounts, currentAmounts);
         }
 
-        private static void RecordConditionAmounts(Session session, Dictionary<int, int> conditionAmounts, Dictionary<int, int> currentAmounts, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null)
+        private static void RecordConditionAmounts(Session session, Dictionary<int, int> conditionAmounts, Dictionary<int, int> currentAmounts, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null, bool includeDormDecor = false)
         {
             if (conditionAmounts.Count == 0 && currentAmounts.Count == 0)
                 return;
@@ -2674,6 +2707,12 @@ namespace AscNet.GameServer.Handlers
                 throw;
             }
             if (!sendNotification) return;
+            List<SyncTask> decorTasks = includeDormDecor ? BuildDormTaskProgress(session, includeDecorResets: true)
+                .Where(task => ConditionsById.GetValueOrDefault(task.ConditionId)?.Type is 29011 or 29020)
+                .Select(ToSyncTask).Where(task => session.LastSentTasks is null
+                    || !session.LastSentTasks.TryGetValue(task.Id, out var previousTask)
+                    || !previousTask.Equals(Session.TaskSyncState.FromSyncTask(task))).ToList() : [];
+            RememberSentTasks(session, decorTasks);
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
@@ -2691,7 +2730,7 @@ namespace AscNet.GameServer.Handlers
                         (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now);
                         return ToSyncTask(new MissionTaskProgress(task.Id, conditionId, value, state));
                     })).Concat(BuildDayTaskProgress(session).Where(task => previousDay.ContainsKey(task.ConditionId)).Select(ToSyncTask))
-                    .DistinctBy(task => task.Id).ToList()
+                    .Concat(decorTasks).DistinctBy(task => task.Id).ToList()
                 }
             });
         }
