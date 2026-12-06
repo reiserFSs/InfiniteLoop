@@ -125,3 +125,5 @@ Id	Name	Desc	CueId	Image	Duration	BgImage	NeedBuy	ExperienceTimeId
 135	Urgency	Composed by: Tony Yan	7123	Assets/Product/Texture/Image/CdPlayer/CdFace159.png	3600001	Assets/Product/Texture/Image/CdPlayer/BgCdFace159.png	1	
 138	Overruled	Composed by: REYSG山药	7153	Assets/Product/Texture/Image/CdPlayer/CdFace166.png	133538	Assets/Product/Texture/Image/CdPlayer/BgCdFace166.png	1	0
 139	Final Glow	Composed by: REYSG山药	7154	Assets/Product/Texture/Image/CdPlayer/CdFace167.png	99692	Assets/Product/Texture/Image/CdPlayer/BgCdFace167.png	1	0
+136	Daybreak	Composed by: FLuoRiTe	7137	Assets/Product/Texture/Image/CdPlayer/CdFace162.png	131311	Assets/Product/Texture/Image/CdPlayer/BgCdFace162.png	1	0
+137	Aeternion	Composed by: Kinoko蘑菇	7140	Assets/Product/Texture/Image/CdPlayer/CdFace163.png	241476	Assets/Product/Texture/Image/CdPlayer/BgCdFace163.png	1	0

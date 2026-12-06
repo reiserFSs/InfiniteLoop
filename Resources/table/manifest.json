@@ -1411,9 +1411,9 @@
     },
     {
       "path": "share/chat/Emoji.tsv",
-      "rows": 344,
+      "rows": 354,
       "columns": 14,
-      "contentSha256": "9041c4ca17b9e9b36bfee810a93dc1380395a780819e961e5683b2b97d3529c4",
+      "contentSha256": "407091bb8ea92924eb390402f14f4f3b6ee5938477f59aa615d28df0b267a1d2",
       "naturalKey": "Id",
       "filter": "only installed Ids 11000349, 11000350, 11000351 needed by usable calendar and sign-in rewards",
       "previousRows": 341,
@@ -1460,11 +1460,11 @@
     },
     {
       "columns": 2,
-      "contentSha256": "edea251a3be0815d81ab0d54ccddec6e0b6f7ae46307b6d88d9eb8b547ef9bf0",
+      "contentSha256": "af248d409b4e00c36f8d1ce3fb81a770256c225c4ff1dce7eff4b9652db5e2ff",
       "filter": "all",
       "naturalKey": "Key",
       "path": "share/config/Config.tsv",
-      "rows": 384,
+      "rows": 387,
       "source": [
         "share/config/Config.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/config/Config.tab (json sha256:d731f40585469589a5fd72794f80af1e9d20adda7813b4febe9fbc57859a8939; tab sha256:6332ec35ba34d6c2f6ab59b58a0aa8c15b535a8d28b40ab17170339139e7ba29)"
@@ -1694,22 +1694,22 @@
     },
     {
       "columns": 7,
-      "contentSha256": "09a992159de72fb68a8fefdc3b732d685aef6b3aa0e4d5d827f0476ad1bb97fe",
+      "contentSha256": "6473e9a10606926de25bdd54066e5472edc71cf3c62b86b9f46e3a60eb36fb6a",
       "filter": "all",
       "naturalKey": "DormitoryNum",
       "path": "share/dormitory/character/DormCharacterWork.tsv",
-      "rows": 24,
+      "rows": 30,
       "source": [
         "share/dormitory/character/DormCharacterWork.json"
       ]
     },
     {
       "columns": 35,
-      "contentSha256": "b84bd761e221af3f42a8d2dcd5a3fdded032c97c2fcbb1933c1f3f8bd69a3d26",
+      "contentSha256": "314c146fa391c7c1ede770d106ed5f62e0adca790bd919b79aa541609c24c091",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/dormitory/furniture/Furniture.tsv",
-      "rows": 1024,
+      "rows": 1032,
       "source": [
         "share/dormitory/furniture/Furniture.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/dormitory/furniture/Furniture.tab (json sha256:2cc92fb780144763979b96e4dc076626f3e817b1f0e2c923192c007ada053212; tab sha256:3fe0b8d62639d81cec162eb2deb2629fcf8849acb59896f23f400ce6808c7451)"
@@ -1797,11 +1797,11 @@
     },
     {
       "columns": 5,
-      "contentSha256": "065723511f1b03fd73e0f161cca55c75fcdf5316829a7a40fc4d95c953820518",
+      "contentSha256": "274608141048eb91bad3e60983bd76c3dfff6a9f676525c3b1bcf39dda0cef06",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/dormitory/furniture/FurnitureReward.tsv",
-      "rows": 1031,
+      "rows": 1039,
       "source": [
         "share/dormitory/furniture/FurnitureReward.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/dormitory/furniture/FurnitureReward.tab (json sha256:4e39c153f17524c5400d29580c356418f8e8d94b2b216031ee27a6a96e32b6d8; tab sha256:afafd77be84e0ef6ec213960776f70ea883e72a3f888414f3e5f961d6ce5fcf6)"
@@ -1812,11 +1812,11 @@
     },
     {
       "columns": 6,
-      "contentSha256": "ed56de0757bb478ded2541d9b67d9a5a40c17d3fb356a5b370768ec6a2fd60f6",
+      "contentSha256": "be278a77ad4864245f63828cfc0bec6388d7eb740f53318e0dc3418be9ff772a",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/dormitory/furniture/FurnitureSuit.tsv",
-      "rows": 90,
+      "rows": 91,
       "source": [
         "share/dormitory/furniture/FurnitureSuit.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/dormitory/furniture/FurnitureSuit.tab (json sha256:ff7e075f7af8ea8d80c7542447c27fc71bce165b18969ff7f6568906b2dfea94; tab sha256:415c97cd66c5fc07bc8edfafe20ee771e83e2eb69328eb7ffe7260e6f0cd7503)"
@@ -2265,11 +2265,11 @@
     },
     {
       "columns": 3,
-      "contentSha256": "81ba739875ee6f6b677bae5f427d6cf19cdea73c9d9b7793d15a00594dc4bdc3",
+      "contentSha256": "b06245854ecc33bd5f4ec61603f1f1c527832d6b70efdf327cd2f4c476d895a4",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/fuben/arena/ArenaGroupFightEvent.tsv",
-      "rows": 200,
+      "rows": 203,
       "source": [
         "share/fuben/arena/ArenaGroupFightEvent.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/fuben/arena/ArenaGroupFightEvent.tab (json sha256:7581666f172b8ca5bfe4575381a272ec18bfb2acd3a3d671edd5f0c82dc144ee; tab sha256:4ff87d7dee970ab2c228a494ae907239a838cc6ef08585ff55dcabb78c3ed76d)"
@@ -3121,11 +3121,11 @@
     },
     {
       "columns": 4,
-      "contentSha256": "3e306efbc0dc5a888590d9c1440b969cf4cd6bdbfd01cb27315ec63e122b0098",
+      "contentSha256": "1e7335a3242da3a165cf32c5b66c0b31360b99ea13f7d044b7d0a335a217ecaf",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/fuben/transfinite/TransfiniteAchievement.tsv",
-      "rows": 34,
+      "rows": 36,
       "source": [
         "share/fuben/transfinite/TransfiniteAchievement.json"
       ]
@@ -3224,22 +3224,22 @@
     },
     {
       "columns": 13,
-      "contentSha256": "6ca948c29cd6704c00a20dfaab4dec7b3351ae1d80ca0acbd7d11e009cf3561c",
+      "contentSha256": "017e105158a8edcb796a79357fabf33ee603a5474d1661438913ccc7c7c87d9d",
       "filter": "all",
       "naturalKey": "StageId",
       "path": "share/fuben/transfinite/TransfiniteStage.tsv",
-      "rows": 482,
+      "rows": 512,
       "source": [
         "share/fuben/transfinite/TransfiniteStage.json"
       ]
     },
     {
       "columns": 24,
-      "contentSha256": "f172591da44633107f4f5b9e19582b011ad266ed41d9ba58dc4e3c3bd0ef1497",
+      "contentSha256": "7529c3b24f46108f61209cbe93b01c7850debd2310a67b94219f768bcd577d90",
       "filter": "all",
       "naturalKey": "StageGroupId",
       "path": "share/fuben/transfinite/TransfiniteStageGroup.tsv",
-      "rows": 34,
+      "rows": 36,
       "source": [
         "share/fuben/transfinite/TransfiniteStageGroup.json"
       ]
@@ -3257,22 +3257,22 @@
     },
     {
       "columns": 5,
-      "contentSha256": "1b4372c5e4ae593c584d2705dc757c1c2b97213a8b7ed32bb2c226aa64c97bb0",
+      "contentSha256": "01c25b58646669ec11848d0e4878a1a3414df4b2d55d84948b4993c631751840",
       "filter": "all",
       "naturalKey": "StrengthenId",
       "path": "share/fuben/transfinite/TransfiniteStrengthen.tsv",
-      "rows": 127,
+      "rows": 134,
       "source": [
         "share/fuben/transfinite/TransfiniteStrengthen.json"
       ]
     },
     {
       "columns": 17,
-      "contentSha256": "9b4d3542e61b4a3d71c4c12476391e647fa46348d8d53e3c837450c306d75bcd",
+      "contentSha256": "9a1f3eceefed551a4b3fc08a5342a927b94c680a24238bf6811fff4f6b4d5d62",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/fuben/transfinite/TransfiniteTaskGroup.tsv",
-      "rows": 38,
+      "rows": 40,
       "source": [
         "share/fuben/transfinite/TransfiniteTaskGroup.json"
       ]
@@ -3290,11 +3290,11 @@
     },
     {
       "columns": 8,
-      "contentSha256": "5863783c62a68dc9c96ef2d7fff0fa46938a8c5b6468a91b93ff50da18963d50",
+      "contentSha256": "59fc83452698dc9377d1428210af205b1c21e98063914426301d0c4111e0ff75",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/functional/FunctionalOpen.tsv",
-      "rows": 300,
+      "rows": 305,
       "source": [
         "share/functional/FunctionalOpen.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/functional/FunctionalOpen.tab (json sha256:80b5ebdc759a1ecbe772a740faa88ec352daa3e4dff33af8a70881e68b268b5a; tab sha256:ae0b022ee175d30f1f587d89f5eae1952b5c21c27be7487ac0e5bb380b57e338)"
@@ -3553,11 +3553,11 @@
     },
     {
       "columns": 5,
-      "contentSha256": "ce8e0869f46c60268a4d88960db5d111a68e71913ce8f7cd98a45cb031e251bc",
+      "contentSha256": "71a373858d6a6b501cce5191a786a6c65ba5ddeda1251ecb7410f54c4e5c314a",
       "filter": "all",
       "naturalKey": "Id",
       "path": "share/mail/MailRewardGoods.tsv",
-      "rows": 1373,
+      "rows": 1380,
       "source": [
         "share/mail/MailRewardGoods.json",
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/mail/MailRewardGoods.tab (json sha256:3784040d96a72d0d42d16e7a6bda799274363e9d4f85f9a7c6197fc10264f0be; tab sha256:35e3be3a9fdb3b70b544af55df83ddfbc1b7395d2432a01641417d5fc07243aa)"
@@ -6258,11 +6258,11 @@
     },
     {
       "columns": 3,
-      "contentSha256": "fa9e99bd420686f4d431584eebb3a08301eafac50ccb345abe8ae4fb54c32b87",
+      "contentSha256": "78f1c24ea800345523f6282ff66366d3f61ed17b2a3ee02f3d553746130e9025",
       "filter": "all; original fields; one-based array columns; empty cells preserve missing values and array holes",
       "naturalKey": "Key",
       "path": "share/biancatheatre/BiancaTheatreConfig.tsv",
-      "rows": 9,
+      "rows": 10,
       "source": [
         "/Volumes/Lucia/PGR-native-research/PGR_DATA/en/bytes/share/biancatheatre/BiancaTheatreConfig.json (sha256:b60752eeb307733a74465aac0a7be3eba88eb5ea636d6fc920bf6f29fbaed00b)",
         "EN extracted client data; JSON scalar text preserved; arrays flattened in original order"
@@ -6743,11 +6743,11 @@
     },
     {
       "columns": 4,
-      "contentSha256": "acde2d114d46487eb2ced664939fe2636bbd69680d1ea770db96f596f0dccfed",
+      "contentSha256": "cb70813456fb90a373986f05ab41791f199d64ed787c764fd6de11b327be630a",
       "filter": "all; runtime-consumed original fields Id, GroupId, Condition, UnLockTime only; empty cells preserve missing values",
       "naturalKey": "Id",
       "path": "share/archive/CGDetail.tsv",
-      "rows": 935,
+      "rows": 989,
       "source": [
         "/Volumes/Lucia/PGR-native-research/PGR_DATA/en/bytes/share/archive/CGDetail.json (sha256:9af0e3cd82d60b8a150327d53dbd45ade664100bfbfc30b60d02f80207496da9)",
         "EN extracted client data; JSON scalar text preserved; arrays flattened in original order",
@@ -6794,8 +6794,8 @@
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/guild/GuildGoods.tab (json sha256:c5857b72ca23bf132bbc13f8a301af4bf3feda1f9c8dbd0ac216082861541caa; tab sha256:93889e02eee34db1cf70e172bcaefbf60f85e2cfd63cdea4a961fa8f79694990)"
       ],
       "columns": 4,
-      "rows": 103,
-      "contentSha256": "170a73f0232319283e3bfe0d8bfaf8b83d5db7c7dfc034432095d334b3910ab0",
+      "rows": 105,
+      "contentSha256": "5f25c6eceec9f24ffc4fd6462247fa1c9af27d59f37e3fc41d1b04c7969dca28",
       "filter": "all",
       "transformation": [
         "JSON object field order; arrays flattened to 1-based indexed columns; omitted/null cells blank; booleans encoded 1/0; source strings and hex retained verbatim",
@@ -7012,8 +7012,8 @@
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/guilddorm/GuildDormBgm.tab (json sha256:989faa503cb27d2b860f209042e0a1577be40bb065ca77ac8c1dc6e816b6939d; tab sha256:85acb60226f5e15700e3840616bb731dccc64b89920f2a7cd8ac1028c84a23b2)"
       ],
       "columns": 9,
-      "rows": 126,
-      "contentSha256": "c452615488c7ddf124066512a6760fb39a62cc46dc392c543564815488b75bfa",
+      "rows": 128,
+      "contentSha256": "ddaee227788a13e08c762fcf47433698ca8483f32015188537e43f7a0718869a",
       "filter": "all",
       "transformation": [
         "JSON object field order; arrays flattened to 1-based indexed columns; omitted/null cells blank; booleans encoded 1/0; source strings and hex retained verbatim",
@@ -7396,8 +7396,8 @@
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/guildsign/GuildSign.tab (json sha256:ca1683b3eaa825c9db93fa13c4aeb445dbb6cba795804f7225cb79056158ee7c; tab sha256:d861124c454209d7f59d6ff894ae6bc9fa50c54a355bda4132e706658cf00e63)"
       ],
       "columns": 12,
-      "rows": 35,
-      "contentSha256": "87c9124460a76a19021ba2a1062dcfbaed5a11484bda731562b62e8bfec84d11",
+      "rows": 37,
+      "contentSha256": "380908da2b213e2d2a02795f453494fa4b11428022804561f6aa629d1415a1cd",
       "filter": "all rows; display-only ImageMap omitted",
       "transformation": [
         "JSON object field order; arrays flattened to 1-based indexed columns; omitted/null cells blank; booleans encoded 1/0; source strings and hex retained verbatim",
@@ -7440,8 +7440,8 @@
         "4.9 installed document index sha1:7be18b2e546dbf95442e098be024a89c22041a52; PGR_DATA/en-4.9/bytes/share/guildsign/GuildSignSpecialDateSign.tab (json sha256:6c3078ad118214963daa4ca7b8ed06564d328e8ecb71839cddfa1da9f589b272; tab sha256:99b1af1fe4526134453435d3aab3a287796cc061a36e442e9be552633af26ede)"
       ],
       "columns": 4,
-      "rows": 28,
-      "contentSha256": "b51a3a5393ad27d900fe4b30551d0f5ea4e10e33c114c4896e5a6e4bb93e28c8",
+      "rows": 30,
+      "contentSha256": "945e6d33962975212f63a94e24c5f5d24acf2b460b3de42b1397dc19abb4808d",
       "filter": "all",
       "transformation": [
         "JSON object field order; arrays flattened to 1-based indexed columns; omitted/null cells blank; booleans encoded 1/0; source strings and hex retained verbatim",
@@ -11202,6 +11202,81 @@
       "filter": "all rows; server-relevant columns only",
       "transformation": [
         "project listed columns"
+      ]
+    },
+    {
+      "path": "share/fuben/daily/DailyDungeonData.tsv",
+      "naturalKey": "Id",
+      "filter": "all",
+      "rows": 8,
+      "columns": 20,
+      "contentSha256": "d7f5823681c2aeb627e1382c4c5d1c08766611d6f63bbeea118e9f673004f3c9",
+      "source": [
+        "share/fuben/daily/DailyDungeonData.json",
+        "4.9 installed table PGR_DATA/en-4.9/bytes/share/fuben/daily/DailyDungeonData.json (json sha256:1a8db554fed65e9fd03b0014ed8cbd3108baa573614ecf35de22d3851cc14d31)"
+      ],
+      "transformation": [
+        "4.9.1 EN share table import: retail rows verbatim; list columns widened to longest row"
+      ]
+    },
+    {
+      "path": "share/archive/StoryDetail.tsv",
+      "naturalKey": "Id",
+      "filter": "all",
+      "rows": 2872,
+      "columns": 12,
+      "contentSha256": "4a5297a3ae3c60624d9318394548693ced7c8fd401f008412af139e36d410736",
+      "source": [
+        "share/archive/StoryDetail.json",
+        "4.9 installed table PGR_DATA/en-4.9/bytes/share/archive/StoryDetail.json (json sha256:e33bf9256f1bafd24f6a3d4b9f1fc589ee7ebf8631ea1e4985f9955858dee1de)"
+      ],
+      "transformation": [
+        "4.9.1 EN share table import: retail rows verbatim; list columns widened to longest row"
+      ]
+    },
+    {
+      "path": "share/archive/PVDetail.tsv",
+      "naturalKey": "Id",
+      "filter": "all",
+      "rows": 169,
+      "columns": 14,
+      "contentSha256": "8ebe0aa52eea5dc79a88360a0c6f9cc095b1d4c3f7b878f1a3ee13780ea3f731",
+      "source": [
+        "share/archive/PVDetail.json",
+        "4.9 installed table PGR_DATA/en-4.9/bytes/share/archive/PVDetail.json (json sha256:c65fb4839c42e7c1403da80f8619f4c1f0d546b15902d35cd3a73ffb15f74d78)"
+      ],
+      "transformation": [
+        "4.9.1 EN share table import: retail rows verbatim; list columns widened to longest row"
+      ]
+    },
+    {
+      "path": "share/archive/ArchiveMail.tsv",
+      "naturalKey": "Id",
+      "filter": "all",
+      "rows": 318,
+      "columns": 9,
+      "contentSha256": "55ea696f9f7fc3c69c11d12afbf90ff900e2bfa319309d56701128b66992dd81",
+      "source": [
+        "share/archive/ArchiveMail.json",
+        "4.9 installed table PGR_DATA/en-4.9/bytes/share/archive/ArchiveMail.json (json sha256:245f2871a8c4aa05dde08bbd30b428277c2202ef627840ef90d7f75453a43700)"
+      ],
+      "transformation": [
+        "4.9.1 EN share table import: retail rows verbatim; list columns widened to longest row"
+      ]
+    },
+    {
+      "path": "share/weaponfashion/WeaponFashion.tsv",
+      "naturalKey": "Id",
+      "filter": "all",
+      "rows": 151,
+      "columns": 8,
+      "contentSha256": "8119e2e3009dea15f6bb104e05b285ef9b9b49fc167df9f71b35437fcd2a0f53",
+      "source": [
+        "share/weaponfashion/WeaponFashion.json",
+        "4.9 installed table PGR_DATA/en-4.9/bytes/share/weaponfashion/WeaponFashion.json (json sha256:1531c235b96a4ed7bf2bf472048e8667413e028466cede5bc144c63b9de19ae2)"
+      ],
+      "transformation": [
+        "4.9.1 EN share table import: retail rows verbatim; list columns widened to longest row"
       ]
     }
   ],
