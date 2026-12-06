@@ -15,15 +15,12 @@ class DistributionTests(unittest.TestCase):
         if not bash:
             self.skipTest("bash is unavailable")
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        delimiters = r"\(\n.*?^\)" if name == "guest_install" else r"\{\n.*?^\}"
+        delimiters = r"\(\n.*?^\)" if name in ("guest_install", "activate_release") else r"\{\n.*?^\}"
         match = re.search(r"(?ms)^" + name + r"\(\) " + delimiters, setup)
         self.assertIsNotNone(match, f"missing {name} helper")
         helpers = match.group()
         if name == "guest_install":
             helpers = helpers.replace("/mnt/", "$root/mnt/")
-            cleanup = re.search(r"(?ms)^cleanup_runtime_venvs\(\) \{\n.*?^\}", setup)
-            self.assertIsNotNone(cleanup)
-            helpers = cleanup.group() + "\n" + helpers
         return subprocess.run([bash, "-c", "set -e\n" + helpers + "\n" + body], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
 
     def test_existing_proot_is_reused_or_reported_broken(self):
@@ -49,25 +46,9 @@ ensure_distro
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual("INSTALL:ubuntu:24.04:infinite-loop" in result.stdout, scenario == "missing")
 
-    def test_runtime_cleanup_preserves_active_and_external_data(self):
-        self.require_real_symlinks()
-        result = self.run_setup_helper("cleanup_runtime_venvs", '''root=$(mktemp -d)
-trap 'rm -rf -- "$root"' EXIT
-base=$root/base; app=$root/app
-mkdir -p "$base/venvs/runtime.old" "$base/venvs/runtime.current" "$base/venvs/runtime.stale" "$base/db" "$base/Mods"
-touch "$base/db/save" "$base/Mods/custom"
-ln -s "$base/venvs/runtime.current" "$app"
-cleanup_runtime_venvs "$app"
-test -d "$base/venvs/runtime.current"
-test ! -e "$base/venvs/runtime.old"
-test ! -e "$base/venvs/runtime.stale"
-test -f "$base/db/save" && test -f "$base/Mods/custom"
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_runtime_replacement_and_failed_build(self):
         self.require_real_symlinks()
-        for scenario in ("success", "failed", "switch-failed"):
+        for scenario in ("success", "failed"):
             with self.subTest(scenario=scenario):
                 result = self.run_setup_helper("guest_install", f'''root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
@@ -81,7 +62,7 @@ ln -s "$base/venvs/runtime.old" "$app/.venv"
 mkdir -p "$root/src/Configs" "$root/src/table"
 printf new > "$root/src/AscNet.dll"; touch "$root/src/relay.py"
 tar -czf "$root/payload.tgz" -C "$root/src" .
-mkdir -p "$root/mnt/guest-debs" "$root/mnt/mod-builder"
+mkdir -p "$root/mnt/guest-debs" "$root/mnt/mod-builder" "$root/mnt/infinite-loop-stage"
 fixture_package=mongodb-org-server_7.0_arm64.deb
 printf bundled > "$root/mnt/guest-debs/$fixture_package"
 touch "$root/mnt/mod-builder/requirements.lock"
@@ -98,31 +79,30 @@ phase() {{ printf '%s\\n' "$1"; }}
 die() {{ echo "$*" >&2; exit 1; }}
 install_python_runtime() {{ [[ {scenario} != failed ]]; }}
 verify_runtime() {{ :; }}
-if [[ {scenario} == switch-failed ]]; then
-  mv() {{ [[ $2 != "$root"/base/.setup.*/server ]] || return 1; command mv "$@"; }}
-fi
 set +e
-(set -e; guest_install "$root/payload.tgz")
+(set -e; guest_install "$root/payload.tgz" "$app")
 status=$?
 set -e
 test -f "$base/db/save"
 test -f "$base/Mods/custom"
 if [[ {scenario} == success ]]; then
   test "$status" = 0
-  test ! -e "$base/venvs/runtime.old"
-  test ! -e "$base/venvs/runtime.stale"
-  test -d "$(readlink -f "$app/.venv")"
-  test "$(cat "$app/AscNet.dll")" = new
-  test "$(cat "$app/mongo/usr/bin/mongod")" = bundled
+  candidate=$root/mnt/infinite-loop-stage/server
+  test -e "$base/venvs/runtime.old/marker"
+  test -d "$(readlink -f "$candidate/.venv")"
+  test "$(cat "$app/AscNet.dll")" = x
+  test "$(cat "$candidate/AscNet.dll")" = new
+  test "$(cat "$candidate/mongo/usr/bin/mongod")" = bundled
+  test -s "$candidate/.runtime-verified"
 else
   test "$status" != 0
+  test ! -e "$root/mnt/infinite-loop-stage/server/.runtime-verified"
   test -f "$app/.venv/marker"
   test "$(readlink -f "$app/.venv")" = "$base/venvs/runtime.old"
   test "$(cat "$app/AscNet.dll")" = x
 fi
 ''')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual("Runtime rolled back" in result.stdout.splitlines(), scenario == "switch-failed")
 
     def require_real_symlinks(self):
         bash = str(Path("C:/Program Files/Git/bin/bash.exe")) if Path("C:/Program Files/Git/bin/bash.exe").exists() else shutil.which("bash")
@@ -141,7 +121,8 @@ fi
         self.assertIn('$(sha256sum < "$deb" | cut -d\' \' -f1) == "$expected" && $(dpkg-deb -f "$deb" Version) == "$version"', install)
         self.assertIn('dpkg-deb -x "$deb" "$stage/mongo"', install)
         self.assertIn('mv "$stage/mongo" "$stage/server/mongo"', install)
-        self.assertIn('mv -T "$stage/server" "$app"', install)
+        self.assertIn('> "$stage/server/.runtime-verified"', install)
+        self.assertIn('mv -Tf -- "$next" "$release"', setup)
 
     def test_shizuku_status_tells_stopped_from_unknown(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
@@ -186,16 +167,11 @@ fi
 
     def test_setup_phase_order_is_stable(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        phases = [
-            "Dependencies installed",
-            "Runtime verified",
-            "Setup complete",
-            "MongoDB online",
-            "Relay online",
-            "AscNet online",
-        ]
-        positions = [setup.index(phase) for phase in phases]
-        self.assertEqual(sorted(positions), positions)
+        for phases in (("Dependencies installed", "Runtime verified"), ("MongoDB online", "Relay online", "AscNet online")):
+            positions = [setup.index(phase) for phase in phases]
+            self.assertEqual(sorted(positions), positions)
+        self.assertLess(setup.index('mv -Tf -- "$next" "$release"'), setup.index("phase 'Setup complete'"))
+
 
     def test_setup_and_start_failures_are_logged(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
@@ -207,7 +183,7 @@ fi
         self.assertIn('Relay:$relay_pid:18084', setup)
         self.assertIn('AscNet:$game_pid:8080', setup)
         self.assertIn('$name exited unexpectedly (exit $code)', setup)
-        self.assertIn('install|start|relay-only|client-log|mod-probe|mod-install|mod-remove|mod-apply)', setup)
+        self.assertIn('install|start|relay-only|maintenance|client-log|mod-probe|mod-install|mod-remove|mod-apply)', setup)
         self.assertIn('rm -f -- "$work_log" "$share/$log_name.log"', setup)
         self.assertIn('| tee "$work_log"', setup)
         self.assertIn('cp -f -- "$work_log" "$share/$1" 2>/dev/null || true', setup)
@@ -236,8 +212,9 @@ fi
         self.assertIn("--connect-timeout 5 --max-time 10", setup)
         self.assertIn("Network check failed: could not resolve host", setup)
         self.assertIn("need_network 'Ubuntu image'", setup)
-        self.assertIn("need_network 'Termux packages'", setup)
-        self.assertIn('--bind "$script_dir/runtime/debs:/mnt/guest-debs"', setup)
+        self.assertIn('if (( ${#packages[@]} )); then pkg install -y "${packages[@]}"; fi', setup)
+        self.assertNotIn('> "$sources"', setup)
+        self.assertIn('debs=(--bind "$script_dir/runtime/debs:/mnt/guest-debs")', setup)
         self.assertIn('install -m 0600 "$script_dir"/runtime/wheels/*.whl', setup)
         bundle = ast.parse((ANDROID / "debbundle.py").read_text(encoding="utf-8"))
         roots = next(ast.literal_eval(node.value) for node in bundle.body
@@ -247,13 +224,13 @@ fi
         self.assertNotIn("aspnetcore-runtime-10.0", roots)
         self.assertIn('read -r -a roots < "$repo/install-roots.txt"', guest)
         self.assertIn('manifest["packages"]', guest)
-        self.assertIn('apt-get "${apt[@]}" install -y --reinstall --no-install-recommends "${repairs[@]}"', guest)
+        self.assertIn('apt-get "${apt[@]}" install -y --reinstall --allow-downgrades --no-install-recommends "${repairs[@]}"', guest)
         self.assertNotIn("aspnetcore-runtime-10.0", setup)
 
     def test_one_database_folder_is_never_created_or_removed_by_install(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        self.assertEqual(2, setup.count('"$base/db"'), "only mkdir and mongod's --dbpath name the database folder")
-        self.assertNotRegex(setup, r"\bdb-[A-Za-z]")
+        self.assertEqual(3, setup.count('"$base/db"'), "only mkdir and both mongod modes name the database folder")
+        self.assertNotIn('"$base/db"', setup[setup.index("guest_install()"):setup.index("enable_client_debug()")])
         self.assertNotRegex(setup, r"rm[^\n]*\bdb\b")
         self.assertNotRegex(setup, r"mv[^\n]*/db\b")
 
@@ -261,13 +238,14 @@ fi
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         self.assertNotIn('rm -rf "$termux_dir/Mods"', setup)
         self.assertIn('for managed_mod in core gm-menu ascnet-menu', setup)
-        self.assertIn('rm -rf -- "$termux_dir/Mods/$managed_mod"', setup)
+        self.assertIn('cp -R -- "$script_dir/Mods/$managed_mod" "$stage/Mods/"', setup)
         self.assertNotIn('Incomplete runtime exists at $app', setup)
-        self.assertIn('replaced_app=', setup)
+        self.assertIn('snapshot-system', setup)
+        self.assertIn('mv -Tf -- "$next" "$release"', setup)
         self.assertIn('new_venv=', setup)
         self.assertIn('sys.version_info[:2] == (3, 12)', setup)
         self.assertIn('platform.machine() in ("aarch64", "arm64")', setup)
-        self.assertIn('verify_runtime "$app"', setup[setup.index('guest_start()'):])
+        self.assertIn('verify_runtime "$app"', setup[setup.index('runtime_control()'):])
         self.assertNotIn('mongodb.log.tmp', setup)
         self.assertNotIn('relay.log.tmp', setup)
         self.assertIn('[[ -d $logs ]] || logs=$base', setup)
@@ -294,6 +272,7 @@ fi
             (app / "Configs").mkdir()
             python = app / ".venv" / "bin" / "python"
             python.write_text('#!/bin/sh\nexec "' + Path(sys.executable).as_posix() + '" "$@"\n', encoding="utf-8", newline="\n")
+            python.chmod(0o755)
             config = app / "Configs" / "config.json"
             config.write_bytes(b'{\r\n  "SkipCommonGuides": true,\r\n  "VerboseLevel": 1\r\n}\r\n')
             call = 'enable_client_debug "' + config.as_posix() + '"\n'

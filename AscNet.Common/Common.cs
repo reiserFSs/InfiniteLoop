@@ -21,13 +21,16 @@ namespace AscNet.Common
                 new ConventionPack { new IgnoreExtraElementsConvention(true) },
                 type => type.Namespace?.StartsWith("AscNet", StringComparison.Ordinal) == true);
             
+            string? androidPasswordFile = Environment.GetEnvironmentVariable("ASCNET_ANDROID_MONGO_PASSWORD_FILE");
             mongoClient = new(
                new MongoClientSettings
                {
                    Server = new MongoServerAddress(config.Database.Host, config.Database.Port),
                    ServerSelectionTimeout = TimeSpan.FromSeconds(2),
-                   ClusterConfigurator = MongoCommandMetrics.Configure
-                   //    Credential = MongoCredential.CreateCredential("admin", config.Database.Username, config.Database.Password)
+                   ClusterConfigurator = MongoCommandMetrics.Configure,
+                   Credential = string.IsNullOrEmpty(androidPasswordFile) ? null
+                       : MongoCredential.CreateCredential(config.Database.Name, "cradle_local",
+                           File.ReadAllText(androidPasswordFile).Trim())
                }
            );
            db = mongoClient.GetDatabase(config.Database.Name);

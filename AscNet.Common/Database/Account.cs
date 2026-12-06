@@ -16,17 +16,17 @@ namespace AscNet.Common.Database
 
         public static Account? FromUID(long uid)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.Uid == uid);
+            return collection.AsQueryable().FirstOrDefault(x => x.Uid == uid) is { DeletionPending: false } account ? account : null;
         }
 
         public static Account? FromToken(string token)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.Token == token);
+            return collection.AsQueryable().FirstOrDefault(x => x.Token == token) is { DeletionPending: false } account ? account : null;
         }
 
         public static Account? FromUsername(string username)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.Username == username);
+            return collection.AsQueryable().FirstOrDefault(x => x.Username == username) is { DeletionPending: false } account ? account : null;
         }
 
         public static List<string> Usernames()
@@ -64,7 +64,7 @@ namespace AscNet.Common.Database
         /// <exception cref="ArgumentException"></exception>
         public static Account Create(string username, string password)
         {
-            if (FromUsername(username) is not null)
+            if (collection.Find(x => x.Username == username).Any())
                 throw new ArgumentException("Username is already registered!", nameof(username));
 
             string passwordHash = PasswordHasher.Hash(password);
@@ -140,8 +140,12 @@ namespace AscNet.Common.Database
         private static bool IsDuplicateUsername(MongoWriteException ex, string username)
         {
             return ex.WriteError.Message?.Contains("accounts_username", StringComparison.Ordinal) == true
-                || FromUsername(username) is not null;
+                || collection.Find(x => x.Username == username).Any();
         }
+
+        [BsonElement("deletion_pending")]
+        [BsonIgnoreIfDefault]
+        public bool DeletionPending { get; set; }
 
         [BsonId]
         public ObjectId Id { get; set; }

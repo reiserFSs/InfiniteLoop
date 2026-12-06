@@ -27,11 +27,11 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
    pkg install -y curl unzip
    ```
 
-2. Download the release archive and its checksums. Replace `1.3.0` with the version you want:
+2. Download the release archive and its checksums. Replace `1.3.5` with the version you want:
 
    ```sh
    cd ~
-   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.3.0
+   base=https://github.com/Fokiiiiiii/Cradle/releases/download/android-v1.3.5
    curl -fLO "$base/Infinite-Loop-Android.zip"
    curl -fLO "$base/SHA256SUMS"
    ```
@@ -79,7 +79,7 @@ bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> <gm:0|1> <lua:0|1
 
 ## Updates
 
-**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.3.0`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
+**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.3.5`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
 
 **Server.** After the app is updated, **Update server** appears when the installed server is older than the app. It downloads `Infinite-Loop-Android.zip` from the release `android-v<app version>`, checks it against that release's `SHA256SUMS`, and runs `setup.sh install` from it, the same as the manual steps above. The database and custom mods are kept, and the server restarts. Termux needs internet access, and the release must have both files attached.
 
@@ -104,4 +104,6 @@ The built app updates from the repository that publishes it, so a fork or upstre
 
 ## Build
 
-Install .NET SDK, Android SDK 35, JDK 17+, and Gradle. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.
+Prepare the ARM64 runtime dependencies using the steps in `.github/workflows/android-release.yml`. On Linux ARM64 with Python 3.12, build the static mod detector, build and check the wheelhouse, and build the signed-index Ubuntu/MongoDB DEB set. Copy the detector, `wheels/`, `requirements.lock`, and `debs/` into `Scripts/android/runtime/`.
+
+On Windows, install the .NET SDK, Android SDK 35, JDK 17+, and PowerShell. Set `ASCNET_KEYSTORE`, `ASCNET_KEYSTORE_PASSWORD`, `ASCNET_KEY_ALIAS`, and `ASCNET_KEY_PASSWORD` in the environment. Run `pwsh Scripts/android/pack.ps1 -OutputDirectory <empty-directory>`. The output contains a signed release APK, ZIP, and SHA-256 manifest. Keep the signing key private.

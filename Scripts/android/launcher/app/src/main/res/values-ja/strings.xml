@@ -127,7 +127,7 @@
     <string name="custom_server">カスタムサーバー</string>
     <string name="custom_server_note">オンにすると、選んだリージョンのログインを下のアドレスに向け、リレーだけを起動します。ローカルのゲームサーバーは起動しません。初期設定はオフです。</string>
     <string name="public_address_hint">http://host:port</string>
-    <string name="public_address_invalid">アドレスは http://host:port の形式で入力してください。</string>
+    <string name="public_address_invalid">https://host:port または http://[IPv6]:port の形式で入力してください。</string>
     <string name="region">リージョン</string>
     <string name="player">プレイヤー</string>
     <string name="account_add">アカウントを追加</string>
@@ -137,7 +137,7 @@
     <string name="account_invalid_name">タブや改行を含まない名前を入力してください。</string>
     <string name="account_delete_title">アカウントを削除</string>
     <string name="account_delete_body">「%1$s」とそのゲームデータを削除します。元に戻せません。</string>
-    <string name="account_needs_server">サーバーを起動すると、アカウントを追加・削除できます。</string>
+    <string name="account_needs_server">アカウントを追加するにはローカルサーバーを起動してください。</string>
     <string name="err_account_add">アカウントを追加できませんでした。データベースが応答していません。</string>
     <string name="account_name_taken">その名前はすでに使われています。</string>
     <string name="err_account_delete">アカウントを削除できませんでした。データベースが応答していません。</string>
@@ -220,4 +220,14 @@
     <string name="upd_seg_download">ダウンロード</string>
     <string name="upd_seg_unpack">展開</string>
     <string name="upd_seg_install">インストール</string>
+    <string name="install_conflict">インストール済みパッケージと競合したため、APKをインストールできませんでした。署名鍵が異なる可能性があります。</string>
+    <string name="install_incompatible">このAPKは端末に対応していないため、インストールできませんでした。</string>
+    <string name="update_unchecked">更新未確認</string>
+    <string name="update_check_failed">更新の確認に失敗しました</string>
+    <string name="update_last_success">最終確認成功：%1$s</string>
+    <string name="progress_done">完了</string>
+    <string name="progress_active">処理中</string>
+    <string name="progress_failed">失敗</string>
+    <string name="progress_waiting">待機中</string>
+    <string name="account_created_select">アカウントを作成しました。一覧から選択してください。</string>
 </resources>

@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use sha1::{Digest, Sha1};
-use std::{env, fs, path::{Path, PathBuf}};
+use std::{env, fs, io::ErrorKind, path::{Path, PathBuf}};
 
 #[allow(dead_code)]
 mod local {
@@ -57,9 +57,22 @@ fn backup_metadata(index_hash: &str, entry: &bundle::Entry) -> String {
 
 fn check_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Result<()> {
     let (backup, metadata) = backup_paths(path);
-    if fs::read_to_string(metadata)? != backup_metadata(index_hash, entry)
-        || !bundle::matches_entry(&backup, entry)? {
+    if !bundle::matches_entry(&backup, entry)? {
         bail!("backup does not match current index: {}", path.display());
+    }
+    let expected = backup_metadata(index_hash, entry);
+    match fs::read_to_string(&metadata) {
+        Ok(saved) if saved == expected => {}
+        Ok(_) => bail!("backup does not match current index: {}", path.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            // Older releases saved only the original bundle. Its index hash and size were checked above.
+            let temporary = metadata.with_extension(format!("meta.{}.tmp", uuid::Uuid::new_v4()));
+            fs::write(&temporary, expected)?;
+            let result = fs::rename(&temporary, &metadata);
+            if result.is_err() { let _ = fs::remove_file(&temporary); }
+            result?;
+        }
+        Err(error) => return Err(error.into()),
     }
     Ok(())
 }
@@ -241,6 +254,29 @@ mod tests {
         assert!(check_backup(&path, &new_entry, "other-index").is_err());
         fs::write(backup_paths(&path).0, b"corrupt")?;
         assert!(check_backup(&path, &new_entry, "new-index").is_err());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_only_a_legacy_backup_that_matches_the_index() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ascnet-legacy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("0123456789abcdef.uab");
+        let original = b"original";
+        let entry = bundle::Entry {
+            file: "0123456789abcdef.uab".into(), sha1: fingerprint(original),
+            size: original.len() as u64, svn: 0, flag: 0,
+        };
+        let (backup, metadata) = backup_paths(&path);
+        fs::write(&path, b"modified")?;
+        fs::write(&backup, b"bad")?;
+        assert!(prepare_backup(&path, &entry, "index").is_err());
+        assert!(!metadata.exists());
+        fs::write(&backup, original)?;
+        prepare_backup(&path, &entry, "index")?;
+        assert_eq!(fs::read_to_string(&metadata)?, backup_metadata("index", &entry));
+        assert!(check_backup(&path, &entry, "different").is_err());
         fs::remove_dir_all(dir)?;
         Ok(())
     }

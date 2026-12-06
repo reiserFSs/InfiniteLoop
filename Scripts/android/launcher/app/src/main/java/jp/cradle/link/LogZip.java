@@ -122,18 +122,20 @@ final class LogZip {
                     failures++;
                     continue;
                 }
+                data = LogRedaction.bytes(data);
+                int length = Math.min(data.length, MAX_TOTAL - total);
                 zip.putNextEntry(new ZipEntry(path));
-                zip.write(data);
+                zip.write(data, 0, length);
                 zip.closeEntry();
-                total += data.length;
+                total += length;
                 files++;
-                manifest.append(path).append(": collected ").append(data.length).append(" bytes");
-                if (entry.getValue().size > data.length) manifest.append(" (tail)");
+                manifest.append(path).append(": collected ").append(length).append(" bytes");
+                if (entry.getValue().size > length) manifest.append(" (tail)");
                 manifest.append('\n');
             }
             if (progress != null) progress.done(group);
         }
-        byte[] app = appText.getBytes(StandardCharsets.UTF_8);
+        byte[] app = LogRedaction.text(appText).getBytes(StandardCharsets.UTF_8);
         int appSize = Math.min(app.length, Math.max(0, MAX_TOTAL - total));
         zip.putNextEntry(new ZipEntry("app.txt"));
         zip.write(app, 0, appSize);
@@ -145,6 +147,7 @@ final class LogZip {
         if (appSize < app.length) failures++;
         if (progress != null) progress.done(GROUP_APP);
         if (clientLog != null) {
+            clientLog = LogRedaction.bytes(clientLog);
             int length = Math.min(clientLog.length, Math.max(0, MAX_TOTAL - total));
             zip.putNextEntry(new ZipEntry("client.log"));
             zip.write(clientLog, 0, length);

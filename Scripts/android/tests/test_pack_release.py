@@ -9,8 +9,8 @@ from pathlib import Path
 class ReleasePackagingTest(unittest.TestCase):
     def test_android_release_version_is_incremented(self):
         gradle = (Path(__file__).resolve().parents[1] / 'launcher/app/build.gradle.kts').read_text(encoding='utf-8')
-        self.assertIn('versionCode = 32', gradle)
-        self.assertIn('versionName = "1.3.4"', gradle)
+        self.assertIn('versionCode = 33', gradle)
+        self.assertIn('versionName = "1.3.5"', gradle)
 
     def test_runtime_cache_is_excluded_from_archive_and_manifest(self):
         script = Path(__file__).resolve().parents[1] / 'pack.ps1'
@@ -67,11 +67,11 @@ class ReleasePackagingTest(unittest.TestCase):
         self.assertIn('UnityPy==1.25.2', pins)
         self.assertNotIn('--hash', pins, 'hashes are generated from the bundled wheels, never written by hand')
         self.assertNotIn('@UNITYPY_SHA256@', pack)
-        for step in ("'wheelhouse.py'), 'build'", "'wheelhouse.py'), 'verify'", "'debbundle.py'), 'build'", "'debbundle.py'), 'check'"):
+        for step in ("'wheelhouse.py'), 'verify'", "'debbundle.py'), 'check'"):
             self.assertIn(step, pack)
         self.assertIn('6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f', pack)
         self.assertIn('1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28', pack)
-        for text in ('runs-on: ubuntu-24.04-arm', 'aarch64-unknown-linux-musl', '--no-binary UnityPy',
+        for text in ('runs-on: ubuntu-24.04-arm', 'aarch64-unknown-linux-musl', 'wheelhouse.py native', 'debbundle.py build', 'docker run --rm --network none',
                      'needs: [check, arm-runtime]', 'name: android-runtime'):
             self.assertIn(text, workflow)
         tracked = subprocess.run(['git', 'ls-files', 'Scripts/android/runtime'], cwd=android.parents[1],

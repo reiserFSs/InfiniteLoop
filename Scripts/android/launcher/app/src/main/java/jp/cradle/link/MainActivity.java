@@ -52,6 +52,8 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import jp.cradle.link.RuntimeUpdate.Phase;
+
 public final class MainActivity extends Activity {
     private enum Screen { MAIN, SETTINGS, ACCOUNT, REGION, DISPLAY, LANGUAGE, MOD, DIAG, EXPORT, UNINSTALL }
 
@@ -63,11 +65,15 @@ public final class MainActivity extends Activity {
     private static final int TERMUX_MOD_PERMISSION_REQUEST = 15;
     private static final int TERMUX_UPDATE_PERMISSION_REQUEST = 16;
     private static final int WIZARD_PERMISSION_REQUEST = 17;
-    private static final String TERMUX_PACKAGE = "com.termux";
-    private static final String TERMUX_RUN_PERMISSION = "com.termux.permission.RUN_COMMAND";
+    private static final String TERMUX_PACKAGE = TermuxCommands.PACKAGE;
+    private static final String TERMUX_RUN_PERMISSION = TermuxCommands.PERMISSION;
     private static final String SETUP_PATH = "/data/data/com.termux/files/home/.local/share/infinite-loop/setup.sh";
     private static final String UNINSTALL_ACTION = "jp.cradle.link.UNINSTALL_RESULT";
     private static final String SHIZUKU_ACTION = "jp.cradle.link.SHIZUKU_RESULT";
+    private static final String RUNTIME_STATE_ACTION = "jp.cradle.link.RUNTIME_STATE";
+    private static final String ACCOUNT_CREATE_ACTION = "jp.cradle.link.ACCOUNT_CREATE";
+    private static final String UPDATE_STATUS_ACTION = "jp.cradle.link.UPDATE_STATUS";
+    private static final String UPDATE_ACTION = "jp.cradle.link.UPDATE_RESULT";
     private static final String STATUS_ACTION = "jp.cradle.link.TERMUX_STATUS";
     private static final long SHIZUKU_CHECK_TIMEOUT_MS = 30_000;
     private static final long START_TIMEOUT_MS = 120_000;
@@ -75,6 +81,7 @@ public final class MainActivity extends Activity {
     private static final long IDLE_PROBE_INTERVAL_MS = 15_000;
     private static final long UPDATE_CHECK_INTERVAL_MS = 15 * 60_000;
     private static final long CLIENT_LOG_TIMEOUT_MS = 60_000;
+    private static final long ACCOUNT_CREATE_TIMEOUT_MS = 60_000;
     private static final ExecutorService ACCOUNT_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final int[] SERVICE_PORTS = {27017, 8080, 2335, 18084};
     private static final String[] CHAIN_NAMES = {"MongoDB", "AscNet", "Relay"};
@@ -135,7 +142,8 @@ public final class MainActivity extends Activity {
     private boolean noClientDismissed;
     private int playStep;
     private boolean playSawStart;
-    private int updatePhase;
+    private RuntimeUpdate runtimeUpdate;
+    private Phase updatePhase = Phase.IDLE;
     private String updateDetail = "";
     private int installPhase = -1;
     private float updateFraction = -1f;
@@ -145,12 +153,19 @@ public final class MainActivity extends Activity {
     private float appFraction = -1f;
     private float dependencyFraction = -1f;
     private long updateStartedAt;
+    private long updateStatusProbeAt;
     private int selectedRegionIndex = 1;
     private String playerCurrent = "";
     private boolean playerSynced;
     private boolean playerSyncing;
     private boolean accountChanging;
     private boolean accountDeleting;
+    private boolean maintenanceRequested;
+    private String maintenanceDelete;
+    private long maintenanceDeadline;
+    private boolean restartStackAfterStop;
+    private RuntimeState runtimeState = RuntimeState.read("");
+    private long runtimeProbeAt;
     private boolean visible;
     private boolean probing;
     private long lastServiceCheckAt;
@@ -189,7 +204,17 @@ public final class MainActivity extends Activity {
     private final Runnable updateProgressPoll = new Runnable() {
         @Override
         public void run() {
-            if (destroyed || updatePhase != 3) return;
+            if (destroyed || updatePhase != Phase.INSTALLING) return;
+            long expires = runtimeUpdate.expires();
+            if (expires <= System.currentTimeMillis()) {
+                finishRuntimeUpdate(false, "Runtime update timed out");
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (updateStatusProbeAt == 0 || now - updateStatusProbeAt >= 5_000) {
+                updateStatusProbeAt = now;
+                queryUpdateStatus();
+            }
             Uri folder = savedLogFolder();
             long seconds = (SystemClock.elapsedRealtime() - updateStartedAt) / 1000;
             String elapsed = String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60);
@@ -211,7 +236,7 @@ public final class MainActivity extends Activity {
                 String text = getString(R.string.updating_server_step, label, elapsed);
                 int phaseIndex = index;
                 postIfActive(() -> {
-                    if (updatePhase != 3) return;
+                    if (updatePhase != Phase.INSTALLING) return;
                     updateDetail = text;
                     // Progress never goes backwards: an empty or buried line in the logs keeps what was shown.
                     installPhase = ProgressSteps.advance(installPhase, phaseIndex);
@@ -227,6 +252,13 @@ public final class MainActivity extends Activity {
             });
             ui.postDelayed(this, 2000);
         }
+    };
+
+    private final Runnable accountCreateTimeout = () -> {
+        finishAccountCreate();
+        playerSynced = false;
+        reportError("ACCOUNT_ADD", "Account creation result timed out");
+        if (runtimeState.mode == RuntimeState.Mode.LOCAL) syncPlayers();
     };
 
     private final Runnable clientLogTimeout = () -> finishClientLog("Client log timed out");
@@ -256,20 +288,19 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        runtimeUpdate = new RuntimeUpdate(this);
         pal = Palette.of(this);
         w = new Widgets(this, pal);
         if (savedInstanceState != null) {
             selectedRegionIndex = savedInstanceState.getInt("region", 1);
             startDeadline = savedInstanceState.getLong("startDeadline");
             stopping = savedInstanceState.getBoolean("stopping");
-            updatePhase = savedInstanceState.getInt("updatePhase");
-            if (updatePhase == 3) {
-                // The activity was recreated mid-update (rotation, theme or language change, the system reclaiming it):
-                // the poll that reads the update's progress belonged to the old instance, so start it again.
-                updateStartedAt = SystemClock.elapsedRealtime() - savedInstanceState.getLong("updateElapsed");
-                updateDetail = getString(R.string.updating_runtime_to, currentVersion());
-                ui.postDelayed(updateProgressPoll, 500);
-            }
+            restartStackAfterStop = savedInstanceState.getBoolean("restartStackAfterStop");
+            maintenanceRequested = savedInstanceState.getBoolean("maintenanceRequested");
+            maintenanceDelete = savedInstanceState.getString("maintenanceDelete");
+            maintenanceDeadline = savedInstanceState.getLong("maintenanceDeadline");
+            int phase = savedInstanceState.getInt("updatePhase");
+            if (phase >= 0 && phase < Phase.values().length) updatePhase = Phase.values()[phase];
             screen = Screen.values()[savedInstanceState.getInt("screen", 0)];
             int[] stack = savedInstanceState.getIntArray("stack");
             if (stack != null) for (int value : stack) backStack.addLast(Screen.values()[value]);
@@ -291,6 +322,15 @@ public final class MainActivity extends Activity {
                 int detected = ClientPackages.detect(names, installedClients());
                 if (detected >= 0) selectedRegionIndex = detected;
             }
+        }
+        long expires = runtimeUpdate.expires();
+        if (expires > 0) {
+            updatePhase = Phase.INSTALLING;
+            updateStartedAt = SystemClock.elapsedRealtime() - Math.max(0, RuntimeUpdate.TIMEOUT_MS - (expires - System.currentTimeMillis()));
+            updateDetail = getString(R.string.updating_runtime_to, currentVersion());
+            ui.postDelayed(updateProgressPoll, 500);
+        } else if (updatePhase == Phase.INSTALLING) {
+            updatePhase = Phase.IDLE;
         }
         getWindow().setBackgroundDrawable(new ColorDrawable(pal.ground));
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -324,6 +364,10 @@ public final class MainActivity extends Activity {
         screen = target;
         if (target == Screen.EXPORT) openExport();
         if (target == Screen.MOD) checkShizuku();
+        if (target == Screen.ACCOUNT && !playerSynced && !accountChanging && !playerSyncing) {
+            if (runtimeState.mode == RuntimeState.Mode.LOCAL) syncPlayers();
+            else if (onlineServices == 0) requestMaintenance(null);
+        }
         render();
         scroll.scrollTo(0, 0);
     }
@@ -404,7 +448,7 @@ public final class MainActivity extends Activity {
     }
 
     private int headlineRes() {
-        if (updatePhase != 0) return R.string.st_updating;
+        if (updatePhase != Phase.IDLE) return R.string.st_updating;
         if (startDeadline != 0) return stopping ? R.string.stopping : R.string.starting;
         if (lastTimedOut) return R.string.st_failed;
         if (onlineServices < 0) return R.string.checking_server;
@@ -427,7 +471,7 @@ public final class MainActivity extends Activity {
             content.addView(w.row(currentVersion() + " → " + version, null, pal.sub, action, null));
             if (appUpdating) content.addView(thinBar("app", appFraction));
         }
-        if (runtimeOutdated() && updatePhase == 0) {
+        if (runtimeOutdated() && updatePhase == Phase.IDLE) {
             Button action = w.small(getString(R.string.update_action), this::requestRuntimeUpdate);
             action.setEnabled(startDeadline == 0);
             content.addView(w.row(getString(R.string.update_server, currentVersion()), null, pal.sub, action, null));
@@ -440,21 +484,21 @@ public final class MainActivity extends Activity {
         headlineParams.weight = 1;
         head.addView(w.headline(getString(headlineRes())), headlineParams);
         boolean allUp = servicesReady();
-        boolean updating = updatePhase != 0;
-        if (updating && updatePhase == 3) {
+        boolean updating = updatePhase != Phase.IDLE;
+        if (updating && updatePhase == Phase.INSTALLING) {
             runtimePercent = w.text(updateFraction >= 0 ? Math.round(updateFraction * 100) + "%" : "", 13, pal.sub);
             head.addView(runtimePercent);
         }
-        else if (allUp && startDeadline == 0 && updatePhase == 0 && runningSince != 0) {
+        else if (allUp && startDeadline == 0 && updatePhase == Phase.IDLE && runningSince != 0) {
             long minutes = (SystemClock.elapsedRealtime() - runningSince) / 60_000;
             if (minutes >= 1) head.addView(w.text(getString(R.string.minutes, (int) minutes), 13, pal.sub));
         }
         band.addView(head);
         UiKit.Chain chain = new UiKit.Chain(this, pal);
-        if (updatePhase == 3) runtimeChain = chain;
+        if (updatePhase == Phase.INSTALLING) runtimeChain = chain;
         if (updating) {
-            int stage = updatePhase == 3 && updateStage >= 0 ? updateStage : 0;
-            float within = updatePhase == 3 && updateStage >= 0 ? updateInStage : -1f;
+            int stage = updatePhase == Phase.INSTALLING && updateStage >= 0 ? updateStage : 0;
+            float within = updatePhase == Phase.INSTALLING && updateStage >= 0 ? updateInStage : -1f;
             int[] stageStates = new int[4];
             float[] stageFills = new float[4];
             for (int index = 0; index < 4; index++) {
@@ -469,21 +513,21 @@ public final class MainActivity extends Activity {
         band.addView(chain, w.params(Widgets.MATCH, Widgets.WRAP, 18, 0));
         String detail = null;
         int detailColor = pal.sub;
-        if (updatePhase == 3) detail = updateDetail;
-        else if (updatePhase != 0) detail = getString(R.string.checking_server);
+        if (updatePhase == Phase.INSTALLING) detail = updateDetail;
+        else if (updatePhase != Phase.IDLE) detail = getString(R.string.checking_server);
         else if (errorText != null) {
             detail = errorText;
             detailColor = pal.bad;
         } else if (notice != null) detail = notice;
         if (detail != null) {
             TextView detailView = w.paragraph(detail, detailColor);
-            if (updatePhase == 3) runtimeDetail = detailView;
+            if (updatePhase == Phase.INSTALLING) runtimeDetail = detailView;
             band.addView(detailView, w.params(Widgets.MATCH, Widgets.WRAP, 16, 0));
         }
         content.addView(band, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
 
         LinearLayout actions = padded(14);
-        boolean busy = startDeadline != 0 || updatePhase != 0;
+        boolean busy = startDeadline != 0 || updatePhase != Phase.IDLE;
         boolean partial = onlineServices > 0 && !allUp;
         String primaryLabel;
         boolean primaryEnabled = !busy;
@@ -573,7 +617,7 @@ public final class MainActivity extends Activity {
 
     private void renderWizard() {
         content.addView(w.topBar(getString(R.string.wiz_title), true, null, null, null, null));
-        boolean installing = updatePhase != 0;
+        boolean installing = updatePhase != Phase.IDLE;
         int index;
         int titleRes;
         CharSequence hint;
@@ -594,7 +638,7 @@ public final class MainActivity extends Activity {
         } else if (installing) {
             index = 3;
             titleRes = R.string.wiz_t_install;
-            hint = updatePhase == 3 ? updateDetail : getString(R.string.checking_server);
+            hint = updatePhase == Phase.INSTALLING ? updateDetail : getString(R.string.checking_server);
             currentState = UiKit.STATE_BOOT;
         } else if (setupFailed) {
             index = 3;
@@ -607,16 +651,16 @@ public final class MainActivity extends Activity {
         band.setPadding(w.dp(20), w.dp(26), w.dp(20), w.dp(40));
         band.addView(w.headline(getString(titleRes)));
         TextView hintView = w.paragraph(hint, failedView ? pal.bad : pal.sub);
-        if (updatePhase == 3) runtimeDetail = hintView;
+        if (updatePhase == Phase.INSTALLING) runtimeDetail = hintView;
         band.addView(hintView, w.params(Widgets.MATCH, Widgets.WRAP, 10, 0));
         UiKit.Chain chain = new UiKit.Chain(this, pal);
-        if (updatePhase == 3) runtimeChain = chain;
+        if (updatePhase == Phase.INSTALLING) runtimeChain = chain;
         String[] names = {getString(R.string.wiz_seg_termux), getString(R.string.wiz_seg_allow), getString(R.string.wiz_seg_paste), getString(R.string.wiz_seg_server)};
         int[] states = new int[4];
         for (int segment = 0; segment < 4; segment++) {
             states[segment] = segment < index ? UiKit.STATE_UP : segment == index ? currentState : UiKit.STATE_OFF;
         }
-        float[] fills = {-1f, -1f, -1f, installing && updatePhase == 3 ? updateFraction : -1f};
+        float[] fills = {-1f, -1f, -1f, installing && updatePhase == Phase.INSTALLING ? updateFraction : -1f};
         chain.set(names, states, fills);
         band.addView(chain, w.params(Widgets.MATCH, Widgets.WRAP, 22, 0));
         content.addView(band, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
@@ -753,6 +797,7 @@ public final class MainActivity extends Activity {
         for (int index = 0; index < REGIONS.length; index++) {
             int position = index;
             content.addView(w.radioRow(REGIONS[index].name, null, index == selectedRegionIndex, () -> {
+                stopRelayVpn();
                 selectedRegionIndex = position;
                 getPreferences(MODE_PRIVATE).edit().putString("regionPackage", REGIONS[position].packageName).apply();
                 refreshWizard();
@@ -770,10 +815,12 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
             @Override public void afterTextChanged(android.text.Editable text) {
                 prefs.edit().putString("address", text.toString().trim()).apply();
+                stopRelayVpn();
             }
         });
         content.addView(w.toggleRow(getString(R.string.custom_server), getString(R.string.custom_server_note), enabled, checked -> {
             prefs.edit().putBoolean("enabled", checked).apply();
+            stopRelayVpn();
             errorText = null;
             render();
         }));
@@ -786,8 +833,8 @@ public final class MainActivity extends Activity {
     private void renderAccount() {
         addSubScreenBar(getString(R.string.set_account));
         content.addView(w.section(getString(R.string.player)));
-        // Accounts are read and written in the database directly, so they only need MongoDB to be running.
-        boolean databaseUp = serviceUp[0];
+        boolean databaseUp = runtimeState.mode == RuntimeState.Mode.LOCAL && runtimeState.databasePassword != null;
+        boolean canDelete = runtimeStatusInstalled && !accountChanging && !maintenanceRequested;
         SwipeRow.Group group = new SwipeRow.Group();
         content.addView(w.divider());
         for (int index = 0; index < playerNames.size(); index++) {
@@ -798,12 +845,12 @@ public final class MainActivity extends Activity {
                 if (!current) selectPlayer(name);
             });
             // The account in use cannot be deleted, so its row neither slides nor reacts to a long press.
-            content.addView(current || !databaseUp ? row
+            content.addView(current || !canDelete ? row
                 : new SwipeRow(this, pal, w, row, getString(R.string.un_delete), group, () -> confirmDeleteAccount(name, label)));
             content.addView(w.divider());
         }
         content.addView(w.row(getString(R.string.account_add), databaseUp ? null : getString(R.string.account_needs_server), pal.sub, null, () -> {
-            if (serviceUp[0]) showAddAccountDialog();
+            if (databaseUp) showAddAccountDialog();
         }));
         content.addView(w.divider());
     }
@@ -886,7 +933,7 @@ public final class MainActivity extends Activity {
         if (errorText != null) body.addView(w.paragraph(errorText, pal.bad), w.params(Widgets.MATCH, Widgets.WRAP, 0, 12));
         Button apply = w.wide(UiKit.PRIMARY, getString(modLabelRes), () ->
             runTermuxMods(new ModSelection(prefs.getBoolean("gm", false), prefs.getBoolean("lua", false))));
-        apply.setEnabled(shizuku && !Boolean.FALSE.equals(shizukuRunning) && updatePhase == 0 && !modBusy);
+        apply.setEnabled(shizuku && !Boolean.FALSE.equals(shizukuRunning) && updatePhase == Phase.IDLE && !modBusy);
         body.addView(apply);
         body.addView(w.paragraph(getString(shizuku ? R.string.mod_note : R.string.mod_need_shizuku), pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 4, 0));
         content.addView(body);
@@ -900,11 +947,12 @@ public final class MainActivity extends Activity {
 
     private String customAddress() {
         String value = getSharedPreferences("public-server", MODE_PRIVATE).getString("address", "").trim();
-        return value.matches("https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?") ? value : null;
+        return RuntimeState.origin(value);
     }
 
     // Counts the server as ready when the services this mode needs are up.
     private boolean servicesReady() {
+        if (!runtimeState.matches(customServer(), customAddress())) return false;
         if (customServer()) return serviceUp[SERVICE_PORTS.length - 1];
         return onlineServices == SERVICE_PORTS.length;
     }
@@ -1014,7 +1062,7 @@ public final class MainActivity extends Activity {
         content.addView(w.divider());
         content.addView(unRow(getString(R.string.un_stop), null, onlineServices == 0, getString(R.string.un_run), onlineServices > 0 && startDeadline == 0, () -> runTermuxStack(true)));
         content.addView(w.divider());
-        content.addView(unRow(getString(R.string.un_mod), getString(R.string.un_mod_hint), unModDone, getString(R.string.un_run), !modBusy && updatePhase == 0, () ->
+        content.addView(unRow(getString(R.string.un_mod), getString(R.string.un_mod_hint), unModDone, getString(R.string.un_run), !modBusy && updatePhase == Phase.IDLE, () ->
             runTermuxMods(new ModSelection(false, false))));
         content.addView(w.divider());
         content.addView(unRow(getString(R.string.un_data), getString(R.string.un_data_hint), unDataDone, getString(R.string.un_delete), unBusy == 0, () ->
@@ -1094,7 +1142,7 @@ public final class MainActivity extends Activity {
             togglePlay();
             return;
         }
-        if (startDeadline != 0 || updatePhase != 0) return;
+        if (startDeadline != 0 || updatePhase != Phase.IDLE || maintenanceRequested || accountChanging) return;
         if (servicesReady()) {
             togglePlay();
         } else {
@@ -1108,6 +1156,10 @@ public final class MainActivity extends Activity {
     private void checkServices() {
         ui.removeCallbacks(probe);
         if (!visible || probing) return;
+        if (SystemClock.elapsedRealtime() - runtimeProbeAt >= PROBE_INTERVAL_MS || runtimeProbeAt == 0) {
+            runtimeProbeAt = SystemClock.elapsedRealtime();
+            queryRuntimeState();
+        }
         probing = true;
         executeIfActive(executor, () -> {
             boolean[] up = new boolean[SERVICE_PORTS.length];
@@ -1131,7 +1183,7 @@ public final class MainActivity extends Activity {
         probing = false;
         if (!visible) return;
         lastServiceCheckAt = SystemClock.elapsedRealtime();
-        ui.postDelayed(probe, startDeadline != 0 ? PROBE_INTERVAL_MS : IDLE_PROBE_INTERVAL_MS);
+        ui.postDelayed(probe, startDeadline != 0 || maintenanceRequested ? PROBE_INTERVAL_MS : IDLE_PROBE_INTERVAL_MS);
         if (onlineServices != online) record("Services: " + online + "/" + SERVICE_PORTS.length + " online");
         onlineServices = online;
         if (servicesReady()) {
@@ -1139,14 +1191,24 @@ public final class MainActivity extends Activity {
         } else {
             runningSince = 0;
         }
-        if (!serviceUp[0]) {
-            playerSynced = false;
-        } else if (!playerSynced && !playerSyncing && !accountChanging) {
+        if (!serviceUp[0] && screen != Screen.ACCOUNT) playerSynced = false;
+        if (serviceUp[0] && runtimeState.mode == RuntimeState.Mode.LOCAL && !playerSynced && !playerSyncing && !accountChanging) {
             syncPlayers();
         }
-        if (updatePhase == 1) {
+        if (maintenanceRequested && SystemClock.elapsedRealtime() >= maintenanceDeadline) {
+            maintenanceRequested = accountDeleting = false;
+            maintenanceDelete = null;
+            reportError("ACCOUNT_DELETE", "Database maintenance did not start");
+        }
+        if (serviceUp[0] && !accountChanging && (runtimeState.mode == RuntimeState.Mode.RECOVERY
+            || maintenanceRequested && runtimeState.mode == RuntimeState.Mode.MAINTENANCE))
+            runAccountMaintenance();
+        if (screen == Screen.ACCOUNT && termuxStatusReady && runtimeStatusInstalled && online == 0
+            && !playerSynced && !maintenanceRequested && !accountChanging && updatePhase == Phase.IDLE && startDeadline == 0
+            && !accountMaintenanceAttempted) requestMaintenance(null);
+        if (updatePhase == Phase.CHECKING_SERVICES) {
             if (online == 0) { dispatchRuntimeUpdate(); return; }
-            updatePhase = 2;
+            updatePhase = Phase.STOPPING;
             runTermuxStack(true);
             if (startDeadline == 0) finishRuntimeUpdate(false, "Could not stop server");
             return;
@@ -1160,13 +1222,25 @@ public final class MainActivity extends Activity {
         }
         if (finished) lastTimedOut = false;
         if (finished || timedOut) startDeadline = 0;
-        if (finished && stopping) stopRelayVpn();
-        if (updatePhase == 2 && (finished || timedOut)) {
+        if (finished && stopping) {
+            stopRelayVpn();
+            if (maintenanceRequested) {
+                dispatchMaintenance();
+                return;
+            }
+            if (restartStackAfterStop) {
+                restartStackAfterStop = false;
+                dispatchStack(false, false);
+                return;
+            }
+        }
+        if (timedOut) restartStackAfterStop = false;
+        if (updatePhase == Phase.STOPPING && (finished || timedOut)) {
             if (timedOut) finishRuntimeUpdate(false, "Server stop timed out");
             else dispatchRuntimeUpdate();
             return;
         }
-        if (updatePhase == 3) {
+        if (updatePhase == Phase.INSTALLING) {
             render();
             return;
         }
@@ -1175,12 +1249,14 @@ public final class MainActivity extends Activity {
     }
 
     private void syncPlayers() {
+        final String password = runtimeState.databasePassword;
+        if (password == null) return;
         playerSyncing = true;
         executeIfActive(ACCOUNT_EXECUTOR, () -> {
             PlayerAccounts.Listing listing = null;
             String failure = null;
             try {
-                listing = PlayerAccounts.list();
+                listing = PlayerAccounts.list(password, false);
             } catch (IOException | RuntimeException error) {
                 failure = String.valueOf(error.getMessage());
             } finally {
@@ -1195,40 +1271,50 @@ public final class MainActivity extends Activity {
                         refreshWizard();
                         return;
                     }
-                    playerSynced = true;
-                    playerNames.clear();
-                    playerLabels.clear();
-                    playerNames.addAll(shown.users);
-                    for (int position = 0; position < shown.users.size(); position++) {
-                        playerLabels.add(PlayerAccounts.label(shown, position, getString(R.string.account_label), getString(R.string.account_label_last)));
-                    }
-                    playerCurrent = shown.current;
-                    render();
+                    showAccounts(shown);
                     advancePlay();
                 });
             }
         });
     }
 
+    private void showAccounts(PlayerAccounts.Listing accounts) {
+        playerSynced = true;
+        playerNames.clear();
+        playerLabels.clear();
+        playerNames.addAll(accounts.users);
+        for (int position = 0; position < accounts.users.size(); position++) {
+            playerLabels.add(PlayerAccounts.label(accounts, position,
+                getString(R.string.account_label), getString(R.string.account_label_last)));
+        }
+        playerCurrent = accounts.current;
+        render();
+    }
+
     private void selectPlayer(String username) {
-        if (accountChanging || playerSyncing) return;
+        selectPlayer(username, false);
+    }
+
+    private void selectPlayer(String username, boolean newlyCreated) {
+        String password = runtimeState.databasePassword;
+        if (accountChanging || playerSyncing || password == null || runtimeState.mode != RuntimeState.Mode.LOCAL) return;
         accountChanging = true;
-        playerCurrent = username;
         render();
         executeIfActive(ACCOUNT_EXECUTOR, () -> {
             try {
-                PlayerAccounts.select(username);
+                PlayerAccounts.select(username, password);
                 postIfActive(() -> {
                     accountChanging = false;
                     playerCurrent = username;
-                    record("Account: " + username);
+                    record("Account selected");
                     syncPlayers();
                 });
             } catch (IOException error) {
                 postIfActive(() -> {
                     accountChanging = false;
                     playStep = 0;
-                    reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage()));
+                    if (newlyCreated) notice = getString(R.string.account_created_select);
+                    else reportError("ACCOUNT_SELECT", String.valueOf(error.getMessage()));
                     syncPlayers();
                 });
             }
@@ -1263,32 +1349,32 @@ public final class MainActivity extends Activity {
     }
 
     private void addAccount(String username) {
-        if (accountChanging || playerSyncing) return;
+        if (accountChanging || playerSyncing || runtimeState.mode != RuntimeState.Mode.LOCAL) return;
+        Intent result = new Intent(ACCOUNT_CREATE_ACTION).putExtra("username", username);
+        long expires = SystemClock.elapsedRealtime() + ACCOUNT_CREATE_TIMEOUT_MS;
+        getSharedPreferences("account-operation", MODE_PRIVATE).edit().putLong("createExpires", expires).commit();
+        accountChanging = runSetupCommand(new String[] {"account-create", username}, result);
+        if (accountChanging) {
+            ui.postAtTime(accountCreateTimeout, SystemClock.uptimeMillis() + ACCOUNT_CREATE_TIMEOUT_MS);
+        } else {
+            finishAccountCreate();
+            reportError("ACCOUNT_ADD", "Could not request account creation from Termux");
+        }
+    }
+
+    private void finishAccountCreate() {
+        accountChanging = false;
+        ui.removeCallbacks(accountCreateTimeout);
+        getSharedPreferences("account-operation", MODE_PRIVATE).edit().remove("createExpires").apply();
+        TermuxResultReceiver.clear(this, ACCOUNT_CREATE_ACTION);
+    }
+
+    private void restoreAccountCreation() {
+        long expires = getSharedPreferences("account-operation", MODE_PRIVATE).getLong("createExpires", 0);
+        if (expires == 0 || accountChanging) return;
         accountChanging = true;
-        executeIfActive(ACCOUNT_EXECUTOR, () -> {
-            try {
-                PlayerAccounts.create(username);
-                postIfActive(() -> {
-                    accountChanging = false;
-                    record("Account added: " + username);
-                    syncPlayers();
-                });
-            } catch (PlayerAccounts.Refused refused) {
-                postIfActive(() -> {
-                    accountChanging = false;
-                    playStep = 0;
-                    Toast.makeText(this, R.string.account_name_taken, Toast.LENGTH_SHORT).show();
-                    syncPlayers();
-                });
-            } catch (IOException error) {
-                postIfActive(() -> {
-                    accountChanging = false;
-                    playStep = 0;
-                    reportError("ACCOUNT_ADD", String.valueOf(error.getMessage()));
-                    syncPlayers();
-                });
-            }
-        });
+        ui.postDelayed(accountCreateTimeout, Math.min(ACCOUNT_CREATE_TIMEOUT_MS,
+            Math.max(0, expires - SystemClock.elapsedRealtime())));
     }
 
     private void confirmDeleteAccount(String username, String label) {
@@ -1296,44 +1382,70 @@ public final class MainActivity extends Activity {
             getString(R.string.un_delete), () -> deleteAccount(username), true);
     }
 
+    private boolean accountMaintenanceAttempted;
+
     private void deleteAccount(String username) {
-        if (accountChanging || playerSyncing) return;
-        if (startDeadline != 0 || updatePhase != 0 || serviceUp[1] || serviceUp[2]) {
-            reportError("ACCOUNT_DELETE", "Stop AscNet before deleting an account");
-            return;
+        requestMaintenance(username);
+    }
+
+    private void requestMaintenance(String username) {
+        if (accountChanging || playerSyncing || maintenanceRequested || startDeadline != 0 || updatePhase != Phase.IDLE
+            || !runtimeStatusInstalled || onlineServices < 0) return;
+        maintenanceDelete = username;
+        maintenanceRequested = true;
+        accountMaintenanceAttempted = true;
+        maintenanceDeadline = SystemClock.elapsedRealtime() + 2 * START_TIMEOUT_MS;
+        if (onlineServices == 0) dispatchMaintenance();
+        else dispatchStack(true, false);
+    }
+
+    private void dispatchMaintenance() {
+        if (!runSetupCommand(new String[] {"maintenance"}, null)) {
+            maintenanceRequested = false;
+            reportError("ACCOUNT_DELETE", "Could not start database maintenance");
+        } else {
+            checkServices();
         }
-        accountChanging = true;
-        accountDeleting = true;
+    }
+
+    private void runAccountMaintenance() {
+        boolean automaticRecovery = runtimeState.mode == RuntimeState.Mode.RECOVERY;
+        String username = automaticRecovery ? null : maintenanceDelete;
+        String password = runtimeState.databasePassword;
+        if (password == null) return;
+        maintenanceDelete = null;
+        maintenanceRequested = false;
+        accountChanging = accountDeleting = true;
+        if (automaticRecovery && startDeadline != 0) startDeadline = SystemClock.elapsedRealtime() + 900_000L;
         executeIfActive(ACCOUNT_EXECUTOR, () -> {
+            PlayerAccounts.Listing listing = null;
+            Exception failure = null;
             try {
-                PlayerAccounts.delete(username);
-                postIfActive(() -> {
-                    accountDeleting = accountChanging = false;
-                    record("Account deleted: " + username);
-                    syncPlayers();
-                });
-            } catch (PlayerAccounts.Refused refused) {
-                postIfActive(() -> {
-                    accountDeleting = accountChanging = false;
-                    if (refused.reason == PlayerAccounts.Refused.SERVER_RUNNING)
-                        reportError("ACCOUNT_DELETE", "Stop AscNet before deleting an account");
-                    if (refused.reason == PlayerAccounts.Refused.PENDING)
-                        Toast.makeText(this, R.string.account_delete_pending, Toast.LENGTH_LONG).show();
-                    syncPlayers();
-                });
-            } catch (IOException error) {
-                postIfActive(() -> {
-                    accountDeleting = accountChanging = false;
-                    reportError("ACCOUNT_DELETE", String.valueOf(error.getMessage()));
-                    syncPlayers();
-                });
+                if (username != null) PlayerAccounts.delete(username, password);
+                listing = PlayerAccounts.list(password, true);
+            } catch (IOException | RuntimeException error) {
+                failure = error;
             }
+            PlayerAccounts.Listing shown = listing;
+            Exception problem = failure;
+            // The stop request must reach Termux even if the activity was replaced.
+            runSetupCommand(new String[] {automaticRecovery && problem == null ? "account-recovered" : "stop"}, null);
+            postIfActive(() -> {
+                runtimeState = RuntimeState.read("");
+                accountDeleting = accountChanging = false;
+                if (shown != null) showAccounts(shown);
+                if (problem instanceof PlayerAccounts.Refused
+                    && ((PlayerAccounts.Refused) problem).reason == PlayerAccounts.Refused.PENDING) {
+                    Toast.makeText(this, R.string.account_delete_pending, Toast.LENGTH_LONG).show();
+                } else if (problem != null) {
+                    reportError("ACCOUNT_DELETE", String.valueOf(problem.getMessage()));
+                }
+                checkServices();
+            });
         });
     }
 
     private void refreshServerButton() {
-        SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
-        if (onlineServices > 0 && !setup.getBoolean("runtimeInstalled", false)) setup.edit().putBoolean("runtimeInstalled", true).apply();
         refreshWizard();
     }
 
@@ -1343,7 +1455,7 @@ public final class MainActivity extends Activity {
         boolean connected = GameProxyVpnService.isConnected();
         if (vpnConnected != connected) record(connected ? "Relay connected" : "Relay stopped");
         vpnConnected = connected;
-        if (modWaitingRelay != null && connected) {
+        if (modWaitingRelay != null && GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
             ModSelection selection = modWaitingRelay;
             modWaitingRelay = null;
             runTermuxMods(selection);
@@ -1484,7 +1596,7 @@ public final class MainActivity extends Activity {
         base.runtimeInstalled = current.runtimeInstalled;
         base.clientInstalled = current.clientInstalled;
         wizardBase = SetupFlow.next(base);
-        current.busy = updatePhase != 0 || startDeadline != 0;
+        current.busy = updatePhase != Phase.IDLE || startDeadline != 0;
         current.playing = playStep != 0;
         wizardStep = SetupFlow.next(current);
         boolean pending = SetupFlow.setupPending(current) && !setup.getBoolean("setupSkipped", false);
@@ -1495,21 +1607,21 @@ public final class MainActivity extends Activity {
     }
 
     private void checkTermuxStatus() {
-        termuxStatusReady = false;
-        runtimeStatusInstalled = false;
         if (!installed(TERMUX_PACKAGE) || packageDisabled(TERMUX_PACKAGE)
             || checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) return;
-        Intent command = new Intent("com.termux.RUN_COMMAND");
-        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
-        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", new String[] {"-c",
-            "if [ -d \"$PREFIX/var/lib/proot-distro/installed-rootfs/infinite-loop\" ] && [ -f \"$HOME/.local/share/infinite-loop/setup.sh\" ]; then printf ready; else printf missing; fi"});
-        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, new Intent(STATUS_ACTION)));
-        try {
-            startForegroundService(command);
-        } catch (SecurityException | IllegalStateException ignored) {
-        }
+        runTermuxCommand(TermuxCommands.status(), new Intent(STATUS_ACTION));
+    }
+
+    private void queryRuntimeState() {
+        runTermuxCommand(TermuxCommands.state(), new Intent(RUNTIME_STATE_ACTION));
+    }
+
+    private boolean runSetupCommand(String[] args, Intent result) {
+        return runTermuxCommand(TermuxCommands.setup(args), result);
+    }
+
+    private boolean runTermuxCommand(String[] args, Intent result) {
+        return TermuxCommands.run(this, args, result);
     }
 
     private void installDependency(Dependencies.Kind kind) {
@@ -1605,7 +1717,7 @@ public final class MainActivity extends Activity {
             refreshWizard();
             return;
         }
-        if (updatePhase != 0 || startDeadline != 0 || accountDeleting) return;
+        if (updatePhase != Phase.IDLE || startDeadline != 0 || accountDeleting || maintenanceRequested || accountChanging) return;
         if (onlineServices < 0 || lastServiceCheckAt == 0 || SystemClock.elapsedRealtime() - lastServiceCheckAt >= IDLE_PROBE_INTERVAL_MS) {
             checkServices();
             return;
@@ -1625,7 +1737,7 @@ public final class MainActivity extends Activity {
     }
 
     private void advancePlay() {
-        if (playStep == 0 || updatePhase != 0) return;
+        if (playStep == 0 || updatePhase != Phase.IDLE) return;
         if (lastServiceCheckAt == 0 || SystemClock.elapsedRealtime() - lastServiceCheckAt >= IDLE_PROBE_INTERVAL_MS) {
             checkServices();
             return;
@@ -1703,54 +1815,54 @@ public final class MainActivity extends Activity {
     }
 
     private void runTermuxStack(boolean stopRequested) {
-        if (startDeadline != 0 || accountDeleting) return;
-        if (!termuxReadyForCommand()) return;
-        String target = null;
-        if (!stopRequested && customServer()) {
-            target = customAddress();
-            if (target == null) {
-                errorText = getString(R.string.public_address_invalid);
-                render();
-                return;
-            }
-        }
-        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] { TERMUX_RUN_PERMISSION },
-                stopRequested ? TERMUX_STOP_PERMISSION_REQUEST : TERMUX_PERMISSION_REQUEST);
+        if (startDeadline != 0 || accountDeleting || maintenanceRequested || accountChanging) return;
+        if (!stopRequested && "legacy".equals(getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", ""))) {
+            playStep = 0;
+            requestRuntimeUpdate();
             return;
         }
-        String[] arguments = stopRequested ? new String[] {SETUP_PATH, "stop"}
-            : target != null ? new String[] {SETUP_PATH, "relay-only", target}
-            : new String[] {SETUP_PATH, "start"};
-        Intent command = new Intent("com.termux.RUN_COMMAND");
-        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
-        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments);
-        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-        command.putExtra("com.termux.RUN_COMMAND_LABEL", "Infinite Loop");
-        command.putExtra("com.termux.RUN_COMMAND_DESCRIPTION", stopRequested ? "Stops the local server."
-            : target != null ? "Starts the relay for a custom server." : "Starts the local server.");
-        try {
-            if (startForegroundService(command) == null) {
-                reportError("TERMUX_SERVICE", "Termux service not found");
-                return;
-            }
-            startDeadline = SystemClock.elapsedRealtime() + START_TIMEOUT_MS;
-            stopping = stopRequested;
-            if (stopping) stopRelayVpn();
-            lastTimedOut = false;
-            record(stopping ? "Server stop requested" : "Server start requested");
-            refreshServerButton();
-            checkServices();
-        } catch (SecurityException exception) {
-            reportError("TERMUX_PERMISSION", exception.getClass().getSimpleName());
-        } catch (IllegalStateException exception) {
-            reportError("TERMUX_START_BLOCKED", exception.getClass().getSimpleName());
+        if (!stopRequested && customServer() && customAddress() == null) {
+            errorText = getString(R.string.public_address_invalid);
+            render();
+            return;
         }
+        boolean replace = !stopRequested && onlineServices > 0 && !servicesReady();
+        dispatchStack(stopRequested || replace, replace);
+    }
+
+    private void dispatchStack(boolean stopRequested, boolean restart) {
+        if (!termuxReadyForCommand()) return;
+        if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {TERMUX_RUN_PERMISSION},
+                stopRequested && !restart ? TERMUX_STOP_PERMISSION_REQUEST : TERMUX_PERMISSION_REQUEST);
+            return;
+        }
+        String target = customAddress();
+        if (!stopRequested && customServer() && target == null) {
+            errorText = getString(R.string.public_address_invalid);
+            playStep = 0;
+            render();
+            return;
+        }
+        String[] args = stopRequested ? new String[] {"stop"}
+            : customServer() ? new String[] {"relay-only", target}
+            : new String[] {"start"};
+        if (!runSetupCommand(args, null)) {
+            reportError("TERMUX_SERVICE", "Termux service not found");
+            return;
+        }
+        restartStackAfterStop = restart;
+        startDeadline = SystemClock.elapsedRealtime() + START_TIMEOUT_MS;
+        stopping = stopRequested;
+        if (stopping) stopRelayVpn();
+        lastTimedOut = false;
+        record(stopping ? "Server stop requested" : "Server start requested");
+        refreshServerButton();
+        checkServices();
     }
 
     private void requestRuntimeUpdate() {
-        if (updatePhase != 0 || startDeadline != 0 || unBusy != 0) return;
+        if (updatePhase != Phase.IDLE || startDeadline != 0 || unBusy != 0 || maintenanceRequested || accountChanging) return;
         if (!termuxReadyForCommand()) return;
         if (checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {TERMUX_RUN_PERMISSION}, TERMUX_UPDATE_PERMISSION_REQUEST);
@@ -1766,7 +1878,7 @@ public final class MainActivity extends Activity {
             startActivityForResult(choose, PROGRESS_FOLDER_REQUEST);
             return;
         }
-        updatePhase = 1;
+        updatePhase = Phase.CHECKING_SERVICES;
         installPhase = -1;
         updateFraction = -1f;
         updateStage = -1;
@@ -1782,50 +1894,43 @@ public final class MainActivity extends Activity {
         String tag = UpdateChecker.TAG_PREFIX + currentVersion();
         String[] arguments;
         try (InputStream script = getAssets().open("update-runtime.sh")) {
-            if (!UpdateChecker.validRepository(repository) || UpdateChecker.versionOfTag(tag) == null) {
-                throw new IOException("Invalid update source");
-            }
-            java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            for (int count; (count = script.read(buffer)) > 0; ) text.write(buffer, 0, count);
-            arguments = ModSelection.runtimeUpdateArguments(new String(text.toByteArray(), StandardCharsets.UTF_8), repository, tag);
+            arguments = runtimeUpdate.prepare(script, repository, tag);
         } catch (IOException exception) {
-            updatePhase = 3;
+            updatePhase = Phase.INSTALLING;
             finishRuntimeUpdate(false, exception.getMessage());
             return;
         }
-        updatePhase = 3;
+        updatePhase = Phase.INSTALLING;
         startDeadline = 0;
         updateDetail = getString(R.string.updating_runtime_to, currentVersion());
         updateStartedAt = SystemClock.elapsedRealtime();
+        updateStatusProbeAt = 0;
         ui.removeCallbacks(updateProgressPoll);
         ui.postDelayed(updateProgressPoll, 2000);
         refreshServerButton();
-        Intent command = new Intent("com.termux.RUN_COMMAND");
-        command.setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService");
-        command.putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash");
-        command.putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arguments);
-        command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
-        Intent result = new Intent();
-        result.setAction("jp.cradle.link.UPDATE_RESULT");
-        PendingIntent pending = TermuxResultReceiver.pending(this, result);
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pending);
-        try {
-            if (startForegroundService(command) == null) finishRuntimeUpdate(false, "Termux service not found");
-        } catch (SecurityException | IllegalStateException exception) {
-            finishRuntimeUpdate(false, exception.toString());
-        }
+        if (!runTermuxCommand(arguments, new Intent(UPDATE_ACTION)))
+            finishRuntimeUpdate(false, "Termux service not found");
+    }
+
+    private void queryUpdateStatus() {
+        String operation = runtimeUpdate.operation();
+        if (!operation.isEmpty()) runTermuxCommand(runtimeUpdate.statusCommand(),
+            new Intent(UPDATE_STATUS_ACTION).putExtra("operation", operation));
     }
 
     private void finishRuntimeUpdate(boolean success, String detail) {
         boolean wasWizard = fullScreenWizard;
-        updatePhase = 0;
+        updatePhase = Phase.IDLE;
+        runtimeUpdate.finish();
+        TermuxResultReceiver.clear(this, UPDATE_ACTION);
+        TermuxResultReceiver.clear(this, UPDATE_STATUS_ACTION);
         startDeadline = 0;
         ui.removeCallbacks(updateProgressPoll);
         SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
         if (success) {
             setup.edit().putBoolean("termuxReady", true).putBoolean("runtimeInstalled", true)
                 .putString("runtimeVersion", currentVersion()).apply();
+            termuxStatusReady = runtimeStatusInstalled = true;
             setupFailed = false;
             setupFinished = wasWizard;
             errorText = null;
@@ -1835,10 +1940,8 @@ public final class MainActivity extends Activity {
             if (!setup.getBoolean("termuxReady", false)) setup.edit().putBoolean("bootstrapOpened", false).apply();
             setupFailed = wasWizard;
         }
-        if (!success) {
-            reportError("UPDATE_FAILED", detail + " · Export Logs");
-            checkTermuxStatus();
-        }
+        if (!success) reportError("UPDATE_FAILED", detail + " · Export Logs");
+        checkTermuxStatus();
         refreshServerButton();
         if (ModSelection.restartAfterRuntimeUpdate(success)) runTermuxStack(false);
         else if (success) checkServices();
@@ -1852,7 +1955,7 @@ public final class MainActivity extends Activity {
                 reportError("MOD_SERVER", "Start Server and Relay before applying MODs");
                 return;
             }
-            if (!GameProxyVpnService.isConnected()) {
+            if (!GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
                 modWaitingRelay = selection;
                 prepareVpn();
                 return;
@@ -1969,7 +2072,7 @@ public final class MainActivity extends Activity {
     }
 
     private void deleteServerData() {
-        if (updatePhase != 0 || unBusy != 0) return;
+        if (updatePhase != Phase.IDLE || unBusy != 0) return;
         errorText = null;
         String script = "command -v flock >/dev/null || pkg install -y util-linux || exit $?; "
             + "mkdir -p -- \"$HOME/.cache\" && exec 8>\"$HOME/.cache/infinite-loop-runtime.lock\" || exit $?; "
@@ -2016,23 +2119,59 @@ public final class MainActivity extends Activity {
 
     void handleTermuxResult(Intent intent) {
         if (intent == null) return;
+        if (RUNTIME_STATE_ACTION.equals(intent.getAction())) {
+            Bundle result = intent.getBundleExtra("result");
+            if (result != null && result.getInt("exitCode", -1) == 0)
+                runtimeState = RuntimeState.read(result.getString("stdout", ""));
+            if (serviceUp[0] && !accountChanging && (runtimeState.mode == RuntimeState.Mode.RECOVERY
+                || maintenanceRequested && runtimeState.mode == RuntimeState.Mode.MAINTENANCE))
+                runAccountMaintenance();
+            return;
+        }
+        if (ACCOUNT_CREATE_ACTION.equals(intent.getAction())) {
+            finishAccountCreate();
+            Bundle result = intent.getBundleExtra("result");
+            int code = result == null ? -1 : result.getInt("exitCode", -1);
+            if (code == 0 && runtimeState.databasePassword != null) selectPlayer(intent.getStringExtra("username"), true);
+            else if (code == 0) {
+                notice = getString(R.string.account_created_select);
+                playerSynced = false;
+                checkServices();
+                render();
+            }
+            else if (code == 3) Toast.makeText(this, R.string.account_name_taken, Toast.LENGTH_SHORT).show();
+            else reportError("ACCOUNT_ADD", "Account could not be created");
+            return;
+        }
         if (STATUS_ACTION.equals(intent.getAction())) {
             Bundle result = intent.getBundleExtra("result");
             boolean success = result != null && result.getInt("exitCode", -1) == 0
                 && result.getInt("err", Activity.RESULT_OK) == Activity.RESULT_OK;
             String output = success ? result.getString("stdout", "").trim() : "";
-            termuxStatusReady = success && ("ready".equals(output) || "missing".equals(output));
-            runtimeStatusInstalled = termuxStatusReady && "ready".equals(output);
-            if (termuxStatusReady) {
+            try {
+                org.json.JSONObject status = new org.json.JSONObject(output);
+                termuxStatusReady = true;
+                runtimeStatusInstalled = status.getBoolean("installed");
                 SharedPreferences.Editor setup = getSharedPreferences("setup", MODE_PRIVATE).edit();
                 setup.putBoolean("termuxReady", true).putBoolean("runtimeInstalled", runtimeStatusInstalled);
-                if (!runtimeStatusInstalled) setup.remove("runtimeVersion");
+                String version = status.optString("version");
+                if (runtimeStatusInstalled && !version.isEmpty())
+                    setup.putString("runtimeVersion", version);
+                else if (!runtimeStatusInstalled) setup.remove("runtimeVersion");
                 setup.apply();
-            }
+            } catch (org.json.JSONException ignored) { }
             refreshWizard();
             return;
         }
-        if ("jp.cradle.link.UPDATE_RESULT".equals(intent.getAction())) {
+        if (UPDATE_STATUS_ACTION.equals(intent.getAction())) {
+            if (updatePhase != Phase.INSTALLING || !runtimeUpdate.operation().equals(intent.getStringExtra("operation"))) return;
+            Bundle result = intent.getBundleExtra("result");
+            String status = result == null ? "" : result.getString("stdout", "").trim();
+            if (!status.isEmpty()) finishRuntimeUpdate(status.equals("0"),
+                status.equals("interrupted") ? "Runtime update interrupted" : "Runtime update exit " + status);
+            return;
+        }
+        if (UPDATE_ACTION.equals(intent.getAction()) && updatePhase == Phase.INSTALLING) {
             intent.setAction(null);
             Bundle result = intent.getBundleExtra("result");
             boolean success = result != null && result.getInt("exitCode", -1) == 0
@@ -2433,6 +2572,7 @@ public final class MainActivity extends Activity {
         visible = true;
         foreground = true;
         TermuxResultReceiver.attach(this);
+        restoreAccountCreation();
         checkTermuxStatus();
         InstallResultReceiver.resumePending(this);
         refreshVpnButton();
@@ -2457,8 +2597,11 @@ public final class MainActivity extends Activity {
         outState.putInt("region", selectedRegionIndex);
         outState.putLong("startDeadline", startDeadline);
         outState.putBoolean("stopping", stopping);
-        outState.putInt("updatePhase", updatePhase);
-        if (updatePhase == 3) outState.putLong("updateElapsed", SystemClock.elapsedRealtime() - updateStartedAt);
+        outState.putBoolean("restartStackAfterStop", restartStackAfterStop);
+        outState.putBoolean("maintenanceRequested", maintenanceRequested);
+        outState.putString("maintenanceDelete", maintenanceDelete);
+        outState.putLong("maintenanceDeadline", maintenanceDeadline);
+        outState.putInt("updatePhase", updatePhase.ordinal());
         outState.putInt("screen", screen.ordinal());
         int[] stack = new int[backStack.size()];
         int position = 0;

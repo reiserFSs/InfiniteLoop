@@ -73,12 +73,12 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
             (self.release / "SHA256SUMS").write_bytes(
                 f"{'f' * 64}  Infinite-Loop.apk{newline}{digest.upper()}  {ARCHIVE}{newline}".encode("utf-8"))
 
-    def run_script(self, repo=REPO, tag=TAG, **extra):
+    def run_script(self, repo=REPO, tag=TAG, operation="", **extra):
         environment = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(self.home),
                            FAKE_RELEASE=str(self.release), FAKE_LOG=str(self.root / "curl.log"),
                            FAKE_REPAIRED=str(self.root / "repaired"), **extra)
         # BASH_FOR_TESTS: on Windows a plain "bash" can be the WSL launcher; point it at Git Bash.
-        return subprocess.run([os.environ.get("BASH_FOR_TESTS", "bash"), "-c", SCRIPT.read_text(encoding="utf-8"), "update-runtime", repo, tag],
+        return subprocess.run([os.environ.get("BASH_FOR_TESTS", "bash"), "-c", SCRIPT.read_text(encoding="utf-8"), "update-runtime", repo, tag, operation],
                               capture_output=True, text=True, env=environment, timeout=30)
 
     def urls(self):
@@ -96,6 +96,17 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         self.assertTrue(ran[1].endswith("/package/server-arm64.tar.gz"))
         self.assertIn("/infinite-loop-update.", ran[1].replace("\\", "/"))
         self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-update.*")))
+
+    def test_exit_status_survives_a_missing_launcher_callback(self):
+        operation = "e46e96b5-2f0a-4c1a-b2d6-50f73e172414"
+        self.publish(sums_hash="0" * 64)
+        result = self.run_script(operation=operation)
+        self.assertNotEqual(0, result.returncode)
+        status = self.home / ".cache" / "infinite-loop-updates" / operation
+        phase, seconds, code = status.read_text(encoding="utf-8").split()
+        self.assertEqual("finished", phase)
+        self.assertGreater(int(seconds), 0)
+        self.assertEqual(result.returncode, int(code))
 
     def test_busy_runtime_does_not_start_a_download(self):
         self.publish()

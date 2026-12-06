@@ -127,7 +127,7 @@
     <string name="custom_server">自定义服务器</string>
     <string name="custom_server_note">开启后，所选地区的登录将指向下方地址，只启动中继，不启动本地游戏服务器。默认关闭。</string>
     <string name="public_address_hint">http://host:port</string>
-    <string name="public_address_invalid">请按 http://host:port 的格式输入地址。</string>
+    <string name="public_address_invalid">请输入 https://host:port 或 http://[IPv6]:port 格式的地址。</string>
     <string name="region">区域</string>
     <string name="player">玩家</string>
     <string name="account_add">添加账号</string>
@@ -137,7 +137,7 @@
     <string name="account_invalid_name">请输入不含制表符或换行的名称。</string>
     <string name="account_delete_title">删除账号</string>
     <string name="account_delete_body">将删除“%1$s”及其游戏数据，此操作无法撤销。</string>
-    <string name="account_needs_server">启动服务器后即可添加或删除账号。</string>
+    <string name="account_needs_server">请启动本地服务器以添加账号。</string>
     <string name="err_account_add">无法添加账号。数据库没有响应。</string>
     <string name="account_name_taken">该名称已被使用。</string>
     <string name="err_account_delete">无法删除账号。数据库没有响应。</string>
@@ -220,4 +220,14 @@
     <string name="upd_seg_download">下载</string>
     <string name="upd_seg_unpack">解压</string>
     <string name="upd_seg_install">安装</string>
+    <string name="install_conflict">APK 与已安装的软件包冲突，安装失败。签名密钥可能不同。</string>
+    <string name="install_incompatible">此 APK 与设备不兼容，安装失败。</string>
+    <string name="update_unchecked">尚未检查更新</string>
+    <string name="update_check_failed">检查更新失败</string>
+    <string name="update_last_success">上次成功检查：%1$s</string>
+    <string name="progress_done">已完成</string>
+    <string name="progress_active">进行中</string>
+    <string name="progress_failed">失败</string>
+    <string name="progress_waiting">等待中</string>
+    <string name="account_created_select">账号已创建，请从账号列表中选择。</string>
 </resources>

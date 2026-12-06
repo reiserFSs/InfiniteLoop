@@ -14,12 +14,14 @@ really in DIR, then runs `verify`. The lock therefore always matches what is bun
 """
 import argparse
 import hashlib
+import json
 import os
 import platform
 import re
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 PYTHON = "3.12"
@@ -96,23 +98,52 @@ def platform_flags():
     return flags + TARGET
 
 
+def published_files(name, version):
+    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=40) as reply:
+        info = json.load(reply)
+    return {item["filename"]: item for item in info["urls"] if not item["yanked"]}
+
+
 def fetch(name, version, destination):
-    """Gets one wheel into destination; builds it from source when PyPI has no wheel for the target."""
+    """Check the PyPI release's published SHA-256 before using a wheel or building a source archive."""
     spec = f"{name}=={version}"
-    with tempfile.TemporaryDirectory() as scratch:
-        result = pip("download", "--no-deps", "--only-binary=:all:", *platform_flags(), "-d", scratch, spec, check=False)
-        if result.returncode != 0:
-            pip("wheel", "--no-deps", "--no-binary", ":all:", "-w", scratch, spec)
-            for built in Path(scratch).glob("*.whl"):
-                if not built.name.endswith("-none-any.whl") and not is_target_host():
-                    raise WheelhouseError(
-                        f"{spec} has no wheel for Linux ARM64 / Python {PYTHON} and building it here would not give "
-                        "one. Build the wheelhouse on the ARM64 runner (see android-release.yml).")
-        produced = list(Path(scratch).glob("*.whl"))
+    files = published_files(name, version)
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        lock = scratch / "download.lock"
+        hashes = " ".join(f"--hash=sha256:{item['digests']['sha256']}" for item in files.values()
+                          if item["packagetype"] == "bdist_wheel")
+        lock.write_text(f"{spec} {hashes}\n", encoding="utf-8")
+        wheel_dir = scratch / "wheels"
+        wheel_dir.mkdir()
+        result = pip("download", "--no-deps", "--only-binary=:all:", "--require-hashes", *platform_flags(),
+                     "-d", str(wheel_dir), "-r", str(lock), check=False) if hashes else None
+        if result is None or result.returncode:
+            if result is not None and "No matching distribution found" not in result.stderr:
+                raise WheelhouseError(result.stderr.strip())
+            sources = [item for item in files.values() if item["packagetype"] == "sdist"]
+            if len(sources) != 1:
+                raise WheelhouseError(f"{spec}: expected one published source archive")
+            source = sources[0]
+            archive = scratch / source["filename"]
+            with urllib.request.urlopen(source["url"], timeout=60) as reply:
+                archive.write_bytes(reply.read())
+            if sha256(archive) != source["digests"]["sha256"]:
+                raise WheelhouseError(f"{archive.name} does not match the published hash")
+            pip("wheel", "--no-deps", "-w", str(wheel_dir), str(archive))
+        produced = list(wheel_dir.glob("*.whl"))
         if len(produced) != 1:
             raise WheelhouseError(f"{spec}: expected one wheel, got {[p.name for p in produced]}")
-        target = Path(destination) / produced[0].name
-        target.write_bytes(produced[0].read_bytes())
+        wheel = produced[0]
+        if result is None or result.returncode:
+            if not wheel.name.endswith("-none-any.whl") and not is_target_host():
+                raise WheelhouseError(f"{spec}: a native Linux ARM64/Python {PYTHON} build is needed")
+        else:
+            entry = files.get(wheel.name)
+            if entry is None or sha256(wheel) != entry["digests"]["sha256"]:
+                raise WheelhouseError(f"{wheel.name} does not match the published hash")
+        target = Path(destination) / wheel.name
+        target.write_bytes(wheel.read_bytes())
         return target
 
 
@@ -205,9 +236,10 @@ def check_closure(wheels):
 def verify(wheels, lock):
     """The lock must be satisfiable from the wheels alone: no network, hashes match, tags fit the target, deps present."""
     check_closure(wheels)
-    pip("install", "--dry-run", "--ignore-installed", "--no-deps", "--no-index", "--find-links", str(wheels),
-        "--require-hashes", "--only-binary=:all:", "--target", tempfile.mkdtemp(prefix="wheelhouse-check-"),
-        *platform_flags(), "-r", str(lock))
+    with tempfile.TemporaryDirectory(prefix="wheelhouse-check-") as target:
+        pip("install", "--dry-run", "--ignore-installed", "--no-deps", "--no-index", "--find-links", str(wheels),
+            "--require-hashes", "--only-binary=:all:", "--target", target,
+            *platform_flags(), "-r", str(lock))
 
 
 def native(wheels, lock):
@@ -241,7 +273,7 @@ def main(argv=None):
             verify(args.wheels, args.lock)
         else:
             native(args.wheels, args.lock)
-    except WheelhouseError as error:
+    except (WheelhouseError, OSError) as error:
         print(f"wheelhouse: {error}", file=sys.stderr)
         return 1
     return 0

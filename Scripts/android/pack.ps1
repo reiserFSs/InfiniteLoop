@@ -41,15 +41,17 @@ if (Get-ChildItem -LiteralPath $publish -Recurse -Force -File | Where-Object {
 }) { throw "Unexpected runtime material in $publish" }
 Invoke-Checked tar @('-czf', (Join-Path $package 'server-arm64.tar.gz'), '-C', $publish, '.')
 
-# The phone installs nothing from the network: the Python wheels and the Ubuntu packages the guest needs are bundled here.
-# They are generated for every release (never committed), and the release fails when either set is incomplete.
+# The ARM64 workflow prepares and tests the complete offline dependency set before signing.
 $python = if ($env:ASCNET_PYTHON) { $env:ASCNET_PYTHON } elseif (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
 $runtimeSource = Join-Path $PSScriptRoot 'runtime'
-$unitypyWheel = Join-Path $runtimeSource 'wheels/unitypy-1.25.2-cp312-cp312-linux_aarch64.whl'
-if (-not (Test-Path -LiteralPath $unitypyWheel -PathType Leaf)) { throw 'Missing the UnityPy wheel: build it first (see .github/workflows/android-release.yml).' }
-Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'build', '--pins', (Join-Path $runtimeSource 'requirements.txt'),
-    '--wheels', (Join-Path $runtimeSource 'wheels'), '--lock', (Join-Path $runtimeSource 'requirements.lock'))
-Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'build', '--out', (Join-Path $runtimeSource 'debs'))
+$dependencyLock = Join-Path $runtimeSource 'requirements.lock'
+$debs = Join-Path $runtimeSource 'debs'
+if (-not (Test-Path -LiteralPath $dependencyLock -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $debs 'MANIFEST.json') -PathType Leaf)) {
+    throw 'Offline runtime dependencies are missing. Prepare the ARM64 runtime first (see .github/workflows/android-release.yml).'
+}
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'wheelhouse.py'), 'verify', '--wheels', (Join-Path $runtimeSource 'wheels'),
+    '--lock', $dependencyLock)
+Invoke-Checked $python @((Join-Path $PSScriptRoot 'debbundle.py'), 'check', '--out', $debs)
 
 $launcher = Join-Path $PSScriptRoot 'launcher'
 Invoke-Checked (Join-Path $PSScriptRoot 'gradle.ps1') @('-p', $launcher, ':app:assembleRelease', '--console=plain', '--no-daemon')
@@ -60,6 +62,9 @@ if (-not $signer) { throw 'Android SDK apksigner not found.' }
 Invoke-Checked $signer @('verify', '--verbose', (Join-Path $package 'Infinite-Loop.apk'))
 $setup = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup.sh')).Replace("`r`n", "`n")
 [IO.File]::WriteAllText((Join-Path $package 'setup.sh'), $setup, [Text.UTF8Encoding]::new($false))
+$appConfig = Get-Content -LiteralPath (Join-Path $launcher 'app/build.gradle.kts') -Raw
+if ($appConfig -notmatch '(?m)^\s*versionName = "([0-9.]+)"') { throw 'Cannot determine the Android runtime version.' }
+[IO.File]::WriteAllText((Join-Path $package 'runtime-version.txt'), $Matches[1] + "`n", [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $package
 Copy-Runtime (Join-Path $PSScriptRoot 'runtime') (Join-Path $package 'runtime')
 

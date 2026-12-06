@@ -136,7 +136,7 @@
     <string name="custom_server">Custom server</string>
     <string name="custom_server_note">When on, the selected region’s login points to the address below and only the relay starts. The local game server does not start. Off by default.</string>
     <string name="public_address_hint">http://host:port</string>
-    <string name="public_address_invalid">Enter the address as http://host:port.</string>
+    <string name="public_address_invalid">Enter an address such as https://host:port or http://[IPv6]:port.</string>
     <string name="region">Region</string>
     <string name="player">Player</string>
     <string name="account_add">Add account</string>
@@ -146,7 +146,7 @@
     <string name="account_invalid_name">Enter a name with no tabs or line breaks.</string>
     <string name="account_delete_title">Delete account</string>
     <string name="account_delete_body">Delete \"%1$s\" and its game data? This cannot be undone.</string>
-    <string name="account_needs_server">Start the server to add or delete accounts.</string>
+    <string name="account_needs_server">Start the local server to add an account.</string>
     <string name="err_account_add">The account could not be added. The database is not responding.</string>
     <string name="account_name_taken">That name is already taken.</string>
     <string name="err_account_delete">The account could not be deleted. The database is not responding.</string>
@@ -229,4 +229,5 @@
     <string name="upd_seg_download">Download</string>
     <string name="upd_seg_unpack">Unpack</string>
     <string name="upd_seg_install">Install</string>
+    <string name="account_created_select">Account created. Select it from the account list.</string>
 </resources>

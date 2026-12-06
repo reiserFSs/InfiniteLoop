@@ -5,21 +5,43 @@ set -Eeuo pipefail
 # (runtime/, Mods/, pgr_*.py), which is why the whole archive is fetched rather than single files.
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-repo=${1:-} tag=${2:-}
+repo=${1:-} tag=${2:-} operation=${3:-}
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $repo != *..* && $repo != ./* && $repo != */. ]] || die 'Invalid update repository.'
 [[ $tag =~ ^android-v[0-9]{1,6}(\.[0-9]{1,6}){0,3}$ ]] || die 'Invalid update release.'
+[[ -z $operation || $operation =~ ^[0-9a-f-]{36}$ ]] || die 'Invalid update operation.'
 command -v curl >/dev/null || die 'curl is required.'
 command -v flock >/dev/null || pkg install -y util-linux
 command -v timeout >/dev/null || pkg install -y coreutils
 cache=${HOME:?}/.cache
-mkdir -p "$cache"
+operations=$cache/infinite-loop-updates
+mkdir -p "$operations"
 exec 8>"$cache/infinite-loop-runtime.lock"
 flock -w 10 8 || die 'Another runtime operation is active.'
-# The launcher reads this file to show the update's progress; it is removed when the update ends.
 progress=/sdcard/Download/InfiniteLoop/update-progress.txt
+work=
+journal() {
+    [[ -n $operation ]] || return 0
+    (umask 077; printf '%s %s %s\n' "$1" "$(date +%s)" "${2:--}" > "$operations/$operation.tmp")
+    mv -Tf -- "$operations/$operation.tmp" "$operations/$operation"
+}
+cleanup() {
+    local code=$?
+    journal finished "$code" || true
+    [[ -z $work ]] || rm -rf -- "$work"
+    rm -f -- "$progress" 2>/dev/null || true
+    exit "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+journal running
+find "$operations" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
 work=$(mktemp -d "$cache/infinite-loop-update.XXXXXXXX")
-trap 'rm -rf -- "$work"; rm -f -- "$progress" 2>/dev/null || true' EXIT
-note() { { mkdir -p "${progress%/*}" && printf '%s\n' "$1" > "$progress"; } 2>/dev/null || true; }
+note() {
+    journal running
+    { mkdir -p "${progress%/*}" && printf '%s\n' "$1" > "$progress"; } 2>/dev/null || true
+}
 # A half-upgraded Termux can leave curl unable to start ("CANNOT LINK EXECUTABLE ... libcurl.so"): upgrade its packages once.
 if ! curl --version >/dev/null 2>&1; then
     note 'Repairing Termux packages'
@@ -72,4 +94,4 @@ mkdir "$work/package"
 unzip -q "$work/$archive" -d "$work/package"
 [[ -f $work/package/setup.sh && -f $work/package/server-arm64.tar.gz ]] || die 'Release archive is incomplete.'
 note 'Installing'
-bash "$work/package/setup.sh" install "$work/package/server-arm64.tar.gz"
+timeout -k 15 1050 bash "$work/package/setup.sh" install "$work/package/server-arm64.tar.gz" "${tag#android-v}"
