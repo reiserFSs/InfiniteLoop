@@ -10,6 +10,7 @@ using AscNet.Table.V2.share.fuben.bosssingle;
 using AscNet.Table.V2.share.fuben.bossactivity;
 using AscNet.Table.V2.share.reward;
 using MessagePack;
+using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.Driver;
 using Newtonsoft.Json.Linq;
 
@@ -195,6 +196,19 @@ namespace AscNet.GameServer.Handlers
         public int Code { get; set; }
         public List<RewardGoods> RewardGoodsList { get; set; } = new();
     }
+
+    [MessagePackObject(true)]
+    public class BossActivityPassStoryRequest
+    {
+        public int StoryId { get; set; }
+    }
+
+    [MessagePackObject(true)]
+    public class BossActivityPassStoryResponse
+    {
+        public int Code { get; set; }
+        public List<int> PassStoryIds { get; set; } = new();
+    }
 #pragma warning restore CS8618
     #endregion
 
@@ -294,6 +308,29 @@ namespace AscNet.GameServer.Handlers
             TableReaderV2.Parse<BossChallengeTable>().ToDictionary(row => row.Id));
         private static readonly Lazy<Dictionary<int, BossStarRewardTable>> ActivityBossStarRewards = new(() =>
             TableReaderV2.Parse<BossStarRewardTable>().ToDictionary(row => row.Id));
+        private static readonly Lazy<Dictionary<int, BossActivityStoryTable>> ActivityBossStories = new(() =>
+            TableReaderV2.Parse<BossActivityStoryTable>().ToDictionary(row => row.Id));
+        private static readonly IMongoCollection<BossActivityStoryRecord> ActivityBossStoryCollection =
+            Common.Common.db.GetCollection<BossActivityStoryRecord>("boss_activity_stories");
+
+        [BsonIgnoreExtraElements]
+        private sealed class BossActivityStoryRecord
+        {
+            [BsonId]
+            public string Id { get; set; } = string.Empty;
+
+            [BsonElement("uid")]
+            public long Uid { get; set; }
+
+            [BsonElement("activity_id")]
+            public int ActivityId { get; set; }
+
+            [BsonElement("section_id")]
+            public int SectionId { get; set; }
+
+            [BsonElement("pass_story_ids")]
+            public List<int> PassStoryIds { get; set; } = new();
+        }
 
         [RequestPacketHandler("BossSingleRankInfoRequest")]
         public static void BossSingleRankInfoRequestHandler(Session session, Packet.Request packet)
@@ -582,6 +619,68 @@ namespace AscNet.GameServer.Handlers
                 Code = 0,
                 RewardGoodsList = application.RewardGoods
             }, packet.Id);
+        }
+
+        [RequestPacketHandler("BossActivityPassStoryRequest")]
+        public static void BossActivityPassStoryRequestHandler(Session session, Packet.Request packet)
+        {
+            BossActivityPassStoryRequest request = packet.Deserialize<BossActivityPassStoryRequest>();
+            NotifyBossActivityData? data = BuildActivityLoginData(session);
+            if (data is null
+                || !ActivityBossStories.Value.TryGetValue(request.StoryId, out BossActivityStoryTable? story))
+            {
+                session.SendResponse(new BossActivityPassStoryResponse { Code = 1 }, packet.Id);
+                return;
+            }
+
+            if (story.Type != 1 && story.PreStageId is > 0
+                && (!session.stage.Stages.TryGetValue(story.PreStageId.Value, out StageDatum? preStage) || !preStage.Passed))
+            {
+                session.SendResponse(new BossActivityPassStoryResponse { Code = 1 }, packet.Id);
+                return;
+            }
+
+            List<int> passedStoryIds = RecordPassedActivityStory(session.player.PlayerData.Id, data.ActivityId, data.SectionId, request.StoryId);
+            session.SendResponse(new BossActivityPassStoryResponse
+            {
+                Code = 0,
+                PassStoryIds = passedStoryIds
+            }, packet.Id);
+        }
+
+        private static string ActivityStoryRecordKey(long uid, int activityId, int sectionId) =>
+            $"{uid}:{activityId}:{sectionId}";
+
+        private static List<int> GetPassedActivityStoryIds(long uid, int activityId, int sectionId)
+        {
+            string id = ActivityStoryRecordKey(uid, activityId, sectionId);
+            BossActivityStoryRecord? record = ActivityBossStoryCollection.Find(row => row.Id == id).FirstOrDefault();
+            return record?.PassStoryIds?.OrderBy(storyId => storyId).ToList() ?? new List<int>();
+        }
+
+        private static List<int> RecordPassedActivityStory(long uid, int activityId, int sectionId, int storyId)
+        {
+            string id = ActivityStoryRecordKey(uid, activityId, sectionId);
+            BossActivityStoryRecord record = ActivityBossStoryCollection.Find(row => row.Id == id).FirstOrDefault()
+                ?? new BossActivityStoryRecord
+                {
+                    Id = id,
+                    Uid = uid,
+                    ActivityId = activityId,
+                    SectionId = sectionId,
+                    PassStoryIds = new List<int>()
+                };
+            record.PassStoryIds ??= new List<int>();
+            if (!record.PassStoryIds.Contains(storyId))
+            {
+                record.PassStoryIds.Add(storyId);
+                record.PassStoryIds.Sort();
+                ActivityBossStoryCollection.ReplaceOne(
+                    Builders<BossActivityStoryRecord>.Filter.Eq(row => row.Id, id),
+                    record,
+                    new ReplaceOptions { IsUpsert = true });
+            }
+            return record.PassStoryIds.ToList();
         }
 
         private static string ActivityRewardClaimKey(Session session, int activityId, int sectionId, int rewardId) =>
@@ -1370,6 +1469,7 @@ namespace AscNet.GameServer.Handlers
                 ActivityId = activity.Id,
                 SectionId = section.Id,
                 Schedule = schedule,
+                PassStoryIds = GetPassedActivityStoryIds(session.player.PlayerData.Id, activity.Id, section.Id),
                 StarRewardIds = section.StarRewardId
                     .Where(id => id > 0 && IsActivityRewardClaimed(session, activity.Id, section.Id, id))
                     .Select(id => (dynamic)id).ToList(),

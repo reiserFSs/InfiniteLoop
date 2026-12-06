@@ -1550,6 +1550,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--sdk-core-rpc-only"))
+                {
+                    ValidateSdkAndCoreRpcCompatibility();
+                    return;
+                }
+
                 Step("ValidateFreeNotice", () => ValidateFreeNotice());
                 Step("ValidateCerberusGameCompatibility", () => ValidateCerberusGameCompatibility());
                 Step("ValidateProfileCompatibility", () => ValidateProfileCompatibility());
@@ -1755,6 +1761,7 @@ namespace AscNet.Test
                 Step("ValidateCnSdkConfiguration", () => ValidateCnSdkConfiguration().GetAwaiter().GetResult());
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
                 Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
+                Step("ValidateSdkAndCoreRpcCompatibility", () => ValidateSdkAndCoreRpcCompatibility());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }

@@ -8,9 +8,26 @@ using AscNet.Common.Util;
 using AscNet.Table.V2.share.config;
 using AscNet.Table.V2.share.guild.boss;
 using AscNet.Table.V2.share.reward;
+using MessagePack;
 using System.Globalization;
 
 namespace AscNet.GameServer.Handlers;
+
+[MessagePackObject(true)]
+public sealed class GuildBossTestDamageRequest
+{
+    public long ActivityId { get; set; }
+    public int StageId { get; set; }
+    public long Score { get; set; }
+    public List<int>? CardIds { get; set; }
+}
+
+[MessagePackObject(true)]
+public sealed class GuildBossTestDamageResponse : GuildResponse
+{
+    public long SubHp { get; set; }
+    public int Contribute { get; set; }
+}
 
 internal static partial class GuildBossModule
 {
@@ -309,15 +326,37 @@ internal static partial class GuildBossModule
         Require(attempt.StageId == q.StageId, 20063303);
         Require(attempt.Settled && attempt.Won, 20063304);
         Require(!attempt.Uploaded, 20063309);
-        GuildBossStageState stage = Stage(m, q.StageId);
+        List<int> cardIds = attempt.CardIds.Zip(attempt.RobotIds, (card, robot) => robot > 0 ? robot : card).ToList();
+        (long subHp, int contribute) = ApplyStageDamage(session, m, q.StageId, attempt.Result.TotalScore, cardIds, attempt.CharacterHeadInfoList);
+        attempt.Uploaded = true;
+        attempt.SubHp = r.SubHp = subHp;
+        attempt.Contribute = r.Contribute = contribute;
+    }, 20063302);
+
+    [RequestPacketHandler("GuildBossTestDamageRequest")]
+    public static void TestDamage(Session session, Packet.Request packet) => Handle<GuildBossTestDamageRequest, GuildBossTestDamageResponse>(session, packet, (m, q, r) =>
+    {
+        Require(q.ActivityId == m.Guild.Boss.Period, 20063307);
+        Require(q.Score > 0, 20063311);
+        List<int> cardIds = q.CardIds?.Where(id => id > 0).ToList() ?? [];
+        (long subHp, int contribute) = ApplyStageDamage(session, m, q.StageId, q.Score, cardIds, []);
+        r.SubHp = subHp;
+        r.Contribute = contribute;
+    }, 20063302);
+
+    private static (long SubHp, int Contribute) ApplyStageDamage(Session session, GuildMutation m, int stageId, long score,
+        List<int> cardIds, List<CharacterHeadInfo> headInfoList)
+    {
+        GuildBossState b = m.Guild.Boss;
+        GuildBossStageState stage = Stage(m, stageId);
         GuildBossParticipantState p = Participant(m);
-        Require(!p.Stages.Any(own => own.StageId != q.StageId && Stage(m, own.StageId).Type == stage.Type), 20063309);
-        GuildBossPlayerStageState? own = p.Stages.SingleOrDefault(row => row.StageId == q.StageId);
+        Require(!p.Stages.Any(own => own.StageId != stageId && Stage(m, own.StageId).Type == stage.Type), 20063309);
+        GuildBossPlayerStageState? own = p.Stages.SingleOrDefault(row => row.StageId == stageId);
         Require((own?.UploadCount ?? 0) < ConfigInt("GuildBossStageUploadCount"), 20063305);
-        Require(attempt.Result.TotalScore > (own?.Score ?? 0), 20063311);
+        Require(score > (own?.Score ?? 0), 20063311);
         bool first = own is null;
-        if (own is null) p.Stages.Add(own = new() { StageId = q.StageId, RankEnteredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
-        long delta = checked(attempt.Result.TotalScore - own.Score);
+        if (own is null) p.Stages.Add(own = new() { StageId = stageId, RankEnteredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+        long delta = checked(score - own.Score);
         long oldHp = b.HpLeft;
         b.HpLeft = Math.Max(0, b.HpLeft - delta);
         long effectHp = 0;
@@ -329,8 +368,8 @@ internal static partial class GuildBossModule
             ApplyEffect(b, stage.EffectId, out effectValue);
             effectHp = before - b.HpLeft;
         }
-        own.Score = attempt.Result.TotalScore; own.UploadCount++; own.CardIds = attempt.CardIds.Zip(attempt.RobotIds, (card, robot) => robot > 0 ? robot : card).ToList();
-        own.CharacterHeadInfoList = attempt.CharacterHeadInfoList;
+        own.Score = score; own.UploadCount++; own.CardIds = cardIds;
+        own.CharacterHeadInfoList = headInfoList;
         if (first) m.AddTaskConditionProgress(Uid(m), 35010, 1);
         if (p.RankEnteredAt == 0) p.RankEnteredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (b.RankEnteredAt == 0) b.RankEnteredAt = p.RankEnteredAt;
@@ -340,17 +379,18 @@ internal static partial class GuildBossModule
         b.GuildScoreSumBest = Math.Max(b.GuildScoreSumBest, Score(b));
         int contribute = GuildBossContributionForScoreImprovement(delta);
         if (contribute > 0) GuildModule.AddEconomyGoods(m, Uid(m), 38, contribute);
-        attempt.Uploaded = true; attempt.SubHp = r.SubHp = oldHp - b.HpLeft; attempt.Contribute = r.Contribute = contribute;
+        long subHp = oldHp - b.HpLeft;
         b.Logs.Add(new()
         {
             LogId = b.Logs.Count == 0 ? 1 : checked(b.Logs[^1].LogId + 1), PlayerId = Uid(m), PlayerName = session.player.PlayerData.Name,
-            Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), StageId = q.StageId, SubHp = r.SubHp,
+            Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), StageId = stageId, SubHp = subHp,
             CurEffectCount = stage.CurEffectCount, TotalEffectCount = stage.EffectCount, EffectHp = effectHp, EffectValue = effectValue
         });
         m.Broadcast(new NotifyGuildEvent { Type = 20, Value = checked((uint)b.HpLeft), Value2 = b.BossLevel });
         foreach (GuildBossParticipantState participant in b.Participants.Where(participant => m.Guild.MemberIds.Contains(participant.PlayerId)))
             m.Push(participant.PlayerId, new NotifyGuildEvent { Type = 21 });
-    }, 20063302);
+        return (subHp, contribute);
+    }
 
     private static void ApplyEffect(GuildBossState boss, int id, out int effectValue)
     {
