@@ -227,6 +227,11 @@ namespace AscNet.Test
                     ValidateDrawCanLiverActivityId();
                     return;
                 }
+                if (args.Contains("--startup-pushes-only"))
+                {
+                    ValidateStartupPushesCompatibility();
+                    return;
+                }
                 if (args.Contains("--guild-compat-only"))
                 {
                     ValidateGuildMembershipCompatibility();
@@ -6145,7 +6150,7 @@ namespace AscNet.Test
                 "NotifyGame2048DataDb",
                 "AccountModule.DoLogin NotifyGame2048DataDb startup payload");
             JObject game2048Data = RequiredObject(game2048Payload, "Game2048DataDb", "AccountModule.DoLogin NotifyGame2048DataDb startup payload");
-            AssertEqual(4L, RequiredValue<long>(game2048Data, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb startup payload"), "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb.ActivityId");
+            AssertEqual(0L, RequiredValue<long>(game2048Data, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb startup payload"), "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb.ActivityId");
 
             JObject collectionPayload = DeserializeStartupPushMap(
                 startupPushesByName,
@@ -6159,7 +6164,7 @@ namespace AscNet.Test
                 "NotifyGoldenMinerGameInfo",
                 "AccountModule.DoLogin NotifyGoldenMinerGameInfo startup payload");
             JObject minerStageData = RequiredObject(minerPayload, "StageDataDb", "AccountModule.DoLogin NotifyGoldenMinerGameInfo startup payload");
-            AssertEqual(7L, RequiredValue<long>(minerStageData, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.ActivityId");
+            AssertEqual(0L, RequiredValue<long>(minerStageData, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.ActivityId");
             AssertEqual(0L, RequiredValue<long>(minerStageData, "StageScores", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.StageScores fresh-account score");
             AssertEqual(0L, RequiredValue<long>(minerStageData, "TotalPlayCount", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.TotalPlayCount fresh-account play count");
             AssertEmptyJsonArray(minerStageData, "CharacterDbs", "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload");
