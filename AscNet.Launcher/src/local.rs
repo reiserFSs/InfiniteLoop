@@ -199,6 +199,58 @@ mod summary_tests {
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
     }
+
+    #[test]
+    fn moved_build_state_rebases_owned_paths_and_keeps_external_tools() -> anyhow::Result<()> {
+        use super::{rebase_moved_build, validate_build, LocalBuild, SCHEMA_VERSION};
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("ascnet-rebase-test-{}-{stamp}", std::process::id()));
+        let old_root = base.join("old-local");
+        let new_root = base.join("new-local");
+        let external_dotnet = base.join("system-dotnet").join("dotnet");
+        let rev = "a".repeat(40);
+
+        // Populate only new_root (as if the user moved old_root -> new_root) plus an external system dotnet.
+        std::fs::create_dir_all(external_dotnet.parent().unwrap())?;
+        std::fs::write(&external_dotnet, b"dotnet")?;
+        let new_server = new_root.join("builds").join(&rev).join("server");
+        let new_patch = new_root.join("builds").join(&rev).join("patch");
+        let new_mongod = new_root.join("tools").join("mongodb").join("bin").join("mongod");
+        std::fs::create_dir_all(&new_server)?;
+        std::fs::create_dir_all(&new_patch)?;
+        std::fs::create_dir_all(new_mongod.parent().unwrap())?;
+        std::fs::write(new_server.join("AscNet.dll"), b"dll")?;
+        std::fs::write(&new_mongod, b"mongod")?;
+
+        let moved = LocalBuild {
+            schema_version: SCHEMA_VERSION,
+            revision: rev.clone(),
+            repository: "https://github.com/reiserFSs/InfiniteLoop.git".to_owned(),
+            dotnet: external_dotnet.clone(),
+            mongod: old_root.join("tools").join("mongodb").join("bin").join("mongod"),
+            server_directory: old_root.join("builds").join(&rev).join("server"),
+            resource_directory: old_root.join("builds").join(&rev).join("server"),
+            patch_directory: old_root.join("builds").join(&rev).join("patch"),
+            sdk_port: 8080,
+            game_port: 2333,
+            mongo_port: 27017,
+        };
+
+        assert!(validate_build(&new_root, &moved).is_err());
+        let rebased = rebase_moved_build(&new_root, &moved).expect("rebased build");
+        validate_build(&new_root, &rebased)?;
+        assert_eq!(rebased.dotnet, external_dotnet);
+        assert_eq!(rebased.mongod, new_mongod);
+        assert_eq!(rebased.server_directory, new_server);
+        assert_eq!(rebased.resource_directory, new_server);
+        assert_eq!(rebased.patch_directory, new_patch);
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -318,6 +370,35 @@ fn log_path() -> Result<PathBuf> {
     Ok(env::current_exe()?.parent().context("launcher executable has no parent directory")?.join("launcher.log"))
 }
 
+/// If the player manually moved their `local` folder to another drive/path, `build-state.json`
+/// still holds absolute paths rooted at the old folder. Rebase paths beneath `<old>/builds/..`
+/// onto `new_root` (leaving system tools outside `<old>` untouched) when every target exists.
+fn rebase_moved_build(new_root: &Path, build: &LocalBuild) -> Option<LocalBuild> {
+    let builds_dir = build.server_directory.parent()?.parent()?;
+    if builds_dir.file_name() != Some(std::ffi::OsStr::new("builds")) {
+        return None;
+    }
+    let old_root = builds_dir.parent()?;
+    if old_root == new_root {
+        return None;
+    }
+    let rebase = |path: &Path| -> PathBuf {
+        path.strip_prefix(old_root)
+            .map(|rel| new_root.join(rel))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let candidate = LocalBuild {
+        dotnet: rebase(&build.dotnet),
+        mongod: rebase(&build.mongod),
+        server_directory: rebase(&build.server_directory),
+        resource_directory: rebase(&build.resource_directory),
+        patch_directory: rebase(&build.patch_directory),
+        ..build.clone()
+    };
+    validate_build(new_root, &candidate).ok()?;
+    Some(candidate)
+}
+
 pub fn load_build() -> Result<Option<LocalBuild>> {
     let root = root()?;
     let state = root.join("build-state.json");
@@ -326,8 +407,21 @@ pub fn load_build() -> Result<Option<LocalBuild>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("read {}", state.display())),
     };
-    let build: LocalBuild = serde_json::from_slice(&bytes).context("invalid local build state")?;
-    validate_build(&root, &build)?;
+    let mut build: LocalBuild = serde_json::from_slice(&bytes).context("invalid local build state")?;
+    if let Err(err) = validate_build(&root, &build) {
+        if let Some(rebased) = rebase_moved_build(&root, &build) {
+            let tmp = root.join("build-state.rebased.json");
+            let json = serde_json::to_vec_pretty(&rebased).context("serialize rebased build state")?;
+            fs::write(&tmp, json).with_context(|| format!("write {}", tmp.display()))?;
+            #[cfg(windows)]
+            atomic_replace(&tmp, &state)?;
+            #[cfg(not(windows))]
+            fs::rename(&tmp, &state).with_context(|| format!("replace {}", state.display()))?;
+            build = rebased;
+        } else {
+            return Err(err);
+        }
+    }
     crate::package::refresh_supported_client(&build.patch_directory, &resource_dir()?.join("supported-client.json"))?;
     Ok(Some(build))
 }
