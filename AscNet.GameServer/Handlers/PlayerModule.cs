@@ -249,14 +249,14 @@ namespace AscNet.GameServer.Handlers
         public int JoystickType;
         public float SafeScreenAreaWidth;
         public float SafeScreenAreaHeight;
-        public Dictionary<int, XCustomComponentData> UiData;
+        public Dictionary<int, XCustomComponentData>? UiData;
     }
 
     [MessagePackObject(true)]
     public class SyncPlayerKeyPadSettingRequest
     {
         public int CurSchemeId;
-        public List<XKeyPadPanelCustomData> PlayerKeyPadSettingList;
+        public List<XKeyPadPanelCustomData>? PlayerKeyPadSettingList;
     }
 
     [MessagePackObject(true)]
@@ -269,7 +269,7 @@ namespace AscNet.GameServer.Handlers
     public class RecordPlayerKeyPadSettingRequest
     {
         public int CurSchemeId;
-        public XKeyPadPanelCustomData KeyPadCustomData;
+        public XKeyPadPanelCustomData? KeyPadCustomData;
     }
 
     [MessagePackObject(true)]
@@ -358,7 +358,8 @@ namespace AscNet.GameServer.Handlers
         public static void ChangePlayerSignRequestHandler(Session session, Packet.Request packet)
         {
             ChangePlayerSignRequest request = packet.Deserialize<ChangePlayerSignRequest>();
-            session.player.PlayerData.Sign = request.Msg;
+            session.player.PlayerData.Sign = request.Msg ?? string.Empty;
+            session.player.Save();
 
             session.SendResponse(new ChangePlayerSignResponse(), packet.Id);
         }
@@ -568,7 +569,12 @@ namespace AscNet.GameServer.Handlers
         public static void ChangePlayerBirthdayRequestHandler(Session session, Packet.Request packet)
         {
             ChangePlayerBirthdayRequest request = packet.Deserialize<ChangePlayerBirthdayRequest>();
-            session.player.PlayerData.Birthday = request;
+            session.player.PlayerData.Birthday = new Birthday
+            {
+                Mon = request.Mon,
+                Day = request.Day
+            };
+            session.player.Save();
             session.SendPush(new NotifyBirthdayPlot() { IsChange = 1, SingleStoryIds = FavorMemoryModule.BirthdayStoryIds(session.player) });
 
             session.SendResponse(new ChangePlayerBirthdayResponse(), packet.Id);
@@ -711,17 +717,89 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new RecordPlayerPointResponse(), packet.Id);
         }
 
+        private static KeyPadPanelCustomData ToKeyPadPanelCustomData(XKeyPadPanelCustomData source)
+        {
+            Dictionary<int, KeyPadCustomComponentData> uiData = new();
+            if (source.UiData is not null)
+            {
+                foreach ((int key, XCustomComponentData? component) in source.UiData)
+                {
+                    if (component is null)
+                        continue;
+                    uiData[key] = new KeyPadCustomComponentData
+                    {
+                        PositionX = component.PositionX,
+                        PositionY = component.PositionY,
+                        Scale = component.Scale,
+                        Alpha = component.Alpha,
+                        IsActive = component.IsActive,
+                        IsShowPcTips = component.IsShowPcTips
+                    };
+                }
+            }
+
+            return new KeyPadPanelCustomData
+            {
+                SchemeId = source.SchemeId,
+                Version = source.Version,
+                BallDirection = source.BallDirection,
+                IsShowFps = source.IsShowFps,
+                IsShowSignal = source.IsShowSignal,
+                IsShowQteIcon = source.IsShowQteIcon,
+                JoystickType = source.JoystickType,
+                SafeScreenAreaWidth = source.SafeScreenAreaWidth,
+                SafeScreenAreaHeight = source.SafeScreenAreaHeight,
+                UiData = uiData
+            };
+        }
+
         [RequestPacketHandler("SyncPlayerKeyPadSettingRequest")]
         public static void SyncPlayerKeyPadSettingRequestHandler(Session session, Packet.Request packet)
         {
-            _ = packet.Deserialize<SyncPlayerKeyPadSettingRequest>();
+            SyncPlayerKeyPadSettingRequest request = packet.Deserialize<SyncPlayerKeyPadSettingRequest>();
+            List<KeyPadPanelCustomData> panels = new();
+            if (request.PlayerKeyPadSettingList is not null)
+            {
+                foreach (XKeyPadPanelCustomData? entry in request.PlayerKeyPadSettingList)
+                {
+                    if (entry is null)
+                        continue;
+                    KeyPadPanelCustomData mapped = ToKeyPadPanelCustomData(entry);
+                    int existingIndex = panels.FindIndex(candidate => candidate.SchemeId == mapped.SchemeId);
+                    if (existingIndex >= 0)
+                        panels[existingIndex] = mapped;
+                    else
+                        panels.Add(mapped);
+                }
+            }
+
+            session.player.KeyPadSetting = new PlayerKeyPadSetting
+            {
+                CurSchemeId = request.CurSchemeId,
+                PlayerKeyPadSettingList = panels
+            };
+            session.player.Save();
             session.SendResponse(new SyncPlayerKeyPadSettingResponse(), packet.Id);
         }
 
         [RequestPacketHandler("RecordPlayerKeyPadSettingRequest")]
         public static void RecordPlayerKeyPadSettingRequestHandler(Session session, Packet.Request packet)
         {
-            _ = packet.Deserialize<RecordPlayerKeyPadSettingRequest>();
+            RecordPlayerKeyPadSettingRequest request = packet.Deserialize<RecordPlayerKeyPadSettingRequest>();
+            PlayerKeyPadSetting setting = session.player.KeyPadSetting ??= new PlayerKeyPadSetting();
+            setting.CurSchemeId = request.CurSchemeId;
+            setting.PlayerKeyPadSettingList ??= new();
+            if (request.KeyPadCustomData is not null)
+            {
+                KeyPadPanelCustomData mapped = ToKeyPadPanelCustomData(request.KeyPadCustomData);
+                int existingIndex = setting.PlayerKeyPadSettingList.FindIndex(candidate => candidate.SchemeId == mapped.SchemeId);
+                if (existingIndex >= 0)
+                    setting.PlayerKeyPadSettingList[existingIndex] = mapped;
+                else
+                    setting.PlayerKeyPadSettingList.Add(mapped);
+            }
+
+            session.player.Save();
             session.SendResponse(new RecordPlayerKeyPadSettingResponse(), packet.Id);
         }
     }

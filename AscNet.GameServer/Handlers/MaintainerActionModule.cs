@@ -382,7 +382,7 @@ public static class MaintainerActionModule
             });
         }
         if (code == 0)
-            TaskModule.AddPassportConditionProgress(session, 44001, 1);
+            TaskModule.RecordTableDrivenProgress(session, [(44001, null, 1)]);
         session.SendResponse(new MaintainerActionPlayCardResponse { Code = code, NodeId = nodeId, NewCard = newCard }, packet.Id);
     }
 
@@ -416,15 +416,19 @@ public static class MaintainerActionModule
         long now = Clock().ToUnixTimeSeconds();
         MaintainerActionNodeEventResponse response = new();
         RewardApplicationResult? reward = null;
-        Mutate(session, s => Resolve(session, cfg, s, now, response, out reward));
+        int? completedConditionType = null;
+        Mutate(session, s => Resolve(session, cfg, s, now, response, out reward, out completedConditionType));
         reward?.SendPushes(session);
+        if (completedConditionType is int conditionType)
+            TaskModule.RecordTableDrivenProgress(session, [(conditionType, null, 1)]);
         session.SendResponse(response, packet.Id);
     }
 
     private static bool Resolve(Session session, MaintainerActionConfigTable cfg, MaintainerActionState s, long now,
-        MaintainerActionNodeEventResponse response, out RewardApplicationResult? reward)
+        MaintainerActionNodeEventResponse response, out RewardApplicationResult? reward, out int? completedConditionType)
     {
         reward = null;
+        completedConditionType = null;
         MaintainerActionNodeState? node = s.Nodes.FirstOrDefault(x => x.NodeId == s.PlayerNodeId);
         if (node is null) { response.Code = CurrentNodeException; return false; }
         if (s.Triggered)
@@ -478,6 +482,7 @@ public static class MaintainerActionModule
                 s.BoxCount++;
                 AddRecord(s, now, eventId);
                 Accept();
+                completedConditionType = 44002;
                 break;
             case TypeWarehouse:
                 if (s.WarehouseFinishCount >= cfg.MaxWarehouseFinishCount) { response.Node = Wire(node); return Fail(WarehouseFinish); }
@@ -498,6 +503,7 @@ public static class MaintainerActionModule
                       ["ShowQuality"] = x.ShowQuality, ["Id"] = x.Id, ["IsGift"] = x.IsGift, ["RewardMulti"] = x.RewardMulti }).ToList()));
                 AddRecord(s, now, eventId);
                 Accept();
+                completedConditionType = 44000;
                 break;
             case TypeForward:
             case TypeFallBack:
@@ -590,7 +596,11 @@ public static class MaintainerActionModule
                 AddRecord(s, now, EventFight, (int)result.StageId);
                 return counted = true;
             });
-            if (counted) session.SendPush(new NotifyMaintainerActionFightWin { FightWinCount = session.player.MaintainerAction.FightWinCount });
+            if (counted)
+            {
+                session.SendPush(new NotifyMaintainerActionFightWin { FightWinCount = session.player.MaintainerAction.FightWinCount });
+                TaskModule.RecordTableDrivenProgress(session, [(44000, null, 1)]);
+            }
         }
         catch (Exception exception)
         {

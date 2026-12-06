@@ -2409,7 +2409,7 @@ fn publish_server(dotnet: &Path, checkout: &Path, stage: &Path, config: &Path, d
 
 #[cfg(windows)]
 fn import_nuget_roots(dotnet: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-    let marker = crate::local::root()?.parent().context("local root has no parent")?.join("nuget-trust-imported.txt");
+    let marker = crate::local::data_base()?.join("AscNetLauncher").join("nuget-trust-imported.txt");
     if marker.is_file() {
         return Ok(());
     }

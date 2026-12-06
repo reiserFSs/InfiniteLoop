@@ -13,7 +13,7 @@ export enum BuildLabel { unknown, official, unofficial }
 
 export enum DialogId {
     confirm-setup, confirm-verify, confirm-close, confirm-cancel,
-    busy, game-running, game-still-running, game-check, no-folder, invalid-folder, save, stop, check,
+    busy, game-running, game-still-running, game-check, no-folder, invalid-folder, invalid-server-folder, save, stop, check,
     setup, restore, play, needs-setup, server-unavailable, launcher-outdated, patch-outdated,
     client-unsupported, server-incompatible, files-failed, cancel-failed, confirm-crossover, crossover-failed, bottle-failed, confirm-adopt, confirm-adopt-steam,
 }
@@ -35,7 +35,7 @@ export enum MsgId {
     mods-none, mods-unavailable, mods-hint, mods-applying, mods-applied, mods-disabled, mods-change-failed,
     files-choose, files-not-empty, files-unreadable, files-empty-folder, files-resumable, files-inspecting,
     files-game, files-plan, files-plan-error, files-inspect-failed, files-stopping,
-    pick-game-folder, pick-files-folder, pick-prefix-folder, game-adopted,
+    pick-game-folder, pick-server-folder, pick-files-folder, pick-prefix-folder, game-adopted,
     mongo-reused, mongo-started, server-reused, server-started,
     crossover-phase, crossover-installed, crossover-failed, bottle-creating, bottle-ready, bottle-failed,
     hint-install-crossover, hint-use-found, hint-create-bottle, hint-repair-bottle, working-bottle,
@@ -106,6 +106,9 @@ export global S {
 
     // settings
     in property <string> folder;
+    in property <string> server-folder;
+    in property <bool> server-folder-custom: false;
+    in property <bool> can-change-server-folder: true;
     in property <bool> music-on: true;
     in property <bool> use-running-mongo: true;
     in property <bool> can-check: true;
@@ -120,6 +123,8 @@ export global S {
     /// Opens https://github.com/reiserFSs/InfiniteLoop in the default browser.
     callback open-official();
     callback choose-game-folder();
+    callback choose-server-folder();
+    callback reset-server-folder();
     callback check-updates();
     callback set-up-again();
     callback restore-files();
@@ -309,6 +314,7 @@ export global Tx {
         if (m.id == MsgId.files-inspect-failed) { return @tr("Couldn't inspect the install: {}", m.a); }
         if (m.id == MsgId.files-stopping) { return @tr("Stopping after the current file…"); }
         if (m.id == MsgId.pick-game-folder) { return @tr("Select the folder that contains PGR.exe"); }
+        if (m.id == MsgId.pick-server-folder) { return @tr("Select a folder for the local server and database"); }
         if (m.id == MsgId.pick-prefix-folder) { return @tr("Select the Wine prefix folder (it contains system.reg)"); }
         if (m.id == MsgId.pick-files-folder) { return @tr("Select an empty folder for the game, or the folder of an existing game"); }
         if (m.id == MsgId.crossover-phase) {
@@ -345,6 +351,7 @@ export global Tx {
         if (d == DialogId.game-check) { return @tr("Couldn't check the game"); }
         if (d == DialogId.no-folder) { return @tr("No game folder"); }
         if (d == DialogId.invalid-folder) { return @tr("Not the game folder"); }
+        if (d == DialogId.invalid-server-folder) { return @tr("Can't use that server folder"); }
         if (d == DialogId.save) { return @tr("Couldn't save settings"); }
         if (d == DialogId.stop) { return @tr("Couldn't stop the local server"); }
         if (d == DialogId.check) { return @tr("Couldn't check the local setup"); }
@@ -379,6 +386,7 @@ export global Tx {
         if (d == DialogId.game-check) { return @tr("The launcher couldn't tell whether the game is running."); }
         if (d == DialogId.no-folder) { return @tr("No game folder is selected."); }
         if (d == DialogId.invalid-folder) { return @tr("That folder doesn't contain PGR.exe."); }
+        if (d == DialogId.invalid-server-folder) { return @tr("The local server and database can't be placed in that folder."); }
         if (d == DialogId.save) { return @tr("The launcher couldn't save your settings."); }
         if (d == DialogId.stop) { return @tr("The local server or MongoDB didn't stop safely."); }
         if (d == DialogId.check) { return @tr("The launcher couldn't read its local setup."); }
@@ -410,6 +418,7 @@ export global Tx {
         if (d == DialogId.game-check) { return @tr("Try again. If it keeps happening, send the log files."); }
         if (d == DialogId.no-folder) { return @tr("Choose the folder that contains PGR.exe, or download the game in Game files."); }
         if (d == DialogId.invalid-folder) { return @tr("Choose the folder where the game is installed."); }
+        if (d == DialogId.invalid-server-folder) { return @tr("Choose a writable subfolder outside the game folder, not a drive root."); }
         if (d == DialogId.save) { return @tr("Make sure the disk isn't full or read-only, then try again."); }
         if (d == DialogId.stop) { return @tr("Try again. If it keeps happening, restart your computer."); }
         if (d == DialogId.check) { return @tr("Try again. If it keeps happening, send the log files."); }

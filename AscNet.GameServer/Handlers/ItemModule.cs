@@ -1002,7 +1002,8 @@ namespace AscNet.GameServer.Handlers
             TaskModule.EnsureMissionResets(session);
             session.player.PendingBuyAsset = null;
             TaskModule.ApplyTableDrivenProgressUnsaved(session,
-                pending.Debits.Select(debit => (11202, (int?)debit.ItemId, debit.Count)), pending.OccurredAt);
+                pending.Debits.Select(debit => (11202, (int?)debit.ItemId, debit.Count))
+                    .Append((20202, (int?)pending.ItemId, pending.Times)), pending.OccurredAt);
             try { session.player.SaveChecked(); }
             catch
             {

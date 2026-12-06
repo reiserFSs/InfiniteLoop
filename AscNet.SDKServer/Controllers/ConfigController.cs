@@ -64,8 +64,8 @@ namespace AscNet.SDKServer.Controllers
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
                 return string.Empty;
             }
-            if (android && package == "com.herogame.gplay.punishing.grayraven.jp")
-                package = "com.kurogame.punishing.grayraven.jp";
+            if (android && androidRegion is not null)
+                package = CanonicalAndroidPackage(androidRegion);
             string version = GetRouteValue(ctx, "version");
             bool currentClient = IsVersionAtLeast(version, 4, 5, 0);
             string publicHttpOrigin = PublicHttpOrigin(ctx);
@@ -98,6 +98,12 @@ namespace AscNet.SDKServer.Controllers
             string serializedObject = TsvTool.SerializeObject(remoteConfigs);
             return serializedObject;
         }
+
+        private static string CanonicalAndroidPackage(string region) => region switch
+        {
+            "cn" => "com.kurogame.haru.kuro",
+            _ => $"com.kurogame.punishing.grayraven.{region}"
+        };
 
         // A regional package's gate is /api/Login/Login-<region> so the game server learns which region's tables its client has
         // (ClientRegions); the rows stay region-neutral (`{origin}/api/Login/Login`) and CN rows already name Login-cn.
@@ -222,11 +228,42 @@ namespace AscNet.SDKServer.Controllers
 
         private static bool TryGetNoticeVersionDirectory(string version, out string versionDirectory)
         {
-            foreach (string candidate in NoticeVersionDirectories())
+            string noticesRoot = JsonSnapshot.ResolveDirectoryPath(Path.Combine("Configs", "Notices"));
+            if (!Directory.Exists(noticesRoot))
+            {
+                versionDirectory = string.Empty;
+                return false;
+            }
+
+            string[] topDirectories = Directory.GetDirectories(noticesRoot);
+            foreach (string candidate in topDirectories)
             {
                 if (string.Equals(Path.GetFileName(candidate), version, StringComparison.OrdinalIgnoreCase))
                 {
                     versionDirectory = candidate;
+                    return true;
+                }
+            }
+
+            if (Version.TryParse(version, out Version? requestedVersion))
+            {
+                string? bestMatch = null;
+                Version? bestVersion = null;
+                foreach (string candidate in topDirectories)
+                {
+                    if (!Version.TryParse(Path.GetFileName(candidate), out Version? candidateVersion))
+                        continue;
+                    if (candidateVersion.CompareTo(requestedVersion) > 0)
+                        continue;
+                    if (bestVersion is null || candidateVersion.CompareTo(bestVersion) > 0)
+                    {
+                        bestVersion = candidateVersion;
+                        bestMatch = candidate;
+                    }
+                }
+                if (bestMatch is not null)
+                {
+                    versionDirectory = bestMatch;
                     return true;
                 }
             }

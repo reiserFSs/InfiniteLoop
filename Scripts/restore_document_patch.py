@@ -24,7 +24,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,10 +34,10 @@ CDNS = ["http://prod-encdn-ak.pgr-game.com/prod", "http://prod-encdn-aliyun.kuro
 KEY = "clEoudH0zUSDQsQa"  # EN
 IDENTIFIER, GAME_VERSION = "com.kurogame.punishing.grayraven.en", "4.9.0"  # fallbacks when document/{ver,client2cdn} are absent
 # build -> sha1 of the CDN's matrix/launch index == IndexSha1/LaunchIndexSha1 the server must serve (en49.tab)
-KNOWN = {"1746920": {"matrix": "50ea2113d905fbf63b4e3a3a4574649f3d8197dd", "launch": "c6f5818d9040d42441fdf252e2a9e7907a6cd94d"}}
-DEFAULT_BUILD = "1746920"  # what AscNet serves; a player on an older build (document/ver LeastVersionFile) gets the delta to this one
+KNOWN = {"1807562": {"matrix": "9994dfca8c7fabd14bceccee626cd9af4cc61d3c", "launch": "7d860d793c0a03cd8388bfd2df717063e457d03a"}}
+DEFAULT_BUILD = "1807562"  # what AscNet serves; a player on an older build (document/ver LeastVersionFile) gets the delta to this one
 PKG_INDEX = {"matrix": "InPkgIndex", "launch": "index"}  # package-side index per tree (XModuleUpdateInfo.ApplicationIndex)
-TIMEOUT, RETRIES, WORKERS = 60, 4, 8
+TIMEOUT, RETRIES, WORKERS = 60, 4, 16
 
 
 def sha1_file(path: Path) -> str:
@@ -144,7 +144,9 @@ class Restorer:
 
             counts, errors = {"ok": [0, 0], "got": [0, 0], "todo": [0, 0]}, []
             with ThreadPoolExecutor(WORKERS) as pool:
-                for done, (item, fut) in enumerate(((i, pool.submit(one, i)) for i in need.items()), 1):
+                futs = {pool.submit(one, i): i for i in need.items()}
+                for done, fut in enumerate(as_completed(futs), 1):
+                    item = futs[fut]
                     try:
                         status, size = fut.result()
                         counts[status][0] += 1

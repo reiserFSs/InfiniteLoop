@@ -79,6 +79,9 @@ struct Settings {
     /// instead of a database of its own, when one is detected.
     #[serde(default = "yes")]
     use_running_mongo: bool,
+    /// Custom folder for the local AscNet server, tools, and MongoDB database (`None` = default under LocalAppData / Application Support).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_root: Option<PathBuf>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -93,6 +96,7 @@ impl Default for Settings {
             enabled_mods: BTreeMap::new(),
             adopted_prefix: None,
             use_running_mongo: true,
+            local_root: None,
         }
     }
 }
@@ -340,6 +344,7 @@ pub enum Problem {
     GameCheck,
     NoFolder,
     InvalidFolder,
+    InvalidServerFolder,
     Save,
     Stop,
     Check,
@@ -511,6 +516,9 @@ pub struct ModRow {
 }
 pub struct SettingsView {
     pub folder: String,
+    pub server_folder: String,
+    pub server_folder_custom: bool,
+    pub can_change_server_folder: bool,
     pub music_on: bool,
     pub use_running_mongo: bool,
     pub can_check: bool,
@@ -629,6 +637,10 @@ impl Controller {
         )
         .context("launcher.json is invalid")?;
         let mut settings = load_settings().unwrap_or_default();
+        if settings.local_root.as_deref().is_some_and(|p| !p.is_absolute() || p.parent().is_none()) {
+            settings.local_root = None;
+        }
+        local::set_root_override(settings.local_root.clone());
         if settings.selected_game.as_deref().is_some_and(|p| !crate::steam::valid_game_directory(p)) {
             settings.selected_game = None;
         }
@@ -957,6 +969,54 @@ impl Controller {
             self.patch = None;
             self.start_refresh(false, false);
         }
+    }
+
+    /// The Local server & database folder picker returned (`None` = cancelled).
+    pub fn server_folder_picked(&mut self, path: Option<PathBuf>) {
+        let Some(path) = path else { return };
+        if self.dialog.is_some() || self.busy.is_some() || !matches!(self.service, ServiceState::Stopped) {
+            return;
+        }
+        if let Err(error) = local::validate_root_dir(&path, self.settings.selected_game.as_deref()) {
+            self.dialog = Some(Dialog::Problem(
+                Problem::InvalidServerFolder,
+                format!("{}: {error:#}", path.display()),
+            ));
+            return;
+        }
+        let next = if local::default_root().ok().as_deref() == Some(path.as_path()) {
+            None
+        } else {
+            Some(path)
+        };
+        self.apply_server_folder(next);
+    }
+
+    pub fn reset_server_folder(&mut self) {
+        if self.dialog.is_some() || self.busy.is_some() || !matches!(self.service, ServiceState::Stopped) {
+            return;
+        }
+        if self.settings.local_root.is_none() {
+            return;
+        }
+        self.apply_server_folder(None);
+    }
+
+    fn apply_server_folder(&mut self, next: Option<PathBuf>) {
+        let previous = self.settings.local_root.clone();
+        self.settings.local_root = next.clone();
+        if !self.save() {
+            self.settings.local_root = previous;
+            return;
+        }
+        local::set_root_override(next);
+        self.build = None;
+        self.package = None;
+        self.patch = None;
+        self.update_check = UpdateCheck::Unchecked;
+        self.mods.clear();
+        self.mods_status = None;
+        self.start_refresh(false, false);
     }
 
     pub fn check_updates(&mut self) {
@@ -1575,6 +1635,9 @@ impl Controller {
         let mods_status = self.mods_status.clone().unwrap_or(if self.mods.is_empty() { Text::ModsNone } else { Text::ModsHint });
         let settings = SettingsView {
             folder: self.settings.selected_game.as_deref().map(|p| p.display().to_string()).unwrap_or_default(),
+            server_folder: local::root().map(|p| p.display().to_string()).unwrap_or_default(),
+            server_folder_custom: self.settings.local_root.is_some(),
+            can_change_server_folder: self.busy.is_none() && !services,
             music_on: !self.settings.music_muted,
             use_running_mongo: self.settings.use_running_mongo,
             can_check: self.busy.is_none(),
@@ -1827,12 +1890,15 @@ mod tests {
         let mut settings: Settings = serde_json::from_str(r#"{"selectedGame":null}"#)?;
         assert!(!settings.client_mods_enabled);
         assert!(settings.use_running_mongo, "defaults to using the MongoDB that is already running");
+        assert!(settings.local_root.is_none());
         assert!(settings.enabled_mods.is_empty());
         settings.client_mods_enabled = true;
+        settings.local_root = Some(PathBuf::from("/tmp/ascnet-custom-root"));
         settings.enabled_mods.insert("console".to_owned(), true);
         settings.enabled_mods.insert("disabled".to_owned(), false);
         let restored: Settings = serde_json::from_slice(&serde_json::to_vec(&settings)?)?;
         assert!(restored.client_mods_enabled);
+        assert_eq!(restored.local_root, settings.local_root);
         assert_eq!(restored.enabled_mods, settings.enabled_mods);
         Ok(())
     }

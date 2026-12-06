@@ -160,7 +160,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 // Drone stage finished; 2031002 [stars, ...] = stages with FinishedStarTargets >= stars (AscNet policy: P2+ unused).
                 2031001 => s.SgDroneStages.TryGetValue(first, out SgDroneStageInfo? drone) && drone.IsFinished ? 1 : 0,
                 2031002 => s.SgDroneStages.Values.Count(stage => stage.FinishedStarTargets.Count >= first),
-                // 17202 (990049 [7, 990006, 990010]) has no known source: never progresses.
+                // Child BigWorldTask completion count (990049 [7, 990006, 990010, ...]).
+                17202 => rest.Count(id => id != condition.Id
+                    && Tasks.Value.TryGetValue(id, out BigWorldTaskTable? child)
+                    && (IsClaimed(player, child)
+                        || (Conditions.Value.TryGetValue(child.Condition.FirstOrDefault(), out BigWorldConditionTable? childCond)
+                            && childCond.Type != 17202
+                            && Progress(player, childCond) >= Math.Max(1, child.Result)))),
                 _ => 0
             };
         }

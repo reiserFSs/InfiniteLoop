@@ -148,6 +148,23 @@ namespace AscNet.GameServer.Handlers
     }
 
     [MessagePackObject(true)]
+    public sealed class TeamSetTeamRequestWire
+    {
+        [MessagePackObject(true)]
+        public sealed class TeamDataWire
+        {
+            public int TeamId { get; set; }
+            public int TeamType { get; set; }
+            public int CaptainPos { get; set; }
+            public Dictionary<int, long>? TeamData { get; set; }
+            public int FirstFightPos { get; set; }
+            public string? TeamName { get; set; }
+        }
+
+        public TeamDataWire? TeamData { get; set; }
+    }
+
+    [MessagePackObject(true)]
     public sealed class FightSettleHeaderRequest
     {
         public FightSettleHeaderResult? Result { get; set; }
@@ -365,6 +382,17 @@ namespace AscNet.GameServer.Handlers
             TableReaderV2.Parse<StageTable>()
                 .Where(stage => stage.StageId > 0 && stage.UnlockEventId.Any(eventId => eventId > 0))
                 .ToArray());
+        // Stage.tsv encodes every stage-unlock event as <producerStageId><digit>; PreEventId is the
+        // list of prior events consumed by a stage, not the events a stage is allowed to emit.
+        private static readonly Lazy<HashSet<int>> KnownStageUnlockEventIds = new(() =>
+            TableReaderV2.Parse<StageTable>()
+                .SelectMany(stage => stage.UnlockEventId.Concat(stage.PreEventId))
+                .Where(eventId => eventId > 0)
+                .ToHashSet());
+        private static readonly Lazy<IReadOnlyDictionary<int, int[]>> ProducedUnlockEventsByStageId = new(() =>
+            KnownStageUnlockEventIds.Value
+                .GroupBy(eventId => eventId / 10)
+                .ToDictionary(group => group.Key, group => group.ToArray()));
 
 
         private static readonly Lazy<IReadOnlyDictionary<string, int>> TeamConfigValues = new(() =>
@@ -1412,17 +1440,31 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("TeamSetTeamRequest")]
         public static void HandleTeamSetTeamRequestHandler(Session session, Packet.Request packet)
         {
-            TeamSetTeamRequest req = packet.Deserialize<TeamSetTeamRequest>();
-
-            session.player.TeamGroups[(int)session.player.PlayerData.CurrTeamId] = new()
+            TeamSetTeamRequestWire? req = packet.Deserialize<TeamSetTeamRequestWire>();
+            if (req?.TeamData is not { } teamData)
             {
-                CaptainPos = req.TeamData.CaptainPos,
-                FirstFightPos = req.TeamData.FirstFightPos,
-                TeamId = req.TeamData.TeamId,
-                TeamType = 1,
-                TeamName = req.TeamData.TeamName,
-                TeamData = req.TeamData.TeamData
+                session.SendResponse(new TeamSetTeamResponse { Code = 1 }, packet.Id);
+                return;
+            }
+
+            session.player.TeamGroups ??= new();
+            int teamId = teamData.TeamId > 0 ? teamData.TeamId : (int)session.player.PlayerData.CurrTeamId;
+            long teamType = teamData.TeamType > 0
+                ? teamData.TeamType
+                : (session.player.TeamGroups.TryGetValue(teamId, out TeamGroupDatum? existing) && existing.TeamType > 0
+                    ? existing.TeamType
+                    : 1);
+
+            session.player.TeamGroups[teamId] = new()
+            {
+                CaptainPos = teamData.CaptainPos,
+                FirstFightPos = teamData.FirstFightPos,
+                TeamId = teamId,
+                TeamType = teamType,
+                TeamName = teamData.TeamName,
+                TeamData = teamData.TeamData ?? new()
             };
+            session.player.Save();
 
             session.SendResponse(new TeamSetTeamResponse(), packet.Id);
         }
@@ -3167,8 +3209,7 @@ namespace AscNet.GameServer.Handlers
                 foreach (object? rawEventId in req.Result.EventSet)
                 {
                     if (!TryReadProtocolInteger(rawEventId, out int eventId)
-                        || eventId <= 0
-                        || !stageTable.PreEventId.Contains(eventId))
+                        || !IsStageUnlockEventForStage(stageTable.StageId, eventId))
                     {
                         continue;
                     }
@@ -3301,7 +3342,7 @@ namespace AscNet.GameServer.Handlers
             if (updatedTrial)
                 session.SendPush(TrialModule.BuildLoginData(session.player));
             // Generic fights do not deduct ActionPoint; sweep and special-mode owners record their own costs.
-            TaskModule.RecordStageClear(session, (int)req.Result.StageId, challengeCount, 0, isFirstClear);
+            TaskModule.RecordStageClear(session, (int)responseStageId, challengeCount, 0, isFirstClear);
             GuideModule.CompleteOpenedGuideOnStageSettle(session, [req.Result.StageId, responseStageId]);
             if (isSuccessfulSettle)
                 session.SendPush(WheelchairManualModule.BuildPayload(session, DateTimeOffset.UtcNow));
@@ -3325,6 +3366,44 @@ namespace AscNet.GameServer.Handlers
                 .OrderBy(control => Math.Abs(playerLevel - control.MaxLevel))
                 .FirstOrDefault();
         }
+        internal static bool IsStageUnlockEventForStage(int stageId, int eventId)
+        {
+            return stageId > 0
+                && eventId > 0
+                && eventId / 10 == stageId
+                && KnownStageUnlockEventIds.Value.Contains(eventId);
+        }
+
+        internal static List<int> GrantUnlockEventsForStages(AscNet.Common.Database.Stage stage, IEnumerable<StageTable> stages)
+        {
+            List<object> before = BuildUnlockedHideStages(stage);
+            stage.UnlockEvents ??= new();
+            bool addedAny = false;
+            foreach (StageTable row in stages)
+            {
+                foreach (int eventId in row.UnlockEventId)
+                {
+                    if (eventId > 0 && stage.UnlockEvents.Add(eventId))
+                        addedAny = true;
+                }
+                if (ProducedUnlockEventsByStageId.Value.TryGetValue(row.StageId, out int[]? produced))
+                {
+                    foreach (int eventId in produced)
+                    {
+                        if (stage.UnlockEvents.Add(eventId))
+                            addedAny = true;
+                    }
+                }
+            }
+            if (!addedAny)
+                return [];
+
+            return BuildUnlockedHideStages(stage)
+                .OfType<int>()
+                .Where(stageId => !before.Contains(stageId))
+                .ToList();
+        }
+
         internal static List<object> BuildUnlockedHideStages(Stage? stage)
         {
             List<object> unlockedStages = new();

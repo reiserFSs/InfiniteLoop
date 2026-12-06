@@ -99,6 +99,11 @@ namespace AscNet.Test
                     ValidateMaintainerActionCompatibility();
                     return;
                 }
+                if (args.Contains("--conditions-tasks-only"))
+                {
+                    ValidateConditionsAndTasksCompatibility();
+                    return;
+                }
                 if (args.Contains("--sky-tower-only"))
                 {
                     ValidateSkyTowerCompatibility();
@@ -220,6 +225,11 @@ namespace AscNet.Test
                 if (args.Contains("--draw-canliver-only"))
                 {
                     ValidateDrawCanLiverActivityId();
+                    return;
+                }
+                if (args.Contains("--startup-pushes-only"))
+                {
+                    ValidateStartupPushesCompatibility();
                     return;
                 }
                 if (args.Contains("--guild-compat-only"))
@@ -1550,6 +1560,18 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--sdk-core-rpc-only"))
+                {
+                    ValidateSdkAndCoreRpcCompatibility();
+                    return;
+                }
+
+                if (args.Contains("--relog-persistence-only"))
+                {
+                    ValidateRelogPersistenceCompatibility();
+                    return;
+                }
+
                 Step("ValidateFreeNotice", () => ValidateFreeNotice());
                 Step("ValidateCerberusGameCompatibility", () => ValidateCerberusGameCompatibility());
                 Step("ValidateProfileCompatibility", () => ValidateProfileCompatibility());
@@ -1558,6 +1580,7 @@ namespace AscNet.Test
                 Step("ValidateTrpgMazeCompatibility", () => ValidateTrpgMazeCompatibility());
                 Step("ValidateTrpgShopBossCompatibility", () => ValidateTrpgShopBossCompatibility());
                 Step("ValidateMaintainerActionCompatibility", () => ValidateMaintainerActionCompatibility());
+                Step("ValidateConditionsAndTasksCompatibility", () => ValidateConditionsAndTasksCompatibility());
                 Step("ValidateSkyTowerCompatibility", () => ValidateSkyTowerCompatibility());
                 Step("ValidateUltimaAwakenCompatibility", () => ValidateUltimaAwakenCompatibility());
                 Step("ValidateLoadingOptionCompatibility", () => ValidateLoadingOptionCompatibility());
@@ -1755,6 +1778,8 @@ namespace AscNet.Test
                 Step("ValidateCnSdkConfiguration", () => ValidateCnSdkConfiguration().GetAwaiter().GetResult());
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
                 Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
+                Step("ValidateSdkAndCoreRpcCompatibility", () => ValidateSdkAndCoreRpcCompatibility());
+                Step("ValidateRelogPersistenceCompatibility", () => ValidateRelogPersistenceCompatibility());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }
@@ -6007,10 +6032,34 @@ namespace AscNet.Test
                 "TimeLimitActivityInfos,WeekActivityInfos",
                 string.Join(',', calendarData.Properties().Select(property => property.Name).Order(StringComparer.Ordinal)),
                 "AccountModule.DoLogin NotifyNewActivityCalendarData exact nested keys");
-            AssertEmptyJsonArray(
+            JArray timeLimitInfos = RequiredValue<JArray>(
                 calendarData,
                 "TimeLimitActivityInfos",
+                JTokenType.Array,
                 "AccountModule.DoLogin NotifyNewActivityCalendarData startup payload");
+            HashSet<long> openCalendarIdSet = openCalendarActivityIds.ToHashSet();
+            foreach (JToken entry in timeLimitInfos)
+            {
+                if (entry is not JObject info)
+                    throw new InvalidDataException("AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos entry must be an object.");
+                long entryActivityId = RequiredValue<long>(info, "ActivityId", JTokenType.Integer,
+                    "AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos entry");
+                AssertEqual(true, openCalendarIdSet.Contains(entryActivityId),
+                    $"AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos ActivityId {entryActivityId} is open");
+                JArray periodInfos = RequiredValue<JArray>(info, "PeriodInfos", JTokenType.Array,
+                    $"AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos[{entryActivityId}]");
+                AssertEqual(true, periodInfos.Count > 0,
+                    $"AccountModule.DoLogin NotifyNewActivityCalendarData TimeLimitActivityInfos[{entryActivityId}] has PeriodInfos");
+                foreach (JToken periodToken in periodInfos)
+                {
+                    if (periodToken is not JObject periodObj)
+                        throw new InvalidDataException("AccountModule.DoLogin NotifyNewActivityCalendarData PeriodInfos entry must be an object.");
+                    _ = RequiredValue<long>(periodObj, "PeriodId", JTokenType.Integer,
+                        $"AccountModule.DoLogin NotifyNewActivityCalendarData PeriodInfos[{entryActivityId}]");
+                    _ = RequiredValue<JArray>(periodObj, "GotRewards", JTokenType.Array,
+                        $"AccountModule.DoLogin NotifyNewActivityCalendarData PeriodInfos[{entryActivityId}]");
+                }
+            }
 
             JObject manualPayload = DeserializeStartupPushMap(
                 startupPushesByName,
@@ -6125,7 +6174,7 @@ namespace AscNet.Test
                 "NotifyGame2048DataDb",
                 "AccountModule.DoLogin NotifyGame2048DataDb startup payload");
             JObject game2048Data = RequiredObject(game2048Payload, "Game2048DataDb", "AccountModule.DoLogin NotifyGame2048DataDb startup payload");
-            AssertEqual(4L, RequiredValue<long>(game2048Data, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb startup payload"), "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb.ActivityId");
+            AssertEqual(0L, RequiredValue<long>(game2048Data, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb startup payload"), "AccountModule.DoLogin NotifyGame2048DataDb.Game2048DataDb.ActivityId");
 
             JObject collectionPayload = DeserializeStartupPushMap(
                 startupPushesByName,
@@ -6139,7 +6188,7 @@ namespace AscNet.Test
                 "NotifyGoldenMinerGameInfo",
                 "AccountModule.DoLogin NotifyGoldenMinerGameInfo startup payload");
             JObject minerStageData = RequiredObject(minerPayload, "StageDataDb", "AccountModule.DoLogin NotifyGoldenMinerGameInfo startup payload");
-            AssertEqual(7L, RequiredValue<long>(minerStageData, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.ActivityId");
+            AssertEqual(0L, RequiredValue<long>(minerStageData, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.ActivityId");
             AssertEqual(0L, RequiredValue<long>(minerStageData, "StageScores", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.StageScores fresh-account score");
             AssertEqual(0L, RequiredValue<long>(minerStageData, "TotalPlayCount", JTokenType.Integer, "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload"), "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb.TotalPlayCount fresh-account play count");
             AssertEmptyJsonArray(minerStageData, "CharacterDbs", "AccountModule.DoLogin NotifyGoldenMinerGameInfo.StageDataDb startup payload");

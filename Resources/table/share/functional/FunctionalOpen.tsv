@@ -299,3 +299,8 @@ Id	Name	Priority	Hint	Condition[1]	Condition[2]	Type	FunctionType
 10508	CD Player	1				1	1
 10522	周年预热	70	0	774800		1	1
 10514	Dreamhouse Tycoon	1	0	774800		1	1
+10509	PGR Duel Mode	132	0	774800		1	1
+10510	4.8超限玩法	133	0	774800		1	1
+10513	4.8联动开启	135	0	100001		1	1
+10511	Member - Quick Upgrade	11	0	30404		1	1
+10515	Quick Upgrade Available for Memory Resonances	1360	0	10436071		1	1

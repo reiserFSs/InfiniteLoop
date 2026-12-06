@@ -54,6 +54,12 @@ export component SettingsPlate inherits PlateFrame {
     VerticalLayout {
         spacing: 6px;
         SectionLabel { text: @tr("Local server"); }
+        HorizontalLayout {
+            spacing: 8px;
+            ValueBox { text: S.server-folder; placeholder: @tr("Default folder"); horizontal-stretch: 1; }
+            Btn { text: @tr("Choose…"); enabled: S.can-change-server-folder; clicked => { S.choose-server-folder(); } }
+            if S.server-folder-custom : Btn { text: @tr("Reset"); enabled: S.can-change-server-folder; clicked => { S.reset-server-folder(); } }
+        }
         SettingRow {
             title: @tr("Check for updates");
             detail: @tr("Looks for a newer local server and patch.");

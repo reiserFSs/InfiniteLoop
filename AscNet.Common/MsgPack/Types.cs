@@ -124,6 +124,7 @@ namespace AscNet.Common.MsgPack
         public bool CollectState { get; set; }
         public bool IsEnhanceSkillNotice { get; set; }
         public int CharacterType { get; set; }
+        public int LiberateAureoleId { get; set; }
     }
 
     [MessagePackObject(true)]
@@ -669,6 +670,44 @@ namespace AscNet.Common.MsgPack
         public dynamic? WorldInfo { get; set; }
         public RedPointRecords RedPointRecords { get; set; } = new();
         public AudioPlayerLoginData AudioPlayerLoginData { get; set; } = new();
+        public PlayerKeyPadSetting? KeyPadSetting { get; set; }
+    }
+
+    [MessagePackObject(true)]
+    [BsonIgnoreExtraElements]
+    public class KeyPadCustomComponentData
+    {
+        public float PositionX { get; set; }
+        public float PositionY { get; set; }
+        public float Scale { get; set; }
+        public float Alpha { get; set; }
+        public bool IsActive { get; set; }
+        public bool IsShowPcTips { get; set; }
+    }
+
+    [MessagePackObject(true)]
+    [BsonIgnoreExtraElements]
+    public class KeyPadPanelCustomData
+    {
+        public int SchemeId { get; set; }
+        public uint Version { get; set; }
+        public int BallDirection { get; set; }
+        public bool IsShowFps { get; set; }
+        public bool IsShowSignal { get; set; }
+        public bool IsShowQteIcon { get; set; }
+        public int JoystickType { get; set; }
+        public float SafeScreenAreaWidth { get; set; }
+        public float SafeScreenAreaHeight { get; set; }
+        [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
+        public Dictionary<int, KeyPadCustomComponentData> UiData { get; set; } = new();
+    }
+
+    [MessagePackObject(true)]
+    [BsonIgnoreExtraElements]
+    public class PlayerKeyPadSetting
+    {
+        public int CurSchemeId { get; set; }
+        public List<KeyPadPanelCustomData> PlayerKeyPadSettingList { get; set; } = new();
     }
 
 

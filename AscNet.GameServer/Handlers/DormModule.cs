@@ -713,7 +713,7 @@ internal partial class DormModule
 
     private static Dictionary<string, int> Config() => TableReaderV2.Parse<ConfigTable>()
         .Where(row => row.Key is "DormMoodInitValue" or "DormVitalityInitValue" or "DormWorkTimePerVitality" or "DormWorkRewardPerVitality"
-            or "DormMaxCreateCount" or "DormMaxRecycleCount" or "DormMaxRemouldCount" or "DormMaxTotalFurnitureCount"
+            or "DormMaxCreateCount" or "DormMaxRecycleCount" or "DormMaxRemakeCount" or "DormMaxRemouldCount" or "DormMaxTotalFurnitureCount"
             or "DormEventRefreshTime" or "DailyResetTimestamp")
         .ToDictionary(row => row.Key, row => int.Parse(row.Value, CultureInfo.InvariantCulture));
 

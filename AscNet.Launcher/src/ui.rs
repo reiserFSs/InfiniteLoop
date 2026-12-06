@@ -167,6 +167,7 @@ fn bind(app: &App, controller: &Shared) {
     s.on_close(act!(|c| c.request_close()));
     s.on_dialog_answer(act!(|c, yes: bool| c.answer(yes)));
     s.on_check_updates(act!(|c| c.check_updates()));
+    s.on_reset_server_folder(act!(|c| c.reset_server_folder()));
     s.on_set_up_again(act!(|c| c.request_setup()));
     s.on_restore_files(act!(|c| c.restore()));
     s.on_music_toggled(act!(|c, on: bool| c.set_music(on)));
@@ -194,6 +195,10 @@ fn bind(app: &App, controller: &Shared) {
     let (controller_, w) = (controller.clone(), weak.clone());
     s.on_choose_game_folder(move || {
         pick_folder(&w, &controller_, MsgId::PickGameFolder, |c, path| c.game_folder_picked(path));
+    });
+    let (controller_, w) = (controller.clone(), weak.clone());
+    s.on_choose_server_folder(move || {
+        pick_folder(&w, &controller_, MsgId::PickServerFolder, |c, path| c.server_folder_picked(path));
     });
     let (controller_, w) = (controller.clone(), weak.clone());
     s.on_choose_files_folder(move || {
@@ -362,6 +367,9 @@ fn render(weak: &Weak<App>, controller: &Shared) {
 
     let settings = &view.settings;
     s.set_folder(settings.folder.as_str().into());
+    s.set_server_folder(settings.server_folder.as_str().into());
+    s.set_server_folder_custom(settings.server_folder_custom);
+    s.set_can_change_server_folder(settings.can_change_server_folder);
     s.set_music_on(settings.music_on);
     s.set_use_running_mongo(settings.use_running_mongo);
     s.set_can_check(settings.can_check);
@@ -512,6 +520,7 @@ fn dialog_parts(dialog: &c::Dialog) -> (DialogId, String) {
                 c::Problem::GameCheck => DialogId::GameCheck,
                 c::Problem::NoFolder => DialogId::NoFolder,
                 c::Problem::InvalidFolder => DialogId::InvalidFolder,
+                c::Problem::InvalidServerFolder => DialogId::InvalidServerFolder,
                 c::Problem::Save => DialogId::Save,
                 c::Problem::Stop => DialogId::Stop,
                 c::Problem::Check => DialogId::Check,

@@ -4,7 +4,7 @@ DocumentVersion	string	4.9.9
 Debug	bool	0
 External	bool	0
 Channel	int	5
-IndexSha1	string	48482b03c15c9ce56b7c89d8aaa2e91a175aecf3
+IndexSha1	string	0db3b6c61382d42e1c3afa68c9572c29e4b24621
 PayCallbackUrl	string	http://prod-pay-tw.pgr-game.com/api/XPay/KuroPayResult
 AndroidPayCallbackUrl	string	http://prod-pay-tw.pgr-game.com/api/XPay/HeroHgAndroidPayResult
 IosPayCallbackUrl	string	http://prod-pay-tw.pgr-game.com/api/XPay/HeroHgIosPayResult
@@ -17,7 +17,7 @@ CloseMsgEncrypt	bool	0
 ServerListStr	string	繁體中文服#http://175.97.184.50:55556/api/Login/Login
 PicComposition	string	http://
 LaunchIndexMd5	string	empty
-LaunchIndexSha1	string	3f63d245372ddb977bc95e04f913c8681f76dbb9
+LaunchIndexSha1	string	20ba91c35d2ecaa04d18e1d098be1e790a65837b
 LaunchModuleVersion	string	4.9.9
 AndroidReturnEnabled	bool	0
 DEEnable	bool	0
@@ -40,6 +40,6 @@ AuthSignName	string	sign
 AuthTimeOut	int	1800
 AuthIsVolKey	string	volcdn
 UseNewDownloader	int	3
-LeastVersionFile	string	1746911
-LeastLaunchVersion	string	1746911
-PatchedList	string	1739062,1737872,1736625
+LeastVersionFile	string	1806858
+LeastLaunchVersion	string	1806858
+PatchedList	string	1760520,1746911,1739062

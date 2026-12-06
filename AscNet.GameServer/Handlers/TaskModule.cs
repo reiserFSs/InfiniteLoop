@@ -116,7 +116,7 @@ namespace AscNet.GameServer.Handlers
         private static readonly HashSet<int> StageSnapshotConditionTypes =
             [15101, 15201, 15207, 15220, 15225, 15226, 15227];
         private static readonly HashSet<int> StageClearConditionTypes =
-            [15101, 15201, 15202, 15217, 15220, 15222, 15225, 15227];
+            [15101, 15201, 15202, 15217, 15220, 15221, 15222, 15225, 15227];
 
         private static IReadOnlyDictionary<int, ConditionTable> ConditionsById =>
             TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static condition => condition.Id);
@@ -182,7 +182,7 @@ namespace AscNet.GameServer.Handlers
             return TableReaderV2.Parse<TaskTable>()
                 .Where(task => IsDormTask(task)
                     && conditions.TryGetValue(task.Condition, out ConditionTable? condition)
-                    && condition.Type is >= 29000 and < 29100)
+                    && (condition.Type is >= 29000 and < 29100 || condition.Type == 17203))
                 .ToArray();
         });
         private static readonly Lazy<TaskTable[]> GuildAchievementTaskList = new(() =>
@@ -1604,9 +1604,32 @@ namespace AscNet.GameServer.Handlers
         private static bool IsDormTask(TaskTable task) =>
             task.Type is DormNormalTaskType or DormDailyTaskType || task.Suffix == "Dormitory";
 
+        private static void AddDependentDormParentTaskIds(HashSet<int> taskIds)
+        {
+            if (taskIds.Count == 0)
+                return;
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            TaskTable[] dormTasks = DormTasks.Value;
+            for (int i = 0; i < dormTasks.Length; i++)
+            {
+                TaskTable parent = dormTasks[i];
+                if (!conditions.TryGetValue(parent.Condition, out ConditionTable? condition) || condition.Type != 17203)
+                    continue;
+                for (int j = 1; j < condition.Params.Count; j++)
+                {
+                    if (taskIds.Contains(condition.Params[j]))
+                    {
+                        taskIds.Add(parent.Id);
+                        break;
+                    }
+                }
+            }
+        }
+
         private static void SendDormTaskBatch(Session session, IReadOnlyCollection<int> taskIds)
         {
             HashSet<int> selectedIds = taskIds.ToHashSet();
+            AddDependentDormParentTaskIds(selectedIds);
             List<SyncTask> tasks = BuildDormTaskProgress(session)
                 .Where(task => selectedIds.Contains(task.TaskId))
                 .Select(ToSyncTask)
@@ -1967,8 +1990,11 @@ namespace AscNet.GameServer.Handlers
                 return [];
             HashSet<int> claimed = session.GetClaimedTaskIds();
             Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
             DateTimeOffset now = DateTimeOffset.UtcNow;
             List<MissionTaskProgress> result = [];
+            HashSet<int> completedIds = [];
+            List<(TaskTable Task, ConditionTable Condition, bool IsClaimed, bool PrerequisiteSatisfied)> compositeParents = [];
             for (int i = 0; i < dormTasks.Length; i++)
             {
                 TaskTable task = dormTasks[i];
@@ -1978,8 +2004,31 @@ namespace AscNet.GameServer.Handlers
                 bool prerequisiteSatisfied = task.ShowAfterTaskId is not > 0 || claimed.Contains(task.ShowAfterTaskId.Value);
                 if (!isClaimed && !prerequisiteSatisfied)
                     continue;
+                if (conditions.TryGetValue(task.Condition, out ConditionTable? condition) && condition.Type == 17203)
+                {
+                    compositeParents.Add((task, condition, isClaimed, prerequisiteSatisfied));
+                    continue;
+                }
                 int target = task.Result ?? 1;
                 int value = Math.Min(counters.GetValueOrDefault(task.Condition), target);
+                int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
+                if (isClaimed || value >= target)
+                    completedIds.Add(task.Id);
+                if (state != TaskStateActive || value > 0)
+                    result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
+            }
+            for (int i = 0; i < compositeParents.Count; i++)
+            {
+                (TaskTable task, ConditionTable condition, bool isClaimed, bool prerequisiteSatisfied) = compositeParents[i];
+                int target = task.Result ?? 1;
+                int completedChildren = 0;
+                for (int j = 1; j < condition.Params.Count; j++)
+                {
+                    int childId = condition.Params[j];
+                    if (completedIds.Contains(childId) || claimed.Contains(childId))
+                        completedChildren++;
+                }
+                int value = Math.Min(completedChildren, target);
                 int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
                 if (state != TaskStateActive || value > 0)
                     result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
@@ -2227,6 +2276,9 @@ namespace AscNet.GameServer.Handlers
         {
             15101 or 15220 or 15225 => parameters.Contains(stageId),
             15201 when parameters.Count > 1 => parameters.Skip(1).Contains(stageId),
+            // Celica's Class member tutorials (PracticeChapters 3..7: Member Battle / Omniframe / Uniframe / Collab).
+            15221 => CurrentClientStudyTables.TryGetPracticeChapterId(stageId, out int chapterId)
+                && chapterId is >= 3 and <= 7,
             // [count, stageIds...] cleared during the event (4.8 Adelyde affection task 99051).
             15222 when parameters.Count > 1 => parameters.Skip(1).Contains(stageId),
             15201 or 15217 or 15227 => true,
@@ -2753,13 +2805,19 @@ namespace AscNet.GameServer.Handlers
                         passportConditionIds.Add(rows[i].Id);
                 }
             }
+            List<MissionTaskProgress> dormProgress = BuildDormTaskProgress(session);
+            HashSet<int> matchedDormIds = dormProgress
+                .Where(task => passportConditionIds.Contains(task.ConditionId))
+                .Select(task => task.TaskId)
+                .ToHashSet();
+            AddDependentDormParentTaskIds(matchedDormIds);
             List<MissionTaskProgress> progress = BuildCurrentTaskProgress(session, loginOnly: true, conditionTypes: selectedTypes)
                 .Where(task => conditions.TryGetValue(task.ConditionId, out CurrentConditionTable? condition)
                     && selectedTypes.Contains(condition.Type))
                 .Concat(BuildPassportTaskProgress(session)
                     .Where(task => passportConditionIds.Contains(task.ConditionId)))
-                .Concat(BuildDormTaskProgress(session)
-                    .Where(task => passportConditionIds.Contains(task.ConditionId)))
+                .Concat(dormProgress
+                    .Where(task => matchedDormIds.Contains(task.TaskId)))
                 .DistinctBy(task => task.TaskId)
                 .ToList();
             List<SyncTask> syncTasks = progress.Select(ToSyncTask).ToList();
@@ -2938,11 +2996,7 @@ namespace AscNet.GameServer.Handlers
             {
                 kind = TaskClaimKind.Dorm;
                 key = taskRow.Type == DormDailyTaskType ? $"dorm-task:{taskId}:{session.player.MissionProgress.DailyResetDay}" : $"dorm-task:{taskId}";
-                ConditionTable? condition = ConditionsById.GetValueOrDefault(taskRow.Condition);
-                achieved = condition is not null && condition.Type is >= 29000 and < 29100
-                    && IsTaskActive(taskRow, DateTimeOffset.UtcNow)
-                    && (taskRow.ShowAfterTaskId is not > 0 || claimed(taskRow.ShowAfterTaskId.Value))
-                    && session.player.MissionProgress.ConditionCounters.GetValueOrDefault(taskRow.Condition) >= (taskRow.Result ?? 1);
+                achieved = BuildDormTaskProgress(session).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
                 goods = RewardHandler.GetRewardGoods(taskRow.RewardId ?? 0);
             }
             else if (StoryTasksById.GetValueOrDefault(taskId) is { } story)

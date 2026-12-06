@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -26,6 +26,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 static OPERATION: AtomicBool = AtomicBool::new(false);
 static LOG_WRITE: Mutex<()> = Mutex::new(());
+static ROOT_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 /// A backend log past this size becomes `<name>.previous.log` and a new file starts.
 pub(crate) const BACKEND_LOG_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -167,6 +168,89 @@ mod summary_tests {
         assert_eq!(super::close_request(false, ServicePhase::Running), CloseRequest::StopServices);
         assert_eq!(super::close_request(false, ServicePhase::Stopped), CloseRequest::Close);
     }
+
+    #[test]
+    fn root_override_and_validation() -> anyhow::Result<()> {
+        use super::{default_root, root, set_root_override, validate_root_dir};
+        let default = default_root()?;
+        assert_eq!(root()?, default);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("ascnet-root-test-{}-{stamp}", std::process::id()));
+        let server_dir = base.join("server");
+        let game_dir = base.join("game");
+        std::fs::create_dir_all(&game_dir)?;
+
+        assert!(validate_root_dir(std::path::Path::new("relative/path"), None).is_err());
+        #[cfg(unix)]
+        assert!(validate_root_dir(std::path::Path::new("/"), None).is_err());
+        assert!(validate_root_dir(&game_dir, Some(&game_dir)).is_err());
+        assert!(validate_root_dir(&game_dir.join("nested"), Some(&game_dir)).is_err());
+        assert!(validate_root_dir(&base, Some(&game_dir)).is_err());
+        validate_root_dir(&server_dir, Some(&game_dir))?;
+
+        set_root_override(Some(server_dir.clone()));
+        assert_eq!(root()?, server_dir);
+        set_root_override(None);
+        assert_eq!(root()?, default);
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn moved_build_state_rebases_owned_paths_and_keeps_external_tools() -> anyhow::Result<()> {
+        use super::{rebase_moved_build, validate_build, LocalBuild, SCHEMA_VERSION};
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("ascnet-rebase-test-{}-{stamp}", std::process::id()));
+        let old_root = base.join("old-local");
+        let new_root = base.join("new-local");
+        let external_dotnet = base.join("system-dotnet").join("dotnet");
+        let rev = "a".repeat(40);
+
+        // Populate only new_root (as if the user moved old_root -> new_root) plus an external system dotnet.
+        std::fs::create_dir_all(external_dotnet.parent().unwrap())?;
+        std::fs::write(&external_dotnet, b"dotnet")?;
+        let new_server = new_root.join("builds").join(&rev).join("server");
+        let new_patch = new_root.join("builds").join(&rev).join("patch");
+        let new_mongod = new_root.join("tools").join("mongodb").join("bin").join("mongod");
+        std::fs::create_dir_all(&new_server)?;
+        std::fs::create_dir_all(&new_patch)?;
+        std::fs::create_dir_all(new_mongod.parent().unwrap())?;
+        std::fs::write(new_server.join("AscNet.dll"), b"dll")?;
+        std::fs::write(&new_mongod, b"mongod")?;
+
+        let moved = LocalBuild {
+            schema_version: SCHEMA_VERSION,
+            revision: rev.clone(),
+            repository: "https://github.com/reiserFSs/InfiniteLoop.git".to_owned(),
+            dotnet: external_dotnet.clone(),
+            mongod: old_root.join("tools").join("mongodb").join("bin").join("mongod"),
+            server_directory: old_root.join("builds").join(&rev).join("server"),
+            resource_directory: old_root.join("builds").join(&rev).join("server"),
+            patch_directory: old_root.join("builds").join(&rev).join("patch"),
+            sdk_port: 8080,
+            game_port: 2333,
+            mongo_port: 27017,
+        };
+
+        assert!(validate_build(&new_root, &moved).is_err());
+        let rebased = rebase_moved_build(&new_root, &moved).expect("rebased build");
+        validate_build(&new_root, &rebased)?;
+        assert_eq!(rebased.dotnet, external_dotnet);
+        assert_eq!(rebased.mongod, new_mongod);
+        assert_eq!(rebased.server_directory, new_server);
+        assert_eq!(rebased.resource_directory, new_server);
+        assert_eq!(rebased.patch_directory, new_patch);
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
+    }
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -196,8 +280,70 @@ pub fn data_base() -> Result<PathBuf> {
     Ok(base)
 }
 
-pub fn root() -> Result<PathBuf> {
+pub fn default_root() -> Result<PathBuf> {
     Ok(data_base()?.join("AscNetLauncher").join("local"))
+}
+
+/// Overrides `root()` for the process when the player chooses a custom local server & database folder.
+pub fn set_root_override(path: Option<PathBuf>) {
+    let lock = ROOT_OVERRIDE.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = path;
+    }
+}
+
+pub fn root() -> Result<PathBuf> {
+    if let Some(custom) = ROOT_OVERRIDE
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.clone()))
+    {
+        return Ok(custom);
+    }
+    default_root()
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(canon) = path.canonicalize() {
+        return canon;
+    }
+    let mut missing = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = parent.canonicalize() {
+            for part in missing.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+/// Checks that a chosen local server & database folder is absolute, not a bare drive/filesystem root,
+/// does not overlap the game directory, and is writable.
+pub fn validate_root_dir(path: &Path, game: Option<&Path>) -> Result<()> {
+    if !path.is_absolute() {
+        bail!("the server folder must be an absolute path");
+    }
+    if path.parent().is_none() {
+        bail!("choose a subfolder rather than a drive or filesystem root");
+    }
+    if let Some(game) = game {
+        let norm_path = normalize_path(path);
+        let norm_game = normalize_path(game);
+        if norm_path.starts_with(&norm_game) || norm_game.starts_with(&norm_path) {
+            bail!("the server folder cannot be inside or contain the game folder");
+        }
+    }
+    fs::create_dir_all(path).with_context(|| format!("create {}", path.display()))?;
+    let probe = path.join(format!(".ascnet-write-probe-{}", std::process::id()));
+    fs::write(&probe, b"ok").with_context(|| format!("write to {}", path.display()))?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
 }
 
 /// Where the launcher's shipped files live (background media, `launcher.json`, `supported-client.json`):
@@ -224,6 +370,35 @@ fn log_path() -> Result<PathBuf> {
     Ok(env::current_exe()?.parent().context("launcher executable has no parent directory")?.join("launcher.log"))
 }
 
+/// If the player manually moved their `local` folder to another drive/path, `build-state.json`
+/// still holds absolute paths rooted at the old folder. Rebase paths beneath `<old>/builds/..`
+/// onto `new_root` (leaving system tools outside `<old>` untouched) when every target exists.
+fn rebase_moved_build(new_root: &Path, build: &LocalBuild) -> Option<LocalBuild> {
+    let builds_dir = build.server_directory.parent()?.parent()?;
+    if builds_dir.file_name() != Some(std::ffi::OsStr::new("builds")) {
+        return None;
+    }
+    let old_root = builds_dir.parent()?;
+    if old_root == new_root {
+        return None;
+    }
+    let rebase = |path: &Path| -> PathBuf {
+        path.strip_prefix(old_root)
+            .map(|rel| new_root.join(rel))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let candidate = LocalBuild {
+        dotnet: rebase(&build.dotnet),
+        mongod: rebase(&build.mongod),
+        server_directory: rebase(&build.server_directory),
+        resource_directory: rebase(&build.resource_directory),
+        patch_directory: rebase(&build.patch_directory),
+        ..build.clone()
+    };
+    validate_build(new_root, &candidate).ok()?;
+    Some(candidate)
+}
+
 pub fn load_build() -> Result<Option<LocalBuild>> {
     let root = root()?;
     let state = root.join("build-state.json");
@@ -232,8 +407,21 @@ pub fn load_build() -> Result<Option<LocalBuild>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("read {}", state.display())),
     };
-    let build: LocalBuild = serde_json::from_slice(&bytes).context("invalid local build state")?;
-    validate_build(&root, &build)?;
+    let mut build: LocalBuild = serde_json::from_slice(&bytes).context("invalid local build state")?;
+    if let Err(err) = validate_build(&root, &build) {
+        if let Some(rebased) = rebase_moved_build(&root, &build) {
+            let tmp = root.join("build-state.rebased.json");
+            let json = serde_json::to_vec_pretty(&rebased).context("serialize rebased build state")?;
+            fs::write(&tmp, json).with_context(|| format!("write {}", tmp.display()))?;
+            #[cfg(windows)]
+            atomic_replace(&tmp, &state)?;
+            #[cfg(not(windows))]
+            fs::rename(&tmp, &state).with_context(|| format!("replace {}", state.display()))?;
+            build = rebased;
+        } else {
+            return Err(err);
+        }
+    }
     crate::package::refresh_supported_client(&build.patch_directory, &resource_dir()?.join("supported-client.json"))?;
     Ok(Some(build))
 }

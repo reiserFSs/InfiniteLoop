@@ -3,21 +3,41 @@ using AscNet.Common.Database;
 using AscNet.Common.Util;
 using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.newactivitycalendar;
+using AscNet.Table.V2.share.fuben.bosssingle;
 using AscNet.Table.V2.share.fuben.festival;
 using AscNet.Table.V2.share.fuben.experiment;
+using TaskTable = AscNet.Table.V2.share.task.TaskTable;
 
 namespace AscNet.GameServer.Handlers
 {
     internal partial class AccountModule
     {
+        private static class CalendarTables
+        {
+            public static readonly Lazy<IReadOnlyList<NewActivityCalendarActivityTable>> Activities = new(() =>
+                TableReaderV2.Parse<NewActivityCalendarActivityTable>().OrderBy(row => row.ActivityId).ToArray());
+            public static readonly Lazy<IReadOnlyDictionary<int, NewActivityCalendarPeriodTable>> Periods = new(() =>
+                TableReaderV2.Parse<NewActivityCalendarPeriodTable>().ToDictionary(row => row.PeriodId));
+            public static readonly Lazy<IReadOnlyList<NewActivityCalendarWeekActivityTable>> Weeks = new(() =>
+                TableReaderV2.Parse<NewActivityCalendarWeekActivityTable>().OrderBy(row => row.MainId).ToArray());
+            public static readonly Lazy<IReadOnlyDictionary<int, NewActivityCalendarWeekRewardTable[]>> WeekRewards = new(() =>
+                TableReaderV2.Parse<NewActivityCalendarWeekRewardTable>().GroupBy(row => row.MainId)
+                    .ToDictionary(group => group.Key, group => group.ToArray()));
+            public static readonly Lazy<IReadOnlyDictionary<int, TaskTable[]>> SourceTasks = new(() =>
+                TableReaderV2.Parse<TaskTable>().Where(row => row.SourceGroupId is > 0)
+                    .GroupBy(row => row.SourceGroupId!.Value)
+                    .ToDictionary(group => group.Key, group => group.ToArray()));
+            public static readonly Lazy<IReadOnlyDictionary<int, BossSingleGradeTable>> BossGrades = new(() =>
+                TableReaderV2.Parse<BossSingleGradeTable>().ToDictionary(row => row.LevelType));
+        }
+
         private static Dictionary<string, object?> BuildNewActivityCalendarPayload() =>
             BuildNewActivityCalendarPayload(DateTimeOffset.UtcNow);
 
         internal static Dictionary<string, object?> BuildNewActivityCalendarPayload(DateTimeOffset now)
         {
-            List<NewActivityCalendarActivityTable> openActivities = TableReaderV2.Parse<NewActivityCalendarActivityTable>()
+            List<NewActivityCalendarActivityTable> openActivities = CalendarTables.Activities.Value
                 .Where(activity => ActivityScheduleService.IsOpen(activity.MainTimeId, now))
-                .OrderBy(activity => activity.ActivityId)
                 .ToList();
             return new()
             {
@@ -29,6 +49,182 @@ namespace AscNet.GameServer.Handlers
                 },
                 ["CurrentGuildBossEndTime"] = GetCurrentGuildBossEndTime(now)
             };
+        }
+
+        internal static Dictionary<string, object?> BuildNewActivityCalendarPayload(Session session) =>
+            BuildNewActivityCalendarPayload(session, DateTimeOffset.UtcNow);
+
+        internal static Dictionary<string, object?> BuildNewActivityCalendarPayload(Session session, DateTimeOffset now)
+        {
+            List<NewActivityCalendarActivityTable> openActivities = CalendarTables.Activities.Value
+                .Where(activity => ActivityScheduleService.IsOpen(activity.MainTimeId, now))
+                .ToList();
+            return new()
+            {
+                ["OpenActivityIds"] = openActivities.Select(activity => activity.ActivityId).ToArray(),
+                ["NewActivityCalendarData"] = new Dictionary<string, object?>
+                {
+                    ["TimeLimitActivityInfos"] = BuildCalendarTimeLimitInfos(session, now, openActivities),
+                    ["WeekActivityInfos"] = BuildCalendarWeekInfos(session, now)
+                },
+                ["CurrentGuildBossEndTime"] = GetCurrentGuildBossEndTime(now)
+            };
+        }
+
+        private static List<object> BuildCalendarTimeLimitInfos(
+            Session session,
+            DateTimeOffset now,
+            IReadOnlyList<NewActivityCalendarActivityTable> openActivities)
+        {
+            List<object> result = [];
+            foreach (NewActivityCalendarActivityTable activity in openActivities)
+            {
+                if (!CalendarTables.Periods.Value.TryGetValue(activity.PeriodId, out NewActivityCalendarPeriodTable? period)
+                    || !ActivityScheduleService.IsOpen(period.TimeId, now))
+                    continue;
+                int[] eventCauses = activity.EventCause is > 0 ? [activity.EventCause.Value] : [];
+                long beginTime = ActivityScheduleService.TryGet(period.TimeId, out ActivityScheduleEntry schedule)
+                    ? schedule.StartTime
+                    : 0;
+                result.Add(new Dictionary<string, object?>
+                {
+                    ["ActivityId"] = activity.ActivityId,
+                    ["PeriodInfos"] = new object[]
+                    {
+                        new Dictionary<string, object?>
+                        {
+                            ["PeriodId"] = period.PeriodId,
+                            ["GotRewards"] = CollectClaimedCalendarRewards(
+                                session,
+                                now,
+                                activity.TaskSourceGroupId,
+                                period.MainTemplateId,
+                                eventCauses,
+                                beginTime)
+                        }
+                    }
+                });
+            }
+            return result;
+        }
+
+        private static List<object> BuildCalendarWeekInfos(Session session, DateTimeOffset now)
+        {
+            List<object> result = [];
+            long unixNow = now.ToUnixTimeSeconds();
+            long defaultWeekBegin = unixNow + TaskModule.RemainingSecondsInWeeklyResetPeriod(unixNow)
+                - (long)TimeSpan.FromDays(7).TotalSeconds;
+
+            foreach (NewActivityCalendarWeekActivityTable activity in CalendarTables.Weeks.Value)
+            {
+                if (!CalendarTables.WeekRewards.Value.TryGetValue(activity.MainId, out NewActivityCalendarWeekRewardTable[]? rewards))
+                    continue;
+
+                int subId = ResolveCalendarWeekSubId(session, activity.MainId, rewards);
+                NewActivityCalendarWeekRewardTable? reward = rewards.FirstOrDefault(row => row.SubId == subId);
+                if (reward is null)
+                    continue;
+
+                long beginTime = activity.MainId switch
+                {
+                    1003 => session.player.Stronghold.BeginTime,
+                    1004 => session.player.Transfinite?.BeginTime ?? 0,
+                    1005 => GetCurrentGuildBossEndTime(now) - (long)TimeSpan.FromDays(7).TotalSeconds,
+                    _ => defaultWeekBegin
+                };
+
+                result.Add(new Dictionary<string, object?>
+                {
+                    ["MainId"] = activity.MainId,
+                    ["SubId"] = reward.SubId,
+                    ["GotRewards"] = CollectClaimedCalendarRewards(
+                        session,
+                        now,
+                        reward.TaskSourceGroupId,
+                        reward.MainTemplateId,
+                        reward.EventCause,
+                        beginTime)
+                });
+            }
+            return result;
+        }
+
+        private static int ResolveCalendarWeekSubId(
+            Session session,
+            int mainId,
+            NewActivityCalendarWeekRewardTable[] rewards)
+        {
+            if (rewards.Length == 1)
+                return rewards[0].SubId;
+
+            return mainId switch
+            {
+                1001 => ResolvePainCageCalendarSubId(session.player),
+                1003 => session.player.Stronghold.LevelId,
+                1004 => session.player.Transfinite?.RegionId ?? 0,
+                _ => 0
+            };
+        }
+
+        private static int ResolvePainCageCalendarSubId(Player player)
+        {
+            int levelType = player.SimulatedBattlefield.BossLevelType > 0
+                ? player.SimulatedBattlefield.BossLevelType
+                : player.SimulatedBattlefield.BossOldLevelType;
+            return CalendarTables.BossGrades.Value.TryGetValue(levelType, out BossSingleGradeTable? grade)
+                ? grade.GradeType
+                : 0;
+        }
+
+        private static List<object> CollectClaimedCalendarRewards(
+            Session session,
+            DateTimeOffset now,
+            int? sourceGroupId,
+            IReadOnlyList<int> templateIds,
+            IReadOnlyList<int> eventCauses,
+            long beginTime)
+        {
+            Dictionary<int, int> counts = [];
+            long timestamp = now.ToUnixTimeSeconds();
+            if (sourceGroupId is > 0 && CalendarTables.SourceTasks.Value.TryGetValue(sourceGroupId.Value, out TaskTable[]? tasks))
+            {
+                MissionProgressState state = session.player.MissionProgress;
+                foreach (TaskTable task in tasks)
+                {
+                    if (!state.ClaimedTaskIds.Contains(task.Id) && !session.stage.FinishedTasks.Contains(task.Id))
+                        continue;
+                    if (task.Type == 2 && state.DailyResetDay != TaskModule.CurrentDailyResetPeriod(timestamp)
+                        || task.Type == 3 && state.WeeklyResetWeek != TaskModule.CurrentWeeklyResetPeriod(timestamp))
+                        continue;
+                    foreach (var goods in RewardHandler.GetRewardGoods(task.RewardId ?? 0))
+                    {
+                        if (templateIds.Contains(goods.TemplateId))
+                            counts[goods.TemplateId] = checked(counts.GetValueOrDefault(goods.TemplateId) + goods.Count);
+                    }
+                }
+            }
+
+            if (eventCauses.Count > 0)
+            {
+                foreach (WheelchairManualGuideRewardReceipt receipt in session.player.WheelchairManualGuideRewardReceipts)
+                {
+                    if (receipt.GrantedAt >= beginTime && receipt.GrantedAt <= timestamp
+                        && eventCauses.Contains(receipt.EventCause))
+                    {
+                        foreach (WheelchairManualGuideRewardCount goods in receipt.Goods)
+                        {
+                            if (templateIds.Contains(goods.TemplateId))
+                                counts[goods.TemplateId] = checked(counts.GetValueOrDefault(goods.TemplateId) + goods.Count);
+                        }
+                    }
+                }
+            }
+
+            return counts.OrderBy(entry => entry.Key).Select(entry => (object)new Dictionary<string, object?>
+            {
+                ["TemplateId"] = entry.Key,
+                ["Count"] = entry.Value
+            }).ToList();
         }
 
         internal static long GetCurrentGuildBossEndTime(DateTimeOffset now)
@@ -125,8 +321,58 @@ namespace AscNet.GameServer.Handlers
                     }));
             }
         }
-        private static Dictionary<string, object?> BuildGame2048Payload() => PayloadFromJson("""{"Game2048DataDb":{"ActivityId":4,"StageContext":null,"StageFinish":[]}}""");
-        private static Dictionary<string, object?> BuildGoldenMinerPayload() => PayloadFromJson("""{"StageDataDb":{"ActivityId":7,"StageScores":0,"TotalMaxScores":0,"TotalMaxScoresCharacter":0,"TotalMaxScoresHexes":null,"TodayPlayGame":0,"TotalPlayCount":0,"CurrentPlayStage":0,"CurrentState":0,"RedEnvelopeProgress":{},"CharacterId":0,"CharacterDbs":[],"FinishStageId":[],"ItemColumns":{},"BuffColumns":{},"UpgradeStrengthens":[],"MinerShopDbs":[],"ItemBuyRecord":{},"StageMapInfos":[{"StageId":1,"MapId":72215},{"StageId":2,"MapId":72814},{"StageId":3,"MapId":72810},{"StageId":4,"MapId":72821},{"StageId":5,"MapId":72830},{"StageId":6,"MapId":72840},{"StageId":7,"MapId":72852},{"StageId":8,"MapId":72860}],"HideTaskInfo":[],"HideStageCount":0,"TotalScore":0,"IsSaveFailed":false,"HexRecords":[],"HexUpgradeRecord":{},"HexHistory":[],"TotalHexCount":0,"FinishTeachMap":[],"IsFinishAllTeach":false,"RandMapIds":[72813,72814,72810,72821,72830,72840,72852,72860,72215],"CoreGenerateResults":[],"CommonGenerateResults":[],"CommonHexSelectCount":0,"CommonHexRefreshCount":0}}""");
+        // Minimal inactive initial payloads: no Game2048/GoldenMiner activity tables exist in Resources/table/,
+        // and all list/map fields stay non-null so Lua pairs()/ipairs() loops in XGame2048Agency and XGoldenMinerDataDb never fault.
+        internal static Dictionary<string, object?> BuildGame2048Payload() => new()
+        {
+            ["Game2048DataDb"] = new Dictionary<string, object?>
+            {
+                ["ActivityId"] = 0,
+                ["StageContext"] = null,
+                ["StageFinish"] = Array.Empty<object>()
+            }
+        };
+
+        internal static Dictionary<string, object?> BuildGoldenMinerPayload() => new()
+        {
+            ["StageDataDb"] = new Dictionary<string, object?>
+            {
+                ["ActivityId"] = 0,
+                ["StageScores"] = 0,
+                ["TotalMaxScores"] = 0,
+                ["TotalMaxScoresCharacter"] = 0,
+                ["TotalMaxScoresHexes"] = Array.Empty<object>(),
+                ["TodayPlayGame"] = 0,
+                ["TotalPlayCount"] = 0,
+                ["CurrentPlayStage"] = 0,
+                ["CurrentState"] = 0,
+                ["RedEnvelopeProgress"] = new Dictionary<string, object?>(),
+                ["CharacterId"] = 0,
+                ["CharacterDbs"] = Array.Empty<object>(),
+                ["FinishStageId"] = Array.Empty<object>(),
+                ["ItemColumns"] = new Dictionary<string, object?>(),
+                ["BuffColumns"] = new Dictionary<string, object?>(),
+                ["UpgradeStrengthens"] = Array.Empty<object>(),
+                ["MinerShopDbs"] = Array.Empty<object>(),
+                ["ItemBuyRecord"] = new Dictionary<string, object?>(),
+                ["StageMapInfos"] = Array.Empty<object>(),
+                ["HideTaskInfo"] = Array.Empty<object>(),
+                ["HideStageCount"] = 0,
+                ["TotalScore"] = 0,
+                ["IsSaveFailed"] = false,
+                ["HexRecords"] = Array.Empty<object>(),
+                ["HexUpgradeRecord"] = new Dictionary<string, object?>(),
+                ["HexHistory"] = Array.Empty<object>(),
+                ["TotalHexCount"] = 0,
+                ["FinishTeachMap"] = Array.Empty<object>(),
+                ["IsFinishAllTeach"] = false,
+                ["RandMapIds"] = Array.Empty<object>(),
+                ["CoreGenerateResults"] = Array.Empty<object>(),
+                ["CommonGenerateResults"] = Array.Empty<object>(),
+                ["CommonHexSelectCount"] = 0,
+                ["CommonHexRefreshCount"] = 0
+            }
+        };
         private static Dictionary<string, object?> BuildTaikoMasterPayload() => PayloadFromJson("""{"TaikoMasterData":{"ActivityId":0,"StageDataList":[],"Setting":{"AppearOffset":0,"JudgeOffset":0}}}""");
         private static Dictionary<string, object?> BuildSelfChoiceLottoPayload(Player player) => LottoManager.BuildSelfChoicePayload(player);
 

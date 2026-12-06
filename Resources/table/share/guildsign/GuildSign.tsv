@@ -34,3 +34,5 @@ Id	Name	Type	Weight	SignType[1]	SignType[2]	SignNum[1]	SignNum[2]	RewardId[1]	Re
 33	2026 Labor Day	3		21	4	2	1	350605		10000	
 34	2026 Dragon Boat Festival Sign-in	3		18	4	2	1	350605		10000	
 37	2026 7th Anniversary	3	0	23	4	1	1	350605		10000	
+35	2026 Mid-Autumn Sign-in	3	0	7	4	2	1	350605		10000	
+36	2026 National Day	3	0	19	4	2	1	350605		10000	

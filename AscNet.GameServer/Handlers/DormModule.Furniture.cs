@@ -94,6 +94,8 @@ internal partial class DormModule
         PlayerDormFurnitureCreate? create = session.player.Dorm.FurnitureCreateList.FirstOrDefault(entry => entry.Pos == request.Pos);
         uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (create?.Furniture is null || create.EndTime > now) { session.SendResponse(new CheckCreateFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
+        if (create.Furniture.Id <= 0 || session.player.Dorm.Furniture.Any(entry => entry.Id == create.Furniture.Id))
+            AssignFurnitureIds(session.player.Dorm, [create.Furniture]);
         session.player.Dorm.FurnitureCreateList.Remove(create);
         session.player.Dorm.Furniture.Add(create.Furniture); Unlock(session.player.Dorm, [create.Furniture]); session.player.Save();
         session.SendResponse(new CheckCreateFurnitureResponse { Count = create.Count, FurnitureList = [Furniture(create.Furniture)] }, packet.Id);
@@ -181,50 +183,78 @@ internal partial class DormModule
 
         FurnitureTables tables = FurnitureData.Value;
         List<PlayerDormFurniture> created = [];
+        Dictionary<int, int> costs = [];
         foreach (RemouldFurnitureParam parameter in request.Params)
         {
-            FurnitureRewardTable? reward = tables.Rewards.FirstOrDefault(row => row.Id == parameter.ItemId);
-            FurnitureTable? config = reward is null ? null : tables.Furniture.FirstOrDefault(row => row.Id == reward.FurnitureId);
-            FurnitureExtraAttrTable? extra = reward is null ? null : tables.ExtraAttrs.FirstOrDefault(row => row.Id == reward.ExtraAttrId);
-            FurnitureBaseAttrTable? baseAttr = extra is null ? null : tables.BaseAttrs.FirstOrDefault(row => row.Id == extra.BaseAttrId);
-            if (parameter.FurnitureIds.Count == 0 || config is null || extra is null || baseAttr is null
-                || !session.player.Dorm.FurnitureUnlocks.Contains((uint)config.Id)
-                || parameter.FurnitureIds.Select(id => consumed.First(furniture => furniture.Id == id))
-                    .Any(furniture => tables.Furniture.FirstOrDefault(row => row.Id == furniture.ConfigId)?.TypeId != config.TypeId))
+            FurnitureTable? config = parameter.ItemId > 0
+                ? tables.Furniture.FirstOrDefault(row => row.PicId == parameter.ItemId)
+                : null;
+            if (parameter.FurnitureIds.Count == 0 || config is null)
             {
                 session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
                 return;
             }
-            List<int> bases = extra.AttrIds.Take(3).Concat(Enumerable.Repeat(0, 3)).Take(3).ToList();
-            created.Add(new PlayerDormFurniture
+            if (config.PicNum is int picNum and > 0)
+                AddCost(costs, parameter.ItemId, checked(picNum * parameter.FurnitureIds.Count));
+            foreach (int id in parameter.FurnitureIds)
             {
-                ConfigId = (uint)config.Id, Addition = reward!.AdditionId,
-                AttrList = Split(baseAttr.Value, bases).ToList(), BaseAttrList = bases,
-                IsLocked = config.IsDefaultLocked == 1
-            });
+                PlayerDormFurniture source = consumed.First(furniture => furniture.Id == id);
+                FurnitureTable? sourceConfig = tables.Furniture.FirstOrDefault(row => row.Id == source.ConfigId);
+                if (sourceConfig is null || sourceConfig.TypeId != config.TypeId)
+                {
+                    session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
+                    return;
+                }
+                if (sourceConfig.MoneyNum is int moneyNum and > 0)
+                    AddCost(costs, Inventory.FurnitureCoin, moneyNum);
+                int sourceQuality = BaseQuality(tables, sourceConfig.TypeId, source.AttrList.Sum());
+                int addition = RollAddition(tables, config.RandomGroupId, sourceQuality);
+                created.Add(new PlayerDormFurniture
+                {
+                    ConfigId = (uint)config.Id,
+                    DormitoryId = -1,
+                    Addition = addition,
+                    AttrList = source.AttrList.ToList(),
+                    BaseAttrList = source.BaseAttrList.ToList(),
+                    IsLocked = config.IsDefaultLocked == 1
+                });
+            }
         }
-        if (!CanStore(session.player.Dorm, created, consumed.Count))
+        if (!HasCosts(session, costs) || !CanStore(session.player.Dorm, created, consumed.Count))
         {
             session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
             return;
         }
 
         PlayerDormState snapshot = BsonSerializer.Deserialize<PlayerDormState>(session.player.Dorm.ToBson());
+        Inventory inventorySnapshot = BsonSerializer.Deserialize<Inventory>(session.inventory.ToBson());
         try
         {
             AssignFurnitureIds(session.player.Dorm, created);
+            foreach ((int itemId, int count) in costs)
+                session.inventory.Do(itemId, -count);
             session.player.Dorm.Furniture.RemoveAll(furniture => consumedIds.Contains(furniture.Id));
             session.player.Dorm.Furniture.AddRange(created);
             Unlock(session.player.Dorm, created);
+            session.inventory.SaveChecked();
             session.player.SaveChecked();
         }
         catch
         {
             session.player.Dorm = snapshot;
+            session.inventory.Items = inventorySnapshot.Items;
+            session.inventory.AppliedRewardClaims = inventorySnapshot.AppliedRewardClaims;
+            try { session.inventory.SaveChecked(); } catch { }
             session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
             return;
         }
-        TaskModule.RecordTableDrivenProgress(session, [(29007, null, 1)]);
+        TaskModule.RecordTableDrivenProgress(session, [(29007, null, created.Count)]);
+        List<Item> changedItems = costs.Keys
+            .Select(id => session.inventory.Items.FirstOrDefault(item => item.Id == id))
+            .OfType<Item>()
+            .ToList();
+        if (changedItems.Count > 0)
+            session.SendPush(new NotifyItemDataList { ItemDataList = changedItems });
         session.SendResponse(new RemouldFurnitureResponse
         {
             RemovedIds = consumedIds,
@@ -237,7 +267,7 @@ internal partial class DormModule
     {
         FurnitureRemakeRequest request = packet.Deserialize<FurnitureRemakeRequest>();
         long cost = (long)request.CostA + request.CostB + request.CostC;
-        if (!OwnedFreeFurniture(session.player.Dorm, request.FurnitureIds, Config().GetValueOrDefault("DormMaxRemakeCount", 1), out List<PlayerDormFurniture> old) || request.CostA < 0 || request.CostB < 0 || request.CostC < 0 || cost <= 0 || cost * old.Count > int.MaxValue)
+        if (!OwnedUnlockedFurniture(session.player.Dorm, request.FurnitureIds, Config().GetValueOrDefault("DormMaxRemakeCount", 1), out List<PlayerDormFurniture> old) || request.CostA < 0 || request.CostB < 0 || request.CostC < 0 || cost <= 0 || cost * old.Count > int.MaxValue)
         { session.SendResponse(new FurnitureRemakeResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
 
         int totalCost = (int)(cost * old.Count);
@@ -265,10 +295,13 @@ internal partial class DormModule
                 [new RewardGrant($"dorm-remake:{session.player.PlayerData.Id}:{string.Join(",", old.Select(value => value.Id).Order())}", rewards)],
                 session);
             if (refund > 0) session.inventory.Do(Inventory.FurnitureCoin, -refund);
+            bool affectsRoom = remade.Any(entry => entry.DormitoryId > 0);
+            if (affectsRoom) RecalculateRecovery(session);
             session.inventory.SaveChecked();
             session.player.SaveChecked();
             session.SendPush(new NotifyItemDataList { ItemDataList = [session.inventory.Items.First(item => item.Id == Inventory.FurnitureCoin)] });
             grant?.SendPushes(session);
+            if (affectsRoom) SendCharacterRecovery(session);
             session.SendResponse(new FurnitureRemakeResponse { RemovedIds = old.Select(entry => entry.Id).ToList(), FurnitureList = remade.Select(Furniture).ToList(), RewardGoods = grant?.RewardGoods ?? [], Count = netCost }, packet.Id);
         }
         catch
@@ -294,6 +327,11 @@ internal partial class DormModule
     {
         furniture = ids.Distinct().Select(id => dorm.Furniture.FirstOrDefault(entry => entry.Id == id)).OfType<PlayerDormFurniture>().ToList();
         return ids.Count > 0 && ids.Count <= max && furniture.Count == ids.Count && furniture.All(entry => !entry.IsLocked && entry.DormitoryId <= 0);
+    }
+    private static bool OwnedUnlockedFurniture(PlayerDormState dorm, List<int> ids, int max, out List<PlayerDormFurniture> furniture)
+    {
+        furniture = ids.Distinct().Select(id => dorm.Furniture.FirstOrDefault(entry => entry.Id == id)).OfType<PlayerDormFurniture>().ToList();
+        return ids.Count > 0 && ids.Count <= max && furniture.Count == ids.Count && furniture.All(entry => !entry.IsLocked);
     }
     private static bool CanStore(PlayerDormState dorm, List<PlayerDormFurniture> additions, int removed = 0) => dorm.Furniture.Count - removed + additions.Count <= Config().GetValueOrDefault("DormMaxTotalFurnitureCount", int.MaxValue);
     private static bool HasCosts(Session session, Dictionary<int, int> costs) => costs.All(cost => cost.Value >= 0 && session.inventory.Items.FirstOrDefault(item => item.Id == cost.Key)?.Count >= cost.Value);
@@ -354,8 +392,21 @@ internal partial class DormModule
         List<FurnitureTable> candidates = fixedReward is null ? tables.Furniture.Where(row => row.TypeId == type && row.GainType == 1).ToList() : tables.Furniture.Where(row => row.Id == fixedReward.FurnitureId).ToList();
         if (create is null || candidates.Count == 0) return null;
         FurnitureTable config = candidates[Random.Shared.Next(candidates.Count)];
-        int total = Weighted(create.AttrTotal, create.AttrWeight); int[] split = Split(total, bases); int addition = fixedReward?.AdditionId ?? Weighted(tables.AdditionalAttrs.Where(row => row.GroupId == 1 && row.Weight is > 0).Select(row => row.AttributeId).ToList(), tables.AdditionalAttrs.Where(row => row.GroupId == 1 && row.Weight is > 0).Select(row => row.Weight!.Value).ToList());
+        int total = Weighted(create.AttrTotal, create.AttrWeight); int[] split = Split(total, bases); int addition = fixedReward?.AdditionId ?? RollAddition(tables, config.RandomGroupId > 0 ? config.RandomGroupId : 1, 0);
         return new PlayerDormFurniture { ConfigId = (uint)config.Id, Addition = addition, AttrList = split.ToList(), BaseAttrList = bases.Take(3).Concat(Enumerable.Repeat(0, 3)).Take(3).ToList(), IsLocked = config.IsDefaultLocked == 1 };
+    }
+    private static int BaseQuality(FurnitureTables tables, int typeId, int baseScore) =>
+        tables.Levels.FirstOrDefault(row => row.FurnitureType == typeId && baseScore >= (row.MinScore ?? 0) && baseScore < row.MaxScore)?.Quality ?? 2;
+    private static int RollAddition(FurnitureTables tables, int groupId, int minQuality)
+    {
+        if (groupId <= 0) return 0;
+        List<FurnitureAdditionalAttrTable> candidates = tables.AdditionalAttrs
+            .Where(row => row.GroupId == groupId && row.Weight is > 0 && (minQuality <= 0 || row.QualityType >= minQuality))
+            .ToList();
+        if (candidates.Count == 0 && minQuality > 0)
+            candidates = tables.AdditionalAttrs.Where(row => row.GroupId == groupId && row.Weight is > 0).ToList();
+        if (candidates.Count == 0) return 0;
+        return Weighted(candidates.Select(row => row.AttributeId).ToList(), candidates.Select(row => row.Weight!.Value).ToList());
     }
     private static int Weighted(List<int> values, List<int> weights) { int total = weights.Sum(); if (total <= 0 || values.Count == 0) return values.FirstOrDefault(); int value = Random.Shared.Next(total); for (int index = 0; index < values.Count && index < weights.Count; index++) { value -= weights[index]; if (value < 0) return values[index]; } return values[^1]; }
     private static int[] Split(int total, List<int> bases) { int[] result = [0, 0, 0]; int sum = bases.Take(3).Sum(); if (sum <= 0) { result[0] = total; return result; } int left = total; for (int index = 0; index < 3; index++) { result[index] = index == 2 ? left : total * bases.ElementAtOrDefault(index) / sum; left -= result[index]; } return result; }

@@ -259,5 +259,71 @@ internal partial class Program
             AssertIntegerList([hiddenStageId], ReadIntegerList(retryWire.FubenData.UnlockHideStages, "hidden stage save retry UnlockHideStages").ToArray(), "hidden stage save retry BSON relog unlocks target");
             AssertEqual(false, retryWire.FubenData.StageData.TryGetValue(hiddenStageId, out StageDatum? retryHidden) && retryHidden.Passed, "hidden stage save retry BSON relog does not mark target passed");
         }
+
+        // Chapter 22 stages (22-18 -> 22-19, 22-15 -> 22-16) emit producer-prefixed events that are
+        // NOT listed in the producer stage's PreEventId; both live FightSettle and /stage must unlock them.
+        const int ch22Stage16Id = 10_220_113;
+        const int ch22Stage18Id = 10_220_313;
+        const int ch22Stage19Id = 10_220_114;
+        const int ch22Stage21Id = 10_220_115;
+        int ch22Event15 = stageRows.Single(row => row.StageId == ch22Stage16Id).UnlockEventId.First(id => id > 0);
+        int ch22Event18 = stageRows.Single(row => row.StageId == ch22Stage19Id).UnlockEventId.First(id => id > 0);
+        int ch22Event20 = stageRows.Single(row => row.StageId == ch22Stage21Id).UnlockEventId.First(id => id > 0);
+
+        using (LoopbackSessionHarness ch22Harness = Harness(playerId + 20, "chapter22-unlock-event"))
+        {
+            ch22Harness.Session.stage.AddStage(new StageDatum { StageId = 10_220_112, Passed = true });
+            ch22Harness.Session.stage.AddStage(new StageDatum { StageId = 10_220_213, Passed = true });
+            InvokeRegisteredRequestHandler(nameof(PreFightRequest), ch22Harness.Session, 88_301, new PreFightRequest
+            {
+                PreFightData = new()
+                {
+                    ChallengeCount = 1,
+                    StageId = ch22Stage18Id,
+                    CardIds = [1_021_001],
+                    RobotIds = [],
+                    FirstFightPos = 1,
+                    CaptainPos = 1,
+                    IsHasAssist = false
+                }
+            });
+            JObject pre18 = ReadResponseMapPayload(ch22Harness, 88_301, nameof(PreFightResponse), "chapter22 22-18 PreFight");
+            long fight18 = RequiredValue<long>(RequiredObject(pre18, "FightData", "chapter22 22-18 PreFight"), "FightId", JTokenType.Integer, "chapter22 22-18 PreFight");
+            FightSettleRequest settle18Req = CreateMissingStageSettleRequest((uint)ch22Stage18Id, fight18, playerId + 20);
+            settle18Req.Result.EventSet = [ch22Event18, ch22Event20];
+            InvokeRegisteredRequestHandler(nameof(FightSettleRequest), ch22Harness.Session, 88_302, settle18Req);
+            List<long> unlocked18 = [];
+            for (int index = 0; index < 64; index++)
+            {
+                Packet packet = ch22Harness.ReadPacket($"chapter22 22-18 settle packet {index + 1}");
+                if (packet.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                    if (push.Name == nameof(NotifyUnlockHideStage))
+                        unlocked18.Add(MessagePackSerializer.Deserialize<NotifyUnlockHideStage>(push.Content).UnlockHideStage);
+                    continue;
+                }
+                AssertEqual(Packet.ContentType.Response, packet.Type, "chapter22 22-18 settle response");
+                break;
+            }
+            AssertIntegerList([ch22Stage19Id], unlocked18.ToArray(), "22-18 clear unlocks 22-19 and rejects foreign 22-20 event");
+            NotifyLogin ch22Login = buildNotifyLogin.Invoke(null, [ch22Harness.Session]) as NotifyLogin
+                ?? throw new InvalidDataException("chapter22 login returned no NotifyLogin.");
+            NotifyLogin ch22Wire = MessagePackSerializer.Deserialize<NotifyLogin>(MessagePackSerializer.Serialize(ch22Login));
+            AssertIntegerList([ch22Stage19Id], ReadIntegerList(ch22Wire.FubenData.UnlockHideStages, "chapter22 UnlockHideStages").ToArray(), "22-19 persists in NotifyLogin.UnlockHideStages");
+
+            // /stage on an already-passed stage with missing UnlockEventId (like 22-16) repairs UnlockEvents and pushes NotifyUnlockHideStage.
+            ch22Harness.Session.stage.AddStage(new StageDatum { StageId = ch22Stage16Id, Passed = true });
+            AscNet.GameServer.Commands.CommandFactory.LoadCommands();
+            AscNet.GameServer.Commands.Command? cmd = AscNet.GameServer.Commands.CommandFactory.CreateCommand("stage", ch22Harness.Session, [ch22Stage16Id.ToString()]);
+            AssertEqual(true, cmd is not null, "/stage command resolves");
+            cmd!.Execute();
+            Packet repairPacket = ch22Harness.ReadPacket("/stage 22-16 repair push");
+            AssertEqual(Packet.ContentType.Push, repairPacket.Type, "/stage 22-16 repair packet type");
+            Packet.Push repairPush = MessagePackSerializer.Deserialize<Packet.Push>(repairPacket.Content);
+            AssertEqual(nameof(NotifyUnlockHideStage), repairPush.Name, "/stage 22-16 emits NotifyUnlockHideStage");
+            AssertEqual(ch22Stage16Id, MessagePackSerializer.Deserialize<NotifyUnlockHideStage>(repairPush.Content).UnlockHideStage, "/stage 22-16 unlocks 22-16");
+            AssertEqual(true, ch22Harness.Session.stage.UnlockEvents.Contains(ch22Event15), "/stage 22-16 records 22-15 unlock event");
+        }
     }
 }
