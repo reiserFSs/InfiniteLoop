@@ -356,10 +356,7 @@ internal static class TeamRecommendModule
         if (code == Invalid && session.character.TeamRecommendTargets.TryGetValue(
             request.CharacterId!.Value, out TeamRecommendTargetState? target))
         {
-            double? progress = TeamRecommendProgress.Calculate(session, request.CharacterId.Value, target);
-            double threshold = TableReaderV2.Parse<TeamRecommendConfigTable>()
-                .Single(row => row.Key == "TargetFinishPercentage").Values[0];
-            if (progress * 100 >= threshold)
+            if (TeamRecommendProgress.MeetsFinishThreshold(session, request.CharacterId.Value, target))
             {
                 code = 0;
                 if (session.character.TeamRecommendFinishEvents.Add(request.CharacterId.Value))

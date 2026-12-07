@@ -3674,6 +3674,14 @@ namespace AscNet.GameServer.Handlers
                     return ctx.HasFinishedEquipGuideTarget(session) || ctx.IsEquipGuideGoalComplete(session) ? 1 : 0;
                 case 12211 when parameters.Count >= 3:
                 {
+                    ConditionTable? taskCondition = ConditionsById.GetValueOrDefault(condition.Id);
+                    if (taskCondition?.Type == condition.Type && taskCondition.Params.Count >= 2
+                        && taskCondition.Params[0] == parameters[1] && taskCondition.Params[1] > 0)
+                    {
+                        TeamRecommendTargetState target = new() { BaseCharacterId = taskCondition.Params[1] };
+                        return TeamRecommendProgress.MeetsFinishThreshold(session, parameters[1], target) ? 1 : 0;
+                    }
+
                     List<int> finished = session.player.EquipGuideData.FinishedTargets;
                     if (finished.Count == 0)
                         return 0;
