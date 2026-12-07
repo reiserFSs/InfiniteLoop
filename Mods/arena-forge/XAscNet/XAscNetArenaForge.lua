@@ -26,9 +26,47 @@ local TIMEOUT_SECONDS = 8
 
 local COLOR_FIGHT = U.Color(0.75, 0.14, 0.18, 1)
 local COLOR_PRIMARY = U.Color(0.14, 0.34, 0.62, 1)
+local COLOR_ACCENT = U.Color(0.42, 0.22, 0.62, 1)
 local COLOR_DARK = U.Color(0.18, 0.18, 0.20, 1)
 local COLOR_MUTED = U.Color(0.32, 0.32, 0.35, 1)
 local COLOR_DANGER = U.Color(0.58, 0.14, 0.14, 1)
+
+-- The 6 base Reform Balance stages (30162552..30162557) each load a distinct 3D arena terrain.
+local ARENAS = {
+    {id = 30162552, name = "Arena I",   scene = "Scene05202a"},
+    {id = 30162553, name = "Arena II",  scene = "Scene05302"},
+    {id = 30162554, name = "Arena III", scene = "Scene05802b"},
+    {id = 30162555, name = "Arena IV",  scene = "Scene06102c"},
+    {id = 30162556, name = "Arena V",   scene = "Scene06302a"},
+    {id = 30162557, name = "Arena VI",  scene = "Scene06602s"},
+}
+
+local RANDOMIZER_MODES = {
+    {
+        id = "balanced",
+        name = "Balanced",
+        desc = "2 waves · mixed elites + bosses · random arena",
+        color = U.Color(0.16, 0.44, 0.48, 1),
+    },
+    {
+        id = "boss_rush",
+        name = "Boss Rush",
+        desc = "3 waves · 1-2 bosses per wave · random arena",
+        color = U.Color(0.62, 0.18, 0.24, 1),
+    },
+    {
+        id = "swarm",
+        name = "Swarm",
+        desc = "2-3 waves · 4-6 enemies per wave · random arena",
+        color = U.Color(0.58, 0.32, 0.10, 1),
+    },
+    {
+        id = "chaos",
+        name = "Chaos",
+        desc = "1-3 waves · random bosses, difficulty, arena & BGM",
+        color = U.Color(0.42, 0.22, 0.62, 1),
+    },
+}
 
 local DIFFICULTIES = {
     {
@@ -96,6 +134,12 @@ if not state or not state.impl then
         form = {wave = 1, npcId = "", level = "100", hp = tostring(DEFAULT_HP), count = 1, search = ""},
         quickCode = "",
         importCode = "",
+        bgmMode = "default",
+        bgmCueId = nil,
+        bgmName = "",
+        bgmSearch = "",
+        bgmCatalog = nil,
+        lastRandomSummary = nil,
         armed = nil,
         cmdPending = nil,
         cmdWrapper = nil,
@@ -107,6 +151,9 @@ else
     if not state.difficulty then state.difficulty = 2 end
     if state.quickCode == nil then state.quickCode = "" end
     if state.importCode == nil then state.importCode = "" end
+    if not state.bgmMode then state.bgmMode = "default" end
+    if state.bgmName == nil then state.bgmName = "" end
+    if state.bgmSearch == nil then state.bgmSearch = "" end
     if not state.waves then state.waves = {{}, {}, {}} end
     if not state.form then
         state.form = {wave = 1, npcId = "", level = "100", hp = tostring(DEFAULT_HP), count = 1, search = ""}
@@ -133,6 +180,118 @@ end
 local function getDifficulty(id)
     local idx = id or state.difficulty or 2
     return DIFFICULTIES[idx] or DIFFICULTIES[2]
+end
+
+local function getArena(stageId)
+    local sid = tonumber(stageId or state.stageId) or STAGE_MIN
+    for _, arena in ipairs(ARENAS) do
+        if arena.id == sid then return arena end
+    end
+    return ARENAS[1]
+end
+
+local function ensureRngSeeded()
+    if state.rngSeeded then return end
+    state.rngSeeded = true
+    local okT, t = pcall(os.time)
+    local frame = 0
+    pcall(function() frame = U.Time.frameCount or 0 end)
+    math.randomseed((okT and tonumber(t) or 12345) + frame * 31)
+    math.random(); math.random(); math.random()
+end
+
+local function ensureBgmCatalog()
+    if state.bgmCatalog and #state.bgmCatalog > 0 then return state.bgmCatalog end
+    local list, seenCue = {}, {}
+    pcall(function()
+        local rows = nil
+        local xmvca = rawget(_G, "XMVCA")
+        local mp = xmvca and xmvca.XMusicPlayer
+        if mp and type(mp.COGetMusicPlayerAlbumCOList) == "function" then
+            rows = mp:COGetMusicPlayerAlbumCOList()
+        end
+        if type(rows) ~= "table" then
+            local xtm = rawget(_G, "XTableManager")
+            local xtable = rawget(_G, "XTable")
+            if xtm and xtable and xtable.XTableMusicPlayerAlbum then
+                rows = xtm.ReadByIntKey("Share/MiniActivity/MusicPlayer/MusicPlayerAlbum.tab", xtable.XTableMusicPlayerAlbum, "Id")
+            end
+        end
+        if type(rows) == "table" then
+            for _, row in pairs(rows) do
+                local cueId = tonumber(row.CueId)
+                if cueId and cueId > 0 and not row.IsDisable and not seenCue[cueId] then
+                    seenCue[cueId] = true
+                    local name = trim(row.Name)
+                    if name == "" then name = "Track " .. tostring(cueId) end
+                    list[#list + 1] = {
+                        id = tonumber(row.Id) or cueId,
+                        cueId = cueId,
+                        name = name,
+                        composer = trim(row.Composer),
+                        priority = tonumber(row.Priority) or 0,
+                    }
+                end
+            end
+        end
+    end)
+    table.sort(list, function(a, b)
+        if a.priority ~= b.priority then return a.priority > b.priority end
+        return a.id < b.id
+    end)
+    state.bgmCatalog = list
+    return list
+end
+
+local function searchBgmCatalog(query)
+    local list = ensureBgmCatalog()
+    local q = trim(query):lower()
+    local out = {}
+    for _, track in ipairs(list) do
+        if q == ""
+            or track.name:lower():find(q, 1, true)
+            or track.composer:lower():find(q, 1, true)
+            or tostring(track.cueId):find(q, 1, true) then
+            out[#out + 1] = track
+            if #out >= 6 then break end
+        end
+    end
+    return out
+end
+
+local function formatBgmLabel()
+    if state.bgmMode == "random" then
+        return "Random Track (rolled on launch)"
+    elseif state.bgmMode == "custom" and state.bgmCueId then
+        return string.format("%s (Cue %d)", state.bgmName ~= "" and state.bgmName or "Custom", state.bgmCueId)
+    end
+    return "Stage Default"
+end
+
+local function resolveBgmForLaunch()
+    if state.bgmMode == "custom" and state.bgmCueId then
+        return state.bgmCueId, state.bgmName
+    elseif state.bgmMode == "random" then
+        local list = ensureBgmCatalog()
+        if #list > 0 then
+            ensureRngSeeded()
+            local picked = list[math.random(1, #list)]
+            return picked.cueId, picked.name
+        end
+    end
+    return nil, nil
+end
+
+local function previewBgm(cueId, name)
+    local audio = rawget(_G, "XLuaAudioManager")
+    if audio and audio.PlayAudioByType and audio.SoundType then
+        local ok = pcall(audio.PlayAudioByType, audio.SoundType.Music, cueId)
+        if ok then
+            showToast("Previewing BGM: " .. tostring(name or cueId), false)
+            return
+        end
+    end
+    showToast("Audio preview unavailable.", true)
 end
 
 local function waveEnemyCount(wave)
@@ -600,6 +759,7 @@ local function parseShareCode(raw)
 end
 
 local function armAndLaunch(code, targetStageId, activeWaves, totalEnemies)
+    local bgmCueId, bgmName = resolveBgmForLaunch()
     sendCommand("arenaforge arm " .. code, function(reply, isErr)
         local failed = isErr or isErrorReply(reply)
         showReply(reply, failed)
@@ -610,6 +770,8 @@ local function armAndLaunch(code, targetStageId, activeWaves, totalEnemies)
                 stageId = targetStageId,
                 waves = activeWaves or 1,
                 enemies = totalEnemies or 1,
+                bgmCueId = bgmCueId,
+                bgmName = bgmName,
             }
             pcall(XLuaUiManager.Close, UI_NAME)
             -- Reform Balance stages (Type 44) read XReform2ndManager.GetTeam(rootStageId) inside PreFight;
@@ -638,6 +800,96 @@ local function launchCurrentEncounter()
     local totalEnemies, activeWaves = totalEnemyCount()
     state.importCode = code
     armAndLaunch(code, state.stageId, activeWaves, totalEnemies)
+end
+
+local function rollRandomEncounter(modeId)
+    ensureRngSeeded()
+    local catalog = ensureCatalog()
+    if #catalog == 0 then
+        showToast("Enemy catalog is empty.", true)
+        return false
+    end
+    local bosses, mobs = {}, {}
+    for _, entry in ipairs(catalog) do
+        if entry.isBoss then bosses[#bosses + 1] = entry else mobs[#mobs + 1] = entry end
+    end
+    if #bosses == 0 then bosses = catalog end
+    if #mobs == 0 then mobs = catalog end
+
+    local pickedArena = ARENAS[math.random(1, #ARENAS)]
+    state.stageId = pickedArena.id
+
+    local diffIdx = state.difficulty or 2
+    local waveCount = 2
+    if modeId == "boss_rush" then
+        waveCount = 3
+        diffIdx = math.random(2, 3)
+    elseif modeId == "swarm" then
+        waveCount = math.random(2, 3)
+        diffIdx = math.random(1, 2)
+    elseif modeId == "chaos" then
+        waveCount = math.random(1, 3)
+        diffIdx = math.random(1, #DIFFICULTIES)
+        state.bgmMode = "random"
+    end
+    local diff = getDifficulty(diffIdx)
+    state.difficulty = diff.id
+    state.atkLevel = diff.atkLevel
+    state.hpLevel = diff.hpLevel
+    state.waves = {{}, {}, {}}
+
+    local function pickFrom(pool)
+        return pool[math.random(1, #pool)]
+    end
+
+    local function pushEntry(w, entry, cnt)
+        local lv, hp = computeBossStats(entry, diff)
+        local cur = waveEnemyCount(state.waves[w])
+        local addCnt = math.min(cnt or 1, MAX_WAVE_ENEMIES - cur)
+        if addCnt <= 0 then return end
+        for _, existing in ipairs(state.waves[w]) do
+            if existing.npcId == entry.npcId and existing.level == lv and existing.hp == hp then
+                existing.count = (existing.count or 1) + addCnt
+                return
+            end
+        end
+        table.insert(state.waves[w], {npcId = entry.npcId, level = lv, hp = hp, count = addCnt})
+    end
+
+    for w = 1, waveCount do
+        if modeId == "boss_rush" then
+            local n = (w == waveCount) and 2 or math.random(1, 2)
+            for _ = 1, n do pushEntry(w, pickFrom(bosses), 1) end
+        elseif modeId == "swarm" then
+            local slots = math.random(4, 6)
+            while slots > 0 do
+                local grp = math.min(slots, math.random(1, 3))
+                pushEntry(w, pickFrom(mobs), grp)
+                slots = slots - grp
+            end
+        elseif modeId == "chaos" then
+            local n = math.random(2, 4)
+            for _ = 1, n do
+                local pool = (math.random(1, 100) <= 65) and bosses or mobs
+                pushEntry(w, pickFrom(pool), 1)
+            end
+        else -- balanced
+            if w < waveCount then
+                pushEntry(w, pickFrom(mobs), math.random(2, 3))
+                pushEntry(w, pickFrom(bosses), 1)
+            else
+                pushEntry(w, pickFrom(bosses), math.random(1, 2))
+            end
+        end
+    end
+
+    local code = formatShareCode() or ""
+    local totalEnemies, activeWaves = totalEnemyCount()
+    state.importCode = code
+    state.quickCode = code
+    state.lastRandomSummary = string.format("%s · %s · %dW / %d enemies (%s)",
+        pickedArena.name, diff.name, activeWaves, totalEnemies, modeId)
+    return true
 end
 --endregion
 
@@ -898,7 +1150,18 @@ local function addInputField(parent, labelText, width, flexible, opts)
     input.characterLimit = opts.limit or 40
     local placeholder = input.placeholder:GetComponent(typeof(UI.Text))
     placeholder.fontSize = 24
+    placeholder.alignment = U.TextAnchor.MiddleLeft
+    local pr = placeholder.rectTransform
+    pr.anchorMin, pr.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+    pr.offsetMin, pr.offsetMax = U.Vector2(14, 0), U.Vector2(-14, 0)
     placeholder.text = opts.placeholder or ""
+    if input.textComponent then
+        input.textComponent.fontSize = 24
+        input.textComponent.alignment = U.TextAnchor.MiddleLeft
+        local tr = input.textComponent.rectTransform
+        tr.anchorMin, tr.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        tr.offsetMin, tr.offsetMax = U.Vector2(14, 0), U.Vector2(-14, 0)
+    end
     input.text = tostring(opts.value or "")
     if opts.onChange then
         input.onValueChanged:AddListener(opts.onChange)
@@ -991,6 +1254,38 @@ end
 
 --region Tab 1: Quick Play
 local function buildQuickPlayTab(self)
+    -- Card 0: Randomizer Mode
+    local randCard, randSubText = addCard(self.Content, "RandomizerCard", "Randomizer Mode",
+        state.lastRandomSummary or "Roll a randomized encounter with random arena, waves, and enemies.")
+    for idx, mode in ipairs(RANDOMIZER_MODES) do
+        if idx > 1 then addRule(randCard) end
+        local rRow, rRect = object("RandRow" .. idx, randCard)
+        group(rRow, false, 14, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
+
+        local infoGo, infoRect = object("RandInfo", rRect)
+        group(infoGo, true, 3).childForceExpandWidth = true
+        layoutElement(infoGo, 430, nil, 1)
+        words(infoRect, mode.name, 26, U.Color(0.08, 0.08, 0.08, 1))
+        words(infoRect, mode.desc, 21, U.Color(0.35, 0.35, 0.35, 1))
+
+        local chosenMode = mode
+        actionButton(rRect, "Roll", 125, 58, chosenMode.color, 23, function()
+            if rollRandomEncounter(chosenMode.id) then
+                if randSubText and not XTool.UObjIsNil(randSubText) then
+                    randSubText.text = state.lastRandomSummary
+                end
+                showToast("Rolled " .. chosenMode.name .. " — inspect in Build Fight or click FIGHT.", false)
+            end
+        end)
+        actionButton(rRect, "Roll & FIGHT", 185, 58, COLOR_FIGHT, 23, function()
+            if rollRandomEncounter(chosenMode.id) then
+                launchCurrentEncounter()
+            end
+        end)
+    end
+    local pad0 = object("Pad", randCard)
+    layoutElement(pad0, nil, 8)
+
     -- Card 1: Featured Boss Rushes (1-click FIGHT!)
     local presets = buildPresets()
     local rushCard = addCard(self.Content, "FeaturedRushesCard", "Featured Boss Rushes",
@@ -1143,6 +1438,133 @@ local function buildComposerTab(self)
         layoutElement(btnGo, 180, 50, 1)
         diffButtons[#diffButtons + 1] = {diff = chosen, go = btnGo, txt = btnTxt}
     end
+
+    -- Card 1b: Arena & Music Selection
+    local currentArena = getArena()
+    local envCard, envSubText = addCard(self.Content, "ArenaMusicCard", "Arena & Music",
+        string.format("Arena: %s (%s)  ·  BGM: %s", currentArena.name, currentArena.scene, formatBgmLabel()))
+
+    local arenaRow, arenaRect = object("ArenaRow", envCard)
+    group(arenaRow, false, 10, 28, 12).childAlignment = U.TextAnchor.MiddleLeft
+
+    local arenaButtons = {}
+    local function refreshEnvVisuals()
+        local a = getArena()
+        if envSubText and not XTool.UObjIsNil(envSubText) then
+            envSubText.text = string.format("Arena: %s (%s)  ·  BGM: %s", a.name, a.scene, formatBgmLabel())
+        end
+        for _, item in ipairs(arenaButtons) do
+            local sel = (item.arena.id == a.id)
+            local img = item.go:GetComponent(typeof(UI.Image))
+            if img then img.color = sel and COLOR_PRIMARY or COLOR_MUTED end
+            if item.txt then item.txt.text = sel and ("● " .. item.arena.name) or item.arena.name end
+        end
+    end
+
+    for _, arena in ipairs(ARENAS) do
+        local chosen = arena
+        local sel = (chosen.id == currentArena.id)
+        local aGo, aTxt = actionButton(arenaRect, sel and ("● " .. chosen.name) or chosen.name, 130, 48,
+            sel and COLOR_PRIMARY or COLOR_MUTED, 21, function()
+                state.stageId = chosen.id
+                refreshEnvVisuals()
+                showToast(string.format("Arena: %s (%s)", chosen.name, chosen.scene), false)
+            end)
+        layoutElement(aGo, 120, 48, 1)
+        arenaButtons[#arenaButtons + 1] = {arena = chosen, go = aGo, txt = aTxt}
+    end
+
+    addRule(envCard)
+
+    local bgmModeRow, bgmModeRect = object("BgmModeRow", envCard)
+    group(bgmModeRow, false, 12, 28, 10).childAlignment = U.TextAnchor.MiddleLeft
+
+    local bgmDefaultGo, bgmRandomGo
+    local function refreshBgmButtons()
+        if bgmDefaultGo then
+            local img = bgmDefaultGo:GetComponent(typeof(UI.Image))
+            if img then img.color = (state.bgmMode == "default") and COLOR_PRIMARY or COLOR_MUTED end
+        end
+        if bgmRandomGo then
+            local img = bgmRandomGo:GetComponent(typeof(UI.Image))
+            if img then img.color = (state.bgmMode == "random") and COLOR_ACCENT or COLOR_MUTED end
+        end
+        refreshEnvVisuals()
+    end
+
+    bgmDefaultGo = actionButton(bgmModeRect, "Stage Default", 185, 56,
+        state.bgmMode == "default" and COLOR_PRIMARY or COLOR_MUTED, 21, function()
+            state.bgmMode = "default"
+            state.bgmCueId = nil
+            state.bgmName = ""
+            refreshBgmButtons()
+            showToast("BGM: Stage Default", false)
+        end)
+    bgmRandomGo = actionButton(bgmModeRect, "Random BGM", 185, 56,
+        state.bgmMode == "random" and COLOR_ACCENT or COLOR_MUTED, 21, function()
+            state.bgmMode = "random"
+            refreshBgmButtons()
+            showToast("BGM: Random Track on launch", false)
+        end)
+
+    local bgmMatchesGo, bgmMatchesRect
+    local function renderBgmMatches(query)
+        if not bgmMatchesRect then return end
+        clearChildren(bgmMatchesRect)
+        if trim(query) == "" and state.bgmMode ~= "custom" then
+            UI.LayoutRebuilder.ForceRebuildLayoutImmediate(self.Content)
+            return
+        end
+        local tracks = searchBgmCatalog(query)
+        if #tracks == 0 then
+            local emptyGo, emptyRect = object("NoBgm", bgmMatchesRect)
+            emptyGo:AddComponent(typeof(UI.Image)).color = U.Color(0.93, 0.93, 0.93, 1)
+            group(emptyGo, true, 0, 14, 8, 14, 8).childForceExpandWidth = true
+            words(emptyRect, "No matching BGM tracks found.", 22, U.Color(0.35, 0.35, 0.35, 1))
+        else
+            for _, track in ipairs(tracks) do
+                local chosen = track
+                local isPicked = (state.bgmMode == "custom" and state.bgmCueId == chosen.cueId)
+                local tGo, tRect = object("BgmRow", bgmMatchesRect)
+                tGo:AddComponent(typeof(UI.Image)).color = isPicked and U.Color(0.86, 0.91, 0.98, 1) or U.Color(0.93, 0.93, 0.94, 1)
+                group(tGo, false, 10, 14, 6, 12, 6).childAlignment = U.TextAnchor.MiddleLeft
+                local label = chosen.composer ~= ""
+                    and string.format("%s  <color=#555555>— %s</color>", chosen.name, chosen.composer)
+                    or chosen.name
+                local lblText = words(tRect, label, 22, U.Color(0.08, 0.08, 0.08, 1))
+                layoutElement(lblText.gameObject, 320, nil, 1)
+                actionButton(tRect, "Preview", 115, 42, COLOR_DARK, 20, function()
+                    previewBgm(chosen.cueId, chosen.name)
+                end)
+                actionButton(tRect, isPicked and "Selected" or "Select", 120, 42,
+                    isPicked and COLOR_ACCENT or COLOR_PRIMARY, 20, function()
+                        state.bgmMode = "custom"
+                        state.bgmCueId = chosen.cueId
+                        state.bgmName = chosen.name
+                        refreshBgmButtons()
+                        renderBgmMatches(state.bgmSearch)
+                        showToast("BGM selected: " .. chosen.name, false)
+                    end)
+            end
+        end
+        UI.LayoutRebuilder.ForceRebuildLayoutImmediate(self.Content)
+    end
+
+    addInputField(bgmModeRect, nil, 300, 1, {
+        numeric = false,
+        limit = 50,
+        height = 56,
+        placeholder = "Search BGM track (e.g. Narwhal, Lamia, Hikari)...",
+        value = state.bgmSearch,
+        onChange = function(v)
+            state.bgmSearch = v
+            renderBgmMatches(v)
+        end,
+    })
+
+    bgmMatchesGo, bgmMatchesRect = object("BgmMatches", envCard)
+    group(bgmMatchesGo, true, 5, 28, 0, 28, 10).childForceExpandWidth = true
+    renderBgmMatches(state.bgmSearch)
 
     state.activeWave = state.activeWave or 1
     local renderMatches
@@ -1357,17 +1779,25 @@ end
 local function buildAdvancedTab(self)
     local inputs = {}
 
-    -- Card 1: Combat Buff Modifiers
-    local modCard = addCard(self.Content, "AdvModifiersCard", "Combat Buff Modifiers",
-        "Fine-tune SimulateTrain ATK/HP buff tiers (0-6). Encounters run on the custom-wave arena (30162552).")
+    -- Card 1: Arena & Combat Buff Modifiers
+    local modCard = addCard(self.Content, "AdvModifiersCard", "Arena & Combat Buff Modifiers",
+        "Choose a Reform Balance arena (30162552-30162557) and fine-tune SimulateTrain ATK/HP buff tiers (0-6).")
     local row1, rect1 = object("StageRow", modCard)
     group(row1, false, 20, 28, 16).childAlignment = U.TextAnchor.MiddleLeft
+
+    local arenaOpts = {}
+    for _, arena in ipairs(ARENAS) do
+        arenaOpts[#arenaOpts + 1] = {label = string.format("%s (%s)", arena.name, arena.scene), value = arena.id}
+    end
+    addDropdown(rect1, "Arena", 280, 1, arenaOpts, getArena().id, function(v)
+        state.stageId = v
+    end)
 
     local buffOpts = {}
     for b = 0, BUFF_MAX do
         buffOpts[#buffOpts + 1] = {label = b == 0 and "0 (Off)" or ("Tier " .. tostring(b)), value = b}
     end
-    addDropdown(rect1, "ATK Buff (0-6)", 260, 1, buffOpts, state.atkLevel, function(v)
+    addDropdown(rect1, "ATK Buff (0-6)", 220, 0, buffOpts, state.atkLevel, function(v)
         state.atkLevel = v
     end)
     addDropdown(rect1, "HP Buff (0-6)", 220, 0, buffOpts, state.hpLevel, function(v)

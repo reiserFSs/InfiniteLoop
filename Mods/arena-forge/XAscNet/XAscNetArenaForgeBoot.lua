@@ -381,8 +381,16 @@ local function poll()
         local fight = CS.XFight and CS.XFight.Instance or nil
         if fight and fight.FightData and (not armed.stageId or fight.FightData.StageId == armed.stageId) then
             local okF, frame = pcall(function() return fight.Frame end)
-            if okF and tonumber(frame) and tonumber(frame) > 0 then
-                state.lastFightFrames = tonumber(frame)
+            local frameNum = okF and tonumber(frame) or 0
+            if frameNum > 0 then
+                state.lastFightFrames = frameNum
+            end
+            if armed.bgmCueId and state.bgmAppliedFight ~= fight and frameNum >= 5 then
+                state.bgmAppliedFight = fight
+                local audio = rawget(_G, "XLuaAudioManager")
+                if audio and audio.PlayAudioByType and audio.SoundType then
+                    pcall(audio.PlayAudioByType, audio.SoundType.Music, armed.bgmCueId)
+                end
             end
         end
         local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
