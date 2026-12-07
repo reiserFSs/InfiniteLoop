@@ -1,3 +1,4 @@
+#![cfg_attr(not(windows), allow(dead_code))]
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,

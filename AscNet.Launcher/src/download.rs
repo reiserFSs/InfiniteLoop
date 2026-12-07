@@ -26,13 +26,16 @@ const MARKER: &str = "job.json";
 const KRSDK_BIN: &str = "PGR_Data/Plugins/KRSDKRes/KRSDK.bin";
 const KRSDK_CONFIG: &str = "PGR_Data/Plugins/KRSDKRes/KRSDKConfig.json";
 /// Largest single HTTP request; bounds how long a stalled connection can block cancel (timeout below).
-const STEP: u64 = 16 * 1024 * 1024;
+const STEP: u64 = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const ROUNDS: usize = 3;
 const SEGMENT_ATTEMPTS: usize = 4;
 /// A CDN failing this many times in a row is tried last until it succeeds again.
 const DEMOTE_AFTER: u32 = 3;
 const WORKERS: usize = 8;
+const NET_WORKERS: usize = 24;
+const SMALL_FILE_IN_MEMORY_LIMIT: u64 = 4 * 1024 * 1024;
+const IO_BUF_BYTES: usize = 256 * 1024;
 const RETRY_BASE_MS: u64 = if cfg!(test) { 1 } else { 500 };
 /// Slack on top of the download + extraction estimate (temp files, filesystem overhead).
 const SPACE_MARGIN: u64 = 512 * 1024 * 1024;
@@ -1089,23 +1092,54 @@ enum Hash {
 }
 
 impl Hash {
+    fn start(self) -> StreamingHash {
+        match self {
+            Hash::Md5 => StreamingHash::Md5(Md5::new()),
+            Hash::Sha1 => {
+                use sha1::Digest;
+                StreamingHash::Sha1(sha1::Sha1::new())
+            }
+        }
+    }
+
     /// Lowercase hex digest of `len` bytes of `file` starting at `start`; errors if the file is shorter.
     fn range(self, file: &mut File, start: u64, len: u64) -> Result<String> {
+        file.seek(SeekFrom::Start(start))?;
+        let mut hasher = self.start();
+        let mut buf = vec![0u8; IO_BUF_BYTES];
+        let mut left = len;
+        while left > 0 {
+            let want = buf.len().min(left as usize);
+            file.read_exact(&mut buf[..want])?;
+            hasher.update(&buf[..want]);
+            left -= want as u64;
+        }
+        Ok(hasher.finish())
+    }
+}
+
+enum StreamingHash {
+    Md5(Md5),
+    Sha1(sha1::Sha1),
+}
+
+impl StreamingHash {
+    fn update(&mut self, data: &[u8]) {
         match self {
-            Hash::Md5 => md5_range(file, start, len),
-            Hash::Sha1 => {
-                use sha1::{Digest, Sha1};
-                file.seek(SeekFrom::Start(start))?;
-                let mut sha = Sha1::new();
-                let mut buf = vec![0u8; 256 * 1024];
-                let mut left = len;
-                while left > 0 {
-                    let want = buf.len().min(left as usize);
-                    file.read_exact(&mut buf[..want])?;
-                    sha.update(&buf[..want]);
-                    left -= want as u64;
-                }
-                Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+            StreamingHash::Md5(m) => m.update(data),
+            StreamingHash::Sha1(s) => {
+                use sha1::Digest;
+                s.update(data);
+            }
+        }
+    }
+
+    fn finish(self) -> String {
+        match self {
+            StreamingHash::Md5(m) => m.finish(),
+            StreamingHash::Sha1(s) => {
+                use sha1::Digest;
+                s.finalize().iter().map(|b| format!("{b:02x}")).collect()
             }
         }
     }
@@ -1135,6 +1169,8 @@ impl Net {
                 .user_agent(concat!("AscNetLauncher/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(REQUEST_TIMEOUT)
+                .pool_max_idle_per_host(NET_WORKERS)
+                .tcp_nodelay(true)
                 .redirect(reqwest::redirect::Policy::limited(3)),
         )
         .build()
@@ -1654,7 +1690,7 @@ impl Runner<'_> {
         let (ctx, dir, state, guard) = (self.ctx, self.dir, self.state, self.guard);
         let notes = Mutex::new(Vec::new());
         let repaired = AtomicUsize::new(0);
-        self.pool(&items, WORKERS.min(items.len()), &|item: &Item| {
+        self.pool(&items, NET_WORKERS.min(items.len()), &|item: &Item| {
             ctx.set_current(&item.dest);
             fetch_item(ctx, net, dir, state, guard, item, &notes)?;
             if item.repair {
@@ -1838,13 +1874,37 @@ fn extract(ctx: &Ctx, dir: &Path, state: &Path, guard: &Guard, archive: &Path, m
 /// prefix is kept); plain files resume from the existing length and are discarded if the final MD5 disagrees.
 #[allow(clippy::too_many_arguments)]
 fn download_file(ctx: &Ctx, net: &Net, url: &str, size: u64, hash: Hash, md5: &str, chunks: Option<&[Chunk]>, part: &Path) -> Result<()> {
+    // Fast path for small unchunked files without an existing partial file: fetch and hash in memory,
+    // verify before touching disk, then write once (avoids fstat/set_len/seek/re-read per file across 85k+ files).
+    if chunks.is_none() && size > 0 && size <= SMALL_FILE_IN_MEMORY_LIMIT && !part.exists() {
+        let mut last = anyhow!("download failed");
+        for attempt in 0..SEGMENT_ATTEMPTS {
+            if ctx.stop() {
+                return Err(cancelled());
+            }
+            match transfer_small_in_memory(ctx, net, url, size, hash) {
+                Ok((data, actual)) if actual == md5 => {
+                    fs::write(part, &data)?;
+                    return Ok(());
+                }
+                Ok((data, _)) => {
+                    ctx.bytes_done.fetch_sub((data.len() as u64).min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                    last = anyhow!("checksum mismatch for {url} bytes 0-{}", size - 1);
+                }
+                Err(e) if is_cancelled(&e) => return Err(e),
+                Err(e) => last = e,
+            }
+            sleep_cancellable(retry_backoff(attempt), ctx.cancel)?;
+        }
+        return Err(last.context(format!("giving up on {url}")));
+    }
+
     let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(part)?;
     let have = file.metadata()?.len();
     let mut segments: Vec<(u64, u64, &str)> = match chunks {
         Some(chunks) => chunks.iter().map(|c| (c.start, c.end + 1, c.md5.as_str())).collect(),
         None => vec![(0, size, md5)],
     };
-    // ponytail: files are fetched sequentially per worker; split chunks across workers if throughput needs it.
     let mut resume = 0u64;
     if chunks.is_some() {
         for &(start, end, sum) in &segments {
@@ -1873,6 +1933,40 @@ fn download_file(ctx: &Ctx, net: &Net, url: &str, size: u64, hash: Hash, md5: &s
     Ok(())
 }
 
+fn transfer_small_in_memory(ctx: &Ctx, net: &Net, url: &str, size: u64, hash: Hash) -> Result<(Vec<u8>, String)> {
+    let mut response = net.open(url, Some((0, size - 1)), ctx.cancel)?;
+    let mut data = Vec::with_capacity(size as usize);
+    let mut hasher = hash.start();
+    let mut buf = [0u8; 64 * 1024];
+    let mut left = size;
+    let mut got = 0u64;
+    while left > 0 {
+        if ctx.stop() {
+            ctx.bytes_done.fetch_sub(got.min(ctx.bytes_done.load(SeqCst)), SeqCst);
+            return Err(cancelled());
+        }
+        let want = buf.len().min(left as usize);
+        let n = match response.read(&mut buf[..want]).context("connection lost") {
+            Ok(n) if n > 0 => n,
+            Ok(_) => {
+                ctx.bytes_done.fetch_sub(got.min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                bail!("connection closed early");
+            }
+            Err(e) => {
+                ctx.bytes_done.fetch_sub(got.min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                return Err(e);
+            }
+        };
+        hasher.update(&buf[..n]);
+        data.extend_from_slice(&buf[..n]);
+        left -= n as u64;
+        got += n as u64;
+        ctx.bytes_done.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        ctx.net_bytes.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok((data, hasher.finish()))
+}
+
 /// Fetches bytes `start..end` into `file`, retrying (failing over CDNs inside `Net::open`) until they hash to `md5`.
 #[allow(clippy::too_many_arguments)]
 fn fetch_segment(ctx: &Ctx, net: &Net, url: &str, file: &mut File, hash: Hash, start: u64, end: u64, md5: &str, resume_from: u64) -> Result<()> {
@@ -1883,9 +1977,14 @@ fn fetch_segment(ctx: &Ctx, net: &Net, url: &str, file: &mut File, hash: Hash, s
             return Err(cancelled());
         }
         file.set_len(at)?;
-        match transfer(ctx, net, url, file, at, end) {
+        let mut inline_hash = if at == start { Some(hash.start()) } else { None };
+        match transfer(ctx, net, url, file, at, end, inline_hash.as_mut()) {
             Ok(()) => {
-                if hash.range(file, start, end - start)? == md5 {
+                let actual = match inline_hash {
+                    Some(h) => h.finish(),
+                    None => hash.range(file, start, end - start)?,
+                };
+                if actual == md5 {
                     return Ok(());
                 }
                 // Corrupt data: forget the segment (and its progress) and fetch it again.
@@ -1905,28 +2004,34 @@ fn fetch_segment(ctx: &Ctx, net: &Net, url: &str, file: &mut File, hash: Hash, s
 }
 
 /// Streams `from..end` of `url` into `file` (positioned by this call) using bounded range requests.
-fn transfer(ctx: &Ctx, net: &Net, url: &str, file: &mut File, from: u64, end: u64) -> Result<()> {
+fn transfer(ctx: &Ctx, net: &Net, url: &str, file: &mut File, from: u64, end: u64, mut hasher: Option<&mut StreamingHash>) -> Result<()> {
     file.seek(SeekFrom::Start(from))?;
+    let mut writer = std::io::BufWriter::with_capacity(IO_BUF_BYTES, &mut *file);
     let mut pos = from;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; IO_BUF_BYTES];
     while pos < end {
         let stop = (pos + STEP).min(end);
         let mut response = net.open(url, Some((pos, stop - 1)), ctx.cancel)?;
         let mut left = stop - pos;
         while left > 0 {
             if ctx.stop() {
-            return Err(cancelled());
-        }
+                let _ = writer.flush();
+                return Err(cancelled());
+            }
             let want = buf.len().min(left as usize);
             let n = response.read(&mut buf[..want]).context("connection lost")?;
             ensure!(n > 0, "connection closed early");
-            file.write_all(&buf[..n])?;
+            if let Some(h) = hasher.as_deref_mut() {
+                h.update(&buf[..n]);
+            }
+            writer.write_all(&buf[..n])?;
             left -= n as u64;
             pos += n as u64;
-            ctx.bytes_done.fetch_add(n as u64, SeqCst);
-            ctx.net_bytes.fetch_add(n as u64, SeqCst);
+            ctx.bytes_done.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+            ctx.net_bytes.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    writer.flush()?;
     Ok(())
 }
 

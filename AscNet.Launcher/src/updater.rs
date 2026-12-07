@@ -1,5 +1,8 @@
 //! GitHub HTTPS/repository ownership is the release trust root, not a signing key.
-use anyhow::{bail, ensure, Context, Result};
+#![cfg_attr(not(windows), allow(dead_code))]
+#[cfg(not(target_os = "macos"))]
+use anyhow::bail;
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, process::Command, time::Duration};

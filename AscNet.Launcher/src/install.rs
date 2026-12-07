@@ -556,6 +556,7 @@ fn elevate(client: &Path, package: Option<(&Path, &str)>, progress: &mut dyn FnM
     result
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn quote_windows_arg(value: &str) -> String {
     let mut output = String::from("\"");
     let mut slashes = 0;
@@ -1109,6 +1110,7 @@ pub fn launch(client: &Path, origin: &str) -> Result<()> {
 
 /// Region-neutral: every supported client (EN/TW/KR/JP/CN) gets the same environment (CN's gate path comes from AscNet's config.tab).
 /// FPS / no-camera-fade live in `ascnet-graphics.ini`, not in the environment.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn launch_command(client: &Path, executable: PathBuf, origin: String) -> Command {
     let mut command = Command::new(executable);
     command.current_dir(client).env("ASCNET_PATCH_ORIGIN", origin);
@@ -1130,6 +1132,7 @@ fn launch_command(client: &Path, executable: PathBuf, origin: String) -> Command
 }
 
 /// Keep an existing Wine DLL override list and make sure `version.dll` loads beside the game.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn merge_version_dll_override(current: &str) -> String {
     let mut parts: Vec<String> = current
         .split(';')

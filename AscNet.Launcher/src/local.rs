@@ -1080,6 +1080,7 @@ pub(crate) fn git_executable() -> Option<PathBuf> {
     None
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct OwnedChild(pub(crate) Child);
 
 impl Drop for OwnedChild {
@@ -1385,6 +1386,7 @@ pub(crate) fn spawn_hidden(command: &mut Command) -> std::io::Result<Child> {
 
 /// `SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX` values whose `OBJ_INHERIT` bit is set.
 /// The snapshot is the 64-bit layout Wine writes for `SystemExtendedHandleInformation`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn inherited_handle_values(snapshot: &[u8], pid: usize) -> Vec<isize> {
     const HEADER: usize = 16;
     const ENTRY: usize = 40;
