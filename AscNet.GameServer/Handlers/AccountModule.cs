@@ -329,6 +329,10 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
+            // Mark any previous session superseded before contending on opLock so an in-flight response
+            // finishing on the abandoned socket cannot advance ClientPacketNos past what the client received.
+            FindOtherPlayerSession(session, candidate.PlayerData.Id)?.MarkSupersededByReconnect();
+
             object opLock = Session.GetPlayerOperationLock(candidate.PlayerData.Id);
             bool contended = !Monitor.TryEnter(opLock);
             if (contended)
@@ -352,6 +356,7 @@ namespace AscNet.GameServer.Handlers
                 Session? previousSession = FindOtherPlayerSession(session, player.PlayerData.Id);
                 if (previousSession is not null)
                 {
+                    previousSession.MarkSupersededByReconnect();
                     previousSession.SendPush(new ForceLogoutNotify { Code = 1018 });
                     previousSession.DisconnectProtocol();
                     player = Player.FromToken(request.Token);

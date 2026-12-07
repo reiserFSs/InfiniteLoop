@@ -12,8 +12,8 @@ internal sealed class PacketWriter
     private readonly Action<Exception?> onClosed;
     private readonly bool encrypted;
     private readonly object gate = new();
-    private readonly Channel<(Packet Packet, TaskCompletionSource? Written)> outgoing =
-        Channel.CreateBounded<(Packet, TaskCompletionSource?)>(new BoundedChannelOptions(PacketCodec.MaxFrameLength / PacketOverhead)
+    private readonly Channel<(Packet Packet, TaskCompletionSource? Written, Action? OnWritten)> outgoing =
+        Channel.CreateBounded<(Packet, TaskCompletionSource?, Action?)>(new BoundedChannelOptions(PacketCodec.MaxFrameLength / PacketOverhead)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource closed = new();
     private Task? worker;
@@ -27,7 +27,7 @@ internal sealed class PacketWriter
         this.encrypted = encrypted;
     }
 
-    internal Task? Enqueue(Packet packet, bool trackCompletion = false)
+    internal Task? Enqueue(Packet packet, bool trackCompletion = false, Action? onWritten = null)
     {
         TaskCompletionSource? written = trackCompletion ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         lock (gate)
@@ -39,7 +39,7 @@ internal sealed class PacketWriter
             }
             worker ??= Task.Run(WriteLoopAsync);
             if (packet.Content.Length > QueueBudget - queuedBytes - PacketOverhead
-                || !outgoing.Writer.TryWrite((packet, written)))
+                || !outgoing.Writer.TryWrite((packet, written, onWritten)))
             {
                 written?.TrySetCanceled();
                 Close();
@@ -110,6 +110,7 @@ internal sealed class PacketWriter
                     writeTimeout.CancelAfter(Timeout.Infinite);
                 }
                 lock (gate) queuedBytes -= entry.Packet.Content.Length + PacketOverhead;
+                entry.OnWritten?.Invoke();
                 current?.TrySetResult();
                 current = null;
             }
