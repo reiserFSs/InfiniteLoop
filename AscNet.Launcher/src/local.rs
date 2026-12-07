@@ -705,11 +705,10 @@ fn read_git_checkout_identity(checkout: &Path) -> Option<(String, String)> {
             if let Some((key, value)) = line.split_once('=') {
                 if key.trim().eq_ignore_ascii_case("url") {
                     let value = value.trim();
-                    let unquoted = value
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(value);
-                    origin_url = Some(unquoted.to_owned());
+                    if value.contains('\\') || value.contains('"') {
+                        return None;
+                    }
+                    origin_url = Some(value.to_owned());
                 }
             }
         }
@@ -724,11 +723,11 @@ fn check_checkout_update(
     branch: &str,
     installed_revision: &str,
 ) -> Result<Option<bool>> {
-    if let Some((origin, current_branch)) = read_git_checkout_identity(checkout) {
-        if origin != repository || current_branch != branch {
-            bail!("checkout repository or branch differs; run Setup manually");
-        }
-    } else {
+    let fast_match = matches!(
+        read_git_checkout_identity(checkout),
+        Some((ref origin, ref current_branch)) if origin == repository && current_branch == branch
+    );
+    if !fast_match {
         for (args, expected) in [
             (["remote", "get-url", "origin"].as_slice(), repository),
             (["branch", "--show-current"].as_slice(), branch),
