@@ -108,16 +108,23 @@ pub(super) struct Locator {
 }
 
 impl Locator {
-    fn base(&self, svn: &str) -> String {
-        let (key, version) = self.paths.get(svn).cloned().unwrap_or_default();
-        let key = key.unwrap_or_else(|| self.key.clone());
-        let version = version.or_else(|| self.pinned_versions.get(svn).cloned()).unwrap_or_else(|| self.version.clone());
-        let identifier = self.identifiers.get(svn).unwrap_or(&self.identifier);
-        format!("client/patch/{key}/{identifier}/{version}/standalone/Release/{svn}")
+    fn parts<'a>(&'a self, svn: &str) -> (&'a str, &'a str, &'a str) {
+        let (key, version) = self
+            .paths
+            .get(svn)
+            .map(|(k, v)| (k.as_deref(), v.as_deref()))
+            .unwrap_or((None, None));
+        let key = key.unwrap_or(self.key.as_str());
+        let version = version
+            .or_else(|| self.pinned_versions.get(svn).map(String::as_str))
+            .unwrap_or(self.version.as_str());
+        let identifier = self.identifiers.get(svn).map(String::as_str).unwrap_or(self.identifier.as_str());
+        (key, identifier, version)
     }
 
     pub(super) fn url(&self, svn: &str, tree: &str, name: &str) -> String {
-        format!("{}/{tree}/{name}", self.base(svn))
+        let (key, identifier, version) = self.parts(svn);
+        format!("client/patch/{key}/{identifier}/{version}/standalone/Release/{svn}/{tree}/{name}")
     }
 }
 
@@ -188,7 +195,7 @@ pub(super) struct DocPlan {
 
 fn sha1_hex(data: &[u8]) -> String {
     use sha1::{Digest, Sha1};
-    Sha1::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    hex_encode(&Sha1::digest(data))
 }
 
 fn package_rel(tree: &str, name: &str) -> String {
@@ -196,12 +203,21 @@ fn package_rel(tree: &str, name: &str) -> String {
 }
 
 /// The package index, MD5-checked against the official list: the local file, else the official download.
-fn package_index(net: &Net, data: &SourceData, full: &FileList, dir: &Path, rel: &str, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let entry = full.resource.iter().find(|e| e.dest == rel).with_context(|| format!("{rel} is not in the official file list"))?;
-    if present(dir, rel, entry.size) {
-        if let Ok(bytes) = fs::read(safe_path(dir, rel)?) {
-            if md5_hex(&bytes) == entry.md5 {
-                return Ok(bytes);
+fn package_index(
+    net: &Net,
+    data: &SourceData,
+    entry: &Entry,
+    dir: &Path,
+    rel: &str,
+    already_verified: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    if let Ok((path, Some(meta))) = safe_path_cached(dir, rel, None) {
+        if meta.is_file() && meta.len() == entry.size {
+            if let Ok(bytes) = fs::read(&path) {
+                if bytes.len() as u64 == entry.size && (already_verified || md5_hex(&bytes) == entry.md5) {
+                    return Ok(bytes);
+                }
             }
         }
     }
@@ -213,39 +229,122 @@ fn package_index(net: &Net, data: &SourceData, full: &FileList, dir: &Path, rel:
 /// What `document/` still needs, from the CDN indexes and the package indexes. `net` is the launcher's main CDN
 /// (package indexes); the patch CDN gets its own `Net`. Pin drift or a missing pin is a note, not an error.
 pub(super) fn inspect(source: &ClientSource, net: &Net, dir: &Path, full: &FileList, cancel: &AtomicBool) -> Result<DocPlan> {
+    inspect_with(source, net, dir, full, false, cancel)
+}
+
+pub(super) fn inspect_with(
+    source: &ClientSource,
+    net: &Net,
+    dir: &Path,
+    full: &FileList,
+    pkg_verified: bool,
+    cancel: &AtomicBool,
+) -> Result<DocPlan> {
     let data = &source.data;
     let mut plan = DocPlan { net: None, locator: None, trees: Vec::new(), notes: Vec::new() };
     let Some(doc) = &data.document else { return Ok(plan) };
     let (build, locator) = locate(doc, dir);
     let pin = &doc.builds[&build];
     let patch_net = Net::with_hosts(&[], &doc.cdns)?;
-    for (tree, package) in TREES {
+
+    // Single pass over `full.resource` to find both package index entries.
+    let pkg_rels: [String; 2] = [package_rel(TREES[0].0, TREES[0].1), package_rel(TREES[1].0, TREES[1].1)];
+    let mut pkg_entries: [Option<&Entry>; 2] = [None, None];
+    for e in &full.resource {
+        if e.dest == pkg_rels[0] {
+            pkg_entries[0] = Some(e);
+        } else if e.dest == pkg_rels[1] {
+            pkg_entries[1] = Some(e);
+        }
+        if pkg_entries[0].is_some() && pkg_entries[1].is_some() {
+            break;
+        }
+    }
+
+    // Fetch all 4 indexes (2 CDN + 2 package) concurrently.
+    let cdn_urls: [String; 2] = [
+        locator.url(&build, TREES[0].0, "index"),
+        locator.url(&build, TREES[1].0, "index"),
+    ];
+    let (cdn_res, pkg_res) = std::thread::scope(|s| {
+        let patch_ref = &patch_net;
+        let cdn0 = s.spawn(|| {
+            patch_ref
+                .get(&cdn_urls[0], cancel)
+                .with_context(|| format!("downloading the {} document index", TREES[0].0))
+        });
+        let cdn1 = s.spawn(|| {
+            patch_ref
+                .get(&cdn_urls[1], cancel)
+                .with_context(|| format!("downloading the {} document index", TREES[1].0))
+        });
+        let pkg0 = s.spawn(|| {
+            let entry = pkg_entries[0].with_context(|| format!("{} is not in the official file list", pkg_rels[0]))?;
+            package_index(net, data, entry, dir, &pkg_rels[0], pkg_verified, cancel)
+        });
+        let pkg1 = s.spawn(|| {
+            let entry = pkg_entries[1].with_context(|| format!("{} is not in the official file list", pkg_rels[1]))?;
+            package_index(net, data, entry, dir, &pkg_rels[1], pkg_verified, cancel)
+        });
+        (
+            [cdn0.join().unwrap(), cdn1.join().unwrap()],
+            [pkg0.join().unwrap(), pkg1.join().unwrap()],
+        )
+    });
+
+    // Validate CDN index pins in deterministic TREES order (`launch`, then `matrix`).
+    let mut ready: Vec<(usize, &'static str, Vec<u8>, String, Vec<u8>)> = Vec::with_capacity(2);
+    for (idx, (cdn, pkg)) in cdn_res.into_iter().zip(pkg_res).enumerate() {
+        let (tree, _) = TREES[idx];
         let pinned = if tree == "matrix" { &pin.matrix_sha1 } else { &pin.launch_sha1 };
-        let index = patch_net.get(&locator.url(&build, tree, "index"), cancel).with_context(|| format!("downloading the {tree} document index"))?;
+        let index = cdn?;
         let actual = sha1_hex(&index);
         if actual != *pinned {
             plan.notes.push(format!("{tree} document index of build {build} changed on the CDN (sha1 {actual}, pinned {pinned}); not restored"));
             continue;
         }
-        let files = index_table(&index).with_context(|| format!("reading the {tree} document index"))?;
-        let package = index_table(&package_index(net, data, full, dir, &package_rel(tree, package), cancel)?)
-            .with_context(|| format!("reading the package {tree} index"))?;
-        let held: HashMap<&str, &Row> = package.iter().map(|r| (r.file.as_str(), r)).collect();
-        let mut seen = HashSet::new();
-        let mut need = Vec::new();
-        for mut row in files {
-            ensure!(!row.file.contains('/') && check_rel(&row.file).is_ok(), "unsafe file name in the {tree} document index: {:?}", row.file);
-            ensure!(is_sha1(&row.sha1), "bad sha1 for {} in the {tree} document index", row.file);
-            ensure!(seen.insert(row.file.clone()), "duplicate {} in the {tree} document index", row.file);
-            row.sha1.make_ascii_lowercase();
-            // XModuleUpdateManager:IsInnerResource: the package holds a file iff same name, flag != 1, same sha1.
-            if held.get(row.file.as_str()).is_some_and(|p| p.flag != 1 && p.sha1.eq_ignore_ascii_case(&row.sha1)) {
-                continue;
-            }
-            need.push(row);
-        }
-        plan.trees.push(TreePlan { tree, index, sha1: pinned.clone(), need });
+        ready.push((idx, tree, index, pinned.clone(), pkg?));
     }
+
+    // Parse CDN and package indexes in parallel across ready trees.
+    let parsed: Vec<Result<TreePlan>> = std::thread::scope(|s| {
+        let handles: Vec<_> = ready
+            .into_iter()
+            .map(|(_, tree, index, pinned, pkg_bytes)| {
+                s.spawn(move || -> Result<TreePlan> {
+                    let (files, package) = std::thread::scope(|inner| {
+                        let pkg_h = inner.spawn(|| {
+                            index_table(&pkg_bytes).with_context(|| format!("reading the package {tree} index"))
+                        });
+                        let cdn_r = index_table(&index).with_context(|| format!("reading the {tree} document index"));
+                        (cdn_r, pkg_h.join().unwrap())
+                    });
+                    let files = files?;
+                    let package = package?;
+                    let held: HashMap<&str, &Row> = package.iter().map(|r| (r.file.as_str(), r)).collect();
+                    let mut seen = HashSet::with_capacity(files.len());
+                    let mut need = Vec::new();
+                    for mut row in files {
+                        ensure!(!row.file.contains('/') && check_rel(&row.file).is_ok(), "unsafe file name in the {tree} document index: {:?}", row.file);
+                        ensure!(is_sha1(&row.sha1), "bad sha1 for {} in the {tree} document index", row.file);
+                        ensure!(seen.insert(row.file.clone()), "duplicate {} in the {tree} document index", row.file);
+                        row.sha1.make_ascii_lowercase();
+                        // XModuleUpdateManager:IsInnerResource: the package holds a file iff same name, flag != 1, same sha1.
+                        if held.get(row.file.as_str()).is_some_and(|p| p.flag != 1 && p.sha1.eq_ignore_ascii_case(&row.sha1)) {
+                            continue;
+                        }
+                        need.push(row);
+                    }
+                    Ok(TreePlan { tree, index, sha1: pinned, need })
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for tree_plan in parsed {
+        plan.trees.push(tree_plan?);
+    }
+
     plan.net = Some(patch_net);
     plan.locator = Some(locator);
     Ok(plan)
@@ -255,9 +354,21 @@ pub(super) fn inspect(source: &ClientSource, net: &Net, dir: &Path, full: &FileL
 pub(super) fn estimate(plan: &DocPlan, dir: &Path) -> (u64, usize) {
     let mut total = (0, 0);
     for t in &plan.trees {
-        for row in t.need.iter().filter(|r| !present(dir, &t.rel(&r.file), r.size)) {
-            total.0 += row.size;
-            total.1 += 1;
+        let Ok(tree_dir) = safe_path(dir, &format!("{STREAMING}/document/{}", t.tree)) else {
+            for row in &t.need {
+                total.0 += row.size;
+                total.1 += 1;
+            }
+            continue;
+        };
+        for row in &t.need {
+            let ok = fs::symlink_metadata(tree_dir.join(&row.file))
+                .ok()
+                .is_some_and(|m| m.is_file() && !is_link(&m) && m.len() == row.size);
+            if !ok {
+                total.0 += row.size;
+                total.1 += 1;
+            }
         }
     }
     total
@@ -270,41 +381,58 @@ pub(super) fn is_current(plan: &DocPlan, dir: &Path) -> Result<bool> {
         return Ok(false);
     }
     for t in &plan.trees {
-        if !sha1_matches(dir, &t.rel("index"), t.index.len() as u64, &t.sha1)? {
+        let tree_dir = safe_path(dir, &format!("{STREAMING}/document/{}", t.tree))?;
+        if !sha1_matches_at(&tree_dir.join("index"), t.index.len() as u64, &t.sha1)? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-fn sha1_matches(dir: &Path, rel: &str, size: u64, sha1: &str) -> Result<bool> {
-    let path = safe_path(dir, rel)?;
-    let Ok(meta) = fs::symlink_metadata(&path) else { return Ok(false) };
+fn sha1_matches_at(path: &Path, size: u64, sha1: &str) -> Result<bool> {
+    let Ok(meta) = fs::symlink_metadata(path) else { return Ok(false) };
     ensure!(meta.is_file() && !is_link(&meta), "refusing non-regular file {}", path.display());
     if meta.len() != size {
         return Ok(false);
     }
-    Ok(Hash::Sha1.range(&mut File::open(&path)?, 0, size)? == sha1)
+    Ok(Hash::Sha1.range(&mut File::open(path)?, 0, size)? == sha1)
 }
 
 impl Runner<'_> {
     /// Restores both document trees for the install's build. Resumable; the index of a tree goes in last.
-    pub(super) fn document(&mut self, source: &ClientSource, full: &FileList) -> Result<()> {
+    pub(super) fn document(&mut self, source: &ClientSource, full: &FileList, cached: Option<&DocPlan>) -> Result<()> {
         if source.data.document.is_none() {
             self.outcome.document_notes.push(format!("{}: no in-game document patch is pinned for this region; it was not restored", source.region.label()));
             return Ok(());
         }
         // The diff needs the package indexes the official list ships; the game-managed resource folder is not
         // otherwise repaired, so make sure these two small files are intact.
-        let mut entries = Vec::new();
-        for (tree, package) in TREES {
-            let rel = package_rel(tree, package);
-            entries.push(full.resource.iter().find(|e| e.dest == rel).with_context(|| format!("{rel} is not in the official file list"))?);
+        let pkg_rels: [String; 2] = [package_rel(TREES[0].0, TREES[0].1), package_rel(TREES[1].0, TREES[1].1)];
+        let mut found: [Option<&Entry>; 2] = [None, None];
+        for e in &full.resource {
+            if e.dest == pkg_rels[0] {
+                found[0] = Some(e);
+            } else if e.dest == pkg_rels[1] {
+                found[1] = Some(e);
+            }
+            if found[0].is_some() && found[1].is_some() {
+                break;
+            }
         }
-        self.fix(&entries, &source.data.base_url, false)?;
+        let entries = vec![
+            found[0].with_context(|| format!("{} is not in the official file list", pkg_rels[0]))?,
+            found[1].with_context(|| format!("{} is not in the official file list", pkg_rels[1]))?,
+        ];
+        let repaired_pkg = self.fix(&entries, &source.data.base_url, false)?;
+        if repaired_pkg == 0 {
+            if let Some(plan) = cached {
+                self.outcome.document_notes.extend(plan.notes.iter().cloned());
+                return self.restore_plan(plan);
+            }
+        }
         self.ctx.begin(Phase::FetchingIndex, 0, 0);
         self.tick();
-        let plan = inspect(source, self.net, self.dir, full, self.ctx.cancel)?;
+        let plan = inspect_with(source, self.net, self.dir, full, true, self.ctx.cancel)?;
         self.outcome.document_notes.extend(plan.notes.iter().cloned());
         self.restore_plan(&plan)
     }
@@ -322,14 +450,20 @@ impl Runner<'_> {
         let total: u64 = t.need.iter().map(|r| r.size).sum();
         self.ctx.begin(Phase::Verifying, t.need.len(), total);
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, WORKERS);
-        let (ctx, dir) = (self.ctx, self.dir);
-        let verdicts = self.pool(&t.need, threads, &|r: &Row| {
-            ctx.set_current(&r.file);
-            let good = sha1_matches(dir, &t.rel(&r.file), r.size, &r.sha1)?;
-            ctx.files_done.fetch_add(1, SeqCst);
-            ctx.bytes_done.fetch_add(r.size, SeqCst);
-            Ok((r.file.clone(), good))
-        })?;
+        let tree_dir = safe_path(self.dir, &format!("{STREAMING}/document/{}", t.tree))?;
+        let ctx = self.ctx;
+        let tree_dir_ref = &tree_dir;
+        let verdicts = self.pool_named(
+            &t.need,
+            threads,
+            &|r: &Row| r.file.as_str(),
+            &|r: &Row| {
+                let good = sha1_matches_at(&tree_dir_ref.join(&r.file), r.size, &r.sha1)?;
+                ctx.files_done.fetch_add(1, SeqCst);
+                ctx.bytes_done.fetch_add(r.size, SeqCst);
+                Ok((r.file.clone(), good))
+            },
+        )?;
         let stale: HashSet<String> = verdicts.into_iter().filter(|(_, good)| !good).map(|(file, _)| file).collect();
         let mut items: Vec<Item> = t
             .need
@@ -352,7 +486,7 @@ impl Runner<'_> {
         self.outcome.document_files += fetched;
 
         let rel = t.rel("index");
-        if !sha1_matches(self.dir, &rel, t.index.len() as u64, &t.sha1)? {
+        if !sha1_matches_at(&tree_dir.join("index"), t.index.len() as u64, &t.sha1)? {
             let temp = self.state.join("parts").join(format!("{}.idx", part_name(&rel)));
             fs::write(&temp, &t.index)?;
             install_file(&temp, &safe_path(self.dir, &rel)?)?;

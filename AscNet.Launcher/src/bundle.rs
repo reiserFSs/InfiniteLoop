@@ -1,10 +1,13 @@
 use aes::Aes128;
 use anyhow::{bail, Context, Result};
 use ctr::cipher::{KeyIvInit, StreamCipher};
-use std::fs;
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use sha1::{Digest, Sha1};
 type Aes128Ctr = ctr::Ctr128BE<Aes128>;
 const LOGICAL_ASSET: &str = "assets/temp/lua/matrix.ab";
@@ -181,6 +184,10 @@ fn search(game: &Path, include_resource: bool) -> Result<Option<Active>> {
         tables.push((scope, root, table));
     }
     let document_root = game.join(STREAMING).join("document").join("matrix");
+    let doc_files: HashSet<OsString> = fs::read_dir(&document_root)
+        .ok()
+        .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
     let snapshot: Option<HashSet<&str>> = tables
         .iter()
         .find(|(scope, ..)| *scope == "document")
@@ -188,26 +195,67 @@ fn search(game: &Path, include_resource: bool) -> Result<Option<Active>> {
         .map(|table| table.iter().map(|entry| entry.file.as_str()).collect());
     for (scope, root, table) in &tables {
         let Some(table) = table else { continue };
-        let mut hits = Vec::new();
-        for entry in table {
-            let file = entry.file.as_str();
-            if !file.ends_with(".uab") || Path::new(file).components().count() != 1 {
-                continue;
+        let candidates: Vec<&Entry> = table
+            .iter()
+            .filter(|entry| {
+                let file = entry.file.as_str();
+                if !file.ends_with(".uab") || Path::new(file).components().count() != 1 {
+                    return false;
+                }
+                // The document index is a full snapshot: a resource file it omits is obsolete, and a document
+                // file with the same physical name is the patched copy of it.
+                if *scope == "resource"
+                    && (snapshot.as_ref().is_some_and(|names| !names.contains(file))
+                        || doc_files.contains(std::ffi::OsStr::new(file)))
+                {
+                    return false;
+                }
+                true
+            })
+            .collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(2, 8)
+            .min(candidates.len().max(1));
+        let next = AtomicUsize::new(0);
+        let mut hits: Vec<(PathBuf, &Entry)> = if candidates.len() <= 16 {
+            let mut local = Vec::new();
+            for entry in &candidates {
+                let path = root.join(&entry.file);
+                if bundle_name(&path).ok().flatten().as_deref() == Some(LOGICAL_ASSET) {
+                    local.push((path, *entry));
+                }
             }
-            // The document index is a full snapshot: a resource file it omits is obsolete, and a document
-            // file with the same physical name is the patched copy of it.
-            if *scope == "resource"
-                && (snapshot.as_ref().is_some_and(|names| !names.contains(file))
-                    || document_root.join(file).exists())
-            {
-                continue;
-            }
-            let path = root.join(file);
-            // ponytail: unreadable/unsupported bundles are skipped; a damaged scan ends in "not found" below.
-            if bundle_name(&path).ok().flatten().as_deref() == Some(LOGICAL_ASSET) {
-                hits.push((path, entry));
-            }
-        }
+            local
+        } else {
+            std::thread::scope(|s| {
+                let cand_ref = &candidates;
+                let next_ref = &next;
+                let root_ref = root.as_path();
+                let handles: Vec<_> = (0..threads)
+                    .map(|_| {
+                        s.spawn(move || {
+                            let mut local = Vec::new();
+                            loop {
+                                let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                                let Some(&entry) = cand_ref.get(i) else { break };
+                                let path = root_ref.join(&entry.file);
+                                // ponytail: unreadable/unsupported bundles are skipped; a damaged scan ends in "not found" below.
+                                if bundle_name(&path).ok().flatten().as_deref() == Some(LOGICAL_ASSET) {
+                                    local.push((path, entry));
+                                }
+                            }
+                            local
+                        })
+                    })
+                    .collect();
+                let mut all = Vec::new();
+                for h in handles {
+                    all.extend(h.join().unwrap());
+                }
+                all
+            })
+        };
         let path = match hits.len() {
             0 => continue,
             1 => hits.swap_remove(0).0,
@@ -282,16 +330,38 @@ fn decode_with(data: &[u8], allow_plain: bool) -> Result<Decoded> {
     if total > MAX_BUNDLE_SIZE as usize {
         bail!("UnityFS payload is too large");
     }
-    let mut payload = Vec::with_capacity(total);
+    let mut payload = vec![0u8; total];
+    let mut scratch = Vec::new();
+    let mut out_pos = 0usize;
     for (index, block) in directory.blocks.iter().enumerate() {
         let end = checked_add(cursor, block.compressed)?;
-        let mut compressed = slice(data, cursor, end)?.to_vec();
-        if let (Some(context), 2 | 3) = (&context, block.flags & 0x3f) {
-            transform_controls(&mut compressed, context, index, false)?;
+        let raw = slice(data, cursor, end)?;
+        let comp = block.flags & 0x3f;
+        let out_end = checked_add(out_pos, block.plain)?;
+        match comp {
+            0 if raw.len() == block.plain => {
+                payload[out_pos..out_end].copy_from_slice(raw);
+                out_pos = out_end;
+            }
+            0 => bail!("uncompressed UnityFS size mismatch"),
+            2 | 3 => {
+                let src = if let Some(context) = &context {
+                    scratch.clear();
+                    scratch.extend_from_slice(raw);
+                    transform_controls(&mut scratch, context, index, false)?;
+                    scratch.as_slice()
+                } else {
+                    raw
+                };
+                let written = lz4_flex::block::decompress_into(src, &mut payload[out_pos..out_end])
+                    .context("invalid UnityFS LZ4 block")?;
+                out_pos += written;
+            }
+            value => bail!("unsupported UnityFS compression {value}"),
         }
-        payload.extend(decompress(&compressed, block.flags & 0x3f, block.plain)?);
         cursor = end;
     }
+    payload.truncate(out_pos);
     if cursor != data.len() {
         bail!("unexpected UnityFS trailing bytes");
     }
@@ -469,22 +539,34 @@ fn decompress(data: &[u8], compression: u16, expected: usize) -> Result<Vec<u8>>
     }
 }
 
+fn inverse_nibbles(context: &[u8; 32]) -> [u8; 16] {
+    let mut inv = [0xffu8; 16];
+    for (i, &v) in context[..16].iter().enumerate() {
+        let slot = (v & 15) as usize;
+        if inv[slot] == 0xff {
+            inv[slot] = i as u8;
+        }
+    }
+    inv
+}
+
 fn transform_controls(
     data: &mut [u8],
     context: &[u8; 32],
     initial: usize,
     encode: bool,
 ) -> Result<()> {
+    let inv = encode.then(|| inverse_nibbles(context));
     let mut offset = 0usize;
     let mut sequence = initial;
     while offset < data.len() {
         let token = if encode {
             data[offset]
         } else {
-            transform_byte(data[offset], context, sequence, false)?
+            transform_byte(data[offset], context, inv.as_ref(), sequence, false)?
         };
         data[offset] = if encode {
-            transform_byte(token, context, sequence, true)?
+            transform_byte(token, context, inv.as_ref(), sequence, true)?
         } else {
             token
         };
@@ -500,10 +582,10 @@ fn transform_controls(
                 let value = if encode {
                     data[offset]
                 } else {
-                    transform_byte(data[offset], context, control, false)?
+                    transform_byte(data[offset], context, inv.as_ref(), control, false)?
                 };
                 data[offset] = if encode {
-                    transform_byte(value, context, control, true)?
+                    transform_byte(value, context, inv.as_ref(), control, true)?
                 } else {
                     value
                 };
@@ -526,7 +608,7 @@ fn transform_controls(
             bail!("truncated protected LZ4 match offset");
         }
         for byte in &mut data[offset..offset + 2] {
-            *byte = transform_byte(*byte, context, control, encode)?;
+            *byte = transform_byte(*byte, context, inv.as_ref(), control, encode)?;
             control += 1;
         }
         offset += 2;
@@ -538,10 +620,10 @@ fn transform_controls(
                 let plain = if encode {
                     data[offset]
                 } else {
-                    transform_byte(data[offset], context, control, false)?
+                    transform_byte(data[offset], context, inv.as_ref(), control, false)?
                 };
                 data[offset] = if encode {
-                    transform_byte(plain, context, control, true)?
+                    transform_byte(plain, context, inv.as_ref(), control, true)?
                 } else {
                     plain
                 };
@@ -556,7 +638,8 @@ fn transform_controls(
     Ok(())
 }
 
-fn transform_byte(value: u8, context: &[u8; 32], counter: usize, encode: bool) -> Result<u8> {
+#[inline]
+fn transform_byte(value: u8, context: &[u8; 32], inv: Option<&[u8; 16]>, counter: usize, encode: bool) -> Result<u8> {
     let shift = context[28 + ((counter >> 6) & 3)]
         .wrapping_add(context[24 + ((counter >> 4) & 3)])
         .wrapping_add(context[20 + ((counter >> 2) & 3)])
@@ -567,16 +650,13 @@ fn transform_byte(value: u8, context: &[u8; 32], counter: usize, encode: bool) -
                 | (context[(value & 15) as usize].wrapping_sub(shift) & 15),
         );
     }
-    let find = |wanted: u8| {
-        context[..16]
-            .iter()
-            .position(|n| n.wrapping_sub(shift) & 15 == wanted)
-            .map(|n| n as u8)
-    };
-    Ok(
-        (find(value >> 4).context("invalid protected LZ4 context")? << 4)
-            | find(value & 15).context("invalid protected LZ4 context")?,
-    )
+    let inv = inv.context("invalid protected LZ4 context")?;
+    let hi = inv[(value >> 4).wrapping_add(shift) as usize & 15];
+    let lo = inv[(value & 15).wrapping_add(shift) as usize & 15];
+    if hi == 0xff || lo == 0xff {
+        bail!("invalid protected LZ4 context");
+    }
+    Ok((hi << 4) | lo)
 }
 
 pub(crate) fn rewrite(
@@ -588,34 +668,46 @@ pub(crate) fn rewrite(
     let context = decoded.context.context("only PGR-protected bundles can be rewritten")?;
     let (_, original) = split_prefix(original);
     let end = checked_add(content_offset, replacement.len())?;
-    decoded
+    let existing = decoded
         .payload
-        .get_mut(content_offset..end)
-        .context("replacement exceeds payload")?
-        .copy_from_slice(&replacement);
+        .get(content_offset..end)
+        .context("replacement exceeds payload")?;
     let mut cursor = decoded.directory.data_start;
     let mut logical = 0usize;
-    let mut compressed = Vec::with_capacity(decoded.directory.blocks.len());
+    let mut compressed: Vec<Cow<'_, [u8]>> = Vec::with_capacity(decoded.directory.blocks.len());
+    // Identify which overlapping blocks actually change before mutating `decoded.payload`.
+    let mut dirty_blocks = Vec::new();
+    for (index, block) in decoded.directory.blocks.iter().enumerate() {
+        let plain_end = checked_add(logical, block.plain)?;
+        let overlaps = plain_end > content_offset && logical < end;
+        let differs = if overlaps {
+            let ov_start = logical.max(content_offset);
+            let ov_end = plain_end.min(end);
+            existing[ov_start - content_offset..ov_end - content_offset]
+                != replacement[ov_start - content_offset..ov_end - content_offset]
+        } else {
+            false
+        };
+        dirty_blocks.push(differs);
+        let _ = index;
+        logical = plain_end;
+    }
+    decoded.payload[content_offset..end].copy_from_slice(&replacement);
+    logical = 0;
     for (index, block) in decoded.directory.blocks.iter().enumerate() {
         let old_end = checked_add(cursor, block.compressed)?;
         let old = slice(original, cursor, old_end)?;
         let plain_end = checked_add(logical, block.plain)?;
-        let changed = slice(&decoded.payload, logical, plain_end)?;
-        let unpacked = if matches!(block.flags & 0x3f, 2 | 3) {
-            transform_copy(old, &context, index)?
-        } else {
-            old.to_vec()
-        };
-        let old_plain = decompress(&unpacked, block.flags & 0x3f, block.plain)?;
-        if old_plain == changed {
-            compressed.push(old.to_vec());
+        if !dirty_blocks[index] {
+            compressed.push(Cow::Borrowed(old));
         } else {
             if !matches!(block.flags & 0x3f, 2 | 3) {
                 bail!("changed UnityFS block is not LZ4");
             }
+            let changed = slice(&decoded.payload, logical, plain_end)?;
             let mut packed = lz4_flex::block::compress(changed);
             transform_controls(&mut packed, &context, index, true)?;
-            compressed.push(packed);
+            compressed.push(Cow::Owned(packed));
         }
         cursor = old_end;
         logical = plain_end;
@@ -632,11 +724,13 @@ pub(crate) fn rewrite(
     }
     let info = lz4_flex::block::compress(&decoded.directory.plain);
     let new_start = align16(decoded.directory.info_offset + info.len())?;
-    let mut output = original[..decoded.directory.info_offset].to_vec();
-    output.extend(&info);
+    let total_blocks: usize = compressed.iter().map(|b| b.len()).sum();
+    let mut output = Vec::with_capacity(new_start + total_blocks);
+    output.extend_from_slice(&original[..decoded.directory.info_offset]);
+    output.extend_from_slice(&info);
     output.resize(new_start, 0);
-    for block in compressed {
-        output.extend(block);
+    for block in &compressed {
+        output.extend_from_slice(block);
     }
     let size = u64::try_from(output.len())?;
     let info_size = u32::try_from(info.len())?;
@@ -645,7 +739,7 @@ pub(crate) fn rewrite(
         .copy_from_slice(&info_size.to_be_bytes());
     // The header's file_size excludes the 4.9 prefix; the prefix goes back in front unchanged.
     let mut file = decoded.prefix;
-    file.extend(output);
+    file.extend_from_slice(&output);
     let verified = decode(&file)?;
     let end = checked_add(content_offset, replacement.len())?;
     let content = slice(&verified.payload, content_offset, end)?;
@@ -653,12 +747,6 @@ pub(crate) fn rewrite(
         bail!("generated bundle failed content verification");
     }
     Ok(file)
-}
-
-fn transform_copy(data: &[u8], context: &[u8; 32], index: usize) -> Result<Vec<u8>> {
-    let mut value = data.to_vec();
-    transform_controls(&mut value, context, index, false)?;
-    Ok(value)
 }
 fn matrix_name(payload: &[u8]) -> Result<Option<String>> {
     for offset in payload
@@ -692,7 +780,7 @@ fn matrix_name(payload: &[u8]) -> Result<Option<String>> {
 /// 4.9 index: the `fixarray(6)` whose first element maps physical file -> `[name, sha1, size, version, bases, 0]`.
 /// Only that first element is decoded (the other five are download-group data).
 fn file_table(payload: &[u8]) -> Result<Option<Vec<Entry>>> {
-    'candidates: for offset in payload
+    for offset in payload
         .iter()
         .enumerate()
         .filter_map(|(i, b)| (*b == 0x96).then_some(i))
@@ -700,23 +788,179 @@ fn file_table(payload: &[u8]) -> Result<Option<Vec<Entry>>> {
         if !matches!(payload.get(offset + 1), Some(0x80..=0x8f | 0xde | 0xdf)) {
             continue;
         }
-        let Ok((Value::Map(rows), _)) = msgpack(payload, offset + 1, 1) else {
-            continue;
-        };
-        let mut table = Vec::with_capacity(rows.len());
-        for (file, row) in rows {
-            let Value::Array(parts) = row else { continue 'candidates };
-            let (Some(Value::String(sha1)), Some(Value::Int(size))) = (parts.get(1), parts.get(2)) else {
-                continue 'candidates;
-            };
-            let int = |i: usize| if let Some(Value::Int(n)) = parts.get(i) { *n } else { 0 };
-            table.push(Entry { file, sha1: sha1.clone(), size: *size, svn: int(3), flag: int(5) });
-        }
-        if !table.is_empty() {
-            return Ok(Some(table));
+        if let Ok(table) = parse_file_table_map(payload, offset + 1) {
+            if !table.is_empty() {
+                return Ok(Some(table));
+            }
         }
     }
     Ok(None)
+}
+
+fn mp_read_str(data: &[u8], offset: usize) -> Result<(Option<&str>, usize)> {
+    let marker = *data.get(offset).context("truncated MessagePack")?;
+    let (start, len) = match marker {
+        0xa0..=0xbf => (offset + 1, (marker & 31) as usize),
+        0xd9 => (offset + 2, *data.get(offset + 1).context("truncated MessagePack string")? as usize),
+        0xda => (offset + 3, be_u16(data, offset + 1)? as usize),
+        0xdb => (offset + 5, be_u32(data, offset + 1)? as usize),
+        _ => return Ok((None, offset)),
+    };
+    let end = checked_add(start, len)?;
+    let s = std::str::from_utf8(slice(data, start, end)?)?;
+    Ok((Some(s), end))
+}
+
+fn mp_read_int(data: &[u8], offset: usize) -> Result<(Option<u64>, usize)> {
+    let marker = *data.get(offset).context("truncated MessagePack")?;
+    match marker {
+        0x00..=0x7f => Ok((Some(u64::from(marker)), offset + 1)),
+        0xcc => Ok((Some(u64::from(*data.get(offset + 1).context("truncated MessagePack integer")?)), offset + 2)),
+        0xcd => Ok((Some(u64::from(be_u16(data, offset + 1)?)), offset + 3)),
+        0xce => Ok((Some(u64::from(be_u32(data, offset + 1)?)), offset + 5)),
+        0xcf => Ok((Some(be_u64(data, offset + 1)?), offset + 9)),
+        _ => Ok((None, offset)),
+    }
+}
+
+fn mp_skip(data: &[u8], mut offset: usize, depth: usize) -> Result<usize> {
+    if depth > MAX_MSGPACK_DEPTH {
+        bail!("MessagePack nesting is too deep");
+    }
+    let marker = *data.get(offset).context("truncated MessagePack value")?;
+    offset += 1;
+    let (is_map, count) = match marker {
+        0x80..=0x8f => (true, (marker & 15) as usize),
+        0x90..=0x9f => (false, (marker & 15) as usize),
+        0xa0..=0xbf => return checked_add(offset, (marker & 31) as usize),
+        0xd9 => {
+            let n = *data.get(offset).context("truncated MessagePack string")? as usize;
+            return checked_add(offset + 1, n);
+        }
+        0xda => {
+            let n = be_u16(data, offset)? as usize;
+            return checked_add(offset + 2, n);
+        }
+        0xdb => {
+            let n = be_u32(data, offset)? as usize;
+            return checked_add(offset + 4, n);
+        }
+        0xdc => {
+            let n = be_u16(data, offset)? as usize;
+            offset += 2;
+            (false, n)
+        }
+        0xdd => {
+            let n = be_u32(data, offset)? as usize;
+            offset += 4;
+            (false, n)
+        }
+        0xde => {
+            let n = be_u16(data, offset)? as usize;
+            offset += 2;
+            (true, n)
+        }
+        0xdf => {
+            let n = be_u32(data, offset)? as usize;
+            offset += 4;
+            (true, n)
+        }
+        0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => return Ok(offset),
+        0xcc | 0xd0 => return checked_add(offset, 1),
+        0xcd | 0xd1 => return checked_add(offset, 2),
+        0xce | 0xd2 => return checked_add(offset, 4),
+        0xcf | 0xd3 => return checked_add(offset, 8),
+        _ => bail!("unsupported MessagePack marker 0x{marker:02x}"),
+    };
+    if count > MAX_ENTRIES {
+        bail!("MessagePack collection is too large");
+    }
+    let items = if is_map { count.checked_mul(2).context("asset offset overflow")? } else { count };
+    for _ in 0..items {
+        offset = mp_skip(data, offset, depth + 1)?;
+    }
+    Ok(offset)
+}
+
+fn parse_file_table_map(data: &[u8], mut offset: usize) -> Result<Vec<Entry>> {
+    let marker = *data.get(offset).context("truncated MessagePack map")?;
+    offset += 1;
+    let count = match marker {
+        0x80..=0x8f => (marker & 15) as usize,
+        0xde => {
+            let n = be_u16(data, offset)? as usize;
+            offset += 2;
+            n
+        }
+        0xdf => {
+            let n = be_u32(data, offset)? as usize;
+            offset += 4;
+            n
+        }
+        _ => bail!("expected MessagePack map"),
+    };
+    if count > MAX_ENTRIES {
+        bail!("MessagePack collection is too large");
+    }
+    let mut table = Vec::with_capacity(count.min(data.len() / 16).min(131_072));
+    for _ in 0..count {
+        let (key, next) = mp_read_str(data, offset)?;
+        let Some(file) = key else {
+            offset = mp_skip(data, offset, 2)?;
+            offset = mp_skip(data, offset, 2)?;
+            continue;
+        };
+        offset = next;
+        let arr_marker = *data.get(offset).context("truncated MessagePack row")?;
+        offset += 1;
+        let arr_len = match arr_marker {
+            0x90..=0x9f => (arr_marker & 15) as usize,
+            0xdc => {
+                let n = be_u16(data, offset)? as usize;
+                offset += 2;
+                n
+            }
+            0xdd => {
+                let n = be_u32(data, offset)? as usize;
+                offset += 4;
+                n
+            }
+            _ => bail!("row is not an array"),
+        };
+        if arr_len > MAX_ENTRIES || arr_len < 3 {
+            bail!("invalid row array length");
+        }
+        // Element 0: name (unused)
+        offset = mp_skip(data, offset, 3)?;
+        // Element 1: sha1 (required String)
+        let (Some(sha1), next) = mp_read_str(data, offset)? else { bail!("missing sha1 string") };
+        offset = next;
+        // Element 2: size (required Int)
+        let (Some(size), next) = mp_read_int(data, offset)? else { bail!("missing size int") };
+        offset = next;
+        let mut svn = 0u64;
+        let mut flag = 0u64;
+        for idx in 3..arr_len {
+            if idx == 3 {
+                let (v, next) = mp_read_int(data, offset)?;
+                if let Some(n) = v {
+                    svn = n;
+                    offset = next;
+                    continue;
+                }
+            } else if idx == 5 {
+                let (v, next) = mp_read_int(data, offset)?;
+                if let Some(n) = v {
+                    flag = n;
+                    offset = next;
+                    continue;
+                }
+            }
+            offset = mp_skip(data, offset, 3)?;
+        }
+        table.push(Entry { file: file.to_owned(), sha1: sha1.to_owned(), size, svn, flag });
+    }
+    Ok(table)
 }
 
 /// `m_Name` of a PGR-protected bundle's AssetBundle object, reading only the LZ4 blocks that cover it.
@@ -728,18 +972,22 @@ pub(crate) fn bundle_name(path: &Path) -> Result<Option<String>> {
     }
     let len = usize::try_from(metadata.len())?;
     let mut file = fs::File::open(path)?;
-    // Most of the 80k bundles are unprotected: decide from the first 512 bytes before reading more.
-    let mut head = vec![0u8; len.min(512)];
-    file.read_exact(&mut head)?;
-    let (prefix, body) = split_prefix(&head);
+    // Most of the 80k bundles are unprotected: decide from the first 512 bytes on the stack before reading more.
+    let probe_len = len.min(512);
+    let mut probe = [0u8; 512];
+    file.read_exact(&mut probe[..probe_len])?;
+    let (prefix, body) = split_prefix(&probe[..probe_len]);
     let total = len - prefix.len();
     let header = header(body, total)?;
     if header.flags & 0x1000 == 0 {
         return Ok(None);
     }
-    head.resize(len.min(SCAN_HEAD), 0);
-    file.seek(SeekFrom::Start(0))?;
-    file.read_exact(&mut head)?;
+    let head_len = len.min(SCAN_HEAD);
+    let mut head = vec![0u8; head_len];
+    head[..probe_len].copy_from_slice(&probe[..probe_len]);
+    if head_len > probe_len {
+        file.read_exact(&mut head[probe_len..])?;
+    }
     let (prefix, body) = split_prefix(&head);
     let (directory, context) = directory(body, &header, false)?;
     let base = directory.serialized.context("bundle has no serialized file")?;
@@ -855,7 +1103,6 @@ impl Lazy {
 
 enum Value {
     String(String),
-    Int(u64),
     Array(Vec<Value>),
     Map(Vec<(String, Value)>),
     Other,
@@ -889,19 +1136,11 @@ fn msgpack(data: &[u8], mut offset: usize, depth: usize) -> Result<(Value, usize
         0xdd => (1, be_u32(data, offset)? as usize),
         0xde => (0, be_u16(data, offset)? as usize),
         0xdf => (0, be_u32(data, offset)? as usize),
-        0x00..=0x7f => return Ok((Value::Int(u64::from(marker)), offset)),
-        0xcc => {
-            let n = *data.get(offset).context("truncated MessagePack integer")?;
-            return Ok((Value::Int(u64::from(n)), offset + 1));
-        }
-        0xcd => return Ok((Value::Int(u64::from(be_u16(data, offset)?)), offset + 2)),
-        0xce => return Ok((Value::Int(u64::from(be_u32(data, offset)?)), offset + 4)),
-        0xcf => return Ok((Value::Int(be_u64(data, offset)?), offset + 8)),
-        0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => return Ok((Value::Other, offset)),
-        0xd0 => return Ok((Value::Other, checked_add(offset, 1)?)),
-        0xd1 => return Ok((Value::Other, checked_add(offset, 2)?)),
-        0xd2 => return Ok((Value::Other, checked_add(offset, 4)?)),
-        0xd3 => return Ok((Value::Other, checked_add(offset, 8)?)),
+        0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => return Ok((Value::Other, offset)),
+        0xcc | 0xd0 => return Ok((Value::Other, checked_add(offset, 1)?)),
+        0xcd | 0xd1 => return Ok((Value::Other, checked_add(offset, 2)?)),
+        0xce | 0xd2 => return Ok((Value::Other, checked_add(offset, 4)?)),
+        0xcf | 0xd3 => return Ok((Value::Other, checked_add(offset, 8)?)),
         _ => bail!("unsupported MessagePack marker 0x{marker:02x}"),
     };
     offset += match marker {
@@ -986,13 +1225,15 @@ fn le_u64(data: &[u8], at: usize) -> Result<u64> {
 }
 
 pub(crate) fn text_asset<'a>(payload: &'a [u8], name: &[u8]) -> Result<(usize, &'a [u8])> {
-    let mut search = 0usize;
-    while let Some(relative) = payload
-        .get(search..)
-        .and_then(|p| p.windows(name.len()).position(|w| w == name))
-    {
-        let at = checked_add(search, relative)?;
-        if at >= 4 && le_u32(payload, at - 4)? as usize == name.len() {
+    if name.is_empty() || payload.len() < 4 + name.len() {
+        bail!("TextAsset not found");
+    }
+    let prefix = (name.len() as u32).to_le_bytes();
+    let limit = payload.len() - 4 - name.len();
+    let mut pos = 0usize;
+    while pos <= limit {
+        if payload[pos..pos + 4] == prefix && &payload[pos + 4..pos + 4 + name.len()] == name {
+            let at = pos + 4;
             let size_at = align4(checked_add(at, name.len())?)?;
             let size = le_u32(payload, size_at)? as usize;
             let content = checked_add(size_at, 4)?;
@@ -1001,7 +1242,7 @@ pub(crate) fn text_asset<'a>(payload: &'a [u8], name: &[u8]) -> Result<(usize, &
                 return Ok((content, value));
             }
         }
-        search = checked_add(at, 1)?;
+        pos += 1;
     }
     bail!("TextAsset not found")
 }
@@ -1019,17 +1260,22 @@ pub(crate) fn extract_text_asset<'a>(payload: &'a [u8], name: &str) -> Result<&'
     }
     let name = name.as_bytes();
     let mut found = None;
-    for at in payload.windows(name.len()).enumerate().filter_map(|(at, value)| (value == name).then_some(at)) {
-        if at < 4 || le_u32(payload, at - 4)? as usize != name.len() {
-            continue;
-        }
-        let size_at = align4(checked_add(at, name.len())?)?;
-        let size = le_u32(payload, size_at)? as usize;
-        let start = checked_add(size_at, 4)?;
-        let end = checked_add(start, size)?;
-        let content = slice(payload, start, end)?;
-        if found.replace(content).is_some() {
-            bail!("ambiguous TextAsset: {}", String::from_utf8_lossy(name));
+    if payload.len() >= 4 + name.len() {
+        let prefix = (name.len() as u32).to_le_bytes();
+        let limit = payload.len() - 4 - name.len();
+        for pos in 0..=limit {
+            if payload[pos..pos + 4] != prefix || &payload[pos + 4..pos + 4 + name.len()] != name {
+                continue;
+            }
+            let at = pos + 4;
+            let size_at = align4(checked_add(at, name.len())?)?;
+            let size = le_u32(payload, size_at)? as usize;
+            let start = checked_add(size_at, 4)?;
+            let end = checked_add(start, size)?;
+            let content = slice(payload, start, end)?;
+            if found.replace(content).is_some() {
+                bail!("ambiguous TextAsset: {}", String::from_utf8_lossy(name));
+            }
         }
     }
     found.with_context(|| format!("TextAsset not found: {}", String::from_utf8_lossy(name)))

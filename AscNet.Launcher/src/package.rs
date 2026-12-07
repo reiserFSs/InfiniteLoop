@@ -3,12 +3,19 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File as FsFile},
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
+
+const SHA256_BUF_BYTES: usize = 256 * 1024;
+thread_local! {
+    static SHA256_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
@@ -47,8 +54,12 @@ pub fn client_region(application_version: &str, originals: &BTreeMap<String, Vec
     if !game.join(KRSDK_EX).exists() {
         bail!("unsupported client: neither {KRSDK} nor {KRSDK_EX} found");
     }
-    for path in [KRSDK_EX, KRSDK_CURL] {
-        let hash = sha256_file(&game.join(path)).ok();
+    let (h_ex, h_curl) = std::thread::scope(|s| {
+        let curl = s.spawn(|| sha256_file(&game.join(KRSDK_CURL)).ok());
+        let ex = sha256_file(&game.join(KRSDK_EX)).ok();
+        (ex, curl.join().unwrap_or(None))
+    });
+    for (path, hash) in [(KRSDK_EX, h_ex), (KRSDK_CURL, h_curl)] {
         if !hash.as_ref().is_some_and(|h| originals.get(path).is_some_and(|allowed| allowed.contains(h))) {
             bail!("{}", unsupported_client(application_version, path, hash.as_deref()));
         }
@@ -87,15 +98,19 @@ impl Manifest {
 
     /// Stock-file hashes compiled into this launcher (used by restore, which has no package).
     pub fn bundled() -> Result<Manifest> {
-        let metadata = parse_supported_client(include_bytes!("../supported-client.json"))?;
-        Ok(Manifest {
-            schema_version: SCHEMA_VERSION,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            application_version: metadata.application_version,
-            originals: metadata.originals,
-            pgr_base: metadata.pgr_base,
-            files: Vec::new(),
-        })
+        static BUNDLED: LazyLock<std::result::Result<Manifest, String>> = LazyLock::new(|| {
+            let metadata = parse_supported_client(include_bytes!("../supported-client.json"))
+                .map_err(|e| format!("{e:#}"))?;
+            Ok(Manifest {
+                schema_version: SCHEMA_VERSION,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                application_version: metadata.application_version,
+                originals: metadata.originals,
+                pgr_base: metadata.pgr_base,
+                files: Vec::new(),
+            })
+        });
+        BUNDLED.as_ref().cloned().map_err(|e| anyhow!("{e}"))
     }
 }
 
@@ -155,13 +170,36 @@ pub fn refresh_supported_client(directory: &Path, source: &Path) -> Result<()> {
 pub fn check_supported_client(source: &Path, game: &Path) -> Result<()> {
     let metadata = parse_supported_client(&read_bounded(source, MAX_METADATA_BYTES)?)
         .context("invalid bundled supported-client.json")?;
-    for path in ["PGR.exe", "GameAssembly.dll"] {
-        let hash = sha256_file(&game.join(path)).ok();
+    let need_cn_sdk = is_cn_layout(game) || !game.join(KRSDK).exists();
+    let has_ex = need_cn_sdk && game.join(KRSDK_EX).exists();
+    let (h_exe, h_asm, h_ex, h_curl) = std::thread::scope(|s| {
+        let asm = s.spawn(|| sha256_file(&game.join("GameAssembly.dll")).ok());
+        let ex = has_ex.then(|| s.spawn(|| sha256_file(&game.join(KRSDK_EX)).ok()));
+        let curl = has_ex.then(|| s.spawn(|| sha256_file(&game.join(KRSDK_CURL)).ok()));
+        let exe = sha256_file(&game.join("PGR.exe")).ok();
+        (
+            exe,
+            asm.join().unwrap_or(None),
+            ex.and_then(|h| h.join().unwrap_or(None)),
+            curl.and_then(|h| h.join().unwrap_or(None)),
+        )
+    });
+    for (path, hash) in [("PGR.exe", h_exe), ("GameAssembly.dll", h_asm)] {
         if !metadata.originals.get(path).is_some_and(|allowed| hash.as_ref().is_some_and(|h| allowed.contains(h))) {
             bail!("{}", unsupported_client(&metadata.application_version, path, hash.as_deref()));
         }
     }
-    client_region(&metadata.application_version, &metadata.originals, game)?;
+    if !need_cn_sdk {
+        return Ok(());
+    }
+    if !has_ex {
+        bail!("unsupported client: neither {KRSDK} nor {KRSDK_EX} found");
+    }
+    for (path, hash) in [(KRSDK_EX, h_ex), (KRSDK_CURL, h_curl)] {
+        if !metadata.originals.get(path).is_some_and(|allowed| hash.as_ref().is_some_and(|h| allowed.contains(h))) {
+            bail!("{}", unsupported_client(&metadata.application_version, path, hash.as_deref()));
+        }
+    }
     Ok(())
 }
 
@@ -194,21 +232,33 @@ pub fn load_package(directory: &Path) -> Result<PatchPackage> {
         .patch_version
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
 
+    let results: Vec<Result<File>> = std::thread::scope(|s| {
+        let dir = &directory;
+        let handles: Vec<_> = REQUIRED_FILES
+            .iter()
+            .map(|&(path, source)| {
+                s.spawn(move || {
+                    reject_links(dir, source)?;
+                    let source_path = dir.join(source);
+                    let info = fs::metadata(&source_path)
+                        .with_context(|| format!("inspect patch payload {}", source_path.display()))?;
+                    if !info.is_file() || info.len() > MAX_FILE_BYTES {
+                        bail!("invalid patch payload {source}");
+                    }
+                    Ok(File {
+                        path: path.into(),
+                        source: source.into(),
+                        sha256: sha256_file(&source_path)?,
+                        size: info.len(),
+                    })
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
     let mut files = Vec::with_capacity(REQUIRED_FILES.len());
-    for (path, source) in REQUIRED_FILES {
-        reject_links(&directory, source)?;
-        let source_path = directory.join(source);
-        let info = fs::metadata(&source_path)
-            .with_context(|| format!("inspect patch payload {}", source_path.display()))?;
-        if !info.is_file() || info.len() > MAX_FILE_BYTES {
-            bail!("invalid patch payload {source}");
-        }
-        files.push(File {
-            path: path.into(),
-            source: source.into(),
-            sha256: sha256_file(&source_path)?,
-            size: info.len(),
-        });
+    for file in results {
+        files.push(file?);
     }
     Ok(PatchPackage {
         manifest: Manifest {
@@ -301,16 +351,22 @@ pub fn validate_server_origin(origin: &str) -> Result<String> {
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = FsFile::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut hash = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buffer)
-            .with_context(|| format!("read {}", path.display()))?;
-        if n == 0 {
-            break;
+    SHA256_BUF.with(|cell| -> Result<()> {
+        let mut buffer = cell.borrow_mut();
+        if buffer.len() < SHA256_BUF_BYTES {
+            buffer.resize(SHA256_BUF_BYTES, 0);
         }
-        hash.update(&buffer[..n]);
-    }
+        loop {
+            let n = file
+                .read(&mut buffer)
+                .with_context(|| format!("read {}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buffer[..n]);
+        }
+        Ok(())
+    })?;
     Ok(format!("{:x}", hash.finalize()))
 }
 

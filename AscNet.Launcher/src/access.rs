@@ -48,7 +48,7 @@ fn file_information(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
     Ok(info)
 }
 
-fn open_pinned(path: &Path, access: u32) -> Result<File> {
+fn open_pinned_info(path: &Path, access: u32) -> Result<(File, BY_HANDLE_FILE_INFORMATION)> {
     let file = OpenOptions::new().access_mode(access).share_mode(FILE_SHARE_READ.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path).with_context(|| format!("opening document access path {}", path.display()))?;
@@ -57,7 +57,13 @@ fn open_pinned(path: &Path, access: u32) -> Result<File> {
         "refusing document access through reparse point: {}", path.display());
     ensure!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 || info.nNumberOfLinks == 1,
         "refusing multiply-linked document file: {}", path.display());
-    Ok(file)
+    Ok((file, info))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn open_pinned(path: &Path, access: u32) -> Result<(File, bool)> {
+    let (file, info) = open_pinned_info(path, access)?;
+    Ok((file, info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0))
 }
 
 fn document_path(client: &Path) -> Result<PathBuf> {
@@ -101,11 +107,10 @@ fn pin_ancestors(path: &Path) -> Result<Vec<File>> {
     Ok(pins)
 }
 
-fn append_children(file: &File, path: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
+fn append_children(file: &File, path: &Path, paths: &mut Vec<PathBuf>, buffer: &mut [u64]) -> Result<()> {
     // Enumerate the pinned handle itself: FindFirstFile/read_dir opens a second
     // directory handle whose sharing can conflict with our Modify/DELETE rights.
-    let mut buffer = [0u64; 8192];
-    let bytes = std::mem::size_of_val(&buffer);
+    let bytes = std::mem::size_of_val(buffer);
     loop {
         match unsafe { GetFileInformationByHandleEx(handle(file), FileIdBothDirectoryInfo,
             buffer.as_mut_ptr().cast(), bytes as u32) } {
@@ -138,20 +143,70 @@ fn append_children(file: &File, path: &Path, paths: &mut Vec<PathBuf>) -> Result
     }
 }
 
-fn pin_tree(root: &Path, access: u32) -> Result<Vec<File>> {
+/// Depth-first walk keeping only ancestor directories pinned (`O(depth)` open handles)
+/// while dropping leaf file handles immediately after `visit` runs on them.
+/// Returning `Ok(false)` from `visit` stops the walk early.
+fn walk_pinned_tree(
+    root: &Path,
+    access: u32,
+    mut visit: impl FnMut(&File, bool) -> Result<bool>,
+) -> Result<bool> {
+    let mut buffer = vec![0u64; 8192];
+    let (root_file, root_info) = open_pinned_info(root, access)?;
+    ensure!(
+        root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        "game document path is not a directory"
+    );
+    if !visit(&root_file, true)? {
+        return Ok(false);
+    }
+    let mut root_children = Vec::new();
+    append_children(&root_file, root, &mut root_children, &mut buffer)?;
+    let mut stack = vec![(root_file, root_children)];
+    while let Some(top) = stack.last_mut() {
+        let Some(path) = top.1.pop() else {
+            stack.pop();
+            continue;
+        };
+        let (file, info) = open_pinned_info(&path, access)?;
+        let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        if is_dir {
+            if !visit(&file, true)? {
+                return Ok(false);
+            }
+            let mut children = Vec::new();
+            append_children(&file, &path, &mut children, &mut buffer)?;
+            stack.push((file, children));
+        } else {
+            ensure!(
+                info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 == 0,
+                "document file is read-only: {}",
+                path.display()
+            );
+            if !visit(&file, false)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+fn pin_tree(root: &Path, access: u32) -> Result<Vec<(File, bool)>> {
+    let mut buffer = vec![0u64; 8192];
     let mut paths = vec![root.to_owned()];
     let mut pins = Vec::new();
     while let Some(path) = paths.pop() {
-        let file = open_pinned(&path, access)?;
-        let metadata = file.metadata()?;
-        ensure!(path != root || metadata.is_dir(), "game document path is not a directory");
-        if metadata.is_dir() {
-            append_children(&file, &path, &mut paths)?;
+        let (file, info) = open_pinned_info(&path, access)?;
+        let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        ensure!(path != root || is_dir, "game document path is not a directory");
+        if is_dir {
+            append_children(&file, &path, &mut paths, &mut buffer)?;
         } else {
-            ensure!(metadata.file_attributes() & FILE_ATTRIBUTE_READONLY.0 == 0,
+            ensure!(info.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 == 0,
                 "document file is read-only: {}", path.display());
         }
-        pins.push(file);
+        pins.push((file, is_dir));
     }
     Ok(pins)
 }
@@ -162,17 +217,18 @@ pub fn document_writable(client: &Path) -> Result<bool> {
     let result = (|| -> Result<bool> {
         let path = document_path(client)?;
         let _ancestors = pin_ancestors(&path)?;
-        let tree = pin_tree(&path, MODIFY)?;
         let token = process_token(unsafe { GetCurrentProcess() })?;
         let user = token_user(token.0)?;
         let sid = unsafe { (*(user.as_ptr() as *const TOKEN_USER)).User.Sid };
-        for file in &tree {
-            if file.metadata()?.is_dir() {
-                let (_allocation, _, dacl) = security(file)?;
-                if !has_modify(dacl, sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)? { return Ok(false); }
+        walk_pinned_tree(&path, MODIFY, |file, is_dir| {
+            if is_dir {
+                let (_allocation, _, dacl) = security_dacl(file)?;
+                if !has_modify(dacl, sid, SUB_CONTAINERS_AND_OBJECTS_INHERIT)? {
+                    return Ok(false);
+                }
             }
-        }
-        Ok(true)
+            Ok(true)
+        })
     })();
     match result {
         Ok(writable) => Ok(writable),
@@ -191,23 +247,28 @@ fn authenticated_caller(pid: u32, created: u64) -> Result<(Handle, Handle)> {
     let mut length = name.len() as u32;
     unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut length)?; }
     let caller_image = PathBuf::from(std::ffi::OsString::from_wide(&name[..length as usize]));
-    let caller_file = open_pinned(&caller_image, FILE_GENERIC_READ.0)?;
-    let worker_file = open_pinned(&std::env::current_exe()?, FILE_GENERIC_READ.0)?;
-    let a = file_information(&caller_file)?;
-    let b = file_information(&worker_file)?;
+    let (_caller_file, a) = open_pinned_info(&caller_image, FILE_GENERIC_READ.0)?;
+    let (_worker_file, b) = open_pinned_info(&std::env::current_exe()?, FILE_GENERIC_READ.0)?;
     ensure!((a.dwVolumeSerialNumber, a.nFileIndexHigh, a.nFileIndexLow) ==
         (b.dwVolumeSerialNumber, b.nFileIndexHigh, b.nFileIndexLow), "permission caller is not this launcher executable");
     let token = process_token(process.0)?;
     Ok((process, token))
 }
 
-fn security(file: &File) -> Result<(LocalAllocation, PSECURITY_DESCRIPTOR, *mut ACL)> {
+fn security_with_flags(file: &File, flags: OBJECT_SECURITY_INFORMATION) -> Result<(LocalAllocation, PSECURITY_DESCRIPTOR, *mut ACL)> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     let mut dacl = std::ptr::null_mut();
-    unsafe { GetSecurityInfo(handle(file), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION,
+    unsafe { GetSecurityInfo(handle(file), SE_FILE_OBJECT, flags,
         None, None, Some(&mut dacl), None, Some(&mut descriptor)).ok()?; }
     Ok((LocalAllocation(descriptor.0), descriptor, dacl))
+}
+
+fn security(file: &File) -> Result<(LocalAllocation, PSECURITY_DESCRIPTOR, *mut ACL)> {
+    security_with_flags(file, DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION)
+}
+
+fn security_dacl(file: &File) -> Result<(LocalAllocation, PSECURITY_DESCRIPTOR, *mut ACL)> {
+    security_with_flags(file, DACL_SECURITY_INFORMATION)
 }
 
 fn has_modify(dacl: *mut ACL, sid: PSID, inheritance: ACE_FLAGS) -> Result<bool> {
@@ -230,12 +291,14 @@ fn has_modify(dacl: *mut ACL, sid: PSID, inheritance: ACE_FLAGS) -> Result<bool>
     Ok(false)
 }
 
-fn grant_modify(file: &File, sid: PSID) -> Result<()> {
-    let (_allocation, _descriptor, dacl) = security(file)?;
+/// Returns the already-fetched security descriptor when no ACL write was needed,
+/// letting the caller run `AccessCheck` without a second `GetSecurityInfo`.
+fn grant_modify(file: &File, is_dir: bool, sid: PSID) -> Result<Option<(LocalAllocation, PSECURITY_DESCRIPTOR)>> {
+    let (allocation, descriptor, dacl) = security(file)?;
     // A null DACL already allows everyone. Replacing it would revoke existing access.
-    if dacl.is_null() { return Ok(()); }
-    let inheritance = if file.metadata()?.is_dir() { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
-    if has_modify(dacl, sid, inheritance)? { return Ok(()); }
+    if dacl.is_null() { return Ok(Some((allocation, descriptor))); }
+    let inheritance = if is_dir { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE };
+    if has_modify(dacl, sid, inheritance)? { return Ok(Some((allocation, descriptor))); }
     unsafe {
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: MODIFY,
@@ -252,11 +315,10 @@ fn grant_modify(file: &File, sid: PSID) -> Result<()> {
         SetSecurityInfo(handle(file), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
             PSID::default(), PSID::default(), Some(updated), None).ok()?;
     }
-    Ok(())
+    Ok(None)
 }
 
-fn check_modify(file: &File, token: HANDLE) -> Result<()> {
-    let (_allocation, descriptor, _) = security(file)?;
+fn check_modify_descriptor(descriptor: PSECURITY_DESCRIPTOR, token: HANDLE) -> Result<()> {
     let mapping = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ.0, GenericWrite: FILE_GENERIC_WRITE.0,
         GenericExecute: FILE_GENERIC_EXECUTE.0, GenericAll: FILE_ALL_ACCESS.0 };
     let mut privileges = [0u64; 128];
@@ -267,6 +329,11 @@ fn check_modify(file: &File, token: HANDLE) -> Result<()> {
         Some(privileges.as_mut_ptr().cast()), &mut size, &mut granted, &mut allowed)?; }
     ensure!(allowed.as_bool(), "document ACL still denies the launcher user Modify access; existing deny entries were preserved");
     Ok(())
+}
+
+fn check_modify(file: &File, token: HANDLE) -> Result<()> {
+    let (_allocation, descriptor, _) = security(file)?;
+    check_modify_descriptor(descriptor, token)
 }
 
 /// Called only by the consented worker. The grant persists across Restore because
@@ -285,9 +352,14 @@ pub fn prepare_document_for_caller(client: &Path, pid: u32, created: u64) -> Res
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error).context("creating persistent game document directory"),
     }
-    let tree = pin_tree(&path, MAXIMUM_ALLOWED)?;
-    for file in &tree { grant_modify(file, sid)?; }
-    for file in &tree { check_modify(file, impersonation.0)?; }
+    walk_pinned_tree(&path, MAXIMUM_ALLOWED, |file, is_dir| {
+        if let Some((_allocation, descriptor)) = grant_modify(file, is_dir, sid)? {
+            check_modify_descriptor(descriptor, impersonation.0)?;
+        } else {
+            check_modify(file, impersonation.0)?;
+        }
+        Ok(true)
+    })?;
     Ok(())
 }
 
@@ -301,7 +373,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("ascnet-document-acl-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&path)?;
         let result = (|| -> Result<()> {
-            let file = open_pinned(&path, MAXIMUM_ALLOWED)?;
+            let (file, is_dir) = open_pinned(&path, MAXIMUM_ALLOWED)?;
             let token = process_token(unsafe { GetCurrentProcess() })?;
             let user = token_user(token.0)?;
             let sid = unsafe { (*(user.as_ptr() as *const TOKEN_USER)).User.Sid };
@@ -318,7 +390,7 @@ mod tests {
                         PSID::default(), PSID::default(), Some(&empty), None).ok()?;
                 }
                 ensure!(check_modify(&file, impersonation.0).is_err(), "empty DACL unexpectedly allowed Modify");
-                grant_modify(&file, sid)?;
+                grant_modify(&file, is_dir, sid)?;
                 check_modify(&file, impersonation.0)?;
                 let (_allocation, _, acl) = security(&file)?;
                 let deny = EXPLICIT_ACCESS_W {
@@ -332,7 +404,7 @@ mod tests {
                 let _denied = LocalAllocation(denied.cast());
                 unsafe { SetSecurityInfo(handle(&file), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
                     PSID::default(), PSID::default(), Some(denied), None).ok()?; }
-                grant_modify(&file, sid)?;
+                grant_modify(&file, is_dir, sid)?;
                 ensure!(check_modify(&file, impersonation.0).is_err(), "grant removed an existing denial");
                 Ok(())
             })();
@@ -361,7 +433,7 @@ mod tests {
                 let ancestors = pin_ancestors(&document)?;
                 fs::create_dir(&document)?;
                 let tree = pin_tree(&document, MAXIMUM_ALLOWED)?;
-                for file in &tree { grant_modify(file, sid)?; }
+                for (file, is_dir) in &tree { grant_modify(file, *is_dir, sid)?; }
                 drop(tree);
                 drop(ancestors);
             }
