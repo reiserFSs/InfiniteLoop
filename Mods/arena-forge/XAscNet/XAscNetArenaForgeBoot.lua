@@ -443,7 +443,9 @@ local function openArenaForgeSettlement(winData)
     end
     state.arenaSettlementShown = true
     state.arenaPendingWinData = nil
+    state.arenaPendingSince = nil
     state.arenaBehaviorExitFired = false
+    state.arenaFallbackExitAt = nil
     pcall(installArenaSettlementHook)
     local mvca = rawget(_G, "XMVCA")
     if mvca and mvca.XFuben and mvca.XFuben.SetMouseVisible then
@@ -491,9 +493,13 @@ local function installAutoExitAndSettleHooks()
             end
             if not (settleData.IsWin and settleData.ArenaResult) then
                 -- Loss / force-exit while AutoExitFight=false: exit 3D scene so normal lose flow runs.
-                if state.arenaBehaviorExitFired and CS.XFight and CS.XFight.Instance then
-                    state.arenaBehaviorExitFired = false
-                    pcall(CS.XFight.ExitForClient, true)
+                if CS.XFight and CS.XFight.Instance then
+                    if state.arenaBehaviorExitFired then
+                        state.arenaBehaviorExitFired = false
+                        pcall(CS.XFight.ExitForClient, true)
+                    else
+                        state.arenaFallbackExitAt = U.Time.realtimeSinceStartup + 1.5
+                    end
                 end
                 return
             end
@@ -516,6 +522,7 @@ local function installAutoExitAndSettleHooks()
                 openArenaForgeSettlement(winData)
             else
                 state.arenaPendingWinData = winData
+                state.arenaPendingSince = U.Time.realtimeSinceStartup
             end
         end
         model.SetFubenSettleResult = state.wrappedSetSettleResult
@@ -645,8 +652,10 @@ local function poll()
             if state.activeFight ~= fight then
                 state.activeFight = fight
                 state.arenaPendingWinData = nil
+                state.arenaPendingSince = nil
                 state.arenaBehaviorExitFired = false
                 state.arenaSettlementShown = false
+                state.arenaFallbackExitAt = nil
             end
             local okF, frame = pcall(function() return fight.Frame end)
             local frameNum = okF and tonumber(frame) or 0
@@ -659,6 +668,18 @@ local function poll()
                 if audio and audio.PlayAudioByType and audio.SoundType then
                     pcall(audio.PlayAudioByType, audio.SoundType.Music, armed.bgmCueId)
                 end
+            end
+        end
+        -- Safety fallback: if EVENT_BEHAVIOR_DO_EXIT_FIGHT doesn't fire on a multi-boss / non-standard stage,
+        -- open UiArenaSettlement (or exit on loss) after the 1.5s win-pose beat so the player is never stuck.
+        local nowRt = U.Time.realtimeSinceStartup
+        if state.arenaPendingWinData and not state.arenaSettlementShown
+            and state.arenaPendingSince and (nowRt - state.arenaPendingSince) >= 1.5 then
+            pcall(openArenaForgeSettlement, state.arenaPendingWinData)
+        elseif state.arenaFallbackExitAt and nowRt >= state.arenaFallbackExitAt then
+            state.arenaFallbackExitAt = nil
+            if CS.XFight and CS.XFight.Instance then
+                pcall(CS.XFight.ExitForClient, true)
             end
         end
         local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
