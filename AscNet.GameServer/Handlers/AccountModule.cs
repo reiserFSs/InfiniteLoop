@@ -319,6 +319,12 @@ namespace AscNet.GameServer.Handlers
         public static void ReconnectRequestHandler(Session session, Packet.Request packet)
         {
             ReconnectRequest request = packet.Deserialize<ReconnectRequest>();
+            // Mark any matching live session superseded in-memory BEFORE Player.FromToken queries MongoDB
+            // so slow DB lookups on mobile cannot let an old socket finish and advance ClientPacketNos.
+            Session? existingSession = FindOtherPlayerSession(session, request.PlayerId);
+            if (existingSession?.player is { } existingPlayer && existingPlayer.Token == request.Token)
+                existingSession.MarkSupersededByReconnect();
+
             Player? candidate = session.player ?? Player.FromToken(request.Token);
             if (candidate?.PlayerData.Id != request.PlayerId)
             {
@@ -329,8 +335,6 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            // Mark any previous session superseded before contending on opLock so an in-flight response
-            // finishing on the abandoned socket cannot advance ClientPacketNos past what the client received.
             FindOtherPlayerSession(session, candidate.PlayerData.Id)?.MarkSupersededByReconnect();
 
             object opLock = Session.GetPlayerOperationLock(candidate.PlayerData.Id);
@@ -395,6 +399,7 @@ namespace AscNet.GameServer.Handlers
                 BossModule.ReconcileReconnect(session);
                 PartnerModule.SyncArchive(session);
                 TaskModule.SeedTaskSnapshot(session);
+                session.MarkCleanReconnectState();
             }
             finally
             {

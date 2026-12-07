@@ -130,24 +130,30 @@ internal partial class Program
             CreateDrawCompatibilityInventory(lostRespUid, []), "login-stall-lost-resp-old"))
         {
             oldSession.Session.stage = CreateLoginAccountCompatibilityStage(lostRespUid);
-            oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 1, no: 14));
-            while (oldSession.ReadPacket("lost-resp baseline heartbeat").Type != Packet.ContentType.Response) { }
+            oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 1, no: 13));
+            while (oldSession.ReadPacket("lost-resp confirmed heartbeat").Type != Packet.ContentType.Response) { }
+            oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 2, no: 14));
+            while (oldSession.ReadPacket("lost-resp unconfirmed heartbeat").Type != Packet.ContentType.Response) { }
 
-            // Close the server-side writer before dispatching request no=15, modeling Broken pipe on response delivery.
-            oldSession.Session.ForceCloseTransport();
-            oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 2, no: 15));
+            // Reset the peer socket and trigger an outbound write failure (Broken pipe / ECONNRESET) after writing no=14.
+            oldSession.CloseClientTransportWithReset();
+            for (int attempt = 0; attempt < 4 && oldSession.Session.State is not SessionState.Disconnected; attempt++)
+            {
+                oldSession.Session.SendPush(new ForceLogoutNotify { Code = 1018 });
+                Thread.Sleep(25);
+            }
             SpinWait.SpinUntil(() => oldSession.Session.State is SessionState.Disconnected, TimeSpan.FromSeconds(2));
         }
         using (LoopbackSessionHarness newSession = new(CreateDrawCompatibilityCharacter(lostRespUid), lostRespPlayer,
             CreateDrawCompatibilityInventory(lostRespUid, []), "login-stall-lost-resp-new"))
         {
             newSession.Session.stage = CreateLoginAccountCompatibilityStage(lostRespUid);
-            InvokeRegisteredRequestHandler(nameof(ReconnectRequest), newSession.Session, 3,
+            InvokeRegisteredRequestHandler(nameof(ReconnectRequest), newSession.Session, 4,
                 new ReconnectRequest { Token = lostRespToken, PlayerId = (uint)lostRespUid, LastMsgSeqNo = 500 });
             ReconnectResponse lostRespReconnect = ReadResponsePayload<ReconnectResponse>(
-                newSession, 3, nameof(ReconnectResponse), "lost-resp reconnect");
-            AssertEqual(14, lostRespReconnect.RequestNo,
-                "ReconnectResponse.RequestNo stays at last delivered response (14) when response for 15 failed to write");
+                newSession, 4, nameof(ReconnectResponse), "lost-resp reconnect");
+            AssertEqual(13, lostRespReconnect.RequestNo,
+                "ReconnectResponse.RequestNo rolls back unconfirmed 14 to confirmed 13 on outbound failure");
         }
 
         // Distinct account: old session is still open (half-closed TCP) and holding opLock when a new session's
@@ -170,8 +176,10 @@ internal partial class Program
             Server.Instance.Sessions[newSession.Session.id] = newSession.Session;
             try
             {
-                oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 1, no: 36));
-                while (oldSession.ReadPacket("superseded baseline heartbeat").Type != Packet.ContentType.Response) { }
+                oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 1, no: 35));
+                while (oldSession.ReadPacket("superseded baseline heartbeat 1").Type != Packet.ContentType.Response) { }
+                oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 2, no: 36));
+                while (oldSession.ReadPacket("superseded baseline heartbeat 2").Type != Packet.ContentType.Response) { }
 
                 // Hold opLock (modeling oldSession mid-handler) while newSession enters ReconnectRequestHandler.
                 object opLock = Session.GetPlayerOperationLock(supersededUid);
@@ -186,7 +194,7 @@ internal partial class Program
                         SpinWait.SpinUntil(() => (bool)(supersededField.GetValue(oldSession.Session) ?? false), TimeSpan.FromSeconds(2)),
                         "ReconnectRequestHandler marks previous session superseded before acquiring opLock");
 
-                    oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 2, no: 38));
+                    oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 4, no: 38));
                     while (oldSession.ReadPacket("superseded in-flight heartbeat").Type != Packet.ContentType.Response) { }
 
                     // Detach oldSession before releasing opLock so the mock MongoCollectionOverride does not hit Player.FromToken(AsQueryable).
@@ -196,8 +204,8 @@ internal partial class Program
                 reconnectTask.GetAwaiter().GetResult();
                 ReconnectResponse supersededReconnect = ReadResponsePayload<ReconnectResponse>(
                     newSession, 3, nameof(ReconnectResponse), "superseded reconnect");
-                AssertEqual(36, supersededReconnect.RequestNo,
-                    "ReconnectResponse.RequestNo stays at 36 when old session was superseded before answering 38");
+                AssertEqual(35, supersededReconnect.RequestNo,
+                    "ReconnectResponse.RequestNo rolls back unconfirmed 36 to confirmed 35 and ignores superseded 38");
             }
             finally
             {

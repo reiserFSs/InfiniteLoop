@@ -582,7 +582,49 @@ namespace AscNet.GameServer
         }
         private ActiveClientRequest? activeClientRequest;
         private volatile bool supersededByReconnect;
-        internal void MarkSupersededByReconnect() => supersededByReconnect = true;
+        private volatile bool cleanReconnectState;
+        private int confirmedClientPacketNo;
+        private int lastWrittenClientPacketNo;
+        private long lastWrittenClientPlayerId;
+
+        internal void MarkCleanReconnectState() => cleanReconnectState = true;
+
+        internal void MarkSupersededByReconnect()
+        {
+            supersededByReconnect = true;
+            RollbackUnconfirmedClientPacketNo();
+        }
+
+        private void ConfirmWrittenClientPacketNo()
+        {
+            lock (outboundLock)
+            {
+                if (lastWrittenClientPacketNo > confirmedClientPacketNo)
+                    confirmedClientPacketNo = lastWrittenClientPacketNo;
+            }
+        }
+
+        // If a response was written into a half-closed TCP send buffer right before Broken pipe or reconnect takeover
+        // (with no subsequent inbound client traffic proving the socket was still alive), roll ClientPacketNos back so
+        // CS.XNetwork.ReCall resends the RPC if the client missed it (a no-op if the client already received it).
+        private void RollbackUnconfirmedClientPacketNo()
+        {
+            long playerId;
+            int written;
+            int confirmed;
+            lock (outboundLock)
+            {
+                playerId = lastWrittenClientPlayerId;
+                written = lastWrittenClientPacketNo;
+                confirmed = confirmedClientPacketNo;
+            }
+            if (playerId == 0 || written <= confirmed)
+                return;
+
+            // Keep the entry at confirmed (including 0) instead of removing it so LastClientPacketNo does not
+            // fall back to LastMsgSeqNo (the server push sequence) on the very first post-login request.
+            ClientPacketNos.TryUpdate(playerId, confirmed, written);
+        }
         internal bool GuildIdentityReady
         {
             get => State is SessionState.Authenticated authenticated && authenticated.Context.GuildIdentityReady;
@@ -639,7 +681,12 @@ namespace AscNet.GameServer
             writer = new PacketWriter(client, exception =>
             {
                 if (exception is not null)
+                {
                     log.Warn("Outbound packet delivery failed; disconnecting peer.", exception);
+                    RollbackUnconfirmedClientPacketNo();
+                    DisconnectProtocol(persistState: !cleanReconnectState);
+                    return;
+                }
                 DisconnectProtocol();
             });
         }
@@ -1217,6 +1264,9 @@ namespace AscNet.GameServer
                                         case Packet.ContentType.Request:
                                             Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions);
                                             string requestName = request.Name ?? string.Empty;
+                                            ConfirmWrittenClientPacketNo();
+                                            if (requestName != "ReconnectRequest")
+                                                cleanReconnectState = false;
                                             activeClientRequest = player is not null && packet.No > 0 && requestName != "ReconnectRequest"
                                                 ? new ActiveClientRequest(player.PlayerData.Id, request.Id, packet.No)
                                                 : null;
@@ -1591,7 +1641,15 @@ namespace AscNet.GameServer
                 onWritten = () =>
                 {
                     if (!supersededByReconnect && State is not SessionState.Disconnected)
+                    {
+                        lock (outboundLock)
+                        {
+                            lastWrittenClientPlayerId = tracked.PlayerId;
+                            if (tracked.PacketNo > lastWrittenClientPacketNo)
+                                lastWrittenClientPacketNo = tracked.PacketNo;
+                        }
                         RecordDeliveredClientPacketNo(tracked.PlayerId, tracked.PacketNo);
+                    }
                 };
             }
 
@@ -1637,6 +1695,7 @@ namespace AscNet.GameServer
         // durable document, so the transport is closed without writing it.
         public void DisconnectProtocol(bool persistState = true)
         {
+            RollbackUnconfirmedClientPacketNo();
             lock (Handlers.GuildModule.MembershipLock)
             {
                 Player? currentPlayer = player;

@@ -27579,6 +27579,12 @@ namespace AscNet.Test
 
             public Session Session { get; }
 
+            public void CloseClientTransportWithReset()
+            {
+                clientSide.LingerState = new LingerOption(true, 0);
+                clientSide.Close();
+            }
+
             public LoopbackSessionHarness(
                 AscNet.Common.Database.Character character,
                 AscNet.Common.Database.Player? player = null,
