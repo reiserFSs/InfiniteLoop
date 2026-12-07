@@ -15,6 +15,9 @@ namespace AscNet.Common.Database
         [BsonElement("best_time_ms")]
         public long BestTimeMs { get; set; }
 
+        [BsonElement("best_point")]
+        public int BestPoint { get; set; }
+
         [BsonElement("clears")]
         public int Clears { get; set; }
 

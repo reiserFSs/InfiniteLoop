@@ -259,25 +259,44 @@ public static class ArenaForgeModule
         return true;
     }
 
-    public static void RecordSettle(Session session, ArenaForgeSpec spec, FightSettleResult result)
+    public static ArenaResult? RecordSettle(Session session, ArenaForgeSpec spec, FightSettleResult result)
     {
         if (!result.IsWin || result.IsForceExit)
-            return;
+            return null;
 
         long activeFrames = Math.Max(0, result.SettleFrame - result.StartFrame - result.PauseFrame);
         long elapsedMs = activeFrames * FrameDurationMs;
+        int fightTime = checked((int)Math.Min(int.MaxValue, elapsedMs / 1000));
+        int wavesCleared = spec.Waves.Count;
+        int killEnemy = result.DeathTotalEnemy > 0
+            ? checked((int)Math.Min(int.MaxValue, result.DeathTotalEnemy))
+            : spec.Waves.Sum(w => w.Enemies.Sum(e => e.Count));
+        int enemyHurt = checked((int)Math.Min(int.MaxValue, Math.Max(0, result.TotalDamage)));
+        int myHpLeft = ComputeTeamHpPercent(result);
+
+        // AscNet Arena Forge scoring policy (synthetic War Zone settlement breakdown, not retail parity).
+        int enemyPoint = enemyHurt > 0 ? Math.Clamp(enemyHurt / 100, 1_000, 500_000) : killEnemy * 10_000;
+        int npcGroupPoint = wavesCleared * 25_000;
+        int myHpPoint = myHpLeft * 100;
+        int timePoint = Math.Max(0, 100_000 - (int)Math.Min(100_000, elapsedMs / 5));
+        int point = enemyPoint + npcGroupPoint + myHpPoint + timePoint;
+
         string canonicalCode = FormatShareCode(spec);
         long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
         session.player.ArenaForgePbs ??= [];
         bool isNewPb;
         long? previousBestMs = null;
+        int oldBestPoint = 0;
         if (session.player.ArenaForgePbs.TryGetValue(canonicalCode, out ArenaForgePbRecord? record))
         {
             previousBestMs = record.BestTimeMs;
+            oldBestPoint = record.BestPoint;
             isNewPb = elapsedMs < record.BestTimeMs;
             if (isNewPb)
                 record.BestTimeMs = elapsedMs;
+            if (point > record.BestPoint)
+                record.BestPoint = point;
             record.Clears++;
             record.LastClearUnix = nowUnix;
         }
@@ -287,6 +306,7 @@ public static class ArenaForgeModule
             record = new ArenaForgePbRecord
             {
                 BestTimeMs = elapsedMs,
+                BestPoint = point,
                 Clears = 1,
                 LastClearUnix = nowUnix
             };
@@ -301,11 +321,58 @@ public static class ArenaForgeModule
                 ? $"NEW PB! (-{FormatDuration(prev - elapsedMs)} vs {FormatDuration(prev)})"
                 : "NEW PB!"
             : $"PB: {FormatDuration(record.BestTimeMs)}";
-        string message = $"[Arena Forge] Clear: {timeText} | {pbStatus} | Clears: {record.Clears} | {canonicalCode}";
+        string message = $"[Arena Forge] Clear: {timeText} | Score: {point:N0} | {pbStatus} | Clears: {record.Clears} | {canonicalCode}";
         session.SendPush(ChatModule.BuildCommandFeedback(
             ChatChannelType.System,
             message,
             FreeNotice.RegionOf(session.player)));
+
+        return new ArenaResult
+        {
+            FightTime = fightTime,
+            TimeLeft = 0,
+            KillEnemy = killEnemy,
+            TimePoint = timePoint,
+            Point = point,
+            OldPoint = oldBestPoint,
+            EnemyHurt = enemyHurt,
+            EnemyPoint = enemyPoint,
+            MyHpLeft = myHpLeft,
+            MyHpPoint = myHpPoint,
+            NpcGroup = wavesCleared,
+            NpcGroupPoint = npcGroupPoint,
+            OldArenaMaxPoint = oldBestPoint,
+            ArenaMaxPoint = record.BestPoint
+        };
+    }
+
+    private static int ComputeTeamHpPercent(FightSettleResult result)
+    {
+        if (result.NpcHpInfo is null || result.NpcHpInfo.Count == 0)
+            return 100;
+
+        List<double> ratios = [];
+        foreach (NpcHp npc in result.NpcHpInfo.Values)
+        {
+            if (npc.Type != 1 || npc.AttrTable is not IDictionary<int, dynamic> attrs || !attrs.TryGetValue(1, out dynamic? hpAttr))
+                continue;
+            double max = ReadDynamicNumber(hpAttr, "MaxValue");
+            if (max > 0)
+                ratios.Add(Math.Clamp(ReadDynamicNumber(hpAttr, "Value") * 100.0 / max, 0.0, 100.0));
+        }
+        return ratios.Count == 0 ? 100 : (int)Math.Round(ratios.Average());
+    }
+
+    private static double ReadDynamicNumber(object? value, string key)
+    {
+        object? raw = value switch
+        {
+            IDictionary<object, object> dict => dict.FirstOrDefault(kv => string.Equals(Convert.ToString(kv.Key), key, StringComparison.Ordinal)).Value,
+            IDictionary<string, object> dict => dict.TryGetValue(key, out object? v) ? v : null,
+            Newtonsoft.Json.Linq.JObject json => json[key],
+            _ => null
+        };
+        return raw is null ? 0.0 : Convert.ToDouble(raw, CultureInfo.InvariantCulture);
     }
 
     internal static string FormatDuration(long ms)

@@ -182,13 +182,20 @@ internal static partial class Program
 
         // 4. FightSettleRequest PB persistence, improvement, non-improvement, and force-exit ignore.
         long savesBefore = playerSaves.ReplaceOneCalls;
-        ReformSettleProbe settle1 = Call<ReformSettleProbe>(nameof(FightSettleRequest),
+        FightSettleResponse settle1 = Call<FightSettleResponse>(nameof(FightSettleRequest),
             BuildSettle(30162552, preFight1.FightData.FightId, startFrame: 100, settleFrame: 500, pauseFrame: 40)); // (500-100-40)*50 = 18000ms
         AssertEqual(0, settle1.Code, "first Arena Forge settle succeeds");
-        AssertEqual(null, settle1.Settle?.ReformFightResult, "Arena Forge settle skips ReformFightResult");
+        AssertEqual<object?>(null, (object?)settle1.Settle?.ReformFightResult, "Arena Forge settle skips ReformFightResult");
+        AssertEqual(true, settle1.Settle?.ArenaResult is not null, "Arena Forge settle populates ArenaResult");
+        AssertEqual(2, settle1.Settle!.ArenaResult!.NpcGroup, "first clear ArenaResult waves");
+        AssertEqual(50_000, settle1.Settle.ArenaResult.NpcGroupPoint, "first clear ArenaResult wave score");
+        AssertEqual(18, settle1.Settle.ArenaResult.FightTime, "first clear ArenaResult FightTime");
+        AssertEqual(0, settle1.Settle.ArenaResult.OldArenaMaxPoint, "first clear OldArenaMaxPoint is 0");
+        AssertEqual(settle1.Settle.ArenaResult.Point, settle1.Settle.ArenaResult.ArenaMaxPoint, "first clear sets ArenaMaxPoint");
         AssertEqual(true, playerSaves.ReplaceOneCalls > savesBefore, "PB save persisted player");
         AssertEqual(true, harness.Session.player.ArenaForgePbs.TryGetValue(sampleCode, out ArenaForgePbRecord? pb1), "PB record created");
         AssertEqual(18_000L, pb1!.BestTimeMs, "first clear BestTimeMs");
+        AssertEqual(settle1.Settle.ArenaResult.Point, pb1.BestPoint, "first clear BestPoint persisted");
         AssertEqual(1, pb1.Clears, "first clear count");
         AssertEqual(true, pb1.LastClearUnix > 0, "first clear timestamp recorded");
 
@@ -200,20 +207,24 @@ internal static partial class Program
         AssertEqual(1, systemChats1.Count, "first clear sends System chat reply");
         AssertEqual(true, systemChats1[0].Content!.Contains("NEW PB!", StringComparison.Ordinal), "first clear reports NEW PB!");
 
-        // Faster second clear: (360-100-10)*50 = 12500ms -> improves PB.
+        // Faster second clear: (360-100-10)*50 = 12500ms -> improves PB & score.
         PreFightResponse preFight2 = SendPreFight(30162552);
         AssertEqual(0, preFight2.Code, "second PreFightRequest succeeds");
-        ReformSettleProbe settle2 = Call<ReformSettleProbe>(nameof(FightSettleRequest),
+        FightSettleResponse settle2 = Call<FightSettleResponse>(nameof(FightSettleRequest),
             BuildSettle(30162552, preFight2.FightData.FightId, startFrame: 100, settleFrame: 360, pauseFrame: 10));
         AssertEqual(0, settle2.Code, "second settle succeeds");
+        AssertEqual(true, settle2.Settle!.ArenaResult!.Point > settle1.Settle.ArenaResult.Point, "faster clear scores higher");
+        AssertEqual(settle1.Settle.ArenaResult.Point, settle2.Settle.ArenaResult.OldArenaMaxPoint, "second clear carries previous OldArenaMaxPoint");
+        AssertEqual(settle2.Settle.ArenaResult.Point, settle2.Settle.ArenaResult.ArenaMaxPoint, "second clear updates ArenaMaxPoint");
         AssertEqual(12_500L, harness.Session.player.ArenaForgePbs[sampleCode].BestTimeMs, "faster clear improves BestTimeMs");
         AssertEqual(2, harness.Session.player.ArenaForgePbs[sampleCode].Clears, "second clear increments Clears");
 
         // Slower third clear: (600-100-0)*50 = 25000ms -> keeps PB, increments Clears.
         PreFightResponse preFight3 = SendPreFight(30162552);
-        ReformSettleProbe settle3 = Call<ReformSettleProbe>(nameof(FightSettleRequest),
+        FightSettleResponse settle3 = Call<FightSettleResponse>(nameof(FightSettleRequest),
             BuildSettle(30162552, preFight3.FightData.FightId, startFrame: 100, settleFrame: 600, pauseFrame: 0));
         AssertEqual(0, settle3.Code, "third settle succeeds");
+        AssertEqual(settle2.Settle.ArenaResult.Point, settle3.Settle!.ArenaResult!.ArenaMaxPoint, "slower clear keeps best ArenaMaxPoint");
         AssertEqual(12_500L, harness.Session.player.ArenaForgePbs[sampleCode].BestTimeMs, "slower clear keeps BestTimeMs");
         AssertEqual(3, harness.Session.player.ArenaForgePbs[sampleCode].Clears, "slower clear increments Clears");
 
