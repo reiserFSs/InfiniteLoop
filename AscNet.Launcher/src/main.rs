@@ -21,6 +21,23 @@ struct DistributorConfig {
 }
 
 fn main() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        let _ = local::launcher_log(&format!("Launcher panic on thread '{name}' at {location}: {message}"));
+        default_hook(info);
+    }));
     #[cfg(windows)]
     {
         let args: Vec<String> = env::args().skip(1).collect();

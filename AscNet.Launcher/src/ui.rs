@@ -31,8 +31,8 @@ const RENDERER_ENV: &str = "ASCNET_RENDERER";
 type Shared = Rc<RefCell<Controller>>;
 
 thread_local! {
-    static UI_PUMP: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
-    static VIDEO_UNAVAILABLE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    static UI_PUMP: RefCell<Option<(Weak<App>, Shared)>> = const { RefCell::new(None) };
+    static VIDEO_UNAVAILABLE: RefCell<Option<(Weak<App>, Shared)>> = const { RefCell::new(None) };
 }
 
 // ----- startup ------------------------------------------------------------------------------
@@ -70,13 +70,10 @@ pub fn run() -> Result<()> {
     bind(&app, &controller);
 
     // Event-driven UI wakeup: worker threads coalesce into at most one queued event-loop pump.
+    // Never hold a RefCell borrow across pump()/render() so nested Win32 modal loops cannot panic.
     let (pump_weak, pump_controller) = (weak.clone(), controller.clone());
     UI_PUMP.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            if pump_controller.borrow_mut().pump() {
-                render(&pump_weak, &pump_controller);
-            }
-        }));
+        *slot.borrow_mut() = Some((pump_weak, pump_controller));
     });
     let wake_pending = Arc::new(AtomicBool::new(false));
     let wake_weak = weak.clone();
@@ -87,12 +84,30 @@ pub fn run() -> Result<()> {
         let pending = wake_pending.clone();
         if wake_weak
             .upgrade_in_event_loop(move |_app| {
-                pending.store(false, Ordering::Release);
-                UI_PUMP.with(|slot| {
-                    if let Some(f) = slot.borrow_mut().as_mut() {
-                        f();
+                let target = UI_PUMP.with(|slot| slot.borrow().clone());
+                let mut busy = false;
+                if let Some((ref w, ref c)) = target {
+                    let mut changed = false;
+                    match c.try_borrow_mut() {
+                        Ok(mut ctrl) => changed = ctrl.pump(),
+                        Err(_) => busy = true,
                     }
-                });
+                    if changed {
+                        render(w, c);
+                    }
+                }
+                pending.store(false, Ordering::Release);
+                // Drain any event that arrived while wake_pending was set (or if controller was briefly busy).
+                if let Some((ref w, ref c)) = target {
+                    let mut changed = false;
+                    if let Ok(mut ctrl) = c.try_borrow_mut() {
+                        changed = ctrl.pump();
+                    }
+                    if changed {
+                        render(w, c);
+                    }
+                }
+                let _ = busy;
             })
             .is_err()
         {
@@ -167,21 +182,20 @@ fn start_background(app: &App, exe_dir: &std::path::Path, controller: &Shared) -
         move |error| {
             let _ = local::launcher_log(&format!("Background video unavailable, showing the still image: {error:#}"));
             let _ = err_weak.upgrade_in_event_loop(move |_app| {
-                VIDEO_UNAVAILABLE.with(|slot| {
-                    if let Some(f) = slot.borrow_mut().as_mut() {
-                        f();
+                let target = VIDEO_UNAVAILABLE.with(|slot| slot.borrow().clone());
+                if let Some((w, c)) = target {
+                    if let Ok(mut ctrl) = c.try_borrow_mut() {
+                        ctrl.video_unavailable();
                     }
-                });
+                    render(&w, &c);
+                }
             });
         },
     ) {
         Ok(video) => {
             let (c, w) = (controller.clone(), app.as_weak());
             VIDEO_UNAVAILABLE.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move || {
-                    c.borrow_mut().video_unavailable();
-                    render(&w, &c);
-                }));
+                *slot.borrow_mut() = Some((w, c));
             });
             Some(video)
         }
