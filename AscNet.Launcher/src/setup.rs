@@ -525,6 +525,7 @@ fn pause_before_retry(failed_attempt: u32, deadline: Instant) -> Result<()> {
     ensure_time(deadline)
 }
 
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub(crate) fn download_file(
     url: &str,
     dest: &Path,
@@ -877,6 +878,7 @@ fn partial_path(dest: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub(crate) fn read_download_text(
     url: &str,
     deadline: Instant,

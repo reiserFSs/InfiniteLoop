@@ -669,6 +669,8 @@ fn worker(pid: u32, install: &Path) -> Result<()> {
         fs::remove_dir_all(root.join("old"))?;
     }
     fs::create_dir(root.join("old"))?;
+    let old_dir = root.join("old");
+    let old_dir = old_dir.as_path();
     let names: Vec<String> = journal.files.keys().filter(|n| n.as_str() != "launcher.json").cloned().collect();
     let backups: Vec<Result<(String, Option<String>)>> = std::thread::scope(|s| {
         let handles: Vec<_> = names
@@ -678,7 +680,7 @@ fn worker(pid: u32, install: &Path) -> Result<()> {
                     let target = install.join(&name);
                     let hash = if target.exists() {
                         regular(&target)?;
-                        let backup = root.join("old").join(&name);
+                        let backup = old_dir.join(&name);
                         let mut src = File::open(&target)?;
                         let dst = OpenOptions::new().write(true).create_new(true).open(&backup)?;
                         let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, dst);

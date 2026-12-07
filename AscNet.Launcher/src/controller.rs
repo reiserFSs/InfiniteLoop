@@ -375,6 +375,7 @@ pub enum Dialog {
     /// Cancelling a download deletes the partial files; carries the size shown in the prompt.
     ConfirmCancel(String),
     /// macOS: CrossOver isn't installed; explains the trial and the licence before downloading it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ConfirmCrossOver,
     /// macOS: use an existing CrossOver/Wine prefix and its game folder.
     #[cfg(target_os = "macos")]
