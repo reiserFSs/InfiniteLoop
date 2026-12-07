@@ -1288,9 +1288,7 @@ impl Hash {
 
     /// Lowercase hex digest of `len` bytes of `file` starting at `start`; errors if the file is shorter.
     fn range(self, file: &mut File, start: u64, len: u64) -> Result<String> {
-        if start != 0 {
-            file.seek(SeekFrom::Start(start))?;
-        }
+        file.seek(SeekFrom::Start(start))?;
         let mut hasher = self.start();
         if len == 0 {
             return Ok(hasher.finish());
@@ -3046,6 +3044,19 @@ mod tests {
             m.update(part);
         }
         assert_eq!(m.finish(), md5_hex(&data));
+    }
+
+    #[test]
+    fn hash_range_seeks_to_start_when_cursor_is_at_eof() {
+        let dir = std::env::temp_dir().join(format!("ascnet-hash-range-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cursor.part");
+        let data = blob(17, 4096);
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        file.write_all(&data).unwrap();
+        // Cursor is now at EOF (as after transfer() resume or Windows seek_write); start=0 must still seek back.
+        assert_eq!(Hash::Md5.range(&mut file, 0, data.len() as u64).unwrap(), md5_hex(&data));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
