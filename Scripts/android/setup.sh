@@ -653,14 +653,14 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
 fi
 
 apply_mods() {
-    local package=$1 gm=$2 lua=$3 gate_mode=${4:-off} gate_origin=${5:-} bundle detect_output pay_notice_region=
+    local package=$1 gm=$2 lua=$3 gate_mode=${4:-off} gate_origin=${5:-} bundle detect_output gate_region=
     gate_origin=${gate_origin%/}
     case "$package" in
-        com.kurogame.haru.hero) pay_notice_region=cn ;;
-        com.herogame.gplay.punishing.grayraven.tw) pay_notice_region=tw ;;
-        com.herogame.gplay.punishing.grayraven.kr) pay_notice_region=kr ;;
-        com.herogame.gplay.punishing.grayraven.jp) pay_notice_region=jp ;;
-        com.kurogame.gplay.punishing.grayraven.en) pay_notice_region=en ;;
+        com.kurogame.haru.hero) gate_region=cn ;;
+        com.herogame.gplay.punishing.grayraven.tw) gate_region=tw ;;
+        com.herogame.gplay.punishing.grayraven.kr) gate_region=kr ;;
+        com.herogame.gplay.punishing.grayraven.jp) gate_region=jp ;;
+        com.kurogame.gplay.punishing.grayraven.en) gate_region=en ;;
     esac
     mkdir -p /sdcard/Download/InfiniteLoop/mod-staging/{source,bundles}
     phase 'Detecting client Lua bundle' running
@@ -671,7 +671,7 @@ apply_mods() {
     fi
     bundle=$detect_output
     if [[ $gate_mode != off ]]; then
-        [[ -n $pay_notice_region ]] || die 'Unsupported client package.'
+        [[ -n $gate_region ]] || die 'Unsupported client package.'
         [[ $gate_mode == local && $gate_origin == http://127.0.0.1:8080 || $gate_mode == remote ]] || die 'Invalid gate mode.'
         python3 - "$gate_origin" <<'GATE_URL_CHECK'
 import re
@@ -711,13 +711,12 @@ GATE_URL_CHECK
         --bind "$active/builder:/mnt/mod-builder" \
         --bind "$termux_dir/Mods:/mnt/mods" "${managed[@]}" \
         --bind "/sdcard/Download/InfiniteLoop/mod-staging:/mnt/mod-staging" \
-        -- env INFINITE_LOOP_APP="$guest_app" ASCNET_MOD_GM="$gm" ASCNET_MOD_LUA="$lua" ASCNET_MOD_BUNDLE="$bundle" ASCNET_PAY_NOTICE_REGION="$pay_notice_region" ASCNET_GATE_MODE="$gate_mode" ASCNET_GATE_ORIGIN="$gate_origin" /bin/bash -lc '
+        -- env INFINITE_LOOP_APP="$guest_app" ASCNET_MOD_GM="$gm" ASCNET_MOD_LUA="$lua" ASCNET_MOD_BUNDLE="$bundle" ASCNET_GATE_REGION="$gate_region" ASCNET_GATE_MODE="$gate_mode" ASCNET_GATE_ORIGIN="$gate_origin" /bin/bash -lc '
             python=$INFINITE_LOOP_APP/.venv/bin/python
             [[ -x $python ]] || { echo "Start the server once before applying MODs." >&2; exit 1; }
             "$python" -c "import UnityPy, Crypto"
             options=()
-            [[ -z $ASCNET_PAY_NOTICE_REGION || $ASCNET_MOD_GM == 0 && $ASCNET_MOD_LUA == 0 ]] || options+=(--pay-notice-region "$ASCNET_PAY_NOTICE_REGION")
-            [[ $ASCNET_GATE_MODE == off ]] || options+=(--gate-origin "$ASCNET_GATE_ORIGIN" --gate-region "$ASCNET_PAY_NOTICE_REGION")
+            [[ $ASCNET_GATE_MODE == off ]] || options+=(--gate-origin "$ASCNET_GATE_ORIGIN" --gate-region "$ASCNET_GATE_REGION")
             "$python" /mnt/mod-builder/pgr_gm_bundle.py \
                 "/mnt/mod-staging/source/$ASCNET_MOD_BUNDLE" \
                 "/mnt/mod-staging/bundles/$ASCNET_MOD_BUNDLE" \

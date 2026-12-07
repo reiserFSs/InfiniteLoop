@@ -46,6 +46,25 @@ internal static partial class Program
         }
 
         int packetId = 468700;
+        foreach ((string? region, long uid, int[] androidIds) in new (string?, long, int[])[]
+                 { (null, 468710, [100, 101, 102, 103, 104, 105, 106, 107, 108]),
+                   ("jp", 468711, [100, 101, 102, 103, 104, 105, 106]),
+                   ("tw", 468712, [100, 101, 102, 103, 104, 105, 106]),
+                   ("kr", 468713, [100, 101, 102, 103, 104, 105, 106]) })
+            Run(region, uid, (harness, player, inventory, balance) =>
+            {
+                int[] List(bool android)
+                {
+                    harness.Session.IsAndroidClient = android;
+                    int sequence = packetId++;
+                    InvokeRegisteredRequestHandler(nameof(GetPurchaseListRequest), harness.Session, sequence,
+                        new GetPurchaseListRequest { UiTypeList = [3] });
+                    return ReadResponsePayload<GetPurchaseListResponse>(harness, sequence, nameof(GetPurchaseListResponse), "exchange list")
+                        .PurchaseInfoList.Select(info => Convert.ToInt32((object)info["Id"])).Order().ToArray();
+                }
+                AssertEqual(true, List(false).SequenceEqual(new[] { 100, 101, 102, 103, 104, 105, 106, 107, 108 }), $"{region ?? "en"} PC exchange unchanged");
+                AssertEqual(true, List(true).SequenceEqual(androidIds), $"{region ?? "en"} Android exchange ids");
+            });
         foreach ((string? region, long uid, int[] expectedIds, int placeholders) in new (string?, long, int[], int)[]
                  { (null, 468701, [83028, 90032, 90291, 90292], 4), ("cn", 468702, [10000, 201, 202], 3) })
             Run(region, uid, (harness, player, inventory, balance) =>

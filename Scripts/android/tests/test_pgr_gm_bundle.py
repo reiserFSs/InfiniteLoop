@@ -52,7 +52,7 @@ class GmBundleTests(unittest.TestCase):
             with patch.dict(sys.modules, {"UnityPy": types.SimpleNamespace(load=lambda data: data)}), \
                  patch("Scripts.pgr_bundles.payload", side_effect=decode):
                 with self.assertRaisesRegex(RuntimeError, "snapshot checked"):
-                    build(source, Path(directory) / "output.uab", MODS, pay_notice_region="cn")
+                    build(source, Path(directory) / "output.uab", MODS, gate_origin_value="http://127.0.0.1:8080", gate_region="cn")
 
     @unittest.skipUnless(os.environ.get("PGR_TEST_BUNDLE"), "requires original PGR bundle")
     def test_repacked_input_with_different_hash_preserves_compatible_structure(self):
@@ -64,7 +64,7 @@ class GmBundleTests(unittest.TestCase):
             alternate = Path(directory) / "alternate.uab"
             output = Path(directory) / "output.uab"
             alternate.write_bytes(repacked)
-            build(alternate, output, MODS, gm=False, lua=False, pay_notice_region="cn")
+            build(alternate, output, MODS, gm=False, lua=False, gate_origin_value="http://127.0.0.1:8080", gate_region="cn")
             self.assertEqual(repacked, alternate.read_bytes())
             self.assertEqual(original, source.read_bytes())
             self.assertTrue(output.is_file())

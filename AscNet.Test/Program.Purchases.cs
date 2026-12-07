@@ -87,22 +87,6 @@ internal static partial class Program
         // ---- First recharge reward ----
         GetFirstPayRewardResponse ClaimFirst() => Call<GetFirstPayRewardRequest, GetFirstPayRewardResponse>(new());
         PayInitiatedResponse Recharge(string key) => Call<PayInitiatedRequest, PayInitiatedResponse>(new() { Key = key });
-        byte[] playerBeforeAndroidRecharge = player.ToBson();
-        byte[] inventoryBeforeAndroidRecharge = inventory.ToBson();
-        int playerWritesBeforeAndroidRecharge = players.ReplaceOneCalls;
-        int inventoryWritesBeforeAndroidRecharge = inventories.ReplaceOneCalls;
-        harness.Session.IsAndroidClient = true;
-        PayInitiatedResponse deniedAndroidRecharge = Recharge("PayWin28");
-        AssertEqual(20053031, deniedAndroidRecharge.Code, "Android recharge rejected");
-        AssertEqual(false, deniedAndroidRecharge.LocalCompleted, "Android recharge not completed");
-        AssertEqual("", deniedAndroidRecharge.GameOrder, "Android recharge has no order");
-        AssertEqual(0, deniedAndroidRecharge.RewardList.Count, "Android recharge grants no rewards");
-        AssertEqual(true, playerBeforeAndroidRecharge.SequenceEqual(player.ToBson()), "Android recharge preserves player");
-        AssertEqual(true, inventoryBeforeAndroidRecharge.SequenceEqual(inventory.ToBson()), "Android recharge preserves inventory");
-        AssertEqual(playerWritesBeforeAndroidRecharge, players.ReplaceOneCalls, "Android recharge does not persist player");
-        AssertEqual(inventoryWritesBeforeAndroidRecharge, inventories.ReplaceOneCalls, "Android recharge does not persist inventory");
-        AssertEqual(false, harness.TryReadAvailablePacket("Android recharge unexpected push", out _), "Android recharge sends no push");
-        harness.Session.IsAndroidClient = false;
         List<FirstPayRewardTable> firstRows = [.. TableReaderV2.Parse<FirstPayRewardTable>().OrderBy(row => row.Id)];
         inventory.Items.Single(item => item.Id == Inventory.HongKa).Count = 0;
         NotifyPayInfo NotifyFirstPay(Player current) => PayModule.BuildNotifyPayInfo(current,
@@ -128,6 +112,16 @@ internal static partial class Program
         long afterFirst = Balance(2025001);
         AssertEqual(40001013, ClaimFirst().Code, "claimed once");
         AssertEqual(afterFirst, Balance(2025001), "repeat grants nothing");
+        long beforeAndroidRecharge = Balance(Inventory.HongKa);
+        long paidBeforeAndroidRecharge = player.TotalPayMoney;
+        harness.Session.IsAndroidClient = true;
+        PayInitiatedResponse androidRecharge = Recharge("PayWin28");
+        AssertEqual(0, androidRecharge.Code, "Android recharge succeeds");
+        AssertEqual(true, androidRecharge.LocalCompleted, "Android recharge completed");
+        AssertEqual(28, androidRecharge.RewardList.Single().Count, "Android recharge reports reward");
+        AssertEqual(beforeAndroidRecharge + 28, Balance(Inventory.HongKa), "Android recharge credits inventory");
+        AssertEqual(paidBeforeAndroidRecharge + 499, player.TotalPayMoney, "Android recharge updates paid total");
+        harness.Session.IsAndroidClient = false;
 
         // ---- PayCheckResult over the pending-recharge state ----
         PayCheckResultResponse Check(string? order) => Call<PayCheckResultRequest, PayCheckResultResponse>(new() { GameOrder = order });
@@ -135,23 +129,8 @@ internal static partial class Program
         string orderId = $"local:{player.PlayerData.Id}:{player.RechargeSequence}";
         player.PendingRecharge = new() { Key = "PayWin5", Count = 5, Order = orderId };
         long cards = Balance(Inventory.HongKa), paid = player.TotalPayMoney;
-        byte[] playerBeforeAndroidCheck = player.ToBson();
-        byte[] inventoryBeforeAndroidCheck = inventory.ToBson();
-        int playerWritesBeforeAndroidCheck = players.ReplaceOneCalls;
-        int inventoryWritesBeforeAndroidCheck = inventories.ReplaceOneCalls;
-        harness.Session.IsAndroidClient = true;
-        PayCheckResultResponse deniedAndroidCheck = Check(orderId);
-        AssertEqual(40001006, deniedAndroidCheck.Code, "Android recharge check rejected");
-        AssertEqual(false, deniedAndroidCheck.LocalCompleted, "Android recharge check not completed");
-        AssertEqual("", deniedAndroidCheck.GameOrder, "Android recharge check has no order");
-        AssertEqual(0, deniedAndroidCheck.RewardList.Count, "Android recharge check grants no rewards");
-        AssertEqual(true, playerBeforeAndroidCheck.SequenceEqual(player.ToBson()), "Android recharge check preserves player");
-        AssertEqual(true, inventoryBeforeAndroidCheck.SequenceEqual(inventory.ToBson()), "Android recharge check preserves inventory");
-        AssertEqual(playerWritesBeforeAndroidCheck, players.ReplaceOneCalls, "Android recharge check does not persist player");
-        AssertEqual(inventoryWritesBeforeAndroidCheck, inventories.ReplaceOneCalls, "Android recharge check does not persist inventory");
-        AssertEqual(false, harness.TryReadAvailablePacket("Android recharge check unexpected push", out _), "Android recharge check sends no push");
-        harness.Session.IsAndroidClient = false;
         AssertEqual(40001006, Check(orderId + "x").Code, "foreign order");
+        harness.Session.IsAndroidClient = true;
         PayCheckResultResponse checkedOrder = Check(orderId);
         AssertEqual(0, checkedOrder.Code, "pending order finalized");
         AssertEqual(true, checkedOrder.LocalCompleted, "reports completion");
@@ -159,6 +138,7 @@ internal static partial class Program
         AssertEqual(paid + 99, player.TotalPayMoney, "adds $0.99");
         AssertEqual(0, Check(orderId).Code, "retry after completion");
         AssertEqual(cards + 5, Balance(Inventory.HongKa), "retry grants nothing");
+        harness.Session.IsAndroidClient = false;
 
         // ---- Makeup Sign-in Card ----
         static long DayOf(int y, int m, int d) => (new DateTime(y, m, d, 0, 0, 0, DateTimeKind.Utc) - DateTime.UnixEpoch).Days;

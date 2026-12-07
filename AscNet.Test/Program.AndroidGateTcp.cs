@@ -1,5 +1,6 @@
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
+using AscNet.Common.Util;
 using AscNet.GameServer;
 using AscNet.GameServer.Handlers;
 using Microsoft.AspNetCore.Builder;
@@ -7,6 +8,8 @@ using MessagePack;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using Newtonsoft.Json.Linq;
+using System.Collections.Concurrent;
+using System.Reflection;
 
 namespace AscNet.Test
 {
@@ -68,6 +71,38 @@ namespace AscNet.Test
                                 break;
                             }
                             if (i == 399) throw new InvalidDataException("Missing post-login heartbeat");
+                        }
+                        if (region == "jp")
+                        {
+                            AssertEqual(true, Player.FromToken(token)?.ClientIsAndroid == true, "Android platform persisted after login");
+                            harness.Dispose();
+                            if (!harness.Session.Completion.Wait(TimeSpan.FromSeconds(10))) throw new InvalidDataException("Session did not close");
+                            var profiles = (ConcurrentDictionary<string, (string Region, bool IsAndroid)>)typeof(ClientRegions)
+                                .GetField("byPlayerToken", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+                            profiles.TryRemove(token, out _);
+                            using LoopbackSessionHarness reconnect = new(CreateDrawCompatibilityCharacter(account.Uid), authenticate: false);
+                            reconnect.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(nameof(ReconnectRequest), 139,
+                                new ReconnectRequest { Token = token, PlayerId = (uint)account.Uid, LastMsgSeqNo = 0 }));
+                            AssertEqual(0, ReadResponsePayload<ReconnectResponse>(reconnect, 139, nameof(ReconnectResponse), "Android reconnect", 400).Code, "Android reconnect accepted");
+                            AssertEqual(true, reconnect.Session.IsAndroidClient, "Android platform restored after reconnect");
+                            reconnect.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(nameof(GetPurchaseListRequest), 140,
+                                new GetPurchaseListRequest { UiTypeList = [3] }));
+                            var list = ReadResponsePayload<GetPurchaseListResponse>(reconnect, 140, nameof(GetPurchaseListResponse), "Android reconnect exchange", 400);
+                            AssertEqual(true, list.PurchaseInfoList.Select(info => Convert.ToInt32((object)info["Id"]))
+                                .Order().SequenceEqual(new[] { 100, 101, 102, 103, 104, 105, 106 }), "Android reconnect exchange ids");
+                            reconnect.Dispose();
+                            if (!reconnect.Session.Completion.Wait(TimeSpan.FromSeconds(10))) throw new InvalidDataException("Reconnect session did not close");
+                            ClientRegions.Remember(token, "jp", false);
+                            using LoopbackSessionHarness pc = new(CreateDrawCompatibilityCharacter(account.Uid), authenticate: false);
+                            pc.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(nameof(ReconnectRequest), 141,
+                                new ReconnectRequest { Token = token, PlayerId = (uint)account.Uid, LastMsgSeqNo = 0 }));
+                            AssertEqual(0, ReadResponsePayload<ReconnectResponse>(pc, 141, nameof(ReconnectResponse), "PC reconnect", 400).Code, "PC reconnect accepted");
+                            AssertEqual(false, pc.Session.IsAndroidClient, "Current PC gate takes precedence over saved Android platform");
+                            pc.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(nameof(GetPurchaseListRequest), 142,
+                                new GetPurchaseListRequest { UiTypeList = [3] }));
+                            var pcList = ReadResponsePayload<GetPurchaseListResponse>(pc, 142, nameof(GetPurchaseListResponse), "PC reconnect exchange", 400);
+                            AssertEqual(true, pcList.PurchaseInfoList.Select(info => Convert.ToInt32((object)info["Id"]))
+                                .Order().SequenceEqual(new[] { 100, 101, 102, 103, 104, 105, 106, 107, 108 }), "PC reconnect exchange unchanged");
                         }
                     }
                 }
