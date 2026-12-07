@@ -140,8 +140,22 @@ jobs:
           path: runtime
           if-no-files-found: error
 
+  python-tests:
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Android Python tests
+        run: |
+          python -m pip install PyYAML==6.0.2 lz4==4.4.5
+          python -m unittest discover -s Scripts/android/tests
+
   release:
-    needs: [check, arm-runtime]
+    needs: [check, arm-runtime, python-tests]
     if: needs.check.outputs.should_release == 'true'
     # pack.ps1 finds apksigner.bat, so it needs a Windows runner.
     runs-on: windows-latest
@@ -173,15 +187,6 @@ jobs:
       - name: Run Android Java tests
         shell: pwsh
         run: ./Scripts/android/gradle.ps1 @('-p', './Scripts/android/launcher', ':app:testDebugUnitTest', '--console=plain', '--no-daemon')
-
-      - name: Run Android Python tests
-        shell: pwsh
-        env:
-          PYTHONPATH: .
-          BASH_FOR_TESTS: 'C:/Program Files/Git/usr/bin/bash.exe'
-        run: |
-          python -m pip install PyYAML==6.0.2 lz4==4.4.5
-          python -m unittest discover -s Scripts/android/tests
 
       - name: Build, sign and package
         shell: pwsh
