@@ -2365,94 +2365,28 @@ public sealed class NotifyBfrtProgressInfo
     public class NotifyMentorData
     {
         public Int32 PlayerType { get; set; }
-        [global::MessagePack.MessagePackObject(true)]
-        public class NotifyMentorDataTeacher
-        {
-            public Int32 PlayerId { get; set; }
-            public dynamic? PlayerName { get; set; }
-            public Int32 Level { get; set; }
-            public Int32 HeadPortraitId { get; set; }
-            public Int32 HeadFrameId { get; set; }
-            public Boolean IsGraduate { get; set; }
-            public dynamic? Tag { get; set; }
-            public dynamic? OnlineTag { get; set; }
-            public dynamic? Announcement { get; set; }
-            public Int32 StudentCount { get; set; }
-            public dynamic? StudentTask { get; set; }
-            public Boolean IsOnline { get; set; }
-            public dynamic? SystemTask { get; set; }
-            public dynamic? WeeklyTask { get; set; }
-            public Int32 KizunaAmount { get; set; }
-            public Int32 JoinTime { get; set; }
-            public Int32 ReachTime { get; set; }
-            public Int32 LastLoginTime { get; set; }
-            public Int32 SendGiftCount { get; set; }
-        }
-
-        public NotifyMentorDataTeacher Teacher { get; set; }
-        [global::MessagePack.MessagePackObject(true)]
-        public class NotifyMentorDataStudent
-        {
-            public UInt32 PlayerId { get; set; }
-            public String PlayerName { get; set; }
-            public Int32 Level { get; set; }
-            public UInt32 HeadPortraitId { get; set; }
-            public Int32 HeadFrameId { get; set; }
-            public Boolean IsGraduate { get; set; }
-            public dynamic? Tag { get; set; }
-            public dynamic? OnlineTag { get; set; }
-            public dynamic? Announcement { get; set; }
-            public Int32 StudentCount { get; set; }
-            public List<dynamic> StudentTask { get; set; } = new();
-            public Boolean IsOnline { get; set; }
-            [global::MessagePack.MessagePackObject(true)]
-            public class NotifyMentorDataStudentSystemTask
-            {
-                public UInt32 TaskId { get; set; }
-                public Int32 State { get; set; }
-                public List<dynamic> Schedule { get; set; } = new();
-                public Int32 Status { get; set; }
-                public Int32 RewardId { get; set; }
-                public List<dynamic> EquipList { get; set; } = new();
-                public Boolean HasChange { get; set; }
-            }
-
-            public List<NotifyMentorDataStudentSystemTask> SystemTask { get; set; } = new();
-            public List<dynamic> WeeklyTask { get; set; } = new();
-            public Int32 KizunaAmount { get; set; }
-            public Int32 JoinTime { get; set; }
-            public Int32 ReachTime { get; set; }
-            public Int32 LastLoginTime { get; set; }
-            public Int32 SendGiftCount { get; set; }
-        }
-
-        public List<NotifyMentorDataStudent> Students { get; set; } = new();
-        [global::MessagePack.MessagePackObject(true)]
-        public class NotifyMentorDataApply
-        {
-            public UInt32 ApplyId { get; set; }
-            public UInt32 CreateTime { get; set; }
-        }
-
-        public List<NotifyMentorDataApply> ApplyList { get; set; } = new();
+        public MentorPlayerInfo Teacher { get; set; } = new();
+        public List<MentorPlayerInfo> Students { get; set; } = new();
+        public List<MentorApply> ApplyList { get; set; } = new();
         public Int32 GraduateStudentCount { get; set; }
-        public List<dynamic> StageReward { get; set; } = new();
-        public List<dynamic> WeeklyTaskReward { get; set; } = new();
+        public List<Int32> StageReward { get; set; } = new();
+        public List<Int32> WeeklyTaskReward { get; set; } = new();
         public Int32 WeeklyTaskCompleteCount { get; set; }
         public List<Int32> Tag { get; set; } = new();
         public List<Int32> OnlineTag { get; set; } = new();
-        public String Announcement { get; set; }
+        public String Announcement { get; set; } = string.Empty;
         public Int32 DailyChangeTaskCount { get; set; }
         public Int32 WeeklyLevel { get; set; }
         public Int32 MonthlyStudentCount { get; set; }
-        public dynamic? Message { get; set; }
+        public MentorMessage? Message { get; set; }
+        public Int32 WeeklyActivation { get; set; }
     }
 
 
     [global::MessagePack.MessagePackObject(true)]
     public class NotifyMentorChat
     {
-        public List<dynamic> ChatMessages { get; set; } = new();
+        public List<MentorChatMessage> ChatMessages { get; set; } = new();
     }
 
 

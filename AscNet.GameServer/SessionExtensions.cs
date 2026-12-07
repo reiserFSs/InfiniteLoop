@@ -44,15 +44,17 @@ namespace AscNet.GameServer
             if (playerLevelIndex == playerLevels.Length)
                 return;
 
+            bool leveledUp = false;
             while (playerLevelIndex + 1 < playerLevels.Length)
             {
                 PlayerTable playerLevel = playerLevels[playerLevelIndex];
                 if (expItem.Count < playerLevel.MaxExp)
-                    return;
+                    break;
 
                 PlayerTable nextPlayerLevel = playerLevels[++playerLevelIndex];
                 expItem.Count -= playerLevel.MaxExp;
                 session.player.PlayerData.Level = nextPlayerLevel.Level;
+                leveledUp = true;
 
                 NotifyPlayerLevel notifyPlayerLevel = new()
                 {
@@ -65,6 +67,9 @@ namespace AscNet.GameServer
                 session.SendPush(notifyPlayerLevel);
                 session.SendPush(notifyItemDataList);
             }
+
+            if (leveledUp)
+                Handlers.MentorModule.OnPlayerLevelChanged(session);
         }
 
         public static bool ClampPlayerLevelToConfiguredMaximum(this Session session)

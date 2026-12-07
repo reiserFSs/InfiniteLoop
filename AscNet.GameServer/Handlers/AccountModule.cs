@@ -1179,28 +1179,6 @@ namespace AscNet.GameServer.Handlers
             {
                 ["ReviewActivityConfigList"] = Array.Empty<object>()
             }),
-            ["NotifyMentorData"] = SerializeStartupPayload(new Dictionary<string, object?>
-            {
-                ["PlayerType"] = 0,
-                ["Teacher"] = new Dictionary<string, object?>(),
-                ["Students"] = Array.Empty<object>(),
-                ["ApplyList"] = Array.Empty<object>(),
-                ["GraduateStudentCount"] = 0,
-                ["StageReward"] = Array.Empty<object>(),
-                ["WeeklyTaskReward"] = Array.Empty<object>(),
-                ["WeeklyTaskCompleteCount"] = 0,
-                ["Tag"] = Array.Empty<object>(),
-                ["OnlineTag"] = Array.Empty<object>(),
-                ["Announcement"] = string.Empty,
-                ["DailyChangeTaskCount"] = 0,
-                ["WeeklyLevel"] = 0,
-                ["MonthlyStudentCount"] = 0,
-                ["Message"] = null
-            }),
-            ["NotifyMentorChat"] = SerializeStartupPayload(new Dictionary<string, object?>
-            {
-                ["ChatMessages"] = Array.Empty<object>()
-            }),
             ["NotifyGame2048DataDb"] = SerializeStartupPayload(BuildGame2048Payload()),
             ["NotifyGoldenMinerGameInfo"] = SerializeStartupPayload(BuildGoldenMinerPayload()),
             ["NotifyTaikoMasterData"] = SerializeStartupPayload(BuildTaikoMasterPayload()),
@@ -1658,8 +1636,7 @@ namespace AscNet.GameServer.Handlers
             SendCurrentEventTaskBatch(session, RetroArcadeTaskBatchPostSubModesC);
             SendEmptyStartupPush(session, "NotifyReviewConfig");
             PassportModule.ReconcileAndPushLogin(session);
-            SendEmptyStartupPush(session, "NotifyMentorData");
-            SendEmptyStartupPush(session, "NotifyMentorChat");
+            MentorModule.SendLoginPushes(session);
             SendEmptyStartupPush(session, "NotifyGuildData");
             session.SendPush(notifyMails);
             // Seed the home world-chat marquee during the login push stream (before the home

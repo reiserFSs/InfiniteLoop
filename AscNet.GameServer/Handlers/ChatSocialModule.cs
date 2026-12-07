@@ -165,7 +165,7 @@ internal static class ChatSocialModule
         CurrMedalId = (int)sender.PlayerData.CurrMedalId,
         GuildRankLevel = guild is null ? 9 : GuildModule.Rank(guild, sender.PlayerData.Id),
         GuildName = guild?.Name ?? string.Empty,
-        MentorType = 1,
+        MentorType = MentorModule.GetChatMentorType(sender),
         ChatBoardId = (int)sender.PlayerData.CurrentChatBoardId
     };
 

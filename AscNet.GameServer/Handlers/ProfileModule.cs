@@ -48,8 +48,7 @@ internal static class ProfileModule
             ["GuildDetail"] = GuildModule.FindMembership(p.Id) is { } guild
                 ? new Dictionary<string, object> { ["GuildId"] = guild.Id, ["GuildName"] = guild.Name, ["GuildRankLevel"] = GuildModule.Rank(guild, p.Id) }
                 : null,
-            // The mentor system is not implemented (Docs/closed.md), so every player has no mentor identity.
-            ["MentorDetail"] = new Dictionary<string, object> { ["MentorType"] = 0, ["MentorId"] = 0 }
+            ["MentorDetail"] = MentorModule.BuildProfileDetail(player)
         };
     }
     [RequestPacketHandler("SetAppearanceRequest")]

@@ -1188,6 +1188,7 @@ namespace AscNet.GameServer.Handlers
             AddLogin(Theatre5Module.BuildTasks(session));
             AddLogin(Theatre6Module.BuildTasks(session));
             AddMission(BuildSameColorTaskProgress(session));
+            AddMission(BuildMentorTaskProgress(session));
             AddSyncAsLogin(BigWorld.BigWorldTaskModule.BuildTasks(session));
 
             session.TaskSnapshotProgress = snapshot;
@@ -1427,6 +1428,7 @@ namespace AscNet.GameServer.Handlers
             ProcessSync(Theatre4Module.BuildTaskUpdates(new Theatre4Module.Mutation(session, newOperation: false)));
             ProcessSync(Theatre6Module.BuildTaskUpdates(new Theatre6Module.Mutation(session, newOperation: false)));
             ProcessMission(BuildSameColorTaskProgress(session));
+            ProcessMission(BuildMentorTaskProgress(session));
             ProcessSync(BigWorld.BigWorldTaskModule.BuildTasks(session));
 
             return changed;
@@ -1677,6 +1679,17 @@ namespace AscNet.GameServer.Handlers
                     SameColorGameModule.GetConditionProgress(player, conditionType, condition.Params),
                     0, int.MaxValue))
                 : 0;
+
+        private static List<MissionTaskProgress> BuildMentorTaskProgress(Session session)
+        {
+            List<MissionTaskProgress> progress = [];
+            foreach (TaskTable task in TableReaderV2.Parse<TaskTable>().Where(MentorModule.IsMentorTask))
+            {
+                (int condId, int value, int state) = MentorModule.EvaluateMentorTaskForPlayer(session.player, task.Id);
+                progress.Add(new MissionTaskProgress(task.Id, condId, value, state));
+            }
+            return progress;
+        }
 
         private static List<MissionTaskProgress> BuildSameColorTaskProgress(Session session)
         {
@@ -2906,7 +2919,7 @@ namespace AscNet.GameServer.Handlers
             return result;
         }
 
-        private enum TaskClaimKind { Current, Transfinite, Passport, Dorm, Story, LifeTree, GuildAchievement, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event }
+        private enum TaskClaimKind { Current, Transfinite, Passport, Dorm, Story, LifeTree, GuildAchievement, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event, Mentor }
 
         private sealed record PreparedTaskClaim(int TaskId, TaskClaimKind Kind, string ClaimKey, List<RewardGoodsTable> Goods);
 
@@ -3056,6 +3069,16 @@ namespace AscNet.GameServer.Handlers
                         >= SameColorTaskTarget(sameColor, sameColorCondition);
                 goods = RewardHandler.GetRewardGoods(sameColor.RewardId ?? 0);
             }
+            else if (taskRow is not null && MentorModule.IsMentorTask(taskRow))
+            {
+                kind = TaskClaimKind.Mentor;
+                key = taskRow.Type == MentorModule.TaskTypeWeekly
+                    ? $"mentor-task:{taskId}:{MentorModule.EnsureState(session.player).WeeklyResetKey}"
+                    : $"mentor-task:{taskId}";
+                (int _, int _, int mentorTaskState) = MentorModule.EvaluateMentorTaskForPlayer(session.player, taskId);
+                achieved = mentorTaskState == TaskStateAchieved;
+                goods = taskRow.RewardId is > 0 ? RewardHandler.GetRewardGoods(taskRow.RewardId.Value) : [];
+            }
             else
             {
                 task = LifeTreeTasksById.Value.GetValueOrDefault(taskId);
@@ -3067,7 +3090,7 @@ namespace AscNet.GameServer.Handlers
             }
             if (kind == TaskClaimKind.Story ? storyClaimed(taskId) : claimed(taskId)) code = 20026006;
             else if (!achieved) code = 20026007;
-            else if (goods.Count == 0) code = 20026003;
+            else if (goods.Count == 0 && !(kind == TaskClaimKind.Mentor && taskRow?.Type == MentorModule.TaskTypeWeekly)) code = 20026003;
             return code == 0 ? new(taskId, kind, key, goods) : null;
         }
 
@@ -3094,7 +3117,9 @@ namespace AscNet.GameServer.Handlers
             RewardApplicationResult application;
             try
             {
-                application = RewardHandler.ApplyRewardsOnceAndPersist([new RewardGrant(plan.ClaimKey, plan.Goods)], session);
+                application = plan.Goods.Count > 0
+                    ? RewardHandler.ApplyRewardsOnceAndPersist([new RewardGrant(plan.ClaimKey, plan.Goods)], session)
+                    : new RewardApplicationResult();
                 if (plan.Kind == TaskClaimKind.Story)
                 {
                     session.stage.FinishedTasks.Add(taskId);
@@ -3118,6 +3143,10 @@ namespace AscNet.GameServer.Handlers
                 session.log.Error($"Failed to persist task reward {taskId}: {exception}");
                 return new() { Code = 20026003 };
             }
+            if (plan.Kind == TaskClaimKind.Mentor)
+                MentorModule.OnStudentWeeklyTaskCompleted(session, taskId);
+            if (plan.Goods.Any(good => good.TemplateId == Inventory.DailyActiveness))
+                MentorModule.CheckTeacherDailyActivation(session);
             claimedKind = plan.Kind;
             if (plan.Kind == TaskClaimKind.Transfinite) transfiniteApplication = application;
             else if (plan.Kind == TaskClaimKind.Passport)
@@ -3219,6 +3248,9 @@ namespace AscNet.GameServer.Handlers
                     break;
                 case TaskClaimKind.GuildAchievement:
                     CollectMission(BuildGuildAchievementProgress(session, claimedLookup), includeChangedInSource: true);
+                    break;
+                case TaskClaimKind.Mentor:
+                    CollectMission(BuildMentorTaskProgress(session));
                     break;
                 default:
                     SendTaskSync(session);

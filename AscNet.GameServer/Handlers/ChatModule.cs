@@ -361,6 +361,21 @@ namespace AscNet.GameServer.Handlers
                     return;
                 }
             }
+            else if (request.ChatData.ChannelType == ChatChannelType.Mentor)
+            {
+                try { MentorModule.SendMentorChat(session, notifyChatMessage); }
+                catch (ServerCodeException exception)
+                {
+                    session.SendResponse(new SendChatResponse { Code = exception.Code }, packet.Id);
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    session.log.Error($"Mentor chat failed: {exception}");
+                    session.SendResponse(new SendChatResponse { Code = 1 }, packet.Id);
+                    return;
+                }
+            }
             else session.SendPush(notifyChatMessage);
             session.SendResponse(new SendChatResponse { Code = 0, RefreshTime = 0 }, packet.Id);
             if (commandFeedback is not null)
@@ -392,7 +407,7 @@ namespace AscNet.GameServer.Handlers
                 BabelTowerTitleInfo = null,
                 GuildRankLevel = guild is null ? 9 : GuildModule.Rank(guild, session.player.PlayerData.Id),
                 GuildName = guild?.Name ?? string.Empty,
-                MentorType = 1,
+                MentorType = MentorModule.GetChatMentorType(session.player),
                 CollectWordId = chatData.CollectWordId,
                 ChatBoardId = (int)session.player.PlayerData.CurrentChatBoardId
             };
