@@ -1,16 +1,50 @@
 //! External debug-loader mods. No shipped game file is modified.
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
+};
 
 const MANIFEST: &str = "Lua/Matrix/.ascnet-mods.json";
 #[derive(Debug, Clone)]
 pub struct ModInfo { pub id: String, pub name: String, pub description: String, pub core: bool }
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ApplyReport { pub applied: Vec<String>, pub skipped: Vec<String> }
 #[derive(Deserialize)]
 struct Metadata { #[serde(default)] name: String, #[serde(default)] description: String, #[serde(default)] core: bool }
 const CATALOG_MODULE: &str = "XAscNet/XAscNetModCatalog";
+
+type FileStamp = (u64, SystemTime);
+
+struct ApplyCache {
+    game_dir: PathBuf,
+    persistent_dir: PathBuf,
+    mods_root: PathBuf,
+    config_path: PathBuf,
+    selected: Vec<String>,
+    mod_meta_stamps: Vec<(String, Option<FileStamp>)>,
+    active_file_stamps: Vec<(String, Vec<(String, Option<FileStamp>)>)>,
+    config_stamp: Option<FileStamp>,
+    doc_index_stamp: Option<FileStamp>,
+    matrix_bundle: Option<(PathBuf, FileStamp)>,
+    installed_targets: Vec<(PathBuf, FileStamp)>,
+    report: ApplyReport,
+}
+
+static LAST_APPLY: Mutex<Option<ApplyCache>> = Mutex::new(None);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+fn doc_index_stamp(game_dir: &Path) -> Option<FileStamp> {
+    file_stamp(&game_dir.join("PGR_Data/StreamingAssets/document/matrix/index"))
+}
 
 fn safe_relative(value: &str) -> Result<()> {
     ensure!(!value.is_empty() && !value.chars().any(|c| c.is_control() || matches!(c, '\\'|':'|'<'|'>'|'\"'|'|'|'?'|'*')), "unsafe path: {value}");
@@ -21,21 +55,52 @@ fn safe_relative(value: &str) -> Result<()> {
     }
     Ok(())
 }
+fn no_link_single(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(!meta.file_type().is_symlink(), "symlink forbidden: {}", path.display());
+            #[cfg(windows)] {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(meta.file_attributes() & 0x400 == 0, "reparse point forbidden: {}", path.display());
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("inspect {}", path.display())),
+    }
+}
 fn no_links(path: &Path) -> Result<()> {
     for ancestor in path.ancestors() {
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                ensure!(!meta.file_type().is_symlink(), "symlink forbidden: {}", ancestor.display());
-                #[cfg(windows)] {
-                    use std::os::windows::fs::MetadataExt;
-                    ensure!(meta.file_attributes() & 0x400 == 0, "reparse point forbidden: {}", ancestor.display());
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-            Err(e) => return Err(e).with_context(|| format!("inspect {}", ancestor.display())),
-        }
+        no_link_single(ancestor)?;
     }
     Ok(())
+}
+struct DirCache {
+    verified: HashSet<PathBuf>,
+}
+impl DirCache {
+    fn new(root: &Path) -> Result<Self> {
+        no_links(root)?;
+        let mut verified = HashSet::new();
+        for ancestor in root.ancestors() {
+            verified.insert(ancestor.to_path_buf());
+        }
+        Ok(Self { verified })
+    }
+    fn target(&mut self, root: &Path, relative: &str) -> Result<PathBuf> {
+        safe_relative(relative)?;
+        let mut cur = root.to_path_buf();
+        for part in relative.split('/') {
+            cur.push(part);
+            if !self.verified.contains(&cur) {
+                no_link_single(&cur)?;
+                if cur.is_dir() {
+                    self.verified.insert(cur.clone());
+                }
+            }
+        }
+        Ok(cur)
+    }
 }
 fn target(root: &Path, relative: &str) -> Result<PathBuf> {
     safe_relative(relative)?;
@@ -44,22 +109,29 @@ fn target(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 /// Every mod directory, core ones included.
-fn scan(root: &Path) -> Result<Vec<ModInfo>> {
-    no_links(root)?;
-    if !root.exists() { return Ok(Vec::new()); }
+fn scan_with_cache(root: &Path, cache: &mut DirCache) -> Result<(Vec<ModInfo>, Vec<(String, Option<FileStamp>)>)> {
+    if !root.exists() { return Ok((Vec::new(), Vec::new())); }
     let mut mods = Vec::new();
+    let mut stamps = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let id = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("non-UTF-8 mod directory"))?;
         if id.starts_with('_') || !entry.file_type()?.is_dir() { continue; }
         safe_relative(&id)?;
-        let path = target(root, &format!("{id}/mod.json"))?;
+        let path = cache.target(root, &format!("{id}/mod.json"))?;
         if !path.is_file() { continue; }
+        let stamp = file_stamp(&path);
         let meta: Metadata = serde_json::from_slice(&fs::read(&path)?).with_context(|| format!("read {}", path.display()))?;
-        mods.push(ModInfo { name: if meta.name.is_empty() { id.clone() } else { meta.name }, id, description: meta.description, core: meta.core });
+        mods.push(ModInfo { name: if meta.name.is_empty() { id.clone() } else { meta.name }, id: id.clone(), description: meta.description, core: meta.core });
+        stamps.push((id, stamp));
     }
-    mods.sort_by(|a,b| a.id.cmp(&b.id));
-    Ok(mods)
+    mods.sort_by(|a, b| a.id.cmp(&b.id));
+    stamps.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((mods, stamps))
+}
+fn scan(root: &Path) -> Result<Vec<ModInfo>> {
+    let mut cache = DirCache::new(root)?;
+    Ok(scan_with_cache(root, &mut cache)?.0)
 }
 /// Mods the user can toggle; core mods are always installed and never offered.
 pub fn discover(root: &Path) -> Result<Vec<ModInfo>> {
@@ -84,43 +156,81 @@ fn lua_string(value: &str) -> String {
 fn lua_list(items: &[String]) -> String {
     if items.is_empty() { "{ }".to_owned() } else { format!("{{ {} }}", items.iter().map(|i| lua_string(i)).collect::<Vec<_>>().join(", ")) }
 }
-/// Lua source for the in-game Mod List; `mods` pairs each installed mod with its staged outputs.
-fn catalog_lua(mods: &[(&ModInfo, &BTreeMap<String, Vec<u8>>)]) -> String {
+/// Lua source for the in-game Mod List; `mods` pairs each installed mod with its staged output keys.
+fn catalog_lua<S: AsRef<str>>(mods: &[(&ModInfo, &[S])]) -> String {
     let mut sorted: Vec<_> = mods.iter().collect();
     sorted.sort_by(|a, b| (!a.0.core, &a.0.id).cmp(&(!b.0.core, &b.0.id)));
     let mut out = String::from("-- Generated by the AscNet mod builder; do not edit.\nreturn {\n");
-    for (info, staged) in sorted {
-        let modules: Vec<String> = staged.keys().filter_map(|p| p.strip_prefix("Lua/Matrix/")?.strip_suffix(".lua")).map(str::to_owned).collect();
-        let tables: Vec<String> = staged.keys().filter_map(|p| p.strip_prefix("Table/")).map(str::to_owned).collect();
+    for (info, keys) in sorted {
+        let modules: Vec<String> = keys
+            .iter()
+            .filter_map(|p| p.as_ref().strip_prefix("Lua/Matrix/")?.strip_suffix(".lua"))
+            .map(str::to_owned)
+            .collect();
+        let tables: Vec<String> = keys
+            .iter()
+            .filter_map(|p| p.as_ref().strip_prefix("Table/"))
+            .map(str::to_owned)
+            .collect();
         out.push_str(&format!("  {{ id = {}, name = {}, description = {}, core = {}, modules = {}, tables = {} }},\n",
             lua_string(&info.id), lua_string(&info.name), lua_string(&info.description), info.core, lua_list(&modules), lua_list(&tables)));
     }
     out.push_str("}\n");
     out
 }
-fn collect(root: &Path, dir: &Path, files: &mut Vec<String>) -> Result<()> {
-    no_links(dir)?;
+fn collect_stamped(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf, Option<FileStamp>)>) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        no_links(&entry.path())?;
-        if entry.file_type()?.is_dir() { collect(root, &entry.path(), files)?; }
-        else {
-            ensure!(entry.file_type()?.is_file(), "not a regular file: {}", entry.path().display());
-            let rel = entry.path().strip_prefix(root)?.to_str().context("non-UTF-8 mod path")?.replace('\\', "/");
+        let path = entry.path();
+        no_link_single(&path)?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_stamped(root, &path, files)?;
+        } else {
+            ensure!(file_type.is_file(), "not a regular file: {}", path.display());
+            let rel = path.strip_prefix(root)?.to_str().context("non-UTF-8 mod path")?.replace('\\', "/");
             safe_relative(&rel)?;
-            files.push(rel);
+            let stamp = entry.metadata().ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+            files.push((rel, path, stamp));
         }
     }
     Ok(())
 }
 fn check_table(data: &[u8]) -> Result<()> {
     ensure!(data.is_ascii(), "table must be ASCII (EN uses GBK)");
-    let text = std::str::from_utf8(data)?;
-    let lines: Vec<_> = text.split("\r\n").collect();
-    ensure!(lines.len() >= 2 && !text.replace("\r\n", "").contains(['\r', '\n']), "table needs CRLF header and rows");
-    let width = lines[0].split('\t').count();
-    ensure!(!lines[0].is_empty(), "table header is empty");
-    for line in &lines[1..] { ensure!(line.is_empty() || line.split('\t').count() == width, "table row width differs from header"); }
+    let mut header_tabs: Option<usize> = None;
+    let mut line_start = 0usize;
+    let mut tabs = 0usize;
+    let mut crlfs = 0usize;
+    let mut i = 0usize;
+    while i < data.len() {
+        match data[i] {
+            b'\r' => {
+                ensure!(data.get(i + 1) == Some(&b'\n'), "table needs CRLF header and rows");
+                let line_len = i - line_start;
+                if let Some(expected) = header_tabs {
+                    ensure!(line_len == 0 || tabs == expected, "table row width differs from header");
+                } else {
+                    ensure!(line_len > 0, "table header is empty");
+                    header_tabs = Some(tabs);
+                }
+                crlfs += 1;
+                i += 2;
+                line_start = i;
+                tabs = 0;
+            }
+            b'\n' => bail!("table needs CRLF header and rows"),
+            b'\t' => {
+                tabs += 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    ensure!(crlfs >= 1, "table needs CRLF header and rows");
+    if data.len() > line_start {
+        ensure!(tabs == header_tabs.unwrap(), "table row width differs from header");
+    }
     Ok(())
 }
 fn range(value: &str) -> Result<(usize, usize)> {
@@ -133,20 +243,23 @@ fn range(value: &str) -> Result<(usize, usize)> {
 /// Strict unified diff: no offset search, fuzz, implicit newline conversion or multiple files.
 fn apply_diff(original: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     let source: Vec<&[u8]> = original.split_inclusive(|b| *b == b'\n').collect();
-    let mut lines: Vec<Vec<u8>> = patch.split_inclusive(|b| *b == b'\n').map(|s| s.to_vec()).collect();
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].starts_with(b"\\ No newline at end of file") {
-            ensure!(i > 0 && matches!(lines[i-1].first(), Some(b' '|b'+'|b'-')), "misplaced newline marker");
-            if lines[i-1].last() == Some(&b'\n') { lines[i-1].pop(); }
-            lines.remove(i);
-        } else { i += 1; }
+    let mut lines: Vec<&[u8]> = Vec::new();
+    for line in patch.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"\\ No newline at end of file") {
+            let prev = lines.last_mut().context("misplaced newline marker")?;
+            ensure!(matches!(prev.first(), Some(b' ' | b'+' | b'-')), "misplaced newline marker");
+            if let Some(stripped) = prev.strip_suffix(b"\n") {
+                *prev = stripped;
+            }
+        } else {
+            lines.push(line);
+        }
     }
     ensure!(lines.len() >= 3 && lines[0].starts_with(b"--- ") && lines[1].starts_with(b"+++ "), "expected unified diff headers");
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(original.len());
     let (mut cursor, mut out_lines, mut pos, mut hunks) = (0usize, 0usize, 2usize, 0usize);
     while pos < lines.len() {
-        let header = std::str::from_utf8(&lines[pos])?;
+        let header = std::str::from_utf8(lines[pos])?;
         let fields: Vec<_> = header.split_whitespace().collect();
         ensure!(fields.len() >= 4 && fields[0] == "@@" && fields[3] == "@@", "invalid hunk header");
         let (old, old_count) = range(fields[1].strip_prefix('-').context("missing old range")?)?;
@@ -160,7 +273,7 @@ fn apply_diff(original: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
         pos += 1;
         let (mut removed, mut added) = (0,0);
         while pos < lines.len() && !lines[pos].starts_with(b"@@") {
-            let line = &lines[pos];
+            let line = lines[pos];
             let kind = *line.first().context("empty patch line")?;
             let body = &line[1..];
             ensure!(matches!(kind, b' '|b'-'|b'+'), "invalid patch line or multiple-file diff");
@@ -178,19 +291,24 @@ fn apply_diff(original: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     for line in &source[cursor..] { output.extend_from_slice(line); }
     Ok(output)
 }
-fn installed(root: &Path) -> Result<Vec<String>> {
-    let path = target(root, MANIFEST)?;
+fn installed_with_cache(root: &Path, cache: &mut DirCache) -> Result<Vec<(String, PathBuf)>> {
+    let path = cache.target(root, MANIFEST)?;
     if !path.exists() { return Ok(Vec::new()); }
     let entries: Vec<String> = serde_json::from_slice(&fs::read(path)?)?;
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(entries.len());
     for entry in entries {
         safe_relative(&entry)?;
         let rel = if entry.starts_with("Lua/") || entry.starts_with("Table/") { entry } else { format!("Lua/Matrix/{entry}.lua") };
         ensure!((rel.starts_with("Lua/Matrix/") && rel.ends_with(".lua")) || (rel.starts_with("Table/") && rel.ends_with(".tab")), "manifest entry outside loader roots: {rel}");
-        target(root, &rel)?;
-        paths.push(rel);
+        let resolved = cache.target(root, &rel)?;
+        paths.push((rel, resolved));
     }
     Ok(paths)
+}
+#[cfg(test)]
+fn installed(root: &Path) -> Result<Vec<String>> {
+    let mut cache = DirCache::new(root)?;
+    Ok(installed_with_cache(root, &mut cache)?.into_iter().map(|(rel, _)| rel).collect())
 }
 fn stopped() -> Result<()> {
     ensure!(!crate::install::game_running()?, "close PGR.exe before changing mods or debug mode");
@@ -202,6 +320,24 @@ pub fn read_debug(config_path: &Path) -> Result<bool> {
     let value: serde_json::Value = serde_json::from_slice(&fs::read(config_path)?)?;
     Ok(value.get("Client").and_then(|c| c.get("Debug")).and_then(|v| v.as_bool()).unwrap_or(false))
 }
+/// Returns `Ok(None)` when `Client.Debug` is already `enabled`, otherwise `Ok(Some((previous, updated)))`.
+fn debug_update(config_path: &Path, enabled: bool) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+    no_links(config_path)?;
+    let previous = fs::read(config_path)?;
+    let mut value: serde_json::Value = serde_json::from_slice(&previous)?;
+    let object = value.as_object_mut().context("server config must be an object")?;
+    let current = object
+        .get("Client")
+        .and_then(|c| c.get("Debug"))
+        .and_then(|v| v.as_bool());
+    if current == Some(enabled) {
+        return Ok(None);
+    }
+    let client = object.entry("Client").or_insert_with(|| serde_json::json!({}));
+    client.as_object_mut().context("Client config must be an object")?.insert("Debug".into(), enabled.into());
+    Ok(Some((previous, serde_json::to_vec_pretty(&value)?)))
+}
+#[cfg(test)]
 fn debug_bytes(config_path: &Path, enabled: bool) -> Result<Vec<u8>> {
     no_links(config_path)?;
     let mut value: serde_json::Value = serde_json::from_slice(&fs::read(config_path)?)?;
@@ -270,43 +406,93 @@ pub fn set_debug(config_path: &Path, enabled: bool) -> Result<()> {
     stopped()?;
     no_links(config_path)?;
     if !config_path.try_exists()? { return Ok(()); }
-    let bytes = debug_bytes(config_path, enabled)?;
-    write_config(config_path, &bytes).context("save persistent Client.Debug")
+    if let Some((_, bytes)) = debug_update(config_path, enabled)? {
+        write_config(config_path, &bytes).context("save persistent Client.Debug")?;
+    }
+    Ok(())
 }
 // Snapshot every touched file before mutation, and restore on I/O failure.
-fn replace(root: &Path, outputs: &BTreeMap<String, Vec<u8>>) -> Result<()> {
-    let old = installed(root)?;
-    let old_set: BTreeSet<_> = old.iter().collect();
+fn replace_with_cache(root: &Path, outputs: &BTreeMap<String, Vec<u8>>, cache: &mut DirCache) -> Result<Vec<PathBuf>> {
+    let old = installed_with_cache(root, cache)?;
+    let old_set: BTreeSet<&str> = old.iter().map(|(rel, _)| rel.as_str()).collect();
+    let mut out_paths: Vec<(&str, PathBuf)> = Vec::with_capacity(outputs.len());
     for rel in outputs.keys() {
-        let path = target(root, rel)?;
-        ensure!(!path.exists() || old_set.contains(rel), "refusing to overwrite unmanaged override: {rel}");
+        let path = cache.target(root, rel)?;
+        ensure!(!path.exists() || old_set.contains(rel.as_str()), "refusing to overwrite unmanaged override: {rel}");
+        out_paths.push((rel.as_str(), path));
     }
-    let mut changes = BTreeMap::new();
-    for rel in old.iter().chain(outputs.keys()).chain(std::iter::once(&MANIFEST.to_owned())) {
-        let path = target(root, rel)?;
-        let previous = match fs::read(&path) { Ok(b) => Some(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, Err(e) => return Err(e.into()) };
-        changes.insert(path, previous);
+    let manifest_path = cache.target(root, MANIFEST)?;
+    let mut changes: BTreeMap<PathBuf, Option<Vec<u8>>> = BTreeMap::new();
+    for path in old.iter().map(|(_, p)| p)
+        .chain(out_paths.iter().map(|(_, p)| p))
+        .chain(std::iter::once(&manifest_path))
+    {
+        if changes.contains_key(path) { continue; }
+        let previous = match fs::read(path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        changes.insert(path.clone(), previous);
     }
+    let mut created_dirs = HashSet::new();
     let result = (|| -> Result<()> {
-        for rel in old { let path = target(root, &rel)?; if path.exists() { fs::remove_file(path)?; } }
-        for (rel, data) in outputs { let path = target(root, rel)?; fs::create_dir_all(path.parent().context("missing parent")?)?; fs::write(path, data)?; }
-        let manifest = target(root, MANIFEST)?;
-        if outputs.is_empty() { if manifest.exists() { fs::remove_file(manifest)?; } }
-        else { fs::create_dir_all(manifest.parent().context("missing manifest parent")?)?; fs::write(manifest, serde_json::to_vec_pretty(&outputs.keys().collect::<Vec<_>>())?)?; }
+        for (rel, path) in &old {
+            if !outputs.contains_key(rel) && path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+        for (rel, path) in &out_paths {
+            let data = &outputs[*rel];
+            if changes.get(path).and_then(|prev| prev.as_deref()) == Some(data.as_slice()) {
+                continue;
+            }
+            let parent = path.parent().context("missing parent")?;
+            if created_dirs.insert(parent.to_path_buf()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, data)?;
+        }
+        if outputs.is_empty() {
+            if manifest_path.exists() {
+                fs::remove_file(&manifest_path)?;
+            }
+        } else {
+            let manifest_bytes = serde_json::to_vec_pretty(&outputs.keys().collect::<Vec<_>>())?;
+            if changes.get(&manifest_path).and_then(|prev| prev.as_deref()) != Some(manifest_bytes.as_slice()) {
+                let parent = manifest_path.parent().context("missing manifest parent")?;
+                if created_dirs.insert(parent.to_path_buf()) {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&manifest_path, &manifest_bytes)?;
+            }
+        }
         Ok(())
     })();
     if let Err(error) = result {
         let mut failures = Vec::new();
         for (path, bytes) in changes {
-            let restore = match bytes { Some(b) => fs::write(&path,b), None => if path.exists() { fs::remove_file(&path) } else { Ok(()) } };
-            if let Err(e) = restore { failures.push(format!("{}: {e}",path.display())); }
+            let restore = match bytes { Some(b) => fs::write(&path, b), None => if path.exists() { fs::remove_file(&path) } else { Ok(()) } };
+            if let Err(e) = restore { failures.push(format!("{}: {e}", path.display())); }
         }
         bail!("install failed: {error:#}; rollback errors: {}", failures.join("; "));
     }
+    let mut targets: Vec<PathBuf> = out_paths.into_iter().map(|(_, p)| p).collect();
+    if !outputs.is_empty() {
+        targets.push(manifest_path);
+    }
+    Ok(targets)
+}
+fn replace(root: &Path, outputs: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+    let mut cache = DirCache::new(root)?;
+    replace_with_cache(root, outputs, &mut cache)?;
     Ok(())
 }
 pub fn clean(_game_dir: &Path, persistent_dir: &Path) -> Result<()> {
     stopped()?;
+    if let Ok(mut guard) = LAST_APPLY.lock() {
+        *guard = None;
+    }
     replace(persistent_dir, &BTreeMap::new())
 }
 pub fn apply(game_dir: &Path, persistent_dir: &Path, mods_root: &Path, config_path: &Path, selected: &[String]) -> Result<ApplyReport> {
@@ -314,64 +500,154 @@ pub fn apply(game_dir: &Path, persistent_dir: &Path, mods_root: &Path, config_pa
     apply_stopped(game_dir, persistent_dir, mods_root, config_path, selected)
 }
 fn apply_stopped(game_dir: &Path, persistent_dir: &Path, mods_root: &Path, config_path: &Path, selected: &[String]) -> Result<ApplyReport> {
-    let mut outputs = BTreeMap::new();
-    let mut destinations = BTreeSet::new();
-    let mut report = ApplyReport::default();
-    let mut payload = None;
-    let all = scan(mods_root)?;
+    let mut mods_cache = DirCache::new(mods_root)?;
+    let mut persistent_cache = DirCache::new(persistent_dir)?;
+    let (all, mod_meta_stamps) = scan_with_cache(mods_root, &mut mods_cache)?;
     // Core mods are mandatory: other mods depend on them, so a failed core aborts instead of skipping.
     let mut seen = BTreeSet::new();
     let ids: Vec<&String> = all.iter().filter(|m| m.core).map(|m| &m.id)
         .chain(selected.iter().filter(|id| !all.iter().any(|m| &m.id == *id && m.core)))
         .filter(|id| seen.insert(*id)).collect();
-    let mut installed_mods: Vec<(ModInfo, BTreeMap<String, Vec<u8>>)> = Vec::new();
-    for id in ids {
-        let result = (|| -> Result<BTreeMap<String, Vec<u8>>> {
+
+    // Collect mod file lists & stamps once; used both for fingerprint short-circuit and staging.
+    let mut collected_mods: Vec<(&String, Result<Vec<(String, PathBuf, Option<FileStamp>)>>)> = Vec::with_capacity(ids.len());
+    let mut active_file_stamps: Vec<(String, Vec<(String, Option<FileStamp>)>)> = Vec::with_capacity(ids.len());
+    for &id in &ids {
+        let collected = (|| -> Result<Vec<(String, PathBuf, Option<FileStamp>)>> {
             ensure!(all.iter().any(|m| &m.id == id), "mod not found in catalog");
-            let root = target(mods_root, id)?;
-            let mut files = Vec::new(); collect(&root, &root, &mut files)?; files.sort();
+            let root = mods_cache.target(mods_root, id)?;
+            let mut files = Vec::new();
+            collect_stamped(&root, &root, &mut files)?;
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(files)
+        })();
+        if let Ok(files) = &collected {
+            active_file_stamps.push((id.clone(), files.iter().map(|(rel, _, stamp)| (rel.clone(), *stamp)).collect()));
+        } else {
+            active_file_stamps.push((id.clone(), Vec::new()));
+        }
+        collected_mods.push((id, collected));
+    }
+
+    let doc_idx_stamp = doc_index_stamp(game_dir);
+    let current_config_stamp = file_stamp(config_path);
+    if let Ok(guard) = LAST_APPLY.lock() {
+        if let Some(cached) = guard.as_ref() {
+            let matrix_ok = match &cached.matrix_bundle {
+                None => true,
+                Some((path, stamp)) => file_stamp(path) == Some(*stamp),
+            };
+            if cached.game_dir == game_dir
+                && cached.persistent_dir == persistent_dir
+                && cached.mods_root == mods_root
+                && cached.config_path == config_path
+                && cached.selected.as_slice() == selected
+                && cached.mod_meta_stamps == mod_meta_stamps
+                && cached.active_file_stamps == active_file_stamps
+                && cached.config_stamp == current_config_stamp
+                && cached.doc_index_stamp == doc_idx_stamp
+                && matrix_ok
+                && cached.installed_targets.iter().all(|(p, s)| file_stamp(p) == Some(*s))
+            {
+                return Ok(cached.report.clone());
+            }
+        }
+    }
+
+    let mut outputs = BTreeMap::new();
+    let mut destinations = BTreeSet::new();
+    let mut report = ApplyReport::default();
+    let mut payload: Option<Vec<u8>> = None;
+    let mut matrix_bundle: Option<(PathBuf, FileStamp)> = None;
+    let mut installed_mods: Vec<(ModInfo, Vec<String>)> = Vec::new();
+    let catalog_reserved = format!("lua/matrix/{}.lua", CATALOG_MODULE.to_ascii_lowercase());
+    for (id, collected) in collected_mods {
+        let result = (|| -> Result<(BTreeMap<String, Vec<u8>>, BTreeSet<String>)> {
+            let files = collected?;
             let mut staged = BTreeMap::new();
-            for rel in files {
+            let mut staged_folded = BTreeSet::new();
+            for (rel, src_path, _) in files {
                 let (out, data) = if rel.starts_with("Table/") && rel.ends_with(".tab") {
-                    let bytes = fs::read(target(&root,&rel)?)?; check_table(&bytes)?; (rel.clone(), bytes)
+                    let bytes = fs::read(&src_path)?; check_table(&bytes)?; (rel, bytes)
                 } else if rel.ends_with(".lua") && !rel.starts_with("Table/") {
-                    (format!("Lua/Matrix/{rel}"), fs::read(target(&root,&rel)?)?)
+                    (format!("Lua/Matrix/{rel}"), fs::read(&src_path)?)
                 } else if let Some(module) = rel.strip_suffix(".diff") {
-                    if payload.is_none() { payload = Some(crate::bundle::load_matrix_payload(game_dir)?); }
+                    if payload.is_none() {
+                        payload = Some(crate::bundle::load_matrix_payload(game_dir)?);
+                        if let Ok(active) = crate::bundle::resolve(game_dir) {
+                            if let Some(stamp) = file_stamp(&active.path) {
+                                matrix_bundle = Some((active.path, stamp));
+                            }
+                        }
+                    }
                     let name = format!("{}.lua", module.rsplit('/').next().context("missing module name")?);
                     let original = crate::bundle::extract_text_asset(payload.as_deref().context("missing bundle payload")?, &name)?;
-                    (format!("Lua/Matrix/{module}.lua"), apply_diff(original, &fs::read(target(&root,&rel)?)?)?)
+                    (format!("Lua/Matrix/{module}.lua"), apply_diff(original, &fs::read(&src_path)?)?)
                 } else { continue; };
-                target(persistent_dir,&out)?;
+                persistent_cache.target(persistent_dir, &out)?;
                 let folded = out.to_ascii_lowercase();
-                ensure!(folded != format!("lua/matrix/{}.lua", CATALOG_MODULE.to_ascii_lowercase()), "output reserved for the generated mod catalog: {out}");
-                ensure!(!destinations.contains(&folded) && !staged.keys().any(|p: &String| p.eq_ignore_ascii_case(&out)), "conflicting output: {out}");
-                staged.insert(out,data);
+                ensure!(folded != catalog_reserved, "output reserved for the generated mod catalog: {out}");
+                ensure!(!destinations.contains(&folded) && staged_folded.insert(folded), "conflicting output: {out}");
+                staged.insert(out, data);
             }
             ensure!(!staged.is_empty(), "mod has no supported files");
-            Ok(staged)
+            Ok((staged, staged_folded))
         })();
         let info = all.iter().find(|m| &m.id == id);
         match result {
-            Ok(staged) => { destinations.extend(staged.keys().map(|s| s.to_ascii_lowercase())); outputs.extend(staged.clone()); report.applied.push(id.clone()); installed_mods.extend(info.map(|i| (i.clone(), staged))); }
+            Ok((staged, staged_folded)) => {
+                let keys: Vec<String> = staged.keys().cloned().collect();
+                destinations.extend(staged_folded);
+                outputs.extend(staged);
+                report.applied.push(id.clone());
+                installed_mods.extend(info.map(|i| (i.clone(), keys)));
+            }
             Err(error) if info.is_some_and(|m| m.core) => bail!("core mod {id} failed, nothing installed: {error:#}"),
             Err(error) => report.skipped.push(format!("{id}: {error:#}")),
         }
     }
     if !installed_mods.is_empty() {
-        let refs: Vec<_> = installed_mods.iter().map(|(i, s)| (i, s)).collect();
+        let refs: Vec<_> = installed_mods.iter().map(|(i, keys)| (i, keys.as_slice())).collect();
         let out = format!("Lua/Matrix/{CATALOG_MODULE}.lua");
-        target(persistent_dir, &out)?;
+        persistent_cache.target(persistent_dir, &out)?;
         outputs.insert(out, catalog_lua(&refs).into_bytes());
     }
-    let debug = if outputs.is_empty() || !config_path.try_exists()? { None } else { Some(debug_bytes(config_path,true)?) };
-    let previous_config = if debug.is_some() { Some(fs::read(config_path)?) } else { None };
-    if let Some(bytes) = debug { write_config(config_path,&bytes).context("save persistent Client.Debug")?; }
-    if let Err(error) = replace(persistent_dir,&outputs) {
-        if let Some(bytes) = previous_config {
-            write_config(config_path,&bytes).with_context(|| format!("restore config after failed mod install: {error:#}"))?;
+    let debug_change = if outputs.is_empty() || !config_path.try_exists()? {
+        None
+    } else {
+        debug_update(config_path, true)?
+    };
+    if let Some((_, ref bytes)) = debug_change {
+        write_config(config_path, bytes).context("save persistent Client.Debug")?;
+    }
+    let written_targets = match replace_with_cache(persistent_dir, &outputs, &mut persistent_cache) {
+        Ok(targets) => targets,
+        Err(error) => {
+            if let Some((previous, _)) = debug_change {
+                write_config(config_path, &previous).with_context(|| format!("restore config after failed mod install: {error:#}"))?;
+            }
+            return Err(error);
         }
-        return Err(error);
+    };
+    let installed_targets: Option<Vec<(PathBuf, FileStamp)>> = written_targets
+        .into_iter()
+        .map(|p| file_stamp(&p).map(|s| (p, s)))
+        .collect();
+    if let (Some(installed_targets), Ok(mut guard)) = (installed_targets, LAST_APPLY.lock()) {
+        *guard = Some(ApplyCache {
+            game_dir: game_dir.to_path_buf(),
+            persistent_dir: persistent_dir.to_path_buf(),
+            mods_root: mods_root.to_path_buf(),
+            config_path: config_path.to_path_buf(),
+            selected: selected.to_vec(),
+            mod_meta_stamps,
+            active_file_stamps,
+            config_stamp: file_stamp(config_path),
+            doc_index_stamp: doc_idx_stamp,
+            matrix_bundle,
+            installed_targets,
+            report: report.clone(),
+        });
     }
     Ok(report)
 }
@@ -455,6 +731,15 @@ mod tests {
             assert!(!data.join("Lua/Matrix/Unique.lua").exists());
             assert_eq!(installed(&data)?, ["Lua/Matrix/Shared.lua", "Lua/Matrix/XAscNet/XAscNetModCatalog.lua"]);
             assert!(read_debug(&config)?);
+            // Second apply with identical inputs hits the fingerprint short-circuit.
+            let report2 = apply_stopped(&root, &data, &mods, &config, &selected)?;
+            assert_eq!(report2.applied, report.applied);
+            assert_eq!(report2.skipped, report.skipped);
+            // Removing an installed target invalidates the fingerprint and restores it.
+            fs::remove_file(data.join("Lua/Matrix/Shared.lua"))?;
+            let report3 = apply_stopped(&root, &data, &mods, &config, &selected)?;
+            assert_eq!(report3.applied, ["a-good"]);
+            assert!(data.join("Lua/Matrix/Shared.lua").is_file());
             Ok(())
         })();
         fs::remove_dir_all(root)?;
@@ -473,10 +758,10 @@ mod tests {
     fn catalog_lua_escapes_and_orders() {
         let info = |id: &str, name: &str, description: &str, core| ModInfo { id: id.into(), name: name.into(), description: description.into(), core };
         let (core, zed, alpha) = (info("core", "AscNet core", "base", true), info("zed", "Q\"uote\\ \u{e9}\u{4e2d}", "a\nb\t\r\u{1}\u{7f}", false), info("alpha", "Alpha", "", false));
-        let core_out = BTreeMap::from([("Lua/Matrix/XAscNet/XAscNetSubMenu.lua".to_owned(), vec![]), ("Lua/Matrix/XAscNet/XAscNetModList.lua".to_owned(), vec![])]);
-        let zed_out = BTreeMap::from([("Lua/Matrix/XManager/XGm.lua".to_owned(), vec![]), ("Table/Client/Ui/Foo.tab".to_owned(), vec![])]);
-        let alpha_out = BTreeMap::new();
-        let text = catalog_lua(&[(&zed, &zed_out), (&alpha, &alpha_out), (&core, &core_out)]);
+        let core_out = ["Lua/Matrix/XAscNet/XAscNetModList.lua", "Lua/Matrix/XAscNet/XAscNetSubMenu.lua"];
+        let zed_out = ["Lua/Matrix/XManager/XGm.lua", "Table/Client/Ui/Foo.tab"];
+        let alpha_out: [&str; 0] = [];
+        let text = catalog_lua(&[(&zed, &zed_out[..]), (&alpha, &alpha_out[..]), (&core, &core_out[..])]);
         assert_eq!(text, concat!(
             "-- Generated by the AscNet mod builder; do not edit.\nreturn {\n",
             "  { id = \"core\", name = \"AscNet core\", description = \"base\", core = true, modules = { \"XAscNet/XAscNetModList\", \"XAscNet/XAscNetSubMenu\" }, tables = { } },\n",

@@ -235,7 +235,12 @@ fn stub(rva: u32, iat: u32, unity_main: u32, game_base: u64) -> Result<[u8; STUB
     Ok(code)
 }
 
-struct Startup<'a> {
+const ROSETTA_PATCHED: [u8; 20] = [
+    0x21, 0xca, 0x21, 0xca, 0x81, 0xf2, 0xb3, 0xa5, 0xd6, 0x7a,
+    0x90, 0x90, 0x90, 0x41, 0x8b, 0x0a, 0x50, 0x48, 0x8d, 0x05,
+];
+
+pub(crate) struct Startup<'a> {
     pe: Pe<'a>,
     entry: u32,
     iat: u32,
@@ -244,7 +249,7 @@ struct Startup<'a> {
 }
 
 impl<'a> Startup<'a> {
-    fn parse(base: &'a [u8], game: &[u8], unity: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(base: &'a [u8], game: &[u8], unity: &[u8]) -> Result<Self> {
         let pe = Pe::parse(base)?;
         let entry = pe.export(None)?;
         pe.executable(entry, 16)?;
@@ -259,7 +264,7 @@ impl<'a> Startup<'a> {
         stub(rva, self.iat, self.unity_main, self.game_base)
     }
 
-    fn is_patched(&self) -> Result<bool> {
+    pub(crate) fn is_patched(&self) -> Result<bool> {
         let entry = self.pe.at(self.entry, 16)?;
         if entry[0] != 0xe9 || entry[5..] != [0xcc; 11] {
             return Ok(false);
@@ -275,6 +280,115 @@ impl<'a> Startup<'a> {
         let Ok(expected) = self.stub(target) else { return Ok(false) };
         Ok(self.pe.at(target, STUB_LEN)? == expected)
     }
+
+    /// Undo the startup stub (leaving the 5-byte export jump slot ready) and Rosetta NOP once.
+    fn undo_patches(&self) -> Result<(Vec<u8>, Option<usize>)> {
+        let mut output = self.pe.data.to_vec();
+        let entry_offset = if self.is_patched()? {
+            let entry = self.pe.at(self.entry, 5)?;
+            let target = i64::from(self.entry) + 5 + i64::from(i32::from_le_bytes(entry[1..5].try_into()?));
+            let cave = self.pe.executable(u32::try_from(target)?, STUB_LEN)?;
+            let entry_offset = self.pe.executable(self.entry, 16)?;
+            output[cave..cave + STUB_LEN].fill(0xcc);
+            Some(entry_offset)
+        } else {
+            None
+        };
+        let mut found = None;
+        for section in &self.pe.sections {
+            if !section.executable || section.raw_size < ROSETTA_PATCHED.len() {
+                continue;
+            }
+            let slice = &output[section.raw..section.raw + section.raw_size];
+            let limit = slice.len() - ROSETTA_PATCHED.len();
+            let mut i = 0;
+            while i <= limit {
+                let Some(rel) = slice[i..=limit].iter().position(|&b| b == ROSETTA_PATCHED[0]) else {
+                    break;
+                };
+                i += rel;
+                if slice[i..i + ROSETTA_PATCHED.len()] == ROSETTA_PATCHED {
+                    ensure!(found.is_none(), "Ambiguous Rosetta recovery signature");
+                    found = Some(section.raw + i);
+                }
+                i += 1;
+            }
+        }
+        if let Some(offset) = found {
+            output[offset + 10..offset + 13].copy_from_slice(&[0x0f, 0x1f, 0xc2]);
+        }
+        Ok((output, entry_offset))
+    }
+
+    /// Try each candidate stock export jump in-place on a single recovered buffer.
+    pub(crate) fn recover_matching(
+        &self,
+        jumps: &[[u8; 5]],
+        mut accept: impl FnMut(&[u8]) -> bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let (mut output, entry_offset) = self.undo_patches()?;
+        for jump in jumps {
+            ensure!(jump[0] == 0xe9, "Invalid original export jump");
+            if let Some(offset) = entry_offset {
+                output[offset..offset + 5].copy_from_slice(jump);
+            }
+            if accept(&output) {
+                return Ok(Some(output));
+            }
+            if entry_offset.is_none() {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Returns `Ok(None)` when already patched (avoiding a buffer clone), or `Ok(Some(patched))`.
+    pub(crate) fn patch_if_needed(&self) -> Result<Option<Vec<u8>>> {
+        if self.is_patched()? {
+            return Ok(None);
+        }
+        let entry = self.pe.at(self.entry, 16)?;
+        ensure!(entry[0] == 0xe9 && entry[5..] == [0xcc; 11], "PGRBase export preimage is not E9 rel32 followed by eleven CC bytes");
+        let old_target = i64::from(self.entry) + 5 + i64::from(i32::from_le_bytes(entry[1..5].try_into()?));
+        self.pe.executable(u32::try_from(old_target)?, 1)?;
+        for section in &self.pe.sections {
+            if !section.executable || section.raw_size < STUB_LEN {
+                continue;
+            }
+            let slice = bytes(self.pe.data, section.raw, section.raw_size)?;
+            let mut pos = 0;
+            while pos + STUB_LEN <= slice.len() {
+                let mut bad = None;
+                for j in (pos..pos + STUB_LEN).rev() {
+                    let rva = section.rva + j as u32;
+                    if slice[j] != 0xcc || overlap(u64::from(rva), 1, u64::from(self.entry), 16) {
+                        bad = Some(j);
+                        break;
+                    }
+                }
+                if let Some(j) = bad {
+                    pos = j + 1;
+                    continue;
+                }
+                let cave = section.rva + pos as u32;
+                let Ok(jump) = rel32(cave, u64::from(self.entry) + 5) else {
+                    pos += 1;
+                    continue;
+                };
+                let Ok(code) = self.stub(cave) else {
+                    pos += 1;
+                    continue;
+                };
+                let cave_offset = self.pe.executable(cave, STUB_LEN)?;
+                let entry_offset = self.pe.executable(self.entry, 16)?;
+                let mut output = self.pe.data.to_vec();
+                output[cave_offset..cave_offset + STUB_LEN].copy_from_slice(&code);
+                output[entry_offset + 1..entry_offset + 5].copy_from_slice(&jump);
+                return Ok(Some(output));
+            }
+        }
+        bail!("No non-overlapping executable 124-byte CC cave within rel32 range")
+    }
 }
 
 #[cfg(test)]
@@ -283,68 +397,24 @@ pub(crate) fn is_patched(base: &[u8], game: &[u8], unity: &[u8]) -> Result<bool>
 }
 
 /// Recover a candidate only; the caller MUST match its full hash to verified stock.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn original(base: &[u8], game: &[u8], unity: &[u8], export_jump: &[u8]) -> Result<Vec<u8>> {
     ensure!(export_jump.len() == 5 && export_jump[0] == 0xe9, "Invalid original export jump");
     let startup = Startup::parse(base, game, unity)?;
-    let mut output = base.to_vec();
-    if startup.is_patched()? {
-        let entry = startup.pe.at(startup.entry, 5)?;
-        let target = i64::from(startup.entry) + 5 + i64::from(i32::from_le_bytes(entry[1..5].try_into()?));
-        let cave = startup.pe.executable(u32::try_from(target)?, STUB_LEN)?;
-        let entry_offset = startup.pe.executable(startup.entry, 16)?;
-        output[cave..cave + STUB_LEN].fill(0xcc);
-        output[entry_offset..entry_offset + 5].copy_from_slice(export_jump);
-    }
-    let rosetta_patched = [
-        0x21, 0xca, 0x21, 0xca, 0x81, 0xf2, 0xb3, 0xa5, 0xd6, 0x7a,
-        0x90, 0x90, 0x90, 0x41, 0x8b, 0x0a, 0x50, 0x48, 0x8d, 0x05,
-    ];
-    let mut matches = output.windows(rosetta_patched.len())
-        .enumerate().filter_map(|(i, window)| (window == rosetta_patched).then_some(i));
-    let offset = matches.next();
-    ensure!(matches.next().is_none(), "Ambiguous Rosetta recovery signature");
-    if let Some(offset) = offset {
-        output[offset + 10..offset + 13].copy_from_slice(&[0x0f, 0x1f, 0xc2]);
+    let (mut output, entry_offset) = startup.undo_patches()?;
+    if let Some(offset) = entry_offset {
+        output[offset..offset + 5].copy_from_slice(export_jump);
     }
     Ok(output)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn patch(base: &[u8], game: &[u8], unity: &[u8]) -> Result<Vec<u8>> {
     let startup = Startup::parse(base, game, unity)?;
-    if startup.is_patched()? {
-        return Ok(base.to_vec());
-    }
-    let entry = startup.pe.at(startup.entry, 16)?;
-    ensure!(entry[0] == 0xe9 && entry[5..] == [0xcc; 11], "PGRBase export preimage is not E9 rel32 followed by eleven CC bytes");
-    let old_target = i64::from(startup.entry) + 5 + i64::from(i32::from_le_bytes(entry[1..5].try_into()?));
-    startup.pe.executable(u32::try_from(old_target)?, 1)?;
-    for section in &startup.pe.sections {
-        if !section.executable {
-            continue;
-        }
-        let mut run = 0;
-        for (delta, &byte) in bytes(base, section.raw, section.raw_size)?.iter().enumerate() {
-            let rva = section.rva + delta as u32;
-            if byte == 0xcc && !overlap(u64::from(rva), 1, u64::from(startup.entry), 16) {
-                run += 1;
-            } else {
-                run = 0;
-            }
-            if run < STUB_LEN {
-                continue;
-            }
-            let cave = rva - (STUB_LEN as u32 - 1);
-            let Ok(jump) = rel32(cave, u64::from(startup.entry) + 5) else { continue };
-            let Ok(code) = startup.stub(cave) else { continue };
-            let cave_offset = startup.pe.executable(cave, STUB_LEN)?;
-            let entry_offset = startup.pe.executable(startup.entry, 16)?;
-            let mut output = base.to_vec();
-            output[cave_offset..cave_offset + STUB_LEN].copy_from_slice(&code);
-            output[entry_offset + 1..entry_offset + 5].copy_from_slice(&jump);
-            return Ok(output);
-        }
-    }
-    bail!("No non-overlapping executable 124-byte CC cave within rel32 range")
+    Ok(match startup.patch_if_needed()? {
+        Some(patched) => patched,
+        None => base.to_vec(),
+    })
 }
 
 #[cfg(test)]
