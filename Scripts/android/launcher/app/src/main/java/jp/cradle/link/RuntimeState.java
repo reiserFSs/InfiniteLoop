@@ -35,17 +35,31 @@ final class RuntimeState {
         return remote ? mode == Mode.REMOTE && target != null && target.equals(address) : mode == Mode.LOCAL;
     }
 
+    boolean stopComplete(boolean remote, boolean relayUp, int online) {
+        return remote ? mode == Mode.STOPPED && !relayUp : online == 0;
+    }
+
+    static boolean startEndedDuringStartup(boolean waiting, boolean stopping) {
+        return waiting && !stopping;
+    }
+
+    static int playStepAfterVpnFailure(int step) {
+        return step == 2 ? 0 : step;
+    }
+
     static String origin(String text) {
         try {
             URI uri = new URI(text).parseServerAuthority();
             String host = uri.getHost();
+            String path = uri.getRawPath();
             if (!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
-                || host == null || uri.getRawUserInfo() != null || !uri.getRawPath().isEmpty()
+                || host == null || uri.getRawUserInfo() != null || !(path.isEmpty() || path.equals("/"))
                 || uri.getRawQuery() != null || uri.getRawFragment() != null) return null;
             int port = uri.getPort();
             if (port == 0 || port > 65535 || host.contains("%")) return null;
             if (!uri.getRawAuthority().matches("(?:[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?")) return null;
-            return uri.toASCIIString();
+            String origin = uri.toASCIIString();
+            return path.equals("/") ? origin.substring(0, origin.length() - 1) : origin;
         } catch (URISyntaxException error) {
             return null;
         }

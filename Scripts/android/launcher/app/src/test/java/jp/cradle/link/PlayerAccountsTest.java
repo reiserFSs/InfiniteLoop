@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.Test;
 
@@ -188,6 +189,55 @@ public class PlayerAccountsTest {
             assertEquals(PlayerAccounts.Refused.MISSING, refused.reason);
         }
         assertEquals("test", PlayerAccounts.list(db).current);
+    }
+
+    @Test
+    public void eachSelectionReplacesTheRevisionIncludingReturningToAnAccount() throws IOException {
+        FakeDb db = threeAccounts();
+        Map<String, Object> selected = db.of("android_settings").get(0);
+        assertFalse(selected.containsKey("revision"));
+        PlayerAccounts.select(db, "test");
+        String first = (String) selected.get("revision");
+        assertEquals(first, UUID.fromString(first).toString());
+        assertEquals(10003232L, selected.get("uid"));
+        PlayerAccounts.select(db, "second");
+        String second = (String) selected.get("revision");
+        assertFalse(first.equals(second));
+        assertEquals(10003233L, selected.get("uid"));
+        PlayerAccounts.select(db, "test");
+        String third = (String) selected.get("revision");
+        assertFalse(first.equals(third));
+        assertFalse(second.equals(third));
+        assertEquals(10003232L, selected.get("uid"));
+        PlayerAccounts.select(db, "test");
+        assertFalse(third.equals(selected.get("revision")));
+        try {
+            PlayerAccounts.select(db, "missing");
+            fail("Selected an account that does not exist");
+        } catch (PlayerAccounts.Refused expected) {
+            assertEquals(PlayerAccounts.Refused.MISSING, expected.reason);
+        }
+        assertEquals("test", PlayerAccounts.list(db).current);
+    }
+
+    @Test
+    public void selectionWritesUidAndRevisionInOneUpdate() throws IOException {
+        FakeDb db = new FakeDb() {
+            @Override
+            public void upsert(String collection, Map<String, Object> filter, Map<String, Object> update) {
+                assertEquals("android_settings", collection);
+                assertEquals(Bson.doc("_id", "selected_account"), filter);
+                assertEquals(1, update.size());
+                Map<?, ?> values = (Map<?, ?>) update.get("$set");
+                assertEquals(2, values.size());
+                assertEquals(123L, values.get("uid"));
+                assertNotNull(UUID.fromString((String) values.get("revision")));
+                super.upsert(collection, filter, update);
+            }
+        };
+        db.add("accounts", account("a", 123L, 0));
+        PlayerAccounts.select(db, "a");
+        assertEquals("a", PlayerAccounts.list(db).current);
     }
 
     @Test

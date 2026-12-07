@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from urllib.parse import parse_qsl
 from mitmproxy import http
 
 # The region comes from the package id in the config path, not from a fixed package list: store builds of the same
@@ -24,6 +25,69 @@ CONFIG_PATH = re.compile(
 KEY = re.compile(r"^(?:Channel)?ServerListStr(?:[._-]\d+(?:[._]\d+)*)?$")
 URL = re.compile(r"https?://[^\s#|;\t\r\n]+")
 reported: set[str] = set()
+
+SDK_PACKAGES = {
+    "com.kurogame.haru.hero": ("cn", "and"),
+    "com.kurogame.gplay.punishing.grayraven.en": ("global", "android"),
+    "com.herogame.gplay.punishing.grayraven.jp": ("global", "android"),
+    "com.herogame.gplay.punishing.grayraven.tw": ("global", "android"),
+    "com.herogame.gplay.punishing.grayraven.kr": ("global", "android"),
+}
+SDK_HOSTS = {
+    "sdkapi.kurogame.com": "cn", "sdkapi.kurogame.xyz": "cn",
+    "sdkapi.kurogame-service.com": "global", "sdkapi.kurogame-service.xyz": "global",
+}
+SDK_PATHS = {
+    "/sdkcom/v2/sys/conf.lg",
+    "/sdkcom/v2/login/accLogin.lg", "/sdkcom/v2/login/emailPwd.lg",
+    "/sdkcom/v2/login/auto.lg", "/sdkcom/v2/auth/getToken.lg",
+}
+
+
+def request(flow: http.HTTPFlow) -> None:
+    req = flow.request
+    if os.environ.get("CRADLE_RELAY_MODE") != "local" or os.environ.get("CRADLE_PUBLIC_SERVER", ""):
+        return
+    if req.scheme.lower() != "http" or req.host.lower() not in SDK_HOSTS:
+        return
+    path, _, query = req.path.partition("?")
+    if path not in SDK_PATHS:
+        return
+    try:
+        if req.port != 80 or req.method.upper() not in ("GET", "POST"):
+            raise ValueError()
+        if path != "/sdkcom/v2/sys/conf.lg" and req.method.upper() != "POST":
+            raise ValueError()
+        if any(re.search(r"authorization|cookie|token|secret|credential|api[-_]?key|session|password", key, re.I) for key in req.headers):
+            raise ValueError()
+        body = req.raw_content or b""
+        if len(body) > 16384 or len(query) > 16384:
+            raise ValueError()
+        if req.method.upper() == "GET" and body:
+            raise ValueError()
+        content_type = req.headers.get("content-type", "")
+        if req.method.upper() == "POST" and content_type.split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise ValueError()
+        encoded = [query, body.decode("utf-8", "strict")]
+        values = {}
+        for part in encoded:
+            if re.search(r"%(?![0-9a-fA-F]{2})", part):
+                raise ValueError()
+            for key, value in parse_qsl(part, keep_blank_values=True, strict_parsing=True, encoding="utf-8", errors="strict", max_num_fields=128):
+                if key in values or any(ord(ch) < 32 or ord(ch) == 127 for ch in key + value):
+                    raise ValueError()
+                values[key] = value
+        client = SDK_PACKAGES.get(values.get("pkg"))
+        if client is None or client[0] != SDK_HOSTS[req.host.lower()] or values.get("os", "").lower() != client[1]:
+            raise ValueError()
+        if (path.endswith("/accLogin.lg") and client[0] != "cn"
+                or path.endswith("/emailPwd.lg") and client[0] != "global"):
+            raise ValueError()
+    except (ValueError, UnicodeError):
+        return
+    req.host = "127.0.0.1"
+    req.port = 8080
+    req.headers["host"] = "127.0.0.1:8080"
 
 
 def _config_request(request: http.Request) -> re.Match[str] | None:

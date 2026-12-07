@@ -415,6 +415,11 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("PayInitiatedRequest")]
         public static void PayInitiatedRequestHandler(Session session, Packet.Request packet)
         {
+            if (session.IsAndroidClient)
+            {
+                session.SendResponse(new PayInitiatedResponse { Code = 20053031 }, packet.Id);
+                return;
+            }
             var request = packet.Deserialize<PayInitiatedRequest>();
             session.SendResponse(CompleteLocalRecharge(session, request.Key, request.TargetParam), packet.Id);
         }

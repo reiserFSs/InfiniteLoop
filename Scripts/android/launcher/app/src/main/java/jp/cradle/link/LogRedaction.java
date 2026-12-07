@@ -2,6 +2,7 @@ package jp.cradle.link;
 
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 
 final class LogRedaction {
     private static final String REDACTED = "[redacted]";
@@ -9,17 +10,74 @@ final class LogRedaction {
         "(?im)(\\b(?:authorization|proxy-authorization|cookie|set-cookie)\\b[\"']?[ \\t]*:[ \\t]*)[^\\r\\n]+");
     private static final Pattern URL_CREDENTIAL = Pattern.compile("(?i)(\\b[a-z][a-z0-9+.-]*://)[^\\s/@]+:[^\\s/@]+@");
     private static final Pattern SECRET_FIELD = Pattern.compile(
-        "(?i)(\\b(?:token|access[-_]?token|refresh[-_]?token|session[-_]?id|api[-_]?key|password|pwd|secret|db-credential|user[-_]?id|player[-_]?id|uid|username|player[-_]?name|e-?mail|device[-_]?id)\\b[\"']?[ \\t]*[:=][ \\t]*)(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s&,;#}\\]]+)");
+        "(?i)(\\b(?:[A-Za-z0-9_.-]*token[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*password[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*credential[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*secret[A-Za-z0-9_.-]*|(?:verification|verify|sms|otp|one[-_]?time|auth|authorization|phone|email|security|challenge)[-_]?code|otp|pin(?:[-_]?code)?|tk|jwt|geetestCaptchaOutput|session[-_]?id|api[-_]?key|pwd|user[-_]?id|sdkuser[-_]?id|player[-_]?id|cuid|uid|username|login[-_]?name|player[-_]?name|e-?mail|phone|idcard|realname|device[-_]?(?:id|num)|dev[-_]?id|android[-_]?id|kuroDataDeviceId|jyDid|ssDid|did|uuid|guid|oaid|adid|gaid|idfa|imei|imsi|mac|mac[-_]?address|serial)\\b[\"']?[ \\t]*[:=][ \\t]*)(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s&,;#}\\]]+)");
+    private static final Pattern AUTH_CODE = Pattern.compile(
+        "(?i)(\\bcode\\b[\"']?[ \\t]*[:=][ \\t]*)(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s&,;#}\\]]+)");
+    private static final Pattern BEARER = Pattern.compile("(?i)(\\bbearer[ \\t]+)[^\\r\\n]+");
+    private static final Pattern BARE_TOKEN = Pattern.compile("(?i)(\\b(?:[A-Za-z0-9_.-]*token[A-Za-z0-9_.-]*|jwt)\\b[ \\t]+)[^\\r\\n]+");
+    private static final Pattern COMPOUND_SECRET = Pattern.compile("(?i)\\b(?:[A-Za-z0-9_.-]*token[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*password[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*credential[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*secret[A-Za-z0-9_.-]*|(?:verification|verify|sms|otp|one[-_]?time|auth|authorization|phone|email|security|challenge)[-_]?code|otp|pin(?:[-_]?code)?|jwt|code)\\b[\"']?[ \\t]*[:=][ \\t]*[\\[{]");
+    private static final Pattern XML_SECRET = Pattern.compile("(?i)<(?:[A-Za-z0-9_.:-]*(?:token|password|credential|secret|jwt|otp|pin)[A-Za-z0-9_.:-]*|(?:[A-Za-z0-9_.-]+:)?(?:code|(?:verification|verify|sms|one[-_]?time|auth|authorization|phone|email|security|challenge)[-_]?code))(?:[ \\t][^>]*)?>");
+    private static final Pattern LOGCAT_HEADER = Pattern.compile("^\\s*\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+(\\d+\\s+\\d+\\s+[VDIWEF]\\s+[^:\\r\\n]+:)");
+    private static final Pattern UNICODE_ESCAPE = Pattern.compile("\\\\+u([0-9a-fA-F]{4})");
+    private static final Pattern LOG_BOUNDARY = Pattern.compile("^\\s*(?:\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+\\d+\\s+\\d+\\s+[VDIWEF]\\s+[^:\\r\\n]+:|\\[\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?\\]\\[(?:DEBUG|INFO|WARN|ERROR|TRACE|FATAL)\\])");
     private static final Pattern EMAIL = Pattern.compile("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b");
     private static final Pattern DISPLAY_UID = Pattern.compile("(?i)(\\bUID[ \\t]+)\\d+\\b");
     private static final Pattern ACCOUNT_EVENT = Pattern.compile("(?im)(\\bAccount(?: added| deleted)?:[ \\t]*)[^\\r\\n]+");
 
     private LogRedaction() { }
 
+    static boolean isRecordBoundary(String line) {
+        return LOG_BOUNDARY.matcher(line).find();
+    }
+
     static String text(String input) {
-        String output = AUTH_HEADER.matcher(input).replaceAll("$1" + REDACTED);
+        StringBuilder safe = new StringBuilder();
+        boolean redactNext = false;
+        String sensitiveHeader = null;
+        for (String line : input.split("(?<=\\n)|(?<=\\r)(?!\\n)", -1)) {
+            String normalized = line.replaceAll("\\\\+([\"'])", "$1");
+            Matcher escapes = UNICODE_ESCAPE.matcher(normalized);
+            StringBuffer decoded = new StringBuffer();
+            while (escapes.find()) escapes.appendReplacement(decoded, Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(escapes.group(1), 16))));
+            escapes.appendTail(decoded);
+            normalized = decoded.toString();
+            Matcher header = LOGCAT_HEADER.matcher(normalized);
+            String headerText = header.find() ? header.group(1) : null;
+            if (redactNext && LOG_BOUNDARY.matcher(normalized).find() && (headerText == null || !headerText.equals(sensitiveHeader))) {
+                redactNext = false;
+                sensitiveHeader = null;
+            }
+            String withoutEnding = normalized.replaceFirst("[\\r\\n]+$", "");
+            boolean unfinished = withoutEnding.matches("(?s).*[:=][ \\t]*[\"']?[ \\t]*$")
+                && (SECRET_FIELD.matcher(withoutEnding + "sensitive").find()
+                    || AUTH_CODE.matcher(withoutEnding + "sensitive_value_123456").find()
+                    || AUTH_HEADER.matcher(withoutEnding + "sensitive").find());
+            String keyOnly = normalized.replaceFirst("[\\r\\n \\t]+$", "") + ":sensitive";
+            for (Pattern pattern : new Pattern[] { SECRET_FIELD, AUTH_CODE, AUTH_HEADER }) {
+                Matcher keyMatch = pattern.matcher(keyOnly);
+                while (keyMatch.find()) if (keyMatch.end(1) == keyOnly.length() - "sensitive".length()) unfinished = true;
+            }
+            boolean compound = COMPOUND_SECRET.matcher(normalized).find() || XML_SECRET.matcher(normalized).find();
+            boolean sensitive = SECRET_FIELD.matcher(normalized).find() || AUTH_CODE.matcher(normalized).find()
+                || AUTH_HEADER.matcher(normalized).find() || BEARER.matcher(normalized).find()
+                || BARE_TOKEN.matcher(normalized).find() || URL_CREDENTIAL.matcher(normalized).find()
+                || DISPLAY_UID.matcher(normalized).find() || ACCOUNT_EVENT.matcher(normalized).find()
+                || EMAIL.matcher(normalized).find() || unfinished || compound;
+            if (redactNext || unfinished || compound || (!normalized.equals(line) && sensitive)) {
+                safe.append("[redacted sensitive line]");
+                if (line.endsWith("\r\n")) safe.append("\r\n");
+                else if (line.endsWith("\n")) safe.append('\n');
+                else if (line.endsWith("\r")) safe.append('\r');
+            } else safe.append(line);
+            if (sensitive && headerText != null) sensitiveHeader = headerText;
+            redactNext = redactNext || sensitive;
+        }
+        String output = AUTH_HEADER.matcher(safe.toString()).replaceAll("$1" + REDACTED);
         output = URL_CREDENTIAL.matcher(output).replaceAll("$1" + REDACTED + "@");
         output = SECRET_FIELD.matcher(output).replaceAll("$1" + REDACTED);
+        output = AUTH_CODE.matcher(output).replaceAll("$1" + REDACTED);
+        output = BEARER.matcher(output).replaceAll("$1" + REDACTED);
+        output = BARE_TOKEN.matcher(output).replaceAll("$1" + REDACTED);
         output = DISPLAY_UID.matcher(output).replaceAll("$1" + REDACTED);
         output = ACCOUNT_EVENT.matcher(output).replaceAll("$1" + REDACTED);
         return EMAIL.matcher(output).replaceAll(REDACTED);

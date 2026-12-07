@@ -122,6 +122,11 @@ internal partial class PayModule
     [RequestPacketHandler("PayCheckResultRequest")]
     public static void PayCheckResultRequestHandler(Session session, Packet.Request packet)
     {
+        if (session.IsAndroidClient)
+        {
+            session.SendResponse(new PayCheckResultResponse { Code = PayReceiptGameOrderIsNullOrEmpty }, packet.Id);
+            return;
+        }
         var request = packet.Deserialize<PayCheckResultRequest>();
         PayCheckResultResponse response = new() { Code = PayReceiptGameOrderIsNullOrEmpty };
         lock (session.player)

@@ -19,6 +19,8 @@ public final class ModSelectionTest {
     @Test
     public void clientLogRunsSetupWithTheGamePackage() {
         assertArrayEquals(new String[] {SETUP, "client-log", PACKAGE}, ModSelection.clientLogArguments(SETUP, PACKAGE));
+        assertArrayEquals(new String[] {SETUP, "client-log", PACKAGE, "0123456789abcdef0123456789abcdef"},
+            ModSelection.clientLogArguments(SETUP, PACKAGE, "0123456789abcdef0123456789abcdef"));
     }
 
     @Test
@@ -45,5 +47,37 @@ public final class ModSelectionTest {
         assertArrayEquals(
             new String[] {SETUP, "mod-apply", PACKAGE, "1", "1"},
             new ModSelection(true, true).setupArguments(SETUP, PACKAGE));
+    }
+
+    @Test
+    public void gateCanBeAppliedWithoutOtherMods() {
+        ModSelection local = new ModSelection(false, false, "local", "http://127.0.0.1:8080");
+        assertFalse(local.restoring());
+        assertArrayEquals(new String[] {SETUP, "mod-apply", PACKAGE, "0", "0", "local", "http://127.0.0.1:8080"}, local.setupArguments(SETUP, PACKAGE));
+        assertTrue(new ModSelection(false, false).restoring());
+        ModSelection remote = new ModSelection(false, true, "remote", "https://example.com:443");
+        assertArrayEquals(new String[] {SETUP, "mod-apply", PACKAGE, "0", "1", "remote", "https://example.com:443"}, remote.setupArguments(SETUP, PACKAGE));
+    }
+
+    @Test
+    public void launchRequiresTheAppliedModeAndOrigin() {
+        assertTrue(ModSelection.gateMatches("off|", false, false, null));
+        assertTrue(ModSelection.gateMatches("local|http://127.0.0.1:8080", true, false, null));
+        assertTrue(ModSelection.gateMatches("remote|https://example.com", true, true, "https://example.com"));
+        assertFalse(ModSelection.gateMatches("pending", false, false, null));
+        assertFalse(ModSelection.gateMatches("local|http://127.0.0.1:8080", false, false, null));
+        assertFalse(ModSelection.gateMatches("remote|https://example.com", true, true, "https://other.example"));
+        assertFalse(ModSelection.gateMatches("remote|https://example.com", true, true, "https://user@example.com"));
+    }
+
+    @Test
+    public void launchRequiresTheInstalledVersionAndInstallInstance() {
+        String applied = "local|http://127.0.0.1:8080";
+        assertTrue(ModSelection.gateMatches(applied, true, false, null, 491, 491, 1000, 1000));
+        assertFalse(ModSelection.gateMatches(applied, true, false, null, 491, 492, 1000, 1000));
+        assertFalse(ModSelection.gateMatches(applied, true, false, null, 491, 491, 1000, 2000));
+        assertFalse(ModSelection.gateMatches(applied, true, false, null, -1, 491, -1, 1000));
+        assertFalse(ModSelection.gateMatches("pending", true, false, null, 491, 491, 1000, 1000));
+        assertTrue(ModSelection.gateMatches("off|", false, false, null, -1, 492, -1, 2000));
     }
 }

@@ -1,8 +1,13 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using AscNet.Common.Database;
+using AscNet.Common.Util;
 using Microsoft.AspNetCore.Mvc;
+using MongoDB.Bson;
+using MongoDB.Driver;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -28,7 +33,7 @@ namespace AscNet.SDKServer.Controllers
                 await next(ctx);
             });
             app.MapMethods("/sdkcom/v2/login/accLogin.lg", ["GET", "POST"], HandleAccountLogin);
-            app.MapMethods("/sdkcom/v2/login/emailPwd.lg", ["GET", "POST"], HandleLogin);
+            app.MapMethods("/sdkcom/v2/login/emailPwd.lg", ["GET", "POST"], HandleEmailLogin);
             app.MapMethods("/sdkcom/v2/login/third/steam.lg", ["GET", "POST"], HandleLogin);
             app.MapMethods("/sdkcom/v2/login/third/pc/mark.lg", ["GET", "POST"], HandleThirdLoginMark);
             app.MapMethods("/sdkcom/v2/login/third/pc/browser.lg", ["GET", "POST"], HandleThirdLoginBrowser);
@@ -38,10 +43,11 @@ namespace AscNet.SDKServer.Controllers
             app.MapMethods("/sdkcom/v2/auth/getToken.lg", ["GET", "POST"], HandleAccessToken);
             app.MapMethods("/sdkcom/v2/user/oauth/code/generate.lg", ["GET", "POST"], HandleOauthCode);
             app.MapMethods("/sdkcom/v2/sys/europe/config.lg", ["GET", "POST"], HandleSystemConfig);
+            app.MapGet("/sdkcom/v2/android/sys/europe/config.lg", HandleAndroidEuropeConfig);
             app.MapMethods("/sdkcom/v2/sys/conf.lg", ["GET", "POST"], HandleSystemConfig);
             app.MapGet("/sdkcom/v2/sys/player-config.json", HandlePlayerConfig);
             app.MapMethods("/sdkcom/v2/user/game/role.lg", ["GET", "POST"], HandleOk);
-            app.MapMethods("/sdkcom/v2/heartbeat/tokenCheck.lg", ["GET", "POST"], HandleOk);
+            app.MapMethods("/sdkcom/v2/heartbeat/tokenCheck.lg", ["GET", "POST"], HandleTokenCheck);
             app.MapMethods("/sdkcom/v2/heartbeat/switchStatus.lg", ["GET", "POST"], HandleOk);
             app.MapMethods("/sdkcom/v2/bind/device/status.lg", ["GET", "POST"], HandleOk);
             app.MapMethods("/sdkcom/v2/bind/device.lg", ["GET", "POST"], HandleOk);
@@ -56,6 +62,199 @@ namespace AscNet.SDKServer.Controllers
             GlobalLocal
         }
 
+        private enum AndroidGrantKind { Code, Access, Auto }
+        private sealed record AndroidSelection(Account Account, string Revision);
+        private sealed record AndroidGrant(long Uid, string AccountToken, string Revision, string Region, AndroidGrantKind Kind, long ExpiresAt);
+        private static readonly object AndroidGrantLock = new();
+        private static readonly Dictionary<string, AndroidGrant> AndroidGrants = new(StringComparer.Ordinal);
+        private const int AndroidGrantLimit = 4096;
+        private const int AndroidCodeSeconds = 120;
+        private const int AndroidTokenSeconds = 3600;
+        private static Func<long> AndroidGrantClock = static () => Environment.TickCount64;
+
+        private static string? DecodeAndroidPassword(string? encoded)
+        {
+            if (string.IsNullOrEmpty(encoded) || encoded.Length > 2048 || encoded.Length % 4 != 0) return null;
+            char[] chars = encoded.ToCharArray();
+            for (int i = 0; i < chars.Length; i += 4)
+            {
+                (chars[i], chars[i + 2]) = (chars[i + 2], chars[i]);
+                (chars[i + 1], chars[i + 3]) = (chars[i + 3], chars[i + 1]);
+            }
+            string base64 = new(chars);
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(base64);
+                if (bytes.Length == 0 || Convert.ToBase64String(bytes) != base64) return null;
+                return new UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (Exception error) when (error is FormatException or DecoderFallbackException) { return null; }
+        }
+
+        private static void PruneAndroidGrants(long now)
+        {
+            foreach (string key in AndroidGrants.Where(pair => pair.Value.ExpiresAt <= now).Select(pair => pair.Key).ToArray())
+                AndroidGrants.Remove(key);
+        }
+
+        private static AndroidSelection? CurrentAndroidSelection()
+        {
+            IMongoCollection<BsonDocument> collection = AscNet.Common.Common.db.GetCollection<BsonDocument>("android_settings");
+            BsonDocument identity = new("_id", "selected_account");
+            BsonDocument? setting = collection.Find(identity).FirstOrDefault();
+            if (setting is null || !setting.TryGetValue("uid", out BsonValue uid) || !(uid.IsInt64 || uid.IsInt32)) return null;
+            if (!setting.Contains("revision"))
+            {
+                BsonDocument filter = new() { ["_id"] = "selected_account", ["uid"] = uid, ["revision"] = new BsonDocument("$exists", false) };
+                BsonDocument update = new("$set", new BsonDocument("revision", Guid.NewGuid().ToString("D")));
+                setting = collection.FindOneAndUpdate(filter, update, new FindOneAndUpdateOptions<BsonDocument> { ReturnDocument = ReturnDocument.After })
+                    ?? collection.Find(identity).FirstOrDefault();
+            }
+            if (setting is null || !setting.TryGetValue("uid", out uid) || !(uid.IsInt64 || uid.IsInt32)
+                || !setting.TryGetValue("revision", out BsonValue revision) || !revision.IsString
+                || !Guid.TryParseExact(revision.AsString, "D", out _)) return null;
+            Account? account = Account.FromUID(uid.ToInt64());
+            return account is null ? null : new AndroidSelection(account, revision.AsString);
+        }
+
+        private static string AddAndroidGrant(AndroidSelection selection, string region, AndroidGrantKind kind, long expiresAt)
+        {
+            string token;
+            do token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            while (AndroidGrants.ContainsKey(token));
+            AndroidGrants.Add(token, new AndroidGrant(selection.Account.Uid, selection.Account.Token, selection.Revision, region, kind, expiresAt));
+            return token;
+        }
+
+        private static bool MatchesAndroidGrant(AndroidSelection selection, string region, AndroidGrant grant, AndroidGrantKind kind, long now) =>
+            grant.Kind == kind && grant.ExpiresAt > now && grant.Uid == selection.Account.Uid
+            && grant.Revision == selection.Revision && grant.Region == region
+            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(grant.AccountToken), Encoding.UTF8.GetBytes(selection.Account.Token));
+
+        private static IResult AndroidLoginResponse(HttpContext ctx, AndroidSelection selection)
+        {
+            long now = AndroidGrantClock();
+            Account account = selection.Account;
+            string? region = ClientRegions.AndroidRegionFromPackage(RequestValue(ctx, "pkg"));
+            if (region is null) return InvalidCredentials();
+            string code, autoToken;
+            lock (AndroidGrantLock)
+            {
+                PruneAndroidGrants(now);
+                if (AndroidGrants.Count > AndroidGrantLimit - 2) return InvalidCredentials();
+                code = AddAndroidGrant(selection, region, AndroidGrantKind.Code, now + AndroidCodeSeconds * 1000L);
+                autoToken = AddAndroidGrant(selection, region, AndroidGrantKind.Auto, now + AndroidTokenSeconds * 1000L);
+            }
+            bool cn = ResolveTenant(ctx) == SdkTenant.Cn;
+            Dictionary<string, object> data = new()
+            {
+                ["id"] = account.Uid, ["cuid"] = account.Uid.ToString(CultureInfo.InvariantCulture),
+                ["username"] = account.Username, ["loginType"] = cn ? 0 : 13,
+                ["code"] = code, ["autoToken"] = autoToken, ["firstLgn"] = 0,
+                ["sdkuserid"] = account.Uid.ToString(CultureInfo.InvariantCulture), ["bindDevSwitch"] = false,
+                ["showPaw"] = cn ? 0 : false
+            };
+            if (cn) { data["age"] = CnSdkCompatibilityAge; data["phoneCheck"] = 0; data["idStat"] = 0; }
+            return Results.Json(new { code = 0, msg = "success", timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), data });
+        }
+
+        private static IResult HandleAndroidPasswordLogin(HttpContext ctx)
+        {
+            if (!AndroidRequestWithinLimit(ctx) || !AccountController.TryAndroidSdkLogin(ctx)) return InvalidCredentials();
+            string? username = RequestValue(ctx, ResolveTenant(ctx) == SdkTenant.Cn ? "loginName" : "email");
+            string? password = DecodeAndroidPassword(RequestValue(ctx, "password"));
+            if (string.IsNullOrEmpty(username) || username.Length > 256 || password is null) return InvalidCredentials();
+            AndroidSelection? selected = CurrentAndroidSelection();
+            if (selected is null || selected.Account.Uid is <= 0 or > int.MaxValue || selected.Account.Username != username) return InvalidCredentials();
+            Account? verified = Account.FromUsername(username, password);
+            AndroidSelection? current = CurrentAndroidSelection();
+            return verified is null || current is null || verified.Uid != selected.Account.Uid
+                || current.Account.Uid != selected.Account.Uid || current.Revision != selected.Revision
+                ? InvalidCredentials() : AndroidLoginResponse(ctx, new AndroidSelection(verified, selected.Revision));
+        }
+
+        private static IResult HandleAndroidAutoLogin(HttpContext ctx)
+        {
+            if (!AndroidRequestWithinLimit(ctx) || !AccountController.TryAndroidSdkLogin(ctx)) return InvalidCredentials();
+            string? region = ClientRegions.AndroidRegionFromPackage(RequestValue(ctx, "pkg"));
+            string? token = region == "cn" ? RequestValue(ctx, "autoToken", "token") : RequestValue(ctx, "token", "autoToken");
+            if (region is null || token is null || token.Length != 64) return InvalidCredentials();
+            AndroidSelection? selected = CurrentAndroidSelection();
+            if (selected is null) return InvalidCredentials();
+            long now = AndroidGrantClock();
+            lock (AndroidGrantLock)
+            {
+                PruneAndroidGrants(now);
+                if (!AndroidGrants.TryGetValue(token, out AndroidGrant? grant) || !MatchesAndroidGrant(selected, region, grant, AndroidGrantKind.Auto, now))
+                    return InvalidCredentials();
+                AndroidGrants.Remove(token);
+            }
+            return AndroidLoginResponse(ctx, selected);
+        }
+
+        private static IResult HandleAndroidAccessToken(HttpContext ctx)
+        {
+            if (!AndroidRequestWithinLimit(ctx) || !AccountController.TryAndroidSdkLogin(ctx)) return InvalidCredentials();
+            string? code = RequestValue(ctx, "code");
+            string? region = ClientRegions.AndroidRegionFromPackage(RequestValue(ctx, "pkg"));
+            if (region is null || code is null || code.Length != 64) return InvalidCredentials();
+            AndroidSelection? selected = CurrentAndroidSelection();
+            if (selected is null) return InvalidCredentials();
+            long now = AndroidGrantClock();
+            string access;
+            lock (AndroidGrantLock)
+            {
+                PruneAndroidGrants(now);
+                if (!AndroidGrants.TryGetValue(code, out AndroidGrant? grant) || !MatchesAndroidGrant(selected, region, grant, AndroidGrantKind.Code, now))
+                    return InvalidCredentials();
+                AndroidGrants.Remove(code);
+                access = AddAndroidGrant(selected, region, AndroidGrantKind.Access, now + AndroidTokenSeconds * 1000L);
+            }
+            return Results.Json(new { code = 0, msg = "success", data = new { access_token = access, expires_in = AndroidTokenSeconds } });
+        }
+
+        internal static bool IsAndroidSdkAccessTokenValid(Account account, string? token, string region)
+        {
+            if (token is null || token.Length != 64) return false;
+            AndroidSelection? selected = CurrentAndroidSelection();
+            if (selected is null || selected.Account.Uid != account.Uid) return false;
+            long now = AndroidGrantClock();
+            lock (AndroidGrantLock)
+            {
+                PruneAndroidGrants(now);
+                return AndroidGrants.TryGetValue(token, out AndroidGrant? grant) && MatchesAndroidGrant(selected, region, grant, AndroidGrantKind.Access, now);
+            }
+        }
+
+        private static bool IsAndroidLocalSdk(HttpContext ctx)
+        {
+            string? region = ClientRegions.AndroidRegionFromPackage(RequestValue(ctx, "pkg"));
+            return Environment.GetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE") == "1"
+                && ctx.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote)
+                && ((region is "en" or "jp" or "tw" or "kr" && string.Equals(RequestValue(ctx, "os"), "Android", StringComparison.OrdinalIgnoreCase))
+                    || (region == "cn" && string.Equals(RequestValue(ctx, "os"), "AND", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private static bool AndroidRequestWithinLimit(HttpContext ctx)
+        {
+            const int maxBytes = 16 * 1024;
+            if (ctx.Request.ContentLength is > maxBytes || Encoding.UTF8.GetByteCount(ctx.Request.QueryString.Value ?? "") > maxBytes) return false;
+            if (!ctx.Request.HasFormContentType) return true;
+            long count = 0;
+            foreach (var field in ctx.Request.Form)
+            {
+                count += Encoding.UTF8.GetByteCount(field.Key);
+                foreach (string? value in field.Value) count += Encoding.UTF8.GetByteCount(value ?? "");
+                if (count > maxBytes) return false;
+            }
+            return true;
+        }
+
+        private static IResult HandleAndroidEuropeConfig(HttpContext ctx) =>
+            Environment.GetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE") == "1"
+            && ctx.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote)
+                ? Results.Json(new { code = 0, msg = "success", data = true }) : Results.NotFound();
+
         private abstract record ParsedCnAutoToken
         {
             private ParsedCnAutoToken() { }
@@ -65,7 +264,11 @@ namespace AscNet.SDKServer.Controllers
             public sealed record Invalid : ParsedCnAutoToken;
         }
 
-        private static IResult HandleLogin(HttpContext ctx) => ResolveTenant(ctx) switch
+        private static IResult HandleEmailLogin(HttpContext ctx) => IsAndroidLocalSdk(ctx)
+            ? (ResolveTenant(ctx) == SdkTenant.Cn ? InvalidCredentials() : HandleAndroidPasswordLogin(ctx))
+            : HandleLogin(ctx);
+
+        private static IResult HandleLogin(HttpContext ctx) => IsAndroidLocalSdk(ctx) ? InvalidCredentials() : ResolveTenant(ctx) switch
         {
             SdkTenant.Cn => InvalidCredentials(),
             SdkTenant.GlobalLocal => Results.Json(new
@@ -77,7 +280,9 @@ namespace AscNet.SDKServer.Controllers
             _ => throw new UnreachableException()
         };
 
-        private static IResult HandleAccessToken(HttpContext ctx) => ResolveTenant(ctx) switch
+        private static IResult HandleAccessToken(HttpContext ctx) => IsAndroidLocalSdk(ctx)
+            ? (ResolveTenant(ctx) == SdkTenant.Cn && Account.FromToken(RequestValue(ctx, "code") ?? "") is not null
+                ? HandleCnAccessToken(ctx) : HandleAndroidAccessToken(ctx)) : ResolveTenant(ctx) switch
         {
             SdkTenant.Cn => HandleCnAccessToken(ctx),
             SdkTenant.GlobalLocal => Results.Json(new
@@ -112,7 +317,7 @@ namespace AscNet.SDKServer.Controllers
             });
         }
 
-        private static IResult HandleOauthCode(HttpContext ctx) => ResolveTenant(ctx) switch
+        private static IResult HandleOauthCode(HttpContext ctx) => IsAndroidLocalSdk(ctx) ? InvalidCredentials() : ResolveTenant(ctx) switch
         {
             SdkTenant.Cn => HandleCnOauthCode(ctx),
             SdkTenant.GlobalLocal => Results.Json(new
@@ -169,6 +374,22 @@ namespace AscNet.SDKServer.Controllers
 
         private static IResult HandleSystemConfig(HttpContext ctx)
         {
+            if (IsAndroidLocalSdk(ctx))
+            {
+                if (!AndroidRequestWithinLimit(ctx)) return InvalidCredentials();
+                Dictionary<string, object> data = PlayerConfigData(ctx);
+                data["clientSwitch"] = new { krData = false, webAccelerated = false, gamestats = false };
+                data["clientUrl"] = JsonConvert.DeserializeObject<Dictionary<string, object>>((string)data["clientUrl"])!;
+                if (ClientRegions.AndroidRegionFromPackage(RequestValue(ctx, "pkg")) == "cn")
+                {
+                    data["thirdLogin"] = new { tourist = new { enabled = 0 }, accLogin = new { enabled = 1 },
+                        accReg = new { enabled = 0 }, phone = new { enabled = 0 }, phoneQk = new { enabled = 0 },
+                        qq = new { enabled = 0 }, wechat = new { enabled = 0 }, taptap = new { enabled = 0 }, qrLogin = new { enabled = 0 } };
+                    data["pwdLife"] = string.Empty;
+                }
+                else data["thirdLogin"] = new { tourist = new { enabled = 0 }, emailLogin = new { enabled = 1 }, emailReg = new { enabled = 0 } };
+                return Results.Json(new { code = 0, msg = "success", timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), data });
+            }
             return Results.Json(new
             {
                 code = 0,
@@ -324,6 +545,11 @@ namespace AscNet.SDKServer.Controllers
             });
         }
 
+        private static IResult HandleTokenCheck(HttpContext ctx)
+        {
+            return HandleOk(ctx);
+        }
+
         private static object LoginData(HttpContext ctx)
         {
             string cuid = RequestValue(ctx, "cuid", "uid", "userId", "id") ?? LocalCuid;
@@ -393,7 +619,9 @@ namespace AscNet.SDKServer.Controllers
 
         private static IResult InvalidCredentials() => Results.Json(new { code = -1, msg = "Invalid credentials", data = new { } });
 
-        private static IResult HandleAccountLogin(HttpContext ctx) => ResolveTenant(ctx) switch
+        private static IResult HandleAccountLogin(HttpContext ctx) => IsAndroidLocalSdk(ctx)
+            ? (ResolveTenant(ctx) == SdkTenant.Cn ? HandleAndroidPasswordLogin(ctx) : InvalidCredentials())
+            : ResolveTenant(ctx) switch
         {
             SdkTenant.GlobalLocal => InvalidCredentials(),
             SdkTenant.Cn => HandleCnAccountLogin(ctx),
@@ -427,16 +655,17 @@ namespace AscNet.SDKServer.Controllers
             return CnLoginResponse(ctx, account);
         }
 
-        private static IResult HandleAutoLogin(HttpContext ctx) => ResolveTenant(ctx) switch
+        private static IResult HandleAutoLogin(HttpContext ctx) => IsAndroidLocalSdk(ctx)
+            ? (ResolveTenant(ctx) == SdkTenant.Cn && CnAccountFromAutoToken(RequestValue(ctx, "autoToken", "token")) is not null
+                ? HandleCnAutoLogin(ctx) : HandleAndroidAutoLogin(ctx)) : ResolveTenant(ctx) switch
         {
             SdkTenant.GlobalLocal => HandleLogin(ctx),
             SdkTenant.Cn => HandleCnAutoLogin(ctx),
             _ => throw new UnreachableException()
         };
 
-        private static IResult HandleCnAutoLogin(HttpContext ctx)
+        private static Account? CnAccountFromAutoToken(string? autoToken)
         {
-            string? autoToken = RequestValue(ctx, "autoToken", "token");
             string? accountToken = ParseCnAutoToken(autoToken) switch
             {
                 ParsedCnAutoToken.Raw(string token) => token,
@@ -444,9 +673,12 @@ namespace AscNet.SDKServer.Controllers
                 ParsedCnAutoToken.Invalid => null,
                 _ => throw new UnreachableException()
             };
-            if (accountToken is null)
-                return InvalidCredentials();
-            Account? account = Account.FromToken(accountToken);
+            return accountToken is null ? null : Account.FromToken(accountToken);
+        }
+
+        private static IResult HandleCnAutoLogin(HttpContext ctx)
+        {
+            Account? account = CnAccountFromAutoToken(RequestValue(ctx, "autoToken", "token"));
             if (account is null)
                 return InvalidCredentials();
             return CnLoginResponse(ctx, account);

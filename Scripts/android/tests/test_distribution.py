@@ -6,6 +6,7 @@ import unittest
 import subprocess
 import shutil
 import re
+import shlex
 from pathlib import Path
 from unittest import mock
 
@@ -14,6 +15,28 @@ ANDROID = Path(__file__).parents[1]
 
 
 class DistributionTests(unittest.TestCase):
+    def test_mod_operation_lock_rejects_overlap_and_releases(self):
+        try:
+            import fcntl
+        except ImportError:
+            self.skipTest("flock is unavailable")
+        if not shutil.which("flock"):
+            self.skipTest("flock is unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "mod.lock"
+            with lock.open("w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = self.run_setup_helper("mod_operation_lock", f"die() {{ exit 77; }}\nmod_operation_lock {shlex.quote(str(lock))}")
+                self.assertEqual(77, result.returncode, result.stderr)
+            result = self.run_setup_helper("mod_operation_lock", f"die() {{ exit 77; }}\nmod_operation_lock {shlex.quote(str(lock))}")
+            self.assertEqual(0, result.returncode, result.stderr)
+            result = self.run_setup_helper("mod_operation_lock", f'''die() {{ exit 77; }}
+mod_operation_lock {shlex.quote(str(lock))}
+export -f die mod_operation_lock
+bash -c 'mod_operation_lock "$1"' _ {shlex.quote(str(lock))}
+''')
+            self.assertEqual(0, result.returncode, result.stderr)
+
     def run_mongo_bootstrap(self, transport, clock):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         code = re.search(r"(?s)<<'MONGO_BOOTSTRAP'\n(.*?)\nMONGO_BOOTSTRAP\n", setup).group(1)
@@ -55,13 +78,19 @@ class DistributionTests(unittest.TestCase):
         if not bash:
             self.skipTest("bash is unavailable")
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        delimiters = r"\(\n.*?^\)" if name in ("guest_install", "activate_release") else r"\{\n.*?^\}"
+        delimiters = r"\(\n.*?^\)" if name in ("guest_install", "activate_release", "guest_relay_only") else r"\{\n.*?^\}"
         match = re.search(r"(?ms)^" + name + r"\(\) " + delimiters, setup)
         self.assertIsNotNone(match, f"missing {name} helper")
         helpers = match.group()
         if name == "guest_install":
             helpers = helpers.replace("/mnt/", "$root/mnt/")
         return subprocess.run([bash, "-c", "set -e\n" + helpers + "\n" + body], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+
+    def test_relay_only_rejects_empty_server_before_starting(self):
+        result = self.run_setup_helper("guest_relay_only", "die() { echo \"$*\" >&2; exit 1; }\nruntime_control() { echo started; }\nguest_relay_only ''")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Invalid public server address", result.stderr)
+        self.assertNotIn("started", result.stdout)
 
     def test_existing_proot_is_reused_or_reported_broken(self):
         for scenario in ("usable", "broken", "missing"):
@@ -172,10 +201,29 @@ fi
         self.assertIn("echo unknown", body)
         self.assertIn("echo running", body)
 
-    def test_removing_mods_does_not_need_the_server(self):
+    def test_mod_application_does_not_need_running_services(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        body = setup[setup.index("apply_mods() {"):]
-        self.assertLess(body.index("remove --package"), body.index("Start Infinite Loop Server and VPN"))
+        body = setup[setup.index("apply_mods() {"):setup.index("\nprune_releases() {")]
+        self.assertNotIn("listening ", body)
+        self.assertIn('"$python" -c "import UnityPy, Crypto"', body)
+        self.assertIn("stage --package", body)
+        self.assertIn("install --package", body)
+        launcher = (ANDROID / "launcher/app/src/main/java/jp/cradle/link/MainActivity.java").read_text(encoding="utf-8")
+        mod_entry = launcher[launcher.index("private void runTermuxMods("):launcher.index("private void", launcher.index("private void runTermuxMods(") + 1)]
+        self.assertNotIn("onlineServices", mod_entry)
+        self.assertNotIn("prepareVpn", mod_entry)
+        self.assertIn("termuxReadyForCommand()", mod_entry)
+        self.assertIn("TERMUX_RUN_PERMISSION", mod_entry)
+
+    def test_gate_origin_validation_rejects_unintended_destinations(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        validator = setup.split("<<'GATE_URL_CHECK'\n", 1)[1].split("\nGATE_URL_CHECK", 1)[0]
+        for address in ("http://127.0.0.1:8080", "https://example.org:443", "http://[::1]:8080"):
+            with self.subTest(address=address):
+                self.assertEqual(0, subprocess.run(["python3", "-c", validator, address], capture_output=True).returncode)
+        for address in ("http://example.org/path", "https://user@example.org", "https://example.org?token=x", "https://example.org#x", "http://example.org:0", "http://example.org:99999", "http://example.org\n@evil.test"):
+            with self.subTest(address=address):
+                self.assertNotEqual(0, subprocess.run(["python3", "-c", validator, address], capture_output=True).returncode)
 
     def test_setup_installs_and_runs_modctl(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")

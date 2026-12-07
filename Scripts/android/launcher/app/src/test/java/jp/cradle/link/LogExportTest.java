@@ -30,6 +30,20 @@ public final class LogExportTest {
     }
 
     @Test
+    public void truncatedLogsDropThePartialFirstLine() throws Exception {
+        String record = "12-07 03:22:00.000 7 7 I Unity: safe\n";
+        String input = "token=abcdef0123456789\ncontinuation-secret\nmore-secret\n" + record;
+        assertEquals(record, new String(LogExport.tailCompleteLines(
+            new ByteArrayInputStream(bytes(input)), bytes("ret\nmore-secret\n" + record).length), StandardCharsets.UTF_8));
+        assertEquals(record, new String(LogExport.tailCompleteLines(
+            new ByteArrayInputStream(bytes("old\n" + record)), bytes(record).length), StandardCharsets.UTF_8));
+        assertEquals(0, LogExport.tailCompleteLines(new ByteArrayInputStream(bytes("token=longsecret")), 4).length);
+        assertEquals(0, LogExport.tailCompleteLines(new ByteArrayInputStream(bytes("token=longsecret\ncontinuation-secret\n")), 25).length);
+        assertEquals("short\n", new String(LogExport.tailCompleteLines(
+            new ByteArrayInputStream(bytes("short\n")), 10), StandardCharsets.UTF_8));
+    }
+
+    @Test
     public void composeWritesEverySectionAndMarksMissingOnes() {
         String text = new String(LogExport.compose("event one", Arrays.asList(
             new LogExport.Section("Server log", bytes("line a")),
@@ -48,6 +62,75 @@ public final class LogExportTest {
         String text = new String(LogExport.filterLogcat(dump, "3"), StandardCharsets.UTF_8);
         assertTrue(text.contains("ready") && !text.contains("loaded") && !text.contains("boom"));
         assertTrue(!text.contains("noise"));
+    }
+
+    @Test
+    public void redactSdkCredentialsFromClientLogs() {
+        String redacted = LogRedaction.text("autoToken=abc temp_token=def client_secret=ghi sdkuserid=123 cuid=456 loginName=alice code=abcdef0123456789abcdef code=123456 status=71001");
+        for (String secret : Arrays.asList("abc", "def", "ghi", "123", "456", "alice")) {
+            assertTrue(!redacted.contains(secret));
+        }
+        assertTrue(!redacted.contains("code=123456"));
+        assertTrue(redacted.contains("status=71001"));
+    }
+
+    @Test
+    public void redactEscapedJsonAndDeviceIdentifiers() {
+        String boundary = "12-07 03:22:00.000 7 7 I Unity: ";
+        String raw = boundary + "{\"message\":\"{\\\"token\\\":\\\"nested-secret\\\"}\"}\n"
+            + boundary + "{\"password\":\"first\\\"second-secret\"}\n"
+            + boundary + "krToken=third-secret deviceNum=device-secret androidId=id-secret devId=dev-secret jyDid=jy-secret kuroDataDeviceId=kuro-secret code=12345678901234567890 code=abc123\n"
+            + boundary + "token=\nnext-line-secret\n" + boundary.replace("Unity:", "Other:") + "status=71001\n";
+        String safe = LogRedaction.text(raw);
+        for (String secret : Arrays.asList("nested-secret", "first", "second-secret", "third-secret",
+            "device-secret", "id-secret", "dev-secret", "jy-secret", "kuro-secret", "12345678901234567890", "abc123", "next-line-secret")) {
+            assertTrue(!safe.contains(secret));
+        }
+        assertTrue(safe.contains("status=71001"));
+    }
+
+    @Test
+    public void redactMultilineAndUnknownTokenNotations() {
+        String boundary = "12-07 03:22:00.000 7 7 I Unity: ";
+        String[] samples = {
+            "{\"token\"\n : \"part-one\"\npart-two\npart-three\n",
+            "token=\npart-one\npart-two\npart-three\n",
+            "m_accessToken=part-one\n part-two\n part-three\n",
+            "customAuthToken=part-one\npart-two\npart-three\n",
+            "oauth_token_secret=part-one\npart-two\npart-three\n",
+            "Authorization: Bearer\n part-one\n part-two\npart-three\n",
+            "\"token\": {\n  \"value\": \"part-one\"\n  \"extra\": \"part-two\"\n}\n",
+            "<customToken>part-one\npart-two\npart-three</customToken>\n",
+            "token part-one\npart-two\npart-three\n"
+        };
+        for (String sample : samples) {
+            String safe = LogRedaction.text(boundary + sample + boundary.replace("Unity:", "Other:") + "resumed status=71001\n");
+            for (String secret : Arrays.asList("part-one", "part-two", "part-three")) assertTrue(!safe.contains(secret));
+            assertTrue(safe.contains("resumed status=71001"));
+        }
+        String crOnly = LogRedaction.text("token=\rfirst-secret\rsecond-secret\rthird-secret\r");
+        for (String secret : Arrays.asList("first-secret", "second-secret", "third-secret")) assertTrue(!crOnly.contains(secret));
+    }
+
+    @Test
+    public void unicodeKeysAndPrefixedContinuationsAreMasked() {
+        String header = "12-07 03:22:00.000 7 7 I Unity: ";
+        String raw = header + "{\"\\u0074oken\":\"unicode-secret\"}\n"
+            + header.replace("00.000", "00.001") + "continuation-secret\n" + header.replace("00.000", "00.002") + "another-secret\n"
+            + header.replace("Unity:", "Other:") + "normal status=71001\n";
+        String safe = LogRedaction.text(raw);
+        for (String value : Arrays.asList("unicode-secret", "continuation-secret", "another-secret")) assertTrue(!safe.contains(value));
+        assertTrue(safe.contains("normal status=71001"));
+        assertTrue(LogRedaction.text(header + "ordinary log\n").contains("ordinary log"));
+    }
+
+    @Test
+    public void otpCodesAreMaskedWhileStatusIsRetained() {
+        String safe = LogRedaction.text("verificationCode=123456 smsCode=234567 verify_code=345678 otp=456789 oneTimeCode=567890 phoneCode=678901 status=71001");
+        for (String secret : Arrays.asList("123456", "234567", "345678", "456789", "567890", "678901")) assertTrue(!safe.contains(secret));
+        assertTrue(safe.contains("status=71001"));
+        assertTrue(LogRedaction.text("<httpStatusCode>71001</httpStatusCode>").contains("<httpStatusCode>71001</httpStatusCode>"));
+        assertTrue(!LogRedaction.text("<verificationCode>123456</verificationCode>").contains("123456"));
     }
 
     @Test
