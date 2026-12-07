@@ -41,7 +41,7 @@ impl Kind {
     }
 }
 
-enum FolderKind {
+pub(super) enum FolderKind {
     Empty,
     /// Interrupted download: no PGR.exe yet, but the engine's state directory is there.
     Resumable,
@@ -441,8 +441,15 @@ impl Controller {
             }
             // The download keeps going (or stays paused) until the player confirms.
             Action::Cancel => {
-                let size = self.files.dir().map_or(0, partial_size);
-                self.dialog = Some(Dialog::ConfirmCancel(fmt_bytes(size)));
+                if let Some(dir) = self.files.dir().map(Path::to_path_buf) {
+                    let events = self.tx.clone();
+                    thread::spawn(move || {
+                        let size = partial_size(&dir);
+                        let _ = events.send(Event::PartialSize { dir, size });
+                    });
+                } else {
+                    self.dialog = Some(Dialog::ConfirmCancel(fmt_bytes(0)));
+                }
             }
             Action::Busy => {}
         }
@@ -461,12 +468,28 @@ impl Controller {
         }
     }
 
-    /// Deletes the partial download; if that fails the job stays paused (resumable) and the player is told.
+    pub(super) fn files_partial_size(&mut self, dir: PathBuf, size: u64) {
+        if self.dialog.is_none() && self.files.dir() == Some(dir.as_path()) {
+            self.dialog = Some(Dialog::ConfirmCancel(fmt_bytes(size)));
+        }
+    }
+
+    /// Deletes the partial download off the UI thread; if that fails the job stays paused (resumable) and the player is told.
     fn files_discard(&mut self) {
         let Some(dir) = self.files.dir().map(Path::to_path_buf) else { return };
-        match discard_partial(&dir) {
-            Ok(()) => {
-                let kind = classify(&dir);
+        let events = self.tx.clone();
+        thread::spawn(move || {
+            let result = discard_partial(&dir).map(|()| classify(&dir));
+            let _ = events.send(Event::FilesDiscarded { dir, result });
+        });
+    }
+
+    pub(super) fn files_discarded(&mut self, dir: PathBuf, result: Result<FolderKind>) {
+        if self.files.dir() != Some(dir.as_path()) {
+            return;
+        }
+        match result {
+            Ok(kind) => {
                 let f = &mut self.files;
                 f.job = JobState::Idle;
                 f.folder = SelectedFolder::Selected { dir, kind };
@@ -664,7 +687,7 @@ impl Controller {
                 let Some(dir) = self.files.dir().map(Path::to_path_buf).filter(|d| crate::steam::valid_game_directory(d)) else {
                     return;
                 };
-                self.settings.selected_game = Some(dir);
+                self.set_selected_game(Some(dir));
                 self.settings.region = Some(self.files.region);
                 self.patch = None;
                 self.generation += 1;
@@ -743,6 +766,7 @@ mod tests {
         let mut c = Controller {
             config: DistributorConfig { repository_url: String::new(), branch: String::new() },
             settings: Settings::default(),
+            selected_game_canonical: None,
             build: None,
             package: None,
             patch: None,
@@ -751,11 +775,15 @@ mod tests {
             official_build: None,
             busy: None,
             generation: 0,
-            tx,
+            startup_launcher_pending: false,
+            startup_refresh_pending: false,
+            pending_auto_prepare: false,
+            tx: EventTx::new(tx),
             rx,
             bgm: BgmState::Muted,
             music_path: PathBuf::new(),
             game_running: false,
+            game_watch_stop: None,
             log: Default::default(),
             files: Files::new(Region::En),
             patch_sync: None,
@@ -806,20 +834,31 @@ mod tests {
         c.files_finish(Work { generation, result: Ok(WorkResult::Client(Done::Stopped)) });
     }
 
+    fn pump_until(c: &mut Controller, pred: impl Fn(&Controller) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pred(c) {
+            assert!(Instant::now() < deadline, "timed out waiting for async files event");
+            if !c.pump() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     #[test]
     fn cancel_confirmed_stops_the_worker_then_deletes_only_the_state() {
         let dir = partial_folder("confirm");
         let mut c = controller(&dir);
         let cancel = running(&mut c);
         click(&mut c, SlotLabel::Cancel);
-        assert!(matches!(&c.dialog, Some(Dialog::ConfirmCancel(size)) if size == "0 MB"));
+        pump_until(&mut c, |c| matches!(&c.dialog, Some(Dialog::ConfirmCancel(size)) if size == "0 MB"));
         c.answer(true);
         assert!(cancel.load(Ordering::SeqCst));
         assert!(dir.join(STATE_DIR).exists(), "nothing is deleted before the worker has stopped");
         stopped(&mut c);
+        pump_until(&mut c, |c| !matches!(c.files.job, JobState::Paused { .. }));
         assert!(!dir.join(STATE_DIR).exists());
         assert_eq!(fs::read(dir.join("keep.txt")).unwrap(), b"mine");
-        assert!(!matches!(c.files.job, JobState::Paused { .. }) && c.dialog.is_none());
+        assert!(c.dialog.is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -829,6 +868,7 @@ mod tests {
         let mut c = controller(&dir);
         let cancel = running(&mut c);
         click(&mut c, SlotLabel::Cancel);
+        pump_until(&mut c, |c| matches!(c.dialog, Some(Dialog::ConfirmCancel(_))));
         c.answer(false);
         assert!(!cancel.load(Ordering::SeqCst));
         assert!(matches!(c.files.job, JobState::Running { stop: None, .. }) && c.dialog.is_none());
@@ -855,11 +895,12 @@ mod tests {
         let mut c = controller(&dir);
         c.files.job = JobState::Paused { kind: Kind::Install, fraction: (0, 0), transfer: None };
         click(&mut c, SlotLabel::Cancel);
-        assert!(matches!(c.dialog, Some(Dialog::ConfirmCancel(_))));
+        pump_until(&mut c, |c| matches!(c.dialog, Some(Dialog::ConfirmCancel(_))));
         assert!(dir.join(STATE_DIR).exists());
         c.answer(true);
+        pump_until(&mut c, |c| !matches!(c.files.job, JobState::Paused { .. }));
         assert!(!dir.join(STATE_DIR).exists());
-        assert!(dir.join("keep.txt").exists() && !matches!(c.files.job, JobState::Paused { .. }));
+        assert!(dir.join("keep.txt").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -872,8 +913,9 @@ mod tests {
         fs::remove_dir_all(dir.join(STATE_DIR)).unwrap();
         fs::write(dir.join(STATE_DIR), b"x").unwrap();
         click(&mut c, SlotLabel::Cancel);
+        pump_until(&mut c, |c| matches!(c.dialog, Some(Dialog::ConfirmCancel(_))));
         c.answer(true);
-        assert!(matches!(c.dialog, Some(Dialog::Problem(Problem::CancelFailed, _))));
+        pump_until(&mut c, |c| matches!(c.dialog, Some(Dialog::Problem(Problem::CancelFailed, _))));
         assert!(matches!(c.files.job, JobState::Paused { kind: Kind::Install, .. }));
         assert!(dir.join(STATE_DIR).exists());
         fs::remove_dir_all(&dir).unwrap();

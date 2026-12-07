@@ -131,13 +131,14 @@ pub fn in_prefix(prefix: &Path, package: Option<&PatchPackage>) -> Vec<Candidate
     }
     let (kind, name) = classify(prefix);
     let bottle = Bottle::adopted(prefix.to_path_buf());
-    games(&bottle)
+    let drives = bottle.drives();
+    games(&bottle, &drives)
         .into_iter()
         .map(|(game_dir, steam)| Candidate {
             prefix: prefix.to_path_buf(),
             kind: kind.clone(),
             name: name.clone(),
-            windows_path: bottle.to_windows(&game_dir).unwrap_or_default(),
+            windows_path: bottle.to_windows_with(&game_dir, &drives).unwrap_or_default(),
             detected: download::detect(&game_dir).ok(),
             patch: package.and_then(|p| install::inspect(&game_dir, p).ok()),
             rosetta: rosetta::inspect(&game_dir),
@@ -172,7 +173,7 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Game folders (macOS paths) with whether Steam owns them.
-fn games(bottle: &Bottle) -> Vec<(PathBuf, bool)> {
+fn games(bottle: &Bottle, drives: &[(String, PathBuf)]) -> Vec<(PathBuf, bool)> {
     let mut found: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut add = |dir: PathBuf, steam: bool| {
         *found.entry(dir.canonicalize().unwrap_or(dir)).or_default() |= steam;
@@ -185,16 +186,18 @@ fn games(bottle: &Bottle) -> Vec<(PathBuf, bool)> {
         add(dir, false);
     }
     // Z: is the whole Mac; a Steam library there is reached through its own drive or libraryfolders.vdf.
-    let drives: Vec<PathBuf> = bottle.drives().into_iter().filter(|(letter, _)| letter != "z").map(|(_, target)| target).collect();
     let mut libraries: Vec<PathBuf> = Vec::new();
-    for drive in &drives {
+    for (letter, drive) in drives {
+        if letter == "z" {
+            continue;
+        }
         for rel in ["", "SteamLibrary", "Steam", "Steam Library", "Program Files (x86)/Steam", "Program Files/Steam"] {
             let root = if rel.is_empty() { drive.clone() } else { drive.join(rel) };
             if !root.join("steamapps").is_dir() {
                 continue;
             }
             if let Ok(text) = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
-                libraries.extend(library_paths(&text).iter().filter_map(|w| bottle.to_mac(w)));
+                libraries.extend(library_paths(&text).iter().filter_map(|w| bottle.to_mac_with(w, drives)));
             }
             libraries.push(root);
         }

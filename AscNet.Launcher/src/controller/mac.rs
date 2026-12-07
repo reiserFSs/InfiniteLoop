@@ -231,8 +231,8 @@ impl Controller {
 
     /// Found installs that are not the selected game yet, as offered on Home and in Game files.
     fn mac_offers(&self) -> Vec<&Candidate> {
-        let selected = self.settings.selected_game.as_deref().map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-        self.mac.found.iter().filter(|c| selected.as_deref() != Some(c.game_dir.as_path())).take(MAX_OFFERS).collect()
+        let selected = self.selected_game_canonical.as_deref();
+        self.mac.found.iter().filter(|c| selected != Some(c.game_dir.as_path())).take(MAX_OFFERS).collect()
     }
 
     pub(super) fn mac_found(&self) -> Vec<FoundView> {
@@ -274,7 +274,7 @@ impl Controller {
             return;
         }
         self.settings.adopted_prefix = Some(candidate.prefix.clone());
-        self.settings.selected_game = Some(candidate.game_dir.clone());
+        self.set_selected_game(Some(candidate.game_dir.clone()));
         if let Some(region) = candidate.detected.as_ref().and_then(|d| d.region) {
             self.settings.region = Some(region);
             self.files.region = region;

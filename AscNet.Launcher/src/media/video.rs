@@ -2,11 +2,14 @@ use super::{AtomicPlaybackState, PlaybackState};
 use anyhow::{anyhow, bail, Context, Result};
 use openh264::decoder::Decoder;
 use openh264::formats::YUVSource;
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::{
-    fs::File,
-    io::BufReader,
-    path::Path,
-    sync::{atomic::Ordering, Arc},
+    io::Cursor,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -26,6 +29,12 @@ pub struct Video {
 }
 
 impl Video {
+    /// Synchronously opens and validates the MP4 (including the no-B-frames requirement) without starting playback.
+    pub fn validate(path: &Path) -> Result<()> {
+        let _ = Clip::open(path)?;
+        Ok(())
+    }
+
     pub fn start(path: &Path, on_frame: impl Fn(Frame) + Send + 'static) -> Result<Self> {
         let clip = Clip::open(path)?;
         let state = Arc::new(AtomicPlaybackState::new(PlaybackState::Playing));
@@ -35,6 +44,42 @@ impl Video {
             .spawn(move || {
                 if let Err(error) = clip.run(&worker_state, on_frame) {
                     eprintln!("background video stopped: {error:#}");
+                }
+            })
+            .context("could not start video decoder thread")?;
+        Ok(Self { state, worker: Some(worker) })
+    }
+
+    /// Opens and decodes the MP4 on the worker thread, writing YUV->RGBA directly into a
+    /// `SharedPixelBuffer<Rgba8Pixel>` for zero-copy handoff to Slint. Skips color conversion when
+    /// `pending` is already set while still decoding packets to preserve P-frame references.
+    pub fn start_rgba_async(
+        path: PathBuf,
+        pending: Arc<AtomicBool>,
+        on_frame: impl Fn(SharedPixelBuffer<Rgba8Pixel>) + Send + 'static,
+        on_error: impl FnOnce(anyhow::Error) + Send + 'static,
+    ) -> Result<Self> {
+        let state = Arc::new(AtomicPlaybackState::new(PlaybackState::Playing));
+        let worker_state = state.clone();
+        let worker = thread::Builder::new()
+            .name("launcher-video".into())
+            .spawn(move || {
+                if worker_state.load(Ordering::Acquire) == PlaybackState::Stopped {
+                    return;
+                }
+                let clip = match Clip::open(&path) {
+                    Ok(clip) => clip,
+                    Err(error) => {
+                        if worker_state.load(Ordering::Acquire) != PlaybackState::Stopped {
+                            on_error(error);
+                        }
+                        return;
+                    }
+                };
+                if let Err(error) = clip.run_rgba(&worker_state, &pending, on_frame) {
+                    if worker_state.load(Ordering::Acquire) != PlaybackState::Stopped {
+                        on_error(error);
+                    }
                 }
             })
             .context("could not start video decoder thread")?;
@@ -73,9 +118,9 @@ struct Clip {
 impl Clip {
     // ponytail: the whole mp4 (about 10 MB of packets) stays in RAM; stream from disk if clips grow.
     fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("could not open background video {}", path.display()))?;
-        let size = file.metadata()?.len();
-        let mut reader = mp4::Mp4Reader::read_header(BufReader::new(file), size)
+        let bytes = std::fs::read(path).with_context(|| format!("could not open background video {}", path.display()))?;
+        let size = bytes.len() as u64;
+        let mut reader = mp4::Mp4Reader::read_header(Cursor::new(bytes), size)
             .with_context(|| format!("{} is not a readable mp4", path.display()))?;
         let track = reader
             .tracks()
@@ -96,11 +141,14 @@ impl Clip {
             bail!("background video has no samples");
         }
         let us = |ticks: u64| Duration::from_micros(ticks * 1_000_000 / timescale);
-        let (mut packets, mut times, mut end) = (Vec::with_capacity(count as usize), Vec::new(), 0);
+        let (mut packets, mut times, mut end) = (Vec::with_capacity(count as usize), Vec::with_capacity(count as usize), 0);
         for sample in 1..=count {
             let s = reader.read_sample(id, sample)?.ok_or_else(|| anyhow!("background video sample {sample} is empty"))?;
-            let mut annexb = if sample == 1 { head.clone() } else { Vec::new() };
             let b = &s.bytes[..];
+            let mut annexb = Vec::with_capacity(b.len() + if sample == 1 { head.len() } else { 0 });
+            if sample == 1 {
+                annexb.extend_from_slice(&head);
+            }
             let mut i = 0;
             while i + 4 <= b.len() {
                 let n = u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
@@ -117,10 +165,9 @@ impl Clip {
         Ok(Self { packets, length: us(end) })
     }
 
-    /// Decodes one pass from a fresh decoder (the first sample is an IDR), handing each frame to `f` with its due
+    /// Decodes one pass using `decoder` (the first sample is an IDR), handing each frame to `f` with its due
     /// time since the pass began. `f` returns false to stop early; the result says whether the pass completed.
-    fn pass(&self, mut f: impl FnMut(Duration, Frame) -> bool) -> Result<bool> {
-        let mut decoder = Decoder::new().map_err(|e| anyhow!("could not create H.264 decoder: {e}"))?;
+    fn pass_with(&self, decoder: &mut Decoder, mut f: impl FnMut(Duration, Frame) -> bool) -> Result<bool> {
         for (n, packet) in self.packets.iter().enumerate() {
             let yuv = decoder.decode(&packet.annexb).map_err(|e| anyhow!("H.264 decode failed at sample {}: {e}", n + 1))?;
             let Some(yuv) = yuv else { continue };
@@ -134,37 +181,74 @@ impl Clip {
         Ok(true)
     }
 
+    #[cfg(test)]
+    fn pass(&self, f: impl FnMut(Duration, Frame) -> bool) -> Result<bool> {
+        let mut decoder = Decoder::new().map_err(|e| anyhow!("could not create H.264 decoder: {e}"))?;
+        self.pass_with(&mut decoder, f)
+    }
+
+    fn wait_due(state: &AtomicPlaybackState, base: &mut Instant, due: Duration, slack: Duration) -> bool {
+        loop {
+            match state.load(Ordering::Acquire) {
+                PlaybackState::Stopped => return false,
+                PlaybackState::Paused => {
+                    thread::park();
+                    *base = Instant::now() - due; // resume: this frame is due now
+                    continue;
+                }
+                PlaybackState::Playing => {}
+            }
+            let now = Instant::now();
+            match (*base + due).checked_duration_since(now) {
+                Some(wait) => thread::park_timeout(wait),
+                None => {
+                    if now - (*base + due) > slack {
+                        *base = now - due;
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
     fn run(&self, state: &AtomicPlaybackState, on_frame: impl Fn(Frame)) -> Result<()> {
         let slack = self.length / self.packets.len() as u32 * 2; // later than this behind: resync instead of bursting
+        let mut decoder = Decoder::new().map_err(|e| anyhow!("could not create H.264 decoder: {e}"))?;
         let mut base = Instant::now();
         loop {
-            let finished = self.pass(|due, frame| {
-                loop {
-                    match state.load(Ordering::Acquire) {
-                        PlaybackState::Stopped => return false,
-                        PlaybackState::Paused => {
-                            thread::park();
-                            base = Instant::now() - due; // resume: this frame is due now
-                            continue;
-                        }
-                        PlaybackState::Playing => {}
-                    }
-                    let now = Instant::now();
-                    match (base + due).checked_duration_since(now) {
-                        Some(wait) => thread::park_timeout(wait),
-                        None => {
-                            if now - (base + due) > slack {
-                                base = now - due;
-                            }
-                            break;
-                        }
-                    }
+            let finished = self.pass_with(&mut decoder, |due, frame| {
+                if !Self::wait_due(state, &mut base, due, slack) {
+                    return false;
                 }
                 on_frame(frame);
                 true
             })?;
             if !finished {
                 return Ok(());
+            }
+            base += self.length;
+        }
+    }
+
+    fn run_rgba(&self, state: &AtomicPlaybackState, pending: &AtomicBool, on_frame: impl Fn(SharedPixelBuffer<Rgba8Pixel>)) -> Result<()> {
+        let slack = self.length / self.packets.len() as u32 * 2;
+        let mut decoder = Decoder::new().map_err(|e| anyhow!("could not create H.264 decoder: {e}"))?;
+        let mut base = Instant::now();
+        loop {
+            for (n, packet) in self.packets.iter().enumerate() {
+                // Always decode so P-frame references stay valid even if the frame is dropped.
+                let yuv = decoder.decode(&packet.annexb).map_err(|e| anyhow!("H.264 decode failed at sample {}: {e}", n + 1))?;
+                let Some(yuv) = yuv else { continue };
+                if !Self::wait_due(state, &mut base, packet.due, slack) {
+                    return Ok(());
+                }
+                if pending.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                let (w, h) = yuv.dimensions();
+                let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
+                yuv.write_rgba8(buffer.make_mut_bytes());
+                on_frame(buffer);
             }
             base += self.length;
         }
@@ -262,5 +346,6 @@ mod tests {
     #[test]
     fn start_reports_missing_file() {
         assert!(Video::start(Path::new("/nonexistent/background.mp4"), |_| {}).is_err());
+        assert!(Video::validate(Path::new("/nonexistent/background.mp4")).is_err());
     }
 }

@@ -212,11 +212,14 @@ impl Bottle {
 
     /// `C:\…` (or `Z:\…`) for a macOS path, through the bottle's `dosdevices` drives (longest matching target wins).
     pub fn to_windows(&self, mac: &Path) -> Option<String> {
+        self.to_windows_with(mac, &self.drives())
+    }
+
+    pub(super) fn to_windows_with(&self, mac: &Path, drives: &[(String, PathBuf)]) -> Option<String> {
         let mac = canonical(mac);
-        let best = self
-            .drives()
-            .into_iter()
-            .filter_map(|(letter, target)| mac.strip_prefix(&target).ok().map(|rest| (target.as_os_str().len(), letter, rest.to_path_buf())))
+        let best = drives
+            .iter()
+            .filter_map(|(letter, target)| mac.strip_prefix(target).ok().map(|rest| (target.as_os_str().len(), letter.as_str(), rest.to_path_buf())))
             .max_by_key(|(len, ..)| *len)?;
         let rest: Vec<_> = best.2.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         Some(format!("{}:\\{}", best.1.to_ascii_uppercase(), rest.join("\\")))
@@ -224,9 +227,12 @@ impl Bottle {
 
     /// The macOS path for a Windows path such as `C:\Games\PGR\PGR.exe`.
     pub fn to_mac(&self, windows: &str) -> Option<PathBuf> {
+        self.to_mac_with(windows, &self.drives())
+    }
+
+    pub(super) fn to_mac_with(&self, windows: &str, drives: &[(String, PathBuf)]) -> Option<PathBuf> {
         let (letter, rest) = windows.split_once(':')?;
-        let letter = letter.to_ascii_lowercase();
-        let root = self.drives().into_iter().find(|(l, _)| *l == letter)?.1;
+        let root = drives.iter().find(|(l, _)| l.eq_ignore_ascii_case(letter))?.1.clone();
         let mut path = root;
         for part in rest.split(['\\', '/']).filter(|p| !p.is_empty()) {
             path.push(part);
@@ -343,7 +349,7 @@ impl ManagedBottle {
             }
             if problems.contains(&Problem::RetinaMode) || problems.contains(&Problem::WindowSettings) {
                 report(Step::Settings, 0, 0);
-                self.apply_settings(cx, &bottle)?;
+                self.apply_settings(cx, &bottle, &scratch)?;
             }
             Ok(())
         })();
@@ -359,15 +365,53 @@ impl ManagedBottle {
     }
 
     fn install_fonts(&self, cx: &Installed, scratch: &Path, cancel: &AtomicBool) -> Result<()> {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
         let fonts = self.drive_c().join("windows/Fonts");
         fs::create_dir_all(&fonts)?;
-        for (name, sha) in COREFONTS {
-            let exe = scratch.join(name);
-            let (_, got) = crossover::download(&format!("https://downloads.sourceforge.net/project/corefonts/the%20fonts/final/{name}"), &exe, cancel, &mut |_, _| {})?;
-            ensure!(got == sha, "{name} does not match its pinned SHA-256 (got {got})");
-            // -L lower-cases the names; the fonts are TrueType files inside the self-extracting cabinet.
-            let out = Command::new(cx.bin("cabextract")).args(["-q", "-L", "-F", "*.ttf", "-d"]).arg(&fonts).arg(&exe).output().context("running cabextract")?;
-            ensure!(out.status.success(), "cabextract {name} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        let http = crossover::client()?;
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let workers = 4.min(COREFONTS.len());
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                let http = &http;
+                let next = &next;
+                let failed = &failed;
+                let first_err = &first_err;
+                let fonts = &fonts;
+                s.spawn(move || loop {
+                    if cancel.load(SeqCst) || failed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(name, sha)) = COREFONTS.get(idx) else { break };
+                    let res = (|| -> Result<()> {
+                        let exe = scratch.join(name);
+                        let url = format!("https://downloads.sourceforge.net/project/corefonts/the%20fonts/final/{name}");
+                        let (_, got) = crossover::download_with(http, &url, &exe, cancel, &mut |_, _| {})?;
+                        ensure!(got == sha, "{name} does not match its pinned SHA-256 (got {got})");
+                        // -L lower-cases the names; the fonts are TrueType files inside the self-extracting cabinet.
+                        let out = Command::new(cx.bin("cabextract")).args(["-q", "-L", "-F", "*.ttf", "-d"]).arg(fonts).arg(&exe).output().context("running cabextract")?;
+                        ensure!(out.status.success(), "cabextract {name} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                        Ok(())
+                    })();
+                    if let Err(err) = res {
+                        failed.store(true, Ordering::Release);
+                        let mut slot = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(err);
+                        }
+                        break;
+                    }
+                });
+            }
+        });
+        if let Some(err) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            return Err(err);
+        }
+        if cancel.load(SeqCst) {
+            return Err(Cancelled.into());
         }
         Ok(())
     }
@@ -385,12 +429,13 @@ impl ManagedBottle {
         Ok(())
     }
 
-    fn apply_settings(&self, cx: &Installed, bottle: &Bottle) -> Result<()> {
-        wine::reg_add(cx, bottle, MAC_DRIVER, "RetinaMode", "REG_SZ", "N")?;
-        if !self.setup().window_settings {
-            for (key, value) in PGR_DWORDS {
-                wine::reg_add(cx, bottle, PGR_PREFS, key, "REG_DWORD", &value.to_string())?;
-            }
+    fn apply_settings(&self, cx: &Installed, bottle: &Bottle, scratch: &Path) -> Result<()> {
+        let write_window = !self.setup().window_settings;
+        let reg_file = scratch.join("ascnet-settings.reg");
+        fs::write(&reg_file, build_settings_reg(write_window)).context("writing registry batch file")?;
+        let reg_arg = reg_file.to_string_lossy();
+        wine::run(cx, bottle, &["regedit", "/s", reg_arg.as_ref()])?;
+        if write_window {
             fs::write(self.dir.join(SETUP_FILE), serde_json::to_vec(&Setup { window_settings: true })?)?;
         }
         Ok(())
@@ -423,15 +468,31 @@ fn canonical(path: &Path) -> PathBuf {
     }
 }
 
+/// Builds a single REGEDIT4 batch file for `RetinaMode=N` and (optionally) the 7 Unity window prefs.
+fn build_settings_reg(include_window_settings: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::from("REGEDIT4\r\n\r\n");
+    let _ = write!(out, "[HKEY_CURRENT_USER\\{MAC_DRIVER}]\r\n\"RetinaMode\"=\"N\"\r\n");
+    if include_window_settings {
+        let _ = write!(out, "\r\n[HKEY_CURRENT_USER\\{PGR_PREFS}]\r\n");
+        for (key, value) in PGR_DWORDS {
+            let _ = write!(out, "\"{key}\"=dword:{value:08x}\r\n");
+        }
+    }
+    out
+}
+
 /// Value text (e.g. `"N"` with quotes, or `dword:00000780`) of `key` in `[section]` of a Wine `.reg` file.
 fn reg_value(reg: &str, section: &str, key: &str) -> Option<String> {
-    let header = format!("[{}]", section.replace('\\', "\\\\")).to_ascii_lowercase();
+    let header = format!("[{}]", section.replace('\\', "\\\\"));
+    let header_bytes = header.as_bytes();
+    let key_prefix = format!("\"{key}\"=");
     let mut inside = false;
     for line in reg.lines() {
         if line.starts_with('[') {
-            inside = line.to_ascii_lowercase().starts_with(&header);
+            inside = line.as_bytes().get(..header_bytes.len()).is_some_and(|p| p.eq_ignore_ascii_case(header_bytes));
         } else if inside {
-            if let Some(rest) = line.strip_prefix(&format!("\"{key}\"=")) {
+            if let Some(rest) = line.strip_prefix(&key_prefix) {
                 return Some(rest.to_string());
             }
         }
@@ -527,7 +588,21 @@ mod tests {
     fn reads_wine_registry_values() {
         let reg = "[Software\\\\Wine\\\\Mac Driver] 1779741344\n#time=1\n\"RetinaMode\"=\"N\"\n\n[Software\\\\Other] 1\n\"RetinaMode\"=\"Y\"\n";
         assert_eq!(reg_value(reg, MAC_DRIVER, "RetinaMode").as_deref(), Some("\"N\""));
+        assert_eq!(reg_value(reg, "software\\wine\\mac driver", "RetinaMode").as_deref(), Some("\"N\""));
         assert_eq!(reg_value(reg, MAC_DRIVER, "Nope"), None);
+    }
+
+    #[test]
+    fn batches_settings_into_single_reg_file() {
+        let full = build_settings_reg(true);
+        assert!(full.starts_with("REGEDIT4\r\n"));
+        assert!(full.contains("[HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]\r\n\"RetinaMode\"=\"N\"\r\n"));
+        assert!(full.contains("[HKEY_CURRENT_USER\\Software\\kurogame\\PGR]\r\n"));
+        assert!(full.contains("\"Screenmanager Resolution Width_h182942802\"=dword:00000780\r\n"));
+        assert!(full.contains("\"Screenmanager Resolution Height_h2627697771\"=dword:00000438\r\n"));
+        let retina_only = build_settings_reg(false);
+        assert!(retina_only.contains("\"RetinaMode\"=\"N\""));
+        assert!(!retina_only.contains("kurogame"));
     }
 
     #[test]

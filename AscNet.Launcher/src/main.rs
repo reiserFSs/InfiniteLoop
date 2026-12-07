@@ -52,7 +52,7 @@ fn run() -> Result<()> {
         // Packaging gate: accepts only a background video the launcher's own decoder can play (no B-frames).
         "--check-media" => {
             require_len(&args, 2, "--check-media <background.mp4>")?;
-            ascnet_launcher::media::Video::start(Path::new(&args[1]), |_| {})?;
+            ascnet_launcher::media::Video::validate(Path::new(&args[1]))?;
         }
         "--setup" => {
             require_len(&args, 2, "--setup <game-directory>")?;

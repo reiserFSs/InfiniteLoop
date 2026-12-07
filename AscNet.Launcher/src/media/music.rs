@@ -3,7 +3,9 @@ use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::{
-    path::Path,
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, mpsc, Arc},
     thread::{self, JoinHandle},
 };
@@ -44,6 +46,47 @@ impl Music {
         Ok(Self { state, worker: Some(worker) })
     }
 
+    /// Starts loading and opening the audio stream on the worker thread; returns immediately with
+    /// an active playback handle so early pause/mute/Drop works while the stream opens.
+    pub fn start_async(path: PathBuf, on_error: impl FnOnce(anyhow::Error) + Send + 'static) -> Result<Self> {
+        let state = Arc::new(AtomicPlaybackState::new(PlaybackState::Playing));
+        let worker_state = state.clone();
+        let worker = thread::Builder::new()
+            .name("launcher-music".into())
+            .spawn(move || {
+                if worker_state.load(Ordering::Acquire) == PlaybackState::Stopped {
+                    return;
+                }
+                let wave = match load_wave(&path) {
+                    Ok(wave) => Arc::new(wave),
+                    Err(error) => {
+                        if worker_state.load(Ordering::Acquire) != PlaybackState::Stopped {
+                            on_error(error);
+                        }
+                        return;
+                    }
+                };
+                if worker_state.load(Ordering::Acquire) == PlaybackState::Stopped {
+                    return;
+                }
+                match open_stream(wave, worker_state.clone()) {
+                    Ok(stream) => {
+                        while worker_state.load(Ordering::Acquire) != PlaybackState::Stopped {
+                            thread::park();
+                        }
+                        drop(stream);
+                    }
+                    Err(error) => {
+                        if worker_state.load(Ordering::Acquire) != PlaybackState::Stopped {
+                            on_error(error);
+                        }
+                    }
+                }
+            })
+            .context("could not start music thread")?;
+        Ok(Self { state, worker: Some(worker) })
+    }
+
     /// Holds playback position; `set_paused(false)` continues where it stopped.
     pub fn set_paused(&self, paused: bool) {
         self.state.set_paused(paused);
@@ -71,8 +114,9 @@ struct Wave {
 const RATE: f64 = 48_000.0;
 
 fn load_wave(path: &Path) -> Result<Wave> {
-    let bytes = std::fs::read(path).with_context(|| format!("could not open background music {}", path.display()))?;
-    parse_wave(&bytes)
+    let file = File::open(path).with_context(|| format!("could not open background music {}", path.display()))?;
+    let len = file.metadata().with_context(|| format!("could not stat background music {}", path.display()))?.len();
+    read_wave(&mut BufReader::with_capacity(64 * 1024, file), len)
 }
 
 fn u16_at(b: &[u8], i: usize) -> u16 {
@@ -83,44 +127,84 @@ fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }
 
+#[cfg(test)]
 fn parse_wave(bytes: &[u8]) -> Result<Wave> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    read_wave(&mut std::io::Cursor::new(bytes), bytes.len() as u64)
+}
+
+fn read_wave<R: Read + Seek>(reader: &mut R, total_len: u64) -> Result<Wave> {
+    if total_len < 12 {
         bail!("background music must be a RIFF/WAVE file");
     }
-    let end = (u32_at(bytes, 4) as usize).checked_add(8).context("background music has an invalid RIFF length")?;
-    if end < 12 || end > bytes.len() {
+    let mut header = [0u8; 12];
+    reader.read_exact(&mut header)?;
+    if &header[..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+        bail!("background music must be a RIFF/WAVE file");
+    }
+    let end = u64::from(u32_at(&header, 4)).checked_add(8).context("background music has an invalid RIFF length")?;
+    if end < 12 || end > total_len {
         bail!("background music has an invalid RIFF length");
     }
-    let (mut at, mut format_ok, mut loop_range, mut data) = (12, None, None, None);
+    let (mut at, mut format_ok, mut loop_range, mut samples) = (12u64, None, None, None::<Vec<i16>>);
+    let mut chunk_hdr = [0u8; 8];
     while at < end {
         if end - at < 8 {
             bail!("background music has a truncated RIFF chunk");
         }
-        let size = u32_at(bytes, at + 4) as usize;
+        reader.read_exact(&mut chunk_hdr)?;
+        let size = u64::from(u32_at(&chunk_hdr, 4));
+        let pad = size & 1;
         let body = at + 8;
-        let next = body.checked_add(size + (size & 1)).filter(|&n| n <= end).context("background music RIFF chunk exceeds its container")?;
-        match &bytes[at..at + 4] {
+        let next = body.checked_add(size + pad).filter(|&n| n <= end).context("background music RIFF chunk exceeds its container")?;
+        match &chunk_hdr[..4] {
             b"fmt " if size == 16 => {
+                let mut fmt = [0u8; 16];
+                reader.read_exact(&mut fmt)?;
                 // tag 1 = PCM, 2 channels, 48 kHz, 4 bytes per frame, 16 bits
                 format_ok = Some(
-                    u16_at(bytes, body) == 1
-                        && u16_at(bytes, body + 2) == 2
-                        && u32_at(bytes, body + 4) == 48_000
-                        && u32_at(bytes, body + 8) == 192_000
-                        && u16_at(bytes, body + 12) == 4
-                        && u16_at(bytes, body + 14) == 16,
+                    u16_at(&fmt, 0) == 1
+                        && u16_at(&fmt, 2) == 2
+                        && u32_at(&fmt, 4) == 48_000
+                        && u32_at(&fmt, 8) == 192_000
+                        && u16_at(&fmt, 12) == 4
+                        && u16_at(&fmt, 14) == 16,
                 );
             }
             b"smpl" if size >= 60 => {
+                let mut smpl = [0u8; 60];
+                reader.read_exact(&mut smpl)?;
                 // 9 header words, then loops: cue id, type, start, end (inclusive), fraction, play count
-                if u32_at(bytes, body + 28) != 1 || u32_at(bytes, body + 40) != 0 {
+                if u32_at(&smpl, 28) != 1 || u32_at(&smpl, 40) != 0 {
                     bail!("background music must have one forward loop");
                 }
-                let (start, last) = (u32_at(bytes, body + 44) as usize, u32_at(bytes, body + 48) as usize);
+                let (start, last) = (u32_at(&smpl, 44) as usize, u32_at(&smpl, 48) as usize);
                 loop_range = Some((start, last.checked_add(1).context("background music loop end overflows")?));
+                if size + pad > 60 {
+                    reader.seek(SeekFrom::Start(next))?;
+                }
             }
-            b"data" => data = Some(&bytes[body..body + size]),
-            _ => {}
+            b"data" => {
+                if size % 4 != 0 {
+                    bail!("background music PCM data is not frame-aligned");
+                }
+                let count = usize::try_from(size / 2).context("background music PCM data is too large")?;
+                let mut pcm = Vec::with_capacity(count);
+                let mut buf = [0u8; 64 * 1024];
+                let mut remaining = size as usize;
+                while remaining > 0 {
+                    let take = remaining.min(buf.len()) & !1;
+                    reader.read_exact(&mut buf[..take])?;
+                    pcm.extend(buf[..take].chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])));
+                    remaining -= take;
+                }
+                if pad != 0 {
+                    reader.seek(SeekFrom::Start(next))?;
+                }
+                samples = Some(pcm);
+            }
+            _ => {
+                reader.seek(SeekFrom::Start(next))?;
+            }
         }
         at = next;
     }
@@ -129,15 +213,11 @@ fn parse_wave(bytes: &[u8]) -> Result<Wave> {
         Some(false) => bail!("background music must be 48 kHz PCM16 stereo"),
         None => bail!("background music is missing a PCM format"),
     }
-    let data = data.context("background music is missing PCM data")?;
-    if data.len() % 4 != 0 {
-        bail!("background music PCM data is not frame-aligned");
-    }
+    let samples = samples.context("background music is missing PCM data")?;
     let (loop_start, loop_end) = loop_range.context("background music is missing RIFF smpl loop metadata")?;
-    if loop_start >= loop_end || loop_end > data.len() / 4 {
+    if loop_start >= loop_end || loop_end > samples.len() / 2 {
         bail!("background music loop is outside PCM data");
     }
-    let samples = data.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
     Ok(Wave { samples, loop_start, loop_end })
 }
 
@@ -175,28 +255,51 @@ fn open_stream(wave: Arc<Wave>, state: Arc<AtomicPlaybackState>) -> Result<cpal:
     Ok(stream)
 }
 
-fn build<T: SizedSample + FromSample<f32>>(
+fn build<T: SizedSample + FromSample<f32> + FromSample<i16>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     wave: Arc<Wave>,
     state: Arc<AtomicPlaybackState>,
 ) -> Result<cpal::Stream> {
     let channels = usize::from(config.channels);
+    if config.sample_rate.0 == 48_000 && channels == 2 {
+        let mut frame = 0usize;
+        return device
+            .build_output_stream(
+                config,
+                move |out: &mut [T], _| {
+                    if state.load(Ordering::Relaxed) != PlaybackState::Playing {
+                        out.fill(T::EQUILIBRIUM);
+                        return;
+                    }
+                    for pair in out.chunks_exact_mut(2) {
+                        let base = frame * 2;
+                        pair[0] = T::from_sample(wave.samples[base]);
+                        pair[1] = T::from_sample(wave.samples[base + 1]);
+                        frame += 1;
+                        if frame >= wave.loop_end {
+                            frame = wave.loop_start;
+                        }
+                    }
+                },
+                |error| eprintln!("background music stream error: {error}"),
+                None,
+            )
+            .context("could not open audio output");
+    }
     let step = RATE / f64::from(config.sample_rate.0);
     let mut pos = 0.0f64;
     device
         .build_output_stream(
             config,
             move |out: &mut [T], _| {
-                let playing = state.load(Ordering::Relaxed) == PlaybackState::Playing;
+                if state.load(Ordering::Relaxed) != PlaybackState::Playing {
+                    out.fill(T::EQUILIBRIUM);
+                    return;
+                }
                 for frame in out.chunks_mut(channels) {
-                    let [l, r] = if playing {
-                        let sample = wave.at(pos);
-                        pos = wave.wrap(pos + step);
-                        sample
-                    } else {
-                        [0.0, 0.0]
-                    };
+                    let [l, r] = wave.at(pos);
+                    pos = wave.wrap(pos + step);
                     for (ch, sample) in frame.iter_mut().enumerate() {
                         *sample = T::from_sample(match (channels, ch) {
                             (1, _) => (l + r) / 2.0,

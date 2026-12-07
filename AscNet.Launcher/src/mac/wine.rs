@@ -127,20 +127,137 @@ pub fn run_in_game_env(cx: &Installed, bottle: &Bottle, dir: &Path, program: &st
 }
 
 /// Whether a `PGR.exe` Windows process is alive, from any launch (also after the launcher restarted).
-/// Wine renames its processes to their Windows command line (`C:\…\PGR.exe`), which `ps` shows.
+/// Wine renames its processes to their Windows command line (`C:\…\PGR.exe`), which `KERN_PROCARGS2` exposes
+/// without forking `/bin/ps`.
 pub fn game_running() -> Result<bool> {
-    let out = Command::new("/bin/ps").args(["-axww", "-o", "command="]).output().context("listing processes")?;
-    Ok(String::from_utf8_lossy(&out.stdout).lines().any(is_game_command))
+    extern "C" {
+        fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
+    }
+    let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Ok(false);
+    }
+    let mut pids = vec![0i32; (count as usize).saturating_add(64)];
+    let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+    let filled = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if filled <= 0 {
+        return Ok(false);
+    }
+    let argmax = arg_max();
+    let mut buf = vec![0u8; argmax];
+    for &pid in &pids[..(filled as usize).min(pids.len())] {
+        if pid <= 0 {
+            continue;
+        }
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut size = buf.len();
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && procargs2_is_game(&buf[..size]) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-fn is_game_command(line: &str) -> bool {
-    let line = line.trim_start().trim_start_matches('"').to_ascii_lowercase();
-    // `PGR.exe …`, `C:\…\PGR.exe …` or `/…/PGR.exe …`: the program is the first word, ignoring spaces inside the path.
-    line.match_indices("pgr.exe").any(|(at, _)| {
-        let before_ok = at == 0 || matches!(line.as_bytes()[at - 1], b'\\' | b'/');
-        let after = &line[at + "pgr.exe".len()..];
-        before_ok && (after.is_empty() || after.starts_with([' ', '"']))
+fn arg_max() -> usize {
+    static ARG_MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ARG_MAX.get_or_init(|| {
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let mut val: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                (&mut val as *mut libc::c_int).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && val > 0 {
+            (val as usize).clamp(4096, 1024 * 1024)
+        } else {
+            256 * 1024
+        }
     })
+}
+
+/// Parses a `KERN_PROCARGS2` buffer (`argc: i32`, `exec_path\0`, NUL padding, `argv[0]\0…argv[argc-1]\0`)
+/// and checks whether the command matches `PGR.exe` without allocating.
+fn procargs2_is_game(buf: &[u8]) -> bool {
+    if buf.len() < 4 {
+        return false;
+    }
+    let argc = i32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if argc <= 0 {
+        return false;
+    }
+    // Skip exec_path and trailing NUL padding.
+    let mut pos = 4;
+    while pos < buf.len() && buf[pos] != 0 {
+        pos += 1;
+    }
+    while pos < buf.len() && buf[pos] == 0 {
+        pos += 1;
+    }
+    for i in 0..argc {
+        if pos >= buf.len() {
+            break;
+        }
+        let start = pos;
+        while pos < buf.len() && buf[pos] != 0 {
+            pos += 1;
+        }
+        if is_game_command_bytes(&buf[start..pos], i == 0) {
+            return true;
+        }
+        pos += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+fn is_game_command(line: &str) -> bool {
+    is_game_command_bytes(line.as_bytes(), true)
+}
+
+fn is_game_command_bytes(mut bytes: &[u8], is_first_arg: bool) -> bool {
+    if is_first_arg {
+        while let Some(&b) = bytes.first() {
+            if b.is_ascii_whitespace() {
+                bytes = &bytes[1..];
+            } else {
+                break;
+            }
+        }
+        while let Some(&b'"') = bytes.first() {
+            bytes = &bytes[1..];
+        }
+    }
+    const NEEDLE: &[u8] = b"pgr.exe";
+    if bytes.len() < NEEDLE.len() {
+        return false;
+    }
+    for at in 0..=bytes.len() - NEEDLE.len() {
+        if bytes[at..at + NEEDLE.len()].eq_ignore_ascii_case(NEEDLE) {
+            let before_ok = (is_first_arg && at == 0) || (at > 0 && matches!(bytes[at - 1], b'\\' | b'/'));
+            let after = &bytes[at + NEEDLE.len()..];
+            if before_ok && (after.is_empty() || matches!(after[0], b' ' | b'"')) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -155,6 +272,26 @@ mod tests {
         assert!(!is_game_command(r"C:\Games\PGRBase.exe"));
         assert!(!is_game_command(r"C:\windows\system32\winedevice.exe"));
         assert!(!is_game_command("/usr/bin/vim notes-PGR.exe.txt"));
+    }
+
+    #[test]
+    fn parses_kern_procargs2_buffers() {
+        let make = |exec: &[u8], args: &[&[u8]]| {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(&(args.len() as i32).to_ne_bytes());
+            buf.extend_from_slice(exec);
+            buf.extend_from_slice(&[0, 0, 0]);
+            for a in args {
+                buf.extend_from_slice(a);
+                buf.push(0);
+            }
+            buf
+        };
+        assert!(procargs2_is_game(&make(b"/Applications/CrossOver.app/bin/wineloader", &[br"C:\Games\Punishing Gray Raven\PGR.exe"])));
+        assert!(procargs2_is_game(&make(b"/usr/bin/wine", &[b"PGR.exe", b"-popupwindow"])));
+        assert!(!procargs2_is_game(&make(b"/usr/bin/vim", &[b"vim", b"notes-PGR.exe.txt"])));
+        assert!(!procargs2_is_game(&make(b"/usr/bin/wine", &[br"C:\Games\PGRBase.exe"])));
+        assert!(game_running().is_ok());
     }
 
     /// The player's layout: a Sikarugir wrapper prefix (read from the real one: `dosdevices/x:` onto a Mac folder,
