@@ -27,14 +27,21 @@ internal static class ArenaStageDataset
     public static int? LevelReferenceChallengeId(int areaId, uint stageId, int markId, string archetype) =>
         Resolve(areaId, stageId, markId, archetype)?.LevelReferenceChallengeId;
 
-    // Scales every hydrated NPC level; levels are stored for the captured challenge, so callers pass target/reference.
+    // AscNet policy: scale hydrated NPC levels by tier/fluctuation factor and a per-wave +50% ramp across waves 1..99
+    // (capped at 1,000,000 so Q32.32 AttribPromoted Life stays well within signed int32).
+    private const double WaveLevelStep = 0.5;
+    internal const long MaxNpcLevel = 1_000_000;
+
     public static void ScaleLevels(PreFightResponse.PreFightResponseFightData fightData, double factor)
     {
         List<Dictionary<string, object>> groups = (List<Dictionary<string, object>>?)fightData.NpcGroupList
             ?? throw new InvalidOperationException("Arena NpcGroupList is not hydrated");
-        foreach (Dictionary<string, object> group in groups)
-            foreach (Dictionary<string, object?> npc in ((List<object?>)group["NpcList"]).Cast<Dictionary<string, object?>>())
-                npc["Level"] = Math.Max(1L, (long)Math.Round(Convert.ToInt64(npc["Level"]) * factor));
+        for (int waveIndex = 0; waveIndex < groups.Count; waveIndex++)
+        {
+            double waveFactor = factor * (1.0 + WaveLevelStep * waveIndex);
+            foreach (Dictionary<string, object?> npc in ((List<object?>)groups[waveIndex]["NpcList"]).Cast<Dictionary<string, object?>>())
+                npc["Level"] = Math.Clamp((long)Math.Round(Convert.ToInt64(npc["Level"]) * waveFactor), 1L, MaxNpcLevel);
+        }
     }
 
     public static bool TryHydrate(int areaId, uint stageId, int markId, string archetype, PreFightResponse.PreFightResponseFightData fightData)
