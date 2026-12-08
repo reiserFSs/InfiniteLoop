@@ -950,10 +950,24 @@ namespace AscNet.Test
                 }
                 if (args.Contains("--android-compat-only"))
                 {
+                    string? expectedDb = Environment.GetEnvironmentVariable("ASCNET_TEST_EXPECT_DB");
+                    if (expectedDb is not null && (AscNet.Common.Common.config.Database.Name != expectedDb
+                        || AscNet.Common.Common.db.DatabaseNamespace.DatabaseName != expectedDb
+                        || AscNet.Common.Common.config.Database.Host != "127.0.0.1"
+                        || AscNet.Common.Common.config.Database.Port != 27771))
+                        throw new InvalidDataException("Android test database is not the isolated test database.");
+                    ValidateAndroidSdkConfig().GetAwaiter().GetResult();
                     ValidateAndroidNotifyLoginSerializer();
                     ValidateAndroidConfigTab().GetAwaiter().GetResult();
                     ValidateAndroidLocalModeAccounts().GetAwaiter().GetResult();
+                    ValidateAndroidGateTcpLogin().GetAwaiter().GetResult();
                     ValidateGateLoginCompatibility().GetAwaiter().GetResult();
+                    return;
+                }
+                if (args.Contains("--android-sdk-config-only"))
+                {
+                    ValidateAndroidSdkConfig().GetAwaiter().GetResult();
+                    ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult();
                     return;
                 }
                 if (args.Contains("--gate-login-compat-only"))
@@ -1781,6 +1795,7 @@ namespace AscNet.Test
                 Step("ValidateGuildWarPopupActionCompatibility", () => ValidateGuildWarPopupActionCompatibility());
                 Step("ValidateVersion47ConcertStartCompatibility", () => ValidateVersion47ConcertStartCompatibility());
                 Step("ValidateKuroSdkCompatibilityEndpoints", () => ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult());
+                Step("ValidateAndroidSdkConfig", () => ValidateAndroidSdkConfig().GetAwaiter().GetResult());
                 Step("ValidateCnSdkConfiguration", () => ValidateCnSdkConfiguration().GetAwaiter().GetResult());
                 Step("ValidateCnSdkLogin", () => ValidateCnSdkLogin().GetAwaiter().GetResult());
                 Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());

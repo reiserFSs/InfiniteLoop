@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -152,7 +153,8 @@ final class PlayerAccounts {
     }
 
     private static void setSelectedUid(Db db, long uid) throws IOException {
-        db.upsert(SETTINGS, Bson.doc("_id", SELECTED_ACCOUNT), Bson.doc("$set", Bson.doc("uid", uid)));
+        db.upsert(SETTINGS, Bson.doc("_id", SELECTED_ACCOUNT),
+            Bson.doc("$set", Bson.doc("uid", uid, "revision", UUID.randomUUID().toString())));
     }
 
     static Listing list(Db db) throws IOException {

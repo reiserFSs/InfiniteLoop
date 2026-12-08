@@ -22,8 +22,8 @@ final class LogZip {
     static final int GROUP_SERVER = 0;
     static final int GROUP_INSTALL = 1;
     static final int GROUP_APP = 2;
-    private static final int MAX_FILES = 16;
-    private static final int MAX_TOTAL = 8 << 20;
+    private static final int MAX_FILES = 24;
+    private static final int MAX_TOTAL = 104 << 20;
 
     interface Progress {
         void done(int group);
@@ -53,7 +53,12 @@ final class LogZip {
         return java.util.Arrays.asList("start-cradle.log", "start-cradle.log.tmp", "relay.log", "mongodb.log",
             "client.log", "client-log.log", "client-log.log.tmp", "install.log", "install.log.tmp",
             "update-progress.txt", "mod-apply.log", "mod-apply.log.tmp", "mod-install.log",
-            "mod-remove.log", "mod-probe.log").contains(name);
+            "mod-remove.log", "mod-remove.log.tmp", "mod-install.log.tmp", "mod-probe.log", "mod-probe.log.tmp",
+            "relay-only.log", "relay-only.log.tmp", "maintenance.log", "maintenance.log.tmp").contains(name);
+    }
+
+    static boolean isCaptureFile(String name, String captureName, boolean fresh) {
+        return fresh && captureName != null && captureName.matches("client-[0-9a-f]{32}\\.log") && captureName.equals(name);
     }
 
     static String fileName(Date now) {
@@ -84,16 +89,21 @@ final class LogZip {
     }
 
     static int collect(ZipOutputStream zip, ContentResolver resolver, Uri folder, String appText, byte[] clientLog, boolean freshClientLog, Progress progress) throws IOException {
+        return collect(zip, resolver, folder, appText, clientLog, freshClientLog, null, progress);
+    }
+
+    static int collect(ZipOutputStream zip, ContentResolver resolver, Uri folder, String appText, byte[] clientLog, boolean freshClientLog, String captureName, Progress progress) throws IOException {
         Map<String, LogExport.Document> documents = new TreeMap<>();
         StringBuilder manifest = new StringBuilder();
         int failures = 0;
         int files = 0;
         int total = 0;
+        boolean captured = false;
         if (folder != null) {
             try {
                 documents.putAll(LogExport.documents(resolver, folder));
                 boolean found = false;
-                for (String name : documents.keySet()) found |= isLogFile(name) && !documents.get(name).directory;
+                for (String name : documents.keySet()) found |= (isLogFile(name) || isCaptureFile(name, captureName, freshClientLog)) && !documents.get(name).directory;
                 if (!found) throw new IOException("No known logs in selected folder");
             } catch (Exception error) {
                 manifest.append("folder: failed ( ").append(error.getClass().getSimpleName()).append(" )\n");
@@ -106,8 +116,8 @@ final class LogZip {
         for (int group = GROUP_SERVER; group <= GROUP_INSTALL; group++) {
             for (Map.Entry<String, LogExport.Document> entry : documents.entrySet()) {
                 String name = entry.getKey();
-                if (entry.getValue().directory || !isLogFile(name) || isInstallLog(name) != (group == GROUP_INSTALL)) continue;
-                if (name.equals("client.log") && !freshClientLog) continue;
+                boolean currentCapture = isCaptureFile(name, captureName, freshClientLog);
+                if (entry.getValue().directory || (!isLogFile(name) && !currentCapture) || isInstallLog(name) != (group == GROUP_INSTALL)) continue;
                 String path = (group == GROUP_INSTALL ? "install/" : "server/") + name;
                 if (files >= MAX_FILES || total >= MAX_TOTAL) {
                     manifest.append(path).append(": skipped (limit)\n");
@@ -122,6 +132,11 @@ final class LogZip {
                     failures++;
                     continue;
                 }
+                if (data.length == 0 && entry.getValue().size > LogExport.MAX_BYTES) {
+                    manifest.append(path).append(": unavailable (no complete log record after truncation)\n");
+                    failures++;
+                    continue;
+                }
                 data = LogRedaction.bytes(data);
                 int length = Math.min(data.length, MAX_TOTAL - total);
                 zip.putNextEntry(new ZipEntry(path));
@@ -129,7 +144,9 @@ final class LogZip {
                 zip.closeEntry();
                 total += length;
                 files++;
+                if (length > 0 && (currentCapture || (captureName == null && name.equals("client.log") && freshClientLog))) captured = true;
                 manifest.append(path).append(": collected ").append(length).append(" bytes");
+                if (name.equals("client.log") && (!freshClientLog || captureName != null)) manifest.append(" (previous capture)");
                 if (entry.getValue().size > length) manifest.append(" (tail)");
                 manifest.append('\n');
             }
@@ -156,7 +173,7 @@ final class LogZip {
             if (length < clientLog.length) manifest.append(" (truncated)");
             manifest.append('\n');
             if (length < clientLog.length) failures++;
-        } else if (!freshClientLog || !documents.containsKey("client.log")) {
+        } else if (!captured) {
             manifest.append("client.log: unavailable\n");
             failures++;
         }
@@ -166,7 +183,7 @@ final class LogZip {
         return failures;
     }
 
-    static Result save(ContentResolver resolver, Uri folder, String appText, byte[] clientLog, boolean freshClientLog, Progress progress, Date now) throws IOException {
+    static Result save(ContentResolver resolver, Uri folder, String appText, byte[] clientLog, boolean freshClientLog, String captureName, Progress progress, Date now) throws IOException {
         String name = fileName(now);
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
@@ -179,7 +196,7 @@ final class LogZip {
         try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
             if (out == null) throw new IOException("Could not open the file");
             try (ZipOutputStream zip = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
-                failures = collect(zip, resolver, folder, appText, clientLog, freshClientLog, progress);
+                failures = collect(zip, resolver, folder, appText, clientLog, freshClientLog, captureName, progress);
             }
         } catch (IOException | RuntimeException error) {
             resolver.delete(uri, null, null);

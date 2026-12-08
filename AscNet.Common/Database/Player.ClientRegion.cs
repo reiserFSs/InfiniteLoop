@@ -9,4 +9,5 @@ public partial class Player
     /// Set at LoginRequest from the gate request, read on reconnect, which has no gate request.
     /// </summary>
     [BsonElement("client_region")] public string? ClientRegion { get; set; }
+    [BsonElement("client_is_android")] public bool? ClientIsAndroid { get; set; }
 }

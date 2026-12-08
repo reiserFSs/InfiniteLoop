@@ -21,6 +21,7 @@ namespace AscNet.SDKServer.Controllers
         private const string RateLimitLoopbackEnv = "ASCNET_RATE_LIMIT_LOOPBACK";
         private const int DefaultAuthRateLimitPerMin = 20;
         private static readonly AuthRateLimiter RateLimiter = new();
+        private static readonly AuthRateLimiter AndroidSdkRateLimiter = new();
 
         public static void Register(WebApplication app)
         {
@@ -84,6 +85,11 @@ namespace AscNet.SDKServer.Controllers
                     else
                     {
                         account = Account.FromToken(token);
+                        if (account is null && androidGate && cnGate && AndroidLocalMode
+                            && ctx.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote)
+                            && Account.AndroidSelectedAccount() is { } selected && userId == selected.Uid
+                            && TryAndroidSdkLogin(ctx) && KuroSdkController.IsAndroidSdkAccessTokenValid(selected, token, "cn"))
+                            account = selected;
                     }
 
                     if (account is null && !cnGate)
@@ -98,7 +104,7 @@ namespace AscNet.SDKServer.Controllers
                     LoginGate gate = new()
                     {
                         Code = 0,
-                        Ip = GameServerTcpHost(),
+                        Ip = GameServerTcpHost(androidGate, AndroidLocalMode, Common.Common.config.GameServer.Host),
                         Port = Common.Common.config.GameServer.Port,
                         Token = player.Token
                     };
@@ -265,9 +271,10 @@ namespace AscNet.SDKServer.Controllers
             });
         }
 
-        private static string GameServerTcpHost()
+        private static string GameServerTcpHost(bool androidGate, bool androidLocalMode, string configuredHost)
         {
-            string host = Common.Common.config.GameServer.Host.TrimEnd('/');
+            if (androidGate && androidLocalMode) return "127.0.0.1";
+            string host = configuredHost.TrimEnd('/');
             if (Uri.TryCreate(host, UriKind.Absolute, out Uri? uri) && !string.IsNullOrEmpty(uri.Host))
                 return uri.Host;
 
@@ -323,7 +330,13 @@ namespace AscNet.SDKServer.Controllers
             return false;
         }
 
-        internal static void ResetRateLimiter() => RateLimiter.Reset();
+        internal static void ResetRateLimiter()
+        {
+            RateLimiter.Reset();
+            AndroidSdkRateLimiter.Reset();
+        }
+
+        internal static bool TryAndroidSdkLogin(HttpContext ctx) => AndroidSdkRateLimiter.TryAcquire(ctx, forceLoopback: true);
 
         private sealed class AuthRateLimiter
         {
@@ -336,14 +349,14 @@ namespace AscNet.SDKServer.Controllers
             private long _lastPruneTick = Environment.TickCount64;
             private int _pruning;
 
-            public bool TryAcquire(HttpContext ctx)
+            public bool TryAcquire(HttpContext ctx, bool forceLoopback = false)
             {
                 IPAddress? remoteIp = ctx.Connection.RemoteIpAddress;
                 if (remoteIp is not null && remoteIp.IsIPv4MappedToIPv6)
                     remoteIp = remoteIp.MapToIPv4();
 
                 bool isLoopback = remoteIp is null || IPAddress.IsLoopback(remoteIp);
-                if (isLoopback && !ShouldRateLimitLoopback())
+                if (isLoopback && !forceLoopback && !ShouldRateLimitLoopback())
                     return true;
 
                 int limit = AuthRateLimitPerMinute();

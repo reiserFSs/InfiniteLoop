@@ -263,6 +263,7 @@ namespace AscNet.GameServer.Handlers
                     player.SimulatedBattlefield.BossRankPlatform = request.LoginPlatform;
 
                 session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
+                player.ClientIsAndroid = session.IsAndroidClient;
                 (Character character, Stage stage, Inventory inventory) = LoadPlayerCollections(player.PlayerData.Id, player.GatherRewards);
                 player.NormalizeEquipReferences(character.Equips.Select(equip => equip.Id).ToHashSet());
                 session.Authenticate(player, character, stage, inventory, guildIdentityReady: false);
@@ -382,7 +383,8 @@ namespace AscNet.GameServer.Handlers
                     if (player.NormalizeEquipReferences(character.Equips.Select(equip => equip.Id).ToHashSet()))
                         player.Save();
                     if (!session.IsAuthenticated)
-                        session.IsAndroidClient = ClientRegions.IsAndroid(player.Token);
+                        session.IsAndroidClient = ClientRegions.TryIsAndroid(player.Token, out bool android)
+                            ? android : player.ClientIsAndroid ?? false;
                     session.Authenticate(player, character, stage, inventory);
                 }
                 else

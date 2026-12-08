@@ -20,6 +20,8 @@
     <string name="stop_relay">Stop Relay</string>
     <string name="gm_menu">GM Menu</string>
     <string name="lua_mods">Lua Mods</string>
+    <string name="gate_mod">Game server connection</string>
+    <string name="gate_mod_reapply">Apply MOD settings again before starting the game.</string>
     <string name="apply_mods">Apply Mods</string>
     <string name="building">Building…</string>
     <string name="restoring">Restoring…</string>

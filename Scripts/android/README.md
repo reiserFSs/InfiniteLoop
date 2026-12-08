@@ -27,11 +27,11 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
    pkg install -y curl unzip
    ```
 
-2. Download the release archive and its checksums. Replace `1.0.0` with the version you want:
+2. Download the release archive and its checksums. Replace `1.0.3` with the version you want:
 
    ```sh
    cd ~
-   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.0.0
+   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.0.3
    curl -fLO "$base/Infinite-Loop-Android.zip"
    curl -fLO "$base/SHA256SUMS"
    ```
@@ -79,7 +79,7 @@ bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> <gm:0|1> <lua:0|1
 
 ## Updates
 
-**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.0.0`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
+**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.0.3`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Scripts/android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
 
 **Server.** After the app is updated, **Update server** appears when the installed server is older than the app. It downloads `Infinite-Loop-Android.zip` from the release `android-v<app version>`, checks it against that release's `SHA256SUMS`, and runs `setup.sh install` from it, the same as the manual steps above. The database and custom mods are kept, and the server restarts. Termux needs internet access, and the release must have both files attached.
 

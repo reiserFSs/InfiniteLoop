@@ -83,7 +83,7 @@ namespace AscNet.GameServer.Handlers
             try
             {
                 GrantMailDailyRewards(session);
-                session.SendResponse(BuildPurchaseListResponse(request.UiTypeList, session.player), packet.Id);
+                session.SendResponse(BuildPurchaseListResponse(request.UiTypeList, session.player, session.IsAndroidClient), packet.Id);
             }
             catch (Exception error)
             {
@@ -92,13 +92,16 @@ namespace AscNet.GameServer.Handlers
             }
         }
 
-        private static GetPurchaseListResponse BuildPurchaseListResponse(IEnumerable<int>? uiTypes, Player? player = null)
+        private static GetPurchaseListResponse BuildPurchaseListResponse(IEnumerable<int>? uiTypes, Player? player = null, bool isAndroid = false)
         {
             GetPurchaseListResponse response = new()
             {
                 PurchaseInfoList = Catalog.Value.List(uiTypes, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), player?.ClientRegion),
                 PurchaseComboInfoList = Catalog.Value.ListCombos(uiTypes, DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             };
+            if (isAndroid && player?.ClientRegion is "jp" or "tw" or "kr")
+                response.PurchaseInfoList.RemoveAll(info => Convert.ToInt32((object)info["UiType"]) == 3
+                    && Convert.ToInt32((object)info["Id"]) is 107 or 108);
             ApplyPurchaseState(response.PurchaseInfoList, player);
             ApplyComboState(response.PurchaseComboInfoList, player);
             return response;
@@ -173,7 +176,7 @@ namespace AscNet.GameServer.Handlers
                             // A later mail save must not turn an already committed purchase into a failed purchase.
                             try { GrantMailDailyRewards(session); }
                             catch (Exception error) { session.log.Error($"Daily purchase mail will retry on refresh: {error}"); }
-                            response.NewPurchaseInfoList = BuildPurchaseListResponse(request.UiTypeList, session.player).PurchaseInfoList;
+                            response.NewPurchaseInfoList = BuildPurchaseListResponse(request.UiTypeList, session.player, session.IsAndroidClient).PurchaseInfoList;
                             ApplyPurchaseState([info!], session.player);
                             ReplacePurchaseInfo(response.NewPurchaseInfoList, info!);
                             response.PurchaseInfo = info;

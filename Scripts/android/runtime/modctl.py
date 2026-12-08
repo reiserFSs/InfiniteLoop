@@ -6,10 +6,12 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -132,7 +134,8 @@ def install_bundle_script(package_name: str, bundle_name: str) -> str:
         + f"test -f '{source}'; "
         f"test -f '{target}'; "
         f"test -x '{DETECTOR_EXECUTABLE}'; "
-        f"rm -f '{temporary}' '{rollback}'; "
+        f"if [ -e '{rollback}' ] || [ -L '{rollback}' ]; then echo 'Interrupted MOD install: rollback file requires inspection.' >&2; exit 1; fi; "
+        f"rm -f '{temporary}'; "
         f"cp -f '{source}' '{temporary}'; "
         f"'{DETECTOR_EXECUTABLE}' --verify '{temporary}'; "
         f"cp -p '{target}' '{rollback}'; "
@@ -159,10 +162,12 @@ def stage_bundle_script(package_name: str, bundle_name: str) -> str:
 
 
 def remove_bundle_script(package_name: str, bundle_name: str) -> str:
-    bundle_target(package_name, bundle_name)
+    target = bundle_target(package_name, bundle_name)
+    rollback = target + ".ascnet-rollback"
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     return (
         "set -eu; " + stopped_script(package_name)
+        + f"if [ -e '{rollback}' ] || [ -L '{rollback}' ]; then echo 'Interrupted MOD install: rollback file requires inspection.' >&2; exit 1; fi; "
         + f"'{DETECTOR_EXECUTABLE}' --restore-backup '{root}' '{bundle_name}'"
     )
 
@@ -170,22 +175,127 @@ def remove_bundle_script(package_name: str, bundle_name: str) -> str:
 CLIENT_LOG = "/sdcard/Download/InfiniteLoop/client.log"
 
 
+_AUTH_HEADER = re.compile(r"(?im)(\b(?:authorization|proxy-authorization|cookie|set-cookie)\b[\"']?[ \t]*:[ \t]*)[^\r\n]+")
+_URL_CREDENTIAL = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+:[^\s/@]+@")
+_SECRET_FIELD = re.compile(
+    r"(?i)(\b(?:[A-Za-z0-9_.-]*token[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*password[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*credential[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*secret[A-Za-z0-9_.-]*|(?:verification|verify|sms|otp|one[-_]?time|auth|authorization|phone|email|security|challenge)[-_]?code|otp|pin(?:[-_]?code)?|tk|jwt|geetestCaptchaOutput|session[-_]?id|api[-_]?key|pwd|user[-_]?id|sdkuser[-_]?id|player[-_]?id|cuid|uid|username|login[-_]?name|player[-_]?name|e-?mail|phone|idcard|realname|device[-_]?(?:id|num)|dev[-_]?id|android[-_]?id|kuroDataDeviceId|jyDid|ssDid|did|uuid|guid|oaid|adid|gaid|idfa|imei|imsi|mac|mac[-_]?address|serial)\b[\"']?[ \t]*[:=][ \t]*)(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s&,;#}\]]+)"
+)
+_AUTH_CODE = re.compile(r"(?i)(\bcode\b[\"']?[ \t]*[:=][ \t]*)(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s&,;#}\]]+)")
+_BEARER = re.compile(r"(?i)(\bbearer[ \t]+)[^\r\n]+")
+_BARE_TOKEN = re.compile(r"(?i)(\b(?:[A-Za-z0-9_.-]*token[A-Za-z0-9_.-]*|jwt)\b[ \t]+)[^\r\n]+")
+_COMPOUND_SECRET = re.compile(r"(?i)\b(?:[A-Za-z0-9_.-]*token[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*password[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*credential[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*secret[A-Za-z0-9_.-]*|(?:verification|verify|sms|otp|one[-_]?time|auth|authorization|phone|email|security|challenge)[-_]?code|otp|pin(?:[-_]?code)?|jwt|code)\b[\"']?[ \t]*[:=][ \t]*[\[{]")
+_XML_SECRET = re.compile(r"(?i)<(?:[A-Za-z0-9_.:-]*(?:token|password|credential|secret|jwt|otp|pin)[A-Za-z0-9_.:-]*|(?:[A-Za-z0-9_.-]+:)?(?:code|(?:verification|verify|sms|one[-_]?time|auth|authorization|phone|email|security|challenge)[-_]?code))(?:[ \t][^>]*)?>")
+_LOGCAT_HEADER = re.compile(r"^\s*\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\s+(\d+\s+\d+\s+[VDIWEF]\s+[^:\r\n]+:)")
+_UNICODE_ESCAPE = re.compile(r"\\+u([0-9a-fA-F]{4})")
+_LOG_BOUNDARY = re.compile(r"^\s*(?:\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+[VDIWEF]\s+[^:\r\n]+:|\[\d{2}:\d{2}:\d{2}(?:\.\d+)?\]\[(?:DEBUG|INFO|WARN|ERROR|TRACE|FATAL)\])")
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_DISPLAY_UID = re.compile(r"(?i)(\bUID[ \t]+)\d+\b")
+_ACCOUNT_EVENT = re.compile(r"(?im)(\bAccount(?: added| deleted)?:[ \t]*)[^\r\n]+")
+
+
+def redact_client_log(text: str) -> str:
+    lines = []
+    redact_next = False
+    sensitive_header = None
+    for line in text.splitlines(keepends=True):
+        normalized = re.sub(r"\\+([\"'])", r"\1", line)
+        normalized = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), normalized)
+        header = _LOGCAT_HEADER.match(normalized)
+        if redact_next and _LOG_BOUNDARY.match(normalized) and (not header or header.group(1) != sensitive_header):
+            redact_next = False
+            sensitive_header = None
+        unfinished = re.search(r"[:=][ \t]*[\"']?[ \t]*[\r\n]*$", normalized) and (
+            _SECRET_FIELD.search(normalized.rstrip("\r\n") + "sensitive")
+            or _AUTH_CODE.search(normalized.rstrip("\r\n") + "sensitive_value_123456")
+            or _AUTH_HEADER.search(normalized.rstrip("\r\n") + "sensitive"))
+        key_probe = normalized.rstrip("\r\n \t") + ":sensitive"
+        key_only = any(m.end(1) == len(key_probe) - len("sensitive")
+            for pattern in (_SECRET_FIELD, _AUTH_CODE, _AUTH_HEADER) for m in pattern.finditer(key_probe))
+        unfinished = unfinished or key_only
+        compound = _COMPOUND_SECRET.search(normalized) or _XML_SECRET.search(normalized)
+        sensitive = (_SECRET_FIELD.search(normalized) or _AUTH_CODE.search(normalized)
+            or _AUTH_HEADER.search(normalized) or _BEARER.search(normalized)
+            or _BARE_TOKEN.search(normalized) or _URL_CREDENTIAL.search(normalized)
+            or _DISPLAY_UID.search(normalized) or _ACCOUNT_EVENT.search(normalized)
+            or _EMAIL.search(normalized) or unfinished or compound)
+        if redact_next or unfinished or compound or (normalized != line and sensitive):
+            ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else "\r" if line.endswith("\r") else ""
+            lines.append("[redacted sensitive line]" + ending)
+        else:
+            lines.append(line)
+        if sensitive and header:
+            sensitive_header = header.group(1)
+        redact_next = bool(redact_next or sensitive)
+    text = "".join(lines)
+    text = _AUTH_HEADER.sub(r"\1[redacted]", text)
+    text = _URL_CREDENTIAL.sub(r"\1[redacted]@", text)
+    text = _SECRET_FIELD.sub(r"\1[redacted]", text)
+    text = _AUTH_CODE.sub(r"\1[redacted]", text)
+    text = _BEARER.sub(r"\1[redacted]", text)
+    text = _BARE_TOKEN.sub(r"\1[redacted]", text)
+    text = _DISPLAY_UID.sub(r"\1[redacted]", text)
+    text = _ACCOUNT_EVENT.sub(r"\1[redacted]", text)
+    return _EMAIL.sub("[redacted]", text)
+
+
 def logcat_script(package_name: str) -> str:
+    target_root(package_name)
     package = shlex.quote(package_name)
+    root = shlex.quote(f"/sdcard/Android/data/{package_name}/files")
     return (
-        f"pid=$(pidof {package} | cut -d' ' -f1); "
-        "if [ -n \"$pid\" ]; then logcat -d -v threadtime --pid=\"$pid\" -t 5000; "
-        "else echo 'Game process not found' >&2; exit 1; fi"
+        "safe_tail() { limit=$1; captured=$(tail -c \"$((limit + 1))\" || exit 1; printf '.'); "
+        "[ \"$?\" -eq 0 ] || return 1; captured=${captured%.}; "
+        "if [ \"$(printf '%s' \"$captured\" | wc -c)\" -gt \"$limit\" ]; then "
+        "captured=$(printf '%s' \"$captured\" | tail -c \"$limit\" | awk 'NR == 1 {next} !seen && "
+        "($0 ~ /^[[:space:]]*[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[VDIWEF][[:space:]]+[^:]+:/ "
+        "|| $0 ~ /^[[:space:]]*\\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?\\]\\[(DEBUG|INFO|WARN|ERROR|TRACE|FATAL)\\]/) {seen=1} seen {print}'); fi; "
+        "printf '%s' \"$captured\"; }; "
+        f"root={root}; package={package}; found=0; "
+        "pids=$(for name in \"$package\" \"$package:WebView\" \"$package:KrIndependent\"; do pidof \"$name\" 2>/dev/null; done | tr ' ' '\\n' | awk '/^[0-9]+$/ && !seen[$0]++'); "
+        "if [ -n \"$pids\" ]; then for pid in $pids; do "
+        "captured=$(logcat -d -v threadtime --pid=\"$pid\" -t 20000 | awk -v pid=\"$pid\" '$3 == pid' | safe_tail 2097152); "
+        "if [ -n \"$captured\" ]; then printf '\\n=== logcat pid %s ===\\n%s\\n' \"$pid\" \"$captured\"; found=1; "
+        "else echo 'logcat unavailable or empty' >&2; fi; done; "
+        "else echo 'Game process not found' >&2; fi; "
+        "files=$(ls -1t \"$root/PGR/log/\"*.log \"$root/log/\"*.log 2>/dev/null | "
+        "{ count=0; while IFS= read -r file; do "
+        "case \"$file\" in \"$root/PGR/log/\"*|\"$root/log/\"*) ;; *) continue;; esac; "
+        "[ -f \"$file\" ] && [ ! -L \"$file\" ] || continue; "
+        "data=$(safe_tail 262144 < \"$file\") || { echo 'file unreadable' >&2; continue; }; "
+        "if [ -z \"$data\" ]; then [ ! -s \"$file\" ] || echo 'No complete log record after truncation' >&2; continue; fi; "
+        "count=$((count + 1)); printf '\\n=== %s ===\\n%s\\n' \"$file\" \"$data\"; "
+        "[ \"$count\" -lt 8 ] || break; "
+        "done; }); "
+        "if [ -n \"$files\" ]; then printf '%s\\n' \"$files\"; found=1; fi; "
+        "[ \"$found\" = 1 ] || { echo 'No client logs available' >&2; exit 1; }"
     )
+
+
+def prune_captures(folder: Path, current: Path, now: float | None = None) -> None:
+    cutoff = (time.time() if now is None else now) - 7 * 24 * 60 * 60
+    for entry in folder.glob("client-*.log"):
+        if entry == current or not re.fullmatch(r"client-[0-9a-f]{32}\.log", entry.name):
+            continue
+        try:
+            if not entry.is_symlink() and entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink()
+        except OSError:
+            continue
 
 
 class RishClient:
     def __init__(self, executable: str):
         self.executable = executable
 
-    def run(self, script: str) -> str:
+    def run(self, script: str, redact: bool = False, verify_exit: bool = False) -> str:
         env = os.environ.copy()
         env["RISH_APPLICATION_ID"] = "com.termux"
+        nonce = secrets.token_hex(16) if verify_exit else None
+        if nonce:
+            script = f"sh -c {shlex.quote(script)}; status=$?; printf '\\n__ASCNET_EXIT_{nonce}__:%s\\n' \"$status\""
+        def safe(value: str | bytes | None) -> str:
+            value = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
+            return redact_client_log(value) if redact else value
         try:
             result = subprocess.run(
                 [self.executable, "-c", script],
@@ -196,17 +306,30 @@ class RishClient:
                 timeout=300,
             )
         except subprocess.TimeoutExpired as error:
-            raise RuntimeError(f"rish timed out after {error.timeout}s; stdout: {error.stdout!r}; stderr: {error.stderr!r}") from error
-        if result.stderr:
-            print(result.stderr, file=sys.stderr, end="")
+            raise RuntimeError(f"rish timed out after {error.timeout}s; stdout: {safe(error.stdout)!r}; stderr: {safe(error.stderr)!r}") from None
+        stdout, stderr = result.stdout or "", safe(result.stderr)
+        if stderr:
+            print(stderr, file=sys.stderr, end="")
         if result.returncode != 0:
             details = [f"rish exit {result.returncode}"]
-            if result.stdout.strip():
-                details.append("stdout:\n" + result.stdout.strip())
-            if result.stderr.strip():
-                details.append("stderr:\n" + result.stderr.strip())
+            if stdout.strip():
+                details.append("stdout:\n" + safe(stdout).strip())
+            if stderr.strip():
+                details.append("stderr:\n" + stderr.strip())
             raise RuntimeError("\n".join(details))
-        return "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
+        if nonce:
+            lines = stdout.splitlines()
+            markers = [line for line in lines if line.startswith("__ASCNET_EXIT_")]
+            expected = f"__ASCNET_EXIT_{nonce}__:"
+            if len(markers) != 1 or not lines or lines[-1] != markers[0] or not markers[0].startswith(expected):
+                raise RuntimeError("rish command completion could not be verified")
+            status = markers[0][len(expected):]
+            if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", status) or int(status) > 255:
+                raise RuntimeError("rish command completion status is invalid")
+            if status != "0":
+                raise RuntimeError(f"rish command failed with exit {status}")
+            stdout = "\n".join(lines[:-1])
+        return "\n".join(part for part in (safe(stdout).strip(), stderr.strip()) if part)
 
 
 def main() -> int:
@@ -226,6 +349,7 @@ def main() -> int:
     stage.add_argument("--bundle", required=True)
     logcat = subcommands.add_parser("logcat")
     logcat.add_argument("--package", required=True)
+    logcat.add_argument("--capture-id")
     discover = subcommands.add_parser("discover")
     discover.add_argument("--package", required=True)
     discover.add_argument("--plain", action="store_true")
@@ -238,22 +362,29 @@ def main() -> int:
             return 0
         if args.command == "install":
             script = install_bundle_script(args.package, args.bundle) if args.bundle else install_script(args.package)
-            RishClient(args.rish).run(script)
+            RishClient(args.rish).run(script, verify_exit=True)
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": True}))
             return 0
         if args.command == "remove":
             script = remove_bundle_script(args.package, args.bundle) if args.bundle else remove_script(args.package)
-            RishClient(args.rish).run(script)
+            RishClient(args.rish).run(script, verify_exit=True)
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": False}))
             return 0
         if args.command == "stage":
-            RishClient(args.rish).run(stage_bundle_script(args.package, args.bundle))
+            RishClient(args.rish).run(stage_bundle_script(args.package, args.bundle), verify_exit=True)
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "staged": True}))
             return 0
         if args.command == "logcat":
-            output = RishClient(args.rish).run(logcat_script(args.package))
-            Path(CLIENT_LOG).parent.mkdir(parents=True, exist_ok=True)
-            Path(CLIENT_LOG).write_text(output + "\n", encoding="utf-8")
+            if args.capture_id is not None and not re.fullmatch(r"[0-9a-f]{32}", args.capture_id):
+                raise ValueError("invalid capture id")
+            output = RishClient(args.rish).run(logcat_script(args.package), redact=True, verify_exit=True)
+            if not re.search(r"(?m)^=== (?:logcat pid [0-9]+|/sdcard/Android/data/[^\r\n]+) ===$", output):
+                raise RuntimeError("No client logs available")
+            target = Path(CLIENT_LOG) if args.capture_id is None else Path(CLIENT_LOG).with_name(f"client-{args.capture_id}.log")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(redact_client_log(output) + "\n", encoding="utf-8")
+            if args.capture_id is not None:
+                prune_captures(target.parent, target)
             print(json.dumps({"ok": True, "package": args.package, "lines": output.count("\n") + 1}))
             return 0
         if args.command == "discover":

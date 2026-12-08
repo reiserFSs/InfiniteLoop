@@ -32,10 +32,22 @@ public class LogZipTest {
         assertTrue(LogZip.isLogFile("relay.log"));
         assertTrue(LogZip.isLogFile("install.log.tmp"));
         assertTrue(LogZip.isLogFile("update-progress.txt"));
+        assertTrue(LogZip.isLogFile("relay-only.log"));
+        assertTrue(LogZip.isLogFile("maintenance.log.tmp"));
         assertFalse(LogZip.isLogFile("mod-staging"));
         assertFalse(LogZip.isLogFile("bundle.bin"));
         assertFalse(LogZip.isLogFile("personal.txt"));
         assertFalse(LogZip.isLogFile("another-app.log"));
+    }
+
+    @Test
+    public void onlyTheMatchingSuccessfulCaptureIsSelected() {
+        String current = "client-" + "a".repeat(32) + ".log";
+        String old = "client-" + "b".repeat(32) + ".log";
+        assertTrue(LogZip.isCaptureFile(current, current, true));
+        assertFalse(LogZip.isCaptureFile(old, current, true));
+        assertFalse(LogZip.isCaptureFile(current, current, false));
+        assertFalse(LogZip.isCaptureFile("../client.log", "../client.log", true));
     }
 
     @Test
@@ -69,12 +81,30 @@ public class LogZipTest {
         assertTrue(failures >= 2);
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
             assertEquals("app.txt", zip.getNextEntry().getName());
-            assertEquals(8 << 20, zip.readAllBytes().length);
+            assertEquals(9 << 20, zip.readAllBytes().length);
             assertEquals("collect-errors.txt", zip.getNextEntry().getName());
             String manifest = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(manifest.contains("folder: not selected"));
             assertTrue(manifest.contains("client.log: unavailable"));
         }
+    }
+
+    @Test
+    public void directLogcatIsKeptWhenShizukuCollectionFails() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            LogZip.collect(zip, null, null, "app", "Unity: token=secret\n".getBytes(StandardCharsets.UTF_8), false, null);
+        }
+        Map<String, String> entries = new TreeMap<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
+                entries.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        assertTrue(entries.get("client.log").contains("token=[redacted]"));
+        assertFalse(entries.get("client.log").contains("secret"));
+        assertTrue(entries.get("collect-errors.txt").contains("client.log: collected"));
+        assertFalse(entries.get("collect-errors.txt").contains("client.log: unavailable"));
     }
 
     @Test

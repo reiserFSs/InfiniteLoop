@@ -8,6 +8,8 @@ import os
 import re
 import struct
 import tempfile
+import ipaddress
+from urllib.parse import urlsplit
 from pathlib import Path
 
 
@@ -136,6 +138,8 @@ def apply_diff(original: str, patch: str) -> str:
     cursor = 0
     position = 2
     hunks = 0
+    patch_delta = 0
+    nominal_end = 0
     while position < len(lines):
         match = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", lines[position])
         if not match:
@@ -148,32 +152,39 @@ def apply_diff(original: str, patch: str) -> str:
         )
         source_at = old_line if old_count == 0 else old_line - 1
         output_at = new_line if new_count == 0 else new_line - 1
-        if source_at < cursor or source_at > len(source):
-            raise ValueError("overlapping or out-of-range hunk")
-        output.extend(source[cursor:source_at])
-        cursor = source_at
-        if output_at != len(output):
+        if source_at < nominal_end:
+            raise ValueError("overlapping hunk positions")
+        if output_at != source_at + patch_delta:
             raise ValueError("new hunk position mismatch")
 
         position += 1
-        removed = 0
-        added = 0
+        old_lines = []
+        new_lines = []
         while position < len(lines) and not lines[position].startswith("@@"):
             line = lines[position]
             if not line or line[0] not in " +-":
                 raise ValueError("invalid patch line or multiple-file diff")
             kind, body = line[0], line[1:]
             if kind != "+":
-                if cursor >= len(source) or source[cursor] != body:
-                    raise ValueError(f"diff does not match shipped module at line {cursor + 1}")
-                cursor += 1
-                removed += 1
+                old_lines.append(body)
             if kind != "-":
-                output.append(body)
-                added += 1
+                new_lines.append(body)
             position += 1
-        if removed != old_count or added != new_count:
+        if len(old_lines) != old_count or len(new_lines) != new_count:
             raise ValueError("hunk line counts differ")
+        if old_lines:
+            matches = [i for i in range(cursor, len(source) - len(old_lines) + 1)
+                       if source[i:i + len(old_lines)] == old_lines]
+            if len(matches) != 1:
+                raise ValueError("diff does not match uniquely")
+            actual_at = matches[0]
+        else:
+            raise ValueError("hunk has no original context")
+        output.extend(source[cursor:actual_at])
+        output.extend(new_lines)
+        cursor = actual_at + len(old_lines)
+        nominal_end = source_at + old_count
+        patch_delta += new_count - old_count
         hunks += 1
     if not hunks:
         raise ValueError("diff has no hunks")
@@ -272,7 +283,65 @@ def _write_verified(output: Path, data: bytes, verify) -> None:
             name.unlink(missing_ok=True)
 
 
-def build(source: Path, output: Path, mods: Path, gm: bool = True, lua: bool = False) -> None:
+GATE_REGIONS = ("cn", "tw", "kr", "jp", "en")
+
+
+def gate_origin(value: str) -> str:
+    if not re.fullmatch(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", value):
+        raise ValueError("Invalid gate address")
+    try:
+        parsed = urlsplit(value)
+        if not parsed.hostname or parsed.username is not None or parsed.path or parsed.query or parsed.fragment:
+            raise ValueError("Invalid gate address")
+        if parsed.port is not None and not 1 <= parsed.port <= 65535:
+            raise ValueError("Invalid gate port")
+        if ":" in parsed.hostname:
+            ipaddress.IPv6Address(parsed.hostname)
+    except ValueError as error:
+        raise ValueError("Invalid gate address") from error
+    return value
+
+
+def patch_gate_login(script: str, origin: str, region: str) -> str:
+    if region not in GATE_REGIONS:
+        raise ValueError("Invalid gate region")
+    address = gate_origin(origin) + "/api/Login/Login-" + region + "-android"
+    anchor = "XServerManager.GetLoginUrl()"
+    pattern = r"(?m)^([ \t]*local loginUrl = )XServerManager\.GetLoginUrl\(\)([ \t]*\.\.)"
+    matches = list(re.finditer(pattern, script))
+    if len(matches) != 1:
+        raise ValueError("Login gate target changed")
+    expression = '(CS.UnityEngine.Application.platform == CS.UnityEngine.RuntimePlatform.Android and ' + _lua_string(address) + ' or ' + anchor + ')'
+    return re.sub(pattern, lambda match: match.group(1) + expression + match.group(2), script, count=1)
+
+
+def object_fingerprints(objects) -> dict[int, tuple[str, str]]:
+    result = {}
+    for obj in objects:
+        if obj.path_id in result:
+            raise ValueError("Duplicate bundle object id")
+        result[obj.path_id] = (obj.type.name, hashlib.sha256(obj.get_raw_data()).hexdigest())
+    return result
+
+
+def verify_object_integrity(before, after, changed) -> None:
+    if before.keys() != after.keys():
+        raise ValueError("Bundle object set changed")
+    for key, (kind, digest) in before.items():
+        if kind != after[key][0] or (key not in changed and digest != after[key][1]):
+            raise ValueError("Unexpected bundle object change")
+
+
+def build(source: Path, output: Path, mods: Path, gm: bool = True, lua: bool = False, gate_origin_value: str | None = None, gate_region: str | None = None) -> None:
+    if source.resolve() == output.resolve() or (output.exists() and os.path.samefile(source, output)):
+        raise ValueError("Output must not replace the source bundle")
+    original = source.read_bytes()
+    if (gate_origin_value is None) != (gate_region is None):
+        raise ValueError("Gate address and region are required together")
+    if gate_origin_value is not None:
+        gate_origin(gate_origin_value)
+        if gate_region not in GATE_REGIONS:
+            raise ValueError("Invalid gate region")
     import UnityPy
 
     try:
@@ -280,19 +349,28 @@ def build(source: Path, output: Path, mods: Path, gm: bool = True, lua: bool = F
     except ModuleNotFoundError:
         from pgr_bundles import payload
 
-    original = source.read_bytes()
-    env = UnityPy.load(payload(source))
+    env = UnityPy.load(payload(original))
+    before = object_fingerprints(env.objects)
     assets = {}
+    asset_ids = {}
+    names = {"XLoginManager.lua"}
+    if gm:
+        names.add("XGmTestManager.lua")
     for reader in env.file.objects.values():
         if reader.type.name != "TextAsset":
             continue
         asset = reader.parse_as_object()
-        if asset.m_Name in {"XLoginManager.lua", "XGmTestManager.lua"}:
+        if asset.m_Name in names:
+            if asset.m_Name in assets:
+                raise ValueError("Duplicate target Lua asset")
             assets[asset.m_Name] = asset
-    if assets.keys() != {"XLoginManager.lua", "XGmTestManager.lua"}:
-        raise ValueError("Lua bundle is missing XLoginManager.lua or XGmTestManager.lua")
+            asset_ids[asset.m_Name] = reader.path_id
+    if assets.keys() != names:
+        raise ValueError("Lua bundle is missing a required MOD asset")
 
     login = assets["XLoginManager.lua"].m_Script
+    if gate_origin_value is not None:
+        login = patch_gate_login(login, gate_origin_value, gate_region)
     runtime = build_preload_runtime(mods, gm=gm, lua=lua)
     gm_manager = ""
     if gm:
@@ -309,12 +387,16 @@ def build(source: Path, output: Path, mods: Path, gm: bool = True, lua: bool = F
     serialized = env.file.save()
     rebuilt = _protected_bundle(original, serialized)
     expected = {name: asset.m_Script for name, asset in assets.items()}
+    changed = {asset_ids["XLoginManager.lua"]}
+    if gm:
+        changed.add(asset_ids["XGmTestManager.lua"])
 
     def verify(path: Path) -> None:
         decoded = payload(path)
         if decoded != serialized:
             raise ValueError("rebuilt bundle payload mismatch")
         check = UnityPy.load(decoded)
+        verify_object_integrity(before, object_fingerprints(check.objects), changed)
         found = {}
         for obj in check.objects:
             if obj.type.name == "TextAsset":
@@ -336,8 +418,10 @@ def main() -> None:
     parser.add_argument("--mods", type=Path, default=Path(__file__).parents[1] / "Mods")
     parser.add_argument("--gm", choices=("0", "1"), default="1")
     parser.add_argument("--lua", choices=("0", "1"), default="0")
+    parser.add_argument("--gate-origin")
+    parser.add_argument("--gate-region", choices=GATE_REGIONS)
     args = parser.parse_args()
-    build(args.source, args.output, args.mods, gm=args.gm == "1", lua=args.lua == "1")
+    build(args.source, args.output, args.mods, gm=args.gm == "1", lua=args.lua == "1", gate_origin_value=args.gate_origin, gate_region=args.gate_region)
     print(args.output)
 
 

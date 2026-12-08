@@ -4,6 +4,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -37,6 +38,10 @@ if [[ $head == 1 ]]; then
 fi
 printf '%s\\n' "$url" >> "$FAKE_LOG"
 [[ -f $src ]] || exit 22
+if [[ -n ${FAKE_DOWNLOAD_MARKER:-} && $url == */Infinite-Loop-Android.zip ]]; then
+    : > "$FAKE_DOWNLOAD_MARKER"
+    while [[ ! -e $FAKE_DOWNLOAD_CONTINUE ]]; do sleep .05; done
+fi
 cp "$src" "$out"
 """
 
@@ -58,14 +63,14 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         curl.write_text(FAKE_CURL, encoding="utf-8")
         curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
         flock = self.bin / "flock"
-        flock.write_text('#!/usr/bin/env bash\n[[ -z ${FAKE_LOCK_BUSY:-} ]]\n', encoding="utf-8")
+        flock.write_text('#!/usr/bin/env bash\n[[ ${!#} != 8 || -z ${FAKE_LOCK_BUSY:-} ]]\n', encoding="utf-8")
         flock.chmod(flock.stat().st_mode | stat.S_IEXEC)
 
-    def publish(self, sums_hash=None, with_sums=True, files=("setup.sh", "server-arm64.tar.gz"), newline="\n"):
+    def publish(self, sums_hash=None, with_sums=True, files=("setup.sh", "server-arm64.tar.gz"), newline="\n", setup_extra=""):
         archive = self.release / ARCHIVE
         with zipfile.ZipFile(archive, "w") as bundle:
             if "setup.sh" in files:
-                bundle.writestr("setup.sh", f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{self.marker}"\n')
+                bundle.writestr("setup.sh", f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{self.marker}"\n' + setup_extra)
             if "server-arm64.tar.gz" in files:
                 bundle.writestr("server-arm64.tar.gz", "archive")
         digest = sums_hash or hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -73,13 +78,24 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
             (self.release / "SHA256SUMS").write_bytes(
                 f"{'f' * 64}  Infinite-Loop.apk{newline}{digest.upper()}  {ARCHIVE}{newline}".encode("utf-8"))
 
-    def run_script(self, repo=REPO, tag=TAG, operation="", **extra):
+    def start_script(self, repo=REPO, tag=TAG, operation="", **extra):
         environment = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(self.home),
                            FAKE_RELEASE=str(self.release), FAKE_LOG=str(self.root / "curl.log"),
                            FAKE_REPAIRED=str(self.root / "repaired"), **extra)
         # BASH_FOR_TESTS: on Windows a plain "bash" can be the WSL launcher; point it at Git Bash.
-        return subprocess.run([os.environ.get("BASH_FOR_TESTS", "bash"), "-c", SCRIPT.read_text(encoding="utf-8"), "update-runtime", repo, tag, operation],
-                              capture_output=True, text=True, env=environment, timeout=30)
+        script = SCRIPT.read_text(encoding="utf-8").replace(
+            "/sdcard/Download/InfiniteLoop/update-progress.txt", str(self.root / "progress.txt"))
+        return subprocess.Popen([os.environ.get("BASH_FOR_TESTS", "bash"), "-c", script, "update-runtime", repo, tag, operation],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+
+    def run_script(self, repo=REPO, tag=TAG, operation="", **extra):
+        with self.start_script(repo, tag, operation, **extra) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+            return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
     def urls(self):
         log = self.root / "curl.log"
@@ -110,11 +126,64 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
 
     def test_busy_runtime_does_not_start_a_download(self):
         self.publish()
-        result = self.run_script(FAKE_LOCK_BUSY="1")
+        operation = "e46e96b5-2f0a-4c1a-b2d6-50f73e172414"
+        progress = self.root / "progress.txt"
+        progress.write_text("Downloading 80%", encoding="utf-8")
+        result = self.run_script(operation=operation, FAKE_LOCK_BUSY="1")
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Another runtime operation is active", result.stderr)
         self.assertEqual([], self.urls())
         self.assertFalse(self.marker.exists())
+        self.assertEqual("Downloading 80%", progress.read_text(encoding="utf-8"))
+        phase, _, status = (self.home / ".cache/infinite-loop-updates" / operation).read_text(encoding="utf-8").split()
+        self.assertEqual(("finished", str(result.returncode)), (phase, status))
+
+    @unittest.skipUnless(shutil.which("flock"), "flock unavailable")
+    def test_concurrent_update_waits_and_reuses_the_verified_install(self):
+        flock = self.bin / "flock"
+        flock.write_text('''#!/usr/bin/env bash
+if [[ $1 == -w && ${!#} == 5 && -n ${WAITING_MARKER:-} ]]; then : > "$WAITING_MARKER"; fi
+exec "$REAL_FLOCK" "$@"
+''', encoding="utf-8")
+        real_flock = shutil.which("flock")
+        started = self.root / "downloading"
+        waiting = self.root / "waiting"
+        release = self.root / "continue-download"
+        operation = "e46e96b5-2f0a-4c1a-b2d6-50f73e172414"
+        self.publish(setup_extra='''root="$HOME/.local/share/infinite-loop"
+mkdir -p "$root/releases/test/server"
+printf verified > "$root/releases/test/server/.runtime-verified"
+ln -s releases/test "$root/current"
+''')
+        with self.start_script(REAL_FLOCK=real_flock, FAKE_DOWNLOAD_MARKER=str(started), FAKE_DOWNLOAD_CONTINUE=str(release)) as first:
+            second = None
+            try:
+                deadline = time.monotonic() + 10
+                while first.poll() is None and not started.exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                self.assertTrue(started.exists())
+                second = self.start_script(operation=operation, REAL_FLOCK=real_flock, WAITING_MARKER=str(waiting))
+                deadline = time.monotonic() + 10
+                journal = self.home / ".cache/infinite-loop-updates" / operation
+                while second.poll() is None and not waiting.exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                self.assertTrue(waiting.exists())
+                self.assertIn("running", journal.read_text(encoding="utf-8"))
+                self.assertIsNone(second.poll())
+                self.assertEqual(2, len(self.urls()))
+                release.touch()
+                for process in (first, second):
+                    _, error = process.communicate(timeout=10)
+                    self.assertEqual(0, process.returncode, error)
+                self.assertEqual(2, len(self.urls()))
+                self.assertEqual("0", journal.read_text(encoding="utf-8").split()[-1])
+            finally:
+                release.touch(exist_ok=True)
+                for process in (first, second):
+                    if process is not None:
+                        if process.poll() is None:
+                            process.kill()
+                        process.communicate(timeout=10)
 
     def test_a_windows_made_manifest_with_crlf_line_ends_is_read(self):
         # pack.ps1 writes SHA256SUMS with the platform newline, which is CRLF when the release is built on Windows.

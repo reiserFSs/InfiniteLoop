@@ -95,7 +95,7 @@ internal partial class PayModule
         try { GrantMailDailyRewards(session); }
         catch (Exception error) { session.log.Error($"Daily purchase mail will retry on refresh: {error}"); }
         int uiType = ReadDynamicInt(combo, "UiType");
-        response.NewPurchaseInfoList = BuildPurchaseListResponse([uiType], player).PurchaseInfoList;
+        response.NewPurchaseInfoList = BuildPurchaseListResponse([uiType], player, session.IsAndroidClient).PurchaseInfoList;
         List<dynamic> infos = [combo];
         ApplyComboState(infos, player);
         response.ComboInfo = combo;

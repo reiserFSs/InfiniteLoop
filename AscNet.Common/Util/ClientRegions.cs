@@ -23,6 +23,16 @@ public static class ClientRegions
 
     public static string? Recall(string playerToken) => byPlayerToken.TryGetValue(playerToken, out var profile) ? profile.Region : null;
     public static bool IsAndroid(string playerToken) => byPlayerToken.TryGetValue(playerToken, out var profile) && profile.IsAndroid;
+    public static bool TryIsAndroid(string playerToken, out bool isAndroid)
+    {
+        if (byPlayerToken.TryGetValue(playerToken, out var profile))
+        {
+            isAndroid = profile.IsAndroid;
+            return true;
+        }
+        isAndroid = false;
+        return false;
+    }
     public static bool IsAndroidGatePath(string? path) => AndroidRegionFromGate(path) is not null;
     public static string? AndroidRegionFromPackage(string? package) => RegionOfPackage(package);
 

@@ -112,6 +112,16 @@ internal static partial class Program
         long afterFirst = Balance(2025001);
         AssertEqual(40001013, ClaimFirst().Code, "claimed once");
         AssertEqual(afterFirst, Balance(2025001), "repeat grants nothing");
+        long beforeAndroidRecharge = Balance(Inventory.HongKa);
+        long paidBeforeAndroidRecharge = player.TotalPayMoney;
+        harness.Session.IsAndroidClient = true;
+        PayInitiatedResponse androidRecharge = Recharge("PayWin28");
+        AssertEqual(0, androidRecharge.Code, "Android recharge succeeds");
+        AssertEqual(true, androidRecharge.LocalCompleted, "Android recharge completed");
+        AssertEqual(28, androidRecharge.RewardList.Single().Count, "Android recharge reports reward");
+        AssertEqual(beforeAndroidRecharge + 28, Balance(Inventory.HongKa), "Android recharge credits inventory");
+        AssertEqual(paidBeforeAndroidRecharge + 499, player.TotalPayMoney, "Android recharge updates paid total");
+        harness.Session.IsAndroidClient = false;
 
         // ---- PayCheckResult over the pending-recharge state ----
         PayCheckResultResponse Check(string? order) => Call<PayCheckResultRequest, PayCheckResultResponse>(new() { GameOrder = order });
@@ -120,6 +130,7 @@ internal static partial class Program
         player.PendingRecharge = new() { Key = "PayWin5", Count = 5, Order = orderId };
         long cards = Balance(Inventory.HongKa), paid = player.TotalPayMoney;
         AssertEqual(40001006, Check(orderId + "x").Code, "foreign order");
+        harness.Session.IsAndroidClient = true;
         PayCheckResultResponse checkedOrder = Check(orderId);
         AssertEqual(0, checkedOrder.Code, "pending order finalized");
         AssertEqual(true, checkedOrder.LocalCompleted, "reports completion");
@@ -127,6 +138,7 @@ internal static partial class Program
         AssertEqual(paid + 99, player.TotalPayMoney, "adds $0.99");
         AssertEqual(0, Check(orderId).Code, "retry after completion");
         AssertEqual(cards + 5, Balance(Inventory.HongKa), "retry grants nothing");
+        harness.Session.IsAndroidClient = false;
 
         // ---- Makeup Sign-in Card ----
         static long DayOf(int y, int m, int d) => (new DateTime(y, m, d, 0, 0, 0, DateTimeKind.Utc) - DateTime.UnixEpoch).Days;

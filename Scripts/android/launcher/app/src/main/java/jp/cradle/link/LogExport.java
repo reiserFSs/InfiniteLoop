@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 final class LogExport {
-    static final int MAX_BYTES = 1 << 20;
+    static final int MAX_BYTES = 4 << 20;
 
     /** Heading, then the file names to look for; when several exist the most recently modified one is used. */
     private static final String[][] SOURCES = {
@@ -148,6 +148,7 @@ final class LogExport {
     }
 
     private static boolean hasAny(Map<String, Document> documents) {
+        for (String name : documents.keySet()) if (name.matches("client-[0-9a-f]{32}\\.log")) return true;
         for (String[] source : SOURCES) {
             for (int index = 1; index < source.length; index++) if (documents.containsKey(source[index])) return true;
         }
@@ -192,6 +193,26 @@ final class LogExport {
         return result;
     }
 
+    static byte[] tailCompleteLines(InputStream in, int max) throws java.io.IOException {
+        if (max <= 0) return new byte[0];
+        byte[] data = tail(in, max + 1);
+        if (data.length <= max) return data;
+        int start = 0;
+        while (start < data.length && data[start] != '\n' && data[start] != '\r') start++;
+        if (start >= data.length) return new byte[0];
+        if (data[start++] == '\r' && start < data.length && data[start] == '\n') start++;
+        while (start < data.length) {
+            int end = start;
+            while (end < data.length && data[end] != '\n' && data[end] != '\r') end++;
+            if (LogRedaction.isRecordBoundary(new String(data, start, end - start, StandardCharsets.UTF_8)))
+                return java.util.Arrays.copyOfRange(data, start, data.length);
+            if (end >= data.length) break;
+            start = end + 1;
+            if (data[end] == '\r' && start < data.length && data[start] == '\n') start++;
+        }
+        return new byte[0];
+    }
+
     private static void write(ByteArrayOutputStream out, String text) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         out.write(bytes, 0, bytes.length);
@@ -213,15 +234,15 @@ final class LogExport {
             try (FileInputStream in = descriptor.createInputStream()) {
                 try {
                     long size = in.getChannel().size();
-                    in.getChannel().position(Math.max(0, size - max));
+                    in.getChannel().position(Math.max(0, size - (long) max - 1));
                 } catch (java.io.IOException ignored) { }
-                return tail(in, max);
+                return tailCompleteLines(in, max);
             }
         } catch (UnsupportedOperationException error) {
         }
         try (InputStream in = resolver.openInputStream(uri)) {
             if (in == null) throw new java.io.IOException("Could not open the log");
-            return tail(in, max);
+            return tailCompleteLines(in, max);
         }
     }
 

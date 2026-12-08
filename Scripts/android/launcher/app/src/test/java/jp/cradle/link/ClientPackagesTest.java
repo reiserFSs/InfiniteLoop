@@ -17,7 +17,9 @@ public final class ClientPackagesTest {
         assertEquals("JP", ClientPackages.region("com.herogame.gplay.punishing.grayraven.jp"));
         assertEquals("JP", ClientPackages.region("com.kurogame.punishing.grayraven.jp"));
         assertEquals("TW", ClientPackages.region("com.kurogame.gplay.punishing.grayraven.tw"));
+        assertEquals("TW", ClientPackages.region("com.herogame.gplay.punishing.grayraven.tw"));
         assertEquals("KR", ClientPackages.region("com.kurogame.gplay.punishing.grayraven.kr"));
+        assertEquals("KR", ClientPackages.region("com.herogame.gplay.punishing.grayraven.kr"));
         assertEquals("CN", ClientPackages.region("com.kurogame.haru.kuro"));
         assertEquals("CN", ClientPackages.region("com.kurogame.haru.hero"));
     }

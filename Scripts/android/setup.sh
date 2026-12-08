@@ -243,7 +243,7 @@ runtime_control() {
     mkdir -p "$base"
     exec 9>"$base/run.lock"
     flock -n 9 || die 'Already running.'
-    rm -f -- "$control/stop" "$control/runtime-state" "$control/account-recovered"
+    rm -f -- "$control/runtime-state" "$control/account-recovered"
     verify_runtime "$app"
 }
 
@@ -257,6 +257,17 @@ publish_runtime() {
 start_database() {
     local mongod=$app/mongo/usr/bin/mongod
     local passfile=$control/db-password
+    if [[ -s $passfile ]]; then
+        local credential_bytes
+        credential_bytes=$(od -An -v -tx1 "$passfile" | tr -d ' \n') || die 'Could not read the MongoDB credential.'
+        if [[ ! $credential_bytes =~ ^(3[0-9]|6[1-6]){64}(0a)*$ ]]; then
+            local invalid_credential marker=$control/db-initialized
+            rm -f -- "$marker"
+            invalid_credential=$(mktemp "$control/.db-password-invalid.XXXXXXXX")
+            mv -T -- "$passfile" "$invalid_credential"
+            chmod 600 "$invalid_credential"
+        fi
+    fi
     mkdir -p "$base/db"
     phase 'Starting MongoDB' running
     if [[ ! -s $control/db-initialized || ! -s $passfile ]]; then
@@ -337,8 +348,16 @@ MONGO_BOOTSTRAP
             process_alive "$db_pid" || service_exited MongoDB "$db_pid"
             die "MongoDB authentication setup failed. See $logs/mongodb.log."
         fi
-        kill -TERM "$db_pid"
-        wait_until_stopped "$db_pid" 30 || die 'MongoDB authentication setup did not stop cleanly.'
+        kill -TERM "$db_pid" 2>/dev/null || true
+        local stop_deadline=$((SECONDS + 30))
+        while process_alive "$db_pid"; do
+            (( SECONDS < stop_deadline )) || die 'MongoDB authentication setup did not stop cleanly.'
+            sleep .2
+        done
+        if ! wait "$db_pid"; then
+            db_pid=
+            die 'MongoDB authentication setup did not stop cleanly.'
+        fi
         db_pid=
         rm -f -- "$socket"
         printf "ready\n" > "$control/db-initialized"
@@ -356,7 +375,7 @@ MONGO_BOOTSTRAP
 }
 
 relay_start() {
-    CRADLE_PUBLIC_SERVER=$1 "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
+    CRADLE_PUBLIC_SERVER=$1 CRADLE_RELAY_MODE=$2 "$app/.venv/bin/mitmdump" --quiet --mode regular --listen-host 127.0.0.1 --listen-port 18084 \
         --ignore-hosts '.*' --scripts "$app/relay.py" 3>&- 8>&- 9>&- > "$logs/relay.log" 2>&1 &
     relay_pid=$!
     for _ in {1..20}; do
@@ -365,6 +384,7 @@ relay_start() {
         sleep 1
     done
     listening 18084 || die "Relay did not start. See $logs/relay.log."
+    process_alive "$relay_pid" || service_exited Relay "$relay_pid"
     phase 'Relay online'
 }
 
@@ -397,6 +417,7 @@ supervise_services() {
 
 guest_start() {
     runtime_control
+    [[ ! -e $control/stop ]] || return 0
     for port in 27017 8080 2335 18084; do
         if listening "$port"; then die "Port $port is already in use."; fi
     done
@@ -422,7 +443,7 @@ guest_start() {
         die 'Could not check for pending account deletions.'
     fi
     phase 'Starting relay' running
-    relay_start ""
+    relay_start "" local
     export ASCNET_GATE_FALLBACK_USERNAME='player' ASCNET_ANDROID_LOCAL_MODE=1 ASCNET_PUBLIC_HTTP_ORIGIN=http://127.0.0.1:8080
     enable_client_debug "$app/Configs/config.json"
     cd "$app"
@@ -452,10 +473,11 @@ guest_start() {
 }
 
 guest_relay_only() (
-    local target=$1
+    local target=${1%/}
+    [[ -n $target ]] || die 'Invalid public server address.'
     runtime_control
-    if [[ -n $target ]]; then
-        "$app/.venv/bin/python" - "$target" <<'URL_CHECK'
+    [[ ! -e $control/stop ]] || return 0
+    "$app/.venv/bin/python" - "$target" <<'URL_CHECK'
 import re
 import sys
 from ipaddress import IPv6Address
@@ -473,10 +495,9 @@ try:
 except (AssertionError, ValueError):
     raise SystemExit("Invalid public server address")
 URL_CHECK
-    fi
     listening 18084 && die 'Port 18084 is already in use.'
     supervise_services
-    relay_start "$target"
+    relay_start "$target" remote
     publish_runtime remote "$target"
     while [[ ! -e $control/stop ]]; do
         process_alive "$relay_pid" || service_exited Relay "$relay_pid"
@@ -547,6 +568,13 @@ bind_system() {
         system_bind+=(--bind "$directory/$name:/$name")
     done
 }
+mod_operation_lock() {
+    local mod_lock=$1
+    command -v flock >/dev/null || die 'MOD operation lock is unavailable.'
+    mkdir -p -- "${mod_lock%/*}"
+    if [[ ! /proc/$$/fd/6 -ef $mod_lock ]]; then exec 6>"$mod_lock"; fi
+    flock -n 6 || die 'Another MOD operation is active.'
+}
 case ${1:-} in
     install|start|relay-only|maintenance)
         command -v flock >/dev/null || pkg install -y util-linux
@@ -556,6 +584,12 @@ case ${1:-} in
             exec 8>"$lock"
         fi
         flock -w 10 8 || die 'Another runtime operation is active.'
+        ;;
+esac
+
+case ${1:-} in
+    mod-probe|mod-install|mod-remove|mod-apply)
+        mod_operation_lock "$HOME/.cache/infinite-loop-mod.lock"
         ;;
 esac
 
@@ -596,7 +630,7 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             : > "$work_log"
             publish() { cp -f -- "$work_log" "$share/$1" 2>/dev/null || true; }
             rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
-            ( while sleep 15; do publish "$log_name.log.tmp"; done ) 7>&- 8>&- >/dev/null 2>&1 </dev/null &
+            ( while sleep 15; do publish "$log_name.log.tmp"; done ) 6>&- 7>&- 8>&- >/dev/null 2>&1 </dev/null &
             syncer=$!
             # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
             # (tee) as the one that failed, whichever side of the pipe really did.
@@ -619,7 +653,15 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
 fi
 
 apply_mods() {
-    local package=$1 gm=$2 lua=$3 bundle detect_output
+    local package=$1 gm=$2 lua=$3 gate_mode=${4:-off} gate_origin=${5:-} bundle detect_output gate_region=
+    gate_origin=${gate_origin%/}
+    case "$package" in
+        com.kurogame.haru.hero) gate_region=cn ;;
+        com.herogame.gplay.punishing.grayraven.tw) gate_region=tw ;;
+        com.herogame.gplay.punishing.grayraven.kr) gate_region=kr ;;
+        com.herogame.gplay.punishing.grayraven.jp) gate_region=jp ;;
+        com.kurogame.gplay.punishing.grayraven.en) gate_region=en ;;
+    esac
     mkdir -p /sdcard/Download/InfiniteLoop/mod-staging/{source,bundles}
     phase 'Detecting client Lua bundle' running
     if ! detect_output=$(python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
@@ -628,14 +670,33 @@ apply_mods() {
         return 1
     fi
     bundle=$detect_output
-    if [[ $gm == 0 && $lua == 0 ]]; then
+    if [[ $gate_mode != off ]]; then
+        [[ -n $gate_region ]] || die 'Unsupported client package.'
+        [[ $gate_mode == local && $gate_origin == http://127.0.0.1:8080 || $gate_mode == remote ]] || die 'Invalid gate mode.'
+        python3 - "$gate_origin" <<'GATE_URL_CHECK'
+import re
+import sys
+from urllib.parse import urlsplit
+from ipaddress import IPv6Address
+
+try:
+    target = sys.argv[1]
+    parsed = urlsplit(target)
+    assert parsed.scheme in ("http", "https") and parsed.netloc and not parsed.path
+    assert not parsed.query and not parsed.fragment and parsed.username is None
+    assert re.fullmatch(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", target)
+    assert parsed.port is None or 1 <= parsed.port <= 65535
+    if ":" in parsed.hostname:
+        IPv6Address(parsed.hostname)
+except (AssertionError, ValueError):
+    raise SystemExit("Invalid gate address")
+GATE_URL_CHECK
+    fi
+    if [[ $gm == 0 && $lua == 0 && $gate_mode == off ]]; then
         python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
             remove --package "$package" --bundle "$bundle"
         return
     fi
-    for port in 27017 8080 2335 18084; do
-        listening "$port" || die 'Start Infinite Loop Server and VPN before applying MODs.'
-    done
     phase 'Staging original Lua bundle' running
     python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
         stage --package "$package" --bundle "$bundle"
@@ -650,14 +711,16 @@ apply_mods() {
         --bind "$active/builder:/mnt/mod-builder" \
         --bind "$termux_dir/Mods:/mnt/mods" "${managed[@]}" \
         --bind "/sdcard/Download/InfiniteLoop/mod-staging:/mnt/mod-staging" \
-        -- env INFINITE_LOOP_APP="$guest_app" ASCNET_MOD_GM="$gm" ASCNET_MOD_LUA="$lua" ASCNET_MOD_BUNDLE="$bundle" /bin/bash -lc '
+        -- env INFINITE_LOOP_APP="$guest_app" ASCNET_MOD_GM="$gm" ASCNET_MOD_LUA="$lua" ASCNET_MOD_BUNDLE="$bundle" ASCNET_GATE_REGION="$gate_region" ASCNET_GATE_MODE="$gate_mode" ASCNET_GATE_ORIGIN="$gate_origin" /bin/bash -lc '
             python=$INFINITE_LOOP_APP/.venv/bin/python
             [[ -x $python ]] || { echo "Start the server once before applying MODs." >&2; exit 1; }
             "$python" -c "import UnityPy, Crypto"
+            options=()
+            [[ $ASCNET_GATE_MODE == off ]] || options+=(--gate-origin "$ASCNET_GATE_ORIGIN" --gate-region "$ASCNET_GATE_REGION")
             "$python" /mnt/mod-builder/pgr_gm_bundle.py \
                 "/mnt/mod-staging/source/$ASCNET_MOD_BUNDLE" \
                 "/mnt/mod-staging/bundles/$ASCNET_MOD_BUNDLE" \
-                --mods /mnt/mods --gm "$ASCNET_MOD_GM" --lua "$ASCNET_MOD_LUA"
+                --mods /mnt/mods --gm "$ASCNET_MOD_GM" --lua "$ASCNET_MOD_LUA" "${options[@]}"
         '
     phase 'Installing selected MODs' running
     python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
@@ -776,6 +839,7 @@ case ${1:-} in
         command -v proot-distro >/dev/null || die 'Run install first.'
         [[ $# == 1 || ( $1 == relay-only && $# == 2 ) ]] || die 'Invalid runtime arguments.'
         mkdir -p "$control" /sdcard/Download/InfiniteLoop
+        rm -f -- "$control/stop"
         runtime_command=$1
         shift
         proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" --bind "$control:/mnt/infinite-loop-control" \
@@ -842,10 +906,12 @@ case ${1:-} in
             probe --package "$2"
         ;;
     client-log)
-        [[ $# == 2 ]] || die 'Usage: bash setup.sh client-log <package>'
+        [[ $# == 2 || $# == 3 ]] || die 'Usage: bash setup.sh client-log <package> [capture-id]'
         mkdir -p /sdcard/Download/InfiniteLoop
+        capture_args=()
+        [[ $# == 2 ]] || capture_args=(--capture-id "$3")
         python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" \
-            logcat --package "$2"
+            logcat --package "$2" "${capture_args[@]}"
         ;;
     mod-install|mod-remove)
         [[ $# == 2 || $# == 3 ]] || die "Usage: bash setup.sh ${1} <package> [bundle-name]"
@@ -857,9 +923,9 @@ case ${1:-} in
             "$action" --package "$2" "${bundle_args[@]}"
         ;;
     mod-apply)
-        [[ $# == 4 && $3 =~ ^[01]$ && $4 =~ ^[01]$ ]] \
+        [[ ( $# == 4 || $# == 6 ) && $3 =~ ^[01]$ && $4 =~ ^[01]$ && ( $# == 4 || $5 == local || $5 == remote ) ]] \
             || die 'Usage: bash setup.sh mod-apply <package> <gm:0|1> <lua:0|1>'
-        apply_mods "$2" "$3" "$4"
+        apply_mods "$2" "$3" "$4" "${5:-off}" "${6:-}"
         ;;
     shizuku-status)
         # "running": rish reaches Shizuku. "stopped": Shizuku says its server is not running.

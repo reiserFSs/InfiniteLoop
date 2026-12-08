@@ -25,8 +25,11 @@ final class ClientPackages {
         "com.herogame.gplay.punishing.grayraven.jp",
         "com.kurogame.punishing.grayraven.jp",
         "com.kurogame.punishing.grayraven.tw",
+        "com.herogame.gplay.punishing.grayraven.tw",
         "com.kurogame.punishing.grayraven.kr",
+        "com.herogame.gplay.punishing.grayraven.kr",
         "com.kurogame.haru.kuro",
+        "com.kurogame.haru.hero",
     };
 
     private ClientPackages() { }

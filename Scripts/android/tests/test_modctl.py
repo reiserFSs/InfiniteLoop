@@ -1,18 +1,23 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "runtime"))
 
+import modctl
 from modctl import (
     RishClient,
     bundle_target,
     install_bundle_script,
     install_script,
     logcat_script,
+    prune_captures,
+    redact_client_log,
     probe_script,
     remove_bundle_script,
     remove_script,
@@ -26,10 +31,250 @@ from modctl import (
 class ModControlTests(unittest.TestCase):
     def test_logcat_follows_the_game_process_or_filters_by_package(self):
         script = logcat_script("com.kurogame.punishing.grayraven.en")
-        self.assertIn('pidof com.kurogame.punishing.grayraven.en', script)
+        self.assertIn('package=com.kurogame.punishing.grayraven.en', script)
+        self.assertIn('$package:WebView', script)
+        self.assertIn('$package:KrIndependent', script)
         self.assertIn('--pid="$pid"', script)
         self.assertIn("Game process not found", script)
         self.assertIn('logcat -d', script)
+
+    def test_client_logs_survive_a_stopped_process(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            logs = root / "files" / "PGR" / "log"
+            logs.mkdir(parents=True)
+            (logs / "client.log").write_text("login failure\n", encoding="utf-8")
+            script = logcat_script(package).replace(
+                f"/sdcard/Android/data/{package}/files", str(root / "files"))
+            result = subprocess.run(["bash", "-c", "pidof() { return 1; }; " + script], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("login failure", result.stdout)
+            self.assertIn("Game process not found", result.stderr)
+
+    def test_client_log_rejects_an_unknown_package(self):
+        with self.assertRaises(ValueError):
+            logcat_script("example.invalid")
+
+    def test_empty_logcat_does_not_report_success(self):
+        script = logcat_script("com.kurogame.punishing.grayraven.en")
+        functions = "pidof() { echo 42; }; logcat() { echo '--------- beginning of main'; }; "
+        result = subprocess.run(["bash", "-c", functions + script], capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("No client logs available", result.stderr)
+
+    def test_empty_game_log_does_not_report_success(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "files"
+            logs = root / "PGR" / "log"
+            logs.mkdir(parents=True)
+            (logs / "empty.log").touch()
+            script = logcat_script(package).replace(f"/sdcard/Android/data/{package}/files", str(root))
+            result = subprocess.run(["bash", "-c", "pidof() { return 1; }; " + script], capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("No client logs available", result.stderr)
+
+    def test_sdk_processes_and_recent_files_are_collected(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "files"
+            logs = root / "PGR" / "log"
+            logs.mkdir(parents=True)
+            for i in range(10):
+                path = logs / f"file {i}.log"
+                path.write_text(f"file-{i}\n", encoding="utf-8")
+                os.utime(path, (1000 + i, 1000 + i))
+            script = logcat_script(package).replace(f"/sdcard/Android/data/{package}/files", str(root))
+            functions = "pidof() { case \"$1\" in *:WebView) echo 42;; *:KrIndependent) echo 43;; *) return 1;; esac; }; logcat() { case \"$*\" in *--pid=42*) echo '12-04 12:00:00.000 42 7 I SDK: web';; *--pid=43*) echo '12-04 12:00:00.000 43 7 I SDK: independent';; esac; }; "
+            result = subprocess.run(["bash", "-c", functions + script], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("SDK: web", result.stdout)
+            self.assertIn("SDK: independent", result.stdout)
+            self.assertIn("file-9", result.stdout)
+            self.assertIn("file-2", result.stdout)
+            self.assertNotIn("file-1\n", result.stdout)
+            self.assertNotIn("file-0\n", result.stdout)
+
+    def test_truncated_game_log_drops_partial_first_line(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "files"
+            logs = root / "log"
+            logs.mkdir(parents=True)
+            (logs / "client.log").write_text("token=" + "x" * 270000 + "\ncontinuation-secret\nmore-secret\n12-07 03:22:00.000 7 7 I Unity: safe line\n", encoding="utf-8")
+            script = logcat_script(package).replace(f"/sdcard/Android/data/{package}/files", str(root))
+            result = subprocess.run(["bash", "-c", "pidof() { return 1; }; " + script], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertNotIn("x" * 100, result.stdout)
+            self.assertNotIn("continuation-secret", result.stdout)
+            self.assertNotIn("more-secret", result.stdout)
+            self.assertIn("safe line", result.stdout)
+
+    def test_truncated_game_log_without_record_boundary_is_not_exported(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "files"
+            logs = root / "log"
+            logs.mkdir(parents=True)
+            (logs / "client.log").write_text("token=" + "x" * 270000 + "\ncontinuation-secret\n", encoding="utf-8")
+            script = logcat_script(package).replace(f"/sdcard/Android/data/{package}/files", str(root))
+            result = subprocess.run(["bash", "-c", "pidof() { return 1; }; " + script], capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertNotIn("continuation-secret", result.stdout)
+            self.assertIn("No complete log record after truncation", result.stderr)
+
+    def test_logcat_keeps_requested_process_and_redacts_shared_output(self):
+        script = logcat_script("com.kurogame.punishing.grayraven.en")
+        functions = "pidof() { echo 42; }; logcat() { printf '%s\\n' '12-04 12:00:00.000 42 7 I Unity: token=secretvalue' '12-04 12:00:00.000 43 7 I other: noise'; }; "
+        result = subprocess.run(["bash", "-c", functions + script], capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        safe = redact_client_log(result.stdout)
+        self.assertIn("token=[redacted]", safe)
+        self.assertNotIn("secretvalue", safe)
+        self.assertNotIn("noise", safe)
+
+    def test_redact_client_log_masks_sdk_credentials_before_shared_storage(self):
+        raw = 'Authorization: Bearer secret\n12-07 03:22:00.000 7 7 I Unity: {"autoToken":"abc", "client_secret":"def", "cuid":"123", "code":"oauth1234567890abcdef"} https://alice:pw@example.org/?token=xyz&region=tw code=123456 status=71001'
+        safe = redact_client_log(raw)
+        for secret in ("secret\n", "abc", "def", "123", "alice", "pw@", "xyz", "oauth1234567890abcdef", "code=123456"):
+            self.assertNotIn(secret, safe)
+        self.assertIn("region=tw", safe)
+        self.assertIn("status=71001", safe)
+
+    def test_escaped_nested_and_device_identifiers_are_masked(self):
+        boundary = '12-07 03:22:00.000 7 7 I Unity: '
+        raw = boundary + r'{"message":"{\"token\":\"nested-secret\"}"}' + '\n' + boundary + r'{"password":"first\"second-secret"}' + '\n' + boundary + 'krToken=third-secret deviceNum=device-secret androidId=id-secret devId=dev-secret jyDid=jy-secret kuroDataDeviceId=kuro-secret code=12345678901234567890 code=abc123\n' + boundary + 'token=\nnext-line-secret\n'
+        safe = redact_client_log(raw)
+        for secret in ("nested-secret", "first", "second-secret", "third-secret", "device-secret", "id-secret", "dev-secret", "jy-secret", "kuro-secret", "12345678901234567890", "abc123", "next-line-secret"):
+            self.assertNotIn(secret, safe)
+
+    def test_multiline_and_unknown_token_notations_do_not_leak(self):
+        boundary = '12-07 03:22:00.000 7 7 I Unity: '
+        cases = [
+            '{"token"\n : "part-one"\npart-two\npart-three\n',
+            'token=\npart-one\npart-two\npart-three\n',
+            'm_accessToken=part-one\n part-two\n part-three\n',
+            'customAuthToken=part-one\npart-two\npart-three\n',
+            'oauth_token_secret=part-one\npart-two\npart-three\n',
+            'Authorization: Bearer\n part-one\n part-two\npart-three\n',
+            '"token": {\n  "value": "part-one"\n  "extra": "part-two"\n}\n',
+            '<customToken>part-one\npart-two\npart-three</customToken>\n',
+            'token part-one\npart-two\npart-three\n',
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                safe = redact_client_log(boundary + case + boundary.replace('Unity:', 'Other:') + 'resumed status=71001\n')
+                for secret in ('part-one', 'part-two', 'part-three'):
+                    self.assertNotIn(secret, safe)
+                self.assertIn('resumed status=71001', safe)
+
+    def test_unicode_keys_and_prefixed_multiline_secrets_are_masked(self):
+        header = '12-07 03:22:00.000 7 7 I Unity: '
+        raw = header + r'{"\u0074oken":"unicode-secret"}' + '\n'
+        raw += header.replace('00.000', '00.001') + 'continuation-secret\n' + header.replace('00.000', '00.002') + 'another-secret\n'
+        raw += header.replace('Unity:', 'Other:') + 'normal status=71001\n'
+        safe = redact_client_log(raw)
+        for value in ('unicode-secret', 'continuation-secret', 'another-secret'):
+            self.assertNotIn(value, safe)
+        self.assertIn('normal status=71001', safe)
+        self.assertIn('ordinary log', redact_client_log(header + 'ordinary log\n'))
+
+    def test_cr_only_sensitive_continuation_is_masked(self):
+        safe = redact_client_log('token=\rfirst-secret\rsecond-secret\rthird-secret\r')
+        for secret in ('first-secret', 'second-secret', 'third-secret'):
+            self.assertNotIn(secret, safe)
+
+    def test_otp_codes_are_masked_while_status_is_retained(self):
+        raw = 'verificationCode=123456 smsCode=234567 verify_code=345678 otp=456789 oneTimeCode=567890 phoneCode=678901 status=71001'
+        safe = redact_client_log(raw)
+        for secret in ('123456', '234567', '345678', '456789', '567890', '678901'):
+            self.assertNotIn(secret, safe)
+        self.assertIn('status=71001', safe)
+        self.assertIn('<httpStatusCode>71001</httpStatusCode>', redact_client_log('<httpStatusCode>71001</httpStatusCode>'))
+        self.assertNotIn('123456', redact_client_log('<verificationCode>123456</verificationCode>'))
+
+    def test_expired_capture_cleanup_preserves_recent_current_and_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            now = 2_000_000.0
+            old = root / ('client-' + 'a' * 32 + '.log')
+            recent = root / ('client-' + 'b' * 32 + '.log')
+            current = root / ('client-' + 'c' * 32 + '.log')
+            unrelated = root / 'client.log'
+            target = root / 'target'
+            link = root / ('client-' + 'd' * 32 + '.log')
+            for path in (old, recent, current, unrelated, target):
+                path.write_text('fixture', encoding='utf-8')
+            link.symlink_to(target)
+            for path in (old, current, unrelated, target):
+                os.utime(path, (now - 8 * 86400, now - 8 * 86400))
+            os.utime(recent, (now - 86400, now - 86400))
+            prune_captures(root, current, now)
+            self.assertFalse(old.exists())
+            for path in (recent, current, unrelated, target, link):
+                self.assertTrue(path.exists())
+
+    def test_old_capture_cannot_overwrite_a_new_capture(self):
+        package = "com.kurogame.punishing.grayraven.en"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rish = root / "rish"
+            rish.write_text('#!/bin/sh\nif [ "$VALUE" = old ]; then touch "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.02; done; fi\nprintf "=== logcat pid 42 ===\\n%s\\n" "$VALUE"\nprintf "%s:0\\n" "$(printf "%s" "$2" | grep -o "__ASCNET_EXIT_[0-9a-f]*__" | tail -1)"\n', encoding="utf-8")
+            rish.chmod(0o700)
+            source = Path(__file__).parents[1] / "runtime" / "modctl.py"
+            old_id, new_id = "a" * 32, "b" * 32
+            env = os.environ.copy()
+            env["VALUE"] = "old"
+            env["STARTED"] = str(root / "started")
+            env["RELEASE"] = str(root / "release")
+            runner = root / "run.py"
+            runner.write_text("import modctl,sys\nmodctl.CLIENT_LOG=sys.argv.pop(1)\nsys.argv[0]=modctl.__file__\nraise SystemExit(modctl.main())\n", encoding="utf-8")
+            env["PYTHONPATH"] = str(source.parent)
+            command = [sys.executable, str(runner), str(root / "client.log"), "--rish", str(rish), "logcat", "--package", package]
+            old = subprocess.Popen(command + ["--capture-id", old_id], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not (root / "started").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue((root / "started").exists())
+                env["VALUE"] = "new"
+                new = subprocess.run(command + ["--capture-id", new_id], env=env, capture_output=True, text=True)
+                self.assertEqual(0, new.returncode, new.stderr)
+                (root / "release").touch()
+                _, error = old.communicate(timeout=10)
+                self.assertEqual(0, old.returncode, error)
+            finally:
+                if old.poll() is None:
+                    (root / "release").touch()
+                    old.kill()
+                    old.communicate()
+            self.assertEqual("=== logcat pid 42 ===\nnew\n", (root / f"client-{new_id}.log").read_text())
+            self.assertEqual("=== logcat pid 42 ===\nold\n", (root / f"client-{old_id}.log").read_text())
+            self.assertFalse((root / "client.log").exists())
+
+    def test_invalid_capture_id_rejected_before_running_rish(self):
+        source = Path(__file__).parents[1] / "runtime" / "modctl.py"
+        result = subprocess.run([sys.executable, str(source), "--rish", "/not/executed", "logcat", "--package", "com.kurogame.punishing.grayraven.en", "--capture-id", "../client"], capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("invalid capture id", result.stdout)
+
+    def test_empty_capture_is_not_reported_as_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "client.log"
+            args = ["modctl", "logcat", "--package", "com.kurogame.punishing.grayraven.en"]
+            with patch.object(sys, "argv", args), patch.object(modctl, "CLIENT_LOG", str(target)), \
+                 patch.object(RishClient, "run", return_value="") as run:
+                self.assertNotEqual(0, modctl.main())
+                self.assertTrue(run.call_args.kwargs["verify_exit"])
+            self.assertFalse(target.exists())
+
+    def test_rish_timeout_does_not_expose_client_credentials(self):
+        with patch("modctl.subprocess.run", side_effect=subprocess.TimeoutExpired("rish", 1, output=b"token=secretvalue", stderr=b"deviceNum=uniqueid")):
+            with self.assertRaises(RuntimeError) as failure:
+                RishClient("rish").run("ignored", redact=True)
+        self.assertNotIn("secretvalue", str(failure.exception))
+        self.assertNotIn("uniqueid", str(failure.exception))
 
     def test_target_root_supports_five_regions(self):
         packages = (
@@ -80,6 +325,29 @@ class ModControlTests(unittest.TestCase):
         self.assertIn("exit 20", message)
         self.assertIn("phase=stage", message)
         self.assertIn("Close PGR", message)
+
+    def test_verified_rish_completion_rejects_missing_forged_duplicate_and_failure(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        cases = ("", "__ASCNET_EXIT_" + "b" * 32 + "__:0\n", marker + "0\n" + marker + "0\n", marker + "1\n", marker + "999\n", marker + "0\ntrailing\n")
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stderr = ""
+            for output in cases:
+                with self.subTest(output=output):
+                    run.return_value.stdout = output
+                    with self.assertRaises(RuntimeError):
+                        RishClient("rish").run("false", verify_exit=True)
+            run.return_value.stdout = "message\n" + marker + "0\n"
+            self.assertEqual("message", RishClient("rish").run("true", verify_exit=True))
+
+    def test_verified_rish_wrapper_captures_child_exit(self):
+        real_run = subprocess.run
+        def local_rish(args, **kwargs):
+            return real_run(["sh", "-c", args[2]], **kwargs)
+        with patch("modctl.subprocess.run", side_effect=local_rish):
+            self.assertEqual("done", RishClient("rish").run("printf done", verify_exit=True))
+            with self.assertRaisesRegex(RuntimeError, "exit 7"):
+                RishClient("rish").run("exit 7", verify_exit=True)
 
     def test_install_and_remove_use_one_generation_backup(self):
         package_name = "com.herogame.gplay.punishing.grayraven.jp"
@@ -207,6 +475,47 @@ class ModControlTests(unittest.TestCase):
         script = remove_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
         self.assertNotIn("rm -f '/sdcard/Android/data", script)
         self.assertIn("--restore-backup", script)
+
+    def test_interrupted_install_preserves_rollback_and_target(self):
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle = "e6b53fac297abd1a.uab"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            (staging / bundle).write_text("new")
+            target = root / bundle
+            target.write_text("installed")
+            rollback = root / (bundle + ".ascnet-rollback")
+            rollback.write_text("previous")
+            detector = root / "detector"
+            detector.write_text("#!/bin/sh\nexit 0\n")
+            detector.chmod(0o755)
+            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+                for script in (install_bundle_script(package, bundle), remove_bundle_script(package, bundle)):
+                    result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertEqual("installed", target.read_text())
+                    self.assertEqual("previous", rollback.read_text())
+
+    def test_install_record_failure_restores_previous_bundle(self):
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle = "e6b53fac297abd1a.uab"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            (staging / bundle).write_text("new")
+            target = root / bundle
+            target.write_text("previous")
+            detector = root / "detector"
+            detector.write_text('#!/bin/sh\n[ "$1" != --record ]\n')
+            detector.chmod(0o755)
+            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+                result = subprocess.run(["sh", "-c", install_bundle_script(package, bundle)], capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual("previous", target.read_text())
+            self.assertFalse((root / (bundle + ".ascnet-rollback")).exists())
 
 
 if __name__ == "__main__":

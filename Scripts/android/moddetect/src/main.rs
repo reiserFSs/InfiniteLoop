@@ -55,6 +55,40 @@ fn backup_metadata(index_hash: &str, entry: &bundle::Entry) -> String {
     format!("{index_hash}\n{}\n{}\n{}\n{}\n", entry.file, entry.sha1, entry.size, entry.svn)
 }
 
+fn atomic_copy_verified(source: &Path, destination: &Path, entry: &bundle::Entry) -> Result<()> {
+    let parent = destination.parent().context("destination has no parent")?;
+    let temp = parent.join(format!(".ascnet-copy-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut input = fs::File::open(source)?;
+        let permissions = input.metadata()?.permissions();
+        let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.set_permissions(permissions)?;
+        output.sync_all()?;
+        drop(output);
+        if !bundle::matches_entry(&temp, entry)? { bail!("copied bundle does not match index"); }
+        fs::rename(&temp, destination)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(temp); }
+    result
+}
+
+fn write_backup_metadata(metadata: &Path, expected: &str) -> Result<()> {
+    use std::io::Write;
+    let temporary = metadata.with_extension(format!("meta.{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        file.write_all(expected.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, metadata)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result
+}
+
 fn check_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Result<()> {
     let (backup, metadata) = backup_paths(path);
     if !bundle::matches_entry(&backup, entry)? {
@@ -63,14 +97,17 @@ fn check_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Result<
     let expected = backup_metadata(index_hash, entry);
     match fs::read_to_string(&metadata) {
         Ok(saved) if saved == expected => {}
-        Ok(_) => bail!("backup does not match current index: {}", path.display()),
+        Ok(saved) => {
+            let saved_fields = saved.split_once('\n');
+            let expected_fields = expected.split_once('\n');
+            if !matches!((saved_fields, expected_fields), (Some((old, actual)), Some((_, wanted))) if !old.is_empty() && actual == wanted) {
+                bail!("backup does not match current index: {}", path.display());
+            }
+            write_backup_metadata(&metadata, &expected)?;
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             // Older releases saved only the original bundle. Its index hash and size were checked above.
-            let temporary = metadata.with_extension(format!("meta.{}.tmp", uuid::Uuid::new_v4()));
-            fs::write(&temporary, expected)?;
-            let result = fs::rename(&temporary, &metadata);
-            if result.is_err() { let _ = fs::remove_file(&temporary); }
-            result?;
+            write_backup_metadata(&metadata, &expected)?;
         }
         Err(error) => return Err(error.into()),
     }
@@ -82,13 +119,19 @@ fn prepare_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Resul
         return check_backup(path, entry, index_hash);
     }
     let (backup, metadata) = backup_paths(path);
-    let tmp_backup = backup.with_extension("ascnet-backup.tmp");
-    let tmp_metadata = metadata.with_extension("meta.tmp");
-    fs::copy(path, &tmp_backup)?;
-    fs::write(&tmp_metadata, backup_metadata(index_hash, entry))?;
-    fs::rename(tmp_backup, backup)?;
-    fs::rename(tmp_metadata, metadata)?;
+    atomic_copy_verified(path, &backup, entry)?;
+    write_backup_metadata(&metadata, &backup_metadata(index_hash, entry))?;
     check_backup(path, entry, index_hash)
+}
+
+fn restore_backup(path: &Path, entry: &bundle::Entry, index_hash: &str) -> Result<()> {
+    if bundle::matches_entry(path, entry)? { return Ok(()); }
+    let (backup, metadata) = backup_paths(path);
+    check_backup(path, entry, index_hash)?;
+    atomic_copy_verified(&backup, path, entry)?;
+    fs::remove_file(metadata)?;
+    fs::remove_file(backup)?;
+    Ok(())
 }
 
 fn backup_action(root: &Path, name: &str, action: &str, destination: Option<&Path>) -> Result<()> {
@@ -96,7 +139,7 @@ fn backup_action(root: &Path, name: &str, action: &str, destination: Option<&Pat
     let (entries, index_hash) = load_index(root)?;
     let entry = entries.iter().find(|entry| entry.file == name).context("bundle absent from index")?;
     let path = root.join(name);
-    let (backup, metadata) = backup_paths(&path);
+    let (backup, _) = backup_paths(&path);
     match action {
         "--prepare-backup" => prepare_backup(&path, entry, &index_hash),
         "--stage-original" => {
@@ -104,16 +147,10 @@ fn backup_action(root: &Path, name: &str, action: &str, destination: Option<&Pat
                 check_backup(&path, entry, &index_hash)?;
                 &backup
             };
-            fs::copy(source, destination.context("missing destination")?)?;
+            atomic_copy_verified(source, destination.context("missing destination")?, entry)?;
             Ok(())
         }
-        "--restore-backup" => {
-            if bundle::matches_entry(&path, entry)? { bail!("bundle already matches current index"); }
-            check_backup(&path, entry, &index_hash)?;
-            fs::rename(backup, path)?;
-            fs::remove_file(metadata)?;
-            Ok(())
-        }
+        "--restore-backup" => restore_backup(&path, entry, &index_hash),
         _ => bail!("invalid backup action"),
     }
 }
@@ -235,6 +272,65 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn atomic_copy_preserves_source_permissions() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ascnet-mode-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let source = dir.join("source");
+        let destination = dir.join("destination");
+        let original = b"original";
+        let entry = bundle::Entry { file: "0123456789abcdef.uab".into(), sha1: fingerprint(original), size: original.len() as u64, svn: 0, flag: 0 };
+        fs::write(&source, original)?;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640))?;
+        fs::write(&destination, b"previous")?;
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o600))?;
+        atomic_copy_verified(&source, &destination, &entry)?;
+        assert_eq!(fs::metadata(&destination)?.permissions().mode() & 0o777, 0o640);
+        assert_eq!(fs::read(&destination)?, original);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn staged_copy_is_verified_before_replacing_previous_output() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ascnet-copy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let source = dir.join("source");
+        let destination = dir.join("staged");
+        let original = b"original";
+        let entry = bundle::Entry { file: "0123456789abcdef.uab".into(), sha1: fingerprint(original), size: original.len() as u64, svn: 0, flag: 0 };
+        fs::write(&source, b"corrupt")?;
+        fs::write(&destination, b"previous")?;
+        assert!(atomic_copy_verified(&source, &destination, &entry).is_err());
+        assert_eq!(fs::read(&destination)?, b"previous");
+        assert_eq!(fs::read_dir(&dir)?.count(), 2);
+        fs::write(&source, original)?;
+        atomic_copy_verified(&source, &destination, &entry)?;
+        assert_eq!(fs::read(&destination)?, original);
+        assert_eq!(fs::read_dir(&dir)?.count(), 2);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn restore_validates_backup_and_is_retryable() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ascnet-restore-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("0123456789abcdef.uab");
+        let original = b"original";
+        let entry = bundle::Entry { file: "0123456789abcdef.uab".into(), sha1: fingerprint(original), size: original.len() as u64, svn: 0, flag: 0 };
+        fs::write(&path, original)?;
+        prepare_backup(&path, &entry, "index")?;
+        fs::write(&path, b"modified")?;
+        restore_backup(&path, &entry, "different-index")?;
+        assert_eq!(fs::read(&path)?, original);
+        restore_backup(&path, &entry, "index")?;
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn rejects_stale_or_corrupted_backups() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("ascnet-backup-{}", uuid::Uuid::new_v4()));
@@ -251,7 +347,8 @@ mod tests {
         prepare_backup(&path, &new_entry, "new-index")?;
         fs::write(&path, b"modified")?;
         assert!(check_backup(&path, &new_entry, "new-index").is_ok());
-        assert!(check_backup(&path, &new_entry, "other-index").is_err());
+        assert!(check_backup(&path, &new_entry, "other-index").is_ok());
+        assert_eq!(fs::read_to_string(backup_paths(&path).1)?, backup_metadata("other-index", &new_entry));
         fs::write(backup_paths(&path).0, b"corrupt")?;
         assert!(check_backup(&path, &new_entry, "new-index").is_err());
         fs::remove_dir_all(dir)?;
@@ -276,7 +373,36 @@ mod tests {
         fs::write(&backup, original)?;
         prepare_backup(&path, &entry, "index")?;
         assert_eq!(fs::read_to_string(&metadata)?, backup_metadata("index", &entry));
-        assert!(check_backup(&path, &entry, "different").is_err());
+        assert!(check_backup(&path, &entry, "different").is_ok());
+        assert_eq!(fs::read_to_string(&metadata)?, backup_metadata("different", &entry));
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_changed_entry_or_malformed_metadata_after_index_change() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ascnet-entry-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("0123456789abcdef.uab");
+        let original = b"original";
+        let entry = bundle::Entry { file: "0123456789abcdef.uab".into(), sha1: fingerprint(original), size: original.len() as u64, svn: 1, flag: 0 };
+        fs::write(&path, original)?;
+        prepare_backup(&path, &entry, "old-index")?;
+        fs::write(&path, b"modified")?;
+        let (_, metadata) = backup_paths(&path);
+        let before = fs::read(&metadata)?;
+        for changed in [
+            bundle::Entry { file: "fedcba9876543210.uab".into(), sha1: entry.sha1.clone(), size: entry.size, svn: entry.svn, flag: 0 },
+            bundle::Entry { file: entry.file.clone(), sha1: entry.sha1.clone(), size: entry.size, svn: entry.svn + 1, flag: 0 },
+            bundle::Entry { file: entry.file.clone(), sha1: entry.sha1.clone(), size: entry.size + 1, svn: entry.svn, flag: 0 },
+            bundle::Entry { file: entry.file.clone(), sha1: fingerprint(b"different"), size: entry.size, svn: entry.svn, flag: 0 },
+        ] {
+            assert!(check_backup(&path, &changed, "new-index").is_err());
+            assert_eq!(fs::read(&metadata)?, before);
+            assert_eq!(fs::read(&path)?, b"modified");
+        }
+        fs::write(&metadata, format!("\n{}\n{}\n{}\n{}\n", entry.file, entry.sha1, entry.size, entry.svn))?;
+        assert!(check_backup(&path, &entry, "new-index").is_err());
         fs::remove_dir_all(dir)?;
         Ok(())
     }
