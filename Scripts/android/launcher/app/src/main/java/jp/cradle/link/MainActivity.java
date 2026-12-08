@@ -2538,6 +2538,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean startShizukuClientLog(String gamePackage) {
+        if (termuxStatusReady && !runtimeStatusInstalled) return false;
         if (!installed(TERMUX_PACKAGE) || !installed(gamePackage) || !installed(Dependencies.Kind.SHIZUKU.packageName)
             || checkSelfPermission(TERMUX_RUN_PERMISSION) != PackageManager.PERMISSION_GRANTED) {
             record("Shizuku client log unavailable: check Termux, game, Shizuku and Termux permission");

@@ -46,7 +46,7 @@ final class RuntimeUpdate {
         String script = "cache=\"$HOME/.cache\"; state=\"$cache/infinite-loop-updates/$1\"; "
             + "[ -r \"$state\" ] || exit 0; read -r status tick code < \"$state\" || exit 0; "
             + "if [ \"$status\" = finished ]; then printf '%s' \"$code\"; "
-            + "elif flock -n \"$cache/infinite-loop-runtime.lock\" true && "
+            + "elif flock -n \"$cache/infinite-loop-update-serial.lock\" true && flock -n \"$cache/infinite-loop-runtime.lock\" true && "
             + "[ $(( $(date +%s) - tick )) -gt 10 ]; then printf interrupted; fi";
         return new String[] {"-c", script, "update-status", operation()};
     }
