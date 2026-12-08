@@ -10,7 +10,7 @@ on:
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release.yml"
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "Scripts/android/**"
       - "Scripts/pgr_*.py"

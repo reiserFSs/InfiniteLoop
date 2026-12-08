@@ -31,8 +31,8 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(f"dist/{name}", self.text)
 
-    def test_it_becomes_the_latest_release(self):
-        self.assertIn('--notes "$notes" --latest', self.text)
+    def test_it_never_becomes_the_latest_release(self):
+        self.assertIn("--latest=false", self.text)
 
     def test_only_the_release_job_can_write_and_it_runs_on_windows(self):
         self.assertEqual({"contents": "read"}, self.workflow["permissions"])
