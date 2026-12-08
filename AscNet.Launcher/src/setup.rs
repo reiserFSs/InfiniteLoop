@@ -10,13 +10,21 @@ use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
 use std::{
     env, fs,
-    io::{ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{BufWriter, ErrorKind, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
+};
+#[cfg(windows)]
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 #[cfg(test)]
 use std::cell::Cell;
@@ -175,14 +183,10 @@ fn command_line(command: &Command) -> String {
 fn contain(child: &Child) -> Result<()> {
     #[cfg(windows)]
     {
-        SETUP_JOB.with(|slot| {
-            let borrowed = slot.borrow();
-            if let Some(job) = borrowed.as_ref() {
-                crate::local::assign_to_job(job, child)
-            } else {
-                Ok(())
-            }
-        })?;
+        let job = SETUP_JOB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(job) = job.as_ref() {
+            crate::local::assign_to_job(job, child)?;
+        }
     }
     #[cfg(not(windows))]
     {
@@ -265,17 +269,13 @@ fn run_logged_shown(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let status = loop {
-        if let Some(status) = child.try_wait().with_context(|| format!("wait for {description}"))? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("local setup timed out");
-        }
-        thread::sleep(Duration::from_millis(100));
-    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if !crate::local::wait_child_exit(&mut child, remaining).with_context(|| format!("wait for {description}"))? {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("local setup timed out");
+    }
+    let status = child.wait().with_context(|| format!("wait for {description}"))?;
     if !status.success() {
         bail!("{description} failed with exit code {}", status.code().unwrap_or(-1));
     }
@@ -311,16 +311,13 @@ pub(crate) fn capture_command(
         let _ = stderr.read_to_end(&mut bytes);
         bytes
     });
-    loop {
-        if child.try_wait().with_context(|| format!("wait for {description}"))?.is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("local setup timed out");
-        }
-        thread::sleep(Duration::from_millis(100));
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if !crate::local::wait_child_exit(&mut child, remaining).with_context(|| format!("wait for {description}"))? {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+        bail!("local setup timed out");
     }
     let status = child.wait().with_context(|| format!("wait for {description}"))?;
     let stdout = stdout_thread.join().unwrap_or_default();
@@ -362,6 +359,28 @@ pub(crate) fn git_text(
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Checks if loose `.git/HEAD` ref and `.git/FETCH_HEAD` already point to the exact same 40-char commit.
+fn head_matches_fetch_head(checkout: &Path) -> bool {
+    let git_dir = checkout.join(".git");
+    let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) else { return false };
+    let head = head.trim();
+    let head_rev = if let Some(ref_path) = head.strip_prefix("ref: ") {
+        match fs::read_to_string(git_dir.join(ref_path.trim())) {
+            Ok(rev) => rev.trim().to_owned(),
+            Err(_) => return false,
+        }
+    } else {
+        head.to_owned()
+    };
+    if head_rev.len() != 40 || !head_rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Ok(fetch_head) = fs::read_to_string(git_dir.join("FETCH_HEAD")) else { return false };
+    let Some(first_line) = fetch_head.lines().next() else { return false };
+    let Some(fetch_rev) = first_line.split_whitespace().next() else { return false };
+    fetch_rev.len() == 40 && head_rev.eq_ignore_ascii_case(fetch_rev)
+}
+
 pub(crate) fn update_checkout(
     git: &Path,
     checkout: &Path,
@@ -398,6 +417,10 @@ pub(crate) fn update_checkout(
             }
             return Err(error);
         }
+        if !checkout.join(".git").exists() {
+            bail!("Checkout path is not a Git repository: {}", checkout.display());
+        }
+        return Ok(());
     }
     if !checkout.join(".git").exists() {
         bail!("Checkout path is not a Git repository: {}", checkout.display());
@@ -434,6 +457,9 @@ pub(crate) fn update_checkout(
         // unreachable. The next setup that can fetch still fast-forwards.
         let local = git_text(git, Some(checkout), &["rev-parse".into(), "--short".into(), "HEAD".into()], "git rev-parse --short HEAD", deadline, progress, log)?;
         note(progress, log, &format!("WARNING: could not reach {repository} ({error:#}); continuing with the local checkout at {local}."))?;
+        return Ok(());
+    }
+    if head_matches_fetch_head(checkout) {
         return Ok(());
     }
     // A reachable remote is never reset over local commits. Name them and how to recover.
@@ -499,7 +525,23 @@ fn pause_before_retry(failed_attempt: u32, deadline: Instant) -> Result<()> {
     ensure_time(deadline)
 }
 
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub(crate) fn download_file(
+    url: &str,
+    dest: &Path,
+    expect_sha256: Option<&str>,
+    expect_sha512: Option<&str>,
+    root: &Path,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<String> {
+    let client = http_client(deadline)?;
+    download_file_with_client(&client, url, dest, expect_sha256, expect_sha512, root, deadline, progress, log)
+}
+
+fn download_file_with_client(
+    client: &reqwest::blocking::Client,
     url: &str,
     dest: &Path,
     expect_sha256: Option<&str>,
@@ -513,24 +555,25 @@ pub(crate) fn download_file(
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
+    let need_sha256 = expect_sha256.is_some() || expect_sha512.is_none();
     // Scratch archives are deleted after extraction. A verified copy stays in
     // the cache, keyed by the expected hash, and the next setup hard-links it.
     let cache = root.join("cache");
-    if let Some(hash) = reuse_hashed_file(dest, dest, expect_sha256, expect_sha512)? {
+    if let Some(hash) = reuse_hashed_file_inner(dest, dest, expect_sha256, expect_sha512, need_sha256)? {
         remember_cache(&cache, dest, expect_sha256, expect_sha512)?;
         note(progress, log, &format!("Reusing {}", display_name(dest)))?;
         return Ok(hash);
     }
     if let Some(key) = cache_key(expect_sha256, expect_sha512) {
         let cached = cache.join(key);
-        if let Some(hash) = reuse_hashed_file(&cached, dest, expect_sha256, expect_sha512)? {
+        if let Some(hash) = reuse_hashed_file_inner(&cached, dest, expect_sha256, expect_sha512, need_sha256)? {
             note(progress, log, &format!("Reusing {}", display_name(&cached)))?;
             return Ok(hash);
         }
     }
     let mut last_error = None;
     for attempt in 1..=DOWNLOAD_ATTEMPTS {
-        match receive_download(url, dest, expect_sha256, expect_sha512, &cache, deadline, progress, log) {
+        match receive_download(client, url, dest, expect_sha256, expect_sha512, need_sha256, &cache, deadline, progress, log) {
             Ok(hash) => return Ok(hash),
             Err(error) if attempt < DOWNLOAD_ATTEMPTS && download_interrupted(&error) => {
                 note(progress, log, &format!("Download interrupted ({}); retrying {url}", error.root_cause()))?;
@@ -544,10 +587,12 @@ pub(crate) fn download_file(
 }
 
 fn receive_download(
+    client: &reqwest::blocking::Client,
     url: &str,
     dest: &Path,
     expect_sha256: Option<&str>,
     expect_sha512: Option<&str>,
+    need_sha256: bool,
     cache: &Path,
     deadline: Instant,
     progress: &mut dyn FnMut(&str),
@@ -555,7 +600,7 @@ fn receive_download(
 ) -> Result<String> {
     ensure_time(deadline)?;
     let partial = partial_path(dest);
-    let result = receive_download_inner(url, dest, &partial, expect_sha256, expect_sha512, cache, deadline, progress, log);
+    let result = receive_download_inner(client, url, dest, &partial, expect_sha256, expect_sha512, need_sha256, cache, deadline, progress, log);
     if let Err(error) = &result {
         if !download_interrupted(error) {
             let _ = fs::remove_file(&partial);
@@ -570,18 +615,18 @@ struct DownloadBody {
     start_at: u64,
 }
 
-fn open_download(url: &str, deadline: Instant, have: u64) -> Result<DownloadBody> {
-    fn send(url: &str, deadline: Instant, have: u64) -> Result<reqwest::blocking::Response> {
+fn open_download(client: &reqwest::blocking::Client, url: &str, deadline: Instant, have: u64) -> Result<DownloadBody> {
+    fn send(client: &reqwest::blocking::Client, url: &str, deadline: Instant, have: u64) -> Result<reqwest::blocking::Response> {
         ensure_time(deadline)?;
-        let mut request = http_client(deadline)?.get(url);
+        let mut request = client.get(url);
         if have > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
         request.send().with_context(|| format!("download {url}"))
     }
-    let response = send(url, deadline, have)?;
+    let response = send(client, url, deadline, have)?;
     if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
-        let response = send(url, deadline, 0)?.error_for_status().with_context(|| format!("download {url}"))?;
+        let response = send(client, url, deadline, 0)?.error_for_status().with_context(|| format!("download {url}"))?;
         return Ok(DownloadBody { response, start_at: 0 });
     }
     let status = response.status();
@@ -590,10 +635,13 @@ fn open_download(url: &str, deadline: Instant, have: u64) -> Result<DownloadBody
     Ok(DownloadBody { response, start_at })
 }
 
-fn hash_prefix(file: &mut fs::File, len: u64) -> Result<(Sha256, Sha512)> {
+fn hash_prefix(file: &mut fs::File, len: u64, need_sha256: bool, need_sha512: bool) -> Result<(Option<Sha256>, Option<Sha512>)> {
+    let mut sha256 = need_sha256.then(Sha256::new);
+    let mut sha512 = need_sha512.then(Sha512::new);
+    if len == 0 {
+        return Ok((sha256, sha512));
+    }
     file.seek(SeekFrom::Start(0)).context("read partial download")?;
-    let mut sha256 = Sha256::new();
-    let mut sha512 = Sha512::new();
     let mut left = len;
     let mut buffer = [0u8; 64 * 1024];
     while left > 0 {
@@ -602,19 +650,25 @@ fn hash_prefix(file: &mut fs::File, len: u64) -> Result<(Sha256, Sha512)> {
         if count == 0 {
             bail!("partial download ended early");
         }
-        sha256.update(&buffer[..count]);
-        sha512.update(&buffer[..count]);
+        if let Some(hasher) = &mut sha256 {
+            hasher.update(&buffer[..count]);
+        }
+        if let Some(hasher) = &mut sha512 {
+            hasher.update(&buffer[..count]);
+        }
         left -= count as u64;
     }
     Ok((sha256, sha512))
 }
 
 fn receive_download_inner(
+    client: &reqwest::blocking::Client,
     url: &str,
     dest: &Path,
     partial: &Path,
     expect_sha256: Option<&str>,
     expect_sha512: Option<&str>,
+    need_sha256: bool,
     cache: &Path,
     deadline: Instant,
     progress: &mut dyn FnMut(&str),
@@ -623,12 +677,13 @@ fn receive_download_inner(
     note(progress, log, &format!("Downloading {url}"))?;
     let mut file = fs::OpenOptions::new().read(true).write(true).create(true).open(partial).with_context(|| format!("create {}", partial.display()))?;
     let have = file.metadata().with_context(|| format!("read {}", partial.display()))?.len();
-    let opened = open_download(url, deadline, have)?;
+    let opened = open_download(client, url, deadline, have)?;
     let start_at = if opened.start_at > have { 0 } else { opened.start_at };
     if start_at == 0 && have > 0 {
         file.set_len(0).with_context(|| format!("reset {}", partial.display()))?;
     }
-    let (mut sha256, mut sha512) = hash_prefix(&mut file, start_at)?;
+    let need_sha512 = expect_sha512.is_some();
+    let (mut sha256, mut sha512) = hash_prefix(&mut file, start_at, need_sha256, need_sha512)?;
     file.seek(SeekFrom::Start(start_at)).with_context(|| format!("write {}", partial.display()))?;
     let mut response = opened.response;
     let body_len = response.content_length();
@@ -651,8 +706,12 @@ fn receive_download_inner(
             break;
         }
         file.write_all(&buffer[..count])?;
-        sha256.update(&buffer[..count]);
-        sha512.update(&buffer[..count]);
+        if let Some(hasher) = &mut sha256 {
+            hasher.update(&buffer[..count]);
+        }
+        if let Some(hasher) = &mut sha512 {
+            hasher.update(&buffer[..count]);
+        }
         received += count as u64;
         body_got += count as u64;
     }
@@ -664,8 +723,8 @@ fn receive_download_inner(
     }
     file.sync_all()?;
     drop(file);
-    let actual256 = format!("{:x}", sha256.finalize());
-    let actual512 = format!("{:x}", sha512.finalize());
+    let actual256 = sha256.map(|h| format!("{:x}", h.finalize())).unwrap_or_default();
+    let actual512 = sha512.map(|h| format!("{:x}", h.finalize())).unwrap_or_default();
     if let Some(expected) = expect_sha256 {
         if !actual256.eq_ignore_ascii_case(expected) {
             bail!("checksum mismatch for {url} (expected {expected}, received {actual256})");
@@ -728,20 +787,27 @@ fn cache_key(expect_sha256: Option<&str>, expect_sha512: Option<&str>) -> Option
     if hashed { Some(key.to_ascii_lowercase()) } else { None }
 }
 
-fn hash_file(path: &Path) -> Result<(String, String)> {
+fn hash_file(path: &Path, need_sha256: bool, need_sha512: bool) -> Result<(String, String)> {
     let mut file = fs::File::open(path).with_context(|| format!("hash {}", path.display()))?;
-    let mut sha256 = Sha256::new();
-    let mut sha512 = Sha512::new();
+    let mut sha256 = need_sha256.then(Sha256::new);
+    let mut sha512 = need_sha512.then(Sha512::new);
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let count = file.read(&mut buffer).with_context(|| format!("hash {}", path.display()))?;
         if count == 0 {
             break;
         }
-        sha256.update(&buffer[..count]);
-        sha512.update(&buffer[..count]);
+        if let Some(hasher) = &mut sha256 {
+            hasher.update(&buffer[..count]);
+        }
+        if let Some(hasher) = &mut sha512 {
+            hasher.update(&buffer[..count]);
+        }
     }
-    Ok((format!("{:x}", sha256.finalize()), format!("{:x}", sha512.finalize())))
+    Ok((
+        sha256.map(|h| format!("{:x}", h.finalize())).unwrap_or_default(),
+        sha512.map(|h| format!("{:x}", h.finalize())).unwrap_or_default(),
+    ))
 }
 
 fn digests_match(sha256: &str, sha512: &str, expect_sha256: Option<&str>, expect_sha512: Option<&str>) -> bool {
@@ -754,12 +820,18 @@ fn digests_match(sha256: &str, sha512: &str, expect_sha256: Option<&str>, expect
 }
 
 /// Copies `source` onto `dest` when `source` is a regular file whose digest
-/// matches the expected hash. Returns the file's SHA-256.
-fn reuse_hashed_file(source: &Path, dest: &Path, expect_sha256: Option<&str>, expect_sha512: Option<&str>) -> Result<Option<String>> {
-    if !source.is_file() {
+/// matches the expected hash. Returns the file's SHA-256 when `need_sha256` is set.
+fn reuse_hashed_file_inner(
+    source: &Path,
+    dest: &Path,
+    expect_sha256: Option<&str>,
+    expect_sha512: Option<&str>,
+    need_sha256: bool,
+) -> Result<Option<String>> {
+    if !source.is_file() || (expect_sha256.is_none() && expect_sha512.is_none()) {
         return Ok(None);
     }
-    let (sha256, sha512) = hash_file(source)?;
+    let (sha256, sha512) = hash_file(source, need_sha256 || expect_sha256.is_some(), expect_sha512.is_some())?;
     if !digests_match(&sha256, &sha512, expect_sha256, expect_sha512) {
         return Ok(None);
     }
@@ -775,6 +847,13 @@ fn reuse_hashed_file(source: &Path, dest: &Path, expect_sha256: Option<&str>, ex
         }
     }
     Ok(Some(sha256))
+}
+
+/// Copies `source` onto `dest` when `source` is a regular file whose digest
+/// matches the expected hash. Returns the file's SHA-256.
+#[cfg_attr(not(test), allow(dead_code))]
+fn reuse_hashed_file(source: &Path, dest: &Path, expect_sha256: Option<&str>, expect_sha512: Option<&str>) -> Result<Option<String>> {
+    reuse_hashed_file_inner(source, dest, expect_sha256, expect_sha512, true)
 }
 
 fn remember_cache(cache: &Path, source: &Path, expect_sha256: Option<&str>, expect_sha512: Option<&str>) -> Result<()> {
@@ -799,7 +878,19 @@ fn partial_path(dest: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+#[cfg_attr(all(windows, not(test)), allow(dead_code))]
 pub(crate) fn read_download_text(
+    url: &str,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<String> {
+    let client = http_client(deadline)?;
+    read_download_text_with_client(&client, url, deadline, progress, log)
+}
+
+fn read_download_text_with_client(
+    client: &reqwest::blocking::Client,
     url: &str,
     deadline: Instant,
     progress: &mut dyn FnMut(&str),
@@ -808,7 +899,7 @@ pub(crate) fn read_download_text(
     let mut have = Vec::new();
     let mut last_error = None;
     for attempt in 1..=DOWNLOAD_ATTEMPTS {
-        match read_download_text_more(url, deadline, &mut have) {
+        match read_download_text_more(client, url, deadline, &mut have) {
             Ok(()) => {
                 if have.len() > 128 * 1024 * 1024 {
                     bail!("download {url} exceeds 128 MiB");
@@ -826,9 +917,14 @@ pub(crate) fn read_download_text(
     Err(last_error.expect("an interrupted download keeps its last error"))
 }
 
-fn read_download_text_more(url: &str, deadline: Instant, have: &mut Vec<u8>) -> Result<()> {
+fn read_download_text_more(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    deadline: Instant,
+    have: &mut Vec<u8>,
+) -> Result<()> {
     ensure_time(deadline)?;
-    let opened = open_download(url, deadline, have.len() as u64)?;
+    let opened = open_download(client, url, deadline, have.len() as u64)?;
     if opened.start_at == 0 {
         have.clear();
     }
@@ -1315,19 +1411,150 @@ fn quote_windows_arg(value: &str) -> String {
 }
 
 #[cfg(windows)]
-thread_local! {
-    static SETUP_JOB: std::cell::RefCell<Option<crate::local::JobHandle>> = const { std::cell::RefCell::new(None) };
-}
+static SETUP_JOB: Mutex<Option<Arc<crate::local::JobHandle>>> = Mutex::new(None);
 
 #[cfg(windows)]
 struct JobGuard;
 #[cfg(windows)]
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        SETUP_JOB.with(|slot| {
-            slot.borrow_mut().take();
-        });
+        SETUP_JOB.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
+}
+
+#[cfg(windows)]
+enum SetupEvent {
+    Progress(String),
+    Log(String),
+}
+
+#[cfg(windows)]
+fn drain_setup_events(
+    rx: mpsc::Receiver<SetupEvent>,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    let mut log_err = None;
+    for event in rx {
+        match event {
+            SetupEvent::Progress(message) => progress(&message),
+            SetupEvent::Log(line) => {
+                if log_err.is_none() {
+                    if let Err(error) = log(&line) {
+                        log_err = Some(error);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(error) = log_err {
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn event_callbacks(
+    tx: mpsc::Sender<SetupEvent>,
+) -> (impl FnMut(&str), impl FnMut(&str) -> Result<()>) {
+    let tx_progress = tx.clone();
+    let progress = move |message: &str| {
+        let _ = tx_progress.send(SetupEvent::Progress(message.to_owned()));
+    };
+    let log = move |line: &str| -> Result<()> {
+        let _ = tx.send(SetupEvent::Log(line.to_owned()));
+        Ok(())
+    };
+    (progress, log)
+}
+
+#[cfg(windows)]
+fn run_bounded_pool<T, R, F>(
+    max_workers: usize,
+    items: Vec<T>,
+    work: F,
+) -> Result<Vec<R>>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T) -> Result<R> + Sync,
+{
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let worker_count = max_workers.max(1).min(items.len());
+    let total = items.len();
+    let queue = Mutex::new(items.into_iter().enumerate().collect::<VecDeque<_>>());
+    let results: Mutex<Vec<Option<R>>> = Mutex::new((0..total).map(|_| None).collect());
+    let first_error: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+    let failed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| loop {
+                if failed.load(Ordering::Acquire) {
+                    break;
+                }
+                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some((index, item)) = next else { break };
+                match work(item) {
+                    Ok(value) => {
+                        results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(value);
+                    }
+                    Err(error) => {
+                        failed.store(true, Ordering::Release);
+                        let mut slot = first_error.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(error);
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(error) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(error);
+    }
+    Ok(results
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .map(|slot| slot.expect("completed pool slot"))
+        .collect())
+}
+
+#[cfg(windows)]
+fn run_pool_with_events<T, R, F>(
+    max_workers: usize,
+    items: Vec<T>,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+    work: F,
+) -> Result<Vec<R>>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T, &mut dyn FnMut(&str), &mut dyn FnMut(&str) -> Result<()>) -> Result<R> + Sync,
+{
+    let (tx, rx) = mpsc::channel::<SetupEvent>();
+    let tx = Mutex::new(tx);
+    let work_ref = &work;
+    let (pool_res, log_res) = thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let res = run_bounded_pool(max_workers, items, |item| {
+                let sender = tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let (mut p, mut l) = event_callbacks(sender);
+                work_ref(item, &mut p, &mut l)
+            });
+            drop(tx);
+            res
+        });
+        let log_res = drain_setup_events(rx, progress, log);
+        (handle.join().expect("setup worker pool"), log_res)
+    });
+    let values = pool_res?;
+    log_res?;
+    Ok(values)
 }
 
 #[cfg(windows)]
@@ -1340,27 +1567,72 @@ fn run_windows(
     log: &mut dyn FnMut(&str) -> Result<()>,
     deadline: Instant,
 ) -> Result<()> {
-    let job = crate::local::create_job()?;
-    SETUP_JOB.with(|slot| *slot.borrow_mut() = Some(job));
+    let job = Arc::new(crate::local::create_job()?);
+    *SETUP_JOB.lock().unwrap_or_else(|e| e.into_inner()) = Some(job);
     let _guard = JobGuard;
     ensure_time(deadline)?;
     fs::create_dir_all(root.join("tmp"))?;
-    let checkout = root.join("checkout");
-    let git = ensure_git(root, deadline, progress, log)?;
-    note(progress, log, "Updating source checkout")?;
-    update_checkout(&git, &checkout, repository, branch, deadline, progress, log)?;
-    let revision = git_text(&git, Some(&checkout), &["rev-parse".into(), "HEAD".into()], "git rev-parse HEAD", deadline, progress, log)?;
-    if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        bail!("git returned an invalid revision");
-    }
-    let previous = read_previous_state(&root.join("build-state.json"))?;
-    ensure_time(deadline)?;
-    let dotnet = ensure_dotnet(root, deadline, progress, log)?;
-    let rust = ensure_rust(root, deadline, progress, log)?;
-    let tools = ensure_compiler(root, deadline, progress, log)?;
     let tool_dir = root.join("tools");
     fs::create_dir_all(&tool_dir)?;
-    let mongod = ensure_mongo(root, &tool_dir, previous.as_ref(), deadline, progress, log)?;
+    let checkout = root.join("checkout");
+    let previous = read_previous_state(&root.join("build-state.json"))?;
+    let client = http_client(deadline)?;
+
+    // Provision Git+checkout, .NET 8 SDK, Rust, MSVC/VS, and MongoDB concurrently.
+    let (rev_res, dotnet_res, rust_res, tools_res, mongo_res, log_res) = thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel::<SetupEvent>();
+        let tx_git = tx.clone();
+        let tx_dotnet = tx.clone();
+        let tx_rust = tx.clone();
+        let tx_compiler = tx.clone();
+        let tx_mongo = tx.clone();
+        drop(tx);
+
+        let git_handle = scope.spawn(|| -> Result<String> {
+            let (mut p, mut l) = event_callbacks(tx_git);
+            let git = ensure_git(root, &client, deadline, &mut p, &mut l)?;
+            note(&mut p, &mut l, "Updating source checkout")?;
+            update_checkout(&git, &checkout, repository, branch, deadline, &mut p, &mut l)?;
+            let revision = git_text(&git, Some(&checkout), &["rev-parse".into(), "HEAD".into()], "git rev-parse HEAD", deadline, &mut p, &mut l)?;
+            if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                bail!("git returned an invalid revision");
+            }
+            Ok(revision)
+        });
+        let dotnet_handle = scope.spawn(|| -> Result<(PathBuf, String)> {
+            let (mut p, mut l) = event_callbacks(tx_dotnet);
+            ensure_dotnet(root, &client, deadline, &mut p, &mut l)
+        });
+        let rust_handle = scope.spawn(|| -> Result<PathBuf> {
+            let (mut p, mut l) = event_callbacks(tx_rust);
+            ensure_rust(root, &client, deadline, &mut p, &mut l)
+        });
+        let compiler_handle = scope.spawn(|| -> Result<Compiler> {
+            let (mut p, mut l) = event_callbacks(tx_compiler);
+            ensure_compiler(root, &client, deadline, &mut p, &mut l)
+        });
+        let mongo_handle = scope.spawn(|| -> Result<PathBuf> {
+            let (mut p, mut l) = event_callbacks(tx_mongo);
+            ensure_mongo(root, &tool_dir, previous.as_ref(), &client, deadline, &mut p, &mut l)
+        });
+
+        let log_res = drain_setup_events(rx, progress, log);
+        (
+            git_handle.join().expect("git provisioning thread"),
+            dotnet_handle.join().expect("dotnet provisioning thread"),
+            rust_handle.join().expect("rust provisioning thread"),
+            compiler_handle.join().expect("compiler provisioning thread"),
+            mongo_handle.join().expect("mongo provisioning thread"),
+            log_res,
+        )
+    });
+    let revision = rev_res?;
+    let (dotnet, dotnet_sdk_version) = dotnet_res?;
+    let rust = rust_res?;
+    let tools = tools_res?;
+    let mongod = mongo_res?;
+    log_res?;
+
     fs::create_dir_all(root.join("data").join("mongo"))?;
     fs::create_dir_all(root.join("logs"))?;
     let (sdk_port, game_port, mongo_port) = choose_ports(root, previous.as_ref())?;
@@ -1381,11 +1653,46 @@ fn run_windows(
         if stage.exists() {
             fs::remove_dir_all(&stage)?;
         }
-        fs::create_dir_all(&stage)?;
+        fs::create_dir_all(stage.join("patch"))?;
         let built = (|| -> Result<()> {
-            publish_server(&dotnet, &checkout, &stage, &config_path, deadline, progress, log)?;
-            build_patch(&rust, &tools, &checkout, root, &stage, deadline, progress, log)?;
-            build_version_shim(&tools, &checkout, &stage, launcher_dir, deadline, progress, log)?;
+            if tools.wine {
+                publish_server(&dotnet, &dotnet_sdk_version, &checkout, &stage, &config_path, deadline, progress, log)?;
+                build_patch(&rust, &tools, &checkout, root, &stage, deadline, progress, log)?;
+                build_version_shim(&tools, &checkout, &stage, launcher_dir, deadline, progress, log)?;
+            } else {
+                let (srv_res, patch_res, shim_res, build_log_res) = thread::scope(|scope| {
+                    let (tx, rx) = mpsc::channel::<SetupEvent>();
+                    let tx_srv = tx.clone();
+                    let tx_patch = tx.clone();
+                    let tx_shim = tx.clone();
+                    drop(tx);
+
+                    let srv_handle = scope.spawn(|| {
+                        let (mut p, mut l) = event_callbacks(tx_srv);
+                        publish_server(&dotnet, &dotnet_sdk_version, &checkout, &stage, &config_path, deadline, &mut p, &mut l)
+                    });
+                    let patch_handle = scope.spawn(|| {
+                        let (mut p, mut l) = event_callbacks(tx_patch);
+                        build_patch(&rust, &tools, &checkout, root, &stage, deadline, &mut p, &mut l)
+                    });
+                    let shim_handle = scope.spawn(|| {
+                        let (mut p, mut l) = event_callbacks(tx_shim);
+                        build_version_shim(&tools, &checkout, &stage, launcher_dir, deadline, &mut p, &mut l)
+                    });
+
+                    let build_log_res = drain_setup_events(rx, progress, log);
+                    (
+                        srv_handle.join().expect("server publish thread"),
+                        patch_handle.join().expect("patch build thread"),
+                        shim_handle.join().expect("version shim thread"),
+                        build_log_res,
+                    )
+                });
+                srv_res?;
+                patch_res?;
+                shim_res?;
+                build_log_res?;
+            }
             let _ = fs::remove_dir_all(stage.join("dotnet-artifacts"));
             let _ = fs::remove_dir_all(stage.join("loader"));
             let _ = fs::remove_dir_all(stage.join("loader-obj"));
@@ -1433,13 +1740,19 @@ pub(crate) fn read_previous_state(path: &Path) -> Result<Option<Value>> {
 }
 
 #[cfg(windows)]
-fn ensure_git(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+fn ensure_git(
+    root: &Path,
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<PathBuf> {
     if let Some(git) = crate::local::git_executable() {
         return Ok(git);
     }
     note(progress, log, "Installing portable Git")?;
     let archive = scratch_file(root, "mingit.zip");
-    download_file(MINGIT_URL, &archive, Some(MINGIT_SHA256), None, root, deadline, progress, log)?;
+    download_file_with_client(client, MINGIT_URL, &archive, Some(MINGIT_SHA256), None, root, deadline, progress, log)?;
     let destination = root.join("tools").join("git");
     if destination.exists() {
         fs::remove_dir_all(&destination)?;
@@ -1490,17 +1803,23 @@ fn dotnet_sdk8(dotnet: &Path, deadline: Instant, progress: &mut dyn FnMut(&str),
 }
 
 #[cfg(windows)]
-fn ensure_dotnet(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+fn ensure_dotnet(
+    root: &Path,
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<(PathBuf, String)> {
     for candidate in dotnet_candidates(root) {
-        if dotnet_sdk8(&candidate, deadline, progress, log)?.is_some() {
-            return Ok(std::path::absolute(candidate)?);
+        if let Some(version) = dotnet_sdk8(&candidate, deadline, progress, log)? {
+            return Ok((std::path::absolute(candidate)?, version));
         }
     }
     note(progress, log, "Installing the .NET 8 SDK")?;
-    let metadata = read_download_text(DOTNET_RELEASES, deadline, progress, log)?;
+    let metadata = read_download_text_with_client(client, DOTNET_RELEASES, deadline, progress, log)?;
     let selected = select_dotnet_sdk(&metadata)?;
     let archive = scratch_file(root, "dotnet-sdk.zip");
-    download_file(&selected.url, &archive, None, Some(&selected.sha512), root, deadline, progress, log)?;
+    download_file_with_client(client, &selected.url, &archive, None, Some(&selected.sha512), root, deadline, progress, log)?;
     let destination = root.join("tools").join("dotnet");
     if destination.exists() {
         fs::remove_dir_all(&destination)?;
@@ -1509,10 +1828,10 @@ fn ensure_dotnet(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str),
     zip::ZipArchive::new(fs::File::open(&archive)?).context("open .NET SDK archive")?.extract(&destination).context("extract .NET SDK")?;
     let _ = fs::remove_file(&archive);
     let dotnet = destination.join("dotnet.exe");
-    if dotnet_sdk8(&dotnet, deadline, progress, log)?.is_none() {
+    let Some(version) = dotnet_sdk8(&dotnet, deadline, progress, log)? else {
         bail!(".NET 8 SDK was installed but dotnet.exe could not be found. Restart the launcher and retry.");
-    }
-    Ok(std::path::absolute(dotnet)?)
+    };
+    Ok((std::path::absolute(dotnet)?, version))
 }
 
 #[cfg(windows)]
@@ -1538,32 +1857,28 @@ fn rust_std_rlib(root: &Path) -> bool {
     })
 }
 
-fn publish_written_file(output: &Path, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Result<()> {
+/// Writes directly to `output` with a 128 KiB `BufWriter`. Callers extract into
+/// an atomic `.partial` staging directory renamed as a unit on completion, so
+/// per-file `.partial` temp files and `sync_all()` barriers are unnecessary.
+fn publish_written_file(output: &Path, write: impl FnOnce(&mut BufWriter<fs::File>) -> std::io::Result<()>) -> Result<()> {
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut temporary_name = output.as_os_str().to_owned();
-    temporary_name.push(".partial");
-    let temporary = PathBuf::from(temporary_name);
-    let result = (|| -> Result<()> {
-        let mut file = fs::File::create(&temporary).with_context(|| format!("create {}", temporary.display()))?;
-        write(&mut file).with_context(|| format!("write {}", output.display()))?;
-        file.sync_all()?;
-        drop(file);
-        if output.exists() {
-            fs::remove_file(output)?;
-        }
-        fs::rename(&temporary, output).with_context(|| format!("install {}", output.display()))?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    let file = fs::File::create(output).with_context(|| format!("create {}", output.display()))?;
+    let mut writer = BufWriter::with_capacity(128 * 1024, file);
+    write(&mut writer).with_context(|| format!("write {}", output.display()))?;
+    writer.flush().with_context(|| format!("flush {}", output.display()))?;
+    Ok(())
 }
 
 #[cfg(windows)]
-fn ensure_rust(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+fn ensure_rust(
+    root: &Path,
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<PathBuf> {
     let destination = rust_root(root);
     if rust_installation_ready(&destination) {
         return Ok(destination);
@@ -1580,14 +1895,25 @@ fn ensure_rust(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), l
     }
     fs::create_dir_all(&stage)?;
     let installed = (|| -> Result<()> {
-        for component in RUST_COMPONENTS {
-            ensure_time(deadline)?;
-            let name = component.url.rsplit('/').next().unwrap_or("rust-component.tar.gz");
-            let archive = scratch_file(root, name);
-            download_file(component.url, &archive, Some(component.sha256), None, root, deadline, progress, log)?;
-            unpack_rust_component(&archive, &stage)?;
-            let _ = fs::remove_file(&archive);
-        }
+        let extract_lock = Mutex::new(());
+        run_pool_with_events(
+            RUST_COMPONENTS.len(),
+            RUST_COMPONENTS.into_iter().collect(),
+            progress,
+            log,
+            |component, p, l| {
+                ensure_time(deadline)?;
+                let name = component.url.rsplit('/').next().unwrap_or("rust-component.tar.gz");
+                let archive = scratch_file(root, name);
+                download_file_with_client(client, component.url, &archive, Some(component.sha256), None, root, deadline, p, l)?;
+                {
+                    let _guard = extract_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    unpack_rust_component(&archive, &stage)?;
+                }
+                let _ = fs::remove_file(&archive);
+                Ok(())
+            },
+        )?;
         if !rust_installation_ready(&stage) {
             bail!("Rust {RUST_VERSION} archive did not produce cargo.exe, rustc.exe, and the MSVC standard library");
         }
@@ -1667,12 +1993,22 @@ fn safe_archive_name(name: &str) -> String {
 }
 
 #[cfg(windows)]
-fn install_portable_msvc(root: &Path, dest: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
-    let channel = read_download_text(VS_CHANNEL, deadline, progress, log)?;
+const MSVC_DOWNLOAD_WORKERS: usize = 6;
+
+#[cfg(windows)]
+fn install_portable_msvc(
+    root: &Path,
+    dest: &Path,
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<()> {
+    let channel = read_download_text_with_client(client, VS_CHANNEL, deadline, progress, log)?;
     let info = crate::msvc::channel_info(&channel)?;
     note(progress, log, &format!("Visual Studio license: {}", info.license))?;
     note(progress, log, "Installing the MSVC toolset and Windows SDK")?;
-    let manifest = read_download_text(&info.manifest_url, deadline, progress, log)?;
+    let manifest = read_download_text_with_client(client, &info.manifest_url, deadline, progress, log)?;
     let plan = crate::msvc::plan(&manifest)?;
     note(progress, log, &format!("MSVC {} and Windows SDK {}", plan.toolset, plan.sdk_version))?;
     let stage = scratch_file(root, "msvc");
@@ -1680,31 +2016,64 @@ fn install_portable_msvc(root: &Path, dest: &Path, deadline: Instant, progress: 
     fs::create_dir_all(&stage)?;
     fs::create_dir_all(&downloads)?;
     let installed = (|| -> Result<()> {
-        for payload in &plan.vsix {
+        // Download VSIX payloads in parallel, serializing extraction so shared directories/files never race.
+        let extract_lock = Mutex::new(());
+        let vsix_items: Vec<_> = plan.vsix.iter().collect();
+        run_pool_with_events(MSVC_DOWNLOAD_WORKERS, vsix_items, progress, log, |payload, p, l| {
             ensure_time(deadline)?;
             let archive = downloads.join(safe_archive_name(&payload.file_name));
-            download_file(&payload.url, &archive, Some(&payload.sha256), None, root, deadline, progress, log)?;
-            crate::msvc::extract_vsix(&archive, &stage)?;
+            download_file_with_client(client, &payload.url, &archive, Some(&payload.sha256), None, root, deadline, p, l)?;
+            {
+                let _guard = extract_lock.lock().unwrap_or_else(|e| e.into_inner());
+                crate::msvc::extract_vsix(&archive, &stage)?;
+            }
             let _ = fs::remove_file(&archive);
-        }
-        for name in &plan.msi_names {
+            Ok(())
+        })?;
+
+        // Download all MSI files in parallel first, then download all referenced CABs in parallel, then unpack.
+        let msi_specs: Vec<(String, PathBuf, String, String)> = plan
+            .msi_names
+            .iter()
+            .map(|name| -> Result<_> {
+                let payload = crate::msvc::find_payload(&plan.sdk_payloads, name)?;
+                let msi_path = downloads.join(safe_archive_name(name));
+                Ok((name.clone(), msi_path, payload.url.clone(), payload.sha256.clone()))
+            })
+            .collect::<Result<_>>()?;
+        run_pool_with_events(MSVC_DOWNLOAD_WORKERS, msi_specs.clone(), progress, log, |(_name, msi_path, url, sha256), p, l| {
             ensure_time(deadline)?;
-            let payload = crate::msvc::find_payload(&plan.sdk_payloads, name)?;
-            let msi_path = downloads.join(safe_archive_name(name));
-            download_file(&payload.url, &msi_path, Some(&payload.sha256), None, root, deadline, progress, log)?;
-            let bytes = fs::read(&msi_path).with_context(|| format!("read {}", msi_path.display()))?;
+            download_file_with_client(client, &url, &msi_path, Some(&sha256), None, root, deadline, p, l)?;
+            Ok(())
+        })?;
+
+        let mut seen_cabs = std::collections::HashSet::new();
+        let mut cab_specs = Vec::new();
+        for (name, msi_path, _, _) in &msi_specs {
+            let bytes = fs::read(msi_path).with_context(|| format!("read {}", msi_path.display()))?;
             let cabinets = crate::msvc::cabinet_names(&bytes);
             if cabinets.is_empty() {
                 bail!("{name} did not reference any cabinet files");
             }
-            for cabinet in &cabinets {
-                let cab_payload = crate::msvc::find_payload(&plan.sdk_payloads, cabinet)?;
-                let cab_path = downloads.join(safe_archive_name(cabinet));
-                download_file(&cab_payload.url, &cab_path, Some(&cab_payload.sha256), None, root, deadline, progress, log)?;
+            for cabinet in cabinets {
+                if seen_cabs.insert(cabinet.to_ascii_lowercase()) {
+                    let cab_payload = crate::msvc::find_payload(&plan.sdk_payloads, &cabinet)?;
+                    let cab_path = downloads.join(safe_archive_name(&cabinet));
+                    cab_specs.push((cab_path, cab_payload.url.clone(), cab_payload.sha256.clone()));
+                }
             }
+        }
+        run_pool_with_events(MSVC_DOWNLOAD_WORKERS, cab_specs, progress, log, |(cab_path, url, sha256), p, l| {
+            ensure_time(deadline)?;
+            download_file_with_client(client, &url, &cab_path, Some(&sha256), None, root, deadline, p, l)?;
+            Ok(())
+        })?;
+
+        for (name, msi_path, _, _) in &msi_specs {
+            ensure_time(deadline)?;
             note(progress, log, &format!("Unpacking {name}"))?;
-            crate::msvc::extract_msi(&msi_path, &downloads, &stage)?;
-            let _ = fs::remove_file(&msi_path);
+            crate::msvc::extract_msi(msi_path, &downloads, &stage)?;
+            let _ = fs::remove_file(msi_path);
         }
         crate::msvc::remove_telemetry(&stage);
         crate::msvc::compiler_vars(&stage)?;
@@ -1727,7 +2096,13 @@ fn install_portable_msvc(root: &Path, dest: &Path, deadline: Instant, progress: 
 }
 
 #[cfg(windows)]
-fn ensure_compiler(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<Compiler> {
+fn ensure_compiler(
+    root: &Path,
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<Compiler> {
     let wine = crate::install::running_under_wine();
     if wine {
         if let Some(msvc) = env::var_os("ASCNET_MSVC") {
@@ -1744,11 +2119,11 @@ fn ensure_compiler(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str
         }
         let bundled = root.join("tools").join("msvc");
         if !crate::msvc::is_ready(&bundled) {
-            install_portable_msvc(root, &bundled, deadline, progress, log)?;
+            install_portable_msvc(root, &bundled, client, deadline, progress, log)?;
         }
         return compiler_from_tree(&bundled);
     }
-    let mut probe = NativeVs { root, deadline, progress, log, vars: None };
+    let mut probe = NativeVs { root, client, deadline, progress, log, vars: None, cached_entries: None };
     let choice = choose_toolchain(&mut probe);
     let vars = probe.vars.take();
     match choice {
@@ -1757,7 +2132,7 @@ fn ensure_compiler(root: &Path, deadline: Instant, progress: &mut dyn FnMut(&str
             note(progress, log, &format!("Visual Studio can't be used for the build ({reason}). Using the launcher's own C++ tools and Windows SDK instead; no action needed."))?;
             let bundled = root.join("tools").join("msvc");
             if !crate::msvc::is_ready(&bundled) {
-                install_portable_msvc(root, &bundled, deadline, progress, log)?;
+                install_portable_msvc(root, &bundled, client, deadline, progress, log)?;
             }
             Ok(Compiler { vars: crate::msvc::compiler_vars(&bundled)?, msbuild: None, wine: false, full_environment: false })
         }
@@ -1811,28 +2186,152 @@ fn choose_toolchain(probe: &mut dyn VsProbe) -> Toolchain {
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VsWhereEntry {
+    installation_path: Option<String>,
+    installation_version: Option<String>,
+    product_id: Option<String>,
+}
+
+impl VsWhereEntry {
+    fn version_parts(&self) -> Vec<u32> {
+        self.installation_version
+            .as_deref()
+            .map(|v| v.split('.').filter_map(|part| part.parse().ok()).collect())
+            .unwrap_or_default()
+    }
+
+    fn major(&self) -> Option<u32> {
+        self.version_parts().first().copied()
+    }
+}
+
+enum VsSelection {
+    Ready(VsInstall),
+    BuildToolsShell(PathBuf),
+    None,
+}
+
+fn parse_vswhere_entries(json: &str) -> Result<Vec<VsWhereEntry>> {
+    if json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut entries: Vec<VsWhereEntry> = serde_json::from_str(json).context("parse vswhere JSON")?;
+    entries.sort_by(|left, right| right.version_parts().cmp(&left.version_parts()));
+    Ok(entries)
+}
+
+fn select_vs_from_entries(entries: &[VsWhereEntry]) -> VsSelection {
+    // 1. VS 2022 (17.x) with C++ tools + MSBuild.
+    for entry in entries.iter().filter(|e| e.major() == Some(17)) {
+        let Some(install) = entry.installation_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let root = PathBuf::from(install);
+        let bat = root.join("VC").join("Auxiliary").join("Build").join("vcvars64.bat");
+        if !bat.is_file() || !directory_has_child(&root.join("VC").join("Tools").join("MSVC")).unwrap_or(false) {
+            continue;
+        }
+        let mut msbuild = root.join("MSBuild").join("Current").join("Bin").join("MSBuild.exe");
+        if !msbuild.is_file() {
+            if let Ok(Some(found)) = find_named(&root.join("MSBuild"), "MSBuild.exe") {
+                msbuild = found;
+            }
+        }
+        if msbuild.is_file() {
+            return VsSelection::Ready(VsInstall { bat, msbuild: Some(msbuild) });
+        }
+    }
+    // 2. VS >= 18 (2026 or newer) with C++ tools (builds shim with cl.exe, msbuild: None).
+    for entry in entries.iter().filter(|e| e.major().is_some_and(|m| m >= 18)) {
+        let Some(install) = entry.installation_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let root = PathBuf::from(install);
+        let bat = root.join("VC").join("Auxiliary").join("Build").join("vcvars64.bat");
+        if bat.is_file() && directory_has_child(&root.join("VC").join("Tools").join("MSVC")).unwrap_or(false) {
+            return VsSelection::Ready(VsInstall { bat, msbuild: None });
+        }
+    }
+    // 3. VS 2022 Build Tools shell without C++ tools yet.
+    for entry in entries.iter().filter(|e| {
+        e.major() == Some(17)
+            && e.product_id.as_deref() == Some("Microsoft.VisualStudio.Product.BuildTools")
+    }) {
+        let Some(install) = entry.installation_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        return VsSelection::BuildToolsShell(PathBuf::from(install));
+    }
+    VsSelection::None
+}
+
 #[cfg(windows)]
 struct NativeVs<'a> {
     root: &'a Path,
+    client: &'a reqwest::blocking::Client,
     deadline: Instant,
     progress: &'a mut dyn FnMut(&str),
     log: &'a mut dyn FnMut(&str) -> Result<()>,
     /// vcvars environment of the VS that passed `has_windows_sdk`.
     vars: Option<Vec<(String, String)>>,
+    /// Cached result of a single `vswhere -all -products * -format json` invocation.
+    cached_entries: Option<Vec<VsWhereEntry>>,
+}
+
+#[cfg(windows)]
+impl NativeVs<'_> {
+    fn query_entries(&mut self, vswhere: &Path, refresh: bool) -> Result<&[VsWhereEntry]> {
+        if refresh || self.cached_entries.is_none() {
+            let json = vswhere_text(
+                vswhere,
+                &["-all", "-products", "*", "-format", "json"],
+                self.deadline,
+                self.progress,
+                self.log,
+            )?;
+            self.cached_entries = Some(parse_vswhere_entries(&json)?);
+        }
+        Ok(self.cached_entries.as_deref().unwrap_or(&[]))
+    }
 }
 
 #[cfg(windows)]
 impl VsProbe for NativeVs<'_> {
     fn find(&mut self) -> Result<Option<VsInstall>> {
-        find_vs(self.deadline, self.progress, self.log)
+        let Some(vswhere) = vswhere_path() else { return Ok(None) };
+        let selection = {
+            let entries = self.query_entries(&vswhere, false)?;
+            select_vs_from_entries(entries)
+        };
+        match selection {
+            VsSelection::Ready(vs) => Ok(Some(vs)),
+            VsSelection::BuildToolsShell(build_tools) => {
+                let setup = vswhere.parent().context("vswhere has no directory")?.join("setup.exe");
+                if !setup.is_file() {
+                    bail!("Visual Studio Installer is missing; repair it before adding the C++ workload.");
+                }
+                install_build_tools_at(&setup, Some(build_tools), self.deadline, self.progress, self.log)?;
+                let entries = self.query_entries(&vswhere, true)?;
+                match select_vs_from_entries(entries) {
+                    VsSelection::Ready(vs) => Ok(Some(vs)),
+                    _ => Ok(None),
+                }
+            }
+            VsSelection::None => Ok(None),
+        }
     }
     fn newer_vs_installed(&mut self) -> Result<bool> {
         let Some(vswhere) = vswhere_path() else { return Ok(false) };
-        Ok(!vswhere_text(&vswhere, &["-latest", "-version", NEWER_VS, "-products", "*", "-property", "installationPath"], self.deadline, self.progress, self.log)?.is_empty())
+        let entries = self.query_entries(&vswhere, false)?;
+        Ok(entries.iter().any(|entry| entry.major().is_some_and(|m| m >= 18)))
     }
     fn install_build_tools(&mut self) -> Result<()> {
         note(self.progress, self.log, "Installing Visual Studio 2022 Build Tools")?;
-        install_build_tools(self.root, None, self.deadline, self.progress, self.log)
+        install_build_tools(self.root, self.client, None, self.deadline, self.progress, self.log)?;
+        self.cached_entries = None;
+        Ok(())
     }
     fn has_windows_sdk(&mut self, vs: &VsInstall) -> Result<bool> {
         let vars = capture_vcvars(&vs.bat, self.deadline, self.progress, self.log)?;
@@ -1872,62 +2371,17 @@ fn vswhere_text(vswhere: &Path, args: &[&str], deadline: Instant, progress: &mut
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-const VS_2022: &str = "[17.0,18.0)";
-const NEWER_VS: &str = "[18.0,)";
-const VC_TOOLS: &str = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64";
-
-/// Existing VS with the C++ tools: 2022, then 2026 or newer, then a 2022 Build Tools shell that gets the C++ workload added.
 #[cfg(windows)]
-fn find_vs(deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<Option<VsInstall>> {
-    let Some(vswhere) = vswhere_path() else { return Ok(None) };
-    if let Some(vs) = locate_vs(&vswhere, VS_2022, deadline, progress, log)? {
-        return Ok(Some(vs));
-    }
-    if let Some(vs) = locate_vs(&vswhere, NEWER_VS, deadline, progress, log)? {
-        return Ok(Some(vs));
-    }
-    let build_tools = vswhere_text(&vswhere, &["-latest", "-version", VS_2022, "-products", "Microsoft.VisualStudio.Product.BuildTools", "-property", "installationPath"], deadline, progress, log)?;
-    let build_tools = build_tools.lines().next().unwrap_or("").trim();
-    if !build_tools.is_empty() {
-        let setup = vswhere.parent().context("vswhere has no directory")?.join("setup.exe");
-        if !setup.is_file() {
-            bail!("Visual Studio Installer is missing; repair it before adding the C++ workload.");
-        }
-        install_build_tools_at(&setup, Some(PathBuf::from(build_tools)), deadline, progress, log)?;
-        return locate_vs(&vswhere, VS_2022, deadline, progress, log);
-    }
-    Ok(None)
-}
-
-#[cfg(windows)]
-fn locate_vs(vswhere: &Path, range: &str, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<Option<VsInstall>> {
-    let install = vswhere_text(vswhere, &["-latest", "-version", range, "-products", "*", "-requires", VC_TOOLS, "-property", "installationPath"], deadline, progress, log)?;
-    let install = install.lines().next().unwrap_or("").trim();
-    if install.is_empty() {
-        return Ok(None);
-    }
-    let root = PathBuf::from(install);
-    let bat = root.join("VC").join("Auxiliary").join("Build").join("vcvars64.bat");
-    if !bat.is_file() {
-        return Ok(None);
-    }
-    if range != VS_2022 {
-        return Ok(Some(VsInstall { bat, msbuild: None }));
-    }
-    let mut msbuild = root.join("MSBuild").join("Current").join("Bin").join("MSBuild.exe");
-    if !msbuild.is_file() {
-        let found = vswhere_text(vswhere, &["-latest", "-version", range, "-products", "*", "-requires", VC_TOOLS, "-find", r"MSBuild\**\Bin\MSBuild.exe"], deadline, progress, log)?;
-        if let Some(path) = found.lines().map(str::trim).find(|line| !line.is_empty()) {
-            msbuild = PathBuf::from(path);
-        }
-    }
-    Ok(msbuild.is_file().then_some(VsInstall { bat, msbuild: Some(msbuild) }))
-}
-
-#[cfg(windows)]
-fn install_build_tools(root: &Path, install_path: Option<PathBuf>, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+fn install_build_tools(
+    root: &Path,
+    client: &reqwest::blocking::Client,
+    install_path: Option<PathBuf>,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<()> {
     let bootstrapper = scratch_file(root, "vs_buildtools.exe");
-    let hash = download_file(VS_BOOTSTRAPPER, &bootstrapper, None, None, root, deadline, progress, log)?;
+    let hash = download_file_with_client(client, VS_BOOTSTRAPPER, &bootstrapper, None, None, root, deadline, progress, log)?;
     note(progress, log, &format!("Visual Studio Build Tools bootstrapper SHA-256 {hash}"))?;
     install_build_tools_at(&bootstrapper, install_path, deadline, progress, log)?;
     let _ = fs::remove_file(&bootstrapper);
@@ -2262,7 +2716,15 @@ fn reg_set_sz(key: &str, name: &str, value: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn ensure_mongo(root: &Path, tools: &Path, previous: Option<&Value>, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<PathBuf> {
+fn ensure_mongo(
+    root: &Path,
+    tools: &Path,
+    previous: Option<&Value>,
+    client: &reqwest::blocking::Client,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<PathBuf> {
     if let Some(state) = previous {
         if let Some(pinned) = state.get("mongod").and_then(Value::as_str) {
             let pinned = std::path::absolute(pinned)?;
@@ -2281,17 +2743,17 @@ fn ensure_mongo(root: &Path, tools: &Path, previous: Option<&Value>, deadline: I
         return Ok(existing);
     }
     note(progress, log, "Installing MongoDB 8.0")?;
-    let catalog = read_download_text(MONGO_CATALOG, deadline, progress, log)?;
+    let catalog = read_download_text_with_client(client, MONGO_CATALOG, deadline, progress, log)?;
     let selected = select_mongo_archive(&catalog)?;
     let sha256 = match selected.sha256 {
         Some(hash) => hash,
         None => {
-            let sidecar = read_download_text(&format!("{}.sha256", selected.url), deadline, progress, log)?;
+            let sidecar = read_download_text_with_client(client, &format!("{}.sha256", selected.url), deadline, progress, log)?;
             first_sha256(&sidecar).with_context(|| format!("MongoDB's official metadata did not provide a valid SHA-256 for {}", selected.url))?
         }
     };
     let archive = scratch_file(root, "mongodb.zip");
-    download_file(&selected.url, &archive, Some(&sha256), None, root, deadline, progress, log)?;
+    download_file_with_client(client, &selected.url, &archive, Some(&sha256), None, root, deadline, progress, log)?;
     let extracted = scratch_file(root, "mongodb");
     fs::create_dir_all(&extracted)?;
     let extracted_ok = (|| -> Result<PathBuf> {
@@ -2304,8 +2766,21 @@ fn ensure_mongo(root: &Path, tools: &Path, previous: Option<&Value>, deadline: I
         }
         fs::create_dir_all(&destination)?;
         let folder_name = distribution.file_name().context("MongoDB distribution has no folder name")?;
-        copy_dir(distribution, &destination.join(folder_name))?;
-        find_named(&destination, "mongod.exe")?.context("MongoDB extraction did not produce an executable.")
+        let target_dist = destination.join(folder_name);
+        if let Err(error) = fs::rename(distribution, &target_dist) {
+            // Fall back to copy_dir only on cross-device moves (ERROR_NOT_SAME_DEVICE = 17, EXDEV = 18).
+            if matches!(error.raw_os_error(), Some(17) | Some(18)) {
+                copy_dir(distribution, &target_dist)?;
+            } else {
+                return Err(error).with_context(|| format!("install MongoDB into {}", target_dist.display()));
+            }
+        }
+        let installed = target_dist.join("bin").join("mongod.exe");
+        if installed.is_file() {
+            Ok(installed)
+        } else {
+            find_named(&destination, "mongod.exe")?.context("MongoDB extraction did not produce an executable.")
+        }
     })();
     let _ = fs::remove_file(&archive);
     let _ = fs::remove_dir_all(&extracted);
@@ -2313,33 +2788,45 @@ fn ensure_mongo(root: &Path, tools: &Path, previous: Option<&Value>, deadline: I
 }
 
 pub(crate) fn choose_ports(root: &Path, previous: Option<&Value>) -> Result<(u16, u16, u16)> {
-    let ports = if let Some(state) = previous {
+    let (ports, check_server, check_game_only, check_mongo) = if let Some(state) = previous {
         let sdk = json_u16(state, &["sdkPort"]).context("Existing build-state.json is invalid: sdkPort")?;
         let game = json_u16(state, &["gamePort"]).context("Existing build-state.json is invalid: gamePort")?;
         let mongo = json_u16(state, &["mongoPort"]).context("Existing build-state.json is invalid: mongoPort")?;
-        (sdk, game, mongo)
+        ((sdk, game, mongo), true, false, true)
     } else if root.join("config.json").is_file() {
         let config: Value = serde_json::from_slice(&fs::read(root.join("config.json"))?).context("Persistent config.json has invalid GameServer/Database ports")?;
         let game = json_u16(&config, &["GameServer", "Port"]).context("Persistent config.json has invalid GameServer/Database ports")?;
         let mongo = json_u16(&config, &["Database", "Port"]).context("Persistent config.json has invalid GameServer/Database ports")?;
         let sdk = free_port(&[game, mongo])?;
-        (sdk, game, mongo)
+        ((sdk, game, mongo), false, true, true)
     } else {
         let sdk = free_port(&[])?;
         let game = free_port(&[sdk])?;
         let mongo = free_port(&[sdk, game])?;
-        (sdk, game, mongo)
+        ((sdk, game, mongo), false, false, false)
     };
     if ports.0 == ports.1 || ports.0 == ports.2 || ports.1 == ports.2 {
         bail!("Persisted SDK, game, and MongoDB ports must be distinct.");
     }
     // Play uses an AscNet server / MongoDB that already runs on these ports (see `backend`); Setup neither starts nor stops them.
-    if crate::backend::probe_server(ports.0, ports.1) != crate::backend::Probe::Running {
-        assert_port_free(ports.0, "SDK")?;
+    if check_server {
+        match crate::backend::probe_server(ports.0, ports.1) {
+            crate::backend::Probe::Running | crate::backend::Probe::Free => {}
+            crate::backend::Probe::Taken(_) => {
+                assert_port_free(ports.0, "SDK")?;
+                assert_port_free(ports.1, "Game")?;
+            }
+        }
+    } else if check_game_only {
         assert_port_free(ports.1, "Game")?;
     }
-    if crate::backend::probe_mongo(ports.2) != crate::backend::Port::Mongo {
-        assert_port_free(ports.2, "MongoDB")?;
+    if check_mongo {
+        match crate::backend::probe_mongo(ports.2) {
+            crate::backend::Port::Mongo | crate::backend::Port::Free => {}
+            crate::backend::Port::Other => {
+                assert_port_free(ports.2, "MongoDB")?;
+            }
+        }
     }
     Ok(ports)
 }
@@ -2373,9 +2860,18 @@ fn apply_wine_publish_limits(command: &mut Command) {
 }
 
 #[cfg(windows)]
-fn publish_server(dotnet: &Path, checkout: &Path, stage: &Path, config: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+fn publish_server(
+    dotnet: &Path,
+    sdk_version: &str,
+    checkout: &Path,
+    stage: &Path,
+    config: &Path,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<()> {
     if crate::install::running_under_wine() {
-        import_nuget_roots(dotnet, deadline, progress, log)?;
+        import_nuget_roots(dotnet, sdk_version, progress, log)?;
     }
     note(progress, log, "Publishing AscNet server")?;
     let server = stage.join("server");
@@ -2408,14 +2904,18 @@ fn publish_server(dotnet: &Path, checkout: &Path, stage: &Path, config: &Path, d
 }
 
 #[cfg(windows)]
-fn import_nuget_roots(dotnet: &Path, deadline: Instant, progress: &mut dyn FnMut(&str), log: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+fn import_nuget_roots(
+    dotnet: &Path,
+    version: &str,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<()> {
     let marker = crate::local::data_base()?.join("AscNetLauncher").join("nuget-trust-imported.txt");
     if marker.is_file() {
         return Ok(());
     }
-    let version = dotnet_sdk8(dotnet, deadline, progress, log)?.context("installed dotnet.exe does not provide a .NET 8 SDK")?;
     let roots = dotnet.parent().context("dotnet.exe has no directory")?.join("sdk").join(version).join("trustedroots");
-    let mut imported = 0usize;
+    let mut certificates = Vec::new();
     if roots.is_dir() {
         for entry in fs::read_dir(&roots)? {
             let entry = entry?;
@@ -2423,13 +2923,13 @@ fn import_nuget_roots(dotnet: &Path, deadline: Instant, progress: &mut dyn FnMut
                 continue;
             }
             let Ok(text) = fs::read_to_string(entry.path()) else { continue };
-            for certificate in pem_certificates(&text)? {
-                if import_certificate(&certificate)? {
-                    imported += 1;
-                }
-            }
+            certificates.extend(pem_certificates(&text)?);
         }
     }
+    if certificates.is_empty() {
+        bail!("NuGet trust import found no certificates under {}", roots.display());
+    }
+    let imported = import_certificates(&certificates)?;
     if imported == 0 {
         bail!("NuGet trust import found no certificates under {}", roots.display());
     }
@@ -2442,8 +2942,22 @@ fn import_nuget_roots(dotnet: &Path, deadline: Instant, progress: &mut dyn FnMut
 }
 
 #[cfg(windows)]
-fn import_certificate(encoded: &[u8]) -> Result<bool> {
-    use windows::Win32::Security::Cryptography::{CertAddEncodedCertificateToStore, CertCloseStore, CertOpenStore, CERT_QUERY_ENCODING_TYPE, CERT_STORE_ADD_USE_EXISTING, CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER_ID, CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING, CERT_OPEN_STORE_FLAGS, HCRYPTPROV_LEGACY};
+fn import_certificates(certificates: &[Vec<u8>]) -> Result<usize> {
+    use windows::Win32::Security::Cryptography::{
+        CertAddEncodedCertificateToStore, CertCloseStore, CertOpenStore, CERT_OPEN_STORE_FLAGS,
+        CERT_QUERY_ENCODING_TYPE, CERT_STORE_ADD_USE_EXISTING, CERT_STORE_OPEN_EXISTING_FLAG,
+        CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER_ID,
+        CERT_SYSTEM_STORE_LOCAL_MACHINE_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT, HCERTSTORE,
+        HCRYPTPROV_LEGACY, PKCS_7_ASN_ENCODING, X509_ASN_ENCODING,
+    };
+    struct RootStore(HCERTSTORE);
+    impl Drop for RootStore {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CertCloseStore(self.0, 0);
+            }
+        }
+    }
     let name: Vec<u16> = "ROOT".encode_utf16().chain(Some(0)).collect();
     let encoding = CERT_QUERY_ENCODING_TYPE(X509_ASN_ENCODING.0 | PKCS_7_ASN_ENCODING.0);
     let locations = [
@@ -2454,18 +2968,27 @@ fn import_certificate(encoded: &[u8]) -> Result<bool> {
     for flags in locations {
         let opened = unsafe { CertOpenStore(CERT_STORE_PROV_SYSTEM_W, encoding, HCRYPTPROV_LEGACY(0), flags, Some(name.as_ptr().cast())) };
         let store = match opened {
-            Ok(store) => store,
+            Ok(store) => RootStore(store),
             Err(error) => {
                 last = Some(error);
                 continue;
             }
         };
-        let added = unsafe { CertAddEncodedCertificateToStore(store, encoding, encoded, CERT_STORE_ADD_USE_EXISTING, None) };
-        unsafe { let _ = CertCloseStore(store, 0); }
-        match added {
-            Ok(()) => return Ok(true),
-            Err(error) => last = Some(error),
+        let mut imported = 0usize;
+        let mut failed = None;
+        for encoded in certificates {
+            match unsafe { CertAddEncodedCertificateToStore(store.0, encoding, encoded, CERT_STORE_ADD_USE_EXISTING, None) } {
+                Ok(()) => imported += 1,
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
         }
+        if failed.is_none() {
+            return Ok(imported);
+        }
+        last = failed;
     }
     match last {
         Some(error) => Err(error).context("import NuGet trust certificate"),
@@ -3238,6 +3761,53 @@ mod tests {
         assert!(seen[0].is_none(), "{seen:?}");
         assert!(seen[1].as_deref().is_some_and(|line| line.contains("bytes=10-")), "{seen:?}");
         assert!(seen[2].as_deref().is_some_and(|line| line.contains("bytes=20-")), "{seen:?}");
+    }
+
+    #[test]
+    fn vswhere_json_selection_preserves_2022_over_newer_over_build_tools() {
+        let root = env::temp_dir().join(format!("ascnet-vswhere-{}", uuid::Uuid::new_v4()));
+        let vs22 = root.join("vs2022");
+        let vs26 = root.join("vs2026");
+        let bt22 = root.join("bt2022");
+        for dir in [&vs22, &vs26] {
+            fs::create_dir_all(dir.join("VC/Auxiliary/Build")).unwrap();
+            fs::write(dir.join("VC/Auxiliary/Build/vcvars64.bat"), b"@echo off\n").unwrap();
+            fs::create_dir_all(dir.join("VC/Tools/MSVC/14.40")).unwrap();
+        }
+        fs::create_dir_all(vs22.join("MSBuild/Current/Bin")).unwrap();
+        fs::write(vs22.join("MSBuild/Current/Bin/MSBuild.exe"), b"mz").unwrap();
+        fs::create_dir_all(&bt22).unwrap();
+
+        let entries = parse_vswhere_entries(
+            &serde_json::json!([
+                { "installationPath": vs26, "installationVersion": "18.0.100.0", "productId": "Microsoft.VisualStudio.Product.Community" },
+                { "installationPath": vs22, "installationVersion": "17.12.1.0", "productId": "Microsoft.VisualStudio.Product.Community" },
+                { "installationPath": bt22, "installationVersion": "17.10.0.0", "productId": "Microsoft.VisualStudio.Product.BuildTools" }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        match select_vs_from_entries(&entries) {
+            VsSelection::Ready(vs) => {
+                assert!(vs.bat.starts_with(&vs22));
+                assert!(vs.msbuild.is_some());
+            }
+            _ => panic!("expected VS 2022"),
+        }
+        // Without VS 2022, VS >= 18 wins with msbuild: None.
+        match select_vs_from_entries(&entries[0..1]) {
+            VsSelection::Ready(vs) => {
+                assert!(vs.bat.starts_with(&vs26));
+                assert!(vs.msbuild.is_none());
+            }
+            _ => panic!("expected VS 18"),
+        }
+        // With only Build Tools shell, returns BuildToolsShell.
+        match select_vs_from_entries(&entries[2..3]) {
+            VsSelection::BuildToolsShell(path) => assert_eq!(path, bt22),
+            _ => panic!("expected BuildToolsShell"),
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

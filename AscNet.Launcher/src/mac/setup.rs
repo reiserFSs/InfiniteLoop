@@ -90,8 +90,53 @@ pub fn run(
         let _ = fs::remove_dir_all(&stage);
         fs::create_dir_all(&stage)?;
         let built = (|| -> Result<()> {
-            publish_server(&dotnet, root, &checkout, &stage, &config_path, deadline, progress, log)?;
-            build_patch(root, &tools, &checkout, &stage, deadline, progress, log)?;
+            enum BuildMsg {
+                Progress(String),
+                Log(String),
+            }
+            let (tx, rx) = std::sync::mpsc::channel::<BuildMsg>();
+            let (dotnet_ref, tools_ref, checkout_ref, stage_ref, config_ref) = (&dotnet, &tools, &checkout, &stage, &config_path);
+            let (server_res, patch_res, log_res) = thread::scope(|s| {
+                let tx_server = tx.clone();
+                let server_handle = s.spawn(move || {
+                    let mut p = |msg: &str| {
+                        let _ = tx_server.send(BuildMsg::Progress(msg.to_owned()));
+                    };
+                    let mut l = |msg: &str| -> Result<()> {
+                        let _ = tx_server.send(BuildMsg::Log(msg.to_owned()));
+                        Ok(())
+                    };
+                    publish_server(dotnet_ref, root, checkout_ref, stage_ref, config_ref, deadline, &mut p, &mut l)
+                });
+                let tx_patch = tx;
+                let patch_handle = s.spawn(move || {
+                    let mut p = |msg: &str| {
+                        let _ = tx_patch.send(BuildMsg::Progress(msg.to_owned()));
+                    };
+                    let mut l = |msg: &str| -> Result<()> {
+                        let _ = tx_patch.send(BuildMsg::Log(msg.to_owned()));
+                        Ok(())
+                    };
+                    build_patch(root, tools_ref, checkout_ref, stage_ref, deadline, &mut p, &mut l)
+                });
+                let mut log_err = Ok(());
+                for msg in rx {
+                    match msg {
+                        BuildMsg::Progress(m) => progress(&m),
+                        BuildMsg::Log(m) => {
+                            if log_err.is_ok() {
+                                log_err = log(&m);
+                            }
+                        }
+                    }
+                }
+                let server_res = server_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("publish_server thread panicked")));
+                let patch_res = patch_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("build_patch thread panicked")));
+                (server_res, patch_res, log_err)
+            });
+            server_res?;
+            patch_res?;
+            log_res?;
             build_version_loader(&tools, &checkout, &stage, launcher_dir, deadline, progress, log)?;
             let _ = fs::remove_dir_all(stage.join("dotnet-artifacts"));
             let _ = fs::remove_dir_all(stage.join("loader"));

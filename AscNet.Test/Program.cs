@@ -757,6 +757,11 @@ namespace AscNet.Test
                     ValidateArenaForge();
                     return;
                 }
+                if (args.Contains("--mentor-only"))
+                {
+                    ValidateMentorCompatibility();
+                    return;
+                }
                 if (args.Contains("--event-tasks-only"))
                 {
                     ValidateEventTasksCompatibility();
@@ -1767,6 +1772,7 @@ namespace AscNet.Test
                 Step("ValidateEventTasksCompatibility", () => ValidateEventTasksCompatibility());
                 Step("ValidateReformCompatibility", () => ValidateReformCompatibility());
                 Step("ValidateArenaForge", () => ValidateArenaForge());
+                Step("ValidateMentorCompatibility", () => ValidateMentorCompatibility());
                 Step("ValidateEquipmentSlotNotifications", () => ValidateEquipmentSlotNotifications());
                 Step("RunFangKuaiCompatibility", () => RunFangKuaiCompatibility());
                 Step("RunPunishaarCompatibility", () => RunPunishaarCompatibility());
@@ -25299,8 +25305,8 @@ namespace AscNet.Test
             ChallengeAreaTable leaderChallenge = challenges.Single(row => row.ChallengeId == 14);
             AssertEqual(14, player.SimulatedBattlefield.ArenaChallengeId, "War Zone captured tier probe uses the captured challenge");
             AssertEqual(520, leaderLevel, "War Zone captured tier keeps the captured NPC level");
-            AssertEqual((int)Math.Round(520d * legendChallenge.AvgScore / leaderChallenge.AvgScore), legendLevel, "War Zone Legend NPC level scales with the tier's AvgScore");
-            AssertEqual((int)Math.Round(520d * vanguardChallenge.AvgScore / leaderChallenge.AvgScore), vanguardLevel, "War Zone Vanguard NPC level scales with the tier's AvgScore");
+            AssertEqual((int)Math.Round(520d * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), legendLevel, "War Zone Legend NPC level scales with the tier's WaveRate");
+            AssertEqual((int)Math.Round(520d * (vanguardChallenge.MinWaveRate + vanguardChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), vanguardLevel, "War Zone Vanguard NPC level scales with the tier's WaveRate");
             AssertEqual(true, legendLevel > vanguardLevel, "War Zone Legend monsters are stronger than Vanguard");
             player.SimulatedBattlefield.ArenaLevel = savedWzLevel;
             player.SimulatedBattlefield.ArenaChallengeId = savedWzChallengeId;
@@ -27593,6 +27599,12 @@ namespace AscNet.Test
             private readonly TcpClient sessionSide;
 
             public Session Session { get; }
+
+            public void CloseClientTransportWithReset()
+            {
+                clientSide.LingerState = new LingerOption(true, 0);
+                clientSide.Close();
+            }
 
             public LoopbackSessionHarness(
                 AscNet.Common.Database.Character character,

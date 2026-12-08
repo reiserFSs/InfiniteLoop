@@ -3286,6 +3286,10 @@ namespace AscNet.GameServer.Handlers
                 session.SendPush(deferredCharacterData);
             }
 
+            ArenaResult? arenaForgeResult = arenaForgeSpec is not null
+                ? ArenaForgeModule.RecordSettle(session, arenaForgeSpec, req.Result)
+                : null;
+
             FightSettleResponse fightSettleResponse = new()
             {
                 Code = 0,
@@ -3300,7 +3304,7 @@ namespace AscNet.GameServer.Handlers
                     NpcHpInfo = req.Result.NpcHpInfo,
                     MultiRewardGoodsList = multiRewards,
                     ChallengeCount = isQuickClear ? 0 : challengeCount,
-                    ArenaResult = arenaResult,
+                    ArenaResult = arenaResult ?? arenaForgeResult,
                     SimulateTrainFightResult = SimulateTrainModule.BuildFightResult(
                         session.fight?.PreFight.PreFightData,
                         req.Result),
@@ -3308,9 +3312,6 @@ namespace AscNet.GameServer.Handlers
                     TRPGBossFightResult = trpgBossResult,
                 }
             };
-
-            if (arenaForgeSpec is not null)
-                ArenaForgeModule.RecordSettle(session, arenaForgeSpec, req.Result);
 
             if (isSuccessfulSettle && arenaResult is not null
                 && session.fight?.PreFight.PreFightData.CardIds is { } acceptedCards)

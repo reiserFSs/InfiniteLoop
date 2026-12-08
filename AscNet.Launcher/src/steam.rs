@@ -1,3 +1,4 @@
+#![cfg_attr(not(windows), allow(dead_code))]
 use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
@@ -5,36 +6,43 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const PGR_APP_MANIFEST: &str = "appmanifest_4125930.acf";
+
 pub fn discover_game() -> Result<Option<PathBuf>> {
     for root in steam_roots() {
         for library in libraries(&root) {
             let apps = library.join("steamapps");
+            let known = apps.join(PGR_APP_MANIFEST);
+            if let Some(candidate) = game_from_manifest(&apps, &known) {
+                return Ok(Some(candidate));
+            }
             let Ok(entries) = fs::read_dir(&apps) else {
                 continue;
             };
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if !name.starts_with("appmanifest_") || !name.ends_with(".acf") {
+                if name == PGR_APP_MANIFEST
+                    || !name.starts_with("appmanifest_")
+                    || !name.ends_with(".acf")
+                {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(entry.path()) else {
-                    continue;
-                };
-                let Ok(fields) = object_fields(&text, "AppState") else {
-                    continue;
-                };
-                let Some(dir) = fields.get("installdir") else {
-                    continue;
-                };
-                let candidate = apps.join("common").join(dir);
-                if valid_game_directory(&candidate) {
+                if let Some(candidate) = game_from_manifest(&apps, &entry.path()) {
                     return Ok(Some(candidate));
                 }
             }
         }
     }
     Ok(None)
+}
+
+fn game_from_manifest(apps: &Path, manifest: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(manifest).ok()?;
+    let fields = object_fields(&text, "AppState").ok()?;
+    let dir = fields.get("installdir")?;
+    let candidate = apps.join("common").join(dir);
+    valid_game_directory(&candidate).then_some(candidate)
 }
 
 pub fn valid_game_directory(path: &Path) -> bool {
@@ -63,7 +71,10 @@ fn libraries(root: &Path) -> Vec<PathBuf> {
     let Ok(text) = fs::read_to_string(file) else {
         return result;
     };
-    if let Ok(fields) = object_fields(&text, "libraryfolders") {
+    let Ok(t) = tokens(&text) else {
+        return result;
+    };
+    if let Ok(fields) = object_fields_from_tokens(&t, "libraryfolders") {
         for value in fields.values() {
             let path = PathBuf::from(value);
             if path.join("steamapps").is_dir() {
@@ -72,8 +83,7 @@ fn libraries(root: &Path) -> Vec<PathBuf> {
         }
     }
     // Modern VDF nests each library's path in a numbered object.
-    let tokens = tokens(&text).unwrap_or_default();
-    for pair in tokens.windows(2) {
+    for pair in t.windows(2) {
         if pair[0].eq_ignore_ascii_case("path") {
             let path = PathBuf::from(&pair[1]);
             if path.join("steamapps").is_dir() {
@@ -88,6 +98,10 @@ fn libraries(root: &Path) -> Vec<PathBuf> {
 
 fn object_fields(text: &str, object: &str) -> Result<BTreeMap<String, String>> {
     let t = tokens(text)?;
+    object_fields_from_tokens(&t, object)
+}
+
+fn object_fields_from_tokens(t: &[String], object: &str) -> Result<BTreeMap<String, String>> {
     let start = t
         .iter()
         .position(|v| v.eq_ignore_ascii_case(object))
@@ -176,5 +190,26 @@ mod tests {
         assert!(t
             .windows(2)
             .any(|p| p == ["path", "C:\\Program Files\\Steam"]));
+    }
+
+    #[test]
+    fn probes_known_manifest_and_shares_library_tokens() {
+        let dir = std::env::temp_dir().join(format!("ascnet-steam-{}", uuid::Uuid::new_v4()));
+        let apps = dir.join("steamapps");
+        let game = apps.join("common/Punishing Gray Raven");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("PGR.exe"), b"exe").unwrap();
+        fs::write(
+            apps.join(PGR_APP_MANIFEST),
+            r#""AppState" { "installdir" "Punishing Gray Raven" }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            game_from_manifest(&apps, &apps.join(PGR_APP_MANIFEST)),
+            Some(game.clone())
+        );
+        let libs = libraries(&dir);
+        assert_eq!(libs, vec![dir.clone()]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

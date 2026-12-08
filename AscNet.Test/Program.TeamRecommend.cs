@@ -16,8 +16,41 @@ namespace AscNet.Test;
 
 internal partial class Program
 {
+    private static void ValidateSignatureBoosterTaskThreshold()
+    {
+        var condition = TableReaderV2.Parse<AscNet.Table.V2.share.task.CurrentConditionTable>()
+            .Single(row => row.Id == 8017 && row.Type == 12211);
+        var target = TableReaderV2.Parse<AscNet.Table.V2.share.task.ConditionTable>()
+            .Single(row => row.Id == condition.Id && row.Type == condition.Type);
+        int characterId = target.Params[0];
+        TeamRecommendBaseCharacterTable build = TableReaderV2.Parse<TeamRecommendBaseCharacterTable>()
+            .Single(row => row.Id == target.Params[1] && row.CharacterId == characterId);
+        AscNet.Common.Database.Character character = new()
+        {
+            Uid = 91_801,
+            Characters = [new CharacterData { Id = (uint)characterId }],
+            Equips = [], Fashions = [], Partners = []
+        };
+        using LoopbackSessionHarness harness = new(character, sessionId: "signature-booster-task-test");
+        var evaluate = RequiredMethod(typeof(TaskModule), "EvaluateCurrentCondition",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+            [typeof(Session), condition.GetType(), typeof(Func<int, long>)]);
+
+        AssertEqual(0, (int)evaluate.Invoke(null, [harness.Session, condition, null])!,
+            "Signature Booster task stays incomplete below 50 percent");
+        character.Equips.Add(new EquipData { Id = 1, TemplateId = (uint)build.WeaponId, CharacterId = characterId });
+        foreach (int equipId in build.EquipIds.Where(id => id > 0))
+            character.Equips.Add(new EquipData { Id = (uint)(character.Equips.Count + 1),
+                TemplateId = (uint)equipId, CharacterId = characterId });
+        character.Partners.Add(new PartnerData { Id = 1, TemplateId = build.PartnerId, CharacterId = characterId });
+        AssertEqual(1, (int)evaluate.Invoke(null, [harness.Session, condition, null])!,
+            "Signature Booster task completes at or above 50 percent");
+    }
+
     private static void ValidateTeamRecommendCompatibility()
     {
+        ValidateSignatureBoosterTaskThreshold();
+
         TeamRecommendCharacterTargetTable single = TableReaderV2.Parse<TeamRecommendCharacterTargetTable>()
             .First(row => row.BaseCharacterIds.Count >= 2);
         TeamRecommendBaseFormationTable formation = TableReaderV2.Parse<TeamRecommendBaseFormationTable>()

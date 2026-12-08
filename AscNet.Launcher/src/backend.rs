@@ -3,10 +3,11 @@
 //! Detection talks to the port: MongoDB must answer an OP_MSG `hello` (the wire protocol), AscNet must answer
 //! `GET /api/launcher/status` (schemaVersion 1) with its game port listening. Anything else on a port the launcher needs is
 //! an error, never a victim: the launcher starts, stops and shuts down only what it started itself.
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -63,16 +64,40 @@ pub fn plan(build: Ports, use_running_mongo: bool) -> Result<Plan> {
 
 /// [`plan`] with the well-known ports given (tests pass spare ones).
 pub fn plan_against(build: Ports, known: Ports, use_running_mongo: bool) -> Result<Plan> {
+    let server_occupied = !can_bind(build.sdk)
+        || ((known.sdk, known.game) != (build.sdk, build.game) && !can_bind(known.sdk));
+    let mongo_occupied = !can_bind(build.mongo)
+        || (use_running_mongo && known.mongo != build.mongo && !can_bind(known.mongo));
+    if server_occupied && mongo_occupied {
+        let (server, mongo) = std::thread::scope(|scope| {
+            let server = scope.spawn(|| server_plan(build, known));
+            let mongo = scope.spawn(|| mongo_plan(build.mongo, known.mongo, use_running_mongo));
+            (server.join().expect("server probe thread"), mongo.join().expect("mongo probe thread"))
+        });
+        let server = server?;
+        let mongo = if matches!(server, ServerPlan::Reuse { .. }) { MongoPlan::NotNeeded } else { mongo? };
+        return Ok(Plan { server, mongo });
+    }
     let server = server_plan(build, known)?;
     let mongo = if matches!(server, ServerPlan::Reuse { .. }) { MongoPlan::NotNeeded } else { mongo_plan(build.mongo, known.mongo, use_running_mongo)? };
     Ok(Plan { server, mongo })
 }
 
 fn server_plan(build: Ports, known: Ports) -> Result<ServerPlan> {
-    match probe_server(build.sdk, build.game) {
+    let check_known = (known.sdk, known.game) != (build.sdk, build.game);
+    let (build_probe, known_probe) = if check_known && !can_bind(build.sdk) && !can_bind(known.sdk) {
+        std::thread::scope(|scope| {
+            let b = scope.spawn(|| probe_server(build.sdk, build.game));
+            let k = scope.spawn(|| probe_server(known.sdk, known.game));
+            (b.join().expect("build server probe"), Some(k.join().expect("known server probe")))
+        })
+    } else {
+        (probe_server(build.sdk, build.game), None)
+    };
+    match build_probe {
         Probe::Running => Ok(ServerPlan::Reuse { sdk: build.sdk, game: build.game }),
         Probe::Taken(why) => bail!("{why}"),
-        Probe::Free if (known.sdk, known.game) != (build.sdk, build.game) && probe_server(known.sdk, known.game) == Probe::Running => {
+        Probe::Free if check_known && known_probe.unwrap_or_else(|| probe_server(known.sdk, known.game)) == Probe::Running => {
             Ok(ServerPlan::Reuse { sdk: known.sdk, game: known.game })
         }
         Probe::Free => Ok(ServerPlan::Own),
@@ -80,10 +105,20 @@ fn server_plan(build: Ports, known: Ports) -> Result<ServerPlan> {
 }
 
 fn mongo_plan(build: u16, known: u16, use_running: bool) -> Result<MongoPlan> {
-    match probe_mongo(build) {
+    let check_known = use_running && known != build;
+    let (build_probe, known_probe) = if check_known && !can_bind(build) && !can_bind(known) {
+        std::thread::scope(|scope| {
+            let b = scope.spawn(|| probe_mongo(build));
+            let k = scope.spawn(|| probe_mongo(known));
+            (b.join().expect("build mongo probe"), Some(k.join().expect("known mongo probe")))
+        })
+    } else {
+        (probe_mongo(build), None)
+    };
+    match build_probe {
         Port::Mongo => Ok(MongoPlan::Reuse(build)),
         Port::Other => bail!("local port {build} is already occupied by something that is not MongoDB; stop it or run Set up again to pick new ports"),
-        Port::Free if use_running && known != build && probe_mongo(known) == Port::Mongo => Ok(MongoPlan::Reuse(known)),
+        Port::Free if check_known && known_probe.unwrap_or_else(|| probe_mongo(known)) == Port::Mongo => Ok(MongoPlan::Reuse(known)),
         Port::Free => Ok(MongoPlan::Own),
     }
 }
@@ -100,37 +135,102 @@ fn can_bind(port: u16) -> bool {
 }
 
 fn listening(port: u16) -> bool {
-    TcpStream::connect_timeout(&SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port), Duration::from_millis(250)).is_ok()
+    TcpStream::connect_timeout(&SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port), Duration::from_millis(100)).is_ok()
 }
 
 const OP_MSG: i32 = 2013;
 const REQUEST_ID: i32 = 0x4153_434e; // "ASCN"
 const MAX_REPLY: usize = 65_536;
+const LOOPBACK_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
+const LOOPBACK_IO_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// `{hello: 1, $db: "admin"}` as an OP_MSG: the handshake every MongoDB since 3.6 answers without authentication.
-fn hello() -> Vec<u8> {
-    let mut doc = vec![0, 0, 0, 0, 0x10];
-    doc.extend(b"hello\0");
-    doc.extend(1i32.to_le_bytes());
-    doc.push(0x02);
-    doc.extend(b"$db\0");
-    doc.extend(6i32.to_le_bytes());
-    doc.extend(b"admin\0");
-    doc.push(0);
-    let len = doc.len() as i32;
-    doc[..4].copy_from_slice(&len.to_le_bytes());
-    let mut message = Vec::with_capacity(21 + doc.len());
-    message.extend((21 + len).to_le_bytes()); // header (16) + flagBits (4) + section kind (1) + document
-    message.extend(REQUEST_ID.to_le_bytes());
-    message.extend(0i32.to_le_bytes());
-    message.extend(OP_MSG.to_le_bytes());
-    message.extend(0u32.to_le_bytes());
-    message.push(0);
-    message.extend(doc);
-    message
+/// Builds an OP_MSG `{<cmd>: 1, $db: "admin"}` at compile time (`N == 47 + cmd.len()`).
+const fn op_msg_admin_int32<const N: usize>(cmd: &[u8]) -> [u8; N] {
+    let doc_len = (26 + cmd.len()) as i32;
+    let msg_len = 21 + doc_len;
+    assert!(msg_len as usize == N);
+    let mut msg = [0u8; N];
+    let mut pos = 0usize;
+
+    macro_rules! push_bytes {
+        ($slice:expr) => {{
+            let s: &[u8] = $slice;
+            let mut i = 0;
+            while i < s.len() {
+                msg[pos] = s[i];
+                pos += 1;
+                i += 1;
+            }
+        }};
+    }
+
+    push_bytes!(&msg_len.to_le_bytes());
+    push_bytes!(&REQUEST_ID.to_le_bytes());
+    push_bytes!(&0i32.to_le_bytes());
+    push_bytes!(&OP_MSG.to_le_bytes());
+    push_bytes!(&0u32.to_le_bytes());
+    push_bytes!(&[0u8]); // section kind 0 (body)
+    push_bytes!(&doc_len.to_le_bytes());
+    push_bytes!(&[0x10u8]); // int32
+    push_bytes!(cmd);
+    push_bytes!(&[0u8]);
+    push_bytes!(&1i32.to_le_bytes());
+    push_bytes!(&[0x02u8]); // utf8 string
+    push_bytes!(b"$db\0");
+    push_bytes!(&6i32.to_le_bytes());
+    push_bytes!(b"admin\0");
+    push_bytes!(&[0u8]); // document terminator
+    assert!(pos == N);
+    msg
 }
 
-/// Whether the reply is an OP_MSG answering [`hello`]. Anything else (HTTP, silence, a closed socket) is not MongoDB.
+/// `{hello: 1, $db: "admin"}` as an OP_MSG: the handshake every MongoDB since 3.6 answers without authentication.
+const HELLO_MSG: [u8; 52] = op_msg_admin_int32(b"hello");
+
+/// `{shutdown: 1, $db: "admin"}` as an OP_MSG: cleanly shuts down a local unauthenticated `mongod`.
+#[cfg_attr(not(windows), allow(dead_code))]
+const SHUTDOWN_MSG: [u8; 55] = op_msg_admin_int32(b"shutdown");
+
+/// Sends `{shutdown: 1, $db: "admin"}` directly over loopback OP_MSG.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn shutdown_mongo(port: u16) -> Result<()> {
+    let mut stream = TcpStream::connect_timeout(
+        &SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+        Duration::from_secs(2),
+    )
+    .with_context(|| format!("connect to MongoDB on port {port}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    stream
+        .write_all(&SHUTDOWN_MSG)
+        .and_then(|_| stream.flush())
+        .with_context(|| format!("send shutdown to MongoDB on port {port}"))?;
+    // mongod normally closes the connection before replying to shutdown.
+    let mut header = [0u8; 16];
+    match stream.read_exact(&mut header) {
+        Ok(()) => {
+            let length = i32::from_le_bytes(header[0..4].try_into().unwrap());
+            let response_to = i32::from_le_bytes(header[8..12].try_into().unwrap());
+            let opcode = i32::from_le_bytes(header[12..16].try_into().unwrap());
+            if response_to == REQUEST_ID && opcode == OP_MSG && length >= 21 && (length as usize) <= MAX_REPLY {
+                let mut body = vec![0u8; length as usize - 16];
+                let _ = stream.read_exact(&mut body);
+            }
+            Ok(())
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error).with_context(|| format!("read shutdown reply from MongoDB on port {port}")),
+    }
+}
+
+/// Whether the reply is an OP_MSG answering [`HELLO_MSG`]. Anything else (HTTP, silence, a closed socket) is not MongoDB.
 fn is_hello_reply(stream: &mut TcpStream) -> bool {
     let mut header = [0u8; 16];
     if stream.read_exact(&mut header).is_err() {
@@ -147,12 +247,18 @@ fn is_hello_reply(stream: &mut TcpStream) -> bool {
 
 /// What listens on `port`: nothing, a MongoDB, or something else.
 pub fn probe_mongo(port: u16) -> Port {
-    let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port), Duration::from_millis(500)) else {
-        return if can_bind(port) { Port::Free } else { Port::Other };
+    if can_bind(port) {
+        return Port::Free;
+    }
+    let Ok(mut stream) = TcpStream::connect_timeout(
+        &SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+        LOOPBACK_CONNECT_TIMEOUT,
+    ) else {
+        return Port::Other;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    if stream.write_all(&hello()).is_ok() && is_hello_reply(&mut stream) {
+    let _ = stream.set_read_timeout(Some(LOOPBACK_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(LOOPBACK_IO_TIMEOUT));
+    if stream.write_all(&HELLO_MSG).is_ok() && is_hello_reply(&mut stream) {
         Port::Mongo
     } else {
         Port::Other
@@ -189,11 +295,31 @@ pub fn ascnet_answers(client: &reqwest::blocking::Client, origin: &str) -> bool 
         == Some(1)
 }
 
+static STATUS_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+
 pub fn status_client() -> Result<reqwest::blocking::Client> {
-    Ok(crate::download::wine_safe(reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2))).build()?)
+    if let Some(client) = STATUS_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = crate::download::wine_safe(
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .connect_timeout(LOOPBACK_CONNECT_TIMEOUT)
+            .timeout(LOOPBACK_IO_TIMEOUT),
+    )
+    .build()?;
+    Ok(STATUS_CLIENT.get_or_init(|| client).clone())
 }
 
 pub fn probe_server(sdk: u16, game: u16) -> Probe {
+    if can_bind(sdk) {
+        if !can_bind(game) {
+            return Probe::Taken(format!(
+                "local game port {game} is already occupied by something that is not an AscNet server; stop it or run Set up again to pick new ports"
+            ));
+        }
+        return Probe::Free;
+    }
     let answers = status_client().is_ok_and(|client| ascnet_answers(&client, &format!("http://127.0.0.1:{sdk}")));
     if answers {
         return if listening(game) {
@@ -202,12 +328,7 @@ pub fn probe_server(sdk: u16, game: u16) -> Probe {
             Probe::Taken(format!("an AscNet server answers on port {sdk}, but nothing listens on its game port {game}; stop it or run Set up again to pick new ports"))
         };
     }
-    for (port, what) in [(sdk, "SDK"), (game, "game")] {
-        if !can_bind(port) {
-            return Probe::Taken(format!("local {what} port {port} is already occupied by something that is not an AscNet server; stop it or run Set up again to pick new ports"));
-        }
-    }
-    Probe::Free
+    Probe::Taken(format!("local SDK port {sdk} is already occupied by something that is not an AscNet server; stop it or run Set up again to pick new ports"))
 }
 
 #[cfg(test)]
@@ -365,6 +486,37 @@ mod tests {
         assert!(plan_against(Ports { sdk: plain, ..build }, none, false).is_err());
         // A stranger on the game port while the SDK port is free.
         assert!(plan_against(Ports { game: plain, ..build }, none, false).is_err());
+    }
+
+    #[test]
+    fn op_msg_const_payloads_match_bson_wire_format() {
+        assert_eq!(i32::from_le_bytes(HELLO_MSG[0..4].try_into().unwrap()), 52);
+        assert_eq!(i32::from_le_bytes(HELLO_MSG[4..8].try_into().unwrap()), REQUEST_ID);
+        assert_eq!(i32::from_le_bytes(HELLO_MSG[12..16].try_into().unwrap()), OP_MSG);
+        assert_eq!(HELLO_MSG[20], 0);
+        assert_eq!(i32::from_le_bytes(HELLO_MSG[21..25].try_into().unwrap()), 31);
+        assert_eq!(&HELLO_MSG[25..36], b"\x10hello\0\x01\x00\x00\x00");
+        assert_eq!(&HELLO_MSG[36..52], b"\x02$db\0\x06\x00\x00\x00admin\0\0");
+
+        assert_eq!(i32::from_le_bytes(SHUTDOWN_MSG[0..4].try_into().unwrap()), 55);
+        assert_eq!(i32::from_le_bytes(SHUTDOWN_MSG[21..25].try_into().unwrap()), 34);
+        assert_eq!(&SHUTDOWN_MSG[25..39], b"\x10shutdown\0\x01\x00\x00\x00");
+        assert_eq!(&SHUTDOWN_MSG[39..55], b"\x02$db\0\x06\x00\x00\x00admin\0\0");
+    }
+
+    #[test]
+    fn shutdown_mongo_sends_op_msg_and_accepts_peer_close() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let receiver = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; SHUTDOWN_MSG.len()];
+            stream.read_exact(&mut buf).unwrap();
+            buf
+        });
+        shutdown_mongo(port).unwrap();
+        assert_eq!(receiver.join().unwrap(), SHUTDOWN_MSG);
+        assert!(shutdown_mongo(spare()).is_err());
     }
 
     /// Read-only report on this machine (a `hello` and a `GET`): `cargo test --offline real_machine -- --ignored --nocapture`

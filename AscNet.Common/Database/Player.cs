@@ -15,6 +15,9 @@ namespace AscNet.Common.Database
         [BsonElement("best_time_ms")]
         public long BestTimeMs { get; set; }
 
+        [BsonElement("best_point")]
+        public int BestPoint { get; set; }
+
         [BsonElement("clears")]
         public int Clears { get; set; }
 
@@ -929,5 +932,160 @@ namespace AscNet.Common.Database
 
         [BsonElement("key_pad_setting")]
         public PlayerKeyPadSetting? KeyPadSetting { get; set; }
+
+        [BsonElement("mentor")]
+        public MentorState? Mentor { get; set; }
+    }
+
+    [BsonIgnoreExtraElements]
+    public class MentorStudentRecord
+    {
+        [BsonElement("player_id")]
+        public long PlayerId { get; set; }
+
+        [BsonElement("join_time")]
+        public long JoinTime { get; set; }
+
+        [BsonElement("reach_time")]
+        public long ReachTime { get; set; }
+
+        [BsonElement("is_graduate")]
+        public bool IsGraduate { get; set; }
+
+        [BsonElement("graduate_time")]
+        public long GraduateTime { get; set; }
+
+        [BsonElement("send_gift_count")]
+        public int SendGiftCount { get; set; }
+
+        [BsonElement("claimed_challenge_task_ids")]
+        public List<int> ClaimedChallengeTaskIds { get; set; } = new();
+    }
+
+    [BsonIgnoreExtraElements]
+    public class MentorTaskRecord
+    {
+        [BsonElement("task_id")]
+        public int TaskId { get; set; }
+
+        [BsonElement("status")]
+        public int Status { get; set; }
+
+        [BsonElement("reward_id")]
+        public int RewardId { get; set; }
+
+        [BsonElement("has_change")]
+        public bool HasChange { get; set; }
+    }
+
+    [BsonIgnoreExtraElements]
+    public class MentorState
+    {
+        [BsonElement("player_type")]
+        public int PlayerType { get; set; }
+
+        [BsonElement("has_graduated")]
+        public bool HasGraduated { get; set; }
+
+        [BsonElement("teacher_id")]
+        public long TeacherId { get; set; }
+
+        [BsonElement("join_time")]
+        public long JoinTime { get; set; }
+
+        [BsonElement("reach_time")]
+        public long ReachTime { get; set; }
+
+        [BsonElement("send_gift_count")]
+        public int SendGiftCount { get; set; }
+
+        [BsonElement("students")]
+        public List<MentorStudentRecord> Students { get; set; } = new();
+
+        [BsonElement("apply_list")]
+        public List<MentorApply> ApplyList { get; set; } = new();
+
+        [BsonElement("rejected_apply_cooldowns")]
+        [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
+        public Dictionary<long, long> RejectedApplyCooldowns { get; set; } = new();
+
+        [BsonElement("daily_apply_count")]
+        public int DailyApplyCount { get; set; }
+
+        [BsonElement("daily_apply_day")]
+        public long DailyApplyDay { get; set; } = -1;
+
+        [BsonElement("tick_punish_until")]
+        public long TickPunishUntil { get; set; }
+
+        [BsonElement("tag")]
+        public List<int> Tag { get; set; } = new();
+
+        [BsonElement("online_tag")]
+        public List<int> OnlineTag { get; set; } = new();
+
+        [BsonElement("announcement")]
+        public string Announcement { get; set; } = string.Empty;
+
+        [BsonElement("has_published_announcement")]
+        public bool HasPublishedAnnouncement { get; set; }
+
+        [BsonElement("graduate_student_count")]
+        public int GraduateStudentCount { get; set; }
+
+        [BsonElement("stage_reward")]
+        public List<int> StageReward { get; set; } = new();
+
+        [BsonElement("weekly_task_reward")]
+        public List<int> WeeklyTaskReward { get; set; } = new();
+
+        [BsonElement("daily_change_task_count")]
+        public int DailyChangeTaskCount { get; set; }
+
+        [BsonElement("daily_received_task_count")]
+        public int DailyReceivedTaskCount { get; set; }
+
+        [BsonElement("weekly_task_complete_count")]
+        public int WeeklyTaskCompleteCount { get; set; }
+
+        [BsonElement("weekly_level")]
+        public int WeeklyLevel { get; set; }
+
+        [BsonElement("monthly_student_count")]
+        public int MonthlyStudentCount { get; set; }
+
+        [BsonElement("monthly_reset_key")]
+        public int MonthlyResetKey { get; set; }
+
+        [BsonElement("daily_reset_key")]
+        public long DailyResetKey { get; set; } = -1;
+
+        [BsonElement("weekly_reset_key")]
+        public long WeeklyResetKey { get; set; } = -1;
+
+        [BsonElement("system_task")]
+        public List<MentorTaskRecord> SystemTask { get; set; } = new();
+
+        [BsonElement("weekly_task")]
+        public List<MentorTaskRecord> WeeklyTask { get; set; } = new();
+
+        [BsonElement("change_task_cache")]
+        [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
+        public Dictionary<long, List<int>> ChangeTaskCache { get; set; } = new();
+
+        [BsonElement("message")]
+        public MentorMessage? Message { get; set; }
+
+        [BsonElement("weekly_activation")]
+        public int WeeklyActivation { get; set; }
+
+        [BsonElement("daily_activation_granted_count")]
+        public int DailyActivationGrantedCount { get; set; }
+
+        [BsonElement("mentor_chat_history")]
+        public List<MentorChatMessage> MentorChatHistory { get; set; } = new();
+
+        [BsonElement("claimed_student_challenge_rewards")]
+        public List<string> ClaimedStudentChallengeRewards { get; set; } = new();
     }
 }

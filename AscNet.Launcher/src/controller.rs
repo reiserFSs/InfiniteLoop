@@ -24,7 +24,10 @@ use std::{
     collections::{BTreeMap, VecDeque},
     env, fs,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Condvar, Mutex, OnceLock,
+    },
     thread,
     time::Duration,
 };
@@ -123,17 +126,20 @@ fn backend_notes(plan: ascnet_launcher::backend::Plan, origin: &str) -> Vec<Text
 }
 
 /// One-time: moves legacy `fps_enabled` / `fps_value` / `no_camera_fade` into the selected client's ini (absent keys only).
-fn migrate_legacy_graphics(settings: &mut Settings) {
-    let Some(game) = settings.selected_game.as_deref() else { return };
+/// Returns `true` when `settings` was modified.
+fn migrate_legacy_graphics(settings: &mut Settings) -> bool {
+    let Some(game) = settings.selected_game.as_deref() else { return false };
     let fps_value = settings.fps_value.take();
     if !settings.fps_enabled && !settings.no_camera_fade {
-        return;
+        return fps_value.is_some();
     }
     let fps = settings.fps_enabled.then_some(fps_value.unwrap_or(240));
+    let mut changed = false;
     let line = match graphics_ini::migrate(game, fps, settings.no_camera_fade) {
         Ok(written) => {
             settings.fps_enabled = false;
             settings.no_camera_fade = false;
+            changed = true;
             format!("Moved launcher settings into {}: {}", graphics_ini::FILE, if written.is_empty() { "nothing (keys already present)".to_owned() } else { written.join(", ") })
         }
         Err(e) => {
@@ -142,6 +148,7 @@ fn migrate_legacy_graphics(settings: &mut Settings) {
         }
     };
     let _ = local::launcher_log(&line);
+    changed
 }
 
 #[allow(dead_code)]
@@ -368,11 +375,38 @@ pub enum Dialog {
     /// Cancelling a download deletes the partial files; carries the size shown in the prompt.
     ConfirmCancel(String),
     /// macOS: CrossOver isn't installed; explains the trial and the licence before downloading it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ConfirmCrossOver,
     /// macOS: use an existing CrossOver/Wine prefix and its game folder.
     #[cfg(target_os = "macos")]
     ConfirmAdopt(ascnet_launcher::mac::discover::Candidate),
     Problem(Problem, String),
+}
+
+#[derive(Clone)]
+struct EventTx {
+    tx: Sender<Event>,
+    wake: Arc<OnceLock<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl EventTx {
+    fn new(tx: Sender<Event>) -> Self {
+        Self { tx, wake: Arc::new(OnceLock::new()) }
+    }
+
+    fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.wake.set(wake);
+    }
+
+    fn send(&self, event: Event) -> std::result::Result<(), mpsc::SendError<Event>> {
+        let res = self.tx.send(event);
+        if res.is_ok() {
+            if let Some(wake) = self.wake.get() {
+                wake();
+            }
+        }
+        res
+    }
 }
 
 struct Work {
@@ -385,12 +419,18 @@ enum Event {
     Download(download::Progress),
     PatchSync(PatchSyncEvent),
     ServicesStopped(Result<()>),
+    OfficialBuild(Option<bool>),
+    GameRunning(bool),
+    ModsLoaded(Result<Vec<mods::ModInfo>>),
+    MusicFailed { startup: bool, error: String },
+    PartialSize { dir: PathBuf, size: u64 },
+    FilesDiscarded { dir: PathBuf, result: Result<files::FolderKind> },
     #[cfg(target_os = "macos")]
     Mac(StepProgress),
 }
 enum WorkResult {
-    /// The update check's outcome, and (best effort) whether this executable is the official release build.
-    LauncherChecked(Option<bool>, Result<Option<updater::StagedUpdate>>),
+    /// The launcher update check's outcome.
+    LauncherChecked(Result<Option<updater::StagedUpdate>>),
     Refresh {
         build: Option<LocalBuild>,
         package: Option<PatchPackage>,
@@ -548,8 +588,8 @@ pub struct View {
     pub dialog: Option<Dialog>,
     pub home: Home,
     pub activity: Vec<ActivityLine>,
-    pub settings: SettingsView,
-    pub files: FilesView,
+    pub settings: Option<SettingsView>,
+    pub files: Option<FilesView>,
     pub official_build: Option<bool>,
 }
 
@@ -602,6 +642,8 @@ enum BgmState {
 pub struct Controller {
     config: DistributorConfig,
     settings: Settings,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    selected_game_canonical: Option<PathBuf>,
     build: Option<LocalBuild>,
     package: Option<PatchPackage>,
     patch: Option<PatchState>,
@@ -611,12 +653,16 @@ pub struct Controller {
     official_build: Option<bool>,
     busy: Option<Busy>,
     generation: u64,
-    tx: Sender<Event>,
+    startup_launcher_pending: bool,
+    startup_refresh_pending: bool,
+    pending_auto_prepare: bool,
+    tx: EventTx,
     rx: Receiver<Event>,
     bgm: BgmState,
     music_path: PathBuf,
-    /// PGR.exe was running at the last game-watch tick; background music stays stopped meanwhile.
+    /// PGR.exe was running at the last game-watch poll; background music stays stopped meanwhile.
     game_running: bool,
+    game_watch_stop: Option<Arc<(Mutex<bool>, Condvar)>>,
     log: VecDeque<(String, Text)>,
     files: Files,
     patch_sync: Option<PatchSync>,
@@ -629,20 +675,43 @@ pub struct Controller {
     mac: Mac,
 }
 
+impl Drop for Controller {
+    fn drop(&mut self) {
+        if let Some(stop) = self.game_watch_stop.take() {
+            let (lock, cvar) = &*stop;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cvar.notify_all();
+        }
+    }
+}
+
+fn canonicalize_game(path: Option<&Path>) -> Option<PathBuf> {
+    path.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+}
+
 impl Controller {
-    /// Loads settings, discovers the game and starts the background music. Does no network work.
+    /// Loads settings and discovers the game. Does no network or audio work (those start in [`Controller::start`]).
     pub fn new(exe_dir: &Path) -> Result<Self> {
         let config: DistributorConfig = serde_json::from_slice(
             &fs::read(exe_dir.join("launcher.json")).context("launcher.json is missing")?,
         )
         .context("launcher.json is invalid")?;
-        let mut settings = load_settings().unwrap_or_default();
+        let mut settings_dirty = false;
+        let mut settings = match load_settings() {
+            Ok(s) => s,
+            Err(_) => {
+                settings_dirty = true;
+                Settings::default()
+            }
+        };
         if settings.local_root.as_deref().is_some_and(|p| !p.is_absolute() || p.parent().is_none()) {
             settings.local_root = None;
+            settings_dirty = true;
         }
         local::set_root_override(settings.local_root.clone());
         if settings.selected_game.as_deref().is_some_and(|p| !crate::steam::valid_game_directory(p)) {
             settings.selected_game = None;
+            settings_dirty = true;
         }
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut found_steam = false;
@@ -652,17 +721,29 @@ impl Controller {
             if settings.selected_game.is_none() {
                 settings.selected_game = crate::steam::discover_game()?;
                 found_steam = settings.selected_game.is_some();
+                if found_steam {
+                    settings_dirty = true;
+                }
             }
         }
         #[cfg(target_os = "macos")]
         {
             let has_game = settings.selected_game.is_some();
+            let had_adopted = settings.adopted_prefix.is_some();
             settings.adopted_prefix = settings.adopted_prefix.take().filter(|p| has_game && p.join("system.reg").is_file());
+            if had_adopted && settings.adopted_prefix.is_none() {
+                settings_dirty = true;
+            }
             ascnet_launcher::mac::bottle::Bottle::set_adopted(settings.adopted_prefix.clone());
         }
-        migrate_legacy_graphics(&mut settings);
-        save_settings(&settings)?;
+        if migrate_legacy_graphics(&mut settings) {
+            settings_dirty = true;
+        }
+        if settings_dirty {
+            save_settings(&settings)?;
+        }
 
+        let selected_game_canonical = canonicalize_game(settings.selected_game.as_deref());
         let music_path = exe_dir.join("background.wav");
         let (tx, rx) = mpsc::channel();
         let region = settings.region.unwrap_or_else(default_region);
@@ -670,6 +751,7 @@ impl Controller {
         let mut controller = Self {
             config,
             settings,
+            selected_game_canonical,
             build: None,
             package: None,
             patch: None,
@@ -678,11 +760,15 @@ impl Controller {
             official_build: None,
             busy: None,
             generation: 0,
-            tx,
+            startup_launcher_pending: false,
+            startup_refresh_pending: false,
+            pending_auto_prepare: false,
+            tx: EventTx::new(tx),
             rx,
             bgm: initial_bgm,
             music_path,
             game_running: false,
+            game_watch_stop: None,
             log: VecDeque::new(),
             files: Files::new(region),
             patch_sync: None,
@@ -698,22 +784,61 @@ impl Controller {
         if found_steam {
             controller.log(Text::GameFoundSteam);
         }
-        if !matches!(controller.bgm, BgmState::Muted) {
-            if let Err(error) = controller.start_music() {
-                controller.bgm = BgmState::Unavailable;
-                eprintln!("could not start background music: {error:#}");
-                let _ = local::launcher_log(&format!("Background music unavailable: {error:#}"));
-                controller.log(Text::MusicUnavailable);
-            }
-        }
         Ok(controller)
     }
 
-    /// First work after the window is up: the launcher self-update check, then the local inspection.
+    /// Registers a wakeup callback invoked whenever a worker pushes an event.
+    pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.tx.set_wake(wake);
+    }
+
+    /// First work after the window is up: deferred music, background game watch, launcher update check,
+    /// parallel local/remote refresh, and detached build provenance check.
     pub fn start(&mut self) {
+        if !matches!(self.bgm, BgmState::Muted) {
+            self.start_music(true);
+        }
+        self.start_game_watch();
         #[cfg(target_os = "macos")]
         self.mac_discover();
         self.start_launcher_check();
+    }
+
+    fn set_selected_game(&mut self, path: Option<PathBuf>) {
+        self.selected_game_canonical = canonicalize_game(path.as_deref());
+        self.settings.selected_game = path;
+    }
+
+    fn start_game_watch(&mut self) {
+        if self.game_watch_stop.is_some() {
+            return;
+        }
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        self.game_watch_stop = Some(stop.clone());
+        let events = self.tx.clone();
+        let initial = self.game_running;
+        let _ = thread::Builder::new().name("launcher-game-watch".into()).spawn(move || {
+            let mut last = initial;
+            let (lock, cvar) = &*stop;
+            loop {
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let (stopped, _) = cvar
+                    .wait_timeout_while(guard, Duration::from_secs(2), |s| !*s)
+                    .unwrap_or_else(|e| e.into_inner());
+                if *stopped {
+                    break;
+                }
+                drop(stopped);
+                if let Ok(running) = install::game_running() {
+                    if running != last {
+                        last = running;
+                        if events.send(Event::GameRunning(running)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     /// The background video could not start (detail is in launcher.log).
@@ -728,18 +853,70 @@ impl Controller {
 
     // ----- timers -----
 
-    /// Drains worker events; true when any arrived (the view changed). Call a few times a second.
+    /// Drains worker events; true when any arrived (the view changed).
     pub fn pump(&mut self) -> bool {
         let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
-            changed = true;
             match event {
-                Event::Work(work) => self.finish_work(work),
-                Event::Download(progress) => self.files_progress(progress),
-                Event::PatchSync(event) => self.patch_sync_event(event),
-                Event::ServicesStopped(result) => self.finish_services_stopped(result),
+                Event::Work(work) => {
+                    changed = true;
+                    self.finish_work(work);
+                }
+                Event::Download(progress) => {
+                    changed = true;
+                    self.files_progress(progress);
+                }
+                Event::PatchSync(event) => {
+                    changed = true;
+                    self.patch_sync_event(event);
+                }
+                Event::ServicesStopped(result) => {
+                    changed = true;
+                    self.finish_services_stopped(result);
+                }
+                Event::OfficialBuild(verdict) => {
+                    if !self.quit && self.official_build != verdict {
+                        self.official_build = verdict;
+                        changed = true;
+                    }
+                }
+                Event::GameRunning(running) => {
+                    if self.apply_game_running(running) {
+                        changed = true;
+                    }
+                }
+                Event::ModsLoaded(result) => {
+                    changed = true;
+                    match result {
+                        Ok(catalog) => self.mods = catalog,
+                        Err(error) => {
+                            self.mods.clear();
+                            self.mods_status = Some(Text::ModsUnavailable(format!("{error:#}")));
+                        }
+                    }
+                }
+                Event::MusicFailed { startup, error } => {
+                    if matches!(self.bgm, BgmState::Playing(_)) {
+                        self.bgm = BgmState::Unavailable;
+                        eprintln!("could not start background music: {error}");
+                        let _ = local::launcher_log(&format!("Background music unavailable: {error}"));
+                        self.log(if startup { Text::MusicUnavailable } else { Text::MusicChangeFailed });
+                        changed = true;
+                    }
+                }
+                Event::PartialSize { dir, size } => {
+                    changed = true;
+                    self.files_partial_size(dir, size);
+                }
+                Event::FilesDiscarded { dir, result } => {
+                    changed = true;
+                    self.files_discarded(dir, result);
+                }
                 #[cfg(target_os = "macos")]
-                Event::Mac(step) => self.mac_progress(step),
+                Event::Mac(step) => {
+                    changed = true;
+                    self.mac_progress(step);
+                }
                 Event::Progress(line) => {
                     let text = match line.as_str() {
                         "Starting local source setup" => Some(Text::SetupStarting),
@@ -751,6 +928,7 @@ impl Controller {
                         _ => None,
                     };
                     if let Some(text) = text {
+                        changed = true;
                         self.log(text);
                     }
                 }
@@ -759,13 +937,19 @@ impl Controller {
         changed
     }
 
-    /// Polls for PGR.exe so the music pauses while the game runs and the services stop after it exits. ~Every 2 s.
-    pub fn tick(&mut self) {
+    /// Polls for PGR.exe so the music pauses while the game runs and the services stop after it exits.
+    /// Returns `true` only when the running state changed.
+    #[allow(dead_code)]
+    pub fn tick(&mut self) -> bool {
         let Ok(running) = install::game_running() else {
-            return;
+            return false;
         };
+        self.apply_game_running(running)
+    }
+
+    fn apply_game_running(&mut self, running: bool) -> bool {
         if running == self.game_running {
-            return;
+            return false;
         }
         let was_running = self.game_running;
         self.game_running = running;
@@ -774,7 +958,7 @@ impl Controller {
                 music.set_paused(true);
                 let _ = local::launcher_log("Game started; background music paused");
             }
-            return;
+            return true;
         }
         if local::game_exit_stops_services(was_running, running) {
             self.stop_services_after_game();
@@ -784,17 +968,13 @@ impl Controller {
                 music.set_paused(false);
                 let _ = local::launcher_log("Game closed; background music resumed");
             }
-            BgmState::WaitingForGameExit | BgmState::Unavailable => match self.start_music() {
-                Ok(()) => {
-                    let _ = local::launcher_log("Game closed; background music started");
-                }
-                Err(e) => {
-                    self.bgm = BgmState::Unavailable;
-                    let _ = local::launcher_log(&format!("Background music unavailable after the game closed: {e:#}"));
-                }
-            },
+            BgmState::WaitingForGameExit | BgmState::Unavailable => {
+                self.start_music(true);
+                let _ = local::launcher_log("Game closed; background music started");
+            }
             BgmState::Muted => {}
         }
+        true
     }
 
     // ----- home -----
@@ -899,13 +1079,15 @@ impl Controller {
                 self.service = ServiceState::Stopping { close_when_stopped: true };
                 self.log(Text::ClosingAfterStop);
             }
-            ServiceState::Running { mut runtime, status } => {
-                if let Err(e) = runtime.stop() {
-                    self.service = ServiceState::Running { runtime, status };
-                    self.problem(Problem::Stop, &e);
-                    return;
-                }
-                self.quit = true;
+            ServiceState::Running { mut runtime, .. } => {
+                self.service = ServiceState::Stopping { close_when_stopped: true };
+                let events = self.tx.clone();
+                self.log(Text::ServicesStopping);
+                self.log(Text::ClosingAfterStop);
+                thread::spawn(move || {
+                    let result = runtime.stop();
+                    let _ = events.send(Event::ServicesStopped(result));
+                });
             }
             ServiceState::Stopped => {
                 self.quit = true;
@@ -941,14 +1123,19 @@ impl Controller {
             }
         };
         match result {
-            Ok(()) => self.log(Text::ServicesStopped),
+            Ok(()) => {
+                self.log(Text::ServicesStopped);
+                if close_when_stopped {
+                    self.request_close();
+                }
+            }
             Err(error) => {
                 let _ = local::summarized_error("stop the local server and MongoDB", &error);
                 self.log(Text::ServicesStopFailed);
+                if close_when_stopped {
+                    self.problem(Problem::Stop, &error);
+                }
             }
-        }
-        if close_when_stopped {
-            self.request_close();
         }
     }
 
@@ -964,7 +1151,7 @@ impl Controller {
             self.dialog = Some(Dialog::Problem(Problem::InvalidFolder, path.display().to_string()));
             return;
         }
-        self.settings.selected_game = Some(path);
+        self.set_selected_game(Some(path));
         if self.save() {
             self.patch = None;
             self.start_refresh(false, false);
@@ -1048,11 +1235,10 @@ impl Controller {
         } else if matches!(self.bgm, BgmState::Playing(_)) {
             // Already playing (or paused while PGR runs).
         } else if self.game_running {
-            // While PGR runs the setting is saved only; `tick` starts it when the game exits.
+            // While PGR runs the setting is saved only; game-watch starts it when the game exits.
             self.bgm = BgmState::WaitingForGameExit;
-        } else if self.start_music().is_err() {
-            self.log(Text::MusicChangeFailed);
-            return;
+        } else {
+            self.start_music(false);
         }
         self.settings.music_muted = muted;
         self.save();
@@ -1064,9 +1250,19 @@ impl Controller {
         self.save();
     }
 
-    fn start_music(&mut self) -> Result<()> {
-        self.bgm = BgmState::Playing(Music::start(&self.music_path)?);
-        Ok(())
+    fn start_music(&mut self, startup: bool) {
+        let events = self.tx.clone();
+        match Music::start_async(self.music_path.clone(), move |error| {
+            let _ = events.send(Event::MusicFailed { startup, error: format!("{error:#}") });
+        }) {
+            Ok(music) => self.bgm = BgmState::Playing(music),
+            Err(error) => {
+                self.bgm = BgmState::Unavailable;
+                eprintln!("could not start background music: {error:#}");
+                let _ = local::launcher_log(&format!("Background music unavailable: {error:#}"));
+                self.log(if startup { Text::MusicUnavailable } else { Text::MusicChangeFailed });
+            }
+        }
     }
 
     pub fn set_mods_enabled(&mut self, on: bool) {
@@ -1082,13 +1278,11 @@ impl Controller {
     }
 
     fn refresh_mods(&mut self) {
-        match local::root().and_then(|root| mods::discover(&ascnet_launcher::setup::mods_directory(&root))) {
-            Ok(catalog) => self.mods = catalog,
-            Err(error) => {
-                self.mods.clear();
-                self.mods_status = Some(Text::ModsUnavailable(format!("{error:#}")));
-            }
-        }
+        let events = self.tx.clone();
+        thread::spawn(move || {
+            let result = local::root().and_then(|root| mods::discover(&ascnet_launcher::setup::mods_directory(&root)));
+            let _ = events.send(Event::ModsLoaded(result));
+        });
     }
 
     fn change_mods(&mut self, edit: impl FnOnce(&mut Settings, &[mods::ModInfo])) {
@@ -1116,7 +1310,7 @@ impl Controller {
     // ----- workers -----
 
     /// Marks the launcher busy and returns the id the worker must echo back.
-    fn begin(&mut self, busy: Busy) -> (u64, Sender<Event>) {
+    fn begin(&mut self, busy: Busy) -> (u64, EventTx) {
         self.busy = Some(busy);
         self.generation += 1;
         (self.generation, self.tx.clone())
@@ -1133,18 +1327,37 @@ impl Controller {
         }
         let repository = self.config.repository_url.clone();
         let (generation, events) = self.begin(Busy::Launcher);
+        self.startup_launcher_pending = true;
+        self.startup_refresh_pending = true;
+        self.pending_auto_prepare = false;
+
+        // Detached provenance check (pinned to OFFICIAL_REPOSITORY); never blocks startup or Play.
+        let official_events = events.clone();
         thread::spawn(move || {
-            let _ = events.send(Event::Progress("Checking launcher releases…".to_owned()));
-            let mut official = None;
+            let verdict = updater::official_build(LAUNCHER_VERSION);
+            let _ = official_events.send(Event::OfficialBuild(verdict));
+        });
+
+        // Launcher self-update check in parallel with local inspect + source update check.
+        let launcher_events = events.clone();
+        thread::spawn(move || {
+            let _ = launcher_events.send(Event::Progress("Checking launcher releases…".to_owned()));
             let result = (|| {
                 let Some(release) = updater::check(&repository, LAUNCHER_VERSION)? else {
-                    official = updater::official_build(LAUNCHER_VERSION);
                     return Ok(None);
                 };
-                let _ = events.send(Event::Progress("Downloading and verifying launcher update…".to_owned()));
+                let _ = launcher_events.send(Event::Progress("Downloading and verifying launcher update…".to_owned()));
                 updater::stage(&release).map(Some)
             })();
-            let _ = events.send(Event::Work(Work { generation, result: Ok(WorkResult::LauncherChecked(official, result)) }));
+            let _ = launcher_events.send(Event::Work(Work { generation, result: Ok(WorkResult::LauncherChecked(result)) }));
+        });
+
+        // Parallel refresh (local inspect + remote source update check) using the same generation.
+        let config = self.config.clone();
+        let game = self.settings.selected_game.clone();
+        thread::spawn(move || {
+            let result = run_refresh(config, game, true, true);
+            let _ = events.send(Event::Work(Work { generation, result }));
         });
     }
 
@@ -1156,27 +1369,7 @@ impl Controller {
         let game = self.settings.selected_game.clone();
         let (generation, events) = self.begin(Busy::Inspect);
         thread::spawn(move || {
-            let result = (|| {
-                let build = local::load_build()?;
-                let package = build.as_ref().map(|b| package::load_package(&b.patch_directory)).transpose()?;
-                let patch = match (&game, &package) {
-                    (Some(game), Some(package)) if crate::steam::valid_game_directory(game) => {
-                        Some(install::inspect(game, package)?)
-                    }
-                    _ => None,
-                };
-                // One-time cutover: FPS used to be a bundle patch; a leftover hook is removed (and logged on completion).
-                let fps_migration = match &game {
-                    Some(game) if crate::steam::valid_game_directory(game) => fps::remove_legacy_hook(game),
-                    _ => Ok(None),
-                };
-                let update = if check_remote {
-                    local::check_update(&config.repository_url, &config.branch, build.as_ref())
-                } else {
-                    Ok(None)
-                };
-                Ok(WorkResult::Refresh { build, package, patch, fps_migration, update, automatic })
-            })();
+            let result = run_refresh(config, game, check_remote, automatic);
             let _ = events.send(Event::Work(Work { generation, result }));
         });
     }
@@ -1210,12 +1403,12 @@ impl Controller {
         let config = self.config.clone();
         let settings = self.settings.clone();
         let (generation, events) = self.begin(Busy::Setup);
-        let cancel = self.begin_patch_sync();
+        let (cancel, wake) = self.begin_patch_sync();
         let region = self.settings.region.unwrap_or(self.files.region);
         thread::spawn(move || {
             let result = (|| {
                 // First: bring the in-game patch files to the pinned build. Never fails Set up.
-                patch_sync::sync_game(&game, region, cancel, &events);
+                patch_sync::sync_game(&game, region, cancel, wake, &events);
                 let mut progress = |s: &str| {
                     let _ = events.send(Event::Progress(s.to_owned()));
                 };
@@ -1279,12 +1472,10 @@ impl Controller {
         let package = ready.package.clone();
         let settings = self.settings.clone();
         let (generation, events) = self.begin(Busy::Play);
-        let cancel = self.begin_patch_sync();
+        let (cancel, wake) = self.begin_patch_sync();
         let region = self.settings.region.unwrap_or(self.files.region);
         thread::spawn(move || {
             let result = (|| {
-                // First: bring the in-game patch files to the pinned build. Never fails Play.
-                patch_sync::sync_game(&game, region, cancel, &events);
                 apply_mod_settings(&settings)?;
                 let patch = install::inspect(&game, &package);
                 install::log_action("Play", &game, Some(&package), patch.as_ref().ok());
@@ -1292,24 +1483,36 @@ impl Controller {
                 if !matches!(patch, PatchState::Current) {
                     return Err(PlayBlock::NeedsPatch.into());
                 }
-                install::install_with_consent(&game, &package, &mut |s| {
-                    let _ = events.send(Event::Progress(s.to_string()));
+                // Overlap in-game patch sync with LocalRuntime::start; both must finish before install/launch.
+                let mut runtime = thread::scope(|s| {
+                    let sync_events = events.clone();
+                    let sync_game_path = &game;
+                    let sync_handle = s.spawn(move || {
+                        patch_sync::sync_game(sync_game_path, region, cancel, wake, &sync_events);
+                    });
+                    let runtime_res = LocalRuntime::start(&build, settings.use_running_mongo, &mut |msg| {
+                        let _ = events.send(Event::Progress(msg.to_owned()));
+                    });
+                    let _ = sync_handle.join();
+                    runtime_res
                 })?;
-                let mut runtime = LocalRuntime::start(&build, settings.use_running_mongo, &mut |s| {
-                    let _ = events.send(Event::Progress(s.to_owned()));
-                })?;
-                let origin = package::validate_server_origin(runtime.origin())?;
-                let server = match fetch_status(&origin).and_then(|s| {
-                    can_play_exact(&package, &patch, &s)?;
-                    Ok(s)
-                }) {
+                let launched = (|| {
+                    install::install_with_consent(&game, &package, &mut |s| {
+                        let _ = events.send(Event::Progress(s.to_string()));
+                    })?;
+                    let origin = package::validate_server_origin(runtime.origin())?;
+                    let server = fetch_status(&origin)?;
+                    can_play_exact(&package, &patch, &server)?;
+                    install::launch(&game, &origin)?;
+                    Ok::<ServerStatus, anyhow::Error>(server)
+                })();
+                let server = match launched {
                     Ok(server) => server,
                     Err(e) => {
                         let _ = runtime.stop();
                         return Err(e);
                     }
                 };
-                install::launch(&game, &origin)?;
                 Ok(WorkResult::Launched { build, package, runtime, server })
             })();
             let result = install::log_result("Play", result);
@@ -1318,6 +1521,9 @@ impl Controller {
     }
 
     fn finish_work(&mut self, work: Work) {
+        if self.quit {
+            return;
+        }
         if self.files.working() {
             return self.files_finish(work);
         }
@@ -1346,8 +1552,8 @@ impl Controller {
                     notes.push(Text::ModsFailed);
                 }
             },
-            Ok(WorkResult::LauncherChecked(official, result)) => {
-                self.official_build = official;
+            Ok(WorkResult::LauncherChecked(result)) => {
+                self.startup_launcher_pending = false;
                 let message = match result {
                     Ok(Some(staged)) if !self.service.is_running() => {
                         match install::game_running().and_then(|running| {
@@ -1357,6 +1563,9 @@ impl Controller {
                             Ok(()) => {
                                 self.busy = Some(Busy::Launcher);
                                 self.quit = true;
+                                self.startup_refresh_pending = false;
+                                self.pending_auto_prepare = false;
+                                self.generation += 1;
                                 self.log(Text::LauncherUpdateRestarting);
                                 return;
                             }
@@ -1374,10 +1583,14 @@ impl Controller {
                     }
                 };
                 self.log(message);
-                self.start_refresh(true, true);
-                return;
+                if self.startup_refresh_pending {
+                    self.busy = Some(Busy::Inspect);
+                    return;
+                }
+                automatic_prepare = std::mem::take(&mut self.pending_auto_prepare);
             }
             Ok(WorkResult::Refresh { build, package, patch, fps_migration, update, automatic }) => {
+                self.startup_refresh_pending = false;
                 self.build = build;
                 self.package = package;
                 if let Some(PatchState::Unsupported(reason) | PatchState::RepairRequired(reason)) = &patch {
@@ -1415,7 +1628,13 @@ impl Controller {
                     Ok(None) => UpdateCheck::Unchecked,
                     Err(e) => UpdateCheck::Failed(local::summarized_error("check for source updates", &e)),
                 };
-                automatic_prepare = automatic && matches!(self.update_check, UpdateCheck::Available) && self.can_play().is_ok();
+                let want_auto = automatic && matches!(self.update_check, UpdateCheck::Available) && self.can_play().is_ok();
+                if self.startup_launcher_pending {
+                    self.pending_auto_prepare = want_auto;
+                    self.busy = Some(Busy::Launcher);
+                } else {
+                    automatic_prepare = want_auto;
+                }
                 // Not having asked for a remote check is not news.
                 match &self.update_check {
                     UpdateCheck::Available => notes.push(Text::ServerUpdateAvailable),
@@ -1453,6 +1672,12 @@ impl Controller {
                 return;
             }
             Err(e) => {
+                if self.startup_refresh_pending {
+                    self.startup_refresh_pending = false;
+                }
+                if self.startup_launcher_pending {
+                    self.busy = Some(Busy::Launcher);
+                }
                 let (problem, text) = match busy {
                     Some(Busy::Setup) => (Problem::Setup, Text::SetupFailed),
                     Some(Busy::Restore) => (Problem::Restore, Text::RestoreFailed),
@@ -1524,7 +1749,7 @@ impl Controller {
             self.dialog = Some(Dialog::Problem(Problem::InvalidFolder, game.display().to_string()));
             return false;
         }
-        self.save()
+        true
     }
 
     fn save(&mut self) -> bool {
@@ -1631,31 +1856,34 @@ impl Controller {
             mac: mac_home,
             found: self.platform_found(),
         };
-        let mods_available = self.busy.is_none() && !self.service.is_stopping();
-        let mods_status = self.mods_status.clone().unwrap_or(if self.mods.is_empty() { Text::ModsNone } else { Text::ModsHint });
-        let settings = SettingsView {
-            folder: self.settings.selected_game.as_deref().map(|p| p.display().to_string()).unwrap_or_default(),
-            server_folder: local::root().map(|p| p.display().to_string()).unwrap_or_default(),
-            server_folder_custom: self.settings.local_root.is_some(),
-            can_change_server_folder: self.busy.is_none() && !services,
-            music_on: !self.settings.music_muted,
-            use_running_mongo: self.settings.use_running_mongo,
-            can_check: self.busy.is_none(),
-            can_setup: self.busy.is_none() && !services && selected,
-            can_restore: self.busy.is_none() && !self.service.is_stopping() && selected,
-            mods_on: self.settings.client_mods_enabled,
-            mods_editable: mods_available,
-            mods: self
-                .mods
-                .iter()
-                .map(|m| ModRow {
-                    name: m.name.clone(),
-                    description: m.description.clone(),
-                    on: self.settings.enabled_mods.get(&m.id).copied().unwrap_or(false),
-                })
-                .collect(),
-            mods_status,
-        };
+        let settings = (self.screen == Screen::Settings).then(|| {
+            let mods_available = self.busy.is_none() && !self.service.is_stopping();
+            let mods_status = self.mods_status.clone().unwrap_or(if self.mods.is_empty() { Text::ModsNone } else { Text::ModsHint });
+            SettingsView {
+                folder: self.settings.selected_game.as_deref().map(|p| p.display().to_string()).unwrap_or_default(),
+                server_folder: local::root().map(|p| p.display().to_string()).unwrap_or_default(),
+                server_folder_custom: self.settings.local_root.is_some(),
+                can_change_server_folder: self.busy.is_none() && !services,
+                music_on: !self.settings.music_muted,
+                use_running_mongo: self.settings.use_running_mongo,
+                can_check: self.busy.is_none(),
+                can_setup: self.busy.is_none() && !services && selected,
+                can_restore: self.busy.is_none() && !self.service.is_stopping() && selected,
+                mods_on: self.settings.client_mods_enabled,
+                mods_editable: mods_available,
+                mods: self
+                    .mods
+                    .iter()
+                    .map(|m| ModRow {
+                        name: m.name.clone(),
+                        description: m.description.clone(),
+                        on: self.settings.enabled_mods.get(&m.id).copied().unwrap_or(false),
+                    })
+                    .collect(),
+                mods_status,
+            }
+        });
+        let files = (self.screen == Screen::Files).then(|| self.files_view());
         View {
             screen: self.screen,
             language: self.files.region,
@@ -1669,22 +1897,51 @@ impl Controller {
                 .map(|(time, text)| ActivityLine { time: time.clone(), text: text.clone() })
                 .collect(),
             settings,
-            files: self.files_view(),
+            files,
             official_build: self.official_build,
         }
     }
 
     /// The client version this launcher targets until Setup builds the patch package.
     fn client_version(&self) -> String {
-        let bundled = serde_json::from_slice::<serde_json::Value>(include_bytes!("../supported-client.json"))
-            .ok()
-            .and_then(|v| v["applicationVersion"].as_str().map(str::to_owned));
-        self.package
-            .as_ref()
-            .map(|p| p.manifest.application_version.clone())
-            .or(bundled)
-            .unwrap_or_else(|| "unknown".to_owned())
+        if let Some(p) = self.package.as_ref() {
+            return p.manifest.application_version.clone();
+        }
+        bundled_client_version().unwrap_or("unknown").to_owned()
     }
+}
+
+fn bundled_client_version() -> Option<&'static str> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            serde_json::from_slice::<serde_json::Value>(include_bytes!("../supported-client.json"))
+                .ok()
+                .and_then(|v| v["applicationVersion"].as_str().map(str::to_owned))
+        })
+        .as_deref()
+}
+
+fn run_refresh(config: DistributorConfig, game: Option<PathBuf>, check_remote: bool, automatic: bool) -> Result<WorkResult> {
+    let build = local::load_build()?;
+    let package = build.as_ref().map(|b| package::load_package(&b.patch_directory)).transpose()?;
+    let patch = match (&game, &package) {
+        (Some(game), Some(package)) if crate::steam::valid_game_directory(game) => {
+            Some(install::inspect(game, package)?)
+        }
+        _ => None,
+    };
+    // One-time cutover: FPS used to be a bundle patch; a leftover hook is removed (and logged on completion).
+    let fps_migration = match &game {
+        Some(game) if crate::steam::valid_game_directory(game) => fps::remove_legacy_hook(game),
+        _ => Ok(None),
+    };
+    let update = if check_remote {
+        local::check_update(&config.repository_url, &config.branch, build.as_ref())
+    } else {
+        Ok(None)
+    };
+    Ok(WorkResult::Refresh { build, package, patch, fps_migration, update, automatic })
 }
 
 impl Busy {
@@ -1796,18 +2053,27 @@ fn can_play_exact(package: &PatchPackage, patch: &PatchState, server: &ServerSta
     Ok(())
 }
 
-fn fetch_status(origin: &str) -> Result<ServerStatus> {
-    let origin = package::validate_server_origin(origin)?;
-    let mut response = download::wine_safe(
+fn status_client() -> Result<&'static reqwest::blocking::Client> {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let built = download::wine_safe(
         reqwest::blocking::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none()),
     )
-    .build()?
-    .get(format!("{origin}/api/launcher/status"))
-    .send()?
-    .error_for_status()?;
+    .build()?;
+    Ok(CLIENT.get_or_init(|| built))
+}
+
+fn fetch_status(origin: &str) -> Result<ServerStatus> {
+    let origin = package::validate_server_origin(origin)?;
+    let mut response = status_client()?
+        .get(format!("{origin}/api/launcher/status"))
+        .send()?
+        .error_for_status()?;
     let length = response.content_length();
     if length.is_some_and(|n| n > 65_536) {
         anyhow::bail!("server status exceeds 64 KiB")
@@ -1912,5 +2178,12 @@ mod tests {
         assert!(region_for_langid(0x1004) == Region::Cn);
         assert!(region_for_langid(0x0412) == Region::Kr);
         assert!(region_for_langid(0x0411) == Region::Jp);
+    }
+
+    #[test]
+    fn bundled_client_version_is_cached_and_non_empty() {
+        let v = bundled_client_version().expect("bundled supported-client.json has applicationVersion");
+        assert!(!v.is_empty());
+        assert_eq!(bundled_client_version(), Some(v));
     }
 }

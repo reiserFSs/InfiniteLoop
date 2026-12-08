@@ -5,10 +5,10 @@ use anyhow::Result;
 use ascnet_launcher::{
     download::{Phase, Region},
     install, local,
-    media::{Frame, Video},
+    media::Video,
     updater,
 };
-use slint::{winit_030::WinitWindowAccessor, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel, Weak};
+use slint::{winit_030::WinitWindowAccessor, ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel, Weak};
 use std::{
     cell::RefCell,
     env,
@@ -23,13 +23,17 @@ use std::{
 
 slint::include_modules!();
 
-const POLL: Duration = Duration::from_millis(50);
-/// PGR.exe is polled every `GAME_WATCH_TICKS` polls (~2 s).
-const GAME_WATCH_TICKS: u32 = 40;
+/// Checks window minimized state so background video pauses while minimized (no controller work).
+const MINIMIZE_POLL: Duration = Duration::from_millis(500);
 /// Set when a previous run could not start the GPU renderer.
 const RENDERER_ENV: &str = "ASCNET_RENDERER";
 
 type Shared = Rc<RefCell<Controller>>;
+
+thread_local! {
+    static UI_PUMP: RefCell<Option<(Weak<App>, Shared)>> = const { RefCell::new(None) };
+    static VIDEO_UNAVAILABLE: RefCell<Option<(Weak<App>, Shared)>> = const { RefCell::new(None) };
+}
 
 // ----- startup ------------------------------------------------------------------------------
 
@@ -62,12 +66,54 @@ pub fn run() -> Result<()> {
     let _ = local::launcher_log(&format!("Launcher window shown ({renderer} renderer)"));
 
     let weak = app.as_weak();
-    let art = start_background(&app, &exe_dir);
-    if art.is_none() {
-        controller.borrow_mut().video_unavailable();
-    }
+    let art = start_background(&app, &exe_dir, &controller);
     bind(&app, &controller);
-    render(&weak, &controller);
+
+    // Event-driven UI wakeup: worker threads coalesce into at most one queued event-loop pump.
+    // Never hold a RefCell borrow across pump()/render() so nested Win32 modal loops cannot panic.
+    let (pump_weak, pump_controller) = (weak.clone(), controller.clone());
+    UI_PUMP.with(|slot| {
+        *slot.borrow_mut() = Some((pump_weak, pump_controller));
+    });
+    let wake_pending = Arc::new(AtomicBool::new(false));
+    let wake_weak = weak.clone();
+    controller.borrow().set_wake(Arc::new(move || {
+        if wake_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let pending = wake_pending.clone();
+        if wake_weak
+            .upgrade_in_event_loop(move |_app| {
+                let target = UI_PUMP.with(|slot| slot.borrow().clone());
+                let mut busy = false;
+                if let Some((ref w, ref c)) = target {
+                    let mut changed = false;
+                    match c.try_borrow_mut() {
+                        Ok(mut ctrl) => changed = ctrl.pump(),
+                        Err(_) => busy = true,
+                    }
+                    if changed {
+                        render(w, c);
+                    }
+                }
+                pending.store(false, Ordering::Release);
+                // Drain any event that arrived while wake_pending was set (or if controller was briefly busy).
+                if let Some((ref w, ref c)) = target {
+                    let mut changed = false;
+                    if let Ok(mut ctrl) = c.try_borrow_mut() {
+                        changed = ctrl.pump();
+                    }
+                    if changed {
+                        render(w, c);
+                    }
+                }
+                let _ = busy;
+            })
+            .is_err()
+        {
+            wake_pending.store(false, Ordering::Release);
+        }
+    }));
 
     // Screenshot aid for headless smoke runs (synthetic mouse input does not reach Wine on macOS).
     match env::var("ASCNET_UI_START").as_deref() {
@@ -78,65 +124,84 @@ pub fn run() -> Result<()> {
         Ok("crossover") => controller.borrow_mut().show_crossover_prompt(),
         _ => {}
     }
-    render(&weak, &controller);
 
     updater::acknowledge_startup()?;
     controller.borrow_mut().start();
     render(&weak, &controller);
 
-    let (tick_weak, tick_controller) = (weak.clone(), controller.clone());
-    let mut ticks = 0u32;
+    let min_weak = weak.clone();
     let mut minimized = false;
     let timer = Timer::default();
-    timer.start(TimerMode::Repeated, POLL, move || {
-        let mut changed = tick_controller.borrow_mut().pump();
-        ticks += 1;
-        if ticks % GAME_WATCH_TICKS == 0 {
-            tick_controller.borrow_mut().tick();
-            changed = true;
-        }
-        if let Some(app) = tick_weak.upgrade() {
-            let now = app.window().is_minimized();
-            if now != minimized {
-                minimized = now;
-                if let Some(video) = &art {
-                    video.set_paused(now);
+    if art.is_some() {
+        timer.start(TimerMode::Repeated, MINIMIZE_POLL, move || {
+            if let Some(app) = min_weak.upgrade() {
+                let now = app.window().is_minimized();
+                if now != minimized {
+                    minimized = now;
+                    if let Some(video) = &art {
+                        video.set_paused(now);
+                    }
                 }
             }
-        }
-        if changed {
-            render(&tick_weak, &tick_controller);
-        }
-    });
+        });
+    }
 
     slint::run_event_loop()?;
     drop(timer);
+    UI_PUMP.with(|slot| *slot.borrow_mut() = None);
+    VIDEO_UNAVAILABLE.with(|slot| *slot.borrow_mut() = None);
     Ok(())
 }
 
-/// Shows the still image at once, then lets the decoded video replace it frame by frame.
-fn start_background(app: &App, exe_dir: &std::path::Path) -> Option<Video> {
+/// Shows the still image at once, then opens and decodes the background video off the UI thread.
+fn start_background(app: &App, exe_dir: &std::path::Path, controller: &Shared) -> Option<Video> {
     let s = app.global::<S>();
     if let Ok(still) = Image::load_from_path(&exe_dir.join("background.bmp")) {
         s.set_art(still);
     }
     let weak = app.as_weak();
-    // At most one frame waits in the event loop; a slow UI thread drops frames instead of queueing them.
+    // At most one frame waits in the event loop; a slow UI thread skips YUV->RGBA instead of queueing.
     let pending = Arc::new(AtomicBool::new(false));
-    match Video::start(&exe_dir.join("background.mp4"), move |frame: Frame| {
-        if pending.swap(true, Ordering::AcqRel) {
-            return;
+    let pending_cb = pending.clone();
+    let err_weak = weak.clone();
+    match Video::start_rgba_async(
+        exe_dir.join("background.mp4"),
+        pending,
+        move |buffer| {
+            let pending = pending_cb.clone();
+            if weak
+                .upgrade_in_event_loop(move |app| {
+                    app.global::<S>().set_art(Image::from_rgba8(buffer));
+                    pending.store(false, Ordering::Release);
+                })
+                .is_err()
+            {
+                pending_cb.store(false, Ordering::Release);
+            }
+        },
+        move |error| {
+            let _ = local::launcher_log(&format!("Background video unavailable, showing the still image: {error:#}"));
+            let _ = err_weak.upgrade_in_event_loop(move |_app| {
+                let target = VIDEO_UNAVAILABLE.with(|slot| slot.borrow().clone());
+                if let Some((w, c)) = target {
+                    if let Ok(mut ctrl) = c.try_borrow_mut() {
+                        ctrl.video_unavailable();
+                    }
+                    render(&w, &c);
+                }
+            });
+        },
+    ) {
+        Ok(video) => {
+            let (c, w) = (controller.clone(), app.as_weak());
+            VIDEO_UNAVAILABLE.with(|slot| {
+                *slot.borrow_mut() = Some((w, c));
+            });
+            Some(video)
         }
-        let pending = pending.clone();
-        let _ = weak.upgrade_in_event_loop(move |app| {
-            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height);
-            app.global::<S>().set_art(Image::from_rgba8(buffer));
-            pending.store(false, Ordering::Release);
-        });
-    }) {
-        Ok(video) => Some(video),
         Err(error) => {
             let _ = local::launcher_log(&format!("Background video unavailable, showing the still image: {error:#}"));
+            controller.borrow_mut().video_unavailable();
             None
         }
     }
@@ -365,65 +430,67 @@ fn render(weak: &Weak<App>, controller: &Shared) {
         view.activity.iter().map(|line| Activity { time: line.time.as_str().into(), msg: msg(&line.text) }).collect(),
     ));
 
-    let settings = &view.settings;
-    s.set_folder(settings.folder.as_str().into());
-    s.set_server_folder(settings.server_folder.as_str().into());
-    s.set_server_folder_custom(settings.server_folder_custom);
-    s.set_can_change_server_folder(settings.can_change_server_folder);
-    s.set_music_on(settings.music_on);
-    s.set_use_running_mongo(settings.use_running_mongo);
-    s.set_can_check(settings.can_check);
-    s.set_can_setup(settings.can_setup);
-    s.set_can_restore(settings.can_restore);
-    s.set_mods_on(settings.mods_on);
-    s.set_mods_editable(settings.mods_editable);
-    s.set_mods(sync(
-        s.get_mods(),
-        settings
-            .mods
-            .iter()
-            .map(|m| ModRow { name: m.name.as_str().into(), description: m.description.as_str().into(), on: m.on })
-            .collect(),
-    ));
-    s.set_mods_status(msg(&settings.mods_status));
+    if let Some(settings) = &view.settings {
+        s.set_folder(settings.folder.as_str().into());
+        s.set_server_folder(settings.server_folder.as_str().into());
+        s.set_server_folder_custom(settings.server_folder_custom);
+        s.set_can_change_server_folder(settings.can_change_server_folder);
+        s.set_music_on(settings.music_on);
+        s.set_use_running_mongo(settings.use_running_mongo);
+        s.set_can_check(settings.can_check);
+        s.set_can_setup(settings.can_setup);
+        s.set_can_restore(settings.can_restore);
+        s.set_mods_on(settings.mods_on);
+        s.set_mods_editable(settings.mods_editable);
+        s.set_mods(sync(
+            s.get_mods(),
+            settings
+                .mods
+                .iter()
+                .map(|m| ModRow { name: m.name.as_str().into(), description: m.description.as_str().into(), on: m.on })
+                .collect(),
+        ));
+        s.set_mods_status(msg(&settings.mods_status));
+    }
 
-    let files = &view.files;
-    s.set_tiles_enabled(files.tiles_enabled);
-    s.set_files_folder(files.folder.as_str().into());
-    s.set_files_can_choose(files.can_choose);
-    s.set_files_info(msg(&files.info));
-    s.set_files_plan(sync(s.get_files_plan(), files.plan.iter().map(msg).collect()));
-    s.set_slots(sync(
-        s.get_slots(),
-        files
-            .slots
-            .iter()
-            .map(|slot| SlotView {
-                label: match slot.label {
-                    c::SlotLabel::Download => SlotLabel::Download,
-                    c::SlotLabel::Verify => SlotLabel::Verify,
-                    c::SlotLabel::Update => SlotLabel::Update,
-                    c::SlotLabel::Adopt => SlotLabel::Adopt,
-                    c::SlotLabel::Pause => SlotLabel::Pause,
-                    c::SlotLabel::Resume => SlotLabel::Resume,
-                    c::SlotLabel::Cancel => SlotLabel::Cancel,
-                    c::SlotLabel::Working => SlotLabel::Working,
-                },
-                enabled: slot.enabled,
-                primary: slot.primary,
-            })
-            .collect(),
-    ));
-    s.set_has_transfer(files.transfer.is_some());
-    if let Some(t) = &files.transfer {
-        s.set_transfer(transfer(t));
+    if let Some(files) = &view.files {
+        s.set_tiles_enabled(files.tiles_enabled);
+        s.set_files_folder(files.folder.as_str().into());
+        s.set_files_can_choose(files.can_choose);
+        s.set_files_info(msg(&files.info));
+        s.set_files_plan(sync(s.get_files_plan(), files.plan.iter().map(msg).collect()));
+        s.set_slots(sync(
+            s.get_slots(),
+            files
+                .slots
+                .iter()
+                .map(|slot| SlotView {
+                    label: match slot.label {
+                        c::SlotLabel::Download => SlotLabel::Download,
+                        c::SlotLabel::Verify => SlotLabel::Verify,
+                        c::SlotLabel::Update => SlotLabel::Update,
+                        c::SlotLabel::Adopt => SlotLabel::Adopt,
+                        c::SlotLabel::Pause => SlotLabel::Pause,
+                        c::SlotLabel::Resume => SlotLabel::Resume,
+                        c::SlotLabel::Cancel => SlotLabel::Cancel,
+                        c::SlotLabel::Working => SlotLabel::Working,
+                    },
+                    enabled: slot.enabled,
+                    primary: slot.primary,
+                })
+                .collect(),
+        ));
+        s.set_has_transfer(files.transfer.is_some());
+        if let Some(t) = &files.transfer {
+            s.set_transfer(transfer(t));
+        }
+        s.set_has_working_label(files.working_label.is_some());
+        if let Some(label) = &files.working_label {
+            s.set_working_label(msg(label));
+        }
+        s.set_files_progress(files.fraction.unwrap_or(-1.0));
+        s.set_files_paused(files.paused);
     }
-    s.set_has_working_label(files.working_label.is_some());
-    if let Some(label) = &files.working_label {
-        s.set_working_label(msg(label));
-    }
-    s.set_files_progress(files.fraction.unwrap_or(-1.0));
-    s.set_files_paused(files.paused);
 }
 
 /// Writes `rows` into the existing list model in place. Replacing the model on every render

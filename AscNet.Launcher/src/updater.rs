@@ -1,8 +1,11 @@
 //! GitHub HTTPS/repository ownership is the release trust root, not a signing key.
-use anyhow::{bail, ensure, Context, Result};
+#![cfg_attr(not(windows), allow(dead_code))]
+#[cfg(not(target_os = "macos"))]
+use anyhow::bail;
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, process::Command, time::Duration};
+use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{BufReader, BufWriter, Read, Write}, path::{Path, PathBuf}, process::Command, sync::{atomic::{AtomicUsize, Ordering}, LazyLock}, time::Duration};
 #[cfg(windows)]
 use std::time::Instant;
 use crate::package::sha256_file;
@@ -21,6 +24,9 @@ const ASSET: &str = "AscNetLauncher.zip";
 const ASSET: &str = "AscNetLauncher-macOS.zip";
 const MAX_ARCHIVE: u64 = 128 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 256 * 1024 * 1024;
+const IO_BUF_BYTES: usize = 256 * 1024;
+const MULTISTREAM_THRESHOLD: u64 = 16 * 1024 * 1024;
+const DOWNLOAD_STREAMS: u64 = 4;
 const TRANSACTION: &str = ".ascnet-launcher-update";
 // Retained in the executable and checked without executing downloaded code.
 static VERSION_MARKER: &str = concat!("ASCNET_LAUNCHER_VERSION=", env!("CARGO_PKG_VERSION"), "\0");
@@ -77,16 +83,32 @@ fn stable_version(value: &str) -> Option<semver::Version> {
     (version.pre.is_empty() && version.build.is_empty()).then_some(version)
 }
 
-fn client() -> Result<reqwest::blocking::Client> {
-    Ok(crate::download::wine_safe(reqwest::blocking::Client::builder().https_only(true).user_agent(concat!("AscNetLauncher/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(180))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let url = attempt.url();
-            if attempt.previous().len() < 5 && url.scheme() == "https" && url.port_or_known_default() == Some(443)
-                && matches!(url.host_str(), Some("github.com" | "api.github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com")) {
-                attempt.follow()
-            } else { attempt.error("untrusted release redirect") }
-        }))).build()?)
+fn client() -> Result<&'static reqwest::blocking::Client> {
+    static CLIENT: LazyLock<std::result::Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
+        crate::download::wine_safe(
+            reqwest::blocking::Client::builder()
+                .https_only(true)
+                .tcp_nodelay(true)
+                .user_agent(concat!("AscNetLauncher/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(180))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    let url = attempt.url();
+                    if attempt.previous().len() < 5
+                        && url.scheme() == "https"
+                        && url.port_or_known_default() == Some(443)
+                        && matches!(url.host_str(), Some("github.com" | "api.github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
+                    {
+                        attempt.follow()
+                    } else {
+                        attempt.error("untrusted release redirect")
+                    }
+                })),
+        )
+        .build()
+        .map_err(|e| e.to_string())
+    });
+    CLIENT.as_ref().map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[derive(Deserialize)]
@@ -164,11 +186,12 @@ fn official_manifest(version: &str) -> Result<Option<String>> {
 /// Whether this executable is the one the official release of `version` published. Best effort: offline, an API
 /// failure, a missing release or manifest all give `None` (nothing is shown, nothing is blocked).
 pub fn official_build(version: &str) -> Option<bool> {
-    let judged = (|| {
+    let judged = std::thread::scope(|s| -> Result<Option<bool>> {
+        let own_hash = s.spawn(|| -> Result<String> { sha256_file(&std::env::current_exe()?) });
         let Some(manifest) = official_manifest(version)? else { return Ok(None) };
-        let own = sha256_file(&std::env::current_exe()?)?;
-        Ok::<_, anyhow::Error>(judge_build(Some(&manifest), MANIFEST_ENTRY, &own))
-    })();
+        let own = own_hash.join().map_err(|_| anyhow::anyhow!("hash worker panicked"))??;
+        Ok(judge_build(Some(&manifest), MANIFEST_ENTRY, &own))
+    });
     match judged {
         Ok(verdict) => verdict,
         Err(error) => {
@@ -228,46 +251,205 @@ fn synced_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 fn extract(archive: &Path, target: &Path, version: &str) -> Result<BTreeMap<String, String>> {
-    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, File::open(archive)?))?;
     ensure!(zip.len() == FILES.len() || zip.len() == FILES.len() + 1, "launcher ZIP must contain exactly {} flat files, or those plus {LICENSE}", FILES.len());
-    let mut hashes = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
     let mut expanded = 0u64;
+    let mut plan = Vec::with_capacity(zip.len());
     for index in 0..zip.len() {
-        let mut member = zip.by_index(index)?;
+        let member = zip.by_index(index)?;
         let name = member.name().to_owned();
-        ensure!((FILES.contains(&name.as_str()) || name == LICENSE) && !hashes.contains_key(&name), "unexpected or duplicate ZIP member: {name}");
+        ensure!((FILES.contains(&name.as_str()) || name == LICENSE) && seen.insert(name.clone()), "unexpected or duplicate ZIP member: {name}");
         ensure!(!member.is_dir() && member.unix_mode().map_or(true, |m| m & 0o170000 == 0 || m & 0o170000 == 0o100000), "nonregular ZIP member");
         ensure!(matches!(member.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated), "unsupported ZIP compression");
         expanded = expanded.checked_add(member.size()).context("expanded size overflow")?;
         ensure!(member.size() > 0 && member.size() <= MAX_ARCHIVE && expanded <= MAX_EXPANDED, "launcher ZIP exceeds expanded size limit");
-        let mut output = OpenOptions::new().write(true).create_new(true).open(target.join(&name))?;
-        let expected = member.size();
-        let copied = std::io::copy(&mut (&mut member).take(expected + 1), &mut output)?;
-        ensure!(copied == expected, "ZIP member size mismatch");
-        output.sync_all()?;
-        hashes.insert(name.clone(), sha256_file(&target.join(name))?);
+        plan.push((index, name, member.size()));
     }
-    verify_version(&target.join(FILES[0]), version)?;
+    drop(zip);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 4).min(plan.len().max(1));
+    let next = AtomicUsize::new(0);
+    let results: Vec<Result<Vec<(String, String)>>> = std::thread::scope(|s| {
+        let plan_ref = &plan;
+        let next_ref = &next;
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(move || -> Result<Vec<(String, String)>> {
+                    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, File::open(archive)?))?;
+                    let mut buf = vec![0u8; IO_BUF_BYTES];
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(index, ref name, expected)) = plan_ref.get(i) else { break };
+                        let mut member = zip.by_index(index)?;
+                        let file = OpenOptions::new().write(true).create_new(true).open(target.join(name))?;
+                        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, file);
+                        let mut hasher = Sha256::new();
+                        let is_exe = name == FILES[0];
+                        let mut exe_bytes = if is_exe { Vec::with_capacity(expected as usize) } else { Vec::new() };
+                        let mut copied = 0u64;
+                        let mut limited = (&mut member).take(expected + 1);
+                        loop {
+                            let n = limited.read(&mut buf)?;
+                            if n == 0 { break; }
+                            copied += n as u64;
+                            ensure!(copied <= expected, "ZIP member size mismatch");
+                            hasher.update(&buf[..n]);
+                            writer.write_all(&buf[..n])?;
+                            if is_exe {
+                                exe_bytes.extend_from_slice(&buf[..n]);
+                            }
+                        }
+                        ensure!(copied == expected, "ZIP member size mismatch");
+                        let file = writer.into_inner()?;
+                        file.sync_all()?;
+                        if is_exe {
+                            verify_version_bytes(&exe_bytes, version)?;
+                        }
+                        local.push((name.clone(), format!("{:x}", hasher.finalize())));
+                    }
+                    Ok(local)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut hashes = BTreeMap::new();
+    for batch in results {
+        for (name, digest) in batch? {
+            hashes.insert(name, digest);
+        }
+    }
     Ok(hashes)
 }
-fn verify_version(exe: &Path, version: &str) -> Result<()> {
-    regular(exe)?;
-    ensure!(fs::metadata(exe)?.len() <= MAX_ARCHIVE, "executable too large");
-    let bytes = fs::read(exe)?;
+fn verify_version_bytes(bytes: &[u8], version: &str) -> Result<()> {
     ensure!(bytes.starts_with(b"MZ"), "launcher asset is not a Windows executable");
     let marker = format!("ASCNET_LAUNCHER_VERSION={version}\0");
     ensure!(bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "release tag does not match embedded launcher version");
     Ok(())
 }
+fn verify_version(exe: &Path, version: &str) -> Result<()> {
+    regular(exe)?;
+    ensure!(fs::metadata(exe)?.len() <= MAX_ARCHIVE, "executable too large");
+    verify_version_bytes(&fs::read(exe)?, version)
+}
+
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(buf, offset)?;
+        let _ = (&mut buf, &mut offset);
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !buf.is_empty() {
+            let n = file.seek_write(buf, offset)?;
+            if n == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "failed to write chunk"));
+            }
+            buf = &buf[n..];
+            offset += n as u64;
+        }
+        Ok(())
+    }
+}
 
 /// Downloads the release archive, refusing any size or SHA-256 that differs from GitHub's digest.
 fn download(release: &Release, archive: &Path) -> Result<()> {
+    let http = client()?;
+    if release.size >= MULTISTREAM_THRESHOLD {
+        let chunk = release.size.div_ceil(DOWNLOAD_STREAMS);
+        let first_end = (chunk - 1).min(release.size - 1);
+        let first = http
+            .get(&release.url)
+            .header(reqwest::header::RANGE, format!("bytes=0-{first_end}"))
+            .timeout(Duration::from_secs(2 * 60 * 60))
+            .send()?
+            .error_for_status()?;
+        if first.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            let file = OpenOptions::new().read(true).write(true).create_new(true).open(archive)?;
+            file.set_len(release.size)?;
+            let mut ranges = Vec::new();
+            let mut start = first_end + 1;
+            while start < release.size {
+                let end = (start + chunk - 1).min(release.size - 1);
+                ranges.push((start, end));
+                start = end + 1;
+            }
+            let file_ref = &file;
+            let url = release.url.as_str();
+            let stream_results: Vec<Result<()>> = std::thread::scope(|s| {
+                let handles: Vec<_> = ranges
+                    .into_iter()
+                    .map(|(s_start, s_end)| {
+                        s.spawn(move || -> Result<()> {
+                            let mut resp = http
+                                .get(url)
+                                .header(reqwest::header::RANGE, format!("bytes={s_start}-{s_end}"))
+                                .timeout(Duration::from_secs(2 * 60 * 60))
+                                .send()?
+                                .error_for_status()?;
+                            ensure!(resp.status() == reqwest::StatusCode::PARTIAL_CONTENT, "range request was not honored");
+                            let expected = s_end - s_start + 1;
+                            let mut buf = vec![0u8; IO_BUF_BYTES];
+                            let mut written = 0u64;
+                            while written < expected {
+                                let want = buf.len().min((expected - written) as usize);
+                                let n = resp.read(&mut buf[..want])?;
+                                if n == 0 { break; }
+                                write_all_at(file_ref, &buf[..n], s_start + written)?;
+                                written += n as u64;
+                            }
+                            ensure!(written == expected, "release range ended early");
+                            Ok(())
+                        })
+                    })
+                    .collect();
+                let mut first = first;
+                let first_res = (|| -> Result<()> {
+                    let expected = first_end + 1;
+                    let mut buf = vec![0u8; IO_BUF_BYTES];
+                    let mut written = 0u64;
+                    while written < expected {
+                        let want = buf.len().min((expected - written) as usize);
+                        let n = first.read(&mut buf[..want])?;
+                        if n == 0 { break; }
+                        write_all_at(file_ref, &buf[..n], written)?;
+                        written += n as u64;
+                    }
+                    ensure!(written == expected, "release range ended early");
+                    Ok(())
+                })();
+                let mut out = vec![first_res];
+                for h in handles {
+                    out.push(h.join().unwrap());
+                }
+                out
+            });
+            for r in stream_results {
+                r?;
+            }
+            file.sync_all()?;
+            drop(file);
+            ensure!(sha256_file(archive)? == release.digest, "release SHA-256/size verification failed");
+            return Ok(());
+        }
+        return finish_single_stream(first, release, archive);
+    }
     // Metadata keeps the client's 180 s total; the ~93 MB asset needs slow-link headroom.
-    let mut response = client()?.get(&release.url).timeout(Duration::from_secs(2 * 60 * 60)).send()?.error_for_status()?;
+    let response = http.get(&release.url).timeout(Duration::from_secs(2 * 60 * 60)).send()?.error_for_status()?;
+    finish_single_stream(response, release, archive)
+}
+
+fn finish_single_stream(mut response: reqwest::blocking::Response, release: &Release, archive: &Path) -> Result<()> {
     if let Some(length) = response.content_length() { ensure!(length == release.size, "release Content-Length mismatch"); }
-    let mut output = OpenOptions::new().write(true).create_new(true).open(archive)?;
+    let file = OpenOptions::new().write(true).create_new(true).open(archive)?;
+    let mut output = BufWriter::with_capacity(IO_BUF_BYTES, file);
     let mut hash = Sha256::new();
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; IO_BUF_BYTES];
     let mut size = 0u64;
     while size < release.size {
         let want = buffer.len().min((release.size - size) as usize);
@@ -277,7 +459,7 @@ fn download(release: &Release, archive: &Path) -> Result<()> {
         hash.update(&buffer[..n]);
         output.write_all(&buffer[..n])?;
     }
-    output.sync_all()?;
+    output.into_inner()?.sync_all()?;
     ensure!(size == release.size && format!("{:x}", hash.finalize()) == release.digest, "release SHA-256/size verification failed");
     Ok(())
 }
@@ -320,7 +502,31 @@ fn read_journal(root: &Path, name: &str) -> Result<Journal> {
 }
 fn verify_files(root: &Path, files: &BTreeMap<String, String>) -> Result<()> {
     directory(root)?;
-    for (name, hash) in files { regular(&root.join(name))?; ensure!(sha256_file(&root.join(name))? == *hash, "update file changed: {name}"); }
+    if files.len() <= 1 {
+        for (name, hash) in files {
+            regular(&root.join(name))?;
+            ensure!(sha256_file(&root.join(name))? == *hash, "update file changed: {name}");
+        }
+        return Ok(());
+    }
+    let items: Vec<(&str, &str)> = files.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
+    let results: Vec<Result<()>> = std::thread::scope(|s| {
+        let handles: Vec<_> = items
+            .into_iter()
+            .map(|(name, hash)| {
+                s.spawn(move || {
+                    let path = root.join(name);
+                    regular(&path)?;
+                    ensure!(sha256_file(&path)? == hash, "update file changed: {name}");
+                    Ok(())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for r in results {
+        r?;
+    }
     Ok(())
 }
 
@@ -463,18 +669,45 @@ fn worker(pid: u32, install: &Path) -> Result<()> {
         fs::remove_dir_all(root.join("old"))?;
     }
     fs::create_dir(root.join("old"))?;
-    for name in journal.files.keys().map(String::as_str).filter(|n| *n != "launcher.json") {
-        let target = install.join(name);
-        let hash = if target.exists() {
-            regular(&target)?;
-            let hash = sha256_file(&target)?;
-            let backup = root.join("old").join(name);
-            fs::copy(&target, &backup)?;
-            OpenOptions::new().write(true).open(&backup)?.sync_all()?;
-            ensure!(sha256_file(&backup)? == hash, "backup verification failed");
-            Some(hash)
-        } else { None };
-        journal.old.insert(name.to_owned(), hash);
+    let old_dir = root.join("old");
+    let old_dir = old_dir.as_path();
+    let names: Vec<String> = journal.files.keys().filter(|n| n.as_str() != "launcher.json").cloned().collect();
+    let backups: Vec<Result<(String, Option<String>)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = names
+            .into_iter()
+            .map(|name| {
+                s.spawn(move || -> Result<(String, Option<String>)> {
+                    let target = install.join(&name);
+                    let hash = if target.exists() {
+                        regular(&target)?;
+                        let backup = old_dir.join(&name);
+                        let mut src = File::open(&target)?;
+                        let dst = OpenOptions::new().write(true).create_new(true).open(&backup)?;
+                        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, dst);
+                        let mut hasher = Sha256::new();
+                        let mut buf = vec![0u8; IO_BUF_BYTES];
+                        loop {
+                            let n = src.read(&mut buf)?;
+                            if n == 0 { break; }
+                            hasher.update(&buf[..n]);
+                            writer.write_all(&buf[..n])?;
+                        }
+                        writer.into_inner()?.sync_all()?;
+                        let hash = format!("{:x}", hasher.finalize());
+                        ensure!(sha256_file(&backup)? == hash, "backup verification failed");
+                        Some(hash)
+                    } else {
+                        None
+                    };
+                    Ok((name, hash))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for entry in backups {
+        let (name, hash) = entry?;
+        journal.old.insert(name, hash);
     }
     // The immutable journal and every backup are durable before the first replacement.
     synced_write(&root.join("journal.json"), &serde_json::to_vec(&journal)?)?;
@@ -642,12 +875,13 @@ fn runs_on_arm64(bytes: &[u8]) -> bool {
 /// Unpacks the release bundle into `target`: only the known files, every name checked, modes set here (not trusted from the zip).
 #[cfg(target_os = "macos")]
 fn extract_bundle(archive: &Path, target: &Path, version: &str) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, File::open(archive)?))?;
     ensure!(zip.len() <= 64, "launcher ZIP has too many entries");
     let mut seen = std::collections::BTreeSet::new();
     let mut expanded = 0u64;
+    let mut plan = Vec::with_capacity(BUNDLE_FILES.len());
     for index in 0..zip.len() {
-        let mut member = zip.by_index(index)?;
+        let member = zip.by_index(index)?;
         let name = member.name().to_owned();
         let relative = name.strip_prefix(BUNDLE).and_then(|rest| rest.strip_prefix('/')).with_context(|| format!("unexpected ZIP member: {name}"))?;
         let relative = relative.trim_end_matches('/');
@@ -663,21 +897,66 @@ fn extract_bundle(archive: &Path, target: &Path, version: &str) -> Result<()> {
         expanded = expanded.checked_add(member.size()).context("expanded size overflow")?;
         ensure!(member.size() > 0 && member.size() <= MAX_ARCHIVE && expanded <= MAX_EXPANDED, "launcher ZIP exceeds expanded size limit");
         fs::create_dir_all(destination.parent().context("bundle file has no directory")?)?;
-        let mut output = OpenOptions::new().write(true).create_new(true).open(&destination)?;
-        let expected = member.size();
-        let copied = std::io::copy(&mut (&mut member).take(expected + 1), &mut output)?;
-        ensure!(copied == expected, "ZIP member size mismatch");
-        output.sync_all()?;
-        let mode = if relative == "Contents/MacOS/AscNetLauncher" { 0o755 } else { 0o644 };
-        fs::set_permissions(&destination, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        plan.push((index, relative.to_owned(), destination, member.size()));
     }
+    drop(zip);
     ensure!(BUNDLE_FILES.iter().all(|f| seen.contains(*f)), "launcher ZIP is missing bundle files");
-    let bundle = target.join(BUNDLE);
-    let exe = bundle.join("Contents/MacOS/AscNetLauncher");
-    let bytes = fs::read(&exe)?;
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 4).min(plan.len().max(1));
+    let next = AtomicUsize::new(0);
+    let results: Vec<Result<Option<Vec<u8>>>> = std::thread::scope(|s| {
+        let plan_ref = &plan;
+        let next_ref = &next;
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(move || -> Result<Option<Vec<u8>>> {
+                    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, File::open(archive)?))?;
+                    let mut buf = vec![0u8; IO_BUF_BYTES];
+                    let mut exe_bytes = None;
+                    loop {
+                        let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(index, ref relative, ref destination, expected)) = plan_ref.get(i) else { break };
+                        let mut member = zip.by_index(index)?;
+                        let file = OpenOptions::new().write(true).create_new(true).open(destination)?;
+                        let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, file);
+                        let is_exe = relative == "Contents/MacOS/AscNetLauncher";
+                        let mut captured = if is_exe { Vec::with_capacity(expected as usize) } else { Vec::new() };
+                        let mut copied = 0u64;
+                        let mut limited = (&mut member).take(expected + 1);
+                        loop {
+                            let n = limited.read(&mut buf)?;
+                            if n == 0 { break; }
+                            copied += n as u64;
+                            ensure!(copied <= expected, "ZIP member size mismatch");
+                            writer.write_all(&buf[..n])?;
+                            if is_exe {
+                                captured.extend_from_slice(&buf[..n]);
+                            }
+                        }
+                        ensure!(copied == expected, "ZIP member size mismatch");
+                        writer.into_inner()?.sync_all()?;
+                        let mode = if is_exe { 0o755 } else { 0o644 };
+                        fs::set_permissions(destination, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+                        if is_exe {
+                            exe_bytes = Some(captured);
+                        }
+                    }
+                    Ok(exe_bytes)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut exe_bytes = None;
+    for r in results {
+        if let Some(bytes) = r? {
+            exe_bytes = Some(bytes);
+        }
+    }
+    let bytes = exe_bytes.context("missing launcher executable")?;
     ensure!(runs_on_arm64(&bytes), "launcher asset is not an arm64 Mach-O executable");
     let marker = format!("ASCNET_LAUNCHER_VERSION={version}\0");
     ensure!(bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "release tag does not match embedded launcher version");
+    let bundle = target.join(BUNDLE);
     let verify = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&bundle).output().context("running codesign")?;
     ensure!(verify.status.success(), "the new launcher's code signature is invalid: {}", String::from_utf8_lossy(&verify.stderr).trim());
     Ok(())

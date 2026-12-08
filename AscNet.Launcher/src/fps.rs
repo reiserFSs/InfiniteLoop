@@ -1,10 +1,12 @@
-use crate::{bundle::{resolve_document, read_bounded, decode, rewrite}, install};
+use crate::{bundle::{decode, read_bounded, resolve_document, rewrite, Decoded}, install};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 use uuid::Uuid;
 const TEXT_ASSET: &[u8] = b"XUiMain.lua";
 const MARKER: &str = "PgrNativeFpsTimer";
@@ -21,44 +23,119 @@ struct BackupMetadata<'a> {
     replacement_sha256: &'a str,
 }
 
+struct CleanBundleCache {
+    game: PathBuf,
+    bundle_path: PathBuf,
+    size: u64,
+    mtime: SystemTime,
+    index_stamp: Option<(u64, SystemTime)>,
+}
+
+static CLEAN_BUNDLE: Mutex<Option<CleanBundleCache>> = Mutex::new(None);
+
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+fn doc_index_stamp(game: &Path) -> Option<(u64, SystemTime)> {
+    file_stamp(&game.join("PGR_Data/StreamingAssets/document/matrix/index"))
+}
+
+struct InspectedHook {
+    game: PathBuf,
+    bundle_path: PathBuf,
+    original: Vec<u8>,
+    decoded: Decoded,
+    fps: i32,
+}
+
 /// Old launchers wrote the hook only into the `document/matrix` copy, so no other bundle needs opening.
-fn inspect(game: &Path) -> Result<Option<i32>> {
-    let Some(active) = resolve_document(game)? else {
+fn inspect(game: &Path) -> Result<Option<InspectedHook>> {
+    let index_stamp = doc_index_stamp(game);
+    if let Ok(guard) = CLEAN_BUNDLE.lock() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.game == game
+                && cached.index_stamp == index_stamp
+                && file_stamp(&cached.bundle_path) == Some((cached.size, cached.mtime))
+            {
+                return Ok(None);
+            }
+        }
+    }
+    let canonical = fs::canonicalize(game)
+        .with_context(|| format!("invalid game directory: {}", game.display()))?;
+    let Some(active) = resolve_document(&canonical)? else {
         return Ok(None);
     };
-    let bytes = read_bounded(&active.path)?;
-    let decoded = decode(&bytes)?;
+    let bundle_stamp = file_stamp(&active.path);
+    if let (Some((size, mtime)), Ok(guard)) = (bundle_stamp, CLEAN_BUNDLE.lock()) {
+        if let Some(cached) = guard.as_ref() {
+            if cached.bundle_path == active.path && cached.size == size && cached.mtime == mtime {
+                return Ok(None);
+            }
+        }
+    }
+    let original = read_bounded(&active.path)?;
+    let decoded = decode(&original)?;
     let (_, content) = text_asset(&decoded.payload)?;
-    owned_fps(std::str::from_utf8(content).context("XUiMain.lua is not UTF-8")?)
+    let text = std::str::from_utf8(content).context("XUiMain.lua is not UTF-8")?;
+    let Some(fps) = owned_fps(text)? else {
+        if let (Some((size, mtime)), Ok(mut guard)) = (bundle_stamp, CLEAN_BUNDLE.lock()) {
+            *guard = Some(CleanBundleCache {
+                game: game.to_path_buf(),
+                bundle_path: active.path,
+                size,
+                mtime,
+                index_stamp,
+            });
+        }
+        return Ok(None);
+    };
+    Ok(Some(InspectedHook {
+        game: canonical,
+        bundle_path: active.path,
+        original,
+        decoded,
+        fps,
+    }))
 }
 
 /// One-time migration from the retired bundle FPS patch (FPS is now applied natively by lucia):
 /// removes the old Lua hook from the document-scope matrix bundle, keeping a backup.
 /// Returns the FPS value the hook had, or `None` when the bundle is clean.
 pub fn remove_legacy_hook(game: &Path) -> Result<Option<i32>> {
-    let Some(fps) = inspect(game)? else {
+    let Some(found) = inspect(game)? else {
         return Ok(None);
     };
     if install::game_running()? {
-        bail!("the old bundle FPS patch ({fps} FPS) is still installed; close PGR.exe and press Check to remove it");
+        bail!(
+            "the old bundle FPS patch ({} FPS) is still installed; close PGR.exe and press Check to remove it",
+            found.fps
+        );
     }
-    let game = fs::canonicalize(game)
-        .with_context(|| format!("invalid game directory: {}", game.display()))?;
-    let found = resolve_document(&game)?.context("the matrix bundle with the old FPS patch disappeared")?;
-    let original = read_bounded(&found.path)?;
-    let decoded = decode(&original)?;
-    let (content_offset, content) = text_asset(&decoded.payload)?;
+    let (content_offset, content) = text_asset(&found.decoded.payload)?;
     let text = std::str::from_utf8(content).context("XUiMain.lua is not UTF-8")?;
     let replacement = fit_same_size(content, &remove_hook(text)?)?;
-    let output = rewrite(&original, decoded, content_offset, replacement)?;
+    let original_hash = sha256(&found.original);
+    let output = rewrite(&found.original, found.decoded, content_offset, replacement)?;
 
     // Reject an updater race before creating a provenance record or committing.
-    if sha256(&read_bounded(&found.path)?) != sha256(&original) {
+    if sha256(&read_bounded(&found.bundle_path)?) != original_hash {
         bail!("matrix bundle changed while removing the old FPS patch; retry after the update finishes");
     }
-    save_backup(&game, &found.path, &original, &output)?;
-    write_atomic(&found.path, &output)?;
-    Ok(Some(fps))
+    save_backup(&found.game, &found.bundle_path, &found.original, &original_hash, &output)?;
+    write_atomic(&found.bundle_path, &output)?;
+    if let (Some((size, mtime)), Ok(mut guard)) = (file_stamp(&found.bundle_path), CLEAN_BUNDLE.lock()) {
+        *guard = Some(CleanBundleCache {
+            game: game.to_path_buf(),
+            bundle_path: found.bundle_path,
+            size,
+            mtime,
+            index_stamp: doc_index_stamp(game),
+        });
+    }
+    Ok(Some(found.fps))
 }
 
 fn owned_fps(text: &str) -> Result<Option<i32>> {
@@ -125,7 +202,13 @@ fn fit_same_size(original: &[u8], changed: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn save_backup(game: &Path, bundle: &Path, original: &[u8], replacement: &[u8]) -> Result<()> {
+fn save_backup(
+    game: &Path,
+    bundle: &Path,
+    original: &[u8],
+    original_hash: &str,
+    replacement: &[u8],
+) -> Result<()> {
     let state = game.join(".ascnet-launcher");
     create_real_dir(&state)?;
     let backups = state.join("fps-backups");
@@ -134,7 +217,6 @@ fn save_backup(game: &Path, bundle: &Path, original: &[u8], replacement: &[u8]) 
     fs::create_dir(&root)?;
     let backup = root.join("matrix.ab");
     write_new(&backup, original)?;
-    let original_hash = sha256(original);
     if sha256(&fs::read(&backup)?) != original_hash {
         bail!("FPS backup verification failed");
     }
@@ -147,7 +229,7 @@ fn save_backup(game: &Path, bundle: &Path, original: &[u8], replacement: &[u8]) 
     let metadata = serde_json::to_vec_pretty(&BackupMetadata {
         schema_version: 1,
         bundle: &relative,
-        original_sha256: &original_hash,
+        original_sha256: original_hash,
         replacement_sha256: &replacement_hash,
     })?;
     write_new(&root.join("metadata.json"), &metadata)?;

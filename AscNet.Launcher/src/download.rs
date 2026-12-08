@@ -8,13 +8,14 @@
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst},
-        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Relaxed, SeqCst}},
+        Arc, Condvar, LazyLock, Mutex, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -26,13 +27,18 @@ const MARKER: &str = "job.json";
 const KRSDK_BIN: &str = "PGR_Data/Plugins/KRSDKRes/KRSDK.bin";
 const KRSDK_CONFIG: &str = "PGR_Data/Plugins/KRSDKRes/KRSDKConfig.json";
 /// Largest single HTTP request; bounds how long a stalled connection can block cancel (timeout below).
-const STEP: u64 = 16 * 1024 * 1024;
+const STEP: u64 = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const ROUNDS: usize = 3;
 const SEGMENT_ATTEMPTS: usize = 4;
 /// A CDN failing this many times in a row is tried last until it succeeds again.
 const DEMOTE_AFTER: u32 = 3;
 const WORKERS: usize = 8;
+const NET_WORKERS: usize = 24;
+const SMALL_FILE_IN_MEMORY_LIMIT: u64 = 4 * 1024 * 1024;
+const MULTISTREAM_MIN_SIZE: u64 = 32 * 1024 * 1024;
+const FILE_STREAMS: usize = 6;
+const IO_BUF_BYTES: usize = 256 * 1024;
 const RETRY_BASE_MS: u64 = if cfg!(test) { 1 } else { 500 };
 /// Slack on top of the download + extraction estimate (temp files, filesystem overhead).
 const SPACE_MARGIN: u64 = 512 * 1024 * 1024;
@@ -247,7 +253,7 @@ pub fn detect(dir: &Path) -> Result<Detected> {
 /// (no hashing; `run` is MD5-authoritative). Errors are user-readable.
 pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
     let data = &source.data;
-    let net = Net::new(data)?;
+    let net = Arc::new(Net::new(data)?);
     let no_cancel = AtomicBool::new(false);
     let mut note = None;
     let (dir, route, detected) = match &job {
@@ -315,7 +321,13 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
     };
     let managed = Managed::new(data);
     let guard = Guard::new(data, &dir);
-    let have = |dest: &str, size: u64| present(&dir, dest, size) || (guard.may_differ(dest) && safe_path(&dir, dest).is_ok_and(|p| p.is_file()));
+    let dir_cache = DirCache::new();
+    let have = |dest: &str, size: u64| -> bool {
+        match safe_path_cached(&dir, dest, Some(&dir_cache)) {
+            Ok((_, Some(m))) if m.is_file() => m.len() == size || guard.may_differ(dest),
+            _ => false,
+        }
+    };
     let scope: Vec<&Entry> = full.resource.iter().filter(|e| matches!(route, Route::Install) || !managed.covers(&e.dest)).collect();
     let mut download = 0u64;
     let mut extracted = 0u64;
@@ -346,19 +358,65 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
             }
         }
         for gone in &patch.list.delete_files {
-            if !covered.contains(gone.as_str()) && safe_path(&dir, gone).is_ok_and(|p| p.is_file()) {
+            if !covered.contains(gone.as_str())
+                && safe_path_cached(&dir, gone, Some(&dir_cache)).is_ok_and(|(_, m)| m.is_some_and(|m| m.is_file()))
+            {
                 delete += 1;
             }
         }
     }
-    for entry in scope {
-        if !covered.contains(entry.dest.as_str()) && !have(&entry.dest, entry.size) {
-            download += entry.size;
-            files += 1;
+    if scope.len() <= 256 {
+        for entry in &scope {
+            if !covered.contains(entry.dest.as_str()) && !have(&entry.dest, entry.size) {
+                download += entry.size;
+                files += 1;
+            }
         }
+    } else {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, WORKERS);
+        let chunk_len = scope.len().div_ceil(threads);
+        let (dl_sum, f_sum) = std::thread::scope(|s| {
+            let dir_ref = &dir;
+            let cache_ref = &dir_cache;
+            let covered_ref = &covered;
+            let guard_ref = &guard;
+            let handles: Vec<_> = scope
+                .chunks(chunk_len)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut dl = 0u64;
+                        let mut fl = 0usize;
+                        for entry in chunk {
+                            if covered_ref.contains(entry.dest.as_str()) {
+                                continue;
+                            }
+                            let present_ok = match safe_path_cached(dir_ref, &entry.dest, Some(cache_ref)) {
+                                Ok((_, Some(m))) if m.is_file() => m.len() == entry.size || guard_ref.may_differ(&entry.dest),
+                                _ => false,
+                            };
+                            if !present_ok {
+                                dl += entry.size;
+                                fl += 1;
+                            }
+                        }
+                        (dl, fl)
+                    })
+                })
+                .collect();
+            let mut dl = 0u64;
+            let mut fl = 0usize;
+            for h in handles {
+                let (d, f) = h.join().unwrap();
+                dl += d;
+                fl += f;
+            }
+            (dl, fl)
+        });
+        download += dl_sum;
+        files += f_sum;
     }
     if !matches!(route, Route::Install) {
-        for entry in managed.gaps(&dir, &full.resource).0 {
+        for entry in managed.gaps_cached(&dir, &full.resource, &dir_cache).0 {
             if !covered.contains(entry.dest.as_str()) {
                 download += entry.size;
                 files += 1;
@@ -370,7 +428,7 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
     download += document_bytes;
     files += document_files;
     if !document.notes.is_empty() {
-        note = Some(note.into_iter().chain(document.notes).collect::<Vec<_>>().join("\n"));
+        note = Some(note.into_iter().chain(document.notes.iter().cloned()).collect::<Vec<_>>().join("\n"));
     }
     let required = if download + extracted == 0 { 0 } else { download + extracted + SPACE_MARGIN };
     let free = free_space(&dir)?;
@@ -383,7 +441,14 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
         files,
         delete,
         note,
-        prep: Arc::new(Prep { source: source.clone(), dir, route, full }),
+        prep: Arc::new(Prep {
+            source: source.clone(),
+            dir,
+            route,
+            full,
+            net,
+            document: Some(Arc::new(document)),
+        }),
     })
 }
 
@@ -410,14 +475,15 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
     fs::write(state.join(MARKER), serde_json::to_vec(&marker)?)?;
 
     let guard = Guard::new(data, &dir);
-    let net = Net::new(data)?;
     let ctx = Ctx::new(cancel);
+    let dir_cache = DirCache::new();
     let mut runner = Runner {
         ctx: &ctx,
-        net: &net,
+        net: &prep.net,
         dir: &dir,
         state: &state,
         guard: &guard,
+        dir_cache: &dir_cache,
         emit: progress,
         meter: Meter { t: Instant::now(), bytes: 0, ema: 0.0 },
         variants: Mutex::new(Vec::new()),
@@ -443,7 +509,7 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
             runner.restore_managed(&managed, &prep.full.resource, &data.base_url)?;
         }
     }
-    runner.document(&prep.source, &prep.full)?;
+    runner.document(&prep.source, &prep.full, prep.document.as_deref())?;
     runner.ctx.begin(Phase::Finalizing, 0, 0);
     runner.tick();
     runner.outcome.downloaded_bytes = ctx.net_bytes.load(SeqCst);
@@ -508,12 +574,14 @@ pub fn update_document(pending: DocPending, cancel: &AtomicBool, progress: &mut 
     let guard = Guard::new(data, &dir);
     let net = Net::new(data)?;
     let ctx = Ctx::new(cancel);
+    let dir_cache = DirCache::new();
     let mut runner = Runner {
         ctx: &ctx,
         net: &net,
         dir: &dir,
         state: &state,
         guard: &guard,
+        dir_cache: &dir_cache,
         emit: progress,
         meter: Meter { t: Instant::now(), bytes: 0, ema: 0.0 },
         variants: Mutex::new(Vec::new()),
@@ -806,12 +874,24 @@ enum Route {
     Patch(Arc<Patch>),
 }
 
-#[derive(Debug)]
 struct Prep {
     source: ClientSource,
     dir: PathBuf,
     route: Route,
     full: Arc<FileList>,
+    net: Arc<Net>,
+    document: Option<Arc<document::DocPlan>>,
+}
+
+impl std::fmt::Debug for Prep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prep")
+            .field("source", &self.source)
+            .field("dir", &self.dir)
+            .field("route", &self.route)
+            .field("full_len", &self.full.resource.len())
+            .finish()
+    }
 }
 
 fn with_dir(job: &Job, dir: PathBuf) -> Job {
@@ -868,12 +948,12 @@ impl Managed {
         self.0.iter().any(|p| dest.starts_with(p.as_str()))
     }
     /// Managed entries that are missing, and those present with a size other than the index's.
-    fn gaps<'a>(&self, dir: &Path, entries: &'a [Entry]) -> (Vec<&'a Entry>, Vec<&'a Entry>) {
+    fn gaps_cached<'a>(&self, dir: &Path, entries: &'a [Entry], cache: &DirCache) -> (Vec<&'a Entry>, Vec<&'a Entry>) {
         let (mut missing, mut resized) = (Vec::new(), Vec::new());
         for e in entries.iter().filter(|e| self.covers(&e.dest)) {
-            match safe_path(dir, &e.dest).ok().map(fs::symlink_metadata) {
-                Some(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => missing.push(e),
-                Some(Ok(m)) if m.is_file() && m.len() != e.size => resized.push(e),
+            match safe_path_cached(dir, &e.dest, Some(cache)) {
+                Ok((_, None)) => missing.push(e),
+                Ok((_, Some(m))) if m.is_file() && m.len() != e.size => resized.push(e),
                 _ => {}
             }
         }
@@ -881,8 +961,22 @@ impl Managed {
     }
 }
 
-fn present(dir: &Path, dest: &str, size: u64) -> bool {
-    safe_path(dir, dest).ok().and_then(|p| fs::symlink_metadata(p).ok()).is_some_and(|m| m.is_file() && m.len() == size)
+/// Thread-safe cache of verified (non-link) existing ancestor directories relative to a game root.
+struct DirCache(RwLock<HashSet<String>>);
+
+impl DirCache {
+    fn new() -> Self {
+        DirCache(RwLock::new(HashSet::new()))
+    }
+    fn contains(&self, rel_dir: &str) -> bool {
+        self.0.read().unwrap().contains(rel_dir)
+    }
+    fn insert(&self, rel_dir: &str) {
+        self.0.write().unwrap().insert(rel_dir.to_owned());
+    }
+    fn clear(&self) {
+        self.0.write().unwrap().clear();
+    }
 }
 
 fn ensure_space(free: u64, required: u64, dir: &Path) -> Result<()> {
@@ -945,22 +1039,68 @@ fn is_link(meta: &fs::Metadata) -> bool {
 }
 
 /// `root/rel` after validating `rel` and refusing links/reparse points in every existing component.
-fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
+/// Returns the resolved path and the leaf's `symlink_metadata` if it exists, using `cache` to skip
+/// re-statting already-verified ancestor directories.
+fn safe_path_cached(root: &Path, rel: &str, cache: Option<&DirCache>) -> Result<(PathBuf, Option<fs::Metadata>)> {
     check_rel(rel)?;
+    let (parent_opt, leaf) = match rel.rsplit_once('/') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, rel),
+    };
     let mut path = root.to_path_buf();
-    for part in rel.split('/') {
-        path.push(part);
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            ensure!(!is_link(&meta), "refusing link or reparse point: {}", path.display());
+    if let Some(parent) = parent_opt {
+        if cache.is_some_and(|c| c.contains(parent)) {
+            path.push(parent);
+        } else {
+            let mut all_dirs = true;
+            for part in parent.split('/') {
+                path.push(part);
+                if let Ok(meta) = fs::symlink_metadata(&path) {
+                    ensure!(!is_link(&meta), "refusing link or reparse point: {}", path.display());
+                    if !meta.is_dir() {
+                        all_dirs = false;
+                    }
+                } else {
+                    all_dirs = false;
+                }
+            }
+            if all_dirs {
+                if let Some(c) = cache {
+                    c.insert(parent);
+                }
+            }
         }
     }
-    Ok(path)
+    path.push(leaf);
+    let leaf_meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            ensure!(!is_link(&meta), "refusing link or reparse point: {}", path.display());
+            Some(meta)
+        }
+        Err(_) => None,
+    };
+    Ok((path, leaf_meta))
+}
+
+fn safe_path(root: &Path, rel: &str) -> Result<PathBuf> {
+    safe_path_cached(root, rel, None).map(|(p, _)| p)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = vec![0u8; bytes.len() * 2];
+    for (i, &b) in bytes.iter().enumerate() {
+        out[i * 2] = HEX[(b >> 4) as usize];
+        out[i * 2 + 1] = HEX[(b & 0xf) as usize];
+    }
+    // SAFETY: `HEX` contains only ASCII bytes.
+    String::from_utf8(out).unwrap()
 }
 
 fn part_name(dest: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(dest.as_bytes());
-    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    hex_encode(&digest[..8])
 }
 
 /// Atomically moves a verified `temp` file (same volume) to `dest`.
@@ -991,37 +1131,83 @@ struct Md5 {
     len: u64,
 }
 
-static MD5_K: LazyLock<[u32; 64]> = LazyLock::new(|| std::array::from_fn(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32));
+const MD5_K: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+];
+
+thread_local! {
+    static HASH_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 impl Md5 {
     fn new() -> Self {
         Md5 { state: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], buf: [0; 64], fill: 0, len: 0 }
     }
 
-    fn block(state: &mut [u32; 4], block: &[u8], k: &[u32; 64]) {
-        const S: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    #[inline(always)]
+    fn block(state: &mut [u32; 4], block: &[u8]) {
         let m: [u32; 16] = std::array::from_fn(|i| u32::from_le_bytes(block[i * 4..i * 4 + 4].try_into().unwrap()));
         let [mut a, mut b, mut c, mut d] = *state;
-        for i in 0..64 {
-            let (f, g) = match i / 16 {
-                0 => ((b & c) | (!b & d), i),
-                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                2 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | !d), (7 * i) % 16),
+
+        macro_rules! r1 {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $g:expr, $s:expr, $i:expr) => {
+                let f = (($b & $c) | (!$b & $d)).wrapping_add($a).wrapping_add(MD5_K[$i]).wrapping_add(m[$g]);
+                $a = $b.wrapping_add(f.rotate_left($s));
             };
-            let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
-            a = d;
-            d = c;
-            c = b;
-            b = b.wrapping_add(f.rotate_left(S[(i / 16) * 4 + i % 4]));
         }
-        for (s, v) in state.iter_mut().zip([a, b, c, d]) {
-            *s = s.wrapping_add(v);
+        macro_rules! r2 {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $g:expr, $s:expr, $i:expr) => {
+                let f = (($d & $b) | (!$d & $c)).wrapping_add($a).wrapping_add(MD5_K[$i]).wrapping_add(m[$g]);
+                $a = $b.wrapping_add(f.rotate_left($s));
+            };
         }
+        macro_rules! r3 {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $g:expr, $s:expr, $i:expr) => {
+                let f = ($b ^ $c ^ $d).wrapping_add($a).wrapping_add(MD5_K[$i]).wrapping_add(m[$g]);
+                $a = $b.wrapping_add(f.rotate_left($s));
+            };
+        }
+        macro_rules! r4 {
+            ($a:ident, $b:ident, $c:ident, $d:ident, $g:expr, $s:expr, $i:expr) => {
+                let f = ($c ^ ($b | !$d)).wrapping_add($a).wrapping_add(MD5_K[$i]).wrapping_add(m[$g]);
+                $a = $b.wrapping_add(f.rotate_left($s));
+            };
+        }
+
+        r1!(a, b, c, d, 0, 7, 0);   r1!(d, a, b, c, 1, 12, 1);  r1!(c, d, a, b, 2, 17, 2);  r1!(b, c, d, a, 3, 22, 3);
+        r1!(a, b, c, d, 4, 7, 4);   r1!(d, a, b, c, 5, 12, 5);  r1!(c, d, a, b, 6, 17, 6);  r1!(b, c, d, a, 7, 22, 7);
+        r1!(a, b, c, d, 8, 7, 8);   r1!(d, a, b, c, 9, 12, 9);  r1!(c, d, a, b, 10, 17, 10); r1!(b, c, d, a, 11, 22, 11);
+        r1!(a, b, c, d, 12, 7, 12); r1!(d, a, b, c, 13, 12, 13); r1!(c, d, a, b, 14, 17, 14); r1!(b, c, d, a, 15, 22, 15);
+
+        r2!(a, b, c, d, 1, 5, 16);  r2!(d, a, b, c, 6, 9, 17);  r2!(c, d, a, b, 11, 14, 18); r2!(b, c, d, a, 0, 20, 19);
+        r2!(a, b, c, d, 5, 5, 20);  r2!(d, a, b, c, 10, 9, 21); r2!(c, d, a, b, 15, 14, 22); r2!(b, c, d, a, 4, 20, 23);
+        r2!(a, b, c, d, 9, 5, 24);  r2!(d, a, b, c, 14, 9, 25); r2!(c, d, a, b, 3, 14, 26);  r2!(b, c, d, a, 8, 20, 27);
+        r2!(a, b, c, d, 13, 5, 28); r2!(d, a, b, c, 2, 9, 29);  r2!(c, d, a, b, 7, 14, 30);  r2!(b, c, d, a, 12, 20, 31);
+
+        r3!(a, b, c, d, 5, 4, 32);  r3!(d, a, b, c, 8, 11, 33); r3!(c, d, a, b, 11, 16, 34); r3!(b, c, d, a, 14, 23, 35);
+        r3!(a, b, c, d, 1, 4, 36);  r3!(d, a, b, c, 4, 11, 37); r3!(c, d, a, b, 7, 16, 38);  r3!(b, c, d, a, 10, 23, 39);
+        r3!(a, b, c, d, 13, 4, 40); r3!(d, a, b, c, 0, 11, 41); r3!(c, d, a, b, 3, 16, 42);  r3!(b, c, d, a, 6, 23, 43);
+        r3!(a, b, c, d, 9, 4, 44);  r3!(d, a, b, c, 12, 11, 45); r3!(c, d, a, b, 15, 16, 46); r3!(b, c, d, a, 2, 23, 47);
+
+        r4!(a, b, c, d, 0, 6, 48);  r4!(d, a, b, c, 7, 10, 49); r4!(c, d, a, b, 14, 15, 50); r4!(b, c, d, a, 5, 21, 51);
+        r4!(a, b, c, d, 12, 6, 52); r4!(d, a, b, c, 3, 10, 53); r4!(c, d, a, b, 10, 15, 54); r4!(b, c, d, a, 1, 21, 55);
+        r4!(a, b, c, d, 8, 6, 56);  r4!(d, a, b, c, 15, 10, 57); r4!(c, d, a, b, 6, 15, 58);  r4!(b, c, d, a, 13, 21, 59);
+        r4!(a, b, c, d, 4, 6, 60);  r4!(d, a, b, c, 11, 10, 61); r4!(c, d, a, b, 2, 15, 62);  r4!(b, c, d, a, 9, 21, 63);
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
     }
 
     fn update(&mut self, mut data: &[u8]) {
-        let k = &*MD5_K;
         self.len += data.len() as u64;
         if self.fill > 0 {
             let take = (64 - self.fill).min(data.len());
@@ -1032,12 +1218,12 @@ impl Md5 {
                 return;
             }
             let block = self.buf;
-            Self::block(&mut self.state, &block, k);
+            Self::block(&mut self.state, &block);
             self.fill = 0;
         }
         let mut blocks = data.chunks_exact(64);
         for block in &mut blocks {
-            Self::block(&mut self.state, block, k);
+            Self::block(&mut self.state, block);
         }
         let rest = blocks.remainder();
         self.buf[..rest.len()].copy_from_slice(rest);
@@ -1045,12 +1231,22 @@ impl Md5 {
     }
 
     fn finish(mut self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         let bits = self.len.wrapping_mul(8);
-        let mut pad = vec![0x80u8];
-        pad.resize(1 + (119 - self.fill) % 64, 0);
-        pad.extend_from_slice(&bits.to_le_bytes());
-        self.update(&pad);
-        self.state.iter().flat_map(|w| w.to_le_bytes()).map(|b| format!("{b:02x}")).collect()
+        let pad_len = 1 + (119 - self.fill) % 64;
+        let mut pad = [0u8; 72];
+        pad[0] = 0x80;
+        pad[pad_len..pad_len + 8].copy_from_slice(&bits.to_le_bytes());
+        self.update(&pad[..pad_len + 8]);
+        let mut out = [0u8; 32];
+        for (i, w) in self.state.iter().enumerate() {
+            for (j, b) in w.to_le_bytes().iter().enumerate() {
+                let idx = (i * 4 + j) * 2;
+                out[idx] = HEX[(b >> 4) as usize];
+                out[idx + 1] = HEX[(b & 0xf) as usize];
+            }
+        }
+        std::str::from_utf8(&out).unwrap().to_owned()
     }
 }
 
@@ -1062,19 +1258,10 @@ fn md5_hex(data: &[u8]) -> String {
 
 /// MD5 of `len` bytes of `file` starting at `start`; errors if the file is shorter.
 fn md5_range(file: &mut File, start: u64, len: u64) -> Result<String> {
-    file.seek(SeekFrom::Start(start))?;
-    let mut md5 = Md5::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut left = len;
-    while left > 0 {
-        let want = buf.len().min(left as usize);
-        file.read_exact(&mut buf[..want])?;
-        md5.update(&buf[..want]);
-        left -= want as u64;
-    }
-    Ok(md5.finish())
+    Hash::Md5.range(file, start, len)
 }
 
+#[cfg(test)]
 fn md5_file(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
@@ -1089,23 +1276,64 @@ enum Hash {
 }
 
 impl Hash {
+    fn start(self) -> StreamingHash {
+        match self {
+            Hash::Md5 => StreamingHash::Md5(Md5::new()),
+            Hash::Sha1 => {
+                use sha1::Digest;
+                StreamingHash::Sha1(sha1::Sha1::new())
+            }
+        }
+    }
+
     /// Lowercase hex digest of `len` bytes of `file` starting at `start`; errors if the file is shorter.
     fn range(self, file: &mut File, start: u64, len: u64) -> Result<String> {
+        file.seek(SeekFrom::Start(start))?;
+        let mut hasher = self.start();
+        if len == 0 {
+            return Ok(hasher.finish());
+        }
+        let target_buf = (len as usize).min(IO_BUF_BYTES);
+        HASH_BUF.with(|cell| -> Result<()> {
+            let mut buf = cell.borrow_mut();
+            if buf.len() < target_buf {
+                buf.resize(target_buf, 0);
+            }
+            let mut left = len;
+            while left > 0 {
+                let want = buf.len().min(left as usize);
+                file.read_exact(&mut buf[..want])?;
+                hasher.update(&buf[..want]);
+                left -= want as u64;
+            }
+            Ok(())
+        })?;
+        Ok(hasher.finish())
+    }
+}
+
+enum StreamingHash {
+    Md5(Md5),
+    Sha1(sha1::Sha1),
+}
+
+impl StreamingHash {
+    fn update(&mut self, data: &[u8]) {
         match self {
-            Hash::Md5 => md5_range(file, start, len),
-            Hash::Sha1 => {
-                use sha1::{Digest, Sha1};
-                file.seek(SeekFrom::Start(start))?;
-                let mut sha = Sha1::new();
-                let mut buf = vec![0u8; 256 * 1024];
-                let mut left = len;
-                while left > 0 {
-                    let want = buf.len().min(left as usize);
-                    file.read_exact(&mut buf[..want])?;
-                    sha.update(&buf[..want]);
-                    left -= want as u64;
-                }
-                Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+            StreamingHash::Md5(m) => m.update(data),
+            StreamingHash::Sha1(s) => {
+                use sha1::Digest;
+                s.update(data);
+            }
+        }
+    }
+
+    fn finish(self) -> String {
+        match self {
+            StreamingHash::Md5(m) => m.finish(),
+            StreamingHash::Sha1(s) => {
+                use sha1::Digest;
+                hex_encode(&s.finalize())
             }
         }
     }
@@ -1113,15 +1341,58 @@ impl Hash {
 
 // ───────────────────────────── network ─────────────────────────────
 
+struct CdnEntry {
+    url: Arc<str>,
+    priority: usize,
+    fails: u32,
+    ewma_bps: f64,
+    samples: u32,
+}
+
+/// Threshold below which a measured primary CDN yields to an unmeasured healthy peer so it gets sampled.
+const SLOW_CDN_BPS: f64 = 4.0 * 1024.0 * 1024.0;
+
 struct Net {
     client: reqwest::blocking::Client,
     discovery: Vec<String>,
     state: Mutex<NetState>,
+    snapshot: RwLock<Arc<[Arc<str>]>>,
 }
 
 struct NetState {
-    cdns: Vec<(String, u32)>,
+    cdns: Vec<CdnEntry>,
     discovered: bool,
+}
+
+impl NetState {
+    fn ranked_hosts(&self) -> Arc<[Arc<str>]> {
+        let mut idx: Vec<usize> = (0..self.cdns.len()).collect();
+        idx.sort_by(|&a, &b| {
+            let (ca, cb) = (&self.cdns[a], &self.cdns[b]);
+            let demoted_a = ca.fails >= DEMOTE_AFTER;
+            let demoted_b = cb.fails >= DEMOTE_AFTER;
+            demoted_a
+                .cmp(&demoted_b)
+                .then_with(|| {
+                    if !demoted_a {
+                        // A proven-slow host yields to unmeasured or faster healthy peers.
+                        let slow_a = ca.samples >= 2 && ca.ewma_bps < SLOW_CDN_BPS;
+                        let slow_b = cb.samples >= 2 && cb.ewma_bps < SLOW_CDN_BPS;
+                        slow_a.cmp(&slow_b).then_with(|| {
+                            if ca.samples > 0 && cb.samples > 0 {
+                                cb.ewma_bps.total_cmp(&ca.ewma_bps)
+                            } else {
+                                std::cmp::Ordering::Equal
+                            }
+                        })
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then_with(|| ca.priority.cmp(&cb.priority))
+        });
+        idx.into_iter().map(|i| Arc::clone(&self.cdns[i].url)).collect()
+    }
 }
 
 impl Net {
@@ -1135,28 +1406,63 @@ impl Net {
                 .user_agent(concat!("AscNetLauncher/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(REQUEST_TIMEOUT)
+                .pool_max_idle_per_host(NET_WORKERS)
+                .tcp_nodelay(true)
                 .redirect(reqwest::redirect::Policy::limited(3)),
         )
         .build()
         .context("creating the HTTP client")?;
+        let entries: Vec<CdnEntry> = cdns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CdnEntry { url: Arc::from(c.as_str()), priority: i, fails: 0, ewma_bps: 0.0, samples: 0 })
+            .collect();
+        let initial: Arc<[Arc<str>]> = entries.iter().map(|e| Arc::clone(&e.url)).collect();
         Ok(Net {
             client,
             discovery: discovery.to_vec(),
-            state: Mutex::new(NetState { cdns: cdns.iter().map(|c| (c.clone(), 0)).collect(), discovered: false }),
+            state: Mutex::new(NetState { cdns: entries, discovered: false }),
+            snapshot: RwLock::new(initial),
         })
     }
 
-    /// Hosts in priority order; hosts that failed repeatedly in a row go last.
-    fn order(&self) -> Vec<String> {
-        let state = self.state.lock().unwrap();
-        let mut hosts: Vec<(usize, &(String, u32))> = state.cdns.iter().enumerate().collect();
-        hosts.sort_by_key(|(i, (_, fails))| (*fails >= DEMOTE_AFTER, *i));
-        hosts.into_iter().map(|(_, (c, _))| c.clone()).collect()
+    fn refresh_snapshot(&self, state: &NetState) {
+        let ranked = state.ranked_hosts();
+        let mut snap = self.snapshot.write().unwrap();
+        if snap.len() != ranked.len() || snap.iter().zip(ranked.iter()).any(|(a, b)| !Arc::ptr_eq(a, b)) {
+            *snap = ranked;
+        }
+    }
+
+    /// Hosts in priority/speed order; hosts that failed repeatedly in a row go last.
+    fn order(&self) -> Arc<[Arc<str>]> {
+        Arc::clone(&self.snapshot.read().unwrap())
     }
 
     fn mark(&self, cdn: &str, ok: bool) {
-        if let Some(entry) = self.state.lock().unwrap().cdns.iter_mut().find(|(c, _)| c == cdn) {
-            entry.1 = if ok { 0 } else { entry.1 + 1 };
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.cdns.iter_mut().find(|e| &*e.url == cdn) {
+            let before = entry.fails >= DEMOTE_AFTER;
+            entry.fails = if ok { 0 } else { entry.fails + 1 };
+            if (entry.fails >= DEMOTE_AFTER) != before {
+                self.refresh_snapshot(&state);
+            }
+        }
+    }
+
+    fn record_speed(&self, cdn: &str, bytes: u64, elapsed: Duration) {
+        let secs = elapsed.as_secs_f64();
+        if bytes < 64 * 1024 || secs <= 0.001 {
+            return;
+        }
+        let bps = bytes as f64 / secs;
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.cdns.iter_mut().find(|e| &*e.url == cdn) {
+            entry.ewma_bps = if entry.samples == 0 { bps } else { 0.7 * entry.ewma_bps + 0.3 * bps };
+            entry.samples = entry.samples.saturating_add(1);
+            if state.cdns.len() > 1 {
+                self.refresh_snapshot(&state);
+            }
         }
     }
 
@@ -1206,28 +1512,36 @@ impl Net {
             let Ok(mut index) = serde_json::from_slice::<Index>(raw) else { continue };
             index.default.cdn_list.sort_by_key(|c| c.p);
             let mut state = self.state.lock().unwrap();
+            let mut added = false;
             for cdn in index.default.cdn_list {
-                if cdn.url.ends_with('/') && check_host_url(&cdn.url).is_ok() && !state.cdns.iter().any(|(c, _)| *c == cdn.url) {
-                    state.cdns.push((cdn.url, 0));
+                if cdn.url.ends_with('/') && check_host_url(&cdn.url).is_ok() && !state.cdns.iter().any(|e| &*e.url == cdn.url) {
+                    let priority = state.cdns.len();
+                    state.cdns.push(CdnEntry { url: Arc::from(cdn.url.as_str()), priority, fails: 0, ewma_bps: 0.0, samples: 0 });
+                    added = true;
                 }
+            }
+            if added {
+                self.refresh_snapshot(&state);
             }
             return;
         }
     }
 
     /// Opens `path` (optionally `bytes=a-b`, inclusive) on the first CDN that answers correctly; rounds with backoff.
+    #[cfg(test)]
     fn open(&self, path: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) -> Result<reqwest::blocking::Response> {
         self.open_host(path, range, cancel).map(|(_, response)| response)
     }
 
-    fn open_host(&self, path: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) -> Result<(String, reqwest::blocking::Response)> {
+    fn open_host(&self, path: &str, range: Option<(u64, u64)>, cancel: &AtomicBool) -> Result<(Arc<str>, reqwest::blocking::Response)> {
         let encoded = encode_path(path);
         let mut last = anyhow!("no CDN host configured");
         for round in 0..ROUNDS {
-            for cdn in self.order() {
+            let hosts = self.order();
+            for cdn in hosts.iter() {
                 if cancel.load(SeqCst) {
-            return Err(cancelled());
-        }
+                    return Err(cancelled());
+                }
                 let url = format!("{cdn}{encoded}");
                 let mut request = self.client.get(&url);
                 if let Some((a, b)) = range {
@@ -1237,15 +1551,15 @@ impl Net {
                     Ok(response) => {
                         let status = response.status();
                         if status.as_u16() == if range.is_some() { 206 } else { 200 } {
-                            self.mark(&cdn, true);
-                            return Ok((cdn, response));
+                            self.mark(cdn, true);
+                            return Ok((Arc::clone(cdn), response));
                         }
                         // A missing file is not the host's fault; server errors are.
-                        self.mark(&cdn, status.as_u16() < 500 && status.as_u16() != 429);
+                        self.mark(cdn, status.as_u16() < 500 && status.as_u16() != 429);
                         last = anyhow!("{url}: HTTP {status}");
                     }
                     Err(e) => {
-                        self.mark(&cdn, false);
+                        self.mark(cdn, false);
                         last = anyhow!("{url}: {e}");
                     }
                 }
@@ -1266,6 +1580,7 @@ impl Net {
             if cancel.load(SeqCst) {
                 return Err(cancelled());
             }
+            let started = Instant::now();
             let (cdn, mut response) = self.open_host(path, None, cancel)?;
             let length = response.content_length();
             if length.is_some_and(|n| n > MAX_LIST_BYTES as u64) {
@@ -1273,6 +1588,7 @@ impl Net {
             }
             match read_body(&mut response, length, MAX_LIST_BYTES) {
                 Ok(body) if body.len() <= MAX_LIST_BYTES && length.map(|n| body.len() as u64 == n).unwrap_or(true) => {
+                    self.record_speed(&cdn, body.len() as u64, started.elapsed());
                     return Ok(body);
                 }
                 Ok(body) if body.len() > MAX_LIST_BYTES => bail!("{path} is unexpectedly large"),
@@ -1292,8 +1608,10 @@ impl Net {
     /// One failed body is enough to stop preferring this host. `mark` only
     /// counts, and a host stays first until it has failed `DEMOTE_AFTER` times.
     fn demote(&self, cdn: &str) {
-        if let Some(entry) = self.state.lock().unwrap().cdns.iter_mut().find(|(name, _)| name == cdn) {
-            entry.1 = entry.1.max(DEMOTE_AFTER);
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.cdns.iter_mut().find(|e| &*e.url == cdn) {
+            entry.fails = entry.fails.max(DEMOTE_AFTER);
+            self.refresh_snapshot(&state);
         }
     }
 }
@@ -1329,7 +1647,7 @@ pub fn read_body(reader: &mut impl Read, content_length: Option<u64>, limit: usi
         }
         None => limit.saturating_add(1),
     };
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(if content_length.is_some() { stop } else { stop.min(64 * 1024) });
     let mut buf = [0u8; 64 * 1024];
     while body.len() < stop {
         let want = buf.len().min(stop - body.len());
@@ -1413,6 +1731,10 @@ impl<'a> Ctx<'a> {
     }
 
     fn snapshot(&self, meter: &mut Meter) -> Progress {
+        self.snapshot_with(meter, None)
+    }
+
+    fn snapshot_with(&self, meter: &mut Meter, current_override: Option<&str>) -> Progress {
         let net = self.net_bytes.load(SeqCst);
         let dt = meter.t.elapsed();
         if dt >= Duration::from_millis(250) {
@@ -1431,7 +1753,7 @@ impl<'a> Ctx<'a> {
             files_total: self.files_total.load(SeqCst),
             bytes_done: self.bytes_done.load(SeqCst),
             bytes_total: self.bytes_total.load(SeqCst),
-            current: self.current.lock().unwrap().clone(),
+            current: current_override.map(str::to_owned).or_else(|| self.current.lock().unwrap().clone()),
             bytes_per_second: meter.ema as u64,
         }
     }
@@ -1439,27 +1761,43 @@ impl<'a> Ctx<'a> {
 
 /// Runs `work` over `items` on `workers` threads while the calling thread reports progress. The first error stops
 /// everything; a raised cancel flag always surfaces as `Cancelled`.
-fn pool<T: Sync, R: Send>(
+fn pool_named<T: Sync, R: Send>(
     ctx: &Ctx,
     items: &[T],
     workers: usize,
+    name_of: &(dyn Fn(&T) -> &str + Sync),
     work: &(dyn Fn(&T) -> Result<R> + Sync),
-    tick: &mut dyn FnMut(),
+    tick: &mut dyn FnMut(Option<&str>),
 ) -> Result<Vec<R>> {
+    if items.is_empty() {
+        tick(None);
+        if ctx.cancel.load(SeqCst) {
+            return Err(cancelled());
+        }
+        return Ok(Vec::new());
+    }
     let next = AtomicUsize::new(0);
-    let alive = AtomicUsize::new(workers);
+    let current_idx = AtomicUsize::new(usize::MAX);
+    let alive = (Mutex::new(workers), Condvar::new());
     let results = Mutex::new(Vec::with_capacity(items.len()));
     let failure: Mutex<Option<anyhow::Error>> = Mutex::new(None);
     std::thread::scope(|scope| {
+        let alive_ref = &alive;
+        let current_ref = &current_idx;
+        let next_ref = &next;
+        let results_ref = &results;
+        let failure_ref = &failure;
         for _ in 0..workers {
-            scope.spawn(|| {
+            scope.spawn(move || {
+                let mut local = Vec::new();
                 while !ctx.stop() {
-                    let i = next.fetch_add(1, SeqCst);
+                    let i = next_ref.fetch_add(1, Relaxed);
                     let Some(item) = items.get(i) else { break };
+                    current_ref.store(i, Relaxed);
                     match work(item) {
-                        Ok(r) => results.lock().unwrap().push(r),
+                        Ok(r) => local.push(r),
                         Err(e) => {
-                            let mut slot = failure.lock().unwrap();
+                            let mut slot = failure_ref.lock().unwrap();
                             if slot.is_none() {
                                 *slot = Some(e);
                             }
@@ -1467,15 +1805,26 @@ fn pool<T: Sync, R: Send>(
                         }
                     }
                 }
-                alive.fetch_sub(1, SeqCst);
+                if !local.is_empty() {
+                    results_ref.lock().unwrap().extend(local);
+                }
+                let mut guard = alive_ref.0.lock().unwrap();
+                *guard -= 1;
+                if *guard == 0 {
+                    alive_ref.1.notify_one();
+                }
             });
         }
-        while alive.load(SeqCst) > 0 {
-            std::thread::sleep(Duration::from_millis(100));
-            tick();
+        let mut guard = alive.0.lock().unwrap();
+        while *guard > 0 {
+            let (g, _) = alive.1.wait_timeout_while(guard, Duration::from_millis(100), |a| *a > 0).unwrap();
+            guard = g;
+            let idx = current_idx.load(Relaxed);
+            tick(items.get(idx).map(name_of));
         }
     });
-    tick();
+    let idx = current_idx.load(Relaxed);
+    tick(items.get(idx).map(name_of));
     if ctx.cancel.load(SeqCst) {
         return Err(cancelled());
     }
@@ -1534,14 +1883,11 @@ enum Verdict {
     Fetch,
 }
 
-fn verdict(dir: &Path, guard: &Guard, dest: &str, size: u64, md5: &str) -> Result<Verdict> {
-    let path = safe_path(dir, dest)?;
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(_) => return Ok(Verdict::Fetch),
-    };
+fn verdict_cached(dir: &Path, guard: &Guard, dest: &str, size: u64, md5: &str, cache: &DirCache) -> Result<Verdict> {
+    let (path, meta) = safe_path_cached(dir, dest, Some(cache))?;
+    let Some(meta) = meta else { return Ok(Verdict::Fetch) };
     ensure!(meta.is_file() && !is_link(&meta), "refusing non-regular file {}", path.display());
-    if meta.len() == size && md5_file(&path)? == md5 {
+    if meta.len() == size && md5_range(&mut File::open(&path)?, 0, size)? == md5 {
         return Ok(Verdict::Ok);
     }
     Ok(guard.variant(dest, &path)?.map_or(Verdict::Fetch, Verdict::Variant))
@@ -1569,6 +1915,7 @@ struct Runner<'a> {
     dir: &'a Path,
     state: &'a Path,
     guard: &'a Guard,
+    dir_cache: &'a DirCache,
     emit: &'a mut dyn FnMut(Progress),
     meter: Meter,
     variants: Mutex<Vec<String>>,
@@ -1581,10 +1928,16 @@ impl Runner<'_> {
         (self.emit)(snapshot);
     }
 
-    fn pool<T: Sync, R: Send>(&mut self, items: &[T], workers: usize, work: &(dyn Fn(&T) -> Result<R> + Sync)) -> Result<Vec<R>> {
+    fn pool_named<T: Sync, R: Send>(
+        &mut self,
+        items: &[T],
+        workers: usize,
+        name_of: &(dyn Fn(&T) -> &str + Sync),
+        work: &(dyn Fn(&T) -> Result<R> + Sync),
+    ) -> Result<Vec<R>> {
         let ctx = self.ctx;
         let (emit, meter) = (&mut *self.emit, &mut self.meter);
-        pool(ctx, items, workers.max(1), work, &mut || emit(ctx.snapshot(meter)))
+        pool_named(ctx, items, workers.max(1), name_of, work, &mut |cur| emit(ctx.snapshot_with(meter, cur)))
     }
 
     fn note_variant(&self, dest: &str, reason: &str) {
@@ -1593,29 +1946,33 @@ impl Runner<'_> {
 
     /// Fetches (MD5-checked) only the managed files that are missing; wrong-size ones are reported, not replaced.
     fn restore_managed(&mut self, managed: &Managed, entries: &[Entry], base: &str) -> Result<()> {
-        let (missing, resized) = managed.gaps(self.dir, entries);
+        let (missing, resized) = managed.gaps_cached(self.dir, entries, self.dir_cache);
         for e in resized.iter().take(20) {
             self.note_variant(&e.dest, "size differs from Kuro's list; the game manages this folder");
         }
         if resized.len() > 20 {
             self.note_variant(&format!("{} more game-managed files", resized.len() - 20), "size differs");
         }
-        if missing.is_empty() { Ok(()) } else { self.fix(&missing, base, true) }
+        if missing.is_empty() { Ok(()) } else { self.fix(&missing, base, true).map(|_| ()) }
     }
 
-    /// Verify `entries` by MD5, then fetch what is missing or corrupt from `base`.
-    fn fix(&mut self, entries: &[&Entry], base: &str, repair: bool) -> Result<()> {
+    /// Verify `entries` by MD5, then fetch what is missing or corrupt from `base`. Returns count of fetched files.
+    fn fix(&mut self, entries: &[&Entry], base: &str, repair: bool) -> Result<usize> {
         let total: u64 = entries.iter().map(|e| e.size).sum();
         self.ctx.begin(Phase::Verifying, entries.len(), total);
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, WORKERS);
-        let (ctx, dir, guard) = (self.ctx, self.dir, self.guard);
-        let verdicts = self.pool(entries, threads, &|e: &&Entry| {
-            ctx.set_current(&e.dest);
-            let v = verdict(dir, guard, &e.dest, e.size, &e.md5)?;
-            ctx.files_done.fetch_add(1, SeqCst);
-            ctx.bytes_done.fetch_add(e.size, SeqCst);
-            Ok((e.dest.as_str(), v))
-        })?;
+        let (ctx, dir, guard, dir_cache) = (self.ctx, self.dir, self.guard, self.dir_cache);
+        let verdicts = self.pool_named(
+            entries,
+            threads,
+            &|e: &&Entry| e.dest.as_str(),
+            &|e: &&Entry| {
+                let v = verdict_cached(dir, guard, &e.dest, e.size, &e.md5, dir_cache)?;
+                ctx.files_done.fetch_add(1, SeqCst);
+                ctx.bytes_done.fetch_add(e.size, SeqCst);
+                Ok((e.dest.as_str(), v))
+            },
+        )?;
         let mut fetch: HashSet<&str> = HashSet::new();
         for (dest, v) in verdicts {
             match v {
@@ -1640,8 +1997,10 @@ impl Runner<'_> {
                 repair,
             })
             .collect();
+        let fetched = items.len();
         items.sort_by_key(|i| std::cmp::Reverse(i.size));
-        self.download(items)
+        self.download(items)?;
+        Ok(fetched)
     }
 
     fn download(&mut self, items: Vec<Item>) -> Result<()> {
@@ -1651,18 +2010,22 @@ impl Runner<'_> {
     fn download_via(&mut self, net: &Net, items: Vec<Item>) -> Result<()> {
         let total: u64 = items.iter().map(|i| i.size).sum();
         self.ctx.begin(Phase::Downloading, items.len(), total);
-        let (ctx, dir, state, guard) = (self.ctx, self.dir, self.state, self.guard);
+        let (ctx, dir, state, guard, dir_cache) = (self.ctx, self.dir, self.state, self.guard, self.dir_cache);
         let notes = Mutex::new(Vec::new());
         let repaired = AtomicUsize::new(0);
-        self.pool(&items, WORKERS.min(items.len()), &|item: &Item| {
-            ctx.set_current(&item.dest);
-            fetch_item(ctx, net, dir, state, guard, item, &notes)?;
-            if item.repair {
-                repaired.fetch_add(1, SeqCst);
-            }
-            ctx.files_done.fetch_add(1, SeqCst);
-            Ok(())
-        })?;
+        self.pool_named(
+            &items,
+            NET_WORKERS.min(items.len()),
+            &|item: &Item| item.dest.as_str(),
+            &|item: &Item| {
+                fetch_item(ctx, net, dir, state, guard, dir_cache, item, &notes)?;
+                if item.repair {
+                    repaired.fetch_add(1, SeqCst);
+                }
+                ctx.files_done.fetch_add(1, SeqCst);
+                Ok(())
+            },
+        )?;
         self.outcome.repaired += repaired.load(SeqCst);
         for (dest, reason) in notes.into_inner().unwrap() {
             self.note_variant(&dest, reason);
@@ -1674,48 +2037,85 @@ impl Runner<'_> {
     fn patch(&mut self, patch: &Patch) -> Result<()> {
         let list = &patch.list;
         let archives = list.archives();
-        let total: u64 = list.resource.iter().map(|e| e.size).sum();
-        self.ctx.begin(Phase::Verifying, list.resource.len(), total);
-        let (ctx, dir, guard) = (self.ctx, self.dir, self.guard);
-        let archives = &archives;
-        let checked = self.pool(&list.resource, WORKERS, &|e: &Entry| {
-            ctx.set_current(&e.dest);
-            let result = match archives.get(e.dest.as_str()) {
-                None => match verdict(dir, guard, &e.dest, e.size, &e.md5)? {
-                    Verdict::Fetch => (Some(None), Vec::new()),
-                    Verdict::Variant(reason) => (None, vec![(e.dest.clone(), reason)]),
-                    Verdict::Ok => (None, Vec::new()),
-                },
+        enum PatchCheck<'a> {
+            File(usize, &'a Entry),
+            Member(usize, &'a Member),
+        }
+        let mut checks: Vec<PatchCheck<'_>> = Vec::new();
+        for (idx, e) in list.resource.iter().enumerate() {
+            match archives.get(e.dest.as_str()) {
+                None => checks.push(PatchCheck::File(idx, e)),
                 Some(members) => {
-                    let mut needed = Vec::new();
-                    let mut variants = Vec::new();
                     for m in members.iter() {
-                        match verdict(dir, guard, &m.dest, m.size, &m.md5)? {
-                            Verdict::Fetch => needed.push(m.clone()),
-                            Verdict::Variant(reason) => variants.push((m.dest.clone(), reason)),
-                            Verdict::Ok => {}
-                        }
+                        checks.push(PatchCheck::Member(idx, m));
                     }
-                    ((!needed.is_empty()).then_some(Some(needed)), variants)
                 }
-            };
-            ctx.files_done.fetch_add(1, SeqCst);
-            ctx.bytes_done.fetch_add(e.size, SeqCst);
-            Ok((e.dest.clone(), result))
-        })?;
-        let mut wanted: HashMap<String, Option<Vec<Member>>> = HashMap::new();
-        for (dest, (fetch, variants)) in checked {
-            if let Some(members) = fetch {
-                wanted.insert(dest, members);
             }
-            for (path, reason) in variants {
-                self.note_variant(&path, reason);
+        }
+        let total: u64 = checks
+            .iter()
+            .map(|c| match c {
+                PatchCheck::File(_, e) => e.size,
+                PatchCheck::Member(_, m) => m.size,
+            })
+            .sum();
+        self.ctx.begin(Phase::Verifying, checks.len(), total);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, WORKERS);
+        let (ctx, dir, guard, dir_cache) = (self.ctx, self.dir, self.guard, self.dir_cache);
+        let checked = self.pool_named(
+            &checks,
+            threads,
+            &|c: &PatchCheck<'_>| match c {
+                PatchCheck::File(_, e) => e.dest.as_str(),
+                PatchCheck::Member(_, m) => m.dest.as_str(),
+            },
+            &|c: &PatchCheck<'_>| {
+                let (res_idx, dest, size, md5, is_member) = match *c {
+                    PatchCheck::File(idx, e) => (idx, e.dest.as_str(), e.size, e.md5.as_str(), false),
+                    PatchCheck::Member(idx, m) => (idx, m.dest.as_str(), m.size, m.md5.as_str(), true),
+                };
+                let v = verdict_cached(dir, guard, dest, size, md5, dir_cache)?;
+                ctx.files_done.fetch_add(1, SeqCst);
+                ctx.bytes_done.fetch_add(size, SeqCst);
+                Ok((res_idx, is_member, dest, v))
+            },
+        )?;
+        let mut file_needed: HashSet<usize> = HashSet::new();
+        let mut member_needed: HashMap<usize, HashSet<&str>> = HashMap::new();
+        for (res_idx, is_member, dest, v) in checked {
+            match v {
+                Verdict::Ok => {}
+                Verdict::Variant(reason) => self.note_variant(dest, reason),
+                Verdict::Fetch => {
+                    if is_member {
+                        member_needed.entry(res_idx).or_default().insert(dest);
+                    } else {
+                        file_needed.insert(res_idx);
+                    }
+                }
             }
         }
         let mut items = Vec::new();
-        for e in &list.resource {
-            let Some(members) = wanted.remove(e.dest.as_str()) else {
-                continue;
+        for (idx, e) in list.resource.iter().enumerate() {
+            let members = match archives.get(e.dest.as_str()) {
+                None => {
+                    if !file_needed.contains(&idx) {
+                        continue;
+                    }
+                    None
+                }
+                Some(all_members) => {
+                    let Some(needed_set) = member_needed.get(&idx) else { continue };
+                    let needed: Vec<Member> = all_members
+                        .iter()
+                        .filter(|m| needed_set.contains(m.dest.as_str()))
+                        .cloned()
+                        .collect();
+                    if needed.is_empty() {
+                        continue;
+                    }
+                    Some(needed)
+                }
             };
             let from = e.from_folder.clone().unwrap_or_else(|| patch.reference.base_url.clone());
             items.push(Item {
@@ -1736,16 +2136,17 @@ impl Runner<'_> {
         let mut keep: HashSet<&str> = list.resource.iter().map(|e| e.dest.as_str()).collect();
         keep.extend(list.zip_infos.iter().flat_map(|z| z.entries.iter().map(|m| m.dest.as_str())));
         self.ctx.begin(Phase::Deleting, list.delete_files.len(), 0);
+        let mut pruned_any = false;
         for gone in &list.delete_files {
             if self.ctx.cancel.load(SeqCst) {
-            return Err(cancelled());
-        }
+                return Err(cancelled());
+            }
             self.ctx.files_done.fetch_add(1, SeqCst);
             if keep.contains(gone.as_str()) || self.guard.managed.contains_key(gone) {
                 continue;
             }
-            let path = safe_path(self.dir, gone)?;
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            let (path, meta) = safe_path_cached(self.dir, gone, Some(self.dir_cache))?;
+            let Some(meta) = meta else { continue };
             ensure!(meta.is_file() && !is_link(&meta), "refusing to delete non-regular {}", path.display());
             self.ctx.set_current(gone);
             fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
@@ -1756,11 +2157,15 @@ impl Runner<'_> {
                 if fs::remove_dir(p).is_err() {
                     break;
                 }
+                pruned_any = true;
                 parent = p.parent();
             }
             if self.outcome.deleted % 512 == 0 {
                 self.tick();
             }
+        }
+        if pruned_any {
+            self.dir_cache.clear();
         }
         self.tick();
         Ok(())
@@ -1771,14 +2176,25 @@ type Notes = Mutex<Vec<(String, &'static str)>>;
 
 /// Download (resumable, verified) one item and put it in place: a plain file is renamed into the install folder, a
 /// krzip archive has its listed members extracted with per-entry MD5 and is then discarded.
-fn fetch_item(ctx: &Ctx, net: &Net, dir: &Path, state: &Path, guard: &Guard, item: &Item, notes: &Notes) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn fetch_item(
+    ctx: &Ctx,
+    net: &Net,
+    dir: &Path,
+    state: &Path,
+    guard: &Guard,
+    dir_cache: &DirCache,
+    item: &Item,
+    notes: &Notes,
+) -> Result<()> {
     let part = state.join("parts").join(format!("{}.part", part_name(&item.dest)));
+    let part_resumed = part.exists();
     download_file(ctx, net, &item.url, item.size, item.hash, &item.md5, item.chunks.as_deref(), &part)?;
     match &item.members {
-        None => install_file(&part, &safe_path(dir, &item.dest)?),
+        None => install_file(&part, &safe_path_cached(dir, &item.dest, Some(dir_cache))?.0),
         Some(members) => {
             ctx.extracting.fetch_add(1, SeqCst);
-            let result = extract(ctx, dir, state, guard, &part, members, notes);
+            let result = extract(ctx, dir, state, guard, dir_cache, &part, members, part_resumed, notes);
             ctx.extracting.fetch_sub(1, SeqCst);
             result?;
             let _ = fs::remove_file(&part);
@@ -1787,70 +2203,163 @@ fn fetch_item(ctx: &Ctx, net: &Net, dir: &Path, state: &Path, guard: &Guard, ite
     }
 }
 
-fn extract(ctx: &Ctx, dir: &Path, state: &Path, guard: &Guard, archive: &Path, members: &[Member], notes: &Notes) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?)).context("the downloaded archive is not a valid zip")?;
-    for m in members {
-        if ctx.stop() {
-            return Err(cancelled());
-        }
-        ctx.set_current(&m.dest);
-        let target = safe_path(dir, &m.dest)?;
-        // Resume after a crash mid-extraction: finished members are already in place.
-        match verdict(dir, guard, &m.dest, m.size, &m.md5)? {
-            Verdict::Ok => continue,
-            Verdict::Variant(reason) => {
-                notes.lock().unwrap().push((m.dest.clone(), reason));
-                continue;
-            }
-            Verdict::Fetch => {}
-        }
-        let mut entry = zip.by_name(&m.dest).with_context(|| format!("{} is missing from the archive", m.dest))?;
-        let temp = state.join("parts").join(format!("{}.x", part_name(&m.dest)));
-        let mut out = File::create(&temp)?;
-        let mut md5 = Md5::new();
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut written = 0u64;
-        loop {
-            if ctx.stop() {
-            return Err(cancelled());
-        }
-            let n = (&mut entry).take(m.size + 1 - written).read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            written += n as u64;
-            ensure!(written <= m.size, "{} is larger than its listed size", m.dest);
-            md5.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
-        }
-        drop(out);
-        let actual = md5.finish();
-        if written != m.size || actual != m.md5 {
-            let _ = fs::remove_file(&temp);
-            bail!("{} extracted from the archive does not match its checksum", m.dest);
-        }
-        install_file(&temp, &target)?;
+#[allow(clippy::too_many_arguments)]
+fn extract(
+    ctx: &Ctx,
+    dir: &Path,
+    state: &Path,
+    guard: &Guard,
+    dir_cache: &DirCache,
+    archive: &Path,
+    members: &[Member],
+    part_resumed: bool,
+    notes: &Notes,
+) -> Result<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    // Validate archive is a readable zip up front.
+    let _ = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, File::open(archive)?))
+        .context("the downloaded archive is not a valid zip")?;
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, WORKERS)
+        .min(members.len());
+    let next = AtomicUsize::new(0);
+    let results: Vec<Result<()>> = std::thread::scope(|s| {
+        let next_ref = &next;
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(move || -> Result<()> {
+                    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, File::open(archive)?))
+                        .context("the downloaded archive is not a valid zip")?;
+                    let mut buf = vec![0u8; IO_BUF_BYTES];
+                    loop {
+                        if ctx.stop() {
+                            return Err(cancelled());
+                        }
+                        let i = next_ref.fetch_add(1, Relaxed);
+                        let Some(m) = members.get(i) else { break };
+                        let (target, _) = safe_path_cached(dir, &m.dest, Some(dir_cache))?;
+                        // Resume after a crash mid-extraction: only re-check existing files if `.part` was resumed.
+                        if part_resumed {
+                            match verdict_cached(dir, guard, &m.dest, m.size, &m.md5, dir_cache)? {
+                                Verdict::Ok => continue,
+                                Verdict::Variant(reason) => {
+                                    notes.lock().unwrap().push((m.dest.clone(), reason));
+                                    continue;
+                                }
+                                Verdict::Fetch => {}
+                            }
+                        }
+                        let mut entry = zip.by_name(&m.dest).with_context(|| format!("{} is missing from the archive", m.dest))?;
+                        let temp = state.join("parts").join(format!("{}.x", part_name(&m.dest)));
+                        let mut out = BufWriter::with_capacity(IO_BUF_BYTES, File::create(&temp)?);
+                        let mut md5 = Md5::new();
+                        let mut written = 0u64;
+                        loop {
+                            if ctx.stop() {
+                                let _ = out.flush();
+                                return Err(cancelled());
+                            }
+                            let n = (&mut entry).take(m.size + 1 - written).read(&mut buf)?;
+                            if n == 0 {
+                                break;
+                            }
+                            written += n as u64;
+                            ensure!(written <= m.size, "{} is larger than its listed size", m.dest);
+                            md5.update(&buf[..n]);
+                            out.write_all(&buf[..n])?;
+                        }
+                        out.flush()?;
+                        drop(out);
+                        let actual = md5.finish();
+                        if written != m.size || actual != m.md5 {
+                            let _ = fs::remove_file(&temp);
+                            bail!("{} extracted from the archive does not match its checksum", m.dest);
+                        }
+                        install_file(&temp, &target)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for r in results {
+        r?;
     }
     Ok(())
+}
+
+fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(buf, offset)?;
+        let _ = (&mut buf, &mut offset);
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !buf.is_empty() {
+            let n = file.seek_write(buf, offset)?;
+            if n == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "failed to write chunk"));
+            }
+            buf = &buf[n..];
+            offset += n as u64;
+        }
+        Ok(())
+    }
 }
 
 /// Leaves a complete, verified copy of the file in `part`. Chunked files resume at chunk granularity (verified
 /// prefix is kept); plain files resume from the existing length and are discarded if the final MD5 disagrees.
 #[allow(clippy::too_many_arguments)]
 fn download_file(ctx: &Ctx, net: &Net, url: &str, size: u64, hash: Hash, md5: &str, chunks: Option<&[Chunk]>, part: &Path) -> Result<()> {
+    // Fast path for small unchunked files without an existing partial file: fetch and hash in memory,
+    // verify before touching disk, then write once (avoids fstat/set_len/seek/re-read per file across 85k+ files).
+    if chunks.is_none() && size > 0 && size <= SMALL_FILE_IN_MEMORY_LIMIT && !part.exists() {
+        let mut last = anyhow!("download failed");
+        for attempt in 0..SEGMENT_ATTEMPTS {
+            if ctx.stop() {
+                return Err(cancelled());
+            }
+            match transfer_small_in_memory(ctx, net, url, size, hash) {
+                Ok((data, actual)) if actual == md5 => {
+                    fs::write(part, &data)?;
+                    return Ok(());
+                }
+                Ok((data, _)) => {
+                    ctx.bytes_done.fetch_sub((data.len() as u64).min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                    last = anyhow!("checksum mismatch for {url} bytes 0-{}", size - 1);
+                }
+                Err(e) if is_cancelled(&e) => return Err(e),
+                Err(e) => last = e,
+            }
+            sleep_cancellable(retry_backoff(attempt), ctx.cancel)?;
+        }
+        return Err(last.context(format!("giving up on {url}")));
+    }
+
+    if size >= MULTISTREAM_MIN_SIZE {
+        return download_multistream(ctx, net, url, size, hash, md5, chunks, part);
+    }
+
     let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(part)?;
     let have = file.metadata()?.len();
     let mut segments: Vec<(u64, u64, &str)> = match chunks {
         Some(chunks) => chunks.iter().map(|c| (c.start, c.end + 1, c.md5.as_str())).collect(),
         None => vec![(0, size, md5)],
     };
-    // ponytail: files are fetched sequentially per worker; split chunks across workers if throughput needs it.
     let mut resume = 0u64;
     if chunks.is_some() {
         for &(start, end, sum) in &segments {
             if ctx.stop() {
-            return Err(cancelled());
-        }
+                return Err(cancelled());
+            }
             if have >= end && hash.range(&mut file, start, end - start)? == sum {
                 resume = end;
                 ctx.bytes_done.fetch_add(end - start, SeqCst);
@@ -1873,6 +2382,241 @@ fn download_file(ctx: &Ctx, net: &Net, url: &str, size: u64, hash: Hash, md5: &s
     Ok(())
 }
 
+/// Multi-stream ranged download for files >= 32 MiB: runs up to `FILE_STREAMS` concurrent range streams
+/// writing at offsets (`pwrite`/`seek_write`) into a pre-sized `.part` file.
+#[allow(clippy::too_many_arguments)]
+fn download_multistream(
+    ctx: &Ctx,
+    net: &Net,
+    url: &str,
+    size: u64,
+    hash: Hash,
+    md5: &str,
+    chunks: Option<&[Chunk]>,
+    part: &Path,
+) -> Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(part)?;
+    let have = file.metadata()?.len();
+
+    if let Some(chunks) = chunks {
+        let mut remaining: Vec<(u64, u64, &str)> = Vec::with_capacity(chunks.len());
+        for c in chunks {
+            if ctx.stop() {
+                return Err(cancelled());
+            }
+            let (start, end) = (c.start, c.end + 1);
+            if have >= end && hash.range(&mut file, start, end - start)? == c.md5 {
+                ctx.bytes_done.fetch_add(end - start, SeqCst);
+            } else {
+                remaining.push((start, end, c.md5.as_str()));
+            }
+        }
+        file.set_len(size)?;
+        if remaining.is_empty() {
+            return Ok(());
+        }
+        let workers = FILE_STREAMS.min(remaining.len());
+        let next = AtomicUsize::new(0);
+        let file_ref = &file;
+        let rem_ref = &remaining;
+        let results: Vec<Result<()>> = std::thread::scope(|s| {
+            let next_ref = &next;
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    s.spawn(move || -> Result<()> {
+                        let mut buf = vec![0u8; IO_BUF_BYTES];
+                        loop {
+                            if ctx.stop() {
+                                return Err(cancelled());
+                            }
+                            let i = next_ref.fetch_add(1, Relaxed);
+                            let Some(&(start, end, sum)) = rem_ref.get(i) else { break };
+                            fetch_range_at(ctx, net, url, file_ref, hash, start, end, Some(sum), &mut buf)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for r in results {
+            r?;
+        }
+        return Ok(());
+    }
+
+    // Unchunked large file >= 32 MiB: split into bounded ranges, write concurrently, verify whole-file hash.
+    if have == size && hash.range(&mut file, 0, size)? == md5 {
+        ctx.bytes_done.fetch_add(size, SeqCst);
+        return Ok(());
+    }
+    file.set_len(size)?;
+    let mut last = anyhow!("download failed");
+    for attempt in 0..SEGMENT_ATTEMPTS {
+        if ctx.stop() {
+            return Err(cancelled());
+        }
+        let part_size = size.div_ceil(FILE_STREAMS as u64).min(STEP);
+        let mut ranges = Vec::new();
+        let mut start = 0u64;
+        while start < size {
+            let end = (start + part_size).min(size);
+            ranges.push((start, end));
+            start = end;
+        }
+        let workers = FILE_STREAMS.min(ranges.len());
+        let next = AtomicUsize::new(0);
+        let file_ref = &file;
+        let ranges_ref = &ranges;
+        let results: Vec<Result<()>> = std::thread::scope(|s| {
+            let next_ref = &next;
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    s.spawn(move || -> Result<()> {
+                        let mut buf = vec![0u8; IO_BUF_BYTES];
+                        loop {
+                            if ctx.stop() {
+                                return Err(cancelled());
+                            }
+                            let i = next_ref.fetch_add(1, Relaxed);
+                            let Some(&(r_start, r_end)) = ranges_ref.get(i) else { break };
+                            fetch_range_at(ctx, net, url, file_ref, hash, r_start, r_end, None, &mut buf)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut stream_err = None;
+        for r in results {
+            if let Err(e) = r {
+                if is_cancelled(&e) {
+                    return Err(e);
+                }
+                if stream_err.is_none() {
+                    stream_err = Some(e);
+                }
+            }
+        }
+        if let Some(e) = stream_err {
+            last = e;
+        } else if hash.range(&mut file, 0, size)? == md5 {
+            return Ok(());
+        } else {
+            ctx.bytes_done.fetch_sub(size.min(ctx.bytes_done.load(SeqCst)), SeqCst);
+            last = anyhow!("checksum mismatch for {url} bytes 0-{}", size - 1);
+        }
+        sleep_cancellable(retry_backoff(attempt), ctx.cancel)?;
+    }
+    Err(last.context(format!("giving up on {url}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_range_at(
+    ctx: &Ctx,
+    net: &Net,
+    url: &str,
+    file: &File,
+    hash: Hash,
+    start: u64,
+    end: u64,
+    expected_md5: Option<&str>,
+    buf: &mut [u8],
+) -> Result<()> {
+    let mut last = anyhow!("download failed");
+    for attempt in 0..SEGMENT_ATTEMPTS {
+        if ctx.stop() {
+            return Err(cancelled());
+        }
+        let mut hasher = expected_md5.map(|_| hash.start());
+        let mut pos = start;
+        let mut got = 0u64;
+        let res = (|| -> Result<()> {
+            while pos < end {
+                let stop = (pos + STEP).min(end);
+                let started = Instant::now();
+                let (cdn, mut response) = net.open_host(url, Some((pos, stop - 1)), ctx.cancel)?;
+                let mut left = stop - pos;
+                let mut req_got = 0u64;
+                while left > 0 {
+                    if ctx.stop() {
+                        return Err(cancelled());
+                    }
+                    let want = buf.len().min(left as usize);
+                    let n = response.read(&mut buf[..want]).context("connection lost")?;
+                    ensure!(n > 0, "connection closed early");
+                    if let Some(h) = hasher.as_mut() {
+                        h.update(&buf[..n]);
+                    }
+                    write_all_at(file, &buf[..n], pos)?;
+                    left -= n as u64;
+                    pos += n as u64;
+                    got += n as u64;
+                    req_got += n as u64;
+                    ctx.bytes_done.fetch_add(n as u64, Relaxed);
+                    ctx.net_bytes.fetch_add(n as u64, Relaxed);
+                }
+                net.record_speed(&cdn, req_got, started.elapsed());
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                if let (Some(h), Some(expected)) = (hasher, expected_md5) {
+                    if h.finish() != expected {
+                        ctx.bytes_done.fetch_sub(got.min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                        last = anyhow!("checksum mismatch for {url} bytes {start}-{}", end - 1);
+                        sleep_cancellable(retry_backoff(attempt), ctx.cancel)?;
+                        continue;
+                    }
+                }
+                return Ok(());
+            }
+            Err(e) if is_cancelled(&e) => return Err(e),
+            Err(e) => {
+                ctx.bytes_done.fetch_sub(got.min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                last = e;
+            }
+        }
+        sleep_cancellable(retry_backoff(attempt), ctx.cancel)?;
+    }
+    Err(last.context(format!("giving up on {url}")))
+}
+
+fn transfer_small_in_memory(ctx: &Ctx, net: &Net, url: &str, size: u64, hash: Hash) -> Result<(Vec<u8>, String)> {
+    let started = Instant::now();
+    let (cdn, mut response) = net.open_host(url, Some((0, size - 1)), ctx.cancel)?;
+    let total = size as usize;
+    let mut data = vec![0u8; total];
+    let mut hasher = hash.start();
+    let mut got = 0usize;
+    while got < total {
+        if ctx.stop() {
+            ctx.bytes_done.fetch_sub((got as u64).min(ctx.bytes_done.load(SeqCst)), SeqCst);
+            return Err(cancelled());
+        }
+        let want = (64 * 1024).min(total - got);
+        let n = match response.read(&mut data[got..got + want]).context("connection lost") {
+            Ok(n) if n > 0 => n,
+            Ok(_) => {
+                ctx.bytes_done.fetch_sub((got as u64).min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                bail!("connection closed early");
+            }
+            Err(e) => {
+                ctx.bytes_done.fetch_sub((got as u64).min(ctx.bytes_done.load(SeqCst)), SeqCst);
+                return Err(e);
+            }
+        };
+        hasher.update(&data[got..got + n]);
+        got += n;
+        ctx.bytes_done.fetch_add(n as u64, Relaxed);
+        ctx.net_bytes.fetch_add(n as u64, Relaxed);
+    }
+    net.record_speed(&cdn, size, started.elapsed());
+    Ok((data, hasher.finish()))
+}
+
 /// Fetches bytes `start..end` into `file`, retrying (failing over CDNs inside `Net::open`) until they hash to `md5`.
 #[allow(clippy::too_many_arguments)]
 fn fetch_segment(ctx: &Ctx, net: &Net, url: &str, file: &mut File, hash: Hash, start: u64, end: u64, md5: &str, resume_from: u64) -> Result<()> {
@@ -1883,9 +2627,14 @@ fn fetch_segment(ctx: &Ctx, net: &Net, url: &str, file: &mut File, hash: Hash, s
             return Err(cancelled());
         }
         file.set_len(at)?;
-        match transfer(ctx, net, url, file, at, end) {
+        let mut inline_hash = if at == start { Some(hash.start()) } else { None };
+        match transfer(ctx, net, url, file, at, end, inline_hash.as_mut()) {
             Ok(()) => {
-                if hash.range(file, start, end - start)? == md5 {
+                let actual = match inline_hash {
+                    Some(h) => h.finish(),
+                    None => hash.range(file, start, end - start)?,
+                };
+                if actual == md5 {
                     return Ok(());
                 }
                 // Corrupt data: forget the segment (and its progress) and fetch it again.
@@ -1905,28 +2654,47 @@ fn fetch_segment(ctx: &Ctx, net: &Net, url: &str, file: &mut File, hash: Hash, s
 }
 
 /// Streams `from..end` of `url` into `file` (positioned by this call) using bounded range requests.
-fn transfer(ctx: &Ctx, net: &Net, url: &str, file: &mut File, from: u64, end: u64) -> Result<()> {
+fn transfer(ctx: &Ctx, net: &Net, url: &str, file: &mut File, from: u64, end: u64, mut hasher: Option<&mut StreamingHash>) -> Result<()> {
     file.seek(SeekFrom::Start(from))?;
+    let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, &mut *file);
     let mut pos = from;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; IO_BUF_BYTES];
     while pos < end {
         let stop = (pos + STEP).min(end);
-        let mut response = net.open(url, Some((pos, stop - 1)), ctx.cancel)?;
+        let started = Instant::now();
+        let (cdn, mut response) = net.open_host(url, Some((pos, stop - 1)), ctx.cancel)?;
         let mut left = stop - pos;
+        let mut req_got = 0u64;
         while left > 0 {
             if ctx.stop() {
-            return Err(cancelled());
-        }
+                let _ = writer.flush();
+                return Err(cancelled());
+            }
             let want = buf.len().min(left as usize);
-            let n = response.read(&mut buf[..want]).context("connection lost")?;
-            ensure!(n > 0, "connection closed early");
-            file.write_all(&buf[..n])?;
+            let n = match response.read(&mut buf[..want]).context("connection lost") {
+                Ok(n) if n > 0 => n,
+                Ok(_) => {
+                    let _ = writer.flush();
+                    bail!("connection closed early");
+                }
+                Err(e) => {
+                    let _ = writer.flush();
+                    return Err(e);
+                }
+            };
+            if let Some(h) = hasher.as_deref_mut() {
+                h.update(&buf[..n]);
+            }
+            writer.write_all(&buf[..n])?;
             left -= n as u64;
             pos += n as u64;
-            ctx.bytes_done.fetch_add(n as u64, SeqCst);
-            ctx.net_bytes.fetch_add(n as u64, SeqCst);
+            req_got += n as u64;
+            ctx.bytes_done.fetch_add(n as u64, Relaxed);
+            ctx.net_bytes.fetch_add(n as u64, Relaxed);
         }
+        net.record_speed(&cdn, req_got, started.elapsed());
     }
+    writer.flush()?;
     Ok(())
 }
 
@@ -2276,6 +3044,19 @@ mod tests {
             m.update(part);
         }
         assert_eq!(m.finish(), md5_hex(&data));
+    }
+
+    #[test]
+    fn hash_range_seeks_to_start_when_cursor_is_at_eof() {
+        let dir = std::env::temp_dir().join(format!("ascnet-hash-range-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cursor.part");
+        let data = blob(17, 4096);
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        file.write_all(&data).unwrap();
+        // Cursor is now at EOF (as after transfer() resume or Windows seek_write); start=0 must still seek back.
+        assert_eq!(Hash::Md5.range(&mut file, 0, data.len() as u64).unwrap(), md5_hex(&data));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3314,7 +4095,16 @@ mod tests {
             // Every pinned CDN host must answer a ranged request for a real file.
             let probe = format!("{}{}", source.data.base_url, "version.json");
             for cdn in &source.data.cdns {
-                let one = Net { client: net.client.clone(), discovery: vec![], state: Mutex::new(NetState { cdns: vec![(cdn.clone(), 0)], discovered: true }) };
+                let host: Arc<str> = Arc::from(cdn.as_str());
+                let one = Net {
+                    client: net.client.clone(),
+                    discovery: vec![],
+                    state: Mutex::new(NetState {
+                        cdns: vec![CdnEntry { url: Arc::clone(&host), priority: 0, fails: 0, ewma_bps: 0.0, samples: 0 }],
+                        discovered: true,
+                    }),
+                    snapshot: RwLock::new(Arc::from([host])),
+                };
                 let mut response = one.open(&probe, Some((0, 7)), &cancel).unwrap();
                 let length = response.content_length();
                 let body = read_body(&mut response, length, 8).unwrap();

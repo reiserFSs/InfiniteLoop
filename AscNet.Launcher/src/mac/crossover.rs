@@ -57,17 +57,37 @@ impl Installed {
         if !root.join("bin/wineloader").is_file() || !root.join("bin/cxbottle").is_file() {
             return None;
         }
-        let version = Command::new("/usr/bin/plutil")
-            .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
-            .arg(app.join("Contents/Info.plist"))
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "unknown".into());
+        let version = read_plist_version(&app.join("Contents/Info.plist")).unwrap_or_else(|| "unknown".into());
         Some(Installed { app: app.to_path_buf(), root, version })
     }
+}
+
+/// Reads `CFBundleShortVersionString` from an XML `Info.plist` directly; falls back to `/usr/bin/plutil` for binary plists (`bplist00`).
+fn read_plist_version(plist: &Path) -> Option<String> {
+    let bytes = fs::read(plist).ok()?;
+    if !bytes.starts_with(b"bplist00") {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if let Some(version) = parse_xml_plist_string(text, "CFBundleShortVersionString") {
+                return Some(version);
+            }
+        }
+    }
+    Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(plist)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn parse_xml_plist_string(xml: &str, key: &str) -> Option<String> {
+    let needle = format!("<key>{key}</key>");
+    let after_key = xml.split_once(&needle)?.1;
+    let after_open = after_key.split_once("<string>")?.1;
+    let value = after_open.split_once("</string>")?.0.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// `/Applications/CrossOver.app`, if it is there and usable.
@@ -186,7 +206,7 @@ fn run_ok(command: &mut Command, what: &str) -> Result<()> {
     Ok(())
 }
 
-fn client() -> Result<reqwest::blocking::Client> {
+pub(crate) fn client() -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .user_agent(concat!("AscNetLauncher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
@@ -203,8 +223,18 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Streams `url` into `dest` (replacing it). Returns the final URL after redirects and the file's SHA-256 (hex).
 /// `on_bytes(done, total)` is called about every 128 KiB (`total` is 0 until the server says). A raised `cancel` removes `dest` and ends with `Err(Cancelled)`.
 pub(crate) fn download(url: &str, dest: &Path, cancel: &AtomicBool, on_bytes: &mut dyn FnMut(u64, u64)) -> Result<(String, String)> {
+    let client = client()?;
+    download_with(&client, url, dest, cancel, on_bytes)
+}
+
+pub(crate) fn download_with(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    dest: &Path,
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64, u64),
+) -> Result<(String, String)> {
     let result = (|| {
-        let client = client()?;
         let mut file = fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 256 * 1024];
@@ -285,6 +315,18 @@ mod tests {
     #[test]
     fn reads_team_id() {
         assert_eq!(team_identifier("Identifier=x\nTeamIdentifier=9C6B7X7Z8E\n").as_deref(), Some("9C6B7X7Z8E"));
+    }
+
+    #[test]
+    fn parses_xml_plist_version_without_plutil() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>CFBundleName</key><string>CrossOver</string>
+    <key>CFBundleShortVersionString</key>
+    <string>26.3.0</string>
+</dict></plist>"#;
+        assert_eq!(parse_xml_plist_string(xml, "CFBundleShortVersionString").as_deref(), Some("26.3.0"));
+        assert_eq!(parse_xml_plist_string(xml, "MissingKey"), None);
     }
 
     #[test]

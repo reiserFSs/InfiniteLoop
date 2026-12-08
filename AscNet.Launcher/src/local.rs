@@ -33,6 +33,7 @@ pub(crate) const BACKEND_LOG_LIMIT: u64 = 32 * 1024 * 1024;
 struct LauncherLog {
     path: PathBuf,
     file: fs::File,
+    buffer: String,
 }
 
 impl LauncherLog {
@@ -42,7 +43,7 @@ impl LauncherLog {
             .append(true)
             .open(&path)
             .with_context(|| format!("open launcher log {}", path.display()))?;
-        Ok(Self { path, file })
+        Ok(Self { path, file, buffer: String::with_capacity(256) })
     }
 
     fn beside_executable() -> Result<Self> {
@@ -50,10 +51,13 @@ impl LauncherLog {
     }
 
     fn write(&mut self, message: &str) -> Result<()> {
+        use std::fmt::Write as _;
         let _guard = LOG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-        writeln!(self.file, "[{timestamp} unix-ms] {message}")
-            .and_then(|_| self.file.flush())
+        self.buffer.clear();
+        let _ = writeln!(self.buffer, "[{timestamp} unix-ms] {message}");
+        self.file
+            .write_all(self.buffer.as_bytes())
             .with_context(|| format!("write launcher log {}", self.path.display()))
     }
 
@@ -667,6 +671,51 @@ pub fn check_update(
     check_checkout_update(&git, &checkout, repository, branch, &installed.revision)
 }
 
+/// Reads `(origin_url, current_branch)` directly from `.git/HEAD` and `.git/config`.
+/// Returns `None` for worktrees (`.git` file), detached HEAD, or configs with `[include]`/`[includeIf]`,
+/// so the caller falls back to `git` CLI.
+fn read_git_checkout_identity(checkout: &Path) -> Option<(String, String)> {
+    let git_dir = checkout.join(".git");
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let branch = head.trim().strip_prefix("ref: refs/heads/")?.trim().to_owned();
+    if branch.is_empty() {
+        return None;
+    }
+    let config = fs::read_to_string(git_dir.join("config")).ok()?;
+    let mut in_origin = false;
+    let mut origin_url = None;
+    for raw_line in config.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let section = line[1..line.len() - 1].trim();
+            let lower = section.to_ascii_lowercase();
+            if lower == "include" || lower.starts_with("include ") || lower.starts_with("includeif") {
+                return None;
+            }
+            in_origin = section == r#"remote "origin""#;
+            continue;
+        }
+        if in_origin {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("url") {
+                    let value = value.trim();
+                    if value.contains('\\') || value.contains('"') {
+                        return None;
+                    }
+                    origin_url = Some(value.to_owned());
+                }
+            }
+        }
+    }
+    Some((origin_url?, branch))
+}
+
 fn check_checkout_update(
     git: &Path,
     checkout: &Path,
@@ -674,17 +723,23 @@ fn check_checkout_update(
     branch: &str,
     installed_revision: &str,
 ) -> Result<Option<bool>> {
-    for (args, expected) in [
-        (["remote", "get-url", "origin"].as_slice(), repository),
-        (["branch", "--show-current"].as_slice(), branch),
-    ] {
-        let mut command = Command::new(&git);
-        command.arg("-C").arg(&checkout).args(args);
-        let output = command_output_timeout(command, Duration::from_secs(15))?;
-        if !output.status.success()
-            || text_output(&output.stdout, "checkout identity")? != expected
-        {
-            bail!("checkout repository or branch differs; run Setup manually");
+    let fast_match = matches!(
+        read_git_checkout_identity(checkout),
+        Some((ref origin, ref current_branch)) if origin == repository && current_branch == branch
+    );
+    if !fast_match {
+        for (args, expected) in [
+            (["remote", "get-url", "origin"].as_slice(), repository),
+            (["branch", "--show-current"].as_slice(), branch),
+        ] {
+            let mut command = Command::new(git);
+            command.arg("-C").arg(checkout).args(args);
+            let output = command_output_timeout(command, Duration::from_secs(15))?;
+            if !output.status.success()
+                || text_output(&output.stdout, "checkout identity")? != expected
+            {
+                bail!("checkout repository or branch differs; run Setup manually");
+            }
         }
     }
     let mut remote_command = Command::new(&git);
@@ -735,6 +790,46 @@ mod update_tests {
         write(2, 7, 0x300, 0x2);
         assert_eq!(inherited_handle_values(&snapshot, 42), vec![0x100]);
         assert!(inherited_handle_values(&snapshot[..10], 42).is_empty());
+    }
+
+    #[test]
+    fn process_handle_snapshot_keeps_only_inheritable_handles() {
+        let mut snapshot = vec![0u8; 16 + 40 * 3];
+        snapshot[0..8].copy_from_slice(&3usize.to_ne_bytes());
+        let mut write = |index: usize, handle: usize, attributes: u32| {
+            let start = 16 + index * 40;
+            snapshot[start..start + 8].copy_from_slice(&handle.to_ne_bytes());
+            snapshot[start + 32..start + 36].copy_from_slice(&attributes.to_ne_bytes());
+        };
+        write(0, 0x100, 0x2);
+        write(1, 0x200, 0);
+        write(2, 0x300, 0x3);
+        assert_eq!(process_inherited_handle_values(&snapshot), vec![0x100, 0x300]);
+        assert!(process_inherited_handle_values(&snapshot[..10]).is_empty());
+    }
+
+    #[test]
+    fn git_identity_reader_parses_standard_repo_and_defers_on_includes() {
+        let dir = env::temp_dir().join(format!("ascnet-git-id-{}", uuid::Uuid::new_v4()));
+        let git_dir = dir.join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/master\n").unwrap();
+        fs::write(
+            git_dir.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://github.com/org/repo.git\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_git_checkout_identity(&dir),
+            Some(("https://github.com/org/repo.git".to_owned(), "master".to_owned()))
+        );
+        fs::write(
+            git_dir.join("config"),
+            "[include]\n\tpath = other\n[remote \"origin\"]\n\turl = https://github.com/org/repo.git\n",
+        )
+        .unwrap();
+        assert_eq!(read_git_checkout_identity(&dir), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -923,25 +1018,29 @@ impl LocalRuntime {
             })();
             let server_result = wait_or_kill(&mut self.server.0, STOP_TIMEOUT);
 
-            let helper_result = (|| -> Result<bool> {
-                let mut shutdown = OwnedChild(
-                    Command::new(&self.dotnet)
-                        .arg(&self.server_dll)
-                        .args(["--shutdown-local-mongo", &self.mongo_port.to_string()])
-                        .current_dir(
-                            self.server_dll
-                                .parent()
-                                .context("AscNet server DLL has no directory")?,
-                        )
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .creation_flags(CREATE_NO_WINDOW.0)
-                        .spawn()
-                        .context("start owned MongoDB shutdown helper")?,
-                );
-                assign_to_job(&self.job, &shutdown.0)?;
-                wait_or_kill(&mut shutdown.0, STOP_TIMEOUT)
-            })();
+            let helper_result = if crate::backend::shutdown_mongo(self.mongo_port).is_ok() {
+                Ok(false)
+            } else {
+                (|| -> Result<bool> {
+                    let mut shutdown = OwnedChild(
+                        Command::new(&self.dotnet)
+                            .arg(&self.server_dll)
+                            .args(["--shutdown-local-mongo", &self.mongo_port.to_string()])
+                            .current_dir(
+                                self.server_dll
+                                    .parent()
+                                    .context("AscNet server DLL has no directory")?,
+                            )
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .creation_flags(CREATE_NO_WINDOW.0)
+                            .spawn()
+                            .context("start owned MongoDB shutdown helper")?,
+                    );
+                    assign_to_job(&self.job, &shutdown.0)?;
+                    wait_or_kill(&mut shutdown.0, STOP_TIMEOUT)
+                })()
+            };
             let mongo_result = wait_or_kill(&mut self.mongo.0, STOP_TIMEOUT);
             self.stopped = true;
             self._operation.take();
@@ -1046,31 +1145,48 @@ fn probe_git(path: &Path) -> GitProbe {
 }
 
 fn git_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
+    let mut raw = Vec::new();
     if let Some(path) = env::var_os("PATH") {
-        candidates.extend(env::split_paths(&path).map(|directory| directory.join("git.exe")));
+        raw.extend(env::split_paths(&path).map(|directory| directory.join("git.exe")));
     }
     for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
         if let Some(base) = env::var_os(key) {
             let base = PathBuf::from(base);
-            candidates.push(base.join("Git/cmd/git.exe"));
-            candidates.push(base.join("Programs/Git/cmd/git.exe"));
+            raw.push(base.join("Git/cmd/git.exe"));
+            raw.push(base.join("Programs/Git/cmd/git.exe"));
         }
     }
     if let Ok(root) = root() {
-        candidates.push(root.join("tools/git/cmd/git.exe"));
+        raw.push(root.join("tools/git/cmd/git.exe"));
     }
-    candidates
+    let mut seen = std::collections::HashSet::with_capacity(raw.len());
+    raw.into_iter()
+        .filter(|path| {
+            let key = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+            seen.insert(key)
+        })
+        .collect()
 }
 
+static GIT_EXECUTABLE: OnceLock<PathBuf> = OnceLock::new();
+
 pub(crate) fn git_executable() -> Option<PathBuf> {
+    if let Some(cached) = GIT_EXECUTABLE.get() {
+        if cached.is_file() {
+            return Some(cached.clone());
+        }
+    }
     for candidate in git_candidates() {
         match probe_git(&candidate) {
-            GitProbe::Ready => return Some(candidate),
+            GitProbe::Ready => {
+                let _ = GIT_EXECUTABLE.set(candidate.clone());
+                return Some(candidate);
+            }
             GitProbe::IncludeDepth
                 if crate::install::running_under_wine() && crate::setup::repair_git_include(&candidate) =>
             {
                 if matches!(probe_git(&candidate), GitProbe::Ready) {
+                    let _ = GIT_EXECUTABLE.set(candidate.clone());
                     return Some(candidate);
                 }
             }
@@ -1080,6 +1196,7 @@ pub(crate) fn git_executable() -> Option<PathBuf> {
     None
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct OwnedChild(pub(crate) Child);
 
 impl Drop for OwnedChild {
@@ -1307,44 +1424,50 @@ pub(crate) fn reserve_ports(ports: [u16; 3]) -> Result<Vec<std::net::TcpListener
 
 pub(crate) fn wait_tcp(child: &mut Child, port: u16, name: &str) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
+    let mut pause = Duration::from_millis(25);
     loop {
         if let Some(status) = child.try_wait()? {
             bail!("{name} exited before becoming ready ({status})");
         }
         if TcpStream::connect_timeout(
             &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            Duration::from_millis(250),
+            Duration::from_millis(50),
         )
         .is_ok()
         {
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             bail!("timed out waiting for {name} on port {port}");
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(pause.min(deadline - now));
+        pause = (pause * 2).min(Duration::from_millis(100));
     }
 }
 
 pub(crate) fn wait_server(child: &mut Child, origin: &str, game_port: u16) -> Result<()> {
     let client = crate::backend::status_client()?;
     let deadline = Instant::now() + START_TIMEOUT;
+    let mut pause = Duration::from_millis(25);
     loop {
         if let Some(status) = child.try_wait()? {
             bail!("AscNet server exited before becoming ready ({status})");
         }
         let game_ready = TcpStream::connect_timeout(
             &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), game_port),
-            Duration::from_millis(100),
+            Duration::from_millis(50),
         )
         .is_ok();
         if game_ready && crate::backend::ascnet_answers(&client, origin) {
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             bail!("timed out waiting for AscNet game and launcher-status endpoints");
         }
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(pause.min(deadline - now));
+        pause = (pause * 2).min(Duration::from_millis(100));
     }
 }
 
@@ -1369,22 +1492,54 @@ pub(crate) fn hide_console(command: &mut Command) -> &mut Command {
     command
 }
 
+#[cfg(windows)]
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
 /// Spawns `command` without a console window.
 ///
 /// Rust 1.95's `CommandExt::inherit_handles` is nightly-only, and `Command`
 /// otherwise passes every inheritable handle to the child. For the duration
 /// of `CreateProcess`, inheritable handles already open in this process are
-/// marked non-inheritable. The standard pipes created inside `spawn` stay
-/// inheritable. A failed handle snapshot still spawns.
+/// marked non-inheritable under `SPAWN_LOCK` so parallel spawns stay race-free.
+/// The standard pipes created inside `spawn` stay inheritable.
 pub(crate) fn spawn_hidden(command: &mut Command) -> std::io::Result<Child> {
     hide_console(command);
+    #[cfg(windows)]
+    let _spawn_guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(windows)]
     let _restore = suspend_inherited_handles();
     command.spawn()
 }
 
+/// `PROCESS_HANDLE_TABLE_ENTRY_INFO` values whose `OBJ_INHERIT` bit is set
+/// (returned by `NtQueryInformationProcess(ProcessHandleSnapshotInformation = 51)`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn process_inherited_handle_values(snapshot: &[u8]) -> Vec<isize> {
+    const HEADER: usize = 16;
+    const ENTRY: usize = 40;
+    const OBJ_INHERIT: u32 = 0x2;
+    if snapshot.len() < HEADER || size_of::<usize>() != 8 {
+        return Vec::new();
+    }
+    let count = usize::from_ne_bytes(snapshot[0..8].try_into().unwrap());
+    let mut handles = Vec::new();
+    for index in 0..count {
+        let start = HEADER + index * ENTRY;
+        if start + ENTRY > snapshot.len() {
+            break;
+        }
+        let handle = usize::from_ne_bytes(snapshot[start..start + 8].try_into().unwrap());
+        let attributes = u32::from_ne_bytes(snapshot[start + 32..start + 36].try_into().unwrap());
+        if handle != 0 && attributes & OBJ_INHERIT != 0 {
+            handles.push(handle as isize);
+        }
+    }
+    handles
+}
+
 /// `SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX` values whose `OBJ_INHERIT` bit is set.
 /// The snapshot is the 64-bit layout Wine writes for `SystemExtendedHandleInformation`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn inherited_handle_values(snapshot: &[u8], pid: usize) -> Vec<isize> {
     const HEADER: usize = 16;
     const ENTRY: usize = 40;
@@ -1427,18 +1582,81 @@ impl Drop for SuspendedHandles {
 #[cfg(windows)]
 fn suspend_inherited_handles() -> SuspendedHandles {
     use windows::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS};
-    let Some(snapshot) = extended_handle_snapshot() else {
+    let values = if let Some(snapshot) = process_handle_snapshot() {
+        process_inherited_handle_values(&snapshot)
+    } else if let Some(snapshot) = extended_handle_snapshot() {
+        let pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() } as usize;
+        inherited_handle_values(&snapshot, pid)
+    } else {
         return SuspendedHandles(Vec::new());
     };
-    let pid = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() } as usize;
-    let mut restore = Vec::new();
-    for value in inherited_handle_values(&snapshot, pid) {
+    let mut restore = Vec::with_capacity(values.len());
+    for value in values {
         let handle = HANDLE(value);
         if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)).is_ok() } {
             restore.push(handle);
         }
     }
     SuspendedHandles(restore)
+}
+
+#[cfg(windows)]
+fn process_handle_snapshot() -> Option<Vec<u8>> {
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::{HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    type NtQueryInfoProcessFn = unsafe extern "system" fn(
+        HANDLE,
+        u32,
+        *mut core::ffi::c_void,
+        u32,
+        *mut u32,
+    ) -> NTSTATUS;
+
+    const PROCESS_HANDLE_SNAPSHOT_INFORMATION: u32 = 51;
+    static UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+    static FN_PTR: OnceLock<Option<NtQueryInfoProcessFn>> = OnceLock::new();
+
+    if UNSUPPORTED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let query = (*FN_PTR.get_or_init(|| unsafe {
+        let ntdll = GetModuleHandleW(w!("ntdll.dll")).ok()?;
+        let proc = GetProcAddress(ntdll, s!("NtQueryInformationProcess"))?;
+        Some(std::mem::transmute::<_, NtQueryInfoProcessFn>(proc))
+    }))?;
+
+    let mut buffer = vec![0u8; 16 * 1024];
+    let current = unsafe { GetCurrentProcess() };
+    for _ in 0..6 {
+        let mut length = 0u32;
+        let status = unsafe {
+            query(
+                current,
+                PROCESS_HANDLE_SNAPSHOT_INFORMATION,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut length,
+            )
+        };
+        if status.is_ok() {
+            let end = (length as usize).min(buffer.len());
+            buffer.truncate(end);
+            return Some(buffer);
+        }
+        if status != STATUS_INFO_LENGTH_MISMATCH {
+            UNSUPPORTED.store(true, Ordering::Relaxed);
+            return None;
+        }
+        let next = (length as usize).max(buffer.len().saturating_mul(2));
+        if next <= buffer.len() || next > 4 * 1024 * 1024 {
+            return None;
+        }
+        buffer.resize(next, 0);
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -1474,20 +1692,70 @@ fn extended_handle_snapshot() -> Option<Vec<u8>> {
     None
 }
 
+/// Waits up to `timeout` for `child` to exit. Returns `Ok(true)` if the process
+/// has exited, `Ok(false)` on timeout. Uses `WaitForSingleObject` on Windows
+/// and 5 ms exponential backoff on Unix.
+pub(crate) fn wait_child_exit(child: &mut Child, timeout: Duration) -> std::io::Result<bool> {
+    if child.try_wait()?.is_some() {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let ms = timeout.as_millis().min((u32::MAX - 1) as u128) as u32;
+        let wait = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle() as isize), ms) };
+        if wait == WAIT_OBJECT_0 {
+            let _ = child.wait()?;
+            Ok(true)
+        } else {
+            Ok(child.try_wait()?.is_some())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let deadline = Instant::now() + timeout;
+        let mut pause = Duration::from_millis(5);
+        loop {
+            if child.try_wait()?.is_some() {
+                return Ok(true);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            thread::sleep(pause.min(deadline - now));
+            pause = (pause * 2).min(Duration::from_millis(50));
+        }
+    }
+}
+
 fn command_output_timeout(mut command: Command, timeout: Duration) -> Result<std::process::Output> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn_hidden(&mut command).context("start command")?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if child.try_wait()?.is_some() {
-            return child.wait_with_output().context("collect command output");
-        }
-        if Instant::now() >= deadline {
-            terminate_child(&mut child);
-            bail!("command timed out after {} seconds", timeout.as_secs());
-        }
-        thread::sleep(Duration::from_millis(100));
+    let mut stdout = child.stdout.take().context("capture command stdout")?;
+    let mut stderr = child.stderr.take().context("capture command stderr")?;
+    let stdout_thread = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    if !wait_child_exit(&mut child, timeout)? {
+        terminate_child(&mut child);
+        let _ = stdout_thread.join();
+        let _ = stderr_thread.join();
+        bail!("command timed out after {} seconds", timeout.as_secs());
     }
+    let status = child.wait().context("collect command output")?;
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
 }
 #[cfg(windows)]
 pub(crate) fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
@@ -1560,13 +1828,9 @@ pub(crate) fn assign_to_job(job: &JobHandle, child: &Child) -> Result<()> {
 
 #[cfg(windows)]
 fn wait_or_kill(child: &mut Child, timeout: Duration) -> Result<bool> {
-    let deadline = Instant::now() + timeout;
-    while child.try_wait()?.is_none() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(100));
+    if wait_child_exit(child, timeout)? {
+        return Ok(false);
     }
-    if child.try_wait()?.is_none() {
-        terminate_child(child);
-        return Ok(true);
-    }
-    Ok(false)
+    terminate_child(child);
+    Ok(true)
 }

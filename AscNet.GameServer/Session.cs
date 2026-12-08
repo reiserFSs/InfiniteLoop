@@ -568,11 +568,63 @@ namespace AscNet.GameServer
 
             public override int GetHashCode() => HashCode.Combine(State, ScheduleId, ScheduleValue, ActivityId, ActivateTime);
         }
-        // Highest client Packet.No received per player, surviving the session. The client's ReCall(ReconnectResponse.RequestNo)
-        // drops every cached request numbered <= that value and resends the rest, so it must be what the server really received.
+        // Highest client Packet.No whose response was written on a live, non-superseded session, surviving the session.
+        // The client's ReCall(ReconnectResponse.RequestNo) drops every cached request numbered <= that value and resends the rest,
+        // so advancing on receive instead of response delivery drops in-flight RPCs whose response was lost on a broken socket.
+        private readonly record struct ActiveClientRequest(long PlayerId, int RequestId, int PacketNo);
         private static readonly ConcurrentDictionary<long, int> ClientPacketNos = new();
         internal static void ResetClientPacketNo(long playerId) => ClientPacketNos.TryRemove(playerId, out _);
         internal static int LastClientPacketNo(long playerId, int unknown) => ClientPacketNos.GetValueOrDefault(playerId, unknown);
+        private static void RecordDeliveredClientPacketNo(long playerId, int packetNo)
+        {
+            if (packetNo > 0)
+                ClientPacketNos.AddOrUpdate(playerId, packetNo, (_, old) => Math.Max(old, packetNo));
+        }
+        private ActiveClientRequest? activeClientRequest;
+        private volatile bool supersededByReconnect;
+        private volatile bool cleanReconnectState;
+        private int confirmedClientPacketNo;
+        private int lastWrittenClientPacketNo;
+        private long lastWrittenClientPlayerId;
+
+        internal void MarkCleanReconnectState() => cleanReconnectState = true;
+
+        internal void MarkSupersededByReconnect()
+        {
+            supersededByReconnect = true;
+            RollbackUnconfirmedClientPacketNo();
+        }
+
+        private void ConfirmWrittenClientPacketNo()
+        {
+            lock (outboundLock)
+            {
+                if (lastWrittenClientPacketNo > confirmedClientPacketNo)
+                    confirmedClientPacketNo = lastWrittenClientPacketNo;
+            }
+        }
+
+        // If a response was written into a half-closed TCP send buffer right before Broken pipe or reconnect takeover
+        // (with no subsequent inbound client traffic proving the socket was still alive), roll ClientPacketNos back so
+        // CS.XNetwork.ReCall resends the RPC if the client missed it (a no-op if the client already received it).
+        private void RollbackUnconfirmedClientPacketNo()
+        {
+            long playerId;
+            int written;
+            int confirmed;
+            lock (outboundLock)
+            {
+                playerId = lastWrittenClientPlayerId;
+                written = lastWrittenClientPacketNo;
+                confirmed = confirmedClientPacketNo;
+            }
+            if (playerId == 0 || written <= confirmed)
+                return;
+
+            // Keep the entry at confirmed (including 0) instead of removing it so LastClientPacketNo does not
+            // fall back to LastMsgSeqNo (the server push sequence) on the very first post-login request.
+            ClientPacketNos.TryUpdate(playerId, confirmed, written);
+        }
         internal bool GuildIdentityReady
         {
             get => State is SessionState.Authenticated authenticated && authenticated.Context.GuildIdentityReady;
@@ -629,7 +681,12 @@ namespace AscNet.GameServer
             writer = new PacketWriter(client, exception =>
             {
                 if (exception is not null)
+                {
                     log.Warn("Outbound packet delivery failed; disconnecting peer.", exception);
+                    RollbackUnconfirmedClientPacketNo();
+                    DisconnectProtocol(persistState: !cleanReconnectState);
+                    return;
+                }
                 DisconnectProtocol();
             });
         }
@@ -1207,28 +1264,39 @@ namespace AscNet.GameServer
                                         case Packet.ContentType.Request:
                                             Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions);
                                             string requestName = request.Name ?? string.Empty;
-                                            if (player is not null && packet.No > 0 && requestName != "ReconnectRequest")
-                                                ClientPacketNos.AddOrUpdate(player.PlayerData.Id, packet.No, (_, old) => Math.Max(old, packet.No));
-                                            ProbeBigWorldPacket("in", requestName, request.Content ?? [], request.Id, 0);
-                                            RequestPacketHandlerDelegate? requestPacketHandler = PacketFactory.GetRequestPacketHandler(requestName);
-                                            if (requestPacketHandler is not null)
+                                            ConfirmWrittenClientPacketNo();
+                                            if (requestName != "ReconnectRequest")
+                                                cleanReconnectState = false;
+                                            activeClientRequest = player is not null && packet.No > 0 && requestName != "ReconnectRequest"
+                                                ? new ActiveClientRequest(player.PlayerData.Id, request.Id, packet.No)
+                                                : null;
+                                            try
                                             {
-                                                // TODO: with new logger this will be unnecessary
-                                                if (ShouldLogPacket(requestName))
-                                                    log.Info($"Request received: nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
-                                                InvokeRequestHandler(requestPacketHandler, request);
+                                                ProbeBigWorldPacket("in", requestName, request.Content ?? [], request.Id, 0);
+                                                RequestPacketHandlerDelegate? requestPacketHandler = PacketFactory.GetRequestPacketHandler(requestName);
+                                                if (requestPacketHandler is not null)
+                                                {
+                                                    // TODO: with new logger this will be unnecessary
+                                                    if (ShouldLogPacket(requestName))
+                                                        log.Info($"Request received: nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
+                                                    InvokeRequestHandler(requestPacketHandler, request);
+                                                }
+                                                else
+                                                {
+                                                    if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
+                                                        log.Warn($"Request handler not found: name={System.Text.Json.JsonSerializer.Serialize(request.Name is { Length: > 128 } ? request.Name[..128] : request.Name)}, nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
+                                                    // Unanswered requests hang the client's Call forever. Same Response-name rule and Code field as the
+                                                    // pending-gate rejections above; 20000001 PlayerFunctionNotOpen ("Feature is not available yet") is a retail CodeText row.
+                                                    // Only plausible RPC identifiers are echoed (the name is client-controlled and is logged).
+                                                    if (request.Name is { Length: > 0 and <= 128 } unhandledName && unhandledName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                                                        SendResponse(
+                                                            (unhandledName.EndsWith("Request", StringComparison.Ordinal) ? unhandledName[..^7] : unhandledName) + "Response",
+                                                            MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 20000001 }), request.Id);
+                                                }
                                             }
-                                            else
+                                            finally
                                             {
-                                                if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
-                                                    log.Warn($"Request handler not found: name={System.Text.Json.JsonSerializer.Serialize(request.Name is { Length: > 128 } ? request.Name[..128] : request.Name)}, nameLength={request.Name?.Length ?? 0}, contentBytes={request.Content?.Length ?? 0}, id={request.Id}");
-                                                // Unanswered requests hang the client's Call forever. Same Response-name rule and Code field as the
-                                                // pending-gate rejections above; 20000001 PlayerFunctionNotOpen ("Feature is not available yet") is a retail CodeText row.
-                                                // Only plausible RPC identifiers are echoed (the name is client-controlled and is logged).
-                                                if (request.Name is { Length: > 0 and <= 128 } unhandledName && unhandledName.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-                                                    SendResponse(
-                                                        (unhandledName.EndsWith("Request", StringComparison.Ordinal) ? unhandledName[..^7] : unhandledName) + "Response",
-                                                        MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = 20000001 }), request.Id);
+                                                activeClientRequest = null;
                                             }
                                             break;
 
@@ -1529,12 +1597,12 @@ namespace AscNet.GameServer
                 Content = MessagePackSerializer.Serialize(response)
             };
             ProbeBigWorldPacket("response", packet.Name, packet.Content, packet.Id, 0);
-            Send(new Packet()
+            SendResponsePacket(new Packet()
             {
                 No = 0,
                 Type = Packet.ContentType.Response,
                 Content = MessagePackSerializer.Serialize(packet)
-            });
+            }, clientSeq);
             if (ShouldLogPacket(packet.Name))
                 log.Info(ShouldLogPacketJson()
                     ? $"{packet.Name}, {JsonConvert.SerializeObject(response)}"
@@ -1550,16 +1618,43 @@ namespace AscNet.GameServer
                 Content = responseContent
             };
             ProbeBigWorldPacket("response", packet.Name, packet.Content, packet.Id, 0);
-            Send(new Packet()
+            SendResponsePacket(new Packet()
             {
                 No = 0,
                 Type = Packet.ContentType.Response,
                 Content = MessagePackSerializer.Serialize(packet)
-            });
+            }, clientSeq);
             if (ShouldLogPacket(name))
                 log.Info(ShouldLogPacketJson()
                     ? $"{name}, {FormatMessagePackContent(responseContent)}"
                     : $"{name} ({responseContent.Length}B)");
+        }
+
+        private void SendResponsePacket(Packet packet, int clientSeq)
+        {
+            Action? onWritten = null;
+            if (activeClientRequest is { } tracked
+                && tracked.RequestId == clientSeq
+                && !supersededByReconnect
+                && State is not SessionState.Disconnected)
+            {
+                onWritten = () =>
+                {
+                    if (!supersededByReconnect && State is not SessionState.Disconnected)
+                    {
+                        lock (outboundLock)
+                        {
+                            lastWrittenClientPlayerId = tracked.PlayerId;
+                            if (tracked.PacketNo > lastWrittenClientPacketNo)
+                                lastWrittenClientPacketNo = tracked.PacketNo;
+                        }
+                        RecordDeliveredClientPacketNo(tracked.PlayerId, tracked.PacketNo);
+                    }
+                };
+            }
+
+            lock (outboundLock)
+                writer.Enqueue(packet, onWritten: onWritten);
         }
 
         // Heartbeats (lobby, fight, guild dorm) arrive every few seconds for the whole session; they are only
@@ -1600,6 +1695,7 @@ namespace AscNet.GameServer
         // durable document, so the transport is closed without writing it.
         public void DisconnectProtocol(bool persistState = true)
         {
+            RollbackUnconfirmedClientPacketNo();
             lock (Handlers.GuildModule.MembershipLock)
             {
                 Player? currentPlayer = player;

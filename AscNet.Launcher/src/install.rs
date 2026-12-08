@@ -79,8 +79,62 @@ struct LegacyFile {
 
 struct PreparedPgrBase {
     original: Vec<u8>,
-    patched: Vec<u8>,
+    /// `None` when `original` already carries the startup stub.
+    patched: Option<Vec<u8>>,
     observed: String,
+}
+
+type HashCache = BTreeMap<String, Option<String>>;
+
+fn cached_file_hash(client: &Path, relative: &str, cache: &mut HashCache) -> Result<Option<String>> {
+    if let Some(hit) = cache.get(relative) {
+        return Ok(hit.clone());
+    }
+    let hash = file_hash(&client.join(relative))?;
+    cache.insert(relative.to_owned(), hash.clone());
+    Ok(hash)
+}
+
+fn prefetch_hashes(client: &Path, relatives: &[&str], cache: &mut HashCache) -> Result<()> {
+    let mut to_hash: Vec<(&str, PathBuf)> = Vec::new();
+    for &rel in relatives {
+        if cache.contains_key(rel) || to_hash.iter().any(|(r, _)| *r == rel) {
+            continue;
+        }
+        let path = client.join(rel);
+        if !path.exists() {
+            cache.insert(rel.to_owned(), None);
+            continue;
+        }
+        refuse_reparse(&path)?;
+        if !path.is_file() {
+            bail!("not a regular file: {}", path.display());
+        }
+        to_hash.push((rel, path));
+    }
+    if to_hash.len() <= 1 {
+        for (rel, path) in to_hash {
+            cache.insert(rel.to_owned(), Some(sha256_file(&path)?));
+        }
+        return Ok(());
+    }
+    let results: Vec<(&str, Result<String>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = to_hash
+            .iter()
+            .map(|(rel, path)| {
+                let rel = *rel;
+                scope.spawn(move || (rel, sha256_file(path)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("hash thread panicked"))
+            .collect()
+    });
+    for (rel, res) in results {
+        cache.insert(rel.to_owned(), Some(res?));
+    }
+    Ok(())
 }
 
 /// Global clients ship KRSDK.dll (replaced by the patch); CN ones never have a retail one, so a CN-layout folder's
@@ -95,14 +149,27 @@ fn has_stray(client: &Path) -> bool {
 }
 
 /// Managed paths whose file is now a stock one the game's updater wrote; restore leaves them alone.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn restored_paths(manifest: &crate::package::Manifest, client: &Path, state: &State) -> Result<std::collections::BTreeSet<String>> {
+    let mut cache = HashCache::new();
+    let keys: Vec<&str> = state.files.keys().map(String::as_str).collect();
+    prefetch_hashes(client, &keys, &mut cache)?;
+    Ok(restored_paths_from_cache(manifest, state, &cache))
+}
+
+fn restored_paths_from_cache(
+    manifest: &crate::package::Manifest,
+    state: &State,
+    hashes: &HashCache,
+) -> std::collections::BTreeSet<String> {
     let mut paths = std::collections::BTreeSet::new();
     for (relative, record) in &state.files {
-        if game_restored(&manifest, relative, file_hash(&client.join(relative))?.as_deref(), record) {
+        let actual = hashes.get(relative).and_then(|h| h.as_deref());
+        if game_restored(manifest, relative, actual, record) {
             paths.insert(relative.clone());
         }
     }
-    Ok(paths)
+    paths
 }
 
 /// The game's own updater wrote a stock file over a managed one: neither our patch nor the saved original, but a
@@ -119,19 +186,23 @@ fn modified_message(path: &str) -> String {
 }
 
 /// Stock PGRBase.dll candidate for `current`: the first known stock export entry whose recovery hashes into `originals`.
+#[cfg(test)]
 fn recover_stock(build: &crate::package::PgrBaseBuild, current: &[u8], game: &[u8], unity: &[u8]) -> Result<Vec<u8>> {
     use sha2::{Digest, Sha256};
-    for jump in &build.original_export_jumps {
-        let original = crate::pgrbase::original(current, game, unity, jump)?;
-        if build.originals.contains(&format!("{:x}", Sha256::digest(&original))) {
-            return Ok(original);
-        }
-    }
-    bail!("unsupported PGRBase.dll: exact stock reconstruction hash does not match")
+    let startup = crate::pgrbase::Startup::parse(current, game, unity)?;
+    startup
+        .recover_matching(&build.original_export_jumps, |candidate| {
+            build.originals.contains(&format!("{:x}", Sha256::digest(candidate)))
+        })?
+        .ok_or_else(|| anyhow::anyhow!("unsupported PGRBase.dll: exact stock reconstruction hash does not match"))
 }
 
 /// Applies the folder's region to the file list (CN drops the KRSDK.dll payload) and adds the generated PGRBase.dll.
-fn prepare_pgrbase(client: &Path, package: &PatchPackage) -> Result<(PatchPackage, Option<PreparedPgrBase>)> {
+fn prepare_pgrbase(
+    client: &Path,
+    package: &PatchPackage,
+    cache: &mut HashCache,
+) -> Result<(PatchPackage, Option<PreparedPgrBase>)> {
     use sha2::{Digest, Sha256};
     let mut package = package.clone();
     if client_region(&package.manifest.application_version, &package.manifest.originals, client)? == Region::Cn {
@@ -143,61 +214,103 @@ fn prepare_pgrbase(client: &Path, package: &PatchPackage) -> Result<(PatchPackag
         }
         return Ok((package, None));
     };
-    let read_client = |relative: &str| -> Result<Vec<u8>> {
-        let path = client.join(relative);
-        check_target(client, &path)?;
-        Ok(fs::read(path)?)
+    let game_path = client.join("PGR.exe");
+    let unity_path = client.join("UnityPlayer.dll");
+    let base_path = client.join("PGRBase.dll");
+    check_target(client, &game_path)?;
+    check_target(client, &unity_path)?;
+    check_target(client, &base_path)?;
+
+    let read_and_hash = |path: &Path| -> Result<(Vec<u8>, String)> {
+        let bytes = fs::read(path)?;
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        Ok((bytes, hash))
     };
-    let game = read_client("PGR.exe")?;
-    let observed = format!("{:x}", Sha256::digest(&game));
-    if !package.manifest.accepts_original("PGR.exe", Some(&observed)) {
-        bail!("{}", crate::package::unsupported_client(&package.manifest.application_version, "PGR.exe", Some(&observed)));
+    let (game_res, unity_res, base_res) = std::thread::scope(|scope| {
+        let g = scope.spawn(|| read_and_hash(&game_path));
+        let u = scope.spawn(|| read_and_hash(&unity_path));
+        let b = scope.spawn(|| read_and_hash(&base_path));
+        (
+            g.join().expect("PGR.exe read thread panicked"),
+            u.join().expect("UnityPlayer.dll read thread panicked"),
+            b.join().expect("PGRBase.dll read thread panicked"),
+        )
+    });
+    let (game, game_hash) = game_res?;
+    cache.insert("PGR.exe".into(), Some(game_hash.clone()));
+    if !package.manifest.accepts_original("PGR.exe", Some(&game_hash)) {
+        bail!("{}", crate::package::unsupported_client(&package.manifest.application_version, "PGR.exe", Some(&game_hash)));
     }
-    let unity = read_client("UnityPlayer.dll")?;
-    if !build.unity_players.contains(&format!("{:x}", Sha256::digest(&unity))) {
+    let (unity, unity_hash) = unity_res?;
+    if !build.unity_players.contains(&unity_hash) {
         bail!("unsupported UnityPlayer.dll for PGRBase startup patch");
     }
-    let current = read_client("PGRBase.dll")?;
-    let observed = format!("{:x}", Sha256::digest(&current));
+    let (current, observed) = base_res?;
+    cache.insert("PGRBase.dll".into(), Some(observed.clone()));
+    let startup = crate::pgrbase::Startup::parse(&current, &game, &unity)?;
     if !build.originals.contains(&observed) {
-        recover_stock(build, &current, &game, &unity)?;
+        let matched = startup.recover_matching(&build.original_export_jumps, |candidate| {
+            build.originals.contains(&format!("{:x}", Sha256::digest(candidate)))
+        })?;
+        if matched.is_none() {
+            bail!("unsupported PGRBase.dll: exact stock reconstruction hash does not match");
+        }
     }
     // Keep any verified pre-existing Wine NOP; AscNet only installs the startup stub.
-    let patched = crate::pgrbase::patch(&current, &game, &unity)?;
+    let patched = startup.patch_if_needed()?;
+    let (patched_sha, patched_size) = match &patched {
+        Some(bytes) => (format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64),
+        None => (observed.clone(), current.len() as u64),
+    };
     package.manifest.files.push(crate::package::File {
         path: "PGRBase.dll".into(),
         source: "PGRBase.dll".into(),
-        sha256: format!("{:x}", Sha256::digest(&patched)),
-        size: patched.len() as u64,
+        sha256: patched_sha,
+        size: patched_size,
     });
     Ok((package, Some(PreparedPgrBase { original: current, patched, observed })))
 }
 
 pub fn inspect(client: &Path, package: &PatchPackage) -> Result<PatchState> {
     let client = checked_client(client)?;
-    let (package, _) = match prepare_pgrbase(&client, package) {
+    let mut cache = HashCache::new();
+    let (package, _) = match prepare_pgrbase(&client, package, &mut cache) {
         Ok(prepared) => prepared,
         Err(error) => return Ok(PatchState::Unsupported(error.to_string())),
     };
-    inspect_prepared(&client, &package)
+    inspect_prepared(&client, &package, &mut cache)
 }
 
-fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState> {
+fn inspect_prepared(client: &Path, package: &PatchPackage, cache: &mut HashCache) -> Result<PatchState> {
     if client.join(STATE_DIR).join(JOURNAL_FILE).exists() {
         return Ok(PatchState::RepairRequired(
             "an interrupted transaction must be recovered by install or restore".into(),
         ));
     }
+    let state = read_state(client)?;
+    let mut to_prefetch: Vec<&str> = Vec::with_capacity(ORIGINAL_KEYS.len() + package.manifest.files.len() + 2);
+    to_prefetch.extend(ORIGINAL_KEYS);
+    if state.is_some() {
+        to_prefetch.push("PGRBase.dll");
+        to_prefetch.push(KRSDK);
+    } else if is_global(client) {
+        to_prefetch.push(KRSDK);
+    }
+    for file in &package.manifest.files {
+        to_prefetch.push(&file.path);
+    }
+    prefetch_hashes(client, &to_prefetch, cache)?;
+
     for key in ORIGINAL_KEYS {
-        let actual = file_hash(&client.join(key))?;
+        let actual = cached_file_hash(client, key, cache)?;
         if !package.manifest.accepts_original(key, actual.as_deref()) {
             return Ok(PatchState::Unsupported(crate::package::unsupported_client(&package.manifest.application_version, key, actual.as_deref())));
         }
     }
 
-    if let Some(state) = read_state(&client)? {
+    if let Some(state) = state {
         if let Some(base) = state.files.get("PGRBase.dll") {
-            let actual = file_hash(&client.join("PGRBase.dll"))?;
+            let actual = cached_file_hash(client, "PGRBase.dll", cache)?;
             if actual.as_deref() != Some(&base.installed)
                 && actual.as_deref() != base.original.as_deref()
                 && !game_restored(&package.manifest, "PGRBase.dll", actual.as_deref(), base)
@@ -218,10 +331,10 @@ fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState>
             return Ok(PatchState::RepairRequired("saved launcher state belongs to a different client region".into()));
         }
         // A KRSDK.dll the game's updater restored makes the saved original irrelevant: install saves the new one.
-        let krsdk_restored = state
-            .files
-            .get(KRSDK)
-            .is_some_and(|record| game_restored(&package.manifest, KRSDK, file_hash(&client.join(KRSDK)).ok().flatten().as_deref(), record));
+        let krsdk_restored = state.files.get(KRSDK).is_some_and(|record| {
+            let actual = cached_file_hash(client, KRSDK, cache).ok().flatten();
+            game_restored(&package.manifest, KRSDK, actual.as_deref(), record)
+        });
         if global
             && !krsdk_restored
             && !package
@@ -232,7 +345,7 @@ fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState>
                 "saved retail originals do not match this release".into(),
             ));
         }
-        if let Err(error) = verify_saved_backups(&client, &state) {
+        if let Err(error) = verify_saved_backups(client, &state) {
             return Ok(PatchState::RepairRequired(error.to_string()));
         }
         match compare_versions(&package.manifest.version, &state.release_version) {
@@ -246,7 +359,7 @@ fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState>
         let mut all_original = true;
         let mut unknown = None;
         for file in &package.manifest.files {
-            let actual = file_hash(&client.join(&file.path))?;
+            let actual = cached_file_hash(client, &file.path, cache)?;
             let old = state.files.get(&file.path);
             let new_base = file.path == "PGRBase.dll" && old.is_none();
             let matches_target = !new_base && actual.as_deref() == Some(&file.sha256);
@@ -278,12 +391,12 @@ fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState>
         });
     }
 
-    if let Some((_path, legacy)) = find_legacy(client, package)? {
+    if let Some((_path, legacy)) = find_legacy(client, package, cache)? {
         let mut all_target = true;
         let mut all_installed = true;
         let mut all_original = true;
         for file in &package.manifest.files {
-            let actual = file_hash(&client.join(&file.path))?;
+            let actual = cached_file_hash(client, &file.path, cache)?;
             let old = legacy.files.get(&file.path);
             let new_base = file.path == "PGRBase.dll" && old.is_none();
             all_target &= !new_base && actual.as_deref() == Some(&file.sha256);
@@ -308,14 +421,14 @@ fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState>
     if is_global(client)
         && !package
             .manifest
-            .accepts_original(krsdk, file_hash(&client.join(krsdk))?.as_deref())
+            .accepts_original(krsdk, cached_file_hash(client, krsdk, cache)?.as_deref())
     {
         return Ok(PatchState::Unsupported(
             "KRSDK.dll is neither a supported retail original nor a verified managed patch".into(),
         ));
     }
     for file in &package.manifest.files {
-        if file.path != krsdk && file.path != "PGRBase.dll" && file_hash(&client.join(&file.path))?.is_some() {
+        if file.path != krsdk && file.path != "PGRBase.dll" && cached_file_hash(client, &file.path, cache)?.is_some() {
             return Ok(PatchState::Unsupported(format!(
                 "unmanaged file would be replaced: {}",
                 file.path
@@ -327,15 +440,13 @@ fn inspect_prepared(client: &Path, package: &PatchPackage) -> Result<PatchState>
 
 /// One launcher.log line: the action, the game folder, the detected region (or why detection failed) and the
 /// patch state (`managed=` whether launcher state exists when no inspection was made).
-pub fn log_action(action: &str, game: &Path, package: Option<&PatchPackage>, patch: Option<&PatchState>) {
-    let region = match package {
-        Some(p) => match client_region(&p.manifest.application_version, &p.manifest.originals, game) {
-            Ok(region) => format!("{region:?}"),
-            Err(error) => format!("error: {error:#}"),
-        },
-        None if is_cn_layout(game) => "CN".into(),
-        None if game.join(KRSDK).exists() => "Global".into(),
-        None => "unknown".into(),
+pub fn log_action(action: &str, game: &Path, _package: Option<&PatchPackage>, patch: Option<&PatchState>) {
+    let region = if is_cn_layout(game) {
+        "Cn"
+    } else if game.join(KRSDK).exists() {
+        "Global"
+    } else {
+        "unknown"
     };
     let patch = match patch {
         Some(patch) => format!("{patch:?}"),
@@ -369,11 +480,14 @@ pub fn install_with_consent(
     progress: &mut dyn FnMut(String),
 ) -> Result<PathBuf> {
     #[cfg(windows)]
-    if inspect(client, package)? == PatchState::Current && crate::access::document_writable(client)? {
-        return Ok(client.join(STATE_DIR).join(STATE_FILE));
-    }
-    #[cfg(windows)]
-    if needs_elevation(client)? || !crate::access::document_writable(client)? {
+    {
+        let writable = crate::access::document_writable(client)?;
+        if !needs_elevation(client)? && writable {
+            return install(client, package, progress);
+        }
+        if inspect(client, package)? == PatchState::Current && writable {
+            return Ok(client.join(STATE_DIR).join(STATE_FILE));
+        }
         let expected = package_fingerprint(package)?;
         elevate(client, Some((&package.directory, &expected)), progress)?;
         if inspect(client, package)? != PatchState::Current {
@@ -384,6 +498,7 @@ pub fn install_with_consent(
         }
         return Ok(client.join(STATE_DIR).join(STATE_FILE));
     }
+    #[cfg(not(windows))]
     install(client, package, progress)
 }
 
@@ -556,6 +671,7 @@ fn elevate(client: &Path, package: Option<(&Path, &str)>, progress: &mut dyn FnM
     result
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn quote_windows_arg(value: &str) -> String {
     let mut output = String::from("\"");
     let mut slashes = 0;
@@ -661,9 +777,10 @@ pub fn install(
     let client = checked_client(client)?;
     recover_if_needed(&client)?;
     validate_package_paths(package)?;
-    let (prepared_package, pgr_base) = prepare_pgrbase(&client, package)?;
+    let mut cache = HashCache::new();
+    let (prepared_package, pgr_base) = prepare_pgrbase(&client, package, &mut cache)?;
     let package = &prepared_package;
-    let observed = inspect_prepared(&client, package)?;
+    let observed = inspect_prepared(&client, package, &mut cache)?;
     if let PatchState::Unsupported(reason) | PatchState::RepairRequired(reason) = &observed {
         bail!("refusing installation: {reason}");
     }
@@ -676,11 +793,8 @@ pub fn install(
     refuse_reparse(&state_root)?;
 
     let prior = match read_state(&client)? {
-        Some(state) => {
-            verify_saved_backups(&client, &state)?;
-            Some(state)
-        }
-        None => adopt_legacy(&client, package)?,
+        Some(state) => Some(state),
+        None => adopt_legacy(&client, package, &mut cache)?,
     };
     if let Some(old) = &prior {
         if old.release_version != "legacy"
@@ -694,7 +808,9 @@ pub fn install(
         let mut adopted = prior.context("verified legacy backup disappeared during adoption")?;
         adopted.release_version = package.manifest.version.clone();
         for key in ORIGINAL_KEYS {
-            adopted.originals.insert(key.into(), sha256_file(&client.join(key))?);
+            let hash = cached_file_hash(&client, key, &mut cache)?
+                .with_context(|| format!("missing client binary {key}"))?;
+            adopted.originals.insert(key.into(), hash);
         }
         for file in &package.manifest.files {
             adopted
@@ -711,11 +827,15 @@ pub fn install(
     }
     let mut originals = prior.as_ref().map(|state| state.originals.clone()).unwrap_or_default();
     for key in ORIGINAL_KEYS {
-        originals.insert(key.into(), sha256_file(&client.join(key))?);
+        let hash = cached_file_hash(&client, key, &mut cache)?
+            .with_context(|| format!("missing client binary {key}"))?;
+        originals.insert(key.into(), hash);
     }
     if is_global(&client) && !originals.contains_key(KRSDK) {
         // Saved KRSDK original is preserved; unmanaged client binaries track the verified disk copy.
-        originals.insert(KRSDK.into(), sha256_file(&client.join(KRSDK))?);
+        let hash = cached_file_hash(&client, KRSDK, &mut cache)?
+            .with_context(|| format!("missing client binary {KRSDK}"))?;
+        originals.insert(KRSDK.into(), hash);
     }
     let id = Uuid::new_v4().to_string();
     let backup_parent = state_root.join("backups");
@@ -728,11 +848,12 @@ pub fn install(
     let mut stray = prior.as_ref().and_then(|state| state.stray.clone());
     if remove_stray {
         check_target(&client, &stray_target)?;
-        let hash = sha256_file(&stray_target)?;
+        let hash = cached_file_hash(&client, KRSDK, &mut cache)?
+            .with_context(|| format!("missing stray {KRSDK}"))?;
         if stray.as_ref().map(|s| &s.sha256) != Some(&hash) {
             let dest = backup_root.join(KRSDK);
-            atomic_copy(&stray_target, &dest)?;
-            if sha256_file(&dest)? != hash {
+            let copied = atomic_copy_hashed(&stray_target, &dest)?;
+            if copied != hash {
                 bail!("backup verification failed: {KRSDK}");
             }
             stray = Some(Stray { sha256: hash, backup: format!("backups/{id}/{KRSDK}") });
@@ -741,7 +862,7 @@ pub fn install(
     for file in &package.manifest.files {
         let target = client.join(&file.path);
         check_target(&client, &target)?;
-        let actual = file_hash(&target)?;
+        let actual = cached_file_hash(&client, &file.path, &mut cache)?;
         // A stock file the game's updater wrote over the patch is backed up as the new original below.
         let old = prior
             .as_ref()
@@ -751,8 +872,8 @@ pub fn install(
             if let Some(rel) = &old.backup {
                 let source = client.join(STATE_DIR).join(rel);
                 let dest = backup_root.join(&file.path);
-                atomic_copy(&source, &dest)?;
-                if file_hash(&dest)?.as_deref() != old.original.as_deref() {
+                let copied = atomic_copy_hashed(&source, &dest)?;
+                if Some(copied.as_str()) != old.original.as_deref() {
                     bail!("saved original changed: {}", file.path);
                 }
                 (
@@ -764,21 +885,20 @@ pub fn install(
             }
         } else if file.path == "PGRBase.dll" && pgr_base.is_some() {
             let prepared = pgr_base.as_ref().unwrap();
-            if file_hash(&target)?.as_deref() != Some(&prepared.observed) {
+            if actual.as_deref() != Some(&prepared.observed) {
                 bail!("PGRBase.dll changed during preparation");
             }
             let dest = backup_root.join(&file.path);
             check_target(&client, &dest)?;
             fs::write(&dest, &prepared.original)?;
             (
-                Some(sha256_file(&dest)?),
+                Some(prepared.observed.clone()),
                 Some(format!("backups/{id}/{}", file.path)),
             )
-        } else if target.is_file() {
-            let hash = sha256_file(&target)?;
+        } else if let Some(hash) = actual.clone() {
             let dest = backup_root.join(&file.path);
-            atomic_copy(&target, &dest)?;
-            if sha256_file(&dest)? != hash {
+            let copied = atomic_copy_hashed(&target, &dest)?;
+            if copied != hash {
                 bail!("backup verification failed: {}", file.path);
             }
             (
@@ -807,7 +927,6 @@ pub fn install(
         files,
         stray,
     };
-    verify_saved_backups_at(&client, &state, &state_root)?;
 
     let rollback_root = state_root.join("rollback").join(&id);
     create_private_dir(&state_root.join("rollback"))?;
@@ -816,7 +935,7 @@ pub fn install(
     let generated_base = rollback_root.join("PGRBase.payload");
     if let Some(prepared) = &pgr_base {
         check_target(&client, &generated_base)?;
-        fs::write(&generated_base, &prepared.patched)?;
+        fs::write(&generated_base, prepared.patched.as_deref().unwrap_or(&prepared.original))?;
     }
     snapshot_for_rollback(
         &client,
@@ -828,9 +947,8 @@ pub fn install(
     for path in package.manifest.files.iter().map(|file| file.path.as_str()).chain(remove_stray.then_some(KRSDK)) {
         let target = client.join(path);
         if target.is_file() {
-            let hash = sha256_file(&target)?;
             let saved = rollback_root.join(path);
-            atomic_copy(&target, &saved)?;
+            let hash = atomic_copy_hashed(&target, &saved)?;
             rollback.insert(
                 path.to_owned(),
                 RollbackFile {
@@ -864,20 +982,10 @@ pub fn install(
                 package.directory.join(&file.source)
             };
             refuse_reparse(&source)?;
-            if sha256_file(&source)? != file.sha256 {
-                bail!("release payload changed after verification: {}", file.path);
-            }
             let target = client.join(&file.path);
             check_target(&client, &target)?;
-            if file.path == "PGRBase.dll" {
-                if let Some(base) = &pgr_base {
-                    if file_hash(&target)?.as_deref() != Some(&base.observed) {
-                        bail!("PGRBase.dll changed before installation");
-                    }
-                }
-            }
             progress(format!("Installing {}", file.path));
-            atomic_copy(&source, &target)?;
+            atomic_copy_verified(&source, &target, &file.sha256, &file.path)?;
             if sha256_file(&target)? != file.sha256 {
                 bail!("installed-file verification failed: {}", file.path);
             }
@@ -918,14 +1026,32 @@ fn restore_with(client: &Path, progress: &mut dyn FnMut(String), stock: crate::p
     let client = checked_client(client)?;
     recover_if_needed(&client)?;
     let state = read_state(&client)?.context("no launcher-managed installation to restore")?;
-    verify_saved_backups(&client, &state)?;
-    let restored = restored_paths(&stock, &client, &state)?;
+    let mut managed_keys: Vec<&str> = state.files.keys().map(String::as_str).collect();
+    if state.stray.is_some() {
+        managed_keys.push(KRSDK);
+    }
+    for &relative in &managed_keys {
+        check_target(&client, &client.join(relative))?;
+    }
+    let (backup_res, hash_res) = std::thread::scope(|scope| {
+        let b = scope.spawn(|| verify_saved_backups(&client, &state));
+        let h = scope.spawn(|| -> Result<HashCache> {
+            let mut cache = HashCache::new();
+            prefetch_hashes(&client, &managed_keys, &mut cache)?;
+            Ok(cache)
+        });
+        (
+            b.join().expect("backup verify thread panicked"),
+            h.join().expect("managed hash thread panicked"),
+        )
+    });
+    backup_res?;
+    let managed_hashes = hash_res?;
+    let restored = restored_paths_from_cache(&stock, &state, &managed_hashes);
     for (relative, record) in &state.files {
-        let target = client.join(relative);
-        check_target(&client, &target)?;
-        let actual = file_hash(&target)?;
-        if actual.as_deref() != Some(&record.installed)
-            && actual.as_deref() != record.original.as_deref()
+        let actual = managed_hashes.get(relative).and_then(|h| h.as_deref());
+        if actual != Some(record.installed.as_str())
+            && actual != record.original.as_deref()
             && !restored.contains(relative)
         {
             bail!(
@@ -935,9 +1061,8 @@ fn restore_with(client: &Path, progress: &mut dyn FnMut(String), stock: crate::p
         }
     }
     if let Some(stray) = &state.stray {
-        let target = client.join(KRSDK);
-        check_target(&client, &target)?;
-        if file_hash(&target)?.is_some_and(|hash| hash != stray.sha256) {
+        let actual = managed_hashes.get(KRSDK).and_then(|h| h.as_deref());
+        if actual.is_some_and(|hash| hash != stray.sha256) {
             bail!("refusing to overwrite a different {KRSDK}");
         }
     }
@@ -956,13 +1081,13 @@ fn restore_with(client: &Path, progress: &mut dyn FnMut(String), stock: crate::p
     )?;
     for relative in state.files.keys().map(String::as_str).chain(state.stray.as_ref().map(|_| KRSDK)) {
         let target = client.join(relative);
-        if target.is_file() {
+        if let Some(hash) = managed_hashes.get(relative).and_then(|h| h.as_ref()) {
             let saved = rollback_root.join(relative);
             atomic_copy(&target, &saved)?;
             rollback.insert(
                 relative.to_owned(),
                 RollbackFile {
-                    hash: Some(sha256_file(&target)?),
+                    hash: Some(hash.clone()),
                     backup: Some(format!("rollback/{id}/{}", relative.replace('\\', "/"))),
                 },
             );
@@ -1048,11 +1173,20 @@ pub fn game_running() -> Result<bool> {
         );
         let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+        const PGR_EXE_UTF16: [u16; 7] = [
+            b'p' as u16, b'g' as u16, b'r' as u16, b'.' as u16,
+            b'e' as u16, b'x' as u16, b'e' as u16,
+        ];
         loop {
             match next {
                 Ok(()) => {
                     let length = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-                    if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case("PGR.exe") {
+                    if length == PGR_EXE_UTF16.len()
+                        && entry.szExeFile[..length]
+                            .iter()
+                            .zip(PGR_EXE_UTF16.iter())
+                            .all(|(&a, &b)| a < 128 && (a as u8).to_ascii_lowercase() as u16 == b)
+                    {
                         return Ok(true);
                     }
                 }
@@ -1109,6 +1243,7 @@ pub fn launch(client: &Path, origin: &str) -> Result<()> {
 
 /// Region-neutral: every supported client (EN/TW/KR/JP/CN) gets the same environment (CN's gate path comes from AscNet's config.tab).
 /// FPS / no-camera-fade live in `ascnet-graphics.ini`, not in the environment.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn launch_command(client: &Path, executable: PathBuf, origin: String) -> Command {
     let mut command = Command::new(executable);
     command.current_dir(client).env("ASCNET_PATCH_ORIGIN", origin);
@@ -1130,6 +1265,7 @@ fn launch_command(client: &Path, executable: PathBuf, origin: String) -> Command
 }
 
 /// Keep an existing Wine DLL override list and make sure `version.dll` loads beside the game.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn merge_version_dll_override(current: &str) -> String {
     let mut parts: Vec<String> = current
         .split(';')
@@ -1152,15 +1288,18 @@ pub(crate) fn merge_version_dll_override(current: &str) -> String {
 
 #[cfg(windows)]
 pub fn running_under_wine() -> bool {
-    use windows::core::{s, w};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static UNDER_WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UNDER_WINE.get_or_init(|| {
+        use windows::core::{s, w};
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
-    unsafe {
-        GetModuleHandleW(w!("ntdll.dll"))
-            .ok()
-            .and_then(|module| GetProcAddress(module, s!("wine_get_version")))
-            .is_some()
-    }
+        unsafe {
+            GetModuleHandleW(w!("ntdll.dll"))
+                .ok()
+                .and_then(|module| GetProcAddress(module, s!("wine_get_version")))
+                .is_some()
+        }
+    })
 }
 
 #[cfg(not(windows))]
@@ -1262,8 +1401,9 @@ fn checked_client(client: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     {
         let absolute = std::path::absolute(client)?;
-        pin_worker_directory(&absolute)?;
-        refuse_ancestor_reparse(&absolute)?;
+        if !pin_worker_directory(&absolute)? {
+            refuse_ancestor_reparse(&absolute)?;
+        }
     }
     let client = fs::canonicalize(client)
         .with_context(|| format!("invalid game directory: {}", client.display()))?;
@@ -1283,14 +1423,14 @@ thread_local! {
 }
 
 #[cfg(windows)]
-fn pin_worker_directory(path: &Path) -> Result<()> {
+fn pin_worker_directory(path: &Path) -> Result<bool> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
-    WORKER_DIRECTORIES.with(|pins| -> Result<()> {
+    WORKER_DIRECTORIES.with(|pins| -> Result<bool> {
         let mut pins = pins.borrow_mut();
-        let Some(pins) = pins.as_mut() else { return Ok(()); };
+        let Some(pins) = pins.as_mut() else { return Ok(false); };
         let mut ancestors: Vec<_> = path.ancestors().collect();
         ancestors.reverse();
         for directory in ancestors {
@@ -1318,7 +1458,7 @@ fn pin_worker_directory(path: &Path) -> Result<()> {
             }
             pins.insert(directory.to_path_buf(), handle);
         }
-        Ok(())
+        Ok(true)
     })
 }
 
@@ -1431,6 +1571,26 @@ fn create_private_dir(path: &Path) -> Result<()> {
 }
 
 fn atomic_copy(source: &Path, destination: &Path) -> Result<()> {
+    let _ = atomic_copy_impl(source, destination, None, "")?;
+    Ok(())
+}
+
+fn atomic_copy_hashed(source: &Path, destination: &Path) -> Result<String> {
+    atomic_copy_impl(source, destination, None, "")
+}
+
+fn atomic_copy_verified(source: &Path, destination: &Path, expected_sha256: &str, label: &str) -> Result<()> {
+    let _ = atomic_copy_impl(source, destination, Some(expected_sha256), label)?;
+    Ok(())
+}
+
+fn atomic_copy_impl(
+    source: &Path,
+    destination: &Path,
+    expected_sha256: Option<&str>,
+    label: &str,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
     let parent = destination.parent().context("destination has no parent")?;
     create_private_dir(parent)?;
     let temporary = parent.join(format!(
@@ -1438,19 +1598,34 @@ fn atomic_copy(source: &Path, destination: &Path) -> Result<()> {
         destination.file_name().unwrap().to_string_lossy(),
         Uuid::new_v4()
     ));
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<String> {
         let mut input = open_copy_source(source)?;
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        std::io::copy(&mut input, &mut output)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = std::io::Read::read(&mut input, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            output.write_all(&buf[..n])?;
+        }
+        let hash = format!("{:x}", hasher.finalize());
+        if let Some(expected) = expected_sha256 {
+            if hash != expected {
+                bail!("release payload changed after verification: {label}");
+            }
+        }
         output.sync_all()?;
         drop(output);
         atomic_replace(&temporary, destination)
             .with_context(|| format!("committing {}", destination.display()))?;
         sync_dir(parent)?;
-        Ok(())
+        Ok(hash)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -1593,6 +1768,7 @@ fn verify_saved_backups(client: &Path, state: &State) -> Result<()> {
     verify_saved_backups_at(client, state, &client.join(STATE_DIR))
 }
 fn verify_saved_backups_at(client: &Path, state: &State, root: &Path) -> Result<()> {
+    let mut jobs: Vec<(&str, PathBuf, &str)> = Vec::new();
     for (relative, record) in &state.files {
         validate_relative(relative)?;
         match (&record.original, &record.backup) {
@@ -1600,9 +1776,14 @@ fn verify_saved_backups_at(client: &Path, state: &State, root: &Path) -> Result<
                 validate_relative(backup)?;
                 let path = root.join(backup);
                 check_contained(root, &path)?;
-                if file_hash(&path)?.as_deref() != Some(expected) {
+                if !path.exists() {
                     bail!("backup is missing or modified: {relative}");
                 }
+                refuse_reparse(&path)?;
+                if !path.is_file() {
+                    bail!("not a regular file: {}", path.display());
+                }
+                jobs.push((relative.as_str(), path, expected.as_str()));
             }
             (None, None) => {}
             _ => bail!("invalid backup record: {relative}"),
@@ -1612,8 +1793,40 @@ fn verify_saved_backups_at(client: &Path, state: &State, root: &Path) -> Result<
         validate_relative(&stray.backup)?;
         let path = root.join(&stray.backup);
         check_contained(root, &path)?;
-        if file_hash(&path)?.as_deref() != Some(&stray.sha256) {
+        if !path.exists() {
             bail!("backup is missing or modified: {KRSDK}");
+        }
+        refuse_reparse(&path)?;
+        if !path.is_file() {
+            bail!("not a regular file: {}", path.display());
+        }
+        jobs.push((KRSDK, path, stray.sha256.as_str()));
+    }
+    if jobs.len() <= 1 {
+        for (relative, path, expected) in jobs {
+            if sha256_file(&path)? != expected {
+                bail!("backup is missing or modified: {relative}");
+            }
+        }
+    } else {
+        let results: Vec<(&str, &str, Result<String>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .iter()
+                .map(|(relative, path, expected)| {
+                    let relative = *relative;
+                    let expected = *expected;
+                    scope.spawn(move || (relative, expected, sha256_file(path)))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("backup hash thread panicked"))
+                .collect()
+        });
+        for (relative, expected, res) in results {
+            if res? != expected {
+                bail!("backup is missing or modified: {relative}");
+            }
         }
     }
     let _ = client;
@@ -1693,7 +1906,7 @@ fn recover_if_needed(client: &Path) -> Result<()> {
     Ok(())
 }
 
-fn find_legacy(client: &Path, package: &PatchPackage) -> Result<Option<(PathBuf, LegacyManifest)>> {
+fn find_legacy(client: &Path, package: &PatchPackage, cache: &mut HashCache) -> Result<Option<(PathBuf, LegacyManifest)>> {
     // Legacy backups only ever described the global KRSDK.dll replacement.
     if !is_global(client) {
         return Ok(None);
@@ -1732,7 +1945,7 @@ fn find_legacy(client: &Path, package: &PatchPackage) -> Result<Option<(PathBuf,
                 valid = false;
                 break;
             }
-            let actual = file_hash(&client.join(relative))?;
+            let actual = cached_file_hash(client, relative, cache)?;
             if actual.as_deref() != Some(&record.installed)
                 && actual.as_deref() != record.original.as_deref()
             {
@@ -1770,8 +1983,8 @@ fn legacy_client_matches(client: &Path, claimed: &str) -> bool {
     }
     false
 }
-fn adopt_legacy(client: &Path, package: &PatchPackage) -> Result<Option<State>> {
-    let Some((manifest_path, legacy)) = find_legacy(client, package)? else {
+fn adopt_legacy(client: &Path, package: &PatchPackage, cache: &mut HashCache) -> Result<Option<State>> {
+    let Some((manifest_path, legacy)) = find_legacy(client, package, cache)? else {
         return Ok(None);
     };
     let id = Uuid::new_v4().to_string();
@@ -1791,8 +2004,8 @@ fn adopt_legacy(client: &Path, package: &PatchPackage) -> Result<Option<State>> 
             .context("legacy manifest does not track every release file")?;
         let backup = if let Some(original) = &old.original {
             let dest = backup_root.join(&file.path);
-            atomic_copy(&manifest_path.parent().unwrap().join(&file.path), &dest)?;
-            if file_hash(&dest)?.as_deref() != Some(original) {
+            let copied = atomic_copy_hashed(&manifest_path.parent().unwrap().join(&file.path), &dest)?;
+            if copied != *original {
                 bail!("legacy backup changed while adopting");
             }
             Some(format!("backups/{id}/{}", file.path))

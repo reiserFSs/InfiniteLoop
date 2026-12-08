@@ -6,13 +6,14 @@
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
-use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
-    io,
+    io::{self, BufReader, BufWriter, Write},
     path::{Component, Path, PathBuf},
 };
+
+const IO_BUF_CAP: usize = 64 * 1024;
 
 const TOOL_SUFFIX: &str = ".tools.hostx64.targetx64.base";
 const SDK_MSIS: &[&str] = &[
@@ -83,6 +84,57 @@ struct ManifestFile {
     packages: Vec<ManifestPackage>,
 }
 
+#[derive(Default)]
+struct SdkDependencies(Option<Vec<String>>);
+
+impl<'de> Deserialize<'de> for SdkDependencies {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = SdkDependencies;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+                let mut ids = Vec::new();
+                while let Some((key, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+                    let lower = key.to_ascii_lowercase();
+                    if lower.starts_with("win10sdk") || lower.starts_with("win11sdk") {
+                        ids.push(key);
+                    }
+                }
+                Ok(SdkDependencies(Some(ids)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<Self::Value, E> {
+                Ok(SdkDependencies(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(SdkDependencies(None))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Deserialize)]
 struct ManifestPackage {
     id: String,
@@ -91,7 +143,7 @@ struct ManifestPackage {
     #[serde(default)]
     payloads: Vec<ManifestPayload>,
     #[serde(default)]
-    dependencies: Value,
+    dependencies: SdkDependencies,
 }
 
 #[derive(Deserialize)]
@@ -192,7 +244,13 @@ pub(crate) fn cabinet_names(bytes: &[u8]) -> Vec<String> {
 }
 
 pub(crate) fn extract_vsix(archive: &Path, dest: &Path) -> Result<()> {
-    let mut zip = zip::ZipArchive::new(fs::File::open(archive).with_context(|| format!("open {}", archive.display()))?).with_context(|| format!("open MSVC archive {}", archive.display()))?;
+    let reader = BufReader::with_capacity(
+        IO_BUF_CAP,
+        fs::File::open(archive).with_context(|| format!("open {}", archive.display()))?,
+    );
+    let mut zip = zip::ZipArchive::new(reader)
+        .with_context(|| format!("open MSVC archive {}", archive.display()))?;
+    let mut created_dirs = HashSet::new();
     let mut extracted = 0usize;
     for index in 0..zip.len() {
         let mut file = zip.by_index(index).with_context(|| format!("read MSVC archive {}", archive.display()))?;
@@ -206,14 +264,24 @@ pub(crate) fn extract_vsix(archive: &Path, dest: &Path) -> Result<()> {
         }
         let output = safe_join(dest, relative)?;
         if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
+            ensure_dir(parent, &mut created_dirs)?;
         }
-        let mut handle = fs::File::create(&output).with_context(|| format!("create {}", output.display()))?;
-        io::copy(&mut file, &mut handle).with_context(|| format!("unpack {}", output.display()))?;
+        let handle = fs::File::create(&output).with_context(|| format!("create {}", output.display()))?;
+        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, handle);
+        io::copy(&mut file, &mut writer).with_context(|| format!("unpack {}", output.display()))?;
+        writer.flush().with_context(|| format!("flush {}", output.display()))?;
         extracted += 1;
     }
     if extracted == 0 {
         bail!("MSVC archive {} did not contain a Contents directory", archive.display());
+    }
+    Ok(())
+}
+
+fn ensure_dir(dir: &Path, cache: &mut HashSet<PathBuf>) -> Result<()> {
+    if !cache.contains(dir) {
+        fs::create_dir_all(dir)?;
+        cache.insert(dir.to_path_buf());
     }
     Ok(())
 }
@@ -233,25 +301,49 @@ pub(crate) fn extract_msi(msi_path: &Path, cab_dir: &Path, dest: &Path) -> Resul
             .with_context(|| format!("MSI {} has no cabinet for {}", msi_path.display(), file.relative.display()))?;
         groups.entry(disk.cabinet.clone()).or_default().push(file);
     }
+    let mut jobs = Vec::with_capacity(groups.len());
     for (cabinet, mut files) in groups {
         files.sort_by_key(|file| file.sequence);
-        let cab_path = child_named(cab_dir, &cabinet).filter(|path| path.is_file()).with_context(|| format!("cabinet {cabinet} was not downloaded next to {}", msi_path.display()))?;
-        let mut reader = cab::Cabinet::new(fs::File::open(&cab_path).with_context(|| format!("open {}", cab_path.display()))?).with_context(|| format!("read cabinet {cabinet}"))?;
-        for file in files {
-            let mut packed = reader.read_file(&file.id).with_context(|| format!("read {} from {cabinet}", file.relative.display()))?;
-            if !keep_sdk_file(&file.relative) {
-                io::copy(&mut packed, &mut io::sink()).with_context(|| format!("skip {} in {cabinet}", file.relative.display()))?;
-                continue;
-            }
-            let output = safe_join(dest, &file.relative.to_string_lossy())?;
-            if let Some(parent) = output.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut handle = fs::File::create(&output).with_context(|| format!("create {}", output.display()))?;
-            io::copy(&mut packed, &mut handle).with_context(|| format!("unpack {}", output.display()))?;
-        }
+        let cab_path = child_named(cab_dir, &cabinet)
+            .filter(|path| path.is_file())
+            .with_context(|| format!("cabinet {cabinet} was not downloaded next to {}", msi_path.display()))?;
+        jobs.push((cabinet, cab_path, files));
     }
-    Ok(())
+    std::thread::scope(|scope| -> Result<()> {
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|(cabinet, cab_path, files)| {
+                scope.spawn(move || -> Result<()> {
+                    let kept: Vec<_> = files.into_iter().filter(|f| keep_sdk_file(&f.relative)).collect();
+                    if kept.is_empty() {
+                        return Ok(());
+                    }
+                    let file = fs::File::open(&cab_path).with_context(|| format!("open {}", cab_path.display()))?;
+                    let mut reader = cab::Cabinet::new(BufReader::with_capacity(IO_BUF_CAP, file))
+                        .with_context(|| format!("read cabinet {cabinet}"))?;
+                    let mut created_dirs = HashSet::new();
+                    for file in kept {
+                        let output = safe_join(dest, &file.relative.to_string_lossy())?;
+                        if let Some(parent) = output.parent() {
+                            ensure_dir(parent, &mut created_dirs)?;
+                        }
+                        let mut packed = reader
+                            .read_file(&file.id)
+                            .with_context(|| format!("read {} from {cabinet}", file.relative.display()))?;
+                        let handle = fs::File::create(&output).with_context(|| format!("create {}", output.display()))?;
+                        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, handle);
+                        io::copy(&mut packed, &mut writer).with_context(|| format!("unpack {}", output.display()))?;
+                        writer.flush().with_context(|| format!("flush {}", output.display()))?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("cabinet extraction thread panicked")?;
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn remove_telemetry(root: &Path) {
@@ -269,32 +361,42 @@ pub(crate) fn is_ready(root: &Path) -> bool {
 pub(crate) fn compiler_vars(root: &Path) -> Result<Vec<(String, String)>> {
     let (tool, cl, _) = find_tool_root(root).context("MSVC layout is missing VC\\Tools\\MSVC\\*\\bin\\Hostx64\\x64\\cl.exe")?;
     let version = tool.file_name().and_then(|name| name.to_str()).context("MSVC tool directory has no version name")?.to_owned();
-    require_file(child_named(&tool, "include").and_then(|dir| child_named(&dir, "vcruntime.h")), "VC include\\vcruntime.h")?;
-    require_file(nested(&tool, &["lib", "x64", "libcmt.lib"]), "VC lib\\x64\\libcmt.lib")?;
-    require_file(nested(&tool, &["lib", "x64", "msvcrt.lib"]), "VC lib\\x64\\msvcrt.lib")?;
-    require_file(nested(&tool, &["lib", "x64", "vcruntime.lib"]), "VC lib\\x64\\vcruntime.lib")?;
-    require_file(nested(&tool, &["lib", "x64", "oldnames.lib"]), "VC lib\\x64\\oldnames.lib")?;
+    let vc_include = child_named(&tool, "include");
+    require_file(vc_include.as_deref().and_then(|dir| child_named(dir, "vcruntime.h")), "VC include\\vcruntime.h")?;
+    let vc_lib_x64 = nested(&tool, &["lib", "x64"]);
+    require_file(vc_lib_x64.as_deref().and_then(|dir| child_named(dir, "libcmt.lib")), "VC lib\\x64\\libcmt.lib")?;
+    require_file(vc_lib_x64.as_deref().and_then(|dir| child_named(dir, "msvcrt.lib")), "VC lib\\x64\\msvcrt.lib")?;
+    require_file(vc_lib_x64.as_deref().and_then(|dir| child_named(dir, "vcruntime.lib")), "VC lib\\x64\\vcruntime.lib")?;
+    require_file(vc_lib_x64.as_deref().and_then(|dir| child_named(dir, "oldnames.lib")), "VC lib\\x64\\oldnames.lib")?;
     let kits = nested(root, &["Windows Kits", "10"]).context("MSVC layout is missing Windows Kits\\10")?;
     let include_root = child_named(&kits, "Include").context("MSVC layout is missing Windows Kits\\10\\Include")?;
     let sdk_include = highest_numbered_dir(&include_root, "10.").context("MSVC layout is missing a Windows SDK include version")?;
     let sdk_version = sdk_include.file_name().and_then(|name| name.to_str()).context("Windows SDK include directory has no version")?.to_owned();
     let lib_root = child_named(&kits, "Lib").context("MSVC layout is missing Windows Kits\\10\\Lib")?;
     let sdk_lib = child_named(&lib_root, &sdk_version).context("MSVC layout is missing the Windows SDK library version")?;
-    require_file(nested(&sdk_include, &["ucrt", "corecrt.h"]), "Windows SDK ucrt\\corecrt.h")?;
-    require_file(nested(&sdk_include, &["um", "windows.h"]), "Windows SDK um\\windows.h")?;
-    require_file(nested(&sdk_include, &["shared", "winapifamily.h"]), "Windows SDK shared\\winapifamily.h")?;
-    require_file(nested(&sdk_lib, &["um", "x64", "kernel32.lib"]), "Windows SDK um\\x64\\kernel32.lib")?;
-    require_file(nested(&sdk_lib, &["ucrt", "x64", "ucrt.lib"]), "Windows SDK ucrt\\x64\\ucrt.lib")?;
+    let sdk_ucrt_inc = child_named(&sdk_include, "ucrt");
+    let sdk_shared_inc = child_named(&sdk_include, "shared");
+    let sdk_um_inc = child_named(&sdk_include, "um");
+    let sdk_um_lib = nested(&sdk_lib, &["um", "x64"]);
+    let sdk_ucrt_lib = nested(&sdk_lib, &["ucrt", "x64"]);
+    require_file(sdk_ucrt_inc.as_deref().and_then(|dir| child_named(dir, "corecrt.h")), "Windows SDK ucrt\\corecrt.h")?;
+    require_file(sdk_um_inc.as_deref().and_then(|dir| child_named(dir, "windows.h")), "Windows SDK um\\windows.h")?;
+    require_file(sdk_shared_inc.as_deref().and_then(|dir| child_named(dir, "winapifamily.h")), "Windows SDK shared\\winapifamily.h")?;
+    require_file(sdk_um_lib.as_deref().and_then(|dir| child_named(dir, "kernel32.lib")), "Windows SDK um\\x64\\kernel32.lib")?;
+    require_file(sdk_ucrt_lib.as_deref().and_then(|dir| child_named(dir, "ucrt.lib")), "Windows SDK ucrt\\x64\\ucrt.lib")?;
 
     let mut include = Vec::new();
-    push_dir(&mut include, child_named(&tool, "include"));
-    for name in ["ucrt", "shared", "um", "winrt", "cppwinrt"] {
+    push_dir(&mut include, vc_include);
+    push_dir(&mut include, sdk_ucrt_inc);
+    push_dir(&mut include, sdk_shared_inc);
+    push_dir(&mut include, sdk_um_inc);
+    for name in ["winrt", "cppwinrt"] {
         push_dir(&mut include, child_named(&sdk_include, name));
     }
     let mut libs = Vec::new();
-    push_dir(&mut libs, nested(&tool, &["lib", "x64"]));
-    push_dir(&mut libs, nested(&sdk_lib, &["ucrt", "x64"]));
-    push_dir(&mut libs, nested(&sdk_lib, &["um", "x64"]));
+    push_dir(&mut libs, vc_lib_x64);
+    push_dir(&mut libs, sdk_ucrt_lib);
+    push_dir(&mut libs, sdk_um_lib);
     let cl_dir = cl.parent().context("cl.exe has no directory")?;
     Ok(vec![
         ("Path".to_owned(), win_path(cl_dir)),
@@ -383,13 +485,10 @@ fn one_package<'a>(packages: &'a [ManifestPackage], index: &HashMap<String, Vec<
 }
 
 fn sdk_dependency(component: &ManifestPackage) -> Result<String> {
-    let Some(map) = component.dependencies.as_object() else {
+    let Some(ids) = component.dependencies.0.as_ref() else {
         bail!("Windows SDK component {} has no dependencies", component.id);
     };
-    let mut ids: Vec<&String> = map.keys().filter(|id| {
-        let id = id.to_ascii_lowercase();
-        id.starts_with("win10sdk") || id.starts_with("win11sdk")
-    }).collect();
+    let mut ids: Vec<&String> = ids.iter().collect();
     ids.sort();
     ids.pop().cloned().with_context(|| format!("Windows SDK component {} does not name a WinSDK package", component.id))
 }
@@ -592,6 +691,10 @@ fn safe_join(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 fn child_named(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if direct.exists() {
+        return Some(direct);
+    }
     fs::read_dir(dir).ok()?.flatten().find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name)).map(|entry| entry.path())
 }
 
@@ -815,6 +918,36 @@ mod tests {
         fs::remove_file(tool.join("lib/x64/msvcrt.lib")).unwrap();
         assert!(!is_ready(&root));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cab_reader_skips_unwanted_files_in_multifile_folder() {
+        let mut builder = cab::CabinetBuilder::new();
+        {
+            let folder = builder.add_folder(cab::CompressionType::MsZip);
+            folder.add_file("skip_me.bin");
+            folder.add_file("keep_me.h");
+            folder.add_file("skip_too.bin");
+            folder.add_file("also_keep.lib");
+        }
+        let mut buf = Cursor::new(Vec::new());
+        let mut writer = builder.build(&mut buf).unwrap();
+        let payloads: [&[u8]; 4] = [b"ignored payload 1", b"#pragma once\n", b"ignored payload 2", b"LIBDATA"];
+        for payload in payloads {
+            let mut f = writer.next_file().unwrap().unwrap();
+            f.write_all(payload).unwrap();
+        }
+        assert!(writer.next_file().unwrap().is_none());
+        writer.finish().unwrap();
+
+        buf.set_position(0);
+        let mut cab = cab::Cabinet::new(buf).unwrap();
+        let mut out = Vec::new();
+        io::Read::read_to_end(&mut cab.read_file("keep_me.h").unwrap(), &mut out).unwrap();
+        assert_eq!(out, b"#pragma once\n");
+        out.clear();
+        io::Read::read_to_end(&mut cab.read_file("also_keep.lib").unwrap(), &mut out).unwrap();
+        assert_eq!(out, b"LIBDATA");
     }
 
     #[test]

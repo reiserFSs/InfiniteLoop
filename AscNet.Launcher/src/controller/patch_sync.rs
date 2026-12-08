@@ -11,7 +11,7 @@ use std::{
     cell::RefCell,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Condvar, Mutex,
     },
     time::Instant,
 };
@@ -32,15 +32,18 @@ enum PatchSyncPhase {
 /// Controller state while the worker is in its patch-file step.
 pub(super) struct PatchSync {
     pub(super) cancel: Arc<AtomicBool>,
+    pub(super) wake: Arc<(Mutex<bool>, Condvar)>,
     phase: PatchSyncPhase,
 }
 
-/// Clears the check-watchdog flag on drop so the watchdog thread exits even on early return or panic.
-struct WatchdogGuard(Arc<AtomicBool>);
+/// Marks the check finished and wakes the watchdog condvar on drop so the watchdog exits immediately even on early return or panic.
+struct WatchdogGuard(Arc<(Mutex<bool>, Condvar)>);
 
 impl Drop for WatchdogGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        let (lock, cvar) = &*self.0;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cvar.notify_all();
     }
 }
 
@@ -53,17 +56,21 @@ pub(super) enum PatchSyncEvent {
 }
 
 impl Controller {
-    /// Call right after `begin(Busy::Setup | Busy::Play)`; the returned flag goes to the worker.
-    pub(super) fn begin_patch_sync(&mut self) -> Arc<AtomicBool> {
+    /// Call right after `begin(Busy::Setup | Busy::Play)`; the returned cancel flag and wake signal go to the worker.
+    pub(super) fn begin_patch_sync(&mut self) -> (Arc<AtomicBool>, Arc<(Mutex<bool>, Condvar)>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        self.patch_sync = Some(PatchSync { cancel: cancel.clone(), phase: PatchSyncPhase::Checking });
-        cancel
+        let wake = Arc::new((Mutex::new(false), Condvar::new()));
+        self.patch_sync = Some(PatchSync { cancel: cancel.clone(), wake: wake.clone(), phase: PatchSyncPhase::Checking });
+        (cancel, wake)
     }
 
     /// Home's Cancel link: stops the download after the current file. Downloaded files are kept (the next run resumes).
     pub fn cancel_patch_sync(&mut self) {
         if let Some(sync) = &self.patch_sync {
             sync.cancel.store(true, Ordering::SeqCst);
+            let (lock, cvar) = &*sync.wake;
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            cvar.notify_all();
         }
     }
 
@@ -98,7 +105,7 @@ impl Controller {
 
 /// The step itself, never failing its caller: `check` says how many bytes are missing (`None` = current, nothing to
 /// do), `update` downloads them. Every failure, cancel included, becomes the "patch files out of date" notice.
-pub(super) fn run(events: &Sender<Event>, check: impl FnOnce() -> Result<Option<u64>>, update: impl FnOnce(&mut dyn FnMut(Progress)) -> Result<usize>) {
+pub(super) fn run(events: &EventTx, check: impl FnOnce() -> Result<Option<u64>>, update: impl FnOnce(&mut dyn FnMut(Progress)) -> Result<usize>) {
     let send = |event| {
         let _ = events.send(Event::PatchSync(event));
     };
@@ -126,26 +133,25 @@ pub(super) fn run(events: &Sender<Event>, check: impl FnOnce() -> Result<Option<
 
 /// Real wiring for `game`: its region's pin, checked and updated with the download engine. `cancel` is the player's
 /// flag (Home's Cancel link); it also ends the check early.
-pub(super) fn sync_game(game: &Path, fallback: Region, cancel: Arc<AtomicBool>, events: &Sender<Event>) {
+pub(super) fn sync_game(game: &Path, fallback: Region, cancel: Arc<AtomicBool>, wake: Arc<(Mutex<bool>, Condvar)>, events: &EventTx) {
     let pending = RefCell::new(None);
     // The engine polls one flag. The check gets its own, raised by the player's cancel or by the time budget, so a
     // stalled connection cannot hold Set up / Play; the update then runs on the player's flag alone.
     let check_cancel = Arc::new(AtomicBool::new(false));
-    let checking = Arc::new(AtomicBool::new(true));
     {
-        let (checking, check_cancel, cancel) = (checking.clone(), check_cancel.clone(), cancel.clone());
+        let (wake, check_cancel, cancel) = (wake.clone(), check_cancel.clone(), cancel.clone());
         thread::spawn(move || {
-            let start = Instant::now();
-            while checking.load(Ordering::SeqCst) {
-                if cancel.load(Ordering::SeqCst) || start.elapsed() >= CHECK_BUDGET {
-                    check_cancel.store(true, Ordering::SeqCst);
-                    break;
-                }
-                thread::sleep(Duration::from_millis(100));
+            let (lock, cvar) = &*wake;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (done, _) = cvar
+                .wait_timeout_while(guard, CHECK_BUDGET, |done| !*done && !cancel.load(Ordering::SeqCst))
+                .unwrap_or_else(|e| e.into_inner());
+            if !*done {
+                check_cancel.store(true, Ordering::SeqCst);
             }
         });
     }
-    let guard = WatchdogGuard(checking);
+    let guard = WatchdogGuard(wake);
     run(
         events,
         || {
@@ -193,6 +199,7 @@ mod tests {
     #[test]
     fn an_up_to_date_install_does_no_download_and_shows_no_notice() {
         let (tx, rx) = mpsc::channel();
+        let tx = EventTx::new(tx);
         let updated = Cell::new(false);
         run(&tx, || Ok(None), |_| {
             updated.set(true);
@@ -205,6 +212,7 @@ mod tests {
     #[test]
     fn an_outdated_install_downloads_the_delta_before_the_caller_goes_on() {
         let (tx, rx) = mpsc::channel();
+        let tx = EventTx::new(tx);
         run(&tx, || Ok(Some(3 * 1024 * 1024 * 1024 / 2)), |emit| {
             emit(progress());
             Ok(12)
@@ -216,15 +224,18 @@ mod tests {
     fn cancel_failure_and_offline_end_in_one_notice_and_never_stop_the_caller() {
         let cancelled = || -> Result<usize> { Err(anyhow::Error::new(download::Cancelled)) };
         let (tx, rx) = mpsc::channel();
+        let tx = EventTx::new(tx);
         run(&tx, || Ok(Some(1 << 20)), |_| cancelled());
         assert_eq!(drain(&rx), ["updating 1 MB", "ended", "outdated"]);
 
         let (tx, rx) = mpsc::channel();
+        let tx = EventTx::new(tx);
         run(&tx, || Ok(Some(1 << 20)), |_| anyhow::bail!("hash mismatch"));
         assert_eq!(drain(&rx), ["updating 1 MB", "ended", "outdated"]);
 
         // Offline: the check itself fails; nothing is downloaded.
         let (tx, rx) = mpsc::channel();
+        let tx = EventTx::new(tx);
         let updated = Cell::new(false);
         run(&tx, || anyhow::bail!("downloading the document index: connection refused"), |_| {
             updated.set(true);
@@ -237,6 +248,7 @@ mod tests {
     #[test]
     fn progress_is_throttled_to_a_few_events_a_second() {
         let (tx, rx) = mpsc::channel();
+        let tx = EventTx::new(tx);
         run(&tx, || Ok(Some(10)), |emit| {
             for _ in 0..1000 {
                 emit(progress());
@@ -249,20 +261,20 @@ mod tests {
 
     #[test]
     fn watchdog_guard_clears_flag_on_drop_and_unwind() {
-        let flag = Arc::new(AtomicBool::new(true));
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
         {
-            let _guard = WatchdogGuard(flag.clone());
-            assert!(flag.load(Ordering::SeqCst));
+            let _guard = WatchdogGuard(state.clone());
+            assert!(!*state.0.lock().unwrap());
         }
-        assert!(!flag.load(Ordering::SeqCst));
+        assert!(*state.0.lock().unwrap());
 
-        let flag = Arc::new(AtomicBool::new(true));
-        let f = flag.clone();
+        let state = Arc::new((Mutex::new(false), Condvar::new()));
+        let s = state.clone();
         let res = std::panic::catch_unwind(move || {
-            let _guard = WatchdogGuard(f);
+            let _guard = WatchdogGuard(s);
             panic!("simulated unwind");
         });
         assert!(res.is_err());
-        assert!(!flag.load(Ordering::SeqCst));
+        assert!(*state.0.lock().unwrap());
     }
 }

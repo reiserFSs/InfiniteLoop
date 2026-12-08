@@ -21,6 +21,14 @@ internal static class TeamRecommendProgress
         TableReaderV2.Parse<TeamRecommendProgressWeightTable>()
             .ToDictionary(row => row.Key, row => row.Weight));
 
+    internal static bool MeetsFinishThreshold(Session session, int characterId, TeamRecommendTargetState target)
+    {
+        double? progress = Calculate(session, characterId, target);
+        double threshold = TableReaderV2.Parse<TeamRecommendConfigTable>()
+            .Single(row => row.Key == "TargetFinishPercentage").Values[0];
+        return progress * 100 >= threshold;
+    }
+
     internal static double? Calculate(Session session, int characterId, TeamRecommendTargetState target)
     {
         if (target.BaseCharacterId > 0 && (target.TeamCfgId > 0 || target.BaseFormationId > 0))

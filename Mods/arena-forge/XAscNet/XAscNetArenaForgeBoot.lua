@@ -318,6 +318,268 @@ local function installAiDesyncHook()
     return true
 end
 
+local ARENA_FORGE_MARK_INFO = {
+    MaxPoint = 0,
+    ShowEnemyHp = true,
+    ShowMyHp = true,
+    ShowGroup = true,
+}
+
+local function isArenaForgeSettlement(uiSelf)
+    return uiSelf and uiSelf._WinData and uiSelf._WinData._AscNetArenaForge == true
+end
+
+local function installArenaSettlementHook()
+    local okReq, cls = pcall(require, "XUi/XUiArenaNew/XUiArenaResult/XUiArenaSettlement")
+    if not (okReq and type(cls) == "table") then
+        return false
+    end
+    local orig = cls._AscNetArenaForgeOrig
+    if not orig then
+        orig = {
+            Refresh = cls._Refresh,
+            AnimCb = cls._OnAnimationPlayScheduleCb,
+            ReFight = cls.OnBtnReFightClick,
+            Exit = cls.OnBtnExitFightClick,
+        }
+        cls._AscNetArenaForgeOrig = orig
+    end
+    cls._AscNetArenaForgeHooked = true
+
+    local origRefresh = orig.Refresh
+    local origAnimCb = orig.AnimCb
+    local origReFight = orig.ReFight
+    local origExit = orig.Exit
+
+    cls._Refresh = function(self)
+        if not isArenaForgeSettlement(self) then
+            return origRefresh(self)
+        end
+        local data = self._ResultData
+        if not data then
+            return
+        end
+        if self.TxtTitle and not XTool.UObjIsNil(self.TxtTitle) then
+            local clearText = self._WinData._AscNetClearText or "CLEAR"
+            self.TxtTitle.text = string.format("Arena Forge  •  %s", clearText)
+        end
+        self:_InitDefaultValues()
+        if self.BtnReFight then self.BtnReFight.gameObject:SetActiveEx(true) end
+        if self.PanelNewRecord then self.PanelNewRecord.gameObject:SetActiveEx(false) end
+        if self.PanelBossLoseHp then self.PanelBossLoseHp.gameObject:SetActiveEx(ARENA_FORGE_MARK_INFO.ShowEnemyHp) end
+        if self.PanelSurplusHp then self.PanelSurplusHp.gameObject:SetActiveEx(ARENA_FORGE_MARK_INFO.ShowMyHp) end
+        if self.PanelGroupCount then self.PanelGroupCount.gameObject:SetActiveEx(ARENA_FORGE_MARK_INFO.ShowGroup) end
+        self:_UpdateHighScoreDisplay(data, ARENA_FORGE_MARK_INFO, true)
+        self:_RefreshCharacterList()
+        self:_StartAnimationDelay()
+        self:_ClearAnimationPlayTimer()
+        XScheduleManagerPro.ScheduleOnce(cls._OnAnimationPlayScheduleCb, self, 3 * XScheduleManagerPro.SECOND)
+    end
+
+    cls._OnAnimationPlayScheduleCb = function(self)
+        if not isArenaForgeSettlement(self) then
+            return origAnimCb(self)
+        end
+        if XTool.UObjIsNil(self.Transform) or not self._ResultData then
+            return
+        end
+        self._AudioInfo = XLuaAudioManager.PlayAudioByType(
+            XLuaAudioManager.SoundType.SFX,
+            XLuaAudioManager.UiBasicsMusic.UiSettle_Win_Number
+        )
+        self:_PlayScoreAnimation(self._ResultData, ARENA_FORGE_MARK_INFO)
+    end
+
+    cls.OnBtnReFightClick = function(self)
+        if not isArenaForgeSettlement(self) then
+            return origReFight(self)
+        end
+        if self._IsInAnimationDelay then
+            return
+        end
+        self:_StopAudio()
+        local stageId = self._WinData.StageId or (self._WinData.SettleData and self._WinData.SettleData.StageId)
+        -- Suppress the CallShowReward that ExitForClient triggers when tearing down the finished fight.
+        state.arenaSettlementShown = true
+        self:Hide()
+        if CS.XFight and CS.XFight.Instance then
+            pcall(CS.XFight.ExitForClient, true)
+        end
+        if stageId and stageId > 0 then
+            local team = nil
+            pcall(function()
+                local rootId = XMVCA.XReform and XMVCA.XReform:GetRootStageId(stageId) or stageId
+                team = XDataCenter.Reform2ndManager and XDataCenter.Reform2ndManager.GetTeam(rootId) or nil
+            end)
+            XLuaUiManager.PopThenOpen("UiBattleRoleRoom", stageId, team)
+        else
+            self:Close()
+        end
+    end
+
+    cls.OnBtnExitFightClick = function(self)
+        if not isArenaForgeSettlement(self) then
+            return origExit(self)
+        end
+        if self._IsInAnimationDelay then
+            return
+        end
+        self:_StopAudio()
+        if CS.XFight and CS.XFight.Instance then
+            pcall(CS.XFight.ExitForClient, true)
+        end
+        self:Close()
+        if XTipManager and XTipManager.Execute then
+            XTipManager.Execute()
+        end
+    end
+
+    return true
+end
+
+local function openArenaForgeSettlement(winData)
+    if not winData then
+        return false
+    end
+    state.arenaSettlementShown = true
+    state.arenaPendingWinData = nil
+    state.arenaPendingSince = nil
+    state.arenaBehaviorExitFired = false
+    state.arenaFallbackExitAt = nil
+    pcall(installArenaSettlementHook)
+    local mvca = rawget(_G, "XMVCA")
+    if mvca and mvca.XFuben and mvca.XFuben.SetMouseVisible then
+        pcall(mvca.XFuben.SetMouseVisible, mvca.XFuben)
+    end
+    XLuaUiManager.Open("UiArenaSettlement", winData)
+    return true
+end
+
+local function installAutoExitAndSettleHooks()
+    local mvca = rawget(_G, "XMVCA")
+    local fuben = mvca and mvca.XFuben
+    if not fuben then
+        return false
+    end
+
+    -- 1. Keep the 3D fight scene alive on the character's win pose (like War Zone) for armed Arena Forge stages.
+    if type(fuben.CallCustomFunc) == "function" and fuben.CallCustomFunc ~= state.wrappedCallCustomFunc then
+        local origCustom = fuben.CallCustomFunc
+        state.origCallCustomFunc = origCustom
+        state.wrappedCallCustomFunc = function(self, fubenType, funcKey, ...)
+            if funcKey == "CheckAutoExitFight" then
+                local stageId = select(1, ...)
+                local armed = getArmedInfo()
+                if armed and (not armed.stageId or stageId == armed.stageId) then
+                    return true, false
+                end
+            end
+            return origCustom(self, fubenType, funcKey, ...)
+        end
+        fuben.CallCustomFunc = state.wrappedCallCustomFunc
+    end
+
+    -- 2. Capture FightSettleResponse via XFubenModel (survives login/relog unlike XEventManager).
+    local model = fuben._Model
+    if model and type(model.SetFubenSettleResult) == "function" and model.SetFubenSettleResult ~= state.wrappedSetSettleResult then
+        local origSet = model.SetFubenSettleResult
+        state.origSetSettleResult = origSet
+        state.wrappedSetSettleResult = function(self, res)
+            origSet(self, res)
+            local armed = getArmedInfo()
+            local settleData = res and res.Settle
+            if not (armed and settleData and (not armed.stageId or settleData.StageId == armed.stageId)) then
+                return
+            end
+            if not (settleData.IsWin and settleData.ArenaResult) then
+                -- Loss / force-exit while AutoExitFight=false: exit 3D scene so normal lose flow runs.
+                if CS.XFight and CS.XFight.Instance then
+                    if state.arenaBehaviorExitFired then
+                        state.arenaBehaviorExitFired = false
+                        pcall(CS.XFight.ExitForClient, true)
+                    else
+                        state.arenaFallbackExitAt = U.Time.realtimeSinceStartup + 1.5
+                    end
+                end
+                return
+            end
+            local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
+                and string.format("%.2fs", state.lastFightFrames / 20.0)
+                or string.format("%ds", tonumber(settleData.ArenaResult.FightTime) or 0)
+            local okWin, winData = pcall(function()
+                local beginData = fuben.GetFightBeginData and fuben:GetFightBeginData() or {}
+                if fuben.GetChallengeWinData then
+                    return fuben:GetChallengeWinData(beginData, settleData)
+                end
+                return { SettleData = settleData, StageId = settleData.StageId }
+            end)
+            if not (okWin and type(winData) == "table") then
+                winData = { SettleData = settleData, StageId = settleData.StageId }
+            end
+            winData._AscNetArenaForge = true
+            winData._AscNetClearText = clearText
+            if state.arenaBehaviorExitFired then
+                openArenaForgeSettlement(winData)
+            else
+                state.arenaPendingWinData = winData
+                state.arenaPendingSince = U.Time.realtimeSinceStartup
+            end
+        end
+        model.SetFubenSettleResult = state.wrappedSetSettleResult
+    end
+
+    -- 3. Open UiArenaSettlement when the win pose finishes (EVENT_BEHAVIOR_DO_EXIT_FIGHT) over the live 3D frame.
+    local csEv = rawget(_G, "CsXGameEventManager") and CsXGameEventManager.Instance
+    local csEvId = CS.XEventId and CS.XEventId.EVENT_BEHAVIOR_DO_EXIT_FIGHT
+    if csEv and csEvId and not state.behaviorExitHandler then
+        state.behaviorExitHandler = function(_, args)
+            local stageId = (args and args.Length and args.Length > 0) and args[0] or nil
+            local armed = getArmedInfo()
+            if not (armed and stageId and (not armed.stageId or stageId == armed.stageId)) then
+                return
+            end
+            if state.arenaPendingWinData then
+                openArenaForgeSettlement(state.arenaPendingWinData)
+            else
+                state.arenaBehaviorExitFired = true
+            end
+        end
+        csEv:RegisterEvent(csEvId, state.behaviorExitHandler)
+    end
+
+    -- 4. Suppress duplicate CallShowReward when ExitForClient tears down after UiArenaSettlement; fallback if needed.
+    -- Use indirect impl so hot-reloading updates the active wrapper without re-wrapping.
+    if type(fuben.CallShowReward) == "function" then
+        state.callShowRewardImpl = function(self, winData, playEndStory)
+            local armed = getArmedInfo()
+            local settleData = winData and winData.SettleData
+            if armed and settleData and settleData.ArenaResult
+                and (not armed.stageId or winData.StageId == armed.stageId) then
+                if state.arenaSettlementShown then
+                    state.arenaSettlementShown = false
+                    return
+                end
+                local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
+                    and string.format("%.2fs", state.lastFightFrames / 20.0)
+                    or string.format("%ds", tonumber(settleData.ArenaResult.FightTime) or 0)
+                winData._AscNetArenaForge = true
+                winData._AscNetClearText = clearText
+                openArenaForgeSettlement(winData)
+                return
+            end
+            return state.origCallShowReward(self, winData, playEndStory)
+        end
+        if fuben.CallShowReward ~= state.wrappedCallShowReward then
+            state.origCallShowReward = fuben.CallShowReward
+            state.wrappedCallShowReward = function(self, winData, playEndStory)
+                return state.callShowRewardImpl(self, winData, playEndStory)
+            end
+            fuben.CallShowReward = state.wrappedCallShowReward
+        end
+    end
+    return true
+end
+
 local function skinSettleWin(armed, clearText)
     local ui = XLuaUiManager and XLuaUiManager.FindTopUi and XLuaUiManager.FindTopUi("UiReformCombatSettleWin")
     local luaUi = ui and ui.UiProxy and ui.UiProxy.UiLuaTable
@@ -373,6 +635,13 @@ local function poll()
     if dlg and dlg.GetNpcBaseAttrib and not isSameDelegate(dlg.GetNpcBaseAttrib, state.boxedGetNpcBaseAttrib) then
         pcall(installAiDesyncHook)
     end
+    local mvca = rawget(_G, "XMVCA")
+    local fuben = mvca and mvca.XFuben
+    if fuben and (fuben.CallShowReward ~= state.wrappedCallShowReward
+        or fuben.CallCustomFunc ~= state.wrappedCallCustomFunc
+        or (fuben._Model and fuben._Model.SetFubenSettleResult ~= state.wrappedSetSettleResult)) then
+        pcall(installAutoExitAndSettleHooks)
+    end
     -- Track active Arena Forge fight frame count & skin UiReformCombatSettleWin directly when it opens
     -- (XFuben captures XReform2ndManager.ShowReward at boot, so direct UI detection is immune to hook order).
     local forgeState = rawget(_G, "XAscNetArenaForgeState")
@@ -380,9 +649,37 @@ local function poll()
     if armed and armed.active then
         local fight = CS.XFight and CS.XFight.Instance or nil
         if fight and fight.FightData and (not armed.stageId or fight.FightData.StageId == armed.stageId) then
+            if state.activeFight ~= fight then
+                state.activeFight = fight
+                state.arenaPendingWinData = nil
+                state.arenaPendingSince = nil
+                state.arenaBehaviorExitFired = false
+                state.arenaSettlementShown = false
+                state.arenaFallbackExitAt = nil
+            end
             local okF, frame = pcall(function() return fight.Frame end)
-            if okF and tonumber(frame) and tonumber(frame) > 0 then
-                state.lastFightFrames = tonumber(frame)
+            local frameNum = okF and tonumber(frame) or 0
+            if frameNum > 0 then
+                state.lastFightFrames = frameNum
+            end
+            if armed.bgmCueId and state.bgmAppliedFight ~= fight and frameNum >= 5 then
+                state.bgmAppliedFight = fight
+                local audio = rawget(_G, "XLuaAudioManager")
+                if audio and audio.PlayAudioByType and audio.SoundType then
+                    pcall(audio.PlayAudioByType, audio.SoundType.Music, armed.bgmCueId)
+                end
+            end
+        end
+        -- Safety fallback: if EVENT_BEHAVIOR_DO_EXIT_FIGHT doesn't fire on a multi-boss / non-standard stage,
+        -- open UiArenaSettlement (or exit on loss) after the 1.5s win-pose beat so the player is never stuck.
+        local nowRt = U.Time.realtimeSinceStartup
+        if state.arenaPendingWinData and not state.arenaSettlementShown
+            and state.arenaPendingSince and (nowRt - state.arenaPendingSince) >= 1.5 then
+            pcall(openArenaForgeSettlement, state.arenaPendingWinData)
+        elseif state.arenaFallbackExitAt and nowRt >= state.arenaFallbackExitAt then
+            state.arenaFallbackExitAt = nil
+            if CS.XFight and CS.XFight.Instance then
+                pcall(CS.XFight.ExitForClient, true)
             end
         end
         local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
@@ -408,6 +705,9 @@ local function install()
     if not okCard then XLog.Error("Arena Forge: Regular Challenge hook failed: " .. tostring(errCard)) end
     local okDesync, errDesync = pcall(installAiDesyncHook)
     if not okDesync then XLog.Error("Arena Forge: AI Desync hook failed: " .. tostring(errDesync)) end
+    local okSettle, errSettle = pcall(installAutoExitAndSettleHooks)
+    if not okSettle then XLog.Error("Arena Forge: settle hooks failed: " .. tostring(errSettle)) end
+    pcall(installArenaSettlementHook)
 
     local ok, err = pcall(XAscNetSubMenu.Add, {
         key = "ascnet-arena-forge",

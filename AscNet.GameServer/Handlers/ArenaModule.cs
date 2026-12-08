@@ -443,9 +443,14 @@ namespace AscNet.GameServer.Handlers
                 return false;
             ChallengeAreaTable reference = Challenges.Value.Single(row => row.ChallengeId == ArenaStageDataset.LevelReferenceChallengeId(
                 request.SelectAreaId, request.StageId, area.MarkId, area.Desc));
-            // AscNet policy (no retail tier->level source exists): NPC levels are the captured ones scaled by ChallengeArea.AvgScore(current)/AvgScore(captured challenge),
-            // then by the player's /warzone fluctuation (FluctuationFactor; 1 while unset).
-            ArenaStageDataset.ScaleLevels(response.FightData, (double)challenge.AvgScore / reference.AvgScore * FluctuationFactor(state));
+            // AscNet policy (no retail tier->level source exists): NPC levels are the captured ones scaled by ChallengeArea
+            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), then by /warzone fluctuation (1 while unset).
+            double currentWaveSum = challenge.MinWaveRate + challenge.MaxWaveRate;
+            double referenceWaveSum = reference.MinWaveRate + reference.MaxWaveRate;
+            double tierScale = currentWaveSum > 0 && referenceWaveSum > 0
+                ? currentWaveSum / referenceWaveSum
+                : (double)challenge.AvgScore / reference.AvgScore;
+            ArenaStageDataset.ScaleLevels(response.FightData, tierScale * FluctuationFactor(state));
             int distributionType = area.DistributeTypes[zoneIndex];
             int distributionMaximum = state.ArenaDistributeMaxPoints.GetValueOrDefault(distributionType);
             Dictionary<string, object?> stageParams = response.FightData.StageParams as Dictionary<string, object?>

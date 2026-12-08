@@ -124,14 +124,12 @@ export component ProgressLine inherits Rectangle {
     height: 2px;
     background: #ffffff26;
     clip: true;
-    Rectangle {
-        visible: root.value >= 0;
+    if root.value >= 0 : Rectangle {
         width: parent.width * Math.min(root.value, 1);
         height: parent.height;
         background: #eef0f3;
     }
-    Rectangle {
-        visible: root.value < 0;
+    if root.value < 0 : Rectangle {
         width: parent.width * 0.28;
         height: parent.height;
         background: #eef0f3;

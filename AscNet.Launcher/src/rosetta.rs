@@ -7,13 +7,15 @@
 //! API: [`apply`] patches a game folder (idempotent; writes nothing unless exactly one site matches and the patched
 //! hash is accepted by `supported-client.json`); [`restore`] puts the recorded originals back. Originals are backed up
 //! under `<game>/.ascnet-rosetta/` with their hashes recorded in `state.json`.
-use crate::package::Manifest;
+use crate::package::{sha256_file, Manifest};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 const STATE_DIR: &str = ".ascnet-rosetta";
@@ -61,6 +63,23 @@ fn sha(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
+fn sha_with_nops(data: &[u8], range: &Range<usize>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(&data[..range.start]);
+    let nops = [0x90u8; 4];
+    hasher.update(&nops[..range.len()]);
+    hasher.update(&data[range.end..]);
+    format!("{:x}", hasher.finalize())
+}
+
+fn bundled_manifest() -> Result<&'static Manifest> {
+    static MANIFEST: OnceLock<std::result::Result<Manifest, String>> = OnceLock::new();
+    match MANIFEST.get_or_init(|| Manifest::bundled().map_err(|e| format!("{e:#}"))) {
+        Ok(manifest) => Ok(manifest),
+        Err(msg) => bail!("{msg}"),
+    }
+}
+
 /// Raw file range of section `name`.
 fn section_range(data: &[u8], name: &[u8]) -> Result<(usize, usize)> {
     let u16_at = |o: usize| -> Result<usize> {
@@ -90,82 +109,151 @@ fn section_range(data: &[u8], name: &[u8]) -> Result<(usize, usize)> {
 fn register_nops(data: &[u8]) -> Vec<(usize, usize)> {
     let rex = |b: u8| (0x40..=0x4f).contains(&b);
     let mut hits = Vec::new();
-    let mut i = 0;
-    while i < data.len() {
-        let start = i;
-        let at = if rex(data[i]) { i + 1 } else { i };
-        let len = at + 3 - start;
-        let nop = data.get(at..at + 3).is_some_and(|b| b[0] == 0x0f && b[1] == 0x1f && (0xc0..=0xc7).contains(&b[2]));
-        let load = |j: usize| match data.get(j) {
-            Some(&b) if rex(b) => data.get(j + 1) == Some(&0x8b),
-            Some(&b) => b == 0x8b,
-            None => false,
+    let mut floor = 0;
+    let mut scan = 0;
+    while scan + 4 <= data.len() {
+        let Some(rel) = data[scan..data.len() - 3].iter().position(|&b| b == 0x0f) else {
+            break;
         };
-        if nop && load(at + 3) {
-            hits.push((start, len));
-            i += len;
-        } else {
-            i += 1;
+        let at = scan + rel;
+        if data[at + 1] == 0x1f && (0xc0..=0xc7).contains(&data[at + 2]) {
+            let load = match data.get(at + 3) {
+                Some(&b) if rex(b) => data.get(at + 4) == Some(&0x8b),
+                Some(&b) => b == 0x8b,
+                None => false,
+            };
+            if load {
+                let start = if at > floor && rex(data[at - 1]) { at - 1 } else { at };
+                let len = at + 3 - start;
+                hits.push((start, len));
+                floor = at + 3;
+                scan = floor;
+                continue;
+            }
         }
+        scan = at + 1;
     }
     hits
 }
 
+enum Plan {
+    Patch {
+        range: Range<usize>,
+        patched_hash: String,
+    },
+    Already,
+}
+
+fn plan_game_assembly(data: &[u8], original_hash: Option<&str>, manifest: &Manifest) -> Result<Plan> {
+    let (start, end) = section_range(data, SECTION)?;
+    let hits = register_nops(&data[start..end]);
+    match hits[..] {
+        [] => {
+            let hash = original_hash.map(str::to_owned).unwrap_or_else(|| sha(data));
+            ensure!(
+                KNOWN_PATCHED.contains(&hash.as_str()),
+                "{GAME_ASSEMBLY}: Rosetta NOP signature not found and the file is not a known patched build; nothing written"
+            );
+            Ok(Plan::Already)
+        }
+        [(offset, len)] => {
+            let range = start + offset..start + offset + len;
+            let patched_hash = sha_with_nops(data, &range);
+            ensure!(
+                manifest.accepts_original(GAME_ASSEMBLY, Some(&patched_hash)),
+                "{GAME_ASSEMBLY}: patched result {patched_hash} is not in supported-client.json; nothing written"
+            );
+            Ok(Plan::Patch { range, patched_hash })
+        }
+        _ => bail!("{GAME_ASSEMBLY}: Rosetta NOP signature matches {} times; nothing written", hits.len()),
+    }
+}
+
+struct PgrBaseSites {
+    stock: Vec<usize>,
+    patched: Vec<usize>,
+}
+
+fn pgr_base_sites(data: &[u8]) -> PgrBaseSites {
+    let len = PGR_BASE_HEAD.len() + 3 + PGR_BASE_TAIL.len();
+    let mut sites = PgrBaseSites { stock: Vec::new(), patched: Vec::new() };
+    if data.len() < len {
+        return sites;
+    }
+    let limit = data.len() - len;
+    let mut i = 0;
+    while i <= limit {
+        let Some(rel) = data[i..=limit].iter().position(|&b| b == PGR_BASE_HEAD[0]) else {
+            break;
+        };
+        i += rel;
+        if data[i..i + 10] == PGR_BASE_HEAD && data[i + 13..i + len] == PGR_BASE_TAIL {
+            let mid = &data[i + 10..i + 13];
+            if mid == NOP3 {
+                sites.stock.push(i + 10);
+            } else if mid == [0x90; 3] {
+                sites.patched.push(i + 10);
+            }
+        }
+        i += 1;
+    }
+    sites
+}
+
+fn plan_pgr_base(data: &[u8], original_hash: Option<&str>, manifest: &Manifest) -> Result<Plan> {
+    let build = manifest.pgr_base.as_ref().context("supported-client.json has no PGRBase metadata")?;
+    let sites = pgr_base_sites(data);
+    match sites.stock[..] {
+        [] => {
+            // Already patched (possibly with the startup stub on top, which only `install` can verify).
+            ensure!(
+                sites.patched.len() == 1,
+                "{PGR_BASE}: Rosetta NOP signature not found exactly once; nothing written"
+            );
+            Ok(Plan::Already)
+        }
+        [offset] => {
+            let hash = original_hash.map(str::to_owned).unwrap_or_else(|| sha(data));
+            ensure!(
+                build.originals.contains(&hash),
+                "{PGR_BASE}: not a supported stock build ({hash}); nothing written"
+            );
+            let range = offset..offset + 3;
+            let patched_hash = sha_with_nops(data, &range);
+            Ok(Plan::Patch { range, patched_hash })
+        }
+        _ => bail!("{PGR_BASE}: Rosetta NOP signature matches {} times; nothing written", sites.stock.len()),
+    }
+}
+
+#[cfg(test)]
 #[derive(Debug)]
 enum Patch {
     Patched(Vec<u8>),
     Already,
 }
 
+#[cfg(test)]
 fn patch_game_assembly(data: &[u8], manifest: &Manifest) -> Result<Patch> {
-    let (start, end) = section_range(data, SECTION)?;
-    let hits = register_nops(&data[start..end]);
-    match hits[..] {
-        [] if KNOWN_PATCHED.contains(&sha(data).as_str()) => Ok(Patch::Already),
-        [] => bail!("{GAME_ASSEMBLY}: Rosetta NOP signature not found and the file is not a known patched build; nothing written"),
-        [(offset, len)] => {
+    match plan_game_assembly(data, None, manifest)? {
+        Plan::Already => Ok(Patch::Already),
+        Plan::Patch { range, .. } => {
             let mut out = data.to_vec();
-            out[start + offset..start + offset + len].fill(0x90);
-            let hash = sha(&out);
-            ensure!(
-                manifest.accepts_original(GAME_ASSEMBLY, Some(&hash)),
-                "{GAME_ASSEMBLY}: patched result {hash} is not in supported-client.json; nothing written"
-            );
+            out[range].fill(0x90);
             Ok(Patch::Patched(out))
         }
-        _ => bail!("{GAME_ASSEMBLY}: Rosetta NOP signature matches {} times; nothing written", hits.len()),
     }
 }
 
-fn pgr_base_sites(data: &[u8], middle: [u8; 3]) -> Vec<usize> {
-    let len = PGR_BASE_HEAD.len() + 3 + PGR_BASE_TAIL.len();
-    data.windows(len)
-        .enumerate()
-        .filter(|(_, w)| w[..10] == PGR_BASE_HEAD && w[10..13] == middle && w[13..] == PGR_BASE_TAIL)
-        .map(|(i, _)| i + PGR_BASE_HEAD.len())
-        .collect()
-}
-
+#[cfg(test)]
 fn patch_pgr_base(data: &[u8], manifest: &Manifest) -> Result<Patch> {
-    let build = manifest.pgr_base.as_ref().context("supported-client.json has no PGRBase metadata")?;
-    let sites = pgr_base_sites(data, NOP3);
-    match sites[..] {
-        [] => {
-            // Already patched (possibly with the startup stub on top, which only `install` can verify).
-            ensure!(pgr_base_sites(data, [0x90; 3]).len() == 1, "{PGR_BASE}: Rosetta NOP signature not found exactly once; nothing written");
-            Ok(Patch::Already)
-        }
-        [offset] => {
-            ensure!(
-                build.originals.contains(&sha(data)),
-                "{PGR_BASE}: not a supported stock build ({}); nothing written",
-                sha(data)
-            );
+    match plan_pgr_base(data, None, manifest)? {
+        Plan::Already => Ok(Patch::Already),
+        Plan::Patch { range, .. } => {
             let mut out = data.to_vec();
-            out[offset..offset + 3].fill(0x90);
+            out[range].fill(0x90);
             Ok(Patch::Patched(out))
         }
-        _ => bail!("{PGR_BASE}: Rosetta NOP signature matches {} times; nothing written", sites.len()),
     }
 }
 
@@ -211,21 +299,29 @@ pub enum RosettaState {
 
 /// Read-only: what [`apply`] would do to `game`.
 pub fn inspect(game: &Path) -> RosettaState {
-    let manifest = match Manifest::bundled() {
+    let manifest = match bundled_manifest() {
         Ok(m) => m,
         Err(e) => return RosettaState::Unsupported(format!("{e:#}")),
     };
-    let jobs: [(&str, fn(&[u8], &Manifest) -> Result<Patch>); 2] = [(PGR_BASE, patch_pgr_base), (GAME_ASSEMBLY, patch_game_assembly)];
+    let inspect_one = |file: &str, plan_fn: fn(&[u8], Option<&str>, &Manifest) -> Result<Plan>| -> std::result::Result<bool, String> {
+        let data = fs::read(game.join(file)).map_err(|e| format!("{file}: {e}"))?;
+        match plan_fn(&data, None, manifest) {
+            Ok(Plan::Already) => Ok(false),
+            Ok(Plan::Patch { .. }) => Ok(true),
+            Err(e) => Err(format!("{e:#}")),
+        }
+    };
+    let (base_res, ga_res) = std::thread::scope(|s| {
+        let base = s.spawn(|| inspect_one(PGR_BASE, plan_pgr_base));
+        let ga = s.spawn(|| inspect_one(GAME_ASSEMBLY, plan_game_assembly));
+        (base.join().unwrap(), ga.join().unwrap())
+    });
     let mut needed = false;
-    for (file, patch) in jobs {
-        let data = match fs::read(game.join(file)) {
-            Ok(d) => d,
-            Err(e) => return RosettaState::Unsupported(format!("{file}: {e}")),
-        };
-        match patch(&data, &manifest) {
-            Ok(Patch::Already) => {}
-            Ok(Patch::Patched(_)) => needed = true,
-            Err(e) => return RosettaState::Unsupported(format!("{e:#}")),
+    for res in [base_res, ga_res] {
+        match res {
+            Ok(true) => needed = true,
+            Ok(false) => {}
+            Err(reason) => return RosettaState::Unsupported(reason),
         }
     }
     if needed { RosettaState::Needed } else { RosettaState::Patched }
@@ -233,20 +329,26 @@ pub fn inspect(game: &Path) -> RosettaState {
 
 /// Applies the Rosetta patches to `game` (a PGR folder). Both files are checked before either is written.
 pub fn apply(game: &Path) -> Result<Vec<Report>> {
-    let manifest = Manifest::bundled()?;
-    let jobs: [(&'static str, fn(&[u8], &Manifest) -> Result<Patch>); 2] =
-        [(PGR_BASE, patch_pgr_base), (GAME_ASSEMBLY, patch_game_assembly)];
+    let manifest = bundled_manifest()?;
     let mut state = read_state(game)?;
-    let mut plan = Vec::new();
-    for (file, patch) in jobs {
+    let prepare = |file: &'static str, plan_fn: fn(&[u8], Option<&str>, &Manifest) -> Result<Plan>| -> Result<(&'static str, String, Option<Vec<u8>>, Plan)> {
         let path = game.join(file);
         let data = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        plan.push((file, sha(&data), data.clone(), patch(&data, &manifest)?));
-    }
-    let mut reports = Vec::new();
-    for (file, original, data, patch) in plan {
-        reports.push(match patch {
-            Patch::Already => {
+        let original = sha(&data);
+        let plan = plan_fn(&data, Some(&original), manifest)?;
+        let keep = matches!(plan, Plan::Patch { .. }).then_some(data);
+        Ok((file, original, keep, plan))
+    };
+    let (base_res, ga_res) = std::thread::scope(|s| {
+        let base = s.spawn(|| prepare(PGR_BASE, plan_pgr_base));
+        let ga = s.spawn(|| prepare(GAME_ASSEMBLY, plan_game_assembly));
+        (base.join().unwrap(), ga.join().unwrap())
+    });
+    let plans = [base_res?, ga_res?];
+    let mut reports = Vec::with_capacity(2);
+    for (file, original, data, plan) in plans {
+        reports.push(match plan {
+            Plan::Already => {
                 let record = state.files.get(file);
                 Report {
                     file,
@@ -255,14 +357,15 @@ pub fn apply(game: &Path) -> Result<Vec<Report>> {
                     changed: false,
                 }
             }
-            Patch::Patched(out) => {
-                let patched = sha(&out);
+            Plan::Patch { range, patched_hash } => {
+                let mut data = data.expect("buffer kept for Patch plan");
                 // Backup and record first: an interrupted run is still restorable.
                 write_atomic(&game.join(STATE_DIR).join("backups").join(file), &data)?;
-                state.files.insert(file.into(), Record { original: original.clone(), patched: patched.clone() });
+                data[range].fill(0x90);
+                state.files.insert(file.into(), Record { original: original.clone(), patched: patched_hash.clone() });
                 write_atomic(&state_path(game), &serde_json::to_vec_pretty(&state)?)?;
-                write_atomic(&game.join(file), &out)?;
-                Report { file, original_sha256: Some(original), patched_sha256: patched, changed: true }
+                write_atomic(&game.join(file), &data)?;
+                Report { file, original_sha256: Some(original), patched_sha256: patched_hash, changed: true }
             }
         });
     }
@@ -275,13 +378,14 @@ pub fn restore(game: &Path) -> Result<()> {
     let state = read_state(game)?;
     for (file, record) in &state.files {
         let path = game.join(file);
-        let current = match fs::read(&path) {
-            Ok(data) => Some(sha(&data)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
+        let current = if path.try_exists()? {
+            Some(sha256_file(&path)?)
+        } else {
+            None
         };
         if current.as_deref() == Some(record.patched.as_str()) {
-            let backup = fs::read(game.join(STATE_DIR).join("backups").join(file))
+            let backup_path = game.join(STATE_DIR).join("backups").join(file);
+            let backup = fs::read(&backup_path)
                 .with_context(|| format!("reading Rosetta backup of {file}"))?;
             ensure!(sha(&backup) == record.original, "Rosetta backup of {file} does not match its recorded hash");
             write_atomic(&path, &backup)?;

@@ -29,6 +29,7 @@ namespace AscNet.GameServer.Commands
                 };
                 session.SendPush(notifyPlayerLevel);
                 session.ExpSanityCheck();
+                MentorModule.OnPlayerLevelChanged(session);
             }
             else if (playerLevels.Any(x => x.Level == level))
             {
@@ -51,6 +52,7 @@ namespace AscNet.GameServer.Commands
                 };
                 session.SendPush(notifyPlayerLevel);
                 session.ExpSanityCheck();
+                MentorModule.OnPlayerLevelChanged(session);
             }
             else
             {

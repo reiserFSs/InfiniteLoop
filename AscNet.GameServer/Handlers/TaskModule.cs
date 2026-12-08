@@ -3,6 +3,8 @@ using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.task;
+using AscNet.Table.V2.share.dormitory;
+using AscNet.Table.V2.share.dormitory.furniture;
 using AscNet.Table.V2.share.fuben.transfinite;
 using AscNet.Table.V2.share.reward;
 using AscNet.Table.V2.share.passport;
@@ -1186,6 +1188,7 @@ namespace AscNet.GameServer.Handlers
             AddLogin(Theatre5Module.BuildTasks(session));
             AddLogin(Theatre6Module.BuildTasks(session));
             AddMission(BuildSameColorTaskProgress(session));
+            AddMission(BuildMentorTaskProgress(session));
             AddSyncAsLogin(BigWorld.BigWorldTaskModule.BuildTasks(session));
 
             session.TaskSnapshotProgress = snapshot;
@@ -1368,7 +1371,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             ProcessStory(BuildStoryTaskProgress(session));
-            ProcessMission(BuildDormTaskProgress(session));
+            ProcessMission(BuildDormTaskProgress(session, includeDecorResets: !seedOnly));
             ProcessMission(BuildLifeTreeTaskProgress(session));
 
             CurrentTaskEntry[] currentEntries = CurrentTaskEntries.Value;
@@ -1425,6 +1428,7 @@ namespace AscNet.GameServer.Handlers
             ProcessSync(Theatre4Module.BuildTaskUpdates(new Theatre4Module.Mutation(session, newOperation: false)));
             ProcessSync(Theatre6Module.BuildTaskUpdates(new Theatre6Module.Mutation(session, newOperation: false)));
             ProcessMission(BuildSameColorTaskProgress(session));
+            ProcessMission(BuildMentorTaskProgress(session));
             ProcessSync(BigWorld.BigWorldTaskModule.BuildTasks(session));
 
             return changed;
@@ -1525,6 +1529,18 @@ namespace AscNet.GameServer.Handlers
                 if (lastSent is not null)
                     lastSent[(uint)taskId] = new Session.TaskSyncState(state, (uint)conditionId, count);
                 (changed ??= []).Add(ToSyncTask(new MissionTaskProgress(taskId, conditionId, count, state), recordTime));
+            }
+            if (lastSent is not null)
+            {
+                foreach (StoryTaskProgress task in BuildStoryTaskProgress(session, snapshotOnly: true))
+                {
+                    uint id = (uint)task.TaskId;
+                    var state = new Session.TaskSyncState(task.State, (uint)task.ConditionId, task.Value);
+                    if (lastSent.TryGetValue(id, out var previous) && previous.Equals(state))
+                        continue;
+                    lastSent[id] = state;
+                    (changed ??= []).Add(ToSyncTask(task));
+                }
             }
             if (changed is not null)
                 session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
@@ -1675,6 +1691,17 @@ namespace AscNet.GameServer.Handlers
                     SameColorGameModule.GetConditionProgress(player, conditionType, condition.Params),
                     0, int.MaxValue))
                 : 0;
+
+        private static List<MissionTaskProgress> BuildMentorTaskProgress(Session session)
+        {
+            List<MissionTaskProgress> progress = [];
+            foreach (TaskTable task in TableReaderV2.Parse<TaskTable>().Where(MentorModule.IsMentorTask))
+            {
+                (int condId, int value, int state) = MentorModule.EvaluateMentorTaskForPlayer(session.player, task.Id);
+                progress.Add(new MissionTaskProgress(task.Id, condId, value, state));
+            }
+            return progress;
+        }
 
         private static List<MissionTaskProgress> BuildSameColorTaskProgress(Session session)
         {
@@ -1983,7 +2010,23 @@ namespace AscNet.GameServer.Handlers
             }
             return result;
         }
-        private static List<MissionTaskProgress> BuildDormTaskProgress(Session session)
+        private static readonly Lazy<Dictionary<uint, int>> DormFurnitureSuits = new(() =>
+            TableReaderV2.Parse<FurnitureTable>().ToDictionary(row => (uint)row.Id, row => row.SuitId is int suitId ? suitId : 0));
+
+        private static readonly Lazy<Dictionary<int, Dictionary<uint, int>>> DormTemplateRequirements = new(() =>
+            TableReaderV2.Parse<DormTemplateTable>().ToDictionary(row => row.Id, row => row.FurnitureId
+                .Where(id => id > 0).GroupBy(id => (uint)id).ToDictionary(group => group.Key, group => group.Count())));
+
+        private static int CountPlacedDecor(Dictionary<uint, int>[] rooms, int templateId)
+        {
+            if (!DormTemplateRequirements.Value.TryGetValue(templateId, out var required))
+                return 0;
+
+            return rooms.Select(room => required.Sum(item => Math.Min(item.Value, room.GetValueOrDefault(item.Key))))
+                .DefaultIfEmpty().Max();
+        }
+
+        private static List<MissionTaskProgress> BuildDormTaskProgress(Session session, bool includeDecorResets = false)
         {
             TaskTable[] dormTasks = DormTasks.Value;
             if (dormTasks.Length == 0)
@@ -1991,6 +2034,13 @@ namespace AscNet.GameServer.Handlers
             HashSet<int> claimed = session.GetClaimedTaskIds();
             Dictionary<int, int> counters = session.player.MissionProgress.ConditionCounters;
             IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            PlayerDormState dorm = session.player.Dorm;
+            var unlocked = dorm.FurnitureUnlocks.Concat(dorm.Furniture.Select(furniture => furniture.ConfigId))
+                .Distinct().ToLookup(id => DormFurnitureSuits.Value.GetValueOrDefault(id));
+            var placed = dorm.Furniture.Where(furniture => furniture.DormitoryId > 0)
+                .GroupBy(furniture => furniture.DormitoryId)
+                .Select(room => room.GroupBy(furniture => furniture.ConfigId)
+                    .ToDictionary(group => group.Key, group => group.Count())).ToArray();
             DateTimeOffset now = DateTimeOffset.UtcNow;
             List<MissionTaskProgress> result = [];
             HashSet<int> completedIds = [];
@@ -2010,11 +2060,19 @@ namespace AscNet.GameServer.Handlers
                     continue;
                 }
                 int target = task.Result ?? 1;
-                int value = Math.Min(counters.GetValueOrDefault(task.Condition), target);
+                bool isDecorTask = condition?.Type is 29011 or 29020;
+                int value = condition is { Params.Count: >= 2 } ? condition.Type switch
+                {
+                    29011 => unlocked[condition.Params[1]].Count(),
+                    29020 => CountPlacedDecor(placed, condition.Params[1]),
+                    _ => counters.GetValueOrDefault(task.Condition)
+                } : counters.GetValueOrDefault(task.Condition);
+                value = Math.Min(value, target);
                 int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
                 if (isClaimed || value >= target)
                     completedIds.Add(task.Id);
-                if (state != TaskStateActive || value > 0)
+                if (state != TaskStateActive || value > 0
+                    || includeDecorResets && isDecorTask && session.LastSentTasks?.ContainsKey((uint)task.Id) == true)
                     result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
             }
             for (int i = 0; i < compositeParents.Count; i++)
@@ -2526,11 +2584,11 @@ namespace AscNet.GameServer.Handlers
             });
         }
 
-        internal static void RecordTableDrivenProgress(Session session, IEnumerable<(int ConditionType, int? Parameter, int Amount)> increments, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null)
+        internal static void RecordTableDrivenProgress(Session session, IEnumerable<(int ConditionType, int? Parameter, int Amount)> increments, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null, bool includeDormDecor = false)
         {
             if (ResolveTableDrivenAmounts(increments) is not { } resolved) return;
             (Dictionary<int, int> conditionAmounts, Dictionary<int, int> currentAmounts) = resolved;
-            RecordConditionAmounts(session, conditionAmounts, currentAmounts, sendNotification, theatre, theatre5, theatre4, theatre6);
+            RecordConditionAmounts(session, conditionAmounts, currentAmounts, sendNotification, theatre, theatre5, theatre4, theatre6, includeDormDecor);
         }
 
         // No save, push or reset: the caller owns recovery/EnsureMissionResets, the snapshot and the checked save.
@@ -2594,7 +2652,7 @@ namespace AscNet.GameServer.Handlers
             return (conditionAmounts, currentAmounts);
         }
 
-        private static void RecordConditionAmounts(Session session, Dictionary<int, int> conditionAmounts, Dictionary<int, int> currentAmounts, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null)
+        private static void RecordConditionAmounts(Session session, Dictionary<int, int> conditionAmounts, Dictionary<int, int> currentAmounts, bool sendNotification = true, TheatreModule.Mutation? theatre = null, Theatre5Module.Mutation? theatre5 = null, Theatre4Module.Mutation? theatre4 = null, Theatre6Module.Mutation? theatre6 = null, bool includeDormDecor = false)
         {
             if (conditionAmounts.Count == 0 && currentAmounts.Count == 0)
                 return;
@@ -2674,6 +2732,12 @@ namespace AscNet.GameServer.Handlers
                 throw;
             }
             if (!sendNotification) return;
+            List<SyncTask> decorTasks = includeDormDecor ? BuildDormTaskProgress(session, includeDecorResets: true)
+                .Where(task => ConditionsById.GetValueOrDefault(task.ConditionId)?.Type is 29011 or 29020)
+                .Select(ToSyncTask).Where(task => session.LastSentTasks is null
+                    || !session.LastSentTasks.TryGetValue(task.Id, out var previousTask)
+                    || !previousTask.Equals(Session.TaskSyncState.FromSyncTask(task))).ToList() : [];
+            RememberSentTasks(session, decorTasks);
             session.SendPush(new NotifyTask
             {
                 Tasks = new()
@@ -2691,7 +2755,7 @@ namespace AscNet.GameServer.Handlers
                         (int conditionId, int value, int state) = EvaluateCurrentTask(session, task, now);
                         return ToSyncTask(new MissionTaskProgress(task.Id, conditionId, value, state));
                     })).Concat(BuildDayTaskProgress(session).Where(task => previousDay.ContainsKey(task.ConditionId)).Select(ToSyncTask))
-                    .DistinctBy(task => task.Id).ToList()
+                    .Concat(decorTasks).DistinctBy(task => task.Id).ToList()
                 }
             });
         }
@@ -2867,7 +2931,7 @@ namespace AscNet.GameServer.Handlers
             return result;
         }
 
-        private enum TaskClaimKind { Current, Transfinite, Passport, Dorm, Story, LifeTree, GuildAchievement, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event }
+        private enum TaskClaimKind { Current, Transfinite, Passport, Dorm, Story, LifeTree, GuildAchievement, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event, Mentor }
 
         private sealed record PreparedTaskClaim(int TaskId, TaskClaimKind Kind, string ClaimKey, List<RewardGoodsTable> Goods);
 
@@ -3017,6 +3081,16 @@ namespace AscNet.GameServer.Handlers
                         >= SameColorTaskTarget(sameColor, sameColorCondition);
                 goods = RewardHandler.GetRewardGoods(sameColor.RewardId ?? 0);
             }
+            else if (taskRow is not null && MentorModule.IsMentorTask(taskRow))
+            {
+                kind = TaskClaimKind.Mentor;
+                key = taskRow.Type == MentorModule.TaskTypeWeekly
+                    ? $"mentor-task:{taskId}:{MentorModule.EnsureState(session.player).WeeklyResetKey}"
+                    : $"mentor-task:{taskId}";
+                (int _, int _, int mentorTaskState) = MentorModule.EvaluateMentorTaskForPlayer(session.player, taskId);
+                achieved = mentorTaskState == TaskStateAchieved;
+                goods = taskRow.RewardId is > 0 ? RewardHandler.GetRewardGoods(taskRow.RewardId.Value) : [];
+            }
             else
             {
                 task = LifeTreeTasksById.Value.GetValueOrDefault(taskId);
@@ -3028,7 +3102,7 @@ namespace AscNet.GameServer.Handlers
             }
             if (kind == TaskClaimKind.Story ? storyClaimed(taskId) : claimed(taskId)) code = 20026006;
             else if (!achieved) code = 20026007;
-            else if (goods.Count == 0) code = 20026003;
+            else if (goods.Count == 0 && !(kind == TaskClaimKind.Mentor && taskRow?.Type == MentorModule.TaskTypeWeekly)) code = 20026003;
             return code == 0 ? new(taskId, kind, key, goods) : null;
         }
 
@@ -3055,7 +3129,9 @@ namespace AscNet.GameServer.Handlers
             RewardApplicationResult application;
             try
             {
-                application = RewardHandler.ApplyRewardsOnceAndPersist([new RewardGrant(plan.ClaimKey, plan.Goods)], session);
+                application = plan.Goods.Count > 0
+                    ? RewardHandler.ApplyRewardsOnceAndPersist([new RewardGrant(plan.ClaimKey, plan.Goods)], session)
+                    : new RewardApplicationResult();
                 if (plan.Kind == TaskClaimKind.Story)
                 {
                     session.stage.FinishedTasks.Add(taskId);
@@ -3079,6 +3155,10 @@ namespace AscNet.GameServer.Handlers
                 session.log.Error($"Failed to persist task reward {taskId}: {exception}");
                 return new() { Code = 20026003 };
             }
+            if (plan.Kind == TaskClaimKind.Mentor)
+                MentorModule.OnStudentWeeklyTaskCompleted(session, taskId);
+            if (plan.Goods.Any(good => good.TemplateId == Inventory.DailyActiveness))
+                MentorModule.CheckTeacherDailyActivation(session);
             claimedKind = plan.Kind;
             if (plan.Kind == TaskClaimKind.Transfinite) transfiniteApplication = application;
             else if (plan.Kind == TaskClaimKind.Passport)
@@ -3180,6 +3260,9 @@ namespace AscNet.GameServer.Handlers
                     break;
                 case TaskClaimKind.GuildAchievement:
                     CollectMission(BuildGuildAchievementProgress(session, claimedLookup), includeChangedInSource: true);
+                    break;
+                case TaskClaimKind.Mentor:
+                    CollectMission(BuildMentorTaskProgress(session));
                     break;
                 default:
                     SendTaskSync(session);
@@ -3286,7 +3369,7 @@ namespace AscNet.GameServer.Handlers
                 session.SendPush(new NotifyPassportBaseInfo { BaseInfo = PassportModule.ReadBaseInfo(session, session.player.Passport.ActivityId) });
         }
 
-        private static List<StoryTaskProgress> BuildStoryTaskProgress(Session session, Func<int, bool>? claimed = null)
+        private static List<StoryTaskProgress> BuildStoryTaskProgress(Session session, Func<int, bool>? claimed = null, bool snapshotOnly = false)
         {
             IReadOnlyDictionary<int, StoryTaskTable> tasks = StoryTasksById;
             IReadOnlyDictionary<int, StoryTaskConditionTable> conditions = StoryConditionsById;
@@ -3300,6 +3383,8 @@ namespace AscNet.GameServer.Handlers
             }
             bool IsClaimed(int id) => claimed is not null ? claimed(id) : finishedSet is not null && finishedSet.Contains(id);
             Dictionary<int, int> progressCache = new(ordered.Length);
+            CurrentEvalContext context = CurrentEvalContext.Create();
+            int? skillUpgradeCount = null;
 
             int GetProgress(StoryTaskTable task)
             {
@@ -3317,7 +3402,7 @@ namespace AscNet.GameServer.Handlers
                 int progress = 0;
                 if (conditionId != 0 && conditions.TryGetValue(conditionId, out StoryTaskConditionTable? condition))
                 {
-                    progress = EvaluateStoryTaskCondition(session, condition, tasks, GetProgress);
+                    progress = EvaluateStoryTaskCondition(session, condition, tasks, GetProgress, ref context, ref skillUpgradeCount);
                 }
 
                 progress = Math.Min(progress, task.Result);
@@ -3329,6 +3414,8 @@ namespace AscNet.GameServer.Handlers
             for (int i = 0; i < ordered.Length; i++)
             {
                 StoryTaskTable task = ordered[i];
+                if (snapshotOnly && conditions.GetValueOrDefault(task.Condition)?.Type is not (12102 or 12201 or 13102 or 13207 or 17203))
+                    continue;
                 int progress = GetProgress(task);
                 int state = IsClaimed(task.Id)
                     ? TaskStateFinish
@@ -3338,16 +3425,32 @@ namespace AscNet.GameServer.Handlers
             return result;
         }
 
-        private static int EvaluateStoryTaskCondition(Session session, StoryTaskConditionTable condition, IReadOnlyDictionary<int, StoryTaskTable> tasks, Func<StoryTaskTable, int> getProgress)
+        private static int EvaluateStoryTaskCondition(Session session, StoryTaskConditionTable condition,
+            IReadOnlyDictionary<int, StoryTaskTable> tasks, Func<StoryTaskTable, int> getProgress,
+            ref CurrentEvalContext context, ref int? skillUpgradeCount)
         {
             return condition.Type switch
             {
                 10202 => HasCompletedPrologue(session) ? 1 : 0,
+                12102 => CountEquippedStoryGear(session, condition.Params),
+                12201 => CountQualifyingEquipment(session, condition.Params),
+                13102 => CountCharactersAtQuality(session, condition.Params, ref context),
+                // Ordinary skills start at level one. Their saved levels also credit existing accounts.
+                13207 => skillUpgradeCount ??= session.character.Characters.Sum(character =>
+                    character.SkillList.Sum(skill => Math.Max(0, skill.Level - 1))),
                 15201 or 15220 or 15222 => HasPassedEveryStageParam(session, condition) ? 1 : 0,
                 15219 => HasPassedEveryStageParam(session, condition) ? 1 : 0,
                 17203 => CountCompletedChildTasks(condition, tasks, getProgress),
                 _ => 0
             };
+        }
+
+        private static int CountEquippedStoryGear(Session session, List<int> parameters)
+        {
+            int requiredQuality = parameters.Count > 5 ? parameters[5] : 0;
+            return session.character.Equips.Count(equip => equip.CharacterId > 0 && !equip.IsRecycle
+                && EquipRowsById.Value.TryGetValue(equip.TemplateId, out EquipTable? row)
+                && row.Quality >= requiredQuality);
         }
 
         private static bool HasCompletedPrologue(Session session)
@@ -3504,7 +3607,15 @@ namespace AscNet.GameServer.Handlers
                 CharacterPowers ??= new Dictionary<uint, long>(session.character.Characters.Count);
                 if (!CharacterPowers.TryGetValue(character.Id, out long power))
                 {
-                    power = CharacterPower.Calculate(session, character);
+                    try
+                    {
+                        power = CharacterPower.Calculate(session, character);
+                    }
+                    catch (KeyNotFoundException)
+                    {
+                        // A legacy character or equip can reference a row absent from the current tables.
+                        power = 0;
+                    }
                     CharacterPowers[character.Id] = power;
                 }
                 return power;
@@ -3674,6 +3785,14 @@ namespace AscNet.GameServer.Handlers
                     return ctx.HasFinishedEquipGuideTarget(session) || ctx.IsEquipGuideGoalComplete(session) ? 1 : 0;
                 case 12211 when parameters.Count >= 3:
                 {
+                    ConditionTable? taskCondition = ConditionsById.GetValueOrDefault(condition.Id);
+                    if (taskCondition?.Type == condition.Type && taskCondition.Params.Count >= 2
+                        && taskCondition.Params[0] == parameters[1] && taskCondition.Params[1] > 0)
+                    {
+                        TeamRecommendTargetState target = new() { BaseCharacterId = taskCondition.Params[1] };
+                        return TeamRecommendProgress.MeetsFinishThreshold(session, parameters[1], target) ? 1 : 0;
+                    }
+
                     List<int> finished = session.player.EquipGuideData.FinishedTargets;
                     if (finished.Count == 0)
                         return 0;
