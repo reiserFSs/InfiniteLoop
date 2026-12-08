@@ -7,6 +7,7 @@ using AscNet.Table.V2.share.task;
 using MessagePack;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
+using MongoDB.Driver;
 using System.Reflection;
 using LoginTask = AscNet.Common.MsgPack.NotifyTaskData.NotifyTaskDataTaskData.NotifyTaskDataTaskDataTask;
 using SyncTask = AscNet.Common.MsgPack.NotifyTask.NotifyTaskTasks.NotifyTaskTasksTask;
@@ -17,14 +18,31 @@ internal static partial class Program
 {
     private static void ValidateTaskProgressCompatibility()
     {
+        IMongoCollection<Guild> originalGuilds = Guild.collection;
+        IMongoCollection<Guild> emptyGuilds = DispatchProxy.Create<IMongoCollection<Guild>, RecordingMongoCollectionProxy<Guild>>();
+        ((RecordingMongoCollectionProxy<Guild>)(object)emptyGuilds).FindResults = [];
+        try
+        {
+            Guild.collection = emptyGuilds;
+            ValidateTaskProgress();
+        }
+        finally
+        {
+            Guild.collection = originalGuilds;
+        }
+    }
+
+    private static void ValidateTaskProgress()
+    {
         using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForShopCompatibility();
         Type taskModule = RequiredAscNetGameServerType("AscNet.GameServer.Handlers.TaskModule");
         MethodInfo dispatch = typeof(Session).GetMethod("InvokeRequestHandler", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new MissingMethodException(typeof(Session).FullName, "InvokeRequestHandler");
         MethodInfo record = RequiredMethod(taskModule, "RecordTableDrivenProgress", BindingFlags.Static | BindingFlags.NonPublic,
-            [typeof(Session), typeof(IEnumerable<(int ConditionType, int? Parameter, int Amount)>), typeof(bool), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.TheatreModule+Mutation"), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.Theatre5Module+Mutation"), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.Theatre4Module+Mutation"), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.Theatre6Module+Mutation")]);
+            [typeof(Session), typeof(IEnumerable<(int ConditionType, int? Parameter, int Amount)>), typeof(bool), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.TheatreModule+Mutation"), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.Theatre5Module+Mutation"), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.Theatre4Module+Mutation"), RequiredAscNetGameServerType("AscNet.GameServer.Handlers.Theatre6Module+Mutation"), typeof(bool)]);
         int packetId = 47_600;
         ValidateLoginDays();
+        ValidateChapterOneProgress();
 
         for (int rosterIndex = 0; rosterIndex < 2; rosterIndex++)
         {
@@ -83,13 +101,13 @@ internal static partial class Program
             Check(BuildTaskData(harness.Session), 7866, rosterIndex + 2, 1);
             player.MissionProgress.ConditionCounters.Remove(7866);
 
-            record.Invoke(null, [harness.Session, new (int, int?, int)[] { (11202, 4, 17) }, true, null, null, null, null]);
+            record.Invoke(null, [harness.Session, new (int, int?, int)[] { (11202, 4, 17) }, true, null, null, null, null, false]);
             CheckDelta(Drain(harness), 50046, 17, 1);
             AssertEqual(17, player.MissionProgress.ConditionCounters[50046], "Serum spending remains cumulative");
 
             LoginTask dispatchTask = BuildTaskData(harness.Session)
                 .Single(task => task.Schedule.Any(schedule => schedule.Id == 2022));
-            record.Invoke(null, [harness.Session, new (int, int?, int)[] { (29018, null, 1), (29004, null, 1) }, true, null, null, null, null]);
+            record.Invoke(null, [harness.Session, new (int, int?, int)[] { (29018, null, 1), (29004, null, 1) }, true, null, null, null, null, false]);
             List<SyncTask> dormDelta = Drain(harness);
             CheckDelta(dormDelta, (int)dispatchTask.Id, 1, 3);
             CheckDelta(dormDelta, 8019, 1, 3);
@@ -441,6 +459,62 @@ internal static partial class Program
                 AssertEqual(expectedDays, harness.Session.player.PlayerData.NewPlayerTaskActiveDay, "Live distinct login days");
                 Check(BuildTaskData(harness.Session), 7862, expectedDays, 1);
             }
+        }
+
+        void ValidateChapterOneProgress()
+        {
+            const long uid = 99_759;
+            Player player = CreateDrawCompatibilityPlayer(uid);
+            Character roster = CreateDrawCompatibilityCharacter(uid);
+            using LoopbackSessionHarness harness = new(roster, player,
+                CreateDrawCompatibilityInventory(uid, []), "chapter-one-task-progress");
+            harness.Session.stage = CreateLoginAccountCompatibilityStage(uid);
+            harness.Session.stage.FinishedTasks.AddRange([98, 100, 101, 102, 103, 104, 105, 108, 109, 110, 111, 114, 320,
+                138, 139, 140, 143, 144, 328]);
+
+            roster.Characters =
+            [
+                new CharacterData { Id = 1021001, Level = 19, Quality = 2, Grade = 2, SkillList =
+                    [new CharacterSkill { Id = 1, Level = 10 }, new CharacterSkill { Id = 2, Level = 11 }] },
+                new CharacterData { Id = 1011002, Level = 20, Quality = 2, Grade = 2, SkillList = [] },
+                new CharacterData { Id = 1031001, Level = 20, Quality = 2, Grade = 2, SkillList = [] }
+            ];
+            roster.Equips =
+            [
+                new EquipData { Id = 1, TemplateId = 2014001, CharacterId = 1021001, Level = 9 },
+                new EquipData { Id = 2, TemplateId = 2014001, Level = 9 },
+            ];
+            List<LoginTask> partial = BuildTaskData(harness.Session);
+            Check(partial, 106, 1, 1);
+            Check(partial, 112, 1, 1);
+            Check(partial, 107, 0, 1);
+            Check(partial, 113, 0, 1);
+            Check(partial, 350, 0, 1);
+            Check(partial, 141, 2, 1);
+            Check(partial, 142, 19, 1);
+
+            roster.Equips[0].Level = 15;
+            roster.Equips[1].Level = 15;
+            roster.Equips[1].CharacterId = 1011002;
+            foreach (uint templateId in new uint[] { 3913001, 3923001, 3933001, 3943001 })
+                roster.Equips.Add(new EquipData { Id = (uint)roster.Equips.Count + 1, TemplateId = templateId, CharacterId = 1021001, Level = 1 });
+            roster.Characters[0].Level = 80;
+            roster.Characters[0].Grade = 10;
+            roster.Characters[0].SkillList[0].Level++;
+            (FightHeartbeatResponse heartbeat, List<SyncTask> delta) = Dispatch<FightHeartbeatRequest, FightHeartbeatResponse>(
+                harness, nameof(FightHeartbeatRequest), new());
+            AssertEqual(0, heartbeat.Code, "Chapter task snapshot response");
+            foreach ((int id, int value) in new[] { (106, 6), (112, 2), (107, 1), (113, 2), (350, 1), (141, 3), (142, 20), (115, 19), (145, 9) })
+                CheckDelta(delta, id, value, 3);
+            AssertEqual(0, Dispatch<FightHeartbeatRequest, FightHeartbeatResponse>(harness, nameof(FightHeartbeatRequest), new()).Tasks.Count,
+                "Unchanged chapter progress sends no duplicate task update");
+
+            harness.Session.character = BsonSerializer.Deserialize<Character>(roster.ToBson());
+            List<LoginTask> reloaded = BuildTaskData(harness.Session);
+            Check(reloaded, 116, 1, 3);
+            Check(reloaded, 146, 1, 3);
+            Check(reloaded, 115, 19, 3);
+            Check(reloaded, 145, 9, 3);
         }
 
         static void Check(IEnumerable<LoginTask> tasks, int id, int value, int state)

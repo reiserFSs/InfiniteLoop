@@ -1530,6 +1530,18 @@ namespace AscNet.GameServer.Handlers
                     lastSent[(uint)taskId] = new Session.TaskSyncState(state, (uint)conditionId, count);
                 (changed ??= []).Add(ToSyncTask(new MissionTaskProgress(taskId, conditionId, count, state), recordTime));
             }
+            if (lastSent is not null)
+            {
+                foreach (StoryTaskProgress task in BuildStoryTaskProgress(session, snapshotOnly: true))
+                {
+                    uint id = (uint)task.TaskId;
+                    var state = new Session.TaskSyncState(task.State, (uint)task.ConditionId, task.Value);
+                    if (lastSent.TryGetValue(id, out var previous) && previous.Equals(state))
+                        continue;
+                    lastSent[id] = state;
+                    (changed ??= []).Add(ToSyncTask(task));
+                }
+            }
             if (changed is not null)
                 session.SendPush(new NotifyTask { Tasks = new() { Tasks = changed } });
         }
@@ -3357,7 +3369,7 @@ namespace AscNet.GameServer.Handlers
                 session.SendPush(new NotifyPassportBaseInfo { BaseInfo = PassportModule.ReadBaseInfo(session, session.player.Passport.ActivityId) });
         }
 
-        private static List<StoryTaskProgress> BuildStoryTaskProgress(Session session, Func<int, bool>? claimed = null)
+        private static List<StoryTaskProgress> BuildStoryTaskProgress(Session session, Func<int, bool>? claimed = null, bool snapshotOnly = false)
         {
             IReadOnlyDictionary<int, StoryTaskTable> tasks = StoryTasksById;
             IReadOnlyDictionary<int, StoryTaskConditionTable> conditions = StoryConditionsById;
@@ -3371,6 +3383,8 @@ namespace AscNet.GameServer.Handlers
             }
             bool IsClaimed(int id) => claimed is not null ? claimed(id) : finishedSet is not null && finishedSet.Contains(id);
             Dictionary<int, int> progressCache = new(ordered.Length);
+            CurrentEvalContext context = CurrentEvalContext.Create();
+            int? skillUpgradeCount = null;
 
             int GetProgress(StoryTaskTable task)
             {
@@ -3388,7 +3402,7 @@ namespace AscNet.GameServer.Handlers
                 int progress = 0;
                 if (conditionId != 0 && conditions.TryGetValue(conditionId, out StoryTaskConditionTable? condition))
                 {
-                    progress = EvaluateStoryTaskCondition(session, condition, tasks, GetProgress);
+                    progress = EvaluateStoryTaskCondition(session, condition, tasks, GetProgress, ref context, ref skillUpgradeCount);
                 }
 
                 progress = Math.Min(progress, task.Result);
@@ -3400,6 +3414,8 @@ namespace AscNet.GameServer.Handlers
             for (int i = 0; i < ordered.Length; i++)
             {
                 StoryTaskTable task = ordered[i];
+                if (snapshotOnly && conditions.GetValueOrDefault(task.Condition)?.Type is not (12102 or 12201 or 13102 or 13207 or 17203))
+                    continue;
                 int progress = GetProgress(task);
                 int state = IsClaimed(task.Id)
                     ? TaskStateFinish
@@ -3409,16 +3425,32 @@ namespace AscNet.GameServer.Handlers
             return result;
         }
 
-        private static int EvaluateStoryTaskCondition(Session session, StoryTaskConditionTable condition, IReadOnlyDictionary<int, StoryTaskTable> tasks, Func<StoryTaskTable, int> getProgress)
+        private static int EvaluateStoryTaskCondition(Session session, StoryTaskConditionTable condition,
+            IReadOnlyDictionary<int, StoryTaskTable> tasks, Func<StoryTaskTable, int> getProgress,
+            ref CurrentEvalContext context, ref int? skillUpgradeCount)
         {
             return condition.Type switch
             {
                 10202 => HasCompletedPrologue(session) ? 1 : 0,
+                12102 => CountEquippedStoryGear(session, condition.Params),
+                12201 => CountQualifyingEquipment(session, condition.Params),
+                13102 => CountCharactersAtQuality(session, condition.Params, ref context),
+                // Ordinary skills start at level one. Their saved levels also credit existing accounts.
+                13207 => skillUpgradeCount ??= session.character.Characters.Sum(character =>
+                    character.SkillList.Sum(skill => Math.Max(0, skill.Level - 1))),
                 15201 or 15220 or 15222 => HasPassedEveryStageParam(session, condition) ? 1 : 0,
                 15219 => HasPassedEveryStageParam(session, condition) ? 1 : 0,
                 17203 => CountCompletedChildTasks(condition, tasks, getProgress),
                 _ => 0
             };
+        }
+
+        private static int CountEquippedStoryGear(Session session, List<int> parameters)
+        {
+            int requiredQuality = parameters.Count > 5 ? parameters[5] : 0;
+            return session.character.Equips.Count(equip => equip.CharacterId > 0 && !equip.IsRecycle
+                && EquipRowsById.Value.TryGetValue(equip.TemplateId, out EquipTable? row)
+                && row.Quality >= requiredQuality);
         }
 
         private static bool HasCompletedPrologue(Session session)
@@ -3575,7 +3607,15 @@ namespace AscNet.GameServer.Handlers
                 CharacterPowers ??= new Dictionary<uint, long>(session.character.Characters.Count);
                 if (!CharacterPowers.TryGetValue(character.Id, out long power))
                 {
-                    power = CharacterPower.Calculate(session, character);
+                    try
+                    {
+                        power = CharacterPower.Calculate(session, character);
+                    }
+                    catch (KeyNotFoundException)
+                    {
+                        // A legacy character or equip can reference a row absent from the current tables.
+                        power = 0;
+                    }
                     CharacterPowers[character.Id] = power;
                 }
                 return power;
