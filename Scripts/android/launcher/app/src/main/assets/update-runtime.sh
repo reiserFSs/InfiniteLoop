@@ -15,9 +15,8 @@ command -v timeout >/dev/null || pkg install -y coreutils
 cache=${HOME:?}/.cache
 operations=$cache/infinite-loop-updates
 mkdir -p "$operations"
-exec 8>"$cache/infinite-loop-runtime.lock"
-flock -w 10 8 || die 'Another runtime operation is active.'
 progress=/sdcard/Download/InfiniteLoop/update-progress.txt
+owns_progress=0
 work=
 journal() {
     [[ -n $operation ]] || return 0
@@ -28,7 +27,7 @@ cleanup() {
     local code=$?
     journal finished "$code" || true
     [[ -z $work ]] || rm -rf -- "$work"
-    rm -f -- "$progress" 2>/dev/null || true
+    if (( owns_progress )); then rm -f -- "$progress" 2>/dev/null || true; fi
     exit "$code"
 }
 trap cleanup EXIT
@@ -36,6 +35,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 journal running
+current=$HOME/.local/share/infinite-loop/current
+receipt=$operations/last-install
+previous=$(readlink "$current" 2>/dev/null || true)
+exec 5>"$cache/infinite-loop-update-serial.lock"
+if ! flock -n 5; then
+    flock -w 2400 5 || die 'Another runtime update is still active.'
+    installed=$(readlink "$current" 2>/dev/null || true)
+    if [[ -n $installed && $installed != "$previous" && -s $current/server/.runtime-verified && -r $receipt ]] \
+        && [[ $(<"$receipt") == "$repo $tag $installed" ]]; then
+        exit 0
+    fi
+fi
+exec 8>"$cache/infinite-loop-runtime.lock"
+flock -w 10 8 || die 'Another runtime operation is active.'
+owns_progress=1
 find "$operations" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
 work=$(mktemp -d "$cache/infinite-loop-update.XXXXXXXX")
 note() {
@@ -77,7 +91,7 @@ expected=$(tr -d '\r' < "$work/SHA256SUMS" | awk -v name="$archive" '$2 == name 
 [[ -n $expected ]] || die "Release has no checksum for $archive."
 total=$(curl --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 15 --max-time 30 -fsSLI "$base/$archive" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }') || total=0
 note 'Downloading 0%'
-fetch "$archive" "$work/$archive" 8>&- &
+fetch "$archive" "$work/$archive" 5>&- 8>&- &
 download=$!
 while kill -0 "$download" 2>/dev/null; do
     size=$(stat -c %s "$work/$archive" 2>/dev/null || echo 0)
@@ -94,4 +108,8 @@ mkdir "$work/package"
 unzip -q "$work/$archive" -d "$work/package"
 [[ -f $work/package/setup.sh && -f $work/package/server-arm64.tar.gz ]] || die 'Release archive is incomplete.'
 note 'Installing'
-timeout -k 15 1050 bash "$work/package/setup.sh" install "$work/package/server-arm64.tar.gz" "${tag#android-v}"
+timeout -k 15 1050 bash "$work/package/setup.sh" install "$work/package/server-arm64.tar.gz" "${tag#android-v}" 5>&-
+installed=$(readlink "$current" 2>/dev/null || true)
+if [[ -n $installed ]]; then
+    (umask 077; printf '%s %s %s\n' "$repo" "$tag" "$installed" > "$receipt.tmp" && mv -Tf -- "$receipt.tmp" "$receipt") || true
+fi
