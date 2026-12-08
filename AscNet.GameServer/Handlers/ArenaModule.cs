@@ -444,13 +444,10 @@ namespace AscNet.GameServer.Handlers
             ChallengeAreaTable reference = Challenges.Value.Single(row => row.ChallengeId == ArenaStageDataset.LevelReferenceChallengeId(
                 request.SelectAreaId, request.StageId, area.MarkId, area.Desc));
             // AscNet policy (no retail tier->level source exists): NPC levels are the captured ones scaled by ChallengeArea
-            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), then by /warzone fluctuation (1 while unset).
-            double currentWaveSum = challenge.MinWaveRate + challenge.MaxWaveRate;
-            double referenceWaveSum = reference.MinWaveRate + reference.MaxWaveRate;
-            double tierScale = currentWaveSum > 0 && referenceWaveSum > 0
-                ? currentWaveSum / referenceWaveSum
-                : (double)challenge.AvgScore / reference.AvgScore;
-            ArenaStageDataset.ScaleLevels(response.FightData, tierScale * FluctuationFactor(state));
+            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), amplified by (AvgScore / refAvgScore)^2
+            // for tiers above the captured reference (Hero/Legend) so endgame waves scale steeper than linear WaveRate,
+            // then by /warzone fluctuation (1 while unset).
+            ArenaStageDataset.ScaleLevels(response.FightData, TierLevelScale(challenge, reference) * FluctuationFactor(state));
             int distributionType = area.DistributeTypes[zoneIndex];
             int distributionMaximum = state.ArenaDistributeMaxPoints.GetValueOrDefault(distributionType);
             Dictionary<string, object?> stageParams = response.FightData.StageParams as Dictionary<string, object?>
@@ -683,6 +680,19 @@ namespace AscNet.GameServer.Handlers
         // levels unchanged; 1..MaxFluctuationLevel scales NPC levels by level / BaselineFluctuationLevel (up to x10).
         internal const int BaselineFluctuationLevel = 385;
         internal const int MaxFluctuationLevel = BaselineFluctuationLevel * 10;
+
+        private static double TierLevelScale(ChallengeAreaTable challenge, ChallengeAreaTable reference)
+        {
+            double currentWaveSum = challenge.MinWaveRate + challenge.MaxWaveRate;
+            double referenceWaveSum = reference.MinWaveRate + reference.MaxWaveRate;
+            double scoreRatio = (double)challenge.AvgScore / reference.AvgScore;
+            double waveRatio = currentWaveSum > 0 && referenceWaveSum > 0
+                ? currentWaveSum / referenceWaveSum
+                : scoreRatio;
+            return scoreRatio > 1.0
+                ? scoreRatio * scoreRatio * waveRatio
+                : waveRatio;
+        }
 
         private static double FluctuationFactor(SimulatedBattlefieldState state) =>
             state.ArenaFluctuationLevel is > 0 and <= MaxFluctuationLevel
