@@ -2494,13 +2494,17 @@ public final class MainActivity extends Activity {
             executeIfActive(executor, () -> {
                 byte[] collected = null;
                 try {
-                    Process lookup = new ProcessBuilder("pidof", gamePackage, gamePackage + ":WebView", gamePackage + ":KrIndependent").start();
-                    String found;
-                    try (InputStream in = lookup.getInputStream()) {
-                        found = new String(LogExport.tail(in, 256), StandardCharsets.UTF_8).trim();
+                    java.util.LinkedHashSet<String> pids = new java.util.LinkedHashSet<>();
+                    for (String name : new String[] {gamePackage, gamePackage + ":WebView", gamePackage + ":KrIndependent"}) {
+                        Process lookup = new ProcessBuilder("pidof", name).start();
+                        String found;
+                        try (InputStream in = lookup.getInputStream()) {
+                            found = new String(LogExport.tail(in, 256), StandardCharsets.UTF_8).trim();
+                        }
+                        if (lookup.waitFor() == 0 && !found.isEmpty())
+                            pids.addAll(java.util.Arrays.asList(found.split("\\s+")));
                     }
-                    if (lookup.waitFor() != 0 || found.isEmpty()) throw new java.io.IOException("Game process not found");
-                    java.util.LinkedHashSet<String> pids = new java.util.LinkedHashSet<>(java.util.Arrays.asList(found.split("\\s+")));
+                    if (pids.isEmpty()) throw new java.io.IOException("Game process not found");
                     java.io.ByteArrayOutputStream combined = new java.io.ByteArrayOutputStream();
                     int count = 0;
                     for (String pid : pids) {

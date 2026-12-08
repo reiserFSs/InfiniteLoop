@@ -220,7 +220,7 @@ class ModControlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             rish = root / "rish"
-            rish.write_text('#!/bin/sh\nif [ "$VALUE" = old ]; then touch "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.02; done; fi\nprintf "%s\\n" "$VALUE"\n', encoding="utf-8")
+            rish.write_text('#!/bin/sh\nif [ "$VALUE" = old ]; then touch "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.02; done; fi\nprintf "=== logcat pid 42 ===\\n%s\\n" "$VALUE"\nprintf "%s:0\\n" "$(printf "%s" "$2" | grep -o "__ASCNET_EXIT_[0-9a-f]*__" | tail -1)"\n', encoding="utf-8")
             rish.chmod(0o700)
             source = Path(__file__).parents[1] / "runtime" / "modctl.py"
             old_id, new_id = "a" * 32, "b" * 32
@@ -249,8 +249,8 @@ class ModControlTests(unittest.TestCase):
                     (root / "release").touch()
                     old.kill()
                     old.communicate()
-            self.assertEqual("new\n", (root / f"client-{new_id}.log").read_text())
-            self.assertEqual("old\n", (root / f"client-{old_id}.log").read_text())
+            self.assertEqual("=== logcat pid 42 ===\nnew\n", (root / f"client-{new_id}.log").read_text())
+            self.assertEqual("=== logcat pid 42 ===\nold\n", (root / f"client-{old_id}.log").read_text())
             self.assertFalse((root / "client.log").exists())
 
     def test_invalid_capture_id_rejected_before_running_rish(self):
@@ -258,6 +258,16 @@ class ModControlTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(source), "--rish", "/not/executed", "logcat", "--package", "com.kurogame.punishing.grayraven.en", "--capture-id", "../client"], capture_output=True, text=True)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("invalid capture id", result.stdout)
+
+    def test_empty_capture_is_not_reported_as_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "client.log"
+            args = ["modctl", "logcat", "--package", "com.kurogame.punishing.grayraven.en"]
+            with patch.object(sys, "argv", args), patch.object(modctl, "CLIENT_LOG", str(target)), \
+                 patch.object(RishClient, "run", return_value="") as run:
+                self.assertNotEqual(0, modctl.main())
+                self.assertTrue(run.call_args.kwargs["verify_exit"])
+            self.assertFalse(target.exists())
 
     def test_rish_timeout_does_not_expose_client_credentials(self):
         with patch("modctl.subprocess.run", side_effect=subprocess.TimeoutExpired("rish", 1, output=b"token=secretvalue", stderr=b"deviceNum=uniqueid")):

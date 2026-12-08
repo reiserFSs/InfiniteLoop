@@ -307,13 +307,13 @@ class RishClient:
             )
         except subprocess.TimeoutExpired as error:
             raise RuntimeError(f"rish timed out after {error.timeout}s; stdout: {safe(error.stdout)!r}; stderr: {safe(error.stderr)!r}") from None
-        stdout, stderr = safe(result.stdout), safe(result.stderr)
+        stdout, stderr = result.stdout or "", safe(result.stderr)
         if stderr:
             print(stderr, file=sys.stderr, end="")
         if result.returncode != 0:
             details = [f"rish exit {result.returncode}"]
             if stdout.strip():
-                details.append("stdout:\n" + stdout.strip())
+                details.append("stdout:\n" + safe(stdout).strip())
             if stderr.strip():
                 details.append("stderr:\n" + stderr.strip())
             raise RuntimeError("\n".join(details))
@@ -329,7 +329,7 @@ class RishClient:
             if status != "0":
                 raise RuntimeError(f"rish command failed with exit {status}")
             stdout = "\n".join(lines[:-1])
-        return "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
+        return "\n".join(part for part in (safe(stdout).strip(), stderr.strip()) if part)
 
 
 def main() -> int:
@@ -377,7 +377,9 @@ def main() -> int:
         if args.command == "logcat":
             if args.capture_id is not None and not re.fullmatch(r"[0-9a-f]{32}", args.capture_id):
                 raise ValueError("invalid capture id")
-            output = RishClient(args.rish).run(logcat_script(args.package), redact=True)
+            output = RishClient(args.rish).run(logcat_script(args.package), redact=True, verify_exit=True)
+            if not re.search(r"(?m)^=== (?:logcat pid [0-9]+|/sdcard/Android/data/[^\r\n]+) ===$", output):
+                raise RuntimeError("No client logs available")
             target = Path(CLIENT_LOG) if args.capture_id is None else Path(CLIENT_LOG).with_name(f"client-{args.capture_id}.log")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(redact_client_log(output) + "\n", encoding="utf-8")
