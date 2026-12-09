@@ -5,6 +5,7 @@ fn owned_path(path: &str) -> bool {
         .and_then(|path| path.rsplit('/').next());
     path.starts_with("client/config/")
         || path.starts_with("client/notice/html/")
+        || path.starts_with("client/notice/pic/")
         || matches!(
             notice,
             Some(
@@ -80,6 +81,7 @@ mod tests {
             "client/notice/config/cdn-key/package/version/ScrollPicNotice.json",
             "client/notice/config/cdn-key/package/version/ScrollTextNotice.json",
             "client/notice/html/cdn-key/package/version/en-US.html",
+            "client/notice/pic/banner.png",
         ] {
             assert_eq!(
                 redirected_url(ORIGIN, path),
@@ -103,7 +105,7 @@ mod tests {
         );
 
         for path in [
-            "client/notice/pic/cdn-key/package/version/banner.png",
+            "client/patch/com.kurogame.punishing.grayraven.en/4.9.0/standalone/document/index",
         ] {
             assert_eq!(redirected_url(ORIGIN, path), None);
             assert_eq!(
@@ -144,7 +146,11 @@ mod tests {
                     "{host} {path}"
                 );
             }
-            assert_eq!(redirected_url(ORIGIN, &format!("http://{host}/prod/client/notice/pic/banner.png")), None);
+            assert_eq!(
+                redirected_url(ORIGIN, &format!("http://{host}/prod/client/notice/pic/banner.png")),
+                Some(format!("{ORIGIN}/prod/client/notice/pic/banner.png"))
+            );
+            assert_eq!(redirected_url(ORIGIN, &format!("http://{host}/prod/client/patch/index")), None);
         }
     }
 
@@ -166,7 +172,11 @@ mod tests {
                 );
                 assert_eq!(client_package(&format!("http://{host}/prod/{path}")), Some((key, package)));
             }
-            assert_eq!(redirected_url(ORIGIN, &format!("http://{host}/prod/client/notice/pic/banner.png")), None);
+            assert_eq!(
+                redirected_url(ORIGIN, &format!("http://{host}/prod/client/notice/pic/banner.png")),
+                Some(format!("{ORIGIN}/prod/client/notice/pic/banner.png"))
+            );
+            assert_eq!(redirected_url(ORIGIN, &format!("http://{host}/prod/client/patch/index")), None);
         }
     }
 }

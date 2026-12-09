@@ -348,9 +348,9 @@ called it:
 ```
 
 Client feedback/log uploads are already routed to the local server, and the scroll notices
-(`ScrollPicNotice.json`, `ScrollTextNotice.json`) are now routed to AscNet like the other notice files instead of
-Kuro's CDN. ThinkingData, kurodata and PerfSight made no network calls in the 4.8 audit. Notice pictures under
-`client/notice/pic/` still come from Kuro's CDN when a notice references them.
+(`ScrollPicNotice.json`, `ScrollTextNotice.json`) and notice pictures (`client/notice/pic/`) are routed to AscNet like
+the other notice files instead of Kuro's CDN. ThinkingData, kurodata and PerfSight made no network calls in the 4.8
+audit.
 
 ## Network audit (developers)
 

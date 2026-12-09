@@ -1560,6 +1560,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--self-choice-lotto-notice-only"))
+                {
+                    ValidateSelfChoiceLottoScrollNotice().GetAwaiter().GetResult();
+                    return;
+                }
+
                 if (args.Contains("--sync-read-game-notice-compat-only"))
                 {
                     ValidateSyncReadGameNoticeRequestCompatibility();
@@ -1597,6 +1603,7 @@ namespace AscNet.Test
                 }
 
                 Step("ValidateFreeNotice", () => ValidateFreeNotice());
+                Step("ValidateSelfChoiceLottoScrollNotice", () => ValidateSelfChoiceLottoScrollNotice().GetAwaiter().GetResult());
                 Step("ValidateCerberusGameCompatibility", () => ValidateCerberusGameCompatibility());
                 Step("ValidateProfileCompatibility", () => ValidateProfileCompatibility());
                 Step("ValidateTrpgCompatibility", () => ValidateTrpgCompatibility());

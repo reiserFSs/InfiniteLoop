@@ -39,8 +39,8 @@ internal partial class Program
             const string prefix491 = "/prod/client/notice/config/clEoudH0zUSDQsQa/com.kurogame.punishing.grayraven.en/4.9.1/";
 
             string scrollPic = await client.GetStringAsync($"{prefix491}ScrollPicNotice.json");
-            AssertEqual(File.ReadAllText(Path.Combine(notice490Root, "ScrollPicNotice.json")), scrollPic,
-                "4.9.1 ScrollPicNotice falls back to 4.9.0");
+            AssertEqual(ExpectedNoticeBody("ScrollPicNotice", "en", File.ReadAllText(Path.Combine(notice490Root, "ScrollPicNotice.json"))), scrollPic,
+                "4.9.1 ScrollPicNotice falls back to 4.9.0 with active self-choice lotto banner");
 
             string secondMenu = await client.GetStringAsync($"{prefix491}SecondMenuNotice.json");
             AssertEqual(File.ReadAllText(Path.Combine(notice490Root, "SecondMenuNotice.json")), secondMenu,
@@ -55,7 +55,7 @@ internal partial class Program
             string jp490ScrollPic = File.ReadAllText(Path.Combine(notice490Root, "com.kurogame.punishing.grayraven.jp", "ScrollPicNotice.json"));
             string jp491ScrollPic = await client.GetStringAsync(
                 "/prod/client/notice/config/com.kurogame.punishing.grayraven.jp/4.9.1/ScrollPicNotice.json");
-            AssertEqual(jp490ScrollPic, jp491ScrollPic, "4.9.1 JP ScrollPicNotice falls back to 4.9.0 JP set");
+            AssertEqual(ExpectedNoticeBody("ScrollPicNotice", "jp", jp490ScrollPic), jp491ScrollPic, "4.9.1 JP ScrollPicNotice falls back to 4.9.0 JP set with active self-choice lotto banner");
 
             // Version strictly below all installed notice directories has no fallback.
             string oldScrollPic = await client.GetStringAsync(

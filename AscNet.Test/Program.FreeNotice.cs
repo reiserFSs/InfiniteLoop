@@ -4,6 +4,7 @@ using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer;
+using AscNet.GameServer.Game;
 using MessagePack;
 using Newtonsoft.Json.Linq;
 using Microsoft.AspNetCore.Builder;
@@ -34,8 +35,33 @@ internal partial class Program
                 JArray games = JArray.Parse(fixtureText);
                 games.Insert(0, FreeNotice.GameNotice(region));
                 return games.ToString(Newtonsoft.Json.Formatting.None);
+            case "ScrollPicNotice":
+                return ExpectedScrollPicNoticeBody(fixtureText, DateTimeOffset.UtcNow);
             default: return fixtureText;
         }
+    }
+
+    private static string ExpectedScrollPicNoticeBody(string fixtureText, DateTimeOffset now)
+    {
+        JObject notice = JObject.Parse(fixtureText);
+        JArray content = notice.Value<JArray>("Content")!;
+        JObject official47 = JObject.Parse(File.ReadAllText(ResourcePath("Configs", "Notices", "4.7.0", "ScrollPicNotice.json")));
+        JObject template = (JObject)official47.Value<JArray>("Content")!.Cast<JObject>()
+            .Single(entry => entry.Value<string>("JumpType") == "2" && entry.Value<string>("JumpAddr") == "90033")
+            .DeepClone();
+        (long beginTime, long endTime) = ActivityScheduleService.ClientWindow(0, ActivityScheduleService.UnboundedEnd, now);
+        int nextId = content.Cast<JObject>().Select(entry => entry.Value<int>("Id")).DefaultIfEmpty(-1).Max() + 1;
+        template["Id"] = nextId;
+        template["BeginTime"] = beginTime;
+        template["EndTime"] = endTime;
+        template["AppearanceDay"] = new JArray();
+        template["AppearanceCondition"] = new JArray();
+        template["DisappearanceCondition"] = new JArray();
+        template["AppearanceTime"] = new JArray();
+        content.Add(template);
+        long modifyTime = notice.Value<long>("ModifyTime");
+        notice["ModifyTime"] = Math.Max(modifyTime + 1, beginTime);
+        return notice.ToString(Newtonsoft.Json.Formatting.None);
     }
 
     private static void ValidateFreeNoticeMail()

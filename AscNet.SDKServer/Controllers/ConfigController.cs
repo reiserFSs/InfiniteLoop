@@ -1,5 +1,9 @@
+using System.Globalization;
 using AscNet.Common.Util;
+using AscNet.GameServer.Game;
 using AscNet.SDKServer.Models;
+using AscNet.Table.V2.client.functional;
+using AscNet.Table.V2.share.lotto;
 using Microsoft.AspNetCore.Mvc;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -121,12 +125,106 @@ namespace AscNet.SDKServer.Controllers
         private static string HandleScrollTextNoticeRequest(HttpContext ctx) =>
             FreeNotice.ScrollTextNotice(NoticeRegion(ctx)).ToString(Formatting.None);
 
+        private static readonly Lazy<string?> SelfChoiceLottoSkipId = new(() =>
+            TableReaderV2.Parse<SkipFunctionalTable>()
+                .FirstOrDefault(row => string.Equals(row.UiName, "SkipToSelfChoiceLotto", StringComparison.Ordinal))
+                ?.SkipId.ToString(CultureInfo.InvariantCulture));
+
+        private static readonly Lazy<JObject?> SelfChoiceLottoBannerTemplate = new(FindSelfChoiceLottoBannerTemplate);
+
         private static string HandleScrollPicNoticeRequest(HttpContext ctx)
         {
             if (TryReadNoticeFixture(ctx, "ScrollPicNotice.json", out string fixtureJson))
-                return fixtureJson;
+                return AppendOpenSelfChoiceLottoBanners(fixtureJson, GetRouteValue(ctx, "version"), DateTimeOffset.UtcNow);
 
             return Serialize(null);
+        }
+
+        // AscNet policy: keep the official 4.7 Fleeting Memories ScrollPicNotice banner visible on >=4.7 clients
+        // whenever the self-choice coating lottery (LottoPrimary) is open, without mutating synced notice fixtures.
+        internal static string AppendOpenSelfChoiceLottoBanners(string fixtureJson, string version, DateTimeOffset now)
+        {
+            if (!IsVersionAtLeast(version, 4, 7, 0))
+                return fixtureJson;
+
+            ActivityScheduleEntry? openSchedule = FindOpenSelfChoiceLottoSchedule(now);
+            string? skipId = SelfChoiceLottoSkipId.Value;
+            JObject? template = SelfChoiceLottoBannerTemplate.Value;
+            if (openSchedule is null || string.IsNullOrEmpty(skipId) || template is null)
+                return fixtureJson;
+
+            if (JToken.Parse(fixtureJson) is not JObject notice || notice.Value<JArray>("Content") is not { } content)
+                return fixtureJson;
+
+            long nowUnix = now.ToUnixTimeSeconds();
+            foreach (JObject existing in content.OfType<JObject>())
+            {
+                if (existing.Value<string>("JumpType") != "2" || existing.Value<string>("JumpAddr") != skipId)
+                    continue;
+                long existingBegin = existing.Value<long?>("BeginTime") ?? 0;
+                long existingEnd = existing.Value<long?>("EndTime") ?? 0;
+                if ((existingBegin <= 0 || nowUnix >= existingBegin) && (existingEnd <= 0 || nowUnix <= existingEnd))
+                    return fixtureJson;
+            }
+
+            (long beginTime, long endTime) = ActivityScheduleService.ClientWindow(openSchedule.Value.StartTime, openSchedule.Value.EndTime, now);
+            int nextId = content.OfType<JObject>()
+                .Select(item => item.Value<int?>("Id") ?? -1)
+                .DefaultIfEmpty(-1)
+                .Max() + 1;
+
+            JObject banner = (JObject)template.DeepClone();
+            banner["Id"] = nextId;
+            banner["BeginTime"] = beginTime;
+            banner["EndTime"] = endTime;
+            banner["AppearanceDay"] = new JArray();
+            banner["AppearanceCondition"] = new JArray();
+            banner["DisappearanceCondition"] = new JArray();
+            banner["AppearanceTime"] = new JArray();
+            content.Add(banner);
+
+            long modifyTime = notice.Value<long?>("ModifyTime") ?? 0;
+            notice["ModifyTime"] = Math.Max(modifyTime + 1, beginTime);
+            return notice.ToString(Formatting.None);
+        }
+
+        private static ActivityScheduleEntry? FindOpenSelfChoiceLottoSchedule(DateTimeOffset now)
+        {
+            foreach (LottoPrimaryTable primary in TableReaderV2.Parse<LottoPrimaryTable>())
+            {
+                if (primary.LottoIdList.Count < 2 || primary.TimeId is not int timeId || timeId <= 0)
+                    continue;
+                if (ActivityScheduleService.TryGet(timeId, out ActivityScheduleEntry schedule) && schedule.IsOpen(now))
+                    return schedule;
+            }
+
+            return null;
+        }
+
+        private static JObject? FindSelfChoiceLottoBannerTemplate()
+        {
+            string? skipId = SelfChoiceLottoSkipId.Value;
+            if (string.IsNullOrEmpty(skipId))
+                return null;
+
+            foreach (string directory in NoticeVersionDirectories())
+            {
+                string path = Path.Combine(directory, "ScrollPicNotice.json");
+                if (!File.Exists(path))
+                    continue;
+                if (JToken.Parse(File.ReadAllText(path)) is not JObject notice
+                    || notice.Value<JArray>("Content") is not { } content)
+                    continue;
+                foreach (JObject entry in content.OfType<JObject>())
+                {
+                    if (entry.Value<string>("JumpType") == "2"
+                        && entry.Value<string>("JumpAddr") == skipId
+                        && !string.IsNullOrWhiteSpace(entry.Value<string>("PicAddr")))
+                        return (JObject)entry.DeepClone();
+                }
+            }
+
+            return null;
         }
 
         private static string HandleGameNoticeRequest(HttpContext ctx)
