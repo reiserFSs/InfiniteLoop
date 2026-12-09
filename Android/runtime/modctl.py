@@ -357,10 +357,11 @@ class RishClient:
             )
         except subprocess.TimeoutExpired as error:
             raise RuntimeError(f"rish timed out after {error.timeout}s; stdout: {safe(error.stdout)!r}; stderr: {safe(error.stderr)!r}") from None
-        stdout, stderr = result.stdout or "", safe(result.stderr)
-        if stderr:
-            print(stderr, file=sys.stderr, end="")
+        stdout, stderr = result.stdout or "", result.stderr or ""
         if result.returncode != 0:
+            stderr = safe(stderr)
+            if stderr:
+                print(stderr, file=sys.stderr, end="")
             details = [f"rish exit {result.returncode}"]
             if stdout.strip():
                 details.append("stdout:\n" + safe(stdout).strip())
@@ -368,17 +369,24 @@ class RishClient:
                 details.append("stderr:\n" + stderr.strip())
             raise RuntimeError("\n".join(details))
         if nonce:
-            lines = stdout.splitlines()
-            markers = [line for line in lines if line.startswith("__ASCNET_EXIT_")]
+            streams = [stdout.splitlines(), stderr.splitlines()]
+            markers = [(index, line) for index, lines in enumerate(streams) for line in lines if line.startswith("__ASCNET_EXIT_")]
             expected = f"__ASCNET_EXIT_{nonce}__:"
-            if len(markers) != 1 or not lines or lines[-1] != markers[0] or not markers[0].startswith(expected):
+            if len(markers) != 1:
                 raise RuntimeError("rish command completion could not be verified")
-            status = markers[0][len(expected):]
+            index, marker = markers[0]
+            if streams[index][-1] != marker or not marker.startswith(expected):
+                raise RuntimeError("rish command completion could not be verified")
+            status = marker[len(expected):]
             if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", status) or int(status) > 255:
                 raise RuntimeError("rish command completion status is invalid")
             if status != "0":
                 raise RuntimeError(f"rish command failed with exit {status}")
-            stdout = "\n".join(lines[:-1])
+            streams[index].pop()
+            stdout, stderr = ("\n".join(lines) for lines in streams)
+        stderr = safe(stderr)
+        if stderr and not redact:
+            print(stderr, file=sys.stderr, end="")
         return "\n".join(part for part in (safe(stdout).strip(), stderr.strip()) if part)
 
 

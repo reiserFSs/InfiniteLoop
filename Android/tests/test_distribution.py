@@ -201,11 +201,38 @@ grep -q apt-get "$root/called"
 test -e "$root/healthy"
 ''')
         self.assertEqual(stamped.returncode, 0, stamped.stderr)
-        failed_repair = self.run_setup_helper("install_guest_packages", prelude + '''apt-get() { return 0; }
+        missing_documentation = self.run_setup_helper("install_guest_packages", prelude + '''dpkg() { printf 'missing     /usr/share/doc/adduser/NEWS.Debian.gz\\nmissing     /usr/share/man/man8/adduser.8.gz\\n'; }
+install_guest_packages 1
+! grep -q apt-get "$root/called"
+''')
+        self.assertEqual(missing_documentation.returncode, 0, missing_documentation.stderr)
+        repaired_with_missing_documentation = self.run_setup_helper("install_guest_packages", prelude + '''dpkg() { if [[ -e $root/healthy ]]; then echo 'missing     /usr/share/doc/adduser/NEWS.Debian.gz'; else echo 'missing     /usr/bin/example'; fi; }
+install_guest_packages
+test -e "$root/healthy"
+''')
+        self.assertEqual(repaired_with_missing_documentation.returncode, 0, repaired_with_missing_documentation.stderr)
+        for difference in ('missing     /usr/bin/example', '??5??????  /usr/share/doc/adduser/NEWS.Debian.gz'):
+            damaged = self.run_setup_helper("install_guest_packages", prelude + f'''dpkg() {{ echo '{difference}'; }}
+apt-get() {{ return 0; }}
 install_guest_packages
 ''')
-        self.assertNotEqual(failed_repair.returncode, 0)
-        self.assertIn("Package verification failed", failed_repair.stderr)
+            self.assertNotEqual(damaged.returncode, 0)
+            self.assertIn(difference, damaged.stderr)
+        remaining_difference = self.run_setup_helper("install_guest_packages", prelude + '''apt-get() { return 0; }
+install_guest_packages
+''')
+        self.assertNotEqual(remaining_difference.returncode, 0)
+        self.assertIn("??5.... /usr/bin/example", remaining_difference.stderr)
+        failed_verification = self.run_setup_helper("install_guest_packages", prelude + '''dpkg() { echo 'verification command failed'; return 1; }
+install_guest_packages
+''')
+        self.assertNotEqual(failed_verification.returncode, 0)
+        self.assertIn("verification command failed", failed_verification.stderr)
+        bad_version = self.run_setup_helper("install_guest_packages", prelude + '''dpkg-query() { printf 'install ok installed wrong'; }
+install_guest_packages
+''')
+        self.assertNotEqual(bad_version.returncode, 0)
+        self.assertIn("Package was not installed at the release version", bad_version.stderr)
         fresh = self.run_setup_helper("install_guest_packages", prelude + '''printf stale > "$root/var/lib/infinite-loop-packages.id"
 touch "$root/healthy"
 install_guest_packages

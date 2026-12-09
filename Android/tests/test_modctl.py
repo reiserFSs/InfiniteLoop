@@ -336,6 +336,25 @@ class ModControlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exit 7"):
                 RishClient("rish").run("exit 7", verify_exit=True)
 
+    def test_verified_rish_completion_on_stderr(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            run.return_value.stderr = "=== logcat pid 42 ===\ntoken=secret\n" + marker + "0\n"
+            with contextlib.redirect_stderr(io.StringIO()):
+                output = RishClient("rish").run("true", redact=True, verify_exit=True)
+            self.assertIn("=== logcat pid 42 ===", output)
+            self.assertNotIn("secret", output)
+            self.assertNotIn(marker, output)
+            run.return_value.stdout = marker + "0\n"
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(RuntimeError):
+                RishClient("rish").run("true", verify_exit=True)
+            run.return_value.stdout = ""
+            run.return_value.stderr = marker + "7\n"
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(RuntimeError, "exit 7"):
+                RishClient("rish").run("false", verify_exit=True)
+
     def test_install_and_remove_use_one_generation_backup(self):
         package_name = "com.herogame.gplay.punishing.grayraven.jp"
         install = install_script(package_name)
