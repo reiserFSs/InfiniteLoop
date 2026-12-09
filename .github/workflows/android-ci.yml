@@ -3,7 +3,7 @@ name: Android CI
 on:
   pull_request:
     paths:
-      - "Scripts/android/**"
+      - "Android/**"
       - "Scripts/pgr_*.py"
       - "Mods/**"
       - "AscNet.Launcher/src/bundle.rs"
@@ -12,7 +12,7 @@ on:
   push:
     branches: [master]
     paths:
-      - "Scripts/android/**"
+      - "Android/**"
       - "Scripts/pgr_*.py"
       - "Mods/**"
       - "AscNet.Launcher/src/bundle.rs"
@@ -27,7 +27,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  debug:
+  # The three suites do not depend on each other, so they run side by side.
+  jvm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -42,11 +43,31 @@ jobs:
         uses: android-actions/setup-android@v4.0.4
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
-      - run: gradle -p Scripts/android/launcher :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+      - run: gradle -p Android/launcher :app:testDebugUnitTest :app:assembleDebug --console=plain
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .github/workflows/android-ci.yml
       - run: |
           python -m pip install PyYAML==6.0.2 lz4==4.4.5
-          python -m unittest discover -s Scripts/android/tests
-      - run: cargo test --locked --manifest-path Scripts/android/moddetect/Cargo.toml
+          python -m unittest discover -s Android/tests
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Android/moddetect/target
+          key: android-ci-cargo-${{ hashFiles('Android/moddetect/Cargo.lock') }}
+          restore-keys: android-ci-cargo-
+      - run: cargo test --locked --manifest-path Android/moddetect/Cargo.toml

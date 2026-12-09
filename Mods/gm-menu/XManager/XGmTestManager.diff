@@ -3,7 +3,7 @@
 @@ -1,7 +1,14 @@
  XGmTestManager = XGmTestManager or {}
 -local Panel
-+local Panel = require("XAscNet/XAscNetGmPanel")
++local Panel = require("XAscNet/XAscNetGmPanel"); local XUiManager = Panel.UiManager
  
 -local ReLogin = CS.XDebugManager.ReLogin
 +local function ReLogin()

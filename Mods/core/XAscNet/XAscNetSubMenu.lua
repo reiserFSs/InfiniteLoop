@@ -61,4 +61,15 @@ function XAscNetSubMenu.Add(def)
     return install()
 end
 
+function XAscNetSubMenu.List()
+    local list = {}
+    for _, key in ipairs(state.order) do
+        local entry = state.entries[key]
+        if entry then
+            table.insert(list, {key = entry.key, skipId = entry.skipId, title = entry.row.Title, open = entry.open})
+        end
+    end
+    return list
+end
+
 return XAscNetSubMenu

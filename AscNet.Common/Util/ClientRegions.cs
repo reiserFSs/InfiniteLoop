@@ -44,7 +44,7 @@ public static class ClientRegions
     }
 
     // The region is the id's suffix, not a fixed list: store builds of one region differ only in the prefix (Google Play adds
-    // ".gplay.", JP's uses the herogame publisher). Keep identical to Scripts/android/relay.py and launcher ClientPackages.java.
+    // ".gplay.", JP's uses the herogame publisher). Keep identical to Android/relay.py and launcher ClientPackages.java.
     private static readonly Regex PackagePattern = new(
         @"\Acom\.(?:kurogame|herogame)\.(?:gplay\.)?(?:punishing\.grayraven\.(?<region>en|jp|tw|kr)|haru\.(?:kuro|hero))\z",
         RegexOptions.CultureInvariant);

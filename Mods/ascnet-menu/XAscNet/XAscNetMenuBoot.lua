@@ -1,7 +1,15 @@
 -- AscNet Menu boot: required by core's XAscNetModList at game start (every installed XAscNet/*Boot module is). Registers
 -- the main screen's second-menu entry and the Ctrl+Shift+M hotkey; the menu itself loads on first use. Never throws.
 local XAscNetSubMenu = require("XAscNet/XAscNetSubMenu")
+local I18n = require("XAscNet/XAscNetI18n")
 local U = CS.UnityEngine
+local MENU_TITLE = {
+    en = "AscNet Menu",
+    ja = "AscNet メニュー",
+    ko = "AscNet 메뉴",
+    ["zh-CN"] = "AscNet 菜单",
+    ["zh-TW"] = "AscNet 選單",
+}
 local Boot = {}
 -- Hot reload re-runs this chunk: one hotkey object, whose update function is replaced.
 local state = rawget(_G, "XAscNetMenuBootState")
@@ -25,7 +33,7 @@ end
 
 local function install()
     local ok, err = pcall(XAscNetSubMenu.Add, {
-        key = "ascnet-menu", skipId = 990003, title = "AscNet Menu", subtitle = "AscNet",
+        key = "ascnet-menu", skipId = 990003, title = I18n.Pick(MENU_TITLE), subtitle = "AscNet",
         icon = "Assets/Product/Texture/Atlas/UiMain/UiMainIconLogoCartoon.png", open = function() menu().Open() end,
     })
     if not ok then XLog.Error("AscNet Menu: no second-menu button: " .. tostring(err)) end
