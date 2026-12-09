@@ -361,7 +361,7 @@ class RishClient:
         if result.returncode != 0:
             stderr = safe(stderr)
             if stderr:
-                print(stderr, file=sys.stderr, end="")
+                print(stderr, file=sys.stderr, end="" if stderr.endswith("\n") else "\n")
             details = [f"rish exit {result.returncode}"]
             if stdout.strip():
                 details.append("stdout:\n" + safe(stdout).strip())
@@ -369,24 +369,29 @@ class RishClient:
                 details.append("stderr:\n" + stderr.strip())
             raise RuntimeError("\n".join(details))
         if nonce:
+            def fail(message: str) -> None:
+                diagnostic = safe("\n".join(line for line in stderr.splitlines() if not line.startswith("__ASCNET_EXIT_")))
+                if diagnostic:
+                    print(diagnostic, file=sys.stderr)
+                raise RuntimeError(message)
             streams = [stdout.splitlines(), stderr.splitlines()]
             markers = [(index, line) for index, lines in enumerate(streams) for line in lines if line.startswith("__ASCNET_EXIT_")]
             expected = f"__ASCNET_EXIT_{nonce}__:"
             if len(markers) != 1:
-                raise RuntimeError("rish command completion could not be verified")
+                fail("rish command completion could not be verified")
             index, marker = markers[0]
             if streams[index][-1] != marker or not marker.startswith(expected):
-                raise RuntimeError("rish command completion could not be verified")
-            status = marker[len(expected):]
-            if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", status) or int(status) > 255:
-                raise RuntimeError("rish command completion status is invalid")
-            if status != "0":
-                raise RuntimeError(f"rish command failed with exit {status}")
+                fail("rish command completion could not be verified")
             streams[index].pop()
             stdout, stderr = ("\n".join(lines) for lines in streams)
+            status = marker[len(expected):]
+            if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", status) or int(status) > 255:
+                fail("rish command completion status is invalid")
+            if status != "0":
+                fail(f"rish command failed with exit {status}")
         stderr = safe(stderr)
         if stderr and not redact:
-            print(stderr, file=sys.stderr, end="")
+            print(stderr, file=sys.stderr, end="" if stderr.endswith("\n") else "\n")
         return "\n".join(part for part in (safe(stdout).strip(), stderr.strip()) if part)
 
 

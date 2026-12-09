@@ -336,6 +336,54 @@ class ModControlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exit 7"):
                 RishClient("rish").run("exit 7", verify_exit=True)
 
+    def test_verified_rish_failure_preserves_stderr_and_redacts(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        cases = (
+            ("", "Close PGR before changing MODs.\n" + marker + "20\n", False, "Close PGR before changing MODs."),
+            (marker + "20\n", "Close PGR before changing MODs.", False, "Close PGR before changing MODs."),
+            ("", "Game process not found\ntoken=secret\n" + marker + "1\n", True, "Game process not found"),
+            ("", "verification diagnostic\n", False, "verification diagnostic"),
+            ("", "verification diagnostic\n" + marker + "bad\n", False, "verification diagnostic"),
+        )
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            for stdout, stderr, redact, expected in cases:
+                with self.subTest(stderr=stderr):
+                    run.return_value.stdout, run.return_value.stderr = stdout, stderr
+                    captured = io.StringIO()
+                    with contextlib.redirect_stderr(captured), self.assertRaises(RuntimeError):
+                        RishClient("rish").run("false", redact=redact, verify_exit=True)
+                    self.assertIn(expected, captured.getvalue())
+                    self.assertTrue(captured.getvalue().endswith("\n"))
+                    self.assertNotIn("__ASCNET_EXIT_", captured.getvalue())
+                    self.assertNotIn("secret", captured.getvalue())
+
+    def test_verified_rish_success_separates_stderr_from_following_output(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = marker + "0\n"
+            run.return_value.stderr = "warning\n"
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured):
+                RishClient("rish").run("true", verify_exit=True)
+            self.assertEqual("warning\n", captured.getvalue())
+
+    def test_verified_stop_failure_keeps_error_and_json_on_separate_lines(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        combined = io.StringIO()
+        args = ["modctl", "--rish", "rish", "stop", "--package", "com.kurogame.punishing.grayraven.en"]
+        with patch.object(sys, "argv", args), patch.object(RishClient, "connect"), \
+             patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run, \
+             contextlib.redirect_stdout(combined), contextlib.redirect_stderr(combined):
+            run.return_value.returncode = 0
+            run.return_value.stdout = marker + "20\n"
+            run.return_value.stderr = "Close PGR before changing MODs."
+            self.assertEqual(1, modctl.main())
+        lines = combined.getvalue().splitlines()
+        self.assertEqual("Close PGR before changing MODs.", lines[0])
+        self.assertEqual("rish command failed with exit 20", json.loads(lines[1])["error"])
+
     def test_verified_rish_completion_on_stderr(self):
         marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
         with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run:
