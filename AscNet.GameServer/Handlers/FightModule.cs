@@ -945,7 +945,7 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            if (!TransfiniteModule.TryCommitPreFight(session, req.PreFightData.StageId, out int transfiniteCommitCode))
+            if (!TransfiniteModule.TryCommitPreFight(session, req.PreFightData.StageId, rsp.FightData, out int transfiniteCommitCode))
             {
 
                 rsp.Code = transfiniteCommitCode;

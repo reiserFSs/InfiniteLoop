@@ -536,6 +536,11 @@ namespace AscNet.Test
                     ValidateTransfiniteAnchorRepair();
                     return;
                 }
+                if (args.Contains("--transfinite-prefight-only"))
+                {
+                    ValidateTransfinitePreFightCompatibility();
+                    return;
+                }
                 if (args.Contains("--transfinite-compat-only"))
                 {
                     ValidateTransfiniteCompatibility();
@@ -1638,6 +1643,7 @@ namespace AscNet.Test
                 Step("ValidateStrongholdSweepCompatibility", () => ValidateStrongholdSweepCompatibility());
                 Step("ValidateStrongholdRelatedFightCompatibility", () => ValidateStrongholdRelatedFightCompatibility());
                 Step("ValidateTransfiniteAnchorAchievementCompatibility", () => ValidateTransfiniteAnchorAchievementCompatibility());
+                Step("ValidateTransfinitePreFightCompatibility", () => ValidateTransfinitePreFightCompatibility());
                 Step("ValidateUnhandledRequestAnswered", () => ValidateUnhandledRequestAnswered());
                 Step("ValidateOldSaveExtraElements", () => ValidateOldSaveExtraElements());
                 Step("ValidateStrongholdRuneList", () => ValidateStrongholdRuneList());

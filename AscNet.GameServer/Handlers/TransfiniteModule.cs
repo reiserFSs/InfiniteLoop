@@ -55,6 +55,7 @@ internal static class TransfiniteModule
     private static readonly Lazy<Dictionary<int, TransfiniteRotateGroupTable>> Rotates = new(() => TableReaderV2.Parse<TransfiniteRotateGroupTable>().ToDictionary(x => x.RotateGroupId));
     private static readonly Lazy<Dictionary<int, TransfiniteStageGroupTable>> Groups = new(() => TableReaderV2.Parse<TransfiniteStageGroupTable>().ToDictionary(x => x.StageGroupId));
     private static readonly Lazy<Dictionary<int, TransfiniteStageTable>> Stages = new(() => TableReaderV2.Parse<TransfiniteStageTable>().ToDictionary(x => x.StageId));
+    private static readonly Lazy<Dictionary<int, TransfiniteStrengthenTable>> Strengthens = new(() => TableReaderV2.Parse<TransfiniteStrengthenTable>().ToDictionary(x => x.StrengthenId));
     private static readonly Lazy<List<TransfiniteIslandTable>> Islands = new(() => TableReaderV2.Parse<TransfiniteIslandTable>());
     private static readonly Lazy<List<TransfiniteScoreRewardGroupTable>> Rewards = new(() => TableReaderV2.Parse<TransfiniteScoreRewardGroupTable>());
     private static readonly Lazy<List<TransfiniteStartStageProgressTable>> StartProgress = new(() => TableReaderV2.Parse<TransfiniteStartStageProgressTable>());
@@ -392,7 +393,7 @@ internal static class TransfiniteModule
         code = valid ? 0 : (Authorized(state) ? StageGroupCfgNotFound : ActivityNotOpen);
         return !valid;
     }
-    internal static bool TryCommitPreFight(Session s, uint stageId, out int code)
+    internal static bool TryCommitPreFight(Session s, uint stageId, PreFightResponse.PreFightResponseFightData fightData, out int code)
     {
         code = 0;
         if (!IsStage(stageId)) return true;
@@ -408,11 +409,103 @@ internal static class TransfiniteModule
             code = Authorized(state) ? StageGroupCfgNotFound : ActivityNotOpen;
             return false;
         }
-        if (battle.LastResult is not { } retry) return true;
-        battle.LastResult = null;
-        try { s.player.Save(); }
-        catch { battle.LastResult = retry; code = StageGroupCfgNotFound; return false; }
+        if (battle.LastResult is { } retry)
+        {
+            battle.LastResult = null;
+            try { s.player.Save(); }
+            catch { battle.LastResult = retry; code = StageGroupCfgNotFound; return false; }
+        }
+        ApplyFightData(s, battle, (int)stageId, fightData);
         return true;
+    }
+    private static void ApplyFightData(Session s, TransfiniteBattleState battle, int stageId, PreFightResponse.PreFightResponseFightData fightData)
+    {
+        // Zone and stage strengthen events carry EnemyBornMagic 764367/764492 (DEF/RES normalization)
+        // and BornMagic 764325 (slot energy carryover via FightData.Records["0".."2"]).
+        List<dynamic> mergedEvents = [];
+        HashSet<int> seenEvents = [];
+        void AddStrengthenEvent(int strengthenId)
+        {
+            if (Strengthens.Value.TryGetValue(strengthenId, out TransfiniteStrengthenTable? strengthen)
+                && strengthen.EventId > 0
+                && seenEvents.Add(strengthen.EventId))
+            {
+                mergedEvents.Add(strengthen.EventId);
+            }
+        }
+        if (Groups.Value.TryGetValue(battle.StageGroupId, out TransfiniteStageGroupTable? group))
+            AddStrengthenEvent(group.StrengthenId);
+        if (Stages.Value.TryGetValue(stageId, out TransfiniteStageTable? stage) && stage.StrengthenId is not null)
+            foreach (int strengthenId in stage.StrengthenId)
+                AddStrengthenEvent(strengthenId);
+        foreach (dynamic existing in fightData.EventIds)
+        {
+            int eventId = Convert.ToInt32((object)existing);
+            if (eventId > 0 && seenEvents.Add(eventId))
+                mergedEvents.Add(existing);
+        }
+        fightData.EventIds = mergedEvents;
+
+        Dictionary<int, dynamic>? npcMap = fightData.RoleData
+            .FirstOrDefault(role => role.Id == s.player.PlayerData.Id)?.NpcData;
+        IReadOnlyList<TransfiniteCharacterResultState>? priorResults = battle.Result?.CharacterResultList;
+        if (priorResults is null || priorResults.Count == 0)
+        {
+            fightData.Records = new Dictionary<string, int>();
+            if (npcMap is not null)
+                foreach (int slot in npcMap.Keys.ToList())
+                    npcMap[slot] = WithAttrRateTable(npcMap[slot], new Dictionary<int, int>());
+            return;
+        }
+
+        Dictionary<long, TransfiniteCharacterResultState> byChar = [];
+        foreach (TransfiniteCharacterResultState entry in priorResults)
+            byChar[entry.CharacterId] = entry;
+
+        Dictionary<string, int> records = new() { ["0"] = 0, ["1"] = 0, ["2"] = 0 };
+        if (npcMap is not null && npcMap.Count > 0)
+        {
+            foreach (int slot in npcMap.Keys.ToList())
+            {
+                dynamic npc = npcMap[slot];
+                long charId = ExtractCharacterId(npc);
+                if (byChar.TryGetValue(charId, out TransfiniteCharacterResultState? prior))
+                {
+                    if (slot is >= 0 and <= 2)
+                        records[slot.ToString(CultureInfo.InvariantCulture)] = Math.Max(0, prior.Energy);
+                    int hpRate = Math.Clamp(prior.HpPercent, 0, 100) * 100;
+                    npcMap[slot] = WithAttrRateTable(npc, new Dictionary<int, int> { [1] = hpRate });
+                }
+                else
+                {
+                    npcMap[slot] = WithAttrRateTable(npc, new Dictionary<int, int> { [1] = 10000 });
+                }
+            }
+        }
+        else if (battle.TeamInfo is { CharacterIdList: { } teamIds })
+        {
+            for (int slot = 0; slot < Math.Min(3, teamIds.Count); slot++)
+            {
+                if (teamIds[slot] > 0 && byChar.TryGetValue(teamIds[slot], out TransfiniteCharacterResultState? prior))
+                    records[slot.ToString(CultureInfo.InvariantCulture)] = Math.Max(0, prior.Energy);
+            }
+        }
+        fightData.Records = records;
+    }
+    private static long ExtractCharacterId(object npc)
+    {
+        object? characterObj = npc is IDictionary<string, object?> dict
+            ? (dict.TryGetValue("Character", out object? value) ? value : null)
+            : npc.GetType().GetProperty("Character")?.GetValue(npc);
+        return characterObj is CharacterData character ? character.Id : 0;
+    }
+    private static Dictionary<string, object?> WithAttrRateTable(object npc, Dictionary<int, int> attrRateTable)
+    {
+        Dictionary<string, object?> augmented = npc is IDictionary<string, object?> dict
+            ? new Dictionary<string, object?>(dict)
+            : npc.GetType().GetProperties().ToDictionary(p => p.Name, p => p.GetValue(npc));
+        augmented["AttrRateTable"] = attrRateTable;
+        return augmented;
     }
     internal static bool TrySettle(Session s, FightSettleResult r, out FightSettleResponse response)
     {
@@ -501,7 +594,10 @@ internal static class TransfiniteModule
             NpcHp? npc = matches.Count == 1 ? matches[0] : null;
             TransfiniteCharacterResultState fallback = previous.GetValueOrDefault(id) ?? new() { CharacterId = id, HpPercent = 100, Energy = 0 };
             double max = Attribute(npc, 1, "MaxValue"), value = Attribute(npc, 1, "Value");
-            return new TransfiniteCharacterResultState { CharacterId = id, HpPercent = max > 0 ? (int)Math.Clamp(Math.Floor(value * 100 / max), 0, 100) : fallback.HpPercent, Energy = npc is null ? fallback.Energy : (int)Math.Clamp(Math.Floor(Attribute(npc, 2, "Value")), 0, int.MaxValue) };
+            int hpPercent = max > 0
+                ? (value > 0 ? Math.Clamp((int)Math.Floor(value * 100 / max), 1, 100) : 0)
+                : fallback.HpPercent;
+            return new TransfiniteCharacterResultState { CharacterId = id, HpPercent = hpPercent, Energy = npc is null ? fallback.Energy : (int)Math.Clamp(Math.Floor(Attribute(npc, 2, "Value")), 0, int.MaxValue) };
         }).ToList();
     }
     private static double Attribute(NpcHp? npc, int index, string member)
