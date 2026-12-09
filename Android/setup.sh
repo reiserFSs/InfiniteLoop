@@ -125,7 +125,7 @@ PY
         installed=$(dpkg-query -W -f='${Status} ${Version}' "$name" 2>/dev/null) || installed=
         if [[ $installed != "install ok installed $version" ]] \
             || ! verification=$(dpkg --verify "$name") \
-            || [[ -n $(awk '$2 != "c"' <<< "$verification") ]]; then
+            || [[ -n $(awk '$1 == "missing" && $2 ~ "^/usr/share/(doc|man)(/|$)" { next } $2 != "c" { print }' <<< "$verification") ]]; then
             repairs+=("$repo/$file")
         fi
     done <<< "$rows"
@@ -137,8 +137,9 @@ PY
         while IFS=$'\t' read -r name version file; do
             [[ $(dpkg-query -W -f='${Status} ${Version}' "$name") == "install ok installed $version" ]] \
                 || die "Package was not installed at the release version: $name"
-            verification=$(dpkg --verify "$name") || die "Package verification failed: $name"
-            [[ -z $(awk '$2 != "c"' <<< "$verification") ]] || die "Package verification failed: $name"
+            verification=$(dpkg --verify "$name") || die "Package verification failed: $name: $verification"
+            verification=$(awk '$1 == "missing" && $2 ~ "^/usr/share/(doc|man)(/|$)" { next } $2 != "c" { print }' <<< "$verification")
+            [[ -z $verification ]] || die "Package verification failed: $name: $verification"
         done <<< "$rows"
     else
         phase 'System packages already installed' running
