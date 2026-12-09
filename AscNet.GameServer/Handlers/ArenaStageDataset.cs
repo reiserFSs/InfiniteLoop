@@ -27,21 +27,18 @@ internal static class ArenaStageDataset
     public static int? LevelReferenceChallengeId(int areaId, uint stageId, int markId, string archetype) =>
         Resolve(areaId, stageId, markId, archetype)?.LevelReferenceChallengeId;
 
-    // AscNet policy: scale hydrated NPC levels by tier/fluctuation factor and a per-wave +50% ramp across waves 1..99
-    // (capped at 1,000,000 so Q32.32 AttribPromoted Life stays well within signed int32).
-    private const double WaveLevelStep = 0.5;
-    internal const long MaxNpcLevel = 1_000_000;
+    // AscNet policy: scale hydrated NPC levels uniformly by tier/fluctuation factor. Do not add a per-wave ramp here;
+    // client War Zone stage behavior (node 1102791) already scales each spawned NPC by 1 + 0.5*(wave - 1).
+    // Capped at 200,000 so Wave 99's x50 client ramp stays within signed int32 XAttrib Life.
+    internal const long MaxNpcLevel = 200_000;
 
     public static void ScaleLevels(PreFightResponse.PreFightResponseFightData fightData, double factor)
     {
         List<Dictionary<string, object>> groups = (List<Dictionary<string, object>>?)fightData.NpcGroupList
             ?? throw new InvalidOperationException("Arena NpcGroupList is not hydrated");
-        for (int waveIndex = 0; waveIndex < groups.Count; waveIndex++)
-        {
-            double waveFactor = factor * (1.0 + WaveLevelStep * waveIndex);
-            foreach (Dictionary<string, object?> npc in ((List<object?>)groups[waveIndex]["NpcList"]).Cast<Dictionary<string, object?>>())
-                npc["Level"] = Math.Clamp((long)Math.Round(Convert.ToInt64(npc["Level"]) * waveFactor), 1L, MaxNpcLevel);
-        }
+        foreach (Dictionary<string, object> group in groups)
+            foreach (Dictionary<string, object?> npc in ((List<object?>)group["NpcList"]).Cast<Dictionary<string, object?>>())
+                npc["Level"] = Math.Clamp((long)Math.Round(Convert.ToInt64(npc["Level"]) * factor), 1L, MaxNpcLevel);
     }
 
     public static bool TryHydrate(int areaId, uint stageId, int markId, string archetype, PreFightResponse.PreFightResponseFightData fightData)

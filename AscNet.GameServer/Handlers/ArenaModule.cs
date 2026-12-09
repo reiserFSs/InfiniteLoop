@@ -444,8 +444,8 @@ namespace AscNet.GameServer.Handlers
             ChallengeAreaTable reference = Challenges.Value.Single(row => row.ChallengeId == ArenaStageDataset.LevelReferenceChallengeId(
                 request.SelectAreaId, request.StageId, area.MarkId, area.Desc));
             // AscNet policy (no retail tier->level source exists): NPC levels are the captured ones scaled by ChallengeArea
-            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), amplified by (AvgScore / refAvgScore)^4
-            // for tiers above the captured reference (Hero/Legend), plus a per-wave ramp in ScaleLevels and /warzone fluctuation.
+            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), amplified by (AvgScore / refAvgScore)^3.3
+            // for tiers above the captured reference (Hero/Legend), plus /warzone fluctuation.
             ArenaStageDataset.ScaleLevels(response.FightData, TierLevelScale(challenge, reference) * FluctuationFactor(state));
             int distributionType = area.DistributeTypes[zoneIndex];
             int distributionMaximum = state.ArenaDistributeMaxPoints.GetValueOrDefault(distributionType);
@@ -689,7 +689,7 @@ namespace AscNet.GameServer.Handlers
                 ? currentWaveSum / referenceWaveSum
                 : scoreRatio;
             return scoreRatio > 1.0
-                ? Math.Pow(scoreRatio, 4) * waveRatio
+                ? Math.Pow(scoreRatio, 3.3) * waveRatio
                 : waveRatio;
         }
 
