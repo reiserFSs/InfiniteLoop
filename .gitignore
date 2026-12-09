@@ -378,12 +378,12 @@ AscNet.Launcher/target/
 AscNet.Patch/target/
 AscNet.Patch/VersionShim/bin/
 AscNet.Patch/VersionShim/obj/
-Scripts/android/moddetect/target/
-Scripts/android/runtime/moddetect-aarch64
-Scripts/android/runtime/wheels/*.whl
-Scripts/android/runtime/debs/
-Scripts/android/runtime/requirements.lock
-Scripts/android/runtime/rish/rish_shizuku.dex
+Android/moddetect/target/
+Android/runtime/moddetect-aarch64
+Android/runtime/wheels/*.whl
+Android/runtime/debs/
+Android/runtime/requirements.lock
+Android/runtime/rish/rish_shizuku.dex
 
 # macOS metadata
 .DS_Store

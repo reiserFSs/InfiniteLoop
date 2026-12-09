@@ -2,8 +2,30 @@
 -- Integrates Arena Forge into Battle -> Challenge -> Regular Challenge, registers the main screen's second-menu entry,
 -- and binds the Ctrl+Shift+F hotkey; the UI loads on first use. Never throws.
 local XAscNetSubMenu = require("XAscNet/XAscNetSubMenu")
+local I18n = require("XAscNet/XAscNetI18n")
 local U = CS.UnityEngine
 local Boot = {}
+local TEXT = {
+    name = {en = "Arena Forge", ja = "アリーナフォージ", ko = "아레나 포지", ["zh-CN"] = "竞技场工坊", ["zh-TW"] = "競技場工坊"},
+    tip_default = {en = "Custom Boss Rush", ja = "カスタムボスラッシュ", ko = "커스텀 보스 러시", ["zh-CN"] = "自定义 Boss 连战", ["zh-TW"] = "自訂 Boss 連戰"},
+    tip_armed = {
+        en = "Armed: %dW / %d Enemies",
+        ja = "編成済: %dW / %d 体",
+        ko = "편성됨: %dW / %d 적",
+        ["zh-CN"] = "已就绪：%d波 / %d敌",
+        ["zh-TW"] = "已就緒：%d波 / %d敵",
+    },
+    armed = {en = "Armed", ja = "編成済", ko = "편성됨", ["zh-CN"] = "已就绪", ["zh-TW"] = "已就緒"},
+    always_open = {en = "Always Open", ja = "常時開放", ko = "상시 개방", ["zh-CN"] = "常驻开放", ["zh-TW"] = "常駐開放"},
+    clear = {en = "CLEAR", ja = "クリア", ko = "클리어", ["zh-CN"] = "通关", ["zh-TW"] = "通關"},
+    clear_time = {en = "CLEAR TIME", ja = "クリアタイム", ko = "클리어 타임", ["zh-CN"] = "通关时间", ["zh-TW"] = "通關時間"},
+    settle_title = {en = "%s  •  %s", ja = "%s  •  %s", ko = "%s  •  %s", ["zh-CN"] = "%s  •  %s", ["zh-TW"] = "%s  •  %s"},
+    rush_title = {en = "Custom Boss Rush  •  %d Wave(s), %d Boss(es)", ja = "カスタムボスラッシュ  •  %dウェーブ・ボス%d体", ko = "커스텀 보스 러시  •  %d웨이브, 보스 %d기", ["zh-CN"] = "自定义 Boss 连战  •  %d 波、%d 个 Boss", ["zh-TW"] = "自訂 Boss 連戰  •  %d 波、%d 個 Boss"},
+    clear_tip = {en = "Arena Forge Clear", ja = "アリーナフォージ クリア", ko = "아레나 포지 클리어", ["zh-CN"] = "竞技场工坊通关", ["zh-TW"] = "競技場工坊通關"},
+}
+local function tr(key, ...)
+    return I18n.Translator(TEXT)(key, ...)
+end
 
 local ARENA_FORGE_ID = 990004
 local REGULAR_CHALLENGE_ANCHOR_CHAPTER_TYPE = 10 -- War Zone (tag 8: Regular Challenge)
@@ -85,7 +107,7 @@ local function buildChallengeManager()
         return {
             Priority = 5,
             Id = ARENA_FORGE_ID,
-            Name = "Arena Forge",
+            Name = tr("name"),
             Icon = resolveBannerIcon(),
         }
     end
@@ -99,7 +121,7 @@ local function buildChallengeManager()
     end
 
     function mgr:ExGetName()
-        return "Arena Forge"
+        return tr("name")
     end
 
     function mgr:ExGetIcon()
@@ -109,16 +131,16 @@ local function buildChallengeManager()
     function mgr:ExGetProgressTip()
         local armed = getArmedInfo()
         if armed then
-            return string.format("Armed: %dW / %d Enemies", armed.waves or 1, armed.enemies or 1)
+            return tr("tip_armed", armed.waves or 1, armed.enemies or 1)
         end
-        return "Custom Boss Rush"
+        return tr("tip_default")
     end
 
     function mgr:ExGetRunningTimeStr()
         if getArmedInfo() then
-            return "Armed"
+            return tr("armed")
         end
-        return "Always Open"
+        return tr("always_open")
     end
 
     function mgr:ExGetOpenTimeStr()
@@ -360,8 +382,8 @@ local function installArenaSettlementHook()
             return
         end
         if self.TxtTitle and not XTool.UObjIsNil(self.TxtTitle) then
-            local clearText = self._WinData._AscNetClearText or "CLEAR"
-            self.TxtTitle.text = string.format("Arena Forge  •  %s", clearText)
+            local clearText = self._WinData._AscNetClearText or tr("clear")
+            self.TxtTitle.text = tr("settle_title", tr("name"), clearText)
         end
         self:_InitDefaultValues()
         if self.BtnReFight then self.BtnReFight.gameObject:SetActiveEx(true) end
@@ -588,21 +610,20 @@ local function skinSettleWin(armed, clearText)
     end
     local weightOk = not (luaUi.TxtWeight and not XTool.UObjIsNil(luaUi.TxtWeight))
         or luaUi.TxtWeight.text == clearText
-    if luaUi.TxtTitle.text == "Arena Forge" and weightOk then
+    if luaUi.TxtTitle.text == tr("name") and weightOk then
         return true
     end
 
-    luaUi.TxtTitle.text = "Arena Forge"
+    luaUi.TxtTitle.text = tr("name")
     if luaUi.TxtDiffTitle and not XTool.UObjIsNil(luaUi.TxtDiffTitle) then
-        luaUi.TxtDiffTitle.text = string.format("Custom Boss Rush  •  %d Wave(s), %d Boss(es)",
-            armed.waves or 1, armed.enemies or 1)
+        luaUi.TxtDiffTitle.text = tr("rush_title", armed.waves or 1, armed.enemies or 1)
     end
     if luaUi.TxtWeight and not XTool.UObjIsNil(luaUi.TxtWeight) then
         luaUi.TxtWeight.text = clearText
     end
     if luaUi.TxtRewardTip and not XTool.UObjIsNil(luaUi.TxtRewardTip) then
         luaUi.TxtRewardTip.gameObject:SetActiveEx(true)
-        luaUi.TxtRewardTip.text = armed.code or "Arena Forge Clear"
+        luaUi.TxtRewardTip.text = armed.code or tr("clear_tip")
     end
     -- Relabel the "Wish Mass Achieved" header wherever it sits in the settle prefab hierarchy.
     local rootTf = luaUi.Transform or (luaUi.GameObject and luaUi.GameObject.transform)
@@ -614,7 +635,7 @@ local function skinSettleWin(armed, clearText)
                 if t and t ~= luaUi.TxtTitle and t ~= luaUi.TxtDiffTitle and t ~= luaUi.TxtWeight and t ~= luaUi.TxtRewardTip then
                     local s = tostring(t.text or "")
                     if s:find("Wish Mass", 1, true) or s:find("质量", 1, true) or s:find("重量", 1, true) then
-                        t.text = "CLEAR TIME"
+                        t.text = tr("clear_time")
                     end
                 end
             end
@@ -684,7 +705,7 @@ local function poll()
         end
         local clearText = (state.lastFightFrames and state.lastFightFrames > 0)
             and string.format("%.2fs", state.lastFightFrames / 20.0)
-            or "CLEAR"
+            or tr("clear")
         pcall(skinSettleWin, armed, clearText)
     end
     local input, key = U.Input, U.KeyCode
@@ -712,8 +733,8 @@ local function install()
     local ok, err = pcall(XAscNetSubMenu.Add, {
         key = "ascnet-arena-forge",
         skipId = ARENA_FORGE_ID,
-        title = "Arena Forge",
-        subtitle = "Custom Boss Rush",
+        title = tr("name"),
+        subtitle = tr("tip_default"),
         icon = FALLBACK_ICON,
         open = function() forge().Open() end,
     })

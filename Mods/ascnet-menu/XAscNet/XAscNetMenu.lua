@@ -12,6 +12,7 @@ local spec = require("XAscNet/XAscNetMenuSpec")
 local U = CS.UnityEngine
 local UI = U.UI
 local Menu = {}
+local isAndroid = U.Application.platform == U.RuntimePlatform.Android
 local UI_NAME = "UiAscNetMenu"
 local PREFAB_SET = "Assets/Product/Ui/Prefab/UiSet.prefab"
 local PREFAB_OTHER = "Assets/Product/Ui/ComponentPrefab/Set/PanelOtherPC.prefab"
@@ -55,16 +56,186 @@ end
 -- An asset child kept as a clone source. The resource stays referenced in state so the asset is not unloaded.
 local function asset(url)
     if not state.res[url] then state.res[url] = CS.XResourceManager.Load(url) end
-    return state.res[url].Asset.transform
+    local res = state.res[url]
+    return res and res.Asset and res.Asset.transform or nil
+end
+
+local function tryAsset(url)
+    if type(url) ~= "string" or url == "" then return nil end
+    local ok, trf = pcall(asset, url)
+    if ok and trf then return trf, url end
+    return nil
+end
+
+local function componentUrl(key)
+    local configs = rawget(_G, "XUiConfigs")
+    if configs and type(configs.GetComponentUrl) == "function" then
+        local ok, url = pcall(configs.GetComponentUrl, key)
+        if ok and type(url) == "string" and url ~= "" then return url end
+    end
+    return nil
+end
+
+local function resolvePanelOtherUrl()
+    if not isAndroid then return PREFAB_OTHER end
+    for _, url in ipairs({
+        componentUrl("UiSetPanelOther"),
+        "Assets/Product/Ui/ComponentPrefab/Set/PanelOther.prefab",
+        componentUrl("UiSetPanelOtherPC"),
+        PREFAB_OTHER,
+    }) do
+        if tryAsset(url) then return url end
+    end
+    return nil
 end
 
 local function template(name, url, path)
     if XTool.UObjIsNil(state.tpl[name]) then
-        local found = asset(url):Find(path)
-        assert(found, "AscNet Menu: game prefab part missing: " .. url .. " / " .. path)
+        local root = asset(url)
+        local found = root and root:Find(path)
+        assert(found, "AscNet Menu: game prefab part missing: " .. tostring(url) .. " / " .. tostring(path))
         state.tpl[name] = found.gameObject
     end
     return state.tpl[name]
+end
+
+local function tryTemplate(name, candidates)
+    if not XTool.UObjIsNil(state.tpl[name]) then return state.tpl[name] end
+    for _, item in ipairs(candidates) do
+        local root = item.url and tryAsset(item.url)
+        if root then
+            local found = item.path and root:Find(item.path) or nil
+            if not found and item.component then
+                local comp = root.gameObject:GetComponentInChildren(item.component, true)
+                if comp then found = comp.transform end
+            end
+            if found then
+                state.tpl[name] = found.gameObject
+                return state.tpl[name]
+            end
+        end
+    end
+    return nil
+end
+
+local function fallbackHost()
+    if XTool.UObjIsNil(state.fallbackRoot) then
+        local go = U.GameObject("AscNetMenuFallbackTemplates")
+        go:SetActive(false)
+        U.Object.DontDestroyOnLoad(go)
+        state.fallbackRoot = go
+    end
+    return state.fallbackRoot.transform
+end
+
+local function fallbackFont()
+    if state.fallbackFont then return state.fallbackFont end
+    local texts = U.Resources.FindObjectsOfTypeAll(typeof(UI.Text))
+    for i = 0, texts.Length - 1 do
+        if texts[i] and texts[i].font then
+            state.fallbackFont = texts[i].font
+            return state.fallbackFont
+        end
+    end
+    return nil
+end
+
+local function makeFallbackTemplates()
+    local host = fallbackHost()
+    local font = fallbackFont()
+    local function createObj(name, parent)
+        local go = U.GameObject(name)
+        local rect = go:AddComponent(typeof(U.RectTransform))
+        rect:SetParent(parent or host, false)
+        return go, rect
+    end
+    if XTool.UObjIsNil(state.tpl.label) then
+        local go = createObj("FallbackLabel")
+        local txt = go:AddComponent(typeof(UI.Text))
+        txt.font = font
+        txt.fontSize = 40
+        txt.color = U.Color(0.1, 0.1, 0.1, 1)
+        state.tpl.label = go
+    end
+    if XTool.UObjIsNil(state.tpl.block) then
+        local go = createObj("FallbackBlock")
+        go:AddComponent(typeof(UI.Image)).color = U.Color(1, 1, 1, 0.88)
+        state.tpl.block = go
+    end
+    if XTool.UObjIsNil(state.tpl.rule) then
+        local go = createObj("FallbackRule")
+        go:AddComponent(typeof(UI.Image)).color = U.Color(0.8, 0.8, 0.8, 1)
+        state.tpl.rule = go
+    end
+    if XTool.UObjIsNil(state.tpl.input) then
+        local go, rect = createObj("FallbackInput")
+        go:AddComponent(typeof(UI.Image)).color = U.Color(0.95, 0.95, 0.95, 1)
+        local phGo, phRect = createObj("Placeholder", rect)
+        phRect.anchorMin, phRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        phRect.offsetMin, phRect.offsetMax = U.Vector2(12, 4), U.Vector2(-12, -4)
+        local ph = phGo:AddComponent(typeof(UI.Text))
+        ph.font, ph.fontSize, ph.color = font, 24, U.Color(0.5, 0.5, 0.5, 1)
+        ph.alignment = U.TextAnchor.MiddleLeft
+        local txtGo, txtRect = createObj("Text", rect)
+        txtRect.anchorMin, txtRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        txtRect.offsetMin, txtRect.offsetMax = U.Vector2(12, 4), U.Vector2(-12, -4)
+        local txt = txtGo:AddComponent(typeof(UI.Text))
+        txt.font, txt.fontSize, txt.color = font, 24, U.Color(0.1, 0.1, 0.1, 1)
+        txt.alignment = U.TextAnchor.MiddleLeft
+        local input = go:AddComponent(typeof(UI.InputField))
+        input.textComponent, input.placeholder = txt, ph
+        state.tpl.input = go
+    end
+    if XTool.UObjIsNil(state.tpl.btnBlack) then
+        local go, rect = createObj("FallbackBtn")
+        go:AddComponent(typeof(UI.Image)).color = U.Color(0.12, 0.12, 0.14, 1)
+        go:AddComponent(typeof(UI.Button))
+        local txtGo, txtRect = createObj("Text", rect)
+        txtRect.anchorMin, txtRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        local txt = txtGo:AddComponent(typeof(UI.Text))
+        txt.font, txt.fontSize, txt.color = font, 28, U.Color(1, 1, 1, 1)
+        txt.alignment = U.TextAnchor.MiddleCenter
+        state.tpl.btnBlack = go
+    end
+    if XTool.UObjIsNil(state.tpl.select) then
+        local go, rect = createObj("FallbackSelect")
+        go:AddComponent(typeof(UI.Image)).color = U.Color(0.95, 0.95, 0.95, 1)
+        local capGo, capRect = createObj("Label", rect)
+        capRect.anchorMin, capRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        local cap = capGo:AddComponent(typeof(UI.Text))
+        cap.font, cap.fontSize, cap.color = font, 24, U.Color(0.1, 0.1, 0.1, 1)
+        cap.alignment = U.TextAnchor.MiddleLeft
+        local tplGo, tplRect = createObj("Template", rect)
+        tplGo:SetActive(false)
+        tplRect.anchorMin, tplRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 0)
+        tplRect.pivot = U.Vector2(0.5, 1)
+        tplRect.sizeDelta = U.Vector2(0, 260)
+        tplGo:AddComponent(typeof(UI.Image)).color = U.Color(0.98, 0.98, 0.98, 1)
+        local scroll = tplGo:AddComponent(typeof(UI.ScrollRect))
+        local vpGo, vpRect = createObj("Viewport", tplRect)
+        vpRect.anchorMin, vpRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        vpGo:AddComponent(typeof(UI.Image))
+        vpGo:AddComponent(typeof(UI.Mask)).showMaskGraphic = false
+        local cntGo, cntRect = createObj("Content", vpRect)
+        cntRect.anchorMin, cntRect.anchorMax = U.Vector2(0, 1), U.Vector2(1, 1)
+        cntRect.pivot = U.Vector2(0.5, 1)
+        cntRect.sizeDelta = U.Vector2(0, 56)
+        local itemGo, itemRect = createObj("Item", cntRect)
+        itemRect.anchorMin, itemRect.anchorMax = U.Vector2(0, 0.5), U.Vector2(1, 0.5)
+        itemRect.sizeDelta = U.Vector2(0, 56)
+        itemGo:AddComponent(typeof(UI.Toggle))
+        local itemLblGo, itemLblRect = createObj("Item Label", itemRect)
+        itemLblRect.anchorMin, itemLblRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        itemLblRect.offsetMin = U.Vector2(16, 0)
+        local itemLbl = itemLblGo:AddComponent(typeof(UI.Text))
+        itemLbl.font, itemLbl.fontSize, itemLbl.color = font, 24, U.Color(0.1, 0.1, 0.1, 1)
+        itemLbl.alignment = U.TextAnchor.MiddleLeft
+        scroll.viewport, scroll.content = vpRect, cntRect
+        local dd = go:AddComponent(typeof(UI.Dropdown))
+        dd.targetGraphic = go:GetComponent(typeof(UI.Image))
+        dd.template, dd.captionText, dd.itemText = tplRect, cap, itemLbl
+        state.tpl.select = go
+    end
 end
 
 local OTHER_ROWS = "SView /Viewport/PanelContent/"
@@ -75,13 +246,41 @@ local function clone(name, parent)
 end
 
 local function loadTemplates()
-    template("label", PREFAB_OTHER, OTHER_ROWS .. "LoadingSet/Label")            -- 40pt black Text, game font
-    template("block", PREFAB_OTHER, OTHER_ROWS .. "LoadingSet/DescriptionType1/Image") -- translucent sliced panel
-    template("rule", PREFAB_OTHER, "Biaoti/Image")                                 -- the header's hairline
-    -- Settings' own dropdown (the graphics panel's resolution picker): current value on the face, options on tap.
-    template("select", XUiConfigs.GetComponentUrl("UiSetPanelGraphicsSetPC"), "Jiemian/Shezhi/Array/TGroupResolution/DrdSort")
-    template("input", PREFAB_NUMBER, "SafeAreaContentPane/InputField")
-    template("btnBlack", PREFAB_SET, "SafeAreaContentPane/PanelMainSet/BtnRightDown/BtnSave")
+    if not isAndroid then
+        template("label", PREFAB_OTHER, OTHER_ROWS .. "LoadingSet/Label")            -- 40pt black Text, game font
+        template("block", PREFAB_OTHER, OTHER_ROWS .. "LoadingSet/DescriptionType1/Image") -- translucent sliced panel
+        template("rule", PREFAB_OTHER, "Biaoti/Image")                                 -- the header's hairline
+        -- Settings' own dropdown (the graphics panel's resolution picker): current value on the face, options on tap.
+        template("select", XUiConfigs.GetComponentUrl("UiSetPanelGraphicsSetPC"), "Jiemian/Shezhi/Array/TGroupResolution/DrdSort")
+        template("input", PREFAB_NUMBER, "SafeAreaContentPane/InputField")
+        template("btnBlack", PREFAB_SET, "SafeAreaContentPane/PanelMainSet/BtnRightDown/BtnSave")
+        return
+    end
+    local otherUrl = resolvePanelOtherUrl()
+    tryTemplate("label", {
+        {url = otherUrl, path = OTHER_ROWS .. "LoadingSet/Label"},
+        {url = otherUrl, path = "ScrollView/Viewport/PanelContent/LoadingSet/Label"},
+    })
+    tryTemplate("block", {
+        {url = otherUrl, path = OTHER_ROWS .. "LoadingSet/DescriptionType1/Image"},
+        {url = otherUrl, path = "ScrollView/Viewport/PanelContent/LoadingSet/DescriptionType1/Image"},
+    })
+    tryTemplate("rule", {
+        {url = otherUrl, path = "Biaoti/Image"},
+    })
+    tryTemplate("select", {
+        {url = componentUrl("UiSetPanelGraphicsSet"), path = "Jiemian/Shezhi/Array/TGroupResolution/DrdSort", component = typeof(UI.Dropdown)},
+        {url = componentUrl("UiSetPanelGraphicsSetPC"), path = "Jiemian/Shezhi/Array/TGroupResolution/DrdSort", component = typeof(UI.Dropdown)},
+        {url = "Assets/Product/Ui/ComponentPrefab/Set/PanelGraphicsSet.prefab", component = typeof(UI.Dropdown)},
+        {url = "Assets/Product/Ui/ComponentPrefab/Set/PanelGraphicsSetPC.prefab", component = typeof(UI.Dropdown)},
+    })
+    tryTemplate("input", {
+        {url = PREFAB_NUMBER, path = "SafeAreaContentPane/InputField", component = typeof(UI.InputField)},
+    })
+    tryTemplate("btnBlack", {
+        {url = PREFAB_SET, path = "SafeAreaContentPane/PanelMainSet/BtnRightDown/BtnSave", component = typeof(CS.XUiComponent.XUiButton)},
+    })
+    makeFallbackTemplates()
 end
 
 local function object(name, parent)
@@ -127,10 +326,17 @@ end
 local function button(parent, label, callback)
     local go = clone("btnBlack", parent)
     local component = go:GetComponent(typeof(CS.XUiComponent.XUiButton))
-    component:SetNameByGroup(0, label)
-    component.CallBack = callback
-    layoutElement(go, 364, 101) -- the art's own size: it draws outside a smaller slot
-    return component
+    if component then
+        component:SetNameByGroup(0, label)
+        component.CallBack = callback
+    else
+        local btn = go:GetComponent(typeof(UI.Button))
+        local txt = go:GetComponentInChildren(typeof(UI.Text), true)
+        if txt then txt.text = label end
+        if btn then btn.onClick:AddListener(callback) end
+    end
+    layoutElement(go, 364, isAndroid and 108 or 101) -- the art's own size: it draws outside a smaller slot
+    return component or go
 end
 --endregion
 
@@ -365,10 +571,15 @@ local UNUSED = {"BtnFpsGame", "BtnDlcHunt", "BtnSpecialTrain", "BtnInstruction",
 function Ui.OnAwake(self)
     XTool.InitUiObject(self)
     state.ui = self
-    for _, name in ipairs(UNUSED) do self[name].gameObject:SetActiveEx(false) end
-    self.BtnDefault.transform.parent.gameObject:SetActiveEx(false)
-    self.PanelAsset.gameObject:SetActiveEx(false)
-    self.Transform:Find("SafeAreaContentPane/SubPanels/TxtStageName").gameObject:SetActiveEx(false)
+    for _, name in ipairs(UNUSED) do
+        if self[name] and self[name].gameObject then self[name].gameObject:SetActiveEx(false) end
+    end
+    if self.BtnDefault and self.BtnDefault.transform and self.BtnDefault.transform.parent then
+        self.BtnDefault.transform.parent.gameObject:SetActiveEx(false)
+    end
+    if self.PanelAsset and self.PanelAsset.gameObject then self.PanelAsset.gameObject:SetActiveEx(false) end
+    local stageName = self.Transform:Find("SafeAreaContentPane/SubPanels/TxtStageName")
+    if stageName then stageName.gameObject:SetActiveEx(false) end
     self.BtnBack.CallBack = function() self:Close() end
     self.BtnMainUi.CallBack = function() XLuaUiManager.RunMain() end
     self.PanelTabToggles:Init((function()
@@ -390,12 +601,43 @@ end
 function Ui.OnStart(self)
     loadTemplates()
     Lookup.Reset()
-    local panel = self.PanelOther:LoadPrefab(PREFAB_OTHER)
-    local transform = panel.transform
-    self.Title = transform:Find("Biaoti/TextTitle"):GetComponent(typeof(UI.Text))
-    self.Title.horizontalOverflow = U.HorizontalWrapMode.Overflow
-    self.Scroll = transform:Find("SView "):GetComponent(typeof(UI.ScrollRect))
-    self.Content = transform:Find("SView /Viewport/PanelContent")
+    local panelUrl = resolvePanelOtherUrl()
+    local okLoad, panel = false, nil
+    if panelUrl and self.PanelOther then
+        okLoad, panel = pcall(function() return self.PanelOther:LoadPrefab(panelUrl) end)
+    end
+    if okLoad and panel then
+        local transform = panel.transform
+        local titleNode = transform:Find("Biaoti/TextTitle")
+        self.Title = titleNode and titleNode:GetComponent(typeof(UI.Text)) or clone("label", transform):GetComponent(typeof(UI.Text))
+        self.Title.horizontalOverflow = U.HorizontalWrapMode.Overflow
+        local scrollNode = transform:Find("SView ") or transform:Find("ScrollView")
+        self.Scroll = scrollNode and scrollNode:GetComponent(typeof(UI.ScrollRect)) or transform:GetComponentInChildren(typeof(UI.ScrollRect), true)
+        self.Content = (scrollNode and scrollNode:Find("Viewport/PanelContent")) or (self.Scroll and self.Scroll.content)
+    else
+        local hostRect = self.PanelOther.transform
+        local titleGo, titleRect = object("Title", hostRect)
+        titleRect.anchorMin, titleRect.anchorMax = U.Vector2(0, 1), U.Vector2(1, 1)
+        titleRect.offsetMin, titleRect.offsetMax = U.Vector2(16, -64), U.Vector2(-16, -8)
+        self.Title = titleGo:AddComponent(typeof(UI.Text))
+        self.Title.font, self.Title.fontSize, self.Title.color = fallbackFont(), 38, U.Color(0.1, 0.1, 0.1, 1)
+        self.Title.horizontalOverflow = U.HorizontalWrapMode.Overflow
+        local sGo, sRect = object("ScrollView", hostRect)
+        sRect.anchorMin, sRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        sRect.offsetMin, sRect.offsetMax = U.Vector2(0, 0), U.Vector2(0, -72)
+        self.Scroll = sGo:AddComponent(typeof(UI.ScrollRect))
+        self.Scroll.horizontal = false
+        local vpGo, vpRect = object("Viewport", sRect)
+        vpRect.anchorMin, vpRect.anchorMax = U.Vector2(0, 0), U.Vector2(1, 1)
+        vpGo:AddComponent(typeof(UI.RectMask2D))
+        local cGo, cRect = object("PanelContent", vpRect)
+        cRect.anchorMin, cRect.anchorMax = U.Vector2(0, 1), U.Vector2(1, 1)
+        cRect.pivot = U.Vector2(0.5, 1)
+        cGo:AddComponent(typeof(UI.VerticalLayoutGroup))
+        cGo:AddComponent(typeof(UI.ContentSizeFitter))
+        self.Scroll.viewport, self.Scroll.content = vpRect, cRect
+        self.Content = cRect
+    end
     for i = self.Content.childCount - 1, 0, -1 do U.Object.Destroy(self.Content:GetChild(i).gameObject) end
     local layout = self.Content:GetComponent(typeof(UI.VerticalLayoutGroup))
     layout.spacing = 36
