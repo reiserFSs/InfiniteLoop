@@ -509,13 +509,10 @@ internal partial class DormModule
 
         Dictionary<int, DormCharacterEventTable> rows = TableReaderV2.Parse<DormCharacterEventTable>()
             .ToDictionary(row => row.EventId);
-        List<((PlayerDormCharacter Character, PlayerDormEvent Event) Entry, RewardGrant Grant)> resolved = events
+        List<(PlayerDormCharacter Character, PlayerDormEvent Event, List<RewardGoodsTable> Goods)> resolved = events
             .Where(entry => rows.ContainsKey(entry.Event.EventId))
-            .Select(entry => (Entry: entry, Goods: DormEventReward(rows[entry.Event.EventId].FinishReward)))
+            .Select(entry => (entry.Character, entry.Event, Goods: DormEventReward(rows[entry.Event.EventId].FinishReward)))
             .Where(entry => entry.Goods.Count > 0)
-            .Select(entry => (entry.Entry, new RewardGrant(
-                $"dorm-event:{session.player.PlayerData.Id}:{entry.Entry.Character.CharacterId}:{entry.Entry.Event.EventId}:{entry.Entry.Event.EndTime}",
-                entry.Goods)))
             .ToList();
         if (resolved.Count == 0)
         {
@@ -524,26 +521,23 @@ internal partial class DormModule
         }
 
         RewardApplicationResult rewards;
+        bool progressed;
         try
         {
-            rewards = RewardHandler.ApplyRewardsOnceAndPersist(resolved.Select(entry => entry.Grant).ToList(), session);
-            foreach (((PlayerDormCharacter character, PlayerDormEvent evt), _) in resolved)
-                character.EventList.Remove(evt);
-            session.player.SaveChecked();
+            rewards = CompleteDormEvents(session, resolved, out progressed);
         }
         catch
         {
-            foreach (((PlayerDormCharacter character, PlayerDormEvent evt), _) in resolved)
-                if (!character.EventList.Contains(evt))
-                    character.EventList.Add(evt);
             session.SendResponse(new DormCharacterFinishAllEventResponse { Code = DormRequestDataInvalid }, packet.Id);
             return;
         }
 
         rewards.SendPushes(session);
+        if (progressed)
+            TaskModule.SendTaskSync(session);
         session.SendResponse(new DormCharacterFinishAllEventResponse
         {
-            MoodChange = resolved.Select(entry => entry.Entry.Character.CharacterId).Distinct().ToDictionary(id => id, _ => 0),
+            MoodChange = resolved.Select(entry => entry.Character.CharacterId).Distinct().ToDictionary(id => id, _ => 0),
             RewardGoods = rewards.RewardGoods
         }, packet.Id);
     }

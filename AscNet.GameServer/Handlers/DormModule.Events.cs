@@ -1,11 +1,44 @@
 using AscNet.Common.Database;
 using AscNet.Common.Util;
 using AscNet.Table.V2.share.dormitory.character;
+using AscNet.Table.V2.share.reward;
 
 namespace AscNet.GameServer.Handlers;
 
 internal partial class DormModule
 {
+    private static RewardApplicationResult CompleteDormEvents(Session session,
+        IReadOnlyList<(PlayerDormCharacter Character, PlayerDormEvent Event, List<RewardGoodsTable> Goods)> events,
+        out bool progressed)
+    {
+        long occurredAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        TaskModule.EnsureMissionResets(session, occurredAt);
+        MissionProgressState mission = session.player.MissionProgress;
+        Dictionary<int, int> previousCounters = new(mission.ConditionCounters);
+        RewardApplicationResult rewards = RewardHandler.ApplyRewardsOnceAndPersist(events.Select(entry => new RewardGrant(
+            $"dorm-event:{session.player.PlayerData.Id}:{entry.Character.CharacterId}:{entry.Event.EventId}:{entry.Event.EndTime}",
+            entry.Goods)).ToList(), session);
+
+        try
+        {
+            foreach (var entry in events)
+                entry.Character.EventList.Remove(entry.Event);
+            progressed = TaskModule.ApplyTableDrivenProgressUnsaved(session,
+                [(TaskModule.DormEventCompletionConditionType, 1, events.Count)], occurredAt);
+            session.player.SaveChecked();
+        }
+        catch
+        {
+            mission.ConditionCounters = previousCounters;
+            foreach (var entry in events)
+                if (!entry.Character.EventList.Contains(entry.Event))
+                    entry.Character.EventList.Add(entry.Event);
+            throw;
+        }
+
+        return rewards;
+    }
+
     private static bool EvaluateEvents(Session session, uint now)
     {
         int refresh = Config().GetValueOrDefault("DormEventRefreshTime");
