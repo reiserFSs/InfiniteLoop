@@ -65,19 +65,12 @@ $null = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $out = (Resolve-Path -LiteralPath $OutputDirectory).Path
 if (@(Get-ChildItem -LiteralPath $out -Force).Count -ne 0) { throw 'Output directory must be empty.' }
 $stage = (New-Item -ItemType Directory (Join-Path $out ('.infinite-loop-' + [guid]::NewGuid()))).FullName
-$publish = Join-Path $stage 'server'
 $package = Join-Path $stage 'package'
-$null = New-Item -ItemType Directory -Path $publish, $package
+$null = New-Item -ItemType Directory -Path $package
 
 try {
 
-Invoke-Checked dotnet @('publish', (Join-Path $root 'AscNet/AscNet.csproj'), '-c', 'Release', '-r', 'linux-arm64',
-    '--self-contained', 'false', '-o', $publish, '--nologo')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'relay.py') -Destination (Join-Path $publish 'relay.py')
-if (Get-ChildItem -LiteralPath $publish -Recurse -Force -File | Where-Object {
-    $_.Extension -in '.pcap','.pcapng','.wt','.bson','.log','.apk'
-}) { throw "Unexpected runtime material in $publish" }
-Invoke-Checked tar @('-czf', (Join-Path $package 'server-arm64.tar.gz'), '-C', $publish, '.')
+& (Join-Path $PSScriptRoot 'pack-server.ps1') -Archive (Join-Path $package 'server-arm64.tar.gz')
 
 # The ARM64 workflow prepares and tests the complete offline dependency set before signing.
 $python = if ($env:ASCNET_PYTHON) { $env:ASCNET_PYTHON } elseif (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }

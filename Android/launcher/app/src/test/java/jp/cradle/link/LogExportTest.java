@@ -44,6 +44,42 @@ public final class LogExportTest {
     }
 
     @Test
+    public void truncatedMongoRecordsResumeAtCompleteRecord() throws Exception {
+        String record = "{\"t\":{\"$date\":\"2026-12-10T12:00:00Z\"},\"s\":\"I\",\"c\":\"NETWORK\",\"id\":1,\"ctx\":\"initandlisten\",\"msg\":\"ready\"}\n";
+        String input = "token=long-value\ncontinuation-value\n" + record;
+        byte[] result = LogExport.tailCompleteLines(new ByteArrayInputStream(bytes(input)), bytes("value\n" + record).length, "mongodb.log");
+        assertEquals(record, new String(result, StandardCharsets.UTF_8));
+        assertTrue(!new String(result, StandardCharsets.UTF_8).contains("continuation-value"));
+        assertTrue(!LogRedaction.isRecordBoundary("{\"t\":{\"$date\":\"partial", "mongodb.log"));
+    }
+
+    @Test
+    public void truncatedSetupResumesAtKnownPhaseAndRedactsContinuations() throws Exception {
+        String record = "phase=Installing Ubuntu status=running\n";
+        String input = "token=long-value\ncontinuation-value\n" + record + "token=abc\ncontinued-value\n";
+        byte[] result = LogExport.tailCompleteLines(new ByteArrayInputStream(bytes(input)), bytes("value\n" + record + "token=abc\ncontinued-value\n").length, "install.log");
+        String safe = LogRedaction.text(new String(result, StandardCharsets.UTF_8), "install.log");
+        assertTrue(safe.contains(record));
+        assertTrue(!safe.contains("continuation-value"));
+        assertTrue(!safe.contains("continued-value"));
+        assertTrue(!LogRedaction.isRecordBoundary("phase=arbitrary status=running"));
+    }
+
+    @Test
+    public void clientLogDoesNotTreatSetupMarkersAsBoundaries() throws Exception {
+        String input = "token=abc\nInstalling\ncontinuation-value\n";
+        assertTrue(!LogRedaction.text(input).contains("continuation-value"));
+        assertEquals(0, LogExport.tailCompleteLines(new ByteArrayInputStream(bytes(input)), bytes("abc\nInstalling\ncontinuation-value\n").length, "client.log").length);
+    }
+
+    @Test
+    public void progressTailKeepsCompleteMarkersAfterTruncation() throws Exception {
+        String input = "discard-partial\nphase=Installing Ubuntu status=running\nphase=Setup complete status=ok\n";
+        byte[] result = LogExport.progressTail(new ByteArrayInputStream(bytes(input)), bytes("partial\nphase=Installing Ubuntu status=running\nphase=Setup complete status=ok\n").length);
+        assertEquals("phase=Setup complete status=ok", LogExport.lastLine(new String(result, StandardCharsets.UTF_8), "phase="));
+    }
+
+    @Test
     public void composeWritesEverySectionAndMarksMissingOnes() {
         String text = new String(LogExport.compose("event one", Arrays.asList(
             new LogExport.Section("Server log", bytes("line a")),

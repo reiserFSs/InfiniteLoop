@@ -126,7 +126,7 @@ final class LogZip {
                 }
                 byte[] data;
                 try {
-                    data = LogExport.read(resolver, folder, entry.getValue(), Math.min(LogExport.MAX_BYTES, MAX_TOTAL - total));
+                    data = LogExport.read(resolver, folder, entry.getValue(), Math.min(LogExport.MAX_BYTES, MAX_TOTAL - total), name);
                 } catch (Exception error) {
                     manifest.append(path).append(": failed ( ").append(error.getClass().getSimpleName()).append(" )\n");
                     failures++;
@@ -137,7 +137,7 @@ final class LogZip {
                     failures++;
                     continue;
                 }
-                data = LogRedaction.bytes(data);
+                data = LogRedaction.bytes(data, name);
                 int length = Math.min(data.length, MAX_TOTAL - total);
                 zip.putNextEntry(new ZipEntry(path));
                 zip.write(data, 0, length);

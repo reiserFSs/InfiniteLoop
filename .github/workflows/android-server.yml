@@ -1,0 +1,101 @@
+name: Android server
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: plan
+        run: python3 Android/server-build-matrix.py
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test Android server packaging
+        run: python3 -m unittest discover -s Android/tests -p test_rolling_server.py
+      - name: Package Android server
+        env:
+          COMMITS: ${{ toJSON(matrix.commits) }}
+        run: |
+          source_dir="$RUNNER_TEMP/server-source"
+          for commit in $(jq -r '.[]' <<< "$COMMITS"); do
+            git worktree add --detach "$source_dir" "$commit"
+            out="$PWD/dist/$commit"
+            mkdir -p "$out"
+            payload="$out/server-$commit.tar.gz"
+            pwsh -NoProfile -File Android/pack-server.ps1 -Archive "$payload" -Revision "$commit" -SourceDirectory "$source_dir"
+            git worktree remove --force "$source_dir"
+            digest=$(sha256sum "$payload" | cut -d' ' -f1)
+            jq -n --arg commit "$commit" --arg sha256 "$digest" '{commit:$commit,sha256:$sha256}' > "$out/android-server.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-server-${{ matrix.commits[0] }}
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 2
+  check-head:
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    outputs:
+      current: ${{ steps.head.outputs.current }}
+    steps:
+      - name: Check default branch head
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)
+          if [[ $head == "$GITHUB_SHA" ]]; then echo 'current=true' >> "$GITHUB_OUTPUT"; fi
+
+  publish:
+    needs: check-head
+    if: needs.check-head.outputs.current == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: android-server-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-server-${{ github.sha }}
+          path: dist
+      - name: Publish Android server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 Android/publish-server.py "dist/$GITHUB_SHA"

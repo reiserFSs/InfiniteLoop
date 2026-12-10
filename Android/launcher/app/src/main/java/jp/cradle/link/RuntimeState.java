@@ -43,6 +43,10 @@ final class RuntimeState {
         return waiting && !stopping;
     }
 
+    static boolean probeDue(long now, long lastAttempt, boolean pending, long interval) {
+        return lastAttempt < 0 || now < lastAttempt || now - lastAttempt >= (pending ? 60_000L : interval);
+    }
+
     static int playStepAfterVpnFailure(int step) {
         return step == 2 ? 0 : step;
     }

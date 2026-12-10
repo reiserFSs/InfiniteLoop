@@ -632,6 +632,13 @@ class ModControlTests(unittest.TestCase):
         self.assertIn("Android 14 dex warning", output)
         self.assertIn("e6b53fac297abd1a.uab", output)
 
+    def test_rish_replaces_invalid_utf8_in_client_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rish = Path(directory) / "rish"
+            rish.write_bytes(b"#!/bin/sh\nprintf 'log\\377line\\n'\n")
+            rish.chmod(0o755)
+            self.assertEqual("log\ufffdline", RishClient(str(rish)).run("ignored", redact=True))
+
     def test_install_validates_temporary_bundle_before_rename(self):
         script = install_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
         self.assertIn("--verify", script)
@@ -642,11 +649,27 @@ class ModControlTests(unittest.TestCase):
         self.assertLess(script.index("--verify"), script.rindex("mv "))
 
     def test_remove_restores_backup_with_one_atomic_rename(self):
-        script = remove_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
-        self.assertNotIn("rm -f '/sdcard/Android/data", script)
-        self.assertIn("--restore-backup", script)
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle = "e6b53fac297abd1a.uab"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / bundle
+            target.write_text("installed")
+            Path(str(target) + ".ascnet-rollback").write_text("installed")
+            Path(str(target) + ".ascnet-tmp").write_text("incomplete")
+            backup = root / "backup"
+            backup.write_text("original")
+            detector = root / "detector"
+            detector.write_text(f"#!/bin/sh\nset -eu\n[ \"$(cat '{target}')\" = installed ]\n"
+                                f"if [ \"$1\" = --restore-backup ]; then mv '{backup}' '{target}'; fi\n")
+            detector.chmod(0o700)
+            with patch.object(modctl, "bundle_target", return_value=str(target)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)):
+                result = subprocess.run(["sh", "-c", remove_bundle_script(package, bundle)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("original", target.read_text())
+            self.assertFalse(Path(str(target) + ".ascnet-rollback").exists())
 
-    def test_interrupted_install_preserves_rollback_and_target(self):
+    def test_interrupted_install_preserves_rollback_and_resumes(self):
         package = "com.herogame.gplay.punishing.grayraven.jp"
         bundle = "e6b53fac297abd1a.uab"
         with tempfile.TemporaryDirectory() as directory:
@@ -662,11 +685,53 @@ class ModControlTests(unittest.TestCase):
             detector.write_text("#!/bin/sh\nexit 0\n")
             detector.chmod(0o755)
             with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
-                for script in (install_bundle_script(package, bundle), remove_bundle_script(package, bundle)):
-                    result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
-                    self.assertNotEqual(0, result.returncode)
-                    self.assertEqual("installed", target.read_text())
-                    self.assertEqual("previous", rollback.read_text())
+                result = subprocess.run(["sh", "-c", install_bundle_script(package, bundle)], capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("new", target.read_text())
+                self.assertEqual("previous", Path(str(rollback) + ".ascnet-preserved.0").read_text())
+                self.assertFalse(rollback.exists())
+
+    def test_interrupted_install_with_unverifiable_target_preserves_everything(self):
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle = "e6b53fac297abd1a.uab"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / bundle
+            target.write_text("installed")
+            rollback = root / (bundle + ".ascnet-rollback")
+            rollback.write_text("previous")
+            detector = root / "detector"
+            detector.write_text('#!/bin/sh\n[ "$1" != --record ]\n')
+            detector.chmod(0o755)
+            with patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+                result = subprocess.run(["sh", "-c", remove_bundle_script(package, bundle)], capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual("installed", target.read_text())
+            self.assertEqual("previous", rollback.read_text())
+
+    def test_partial_rollback_copy_does_not_replace_target_and_can_be_retried(self):
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle = "e6b53fac297abd1a.uab"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            (staging / bundle).write_text("new")
+            target = root / bundle
+            target.write_text("previous")
+            detector = root / "detector"
+            detector.write_text("#!/bin/sh\nexit 0\n")
+            detector.chmod(0o755)
+            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+                script = install_bundle_script(package, bundle)
+                broken_copy = 'cp() { case "$*" in *ascnet-rollback.tmp*) printf partial > "${3}"; return 1;; esac; command cp "$@"; }; '
+                result = subprocess.run(["sh", "-c", broken_copy + script], capture_output=True, text=True)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("previous", target.read_text())
+                result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("new", target.read_text())
+                self.assertFalse(Path(str(target) + ".ascnet-rollback.tmp").exists())
 
     def test_install_record_failure_restores_previous_bundle(self):
         package = "com.herogame.gplay.punishing.grayraven.jp"

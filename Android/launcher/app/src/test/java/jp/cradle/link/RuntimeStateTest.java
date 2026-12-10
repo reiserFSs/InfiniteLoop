@@ -54,6 +54,16 @@ public class RuntimeStateTest {
     }
 
     @Test
+    public void slowStateReplySurvivesPollsAndLostReplyExpires() {
+        assertTrue(RuntimeState.probeDue(100, -1, false, 2000));
+        assertFalse(RuntimeState.probeDue(2100, 100, true, 2000));
+        assertFalse(RuntimeState.probeDue(15100, 100, true, 2000));
+        assertTrue(RuntimeState.probeDue(15100, 100, false, 2000));
+        assertTrue(RuntimeState.probeDue(60100, 100, true, 2000));
+        assertTrue(RuntimeState.probeDue(50, 100, true, 2000));
+    }
+
+    @Test
     public void vpnFailureReleasesOnlyTheVpnWaitStep() {
         assertEquals(0, RuntimeState.playStepAfterVpnFailure(2));
         assertEquals(1, RuntimeState.playStepAfterVpnFailure(1));

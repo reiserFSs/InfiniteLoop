@@ -25,6 +25,22 @@ public final class UpdateCheckerTest {
     }
 
     @Test
+    public void rollingServerIsPinnedIndependentlyOfTheLauncherTag() {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        String digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        UpdateChecker.ServerBuild build = UpdateChecker.ServerBuild.from(commit, digest);
+        assertEquals(commit, build.commit);
+        assertEquals(digest, build.sha256);
+        assertNull(UpdateChecker.ServerBuild.from("../" + commit, digest));
+        assertNull(UpdateChecker.ServerBuild.from(commit, digest.substring(1)));
+        assertNull(UpdateChecker.versionOfTag(UpdateChecker.SERVER_TAG));
+        org.junit.Assert.assertArrayEquals(new String[]{"-c", "script", "update-runtime", REPO, "android-v1.5.0", "id", commit, digest},
+            RuntimeUpdate.installArguments("script", REPO, "android-v1.5.0", "id", build));
+        org.junit.Assert.assertArrayEquals(new String[]{"-c", "script", "update-runtime", REPO, "android-v1.5.0", "id"},
+            RuntimeUpdate.installArguments("script", REPO, "android-v1.5.0", "id", null));
+    }
+
+    @Test
     public void versionsCompareNumerically() {
         assertTrue(UpdateChecker.compare("0.10.0", "0.9.0") > 0);
         assertTrue(UpdateChecker.compare("0.2.1", "0.2.0") > 0);
@@ -79,7 +95,7 @@ public final class UpdateCheckerTest {
     @Test
     public void repositorySettingIsValidated() {
         assertTrue(UpdateChecker.validRepository("reiserFSs/InfiniteLoop"));
-        assertTrue(UpdateChecker.validRepository("owner/repo"));
+        assertTrue(UpdateChecker.validRepository("Fokiiiiiii/Cradle"));
         for (String bad : new String[] {null, "", "owner", "owner/", "/repo", "a/b/c", "../x", "owner/..", "owner/re po", "owner/repo?x=1"}) {
             assertFalse(bad, UpdateChecker.validRepository(bad));
         }

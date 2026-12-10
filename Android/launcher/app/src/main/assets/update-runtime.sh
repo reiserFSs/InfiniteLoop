@@ -5,6 +5,10 @@ repo=${1:-} tag=${2:-} operation=${3:-}
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $repo != *..* && $repo != ./* && $repo != */. ]] || die 'Invalid update repository.'
 [[ $tag =~ ^android-v[0-9]{1,6}(\.[0-9]{1,6}){0,3}$ ]] || die 'Invalid update release.'
 [[ -z $operation || $operation =~ ^[0-9a-f-]{36}$ ]] || die 'Invalid update operation.'
+revision=${4:-} digest=${5:-}
+if (( $# > 3 )); then
+    [[ $# == 5 && $revision =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || die 'Invalid server build.'
+fi
 command -v curl >/dev/null || die 'curl is required.'
 command -v flock >/dev/null || pkg install -y util-linux
 command -v timeout >/dev/null || pkg install -y coreutils
@@ -32,6 +36,7 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 journal running
 current=$HOME/.local/share/infinite-loop/current
+target="$repo $tag${revision:+ $revision $digest}"
 receipt=$operations/last-install
 previous=$(readlink "$current" 2>/dev/null || true)
 exec 5>"$cache/infinite-loop-update-serial.lock"
@@ -39,7 +44,7 @@ if ! flock -n 5; then
     flock -w 2400 5 || die 'Another runtime update is still active.'
     installed=$(readlink "$current" 2>/dev/null || true)
     if [[ -n $installed && $installed != "$previous" && -s $current/server/.runtime-verified && -r $receipt ]] \
-        && [[ $(<"$receipt") == "$repo $tag $installed" ]]; then
+        && [[ $(<"$receipt") == "$target $installed" ]]; then
         exit 0
     fi
 fi
@@ -47,7 +52,11 @@ exec 8>"$cache/infinite-loop-runtime.lock"
 flock -w 10 8 || die 'Another runtime operation is active.'
 owns_progress=1
 find "$operations" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null || true
-find "$cache" -maxdepth 1 -name 'infinite-loop-runtime-cache.*' -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+for abandoned in "$cache"/infinite-loop-{update,runtime-cache}.????????; do
+    if [[ -d $abandoned && ! -L $abandoned && ${abandoned##*.} =~ ^[a-zA-Z0-9]{8}$ ]]; then
+        rm -rf -- "$abandoned"
+    fi
+done
 work=$(mktemp -d "$cache/infinite-loop-update.XXXXXXXX")
 # The update downloads about 0.5 GB, unpacks it and stages a second copy of the server beside the working one. Running out of
 # space half-way ends in an unreadable tar or dpkg error: check first, before any download, and say how much is missing.
@@ -86,13 +95,21 @@ runtime_archive=Infinite-Loop-Runtime.zip
 runtime_id_file=Infinite-Loop-Runtime.id
 runtime_cache=$cache/infinite-loop-runtime-cache
 base=https://github.com/$repo/releases/download/$tag
+rolling=server-$revision.tar.gz
+asset_url() {
+    if [[ -n $revision && $1 == "$rolling" ]]; then
+        printf 'https://github.com/%s/releases/download/android-server-latest/%s' "$repo" "$1"
+    else
+        printf '%s/%s' "$base" "$1"
+    fi
+}
 fetch() {
     timeout -k 5 900 curl --proto '=https' --proto-redir '=https' --max-redirs 5 \
         --connect-timeout 15 --speed-limit 1024 --speed-time 45 --max-time 900 \
-        --retry 3 --retry-all-errors --retry-max-time 900 -C - -fsSL -o "$2" "$base/$1"
+        --retry 3 --retry-all-errors --retry-max-time 900 -C - -fsSL -o "$2" "$(asset_url "$1")"
 }
 listed() { tr -d '\r' < "$work/SHA256SUMS" | awk -v name="$1" '$2 == name && $1 ~ /^[0-9a-fA-F]{64}$/ { print tolower($1); exit }'; }
-size_of() { curl --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 15 --max-time 30 -fsSLI "$base/$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }'; }
+size_of() { curl --proto '=https' --proto-redir '=https' --max-redirs 5 --connect-timeout 15 --max-time 30 -fsSLI "$(asset_url "$1")" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }'; }
 link_or_copy() { cp -al -- "$1" "$2" 2>/dev/null || cp -a -- "$1" "$2"; }
 runtime_digest() {
     python3 - "$1" <<'PY'
@@ -140,15 +157,26 @@ if [[ -n $(listed "$server_archive") && -n $(listed "$runtime_archive") && -n $(
         files+=("$runtime_archive")
     fi
 fi
+archives=("${files[@]}")
+if [[ -n $revision ]]; then files+=("$rolling"); fi
+cached_base=$cache/infinite-loop-server-base.zip
+downloads=()
 total=0
 for name in "${files[@]}"; do
-    [[ -n $(listed "$name") ]] || die "Release has no checksum for $name."
+    if [[ $name != "$rolling" ]]; then
+        expected=$(listed "$name")
+        [[ -n $expected ]] || die "Release has no checksum for $name."
+        if [[ -n $revision && $name == "$server_archive" && -f $cached_base && $(sha256 "$cached_base") == "$expected" ]] && ln -- "$cached_base" "$work/$name"; then
+            continue
+        fi
+    fi
+    downloads+=("$name")
     part=$(size_of "$name") || part=0
     total=$(( total + part ))
 done
 note 'Downloading 0%'
 received=0
-for name in "${files[@]}"; do
+for name in "${downloads[@]}"; do
     fetch "$name" "$work/$name" 5>&- 8>&- &
     download=$!
     while kill -0 "$download" 2>/dev/null; do
@@ -161,14 +189,27 @@ for name in "${files[@]}"; do
 done
 note 'Verifying'
 for name in "${files[@]}"; do
-    [[ $(sha256 "$work/$name") == "$(listed "$name")" ]] || die 'Checksum mismatch; the update was not installed.'
+    if [[ $name == "$rolling" ]]; then expected=$digest; else expected=$(listed "$name"); fi
+    [[ $(sha256 "$work/$name") == "$expected" ]] || die 'Checksum mismatch; the update was not installed.'
 done
 
 note 'Unpacking'
 mkdir "$work/package"
-for name in "${files[@]}"; do
-    unzip -q "$work/$name" -d "$work/package"
+for name in "${archives[@]}"; do
+    if [[ -n $revision && $name != "$runtime_archive" ]]; then
+        unzip -q "$work/$name" -d "$work/package" -x server-arm64.tar.gz
+    else
+        unzip -q "$work/$name" -d "$work/package"
+    fi
 done
+if [[ -n $revision ]]; then
+    embedded=$(tar -xzOf "$work/$rolling" ./server-revision 2>/dev/null || tar -xzOf "$work/$rolling" server-revision) || die 'Server revision is missing.'
+    [[ $embedded == "$revision" ]] || die 'Server revision mismatch.'
+    mv -- "$work/$rolling" "$work/package/server-arm64.tar.gz"
+    if (( split )) && [[ ! "$work/$server_archive" -ef $cached_base ]]; then
+        mv -Tf -- "$work/$server_archive" "$cached_base"
+    fi
+fi
 if (( split && reuse )); then
     mkdir -p "$work/package/runtime"
     link_or_copy "$runtime_cache/runtime/." "$work/package/runtime/"
@@ -193,5 +234,5 @@ note 'Installing'
 timeout -k 15 1050 bash "$work/package/setup.sh" install "$work/package/server-arm64.tar.gz" "${tag#android-v}" 5>&-
 installed=$(readlink "$current" 2>/dev/null || true)
 if [[ -n $installed ]]; then
-    (umask 077; printf '%s %s %s\n' "$repo" "$tag" "$installed" > "$receipt.tmp" && mv -Tf -- "$receipt.tmp" "$receipt") || true
+    (umask 077; printf '%s %s\n' "$target" "$installed" > "$receipt.tmp" && mv -Tf -- "$receipt.tmp" "$receipt") || true
 fi

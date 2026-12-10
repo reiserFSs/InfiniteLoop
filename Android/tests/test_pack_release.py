@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -8,9 +9,35 @@ from pathlib import Path
 
 class ReleasePackagingTest(unittest.TestCase):
     def test_android_release_version_is_incremented(self):
-        gradle = (Path(__file__).resolve().parents[1] / 'launcher/app/build.gradle.kts').read_text(encoding='utf-8')
-        self.assertIn('versionCode = 12', gradle)
-        self.assertIn('versionName = "1.0.5"', gradle)
+        root = Path(__file__).resolve().parents[2]
+        path = 'Android/launcher/app/build.gradle.kts'
+        gradle = (root / path).read_text(encoding='utf-8')
+        version_pattern = r'\d{1,6}(?:\.\d{1,6}){1,3}'
+        name = re.search(rf'(?m)^\s*versionName = "({version_pattern})"$', gradle).group(1)
+        code_pattern = r'(?m)^\s*versionCode = (\d+)$'
+        code = int(re.search(code_pattern, gradle).group(1))
+        self.assertGreater(code, 0)
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+        def version(value):
+            parts = tuple(map(int, value.split('.')))
+            return parts + (0,) * (4 - len(parts))
+
+        tags = git('tag', '--merged', 'HEAD', '--list', 'android-v*').splitlines()
+        releases = [tag for tag in tags if re.fullmatch('android-v' + version_pattern, tag)]
+        if releases:
+            tag = max(releases, key=lambda item: version(item[len('android-v'):]))
+            previous_name = tag[len('android-v'):]
+            previous_path = git('ls-tree', '-r', '--name-only', tag, '--', path, 'Scripts/android/launcher/app/build.gradle.kts')
+            previous = git('show', f'{tag}:{previous_path}')
+            previous_code = int(re.search(code_pattern, previous).group(1))
+            if name == previous_name:
+                self.assertEqual(code, previous_code)
+            else:
+                self.assertGreater(version(name), version(previous_name))
+                self.assertGreater(code, previous_code)
 
     def test_runtime_cache_is_excluded_from_archive_and_manifest(self):
         script = Path(__file__).resolve().parents[1] / 'pack.ps1'

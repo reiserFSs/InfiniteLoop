@@ -19,6 +19,21 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
         trigger = self.workflow.get("on", self.workflow.get(True))
         self.assertIn("version", trigger["workflow_dispatch"]["inputs"])
 
+    def test_rolling_publisher_accepts_only_the_default_branch_tip_artifact(self):
+        workflow = yaml.safe_load((WORKFLOW.parent / "android-server.yml").read_text(encoding="utf-8"))
+        trigger = workflow.get("on", workflow.get(True))
+        self.assertEqual({"branches": ["**"]}, trigger["push"])
+        self.assertIn("workflow_dispatch", trigger)
+        self.assertEqual({"contents": "read"}, workflow["permissions"])
+        build = workflow["jobs"]["build"]
+        self.assertEqual("ubuntu-24.04-arm", build["runs-on"])
+        publish = workflow["jobs"]["publish"]
+        self.assertEqual({"contents": "write"}, publish["permissions"])
+        self.assertIn("github.event.repository.default_branch", publish["if"])
+        download = next(step for step in publish["steps"] if "download-artifact" in step.get("uses", ""))
+        self.assertEqual("android-server-${{ github.sha }}", download["with"]["name"])
+        self.assertEqual('python3 Android/publish-server.py "dist/$GITHUB_SHA"', publish["steps"][-1]["run"])
+
     def test_the_tag_prefix_is_the_one_the_updater_looks_for(self):
         java = UPDATE_CHECKER.read_text(encoding="utf-8")
         prefix = re.search(r'TAG_PREFIX = "([^"]+)"', java).group(1)
@@ -63,6 +78,17 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
 
     def test_the_updater_points_at_the_repository_that_publishes(self):
         self.assertEqual("${{ github.repository }}", self.workflow["env"]["ORG_GRADLE_PROJECT_updateRepository"])
+
+    def test_runtime_cache_tracks_native_build_inputs(self):
+        steps = self.workflow["jobs"]["arm-runtime"]["steps"]
+        cache = next(step for step in steps if step.get("id") == "cache-arm-runtime")
+        for path in ("Android/moddetect/Cargo.toml", "Android/moddetect/Cargo.lock", ".github/workflows/android-release.yml"):
+            self.assertIn(f"'{path}'", cache["with"]["key"])
+
+    def test_release_packaging_tests_can_read_previous_release_tags(self):
+        steps = self.workflow["jobs"]["python-tests"]["steps"]
+        checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(0, checkout["with"]["fetch-depth"])
 
     def test_release_job_runs_java_and_python_tests_before_packaging(self):
         job = self.workflow["jobs"]["release"]

@@ -76,7 +76,7 @@ final class LogExport {
             if (!documents.containsKey(name) && nested != null && nested.directory) documents = list(resolver, folder, nested.id);
             Document document = documents.get(name);
             if (document == null) return null;
-            return new String(read(resolver, folder, document, tailBytes), StandardCharsets.UTF_8);
+            return new String(readProgress(resolver, folder, document, tailBytes), StandardCharsets.UTF_8);
         } catch (Exception ignored) {
             return null;
         }
@@ -194,6 +194,10 @@ final class LogExport {
     }
 
     static byte[] tailCompleteLines(InputStream in, int max) throws java.io.IOException {
+        return tailCompleteLines(in, max, "");
+    }
+
+    static byte[] tailCompleteLines(InputStream in, int max, String source) throws java.io.IOException {
         if (max <= 0) return new byte[0];
         byte[] data = tail(in, max + 1);
         if (data.length <= max) return data;
@@ -204,7 +208,7 @@ final class LogExport {
         while (start < data.length) {
             int end = start;
             while (end < data.length && data[end] != '\n' && data[end] != '\r') end++;
-            if (LogRedaction.isRecordBoundary(new String(data, start, end - start, StandardCharsets.UTF_8)))
+            if (LogRedaction.isRecordBoundary(new String(data, start, end - start, StandardCharsets.UTF_8), source))
                 return java.util.Arrays.copyOfRange(data, start, data.length);
             if (end >= data.length) break;
             start = end + 1;
@@ -227,7 +231,17 @@ final class LogExport {
         return documents;
     }
 
-    static byte[] read(ContentResolver resolver, Uri folder, Document document, int max) throws java.io.IOException {
+    static byte[] progressTail(InputStream in, int max) throws java.io.IOException {
+        byte[] data = tail(in, max + 1);
+        if (data.length <= max) return data;
+        int start = 0;
+        while (start < data.length && data[start] != '\n' && data[start] != '\r') start++;
+        if (start == data.length) return new byte[0];
+        if (data[start++] == '\r' && start < data.length && data[start] == '\n') start++;
+        return java.util.Arrays.copyOfRange(data, start, data.length);
+    }
+
+    private static byte[] readProgress(ContentResolver resolver, Uri folder, Document document, int max) throws java.io.IOException {
         Uri uri = DocumentsContract.buildDocumentUriUsingTree(folder, document.id);
         try (AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(uri, "r")) {
             if (descriptor == null) throw new java.io.IOException("Could not open the log");
@@ -236,13 +250,35 @@ final class LogExport {
                     long size = in.getChannel().size();
                     in.getChannel().position(Math.max(0, size - (long) max - 1));
                 } catch (java.io.IOException ignored) { }
-                return tailCompleteLines(in, max);
+                return progressTail(in, max);
+            }
+        } catch (UnsupportedOperationException error) { }
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("Could not open the log");
+            return progressTail(in, max);
+        }
+    }
+
+    static byte[] read(ContentResolver resolver, Uri folder, Document document, int max) throws java.io.IOException {
+        return read(resolver, folder, document, max, "");
+    }
+
+    static byte[] read(ContentResolver resolver, Uri folder, Document document, int max, String source) throws java.io.IOException {
+        Uri uri = DocumentsContract.buildDocumentUriUsingTree(folder, document.id);
+        try (AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(uri, "r")) {
+            if (descriptor == null) throw new java.io.IOException("Could not open the log");
+            try (FileInputStream in = descriptor.createInputStream()) {
+                try {
+                    long size = in.getChannel().size();
+                    in.getChannel().position(Math.max(0, size - (long) max - 1));
+                } catch (java.io.IOException ignored) { }
+                return tailCompleteLines(in, max, source);
             }
         } catch (UnsupportedOperationException error) {
         }
         try (InputStream in = resolver.openInputStream(uri)) {
             if (in == null) throw new java.io.IOException("Could not open the log");
-            return tailCompleteLines(in, max);
+            return tailCompleteLines(in, max, source);
         }
     }
 

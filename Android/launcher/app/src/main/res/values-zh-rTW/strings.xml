@@ -246,4 +246,7 @@
     <string name="mod_step_shizuku_open">開啟 Shizuku 啟動</string>
     <string name="mod_step_shizuku_allow">在 Shizuku 中允許 Termux</string>
     <string name="shizuku_unauthorized">Shizuku 中未允許 Termux</string>
+    <string name="ex_partial">部分日誌無法收集（%1$d 項）。請查看 collect-errors.txt。</string>
+    <string name="server_revision">伺服器版本 %1$s</string>
+    <string name="server_update_unavailable">無法取得伺服器更新資訊，請連線後重試。</string>
 </resources>
