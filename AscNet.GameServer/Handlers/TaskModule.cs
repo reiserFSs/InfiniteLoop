@@ -113,6 +113,7 @@ namespace AscNet.GameServer.Handlers
         private const int WarZoneTaskType = 10;
         private const int DormNormalTaskType = 12;
         private const int DormDailyTaskType = 13;
+        internal const int DormEventCompletionConditionType = 29005;
         private static readonly HashSet<int> SnapshotConditionTypes =
             [10101, 10102, 10202, 11201, 12201, 12208, 12209, 12211, 13101, 13102, 13104, 13105, 13106, 13107, 13213, 13214, 15101, 15201, 15207, 15220, 15225, 15226, 15227, 19002, 35002, 76100, 76101, 76102, 76103, 89001];
         private static readonly HashSet<int> StageSnapshotConditionTypes =
@@ -1371,7 +1372,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             ProcessStory(BuildStoryTaskProgress(session));
-            ProcessMission(BuildDormTaskProgress(session, includeDecorResets: !seedOnly));
+            ProcessMission(BuildDormTaskProgress(session, includeResets: !seedOnly));
             ProcessMission(BuildLifeTreeTaskProgress(session));
 
             CurrentTaskEntry[] currentEntries = CurrentTaskEntries.Value;
@@ -2026,7 +2027,7 @@ namespace AscNet.GameServer.Handlers
                 .DefaultIfEmpty().Max();
         }
 
-        private static List<MissionTaskProgress> BuildDormTaskProgress(Session session, bool includeDecorResets = false)
+        private static List<MissionTaskProgress> BuildDormTaskProgress(Session session, bool includeResets = false)
         {
             TaskTable[] dormTasks = DormTasks.Value;
             if (dormTasks.Length == 0)
@@ -2071,8 +2072,9 @@ namespace AscNet.GameServer.Handlers
                 int state = isClaimed ? TaskStateFinish : prerequisiteSatisfied && value >= target ? TaskStateAchieved : TaskStateActive;
                 if (isClaimed || value >= target)
                     completedIds.Add(task.Id);
+                bool canReset = isDecorTask || (task.Type == DormDailyTaskType && condition?.Type == DormEventCompletionConditionType);
                 if (state != TaskStateActive || value > 0
-                    || includeDecorResets && isDecorTask && session.LastSentTasks?.ContainsKey((uint)task.Id) == true)
+                    || includeResets && canReset && session.LastSentTasks?.ContainsKey((uint)task.Id) == true)
                     result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
             }
             for (int i = 0; i < compositeParents.Count; i++)
@@ -2732,7 +2734,7 @@ namespace AscNet.GameServer.Handlers
                 throw;
             }
             if (!sendNotification) return;
-            List<SyncTask> decorTasks = includeDormDecor ? BuildDormTaskProgress(session, includeDecorResets: true)
+            List<SyncTask> decorTasks = includeDormDecor ? BuildDormTaskProgress(session, includeResets: true)
                 .Where(task => ConditionsById.GetValueOrDefault(task.ConditionId)?.Type is 29011 or 29020)
                 .Select(ToSyncTask).Where(task => session.LastSentTasks is null
                     || !session.LastSentTasks.TryGetValue(task.Id, out var previousTask)

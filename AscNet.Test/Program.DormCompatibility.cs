@@ -15,12 +15,29 @@ using AscNet.Table.V2.share.task;
 using MessagePack;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
+using MongoDB.Driver;
 
 namespace AscNet.Test;
 
 internal partial class Program
 {
     private static void ValidateDormCompatibility()
+    {
+        IMongoCollection<Guild> originalGuilds = Guild.collection;
+        IMongoCollection<Guild> emptyGuilds = DispatchProxy.Create<IMongoCollection<Guild>, RecordingMongoCollectionProxy<Guild>>();
+        ((RecordingMongoCollectionProxy<Guild>)(object)emptyGuilds).FindResults = [];
+        try
+        {
+            Guild.collection = emptyGuilds;
+            ValidateDormCompatibilityWithTestAccount();
+        }
+        finally
+        {
+            Guild.collection = originalGuilds;
+        }
+    }
+
+    private static void ValidateDormCompatibilityWithTestAccount()
     {
         const long playerId = 46_995;
         DormitoryTable[] freeRooms = TableReaderV2.Parse<DormitoryTable>()
@@ -859,6 +876,9 @@ internal partial class Program
         List<DormCharacterEventTable> eventRows = TableReaderV2.Parse<DormCharacterEventTable>()
             .Where(row => player.Dorm.Characters.Any(character => character.CharacterId == row.CharacterId))
             .GroupBy(row => row.FinishReward).Select(group => group.First()).ToList();
+        player.MissionProgress.DailyResetDay--;
+        player.MissionProgress.ConditionCounters[13021] = 1;
+        _ = TaskModule.BuildLoginTasks(harness.Session);
         List<DormCharacterEventTable> operateEvents = eventRows.Take(2).ToList();
         AssertEqual(2, operateEvents.Count, "Dorm character distinct event rewards");
         foreach ((DormCharacterEventTable operateEvent, int index) in operateEvents.Select((row, index) => (row, index)))
@@ -869,12 +889,21 @@ internal partial class Program
             InvokeRegisteredRequestHandler(nameof(DormCharacterOperateRequest), harness.Session, 46_995_008 + index,
                 new DormCharacterOperateRequest { CharacterId = operateCharacter.CharacterId, EventId = operateEvent.EventId, OperateType = 1 });
             _ = ReadPushPayload<NotifyItemDataList>(harness, nameof(NotifyItemDataList), $"Dorm character event {index} reward push");
+            AssertDormEventProgress(index + 1, index + 2);
             DormCharacterOperateResponse response = ReadResponsePayload<DormCharacterOperateResponse>(harness, 46_995_008 + index,
                 nameof(DormCharacterOperateResponse), $"Dorm character event {index} response");
             AssertEqual(0, response.Code, $"Dorm character event {index} reward code");
             AssertEqual(true, response.RewardGoods.Count > 0, $"Dorm character event {index} reward goods");
             AssertEqual(false, operateCharacter.EventList.Contains(playerEvent), $"Dorm character event {index} removed");
             AssertNoAvailablePacket(harness, $"Dorm character event {index}");
+
+            InvokeRegisteredRequestHandler(nameof(DormCharacterOperateRequest), harness.Session, 46_995_015 + index,
+                new DormCharacterOperateRequest { CharacterId = operateCharacter.CharacterId, EventId = operateEvent.EventId, OperateType = 1 });
+            AssertEqual(20060012, ReadResponsePayload<DormCharacterOperateResponse>(harness, 46_995_015 + index,
+                nameof(DormCharacterOperateResponse), "Dorm single event replay response").Code, "Dorm single event replay code");
+            AssertEqual(index + 1, player.MissionProgress.ConditionCounters.GetValueOrDefault(12005), "Dorm single replay leaves daily counter unchanged");
+            AssertEqual(index + 2, player.MissionProgress.ConditionCounters.GetValueOrDefault(13021), "Dorm single replay leaves story counter unchanged");
+            AssertNoAvailablePacket(harness, "Dorm single event replay");
         }
 
         foreach (PlayerDormCharacter character in player.Dorm.Characters)
@@ -889,6 +918,7 @@ internal partial class Program
         InvokeRegisteredRequestHandler(nameof(DormCharacterFinishAllEventRequest), harness.Session, 46_995_006,
             new DormCharacterFinishAllEventRequest());
         _ = ReadPushPayload<NotifyItemDataList>(harness, nameof(NotifyItemDataList), "Dorm finish-all reward push");
+        AssertDormEventProgress(3, 5);
         DormCharacterFinishAllEventResponse completedFinish = ReadResponsePayload<DormCharacterFinishAllEventResponse>(harness,
             46_995_006, nameof(DormCharacterFinishAllEventResponse), "Dorm finish-all completion response");
         AssertEqual(0, completedFinish.Code, "Dorm finish-all completion code");
@@ -900,6 +930,37 @@ internal partial class Program
         AssertEqual(20060040, ReadResponsePayload<DormCharacterFinishAllEventResponse>(harness, 46_995_007,
             nameof(DormCharacterFinishAllEventResponse), "Dorm finish-all replay response").Code, "Dorm finish-all replay code");
         AssertNoAvailablePacket(harness, "Dorm finish-all replay");
+        AssertEqual(4, player.MissionProgress.ConditionCounters.GetValueOrDefault(12005), "Dorm batch counts both events exactly once");
+        foreach (int conditionId in new[] { 13022, 13023, 13024, 13025 })
+            AssertEqual(4, player.MissionProgress.ConditionCounters.GetValueOrDefault(conditionId), $"Dorm story condition {conditionId} tracks the same completions");
+        Player savedEvents = BsonSerializer.Deserialize<Player>(playerSaves.LastSuccessfulReplacementBson!);
+        AssertEqual(4, savedEvents.MissionProgress.ConditionCounters.GetValueOrDefault(12005), "Dorm daily event count survives reload");
+        AssertEqual(5, savedEvents.MissionProgress.ConditionCounters.GetValueOrDefault(13021), "Dorm story event count survives reload");
+        AssertEqual(0, savedEvents.Dorm.Characters.Sum(character => character.EventList.Count), "Dorm event removals persist with the counters");
+
+        player.MissionProgress.DailyResetDay--;
+        TaskModule.SendTaskSync(harness.Session);
+        NotifyTask reset = ReadPushPayload<NotifyTask>(harness, nameof(NotifyTask), "Dorm daily rollover task push");
+        var resetDaily = reset.Tasks.Tasks.Single(task => task.Id == 2141430);
+        AssertEqual(0, resetDaily.Schedule.Single(schedule => schedule.Id == 12005).Value, "Dorm daily reset syncs zero progress");
+        AssertEqual(1, resetDaily.State, "Dorm daily reset syncs active state");
+        var resetTasks = TaskModule.BuildLoginTasks(harness.Session);
+        AssertEqual(0, player.MissionProgress.ConditionCounters.GetValueOrDefault(12005), "Dorm daily event count resets");
+        AssertEqual(false, resetTasks.Any(task => task.Id == 2141430 && task.State == 3), "Dorm daily event completion does not carry forward");
+        AssertEqual(5, player.MissionProgress.ConditionCounters.GetValueOrDefault(13021), "Dorm story event count survives daily rollover");
+
+        void AssertDormEventProgress(int daily, int story)
+        {
+            NotifyTask update = ReadPushPayload<NotifyTask>(harness, nameof(NotifyTask), "Dorm event task push");
+            AssertEqual(true, update.Tasks.Tasks.Any(task => task.Id == 2141430),
+                $"Dorm daily event task is synced (sent {string.Join(", ", update.Tasks.Tasks.Select(task => task.Id))}, counter {player.MissionProgress.ConditionCounters.GetValueOrDefault(12005)})");
+            var rendezvous = update.Tasks.Tasks.Single(task => task.Id == 2141430);
+            AssertEqual(daily, rendezvous.Schedule.Single(schedule => schedule.Id == 12005).Value, "Dorm daily event progress");
+            AssertEqual(daily == 3 ? 3 : 1, rendezvous.State, "Dorm daily event state");
+            var encounter = update.Tasks.Tasks.Single(task => task.Id == 13021);
+            AssertEqual(story, encounter.Schedule.Single(schedule => schedule.Id == 13021).Value, "Dorm story event progress");
+            AssertEqual(story == 5 ? 3 : 1, encounter.State, "Dorm story event state");
+        }
     }
 
     private static void ValidateDormDispatchAllCompatibility()

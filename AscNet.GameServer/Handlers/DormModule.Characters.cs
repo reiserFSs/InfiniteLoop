@@ -119,23 +119,20 @@ internal partial class DormModule
         }
 
         RewardApplicationResult rewards;
+        bool progressed;
         try
         {
-            rewards = RewardHandler.ApplyRewardsOnceAndPersist(
-                [new RewardGrant($"dorm-event:{session.player.PlayerData.Id}:{character.CharacterId}:{dormEvent.EventId}:{dormEvent.EndTime}", goods)],
-                session);
-            character.EventList.Remove(dormEvent);
-            session.player.SaveChecked();
+            rewards = CompleteDormEvents(session, [(character, dormEvent, goods)], out progressed);
         }
         catch
         {
-            if (!character.EventList.Contains(dormEvent))
-                character.EventList.Add(dormEvent);
             session.SendResponse(new DormCharacterOperateResponse { Code = DormRequestDataInvalid }, packet.Id);
             return;
         }
 
         rewards.SendPushes(session);
+        if (progressed)
+            TaskModule.SendTaskSync(session);
         session.SendResponse(new DormCharacterOperateResponse { MoodValue = 0, RewardGoods = rewards.RewardGoods }, packet.Id);
     }
 
