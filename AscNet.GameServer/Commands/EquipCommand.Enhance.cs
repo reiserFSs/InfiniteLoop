@@ -144,29 +144,109 @@ namespace AscNet.GameServer.Commands
                 : int.TryParse(Value, out int number) ? number : throw new CommandMessageCallbackException($"Rejected: {what} is out of range.");
         }
 
+        private void Max()
+        {
+            List<EquipData> equips = Targets();
+            HashSet<int> awakeableTemplates = TableReaderV2.Parse<EquipAwakeTable>()
+                .Select(row => row.Id)
+                .ToHashSet();
+            List<(EquipData Equip, EquipBreakThroughTable Step, int OverrunLevel, List<int> AwakeSlots)> plan = [];
+            foreach (EquipData equip in equips)
+            {
+                int maxBt = MaxBreakthrough(equip.TemplateId);
+                EquipBreakThroughTable step = Character.ResolveEquipBreakThrough(equip.TemplateId, maxBt)
+                    ?? throw new CommandMessageCallbackException($"Rejected: #{equip.Id} has no breakthrough table row.");
+                EquipTable? row = Character.ResolveEquipTemplate(equip.TemplateId);
+                int maxOverrun = row is { Site: 0, WeaponSkillId: > 0 }
+                    ? MaxOverrunLevel(equip.TemplateId, equip.CharacterId)
+                    : 0;
+                List<int> awakeSlots = [];
+                if (row is { Site: > 0 } && awakeableTemplates.Contains((int)equip.TemplateId) && equip.ResonanceInfo is not null)
+                {
+                    foreach (int slot in new[] { 1, 2 })
+                    {
+                        if (equip.ResonanceInfo.Any(info => info.Slot == slot))
+                            awakeSlots.Add(slot);
+                    }
+                }
+                plan.Add((equip, step, maxOverrun, awakeSlots));
+            }
+
+            List<CharacterData> clampedCharacters = [];
+            foreach ((EquipData equip, EquipBreakThroughTable step, int overrunLevel, List<int> awakeSlots) in plan)
+            {
+                if (equip.Breakthrough != step.Times || equip.Level != step.LevelLimit)
+                    equip.Exp = 0;
+                equip.Breakthrough = step.Times;
+                equip.Level = step.LevelLimit;
+                equip.IsRecycle = false;
+                if (overrunLevel > 0)
+                {
+                    equip.WeaponOverrunData ??= new();
+                    equip.WeaponOverrunData.ActiveSuits ??= [];
+                    equip.WeaponOverrunData.Level = Math.Max(equip.WeaponOverrunData.Level, overrunLevel);
+                }
+                if (awakeSlots.Count > 0)
+                {
+                    equip.AwakeSlotList ??= [];
+                    foreach (int slot in awakeSlots)
+                        if (!equip.AwakeSlotList.Any(existing => Convert.ToInt32(existing) == slot))
+                            equip.AwakeSlotList.Add(slot);
+                }
+            }
+
+            // Clamp any wearer's base skill level so overrun UpSkillGroupId bonuses cannot exceed the client effect cap.
+            foreach (int characterId in plan.Where(p => p.OverrunLevel > 0 && p.Equip.CharacterId > 0).Select(p => p.Equip.CharacterId).Distinct())
+            {
+                CharacterData? wearer = session.character.Characters.Find(c => c.Id == (uint)characterId);
+                if (wearer is null)
+                    continue;
+                IReadOnlyDictionary<int, int> plus = FightModule.BuildCharacterSkillPlus(session, wearer);
+                bool changed = false;
+                foreach (CharacterSkill skill in wearer.SkillList)
+                {
+                    int cap = Math.Max(1, Character.EffectiveSkillCap(session.character.Equips, wearer, (int)skill.Id, plus));
+                    if (skill.Level > cap)
+                    {
+                        skill.Level = cap;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                    clampedCharacters.Add(wearer);
+            }
+
+            SaveAndPush(equips);
+            if (clampedCharacters.Count > 0)
+                session.SendPush(new NotifyCharacterDataList { CharacterDataList = clampedCharacters });
+            throw new CommandMessageCallbackException($"Maxed {equips.Count} equip(s): {string.Join(", ", plan.Select(p => $"#{p.Equip.Id}=BT{p.Step.Times} Lv{p.Step.LevelLimit}" + (p.OverrunLevel > 0 ? $" OR{p.Equip.WeaponOverrunData.Level}" : "")))}.");
+        }
+
         private void Level()
         {
             int wanted = ParseValue("a level");
             List<EquipData> equips = Targets();
-            List<(EquipData Equip, int Level)> plan = [];
+            List<(EquipData Equip, int Breakthrough, int Level)> plan = [];
             foreach (EquipData equip in equips)
             {
-                EquipBreakThroughTable step = Character.ResolveEquipBreakThrough(equip.TemplateId, equip.Breakthrough)
+                int targetBt = wanted == int.MaxValue ? MaxBreakthrough(equip.TemplateId) : equip.Breakthrough;
+                EquipBreakThroughTable step = Character.ResolveEquipBreakThrough(equip.TemplateId, targetBt)
                     ?? throw new CommandMessageCallbackException($"Rejected: #{equip.Id} has no breakthrough table row.");
                 int level = wanted == int.MaxValue ? step.LevelLimit : wanted;
                 if (level < 1 || level > step.LevelLimit)
-                    Reject($"#{equip.Id} {NameOf(equip)} level must be 1..{step.LevelLimit} at breakthrough {equip.Breakthrough} (raise it with /equip breakthrough).");
-                plan.Add((equip, level));
+                    Reject($"#{equip.Id} {NameOf(equip)} level must be 1..{step.LevelLimit} at breakthrough {equip.Breakthrough} (raise it with /equip breakthrough or /equip max).");
+                plan.Add((equip, targetBt, level));
             }
-            foreach ((EquipData equip, int level) in plan)
+            foreach ((EquipData equip, int bt, int level) in plan)
             {
-                if (equip.Level != level)
+                if (equip.Breakthrough != bt || equip.Level != level)
                     equip.Exp = 0;
+                equip.Breakthrough = bt;
                 equip.Level = level;
                 equip.IsRecycle = false;
             }
             SaveAndPush(equips);
-            throw new CommandMessageCallbackException($"Set level on {equips.Count} equip(s): {string.Join(", ", plan.Select(p => $"#{p.Equip.Id}=Lv{p.Level}"))}.");
+            throw new CommandMessageCallbackException($"Set level on {equips.Count} equip(s): {string.Join(", ", plan.Select(p => $"#{p.Equip.Id}=BT{p.Breakthrough} Lv{p.Level}"))}.");
         }
 
         private void Breakthrough()

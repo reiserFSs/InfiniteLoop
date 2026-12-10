@@ -433,6 +433,29 @@ return require("XCommon/Json").decode([==[
        ]
       },
       {
+       "id": "max",
+       "line": [
+        "max",
+        "{target}"
+       ],
+       "fields": [
+        {
+         "id": "target",
+         "arg": "Target",
+         "kind": "text",
+         "label": "f.equipTarget",
+         "lookup": "owned-equip",
+         "hint": "f.equipTarget.hint",
+         "sample": "1",
+         "regex": "^[0-9]+$|^all$|^c[0-9]+$|^weapons$|^memories$",
+         "allow": [
+          "all"
+         ]
+        }
+       ],
+       "confirm": "w.equipmax"
+      },
+      {
        "id": "level",
        "line": [
         "level",
@@ -1670,12 +1693,14 @@ return require("XCommon/Json").decode([==[
   "c.cub.help": {"en": "Add cubs and set their level, quality and skills.", "zh-TW": "新增方塊獸並設定等級、品質與技能。", "ko": "큐브를 추가하고 레벨, 품질, 스킬을 설정합니다.", "ja": "キューブを追加し、レベル・品質・スキルを設定します。", "zh-CN": "添加方块兽并设置等级、品质与技能。"},
   "w.charmax": {"en": "This rewrites the character: level, quality, grade, trust, awakening and every skill go to their maximum.", "zh-TW": "這會改寫角色:等級、品質、階級、信賴、覺醒與所有技能都會升到最高。", "ko": "캐릭터가 덮어써집니다: 레벨, 품질, 등급, 신뢰, 각성, 모든 스킬이 최대가 됩니다.", "ja": "キャラクターが書き換わります。レベル・品質・グレード・信頼・覚醒・全スキルが最大になります。", "zh-CN": "这会改写角色:等级、品质、阶级、信赖、觉醒与所有技能都会升到最高。"},
   "w.cubmax": {"en": "This sets the cub to its maximum level, quality and skills.", "zh-TW": "這會把方塊獸設為最高等級、品質與技能。", "ko": "큐브의 레벨, 품질, 스킬이 최대로 설정됩니다.", "ja": "キューブのレベル・品質・スキルが最大になります。", "zh-CN": "这会把方块兽设为最高等级、品质与技能。"},
+  "w.equipmax": {"en": "This sets breakthrough, level, eligible weapon overrun and resonated hypertune to their maximum.", "zh-TW": "這會將突破、等級、可用武器超限與已共鳴超頻升到最高。", "ko": "돌파, 레벨, 적용 가능한 무기 초과 및 공명 완료된 하이퍼튠이 최대가 됩니다.", "ja": "突破・レベル・対応武器の超限・共鳴済み超頻が最大になります。", "zh-CN": "这会将突破、等级、可用武器超限与已共鸣超频升到最高。"},
   "a.character.max": {"en": "Max out", "zh-TW": "全滿", "ko": "최대로 올리기", "ja": "最大化", "zh-CN": "升满"},
   "a.character.maxgear": {"en": "Max out and wear recommended gear", "zh-TW": "全滿並穿上推薦裝備", "ko": "최대로 올리고 추천 장비 착용", "ja": "最大化して推奨装備を装着", "zh-CN": "升满并穿戴推荐装备"},
   "a.character.set": {"en": "Set one stat", "zh-TW": "設定單一數值", "ko": "수치 설정", "ja": "項目を設定", "zh-CN": "设置单项数值"},
   "a.character.setskill": {"en": "Set skill level", "zh-TW": "設定技能等級", "ko": "스킬 레벨 설정", "ja": "スキルレベルを設定", "zh-CN": "设置技能等级"},
   "a.equip.list": {"en": "List equipment", "zh-TW": "列出裝備", "ko": "장비 목록", "ja": "装備一覧", "zh-CN": "列出装备"},
   "a.equip.inspect": {"en": "Inspect equipment", "zh-TW": "檢視裝備", "ko": "장비 조회", "ja": "装備を確認", "zh-CN": "查看装备"},
+  "a.equip.max": {"en": "Max out", "zh-TW": "全滿", "ko": "최대로 올리기", "ja": "最大化", "zh-CN": "升满"},
   "a.equip.level": {"en": "Set level", "zh-TW": "設定等級", "ko": "레벨 설정", "ja": "レベルを設定", "zh-CN": "设置等级"},
   "a.equip.breakthrough": {"en": "Set breakthrough", "zh-TW": "設定突破", "ko": "돌파 설정", "ja": "突破を設定", "zh-CN": "设置突破"},
   "a.equip.resclear": {"en": "Clear resonance", "zh-TW": "清除共鳴", "ko": "공명 해제", "ja": "共鳴を解除", "zh-CN": "清除共鸣"},

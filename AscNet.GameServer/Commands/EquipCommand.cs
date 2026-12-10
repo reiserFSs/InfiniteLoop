@@ -19,13 +19,14 @@ namespace AscNet.GameServer.Commands
             "Command to interact with your equips. " +
             "/equip add <templateId|all>; /equip prune; /equip sync; " +
             "/equip list [weapons|memories|all|c<characterId>] (shows record ids); /equip inspect <recordId>; " +
+            "/equip max <recordId|all|c<characterId>>; " +
             "/equip level <recordId|all|c<characterId>> <level|max>; " +
             "/equip breakthrough <recordId|all|c<characterId>> <step|max>; " +
             "/equip resonance <recordId> <slot> clear | attrib <poolEntryId> [characterId] | skill <skillId> [characterId] | weaponskill <skillId> [characterId]; " +
             "/equip overrun <recordId> <level|max>; /equip overrun <recordId> suit <suitId>. " +
             "'all' = every equip worn by a character, c<id> = every equip worn by that character; limits come from the game tables.";
 
-        [Argument(0, @"^add$|^prune$|^sync$|^list$|^inspect$|^level$|^breakthrough$|^resonance$|^overrun$", "The operation selected (add, prune, sync, list, inspect, level, breakthrough, resonance, overrun)", ArgumentFlags.IgnoreCase)]
+        [Argument(0, @"^add$|^prune$|^sync$|^list$|^inspect$|^max$|^level$|^breakthrough$|^resonance$|^overrun$", "The operation selected (add, prune, sync, list, inspect, max, level, breakthrough, resonance, overrun)", ArgumentFlags.IgnoreCase)]
         string Op { get; set; } = string.Empty;
 
         [Argument(1, @"^[0-9]+$|^all$|^c[0-9]+$|^weapons$|^memories$", "The target equip: template id (add), record id, 'all', c<characterId>, or a list filter", ArgumentFlags.IgnoreCase | ArgumentFlags.Optional)]
@@ -49,6 +50,7 @@ namespace AscNet.GameServer.Commands
             {
                 case "list": List(); return;
                 case "inspect": Inspect(); return;
+                case "max": Max(); return;
                 case "level": Level(); return;
                 case "breakthrough": Breakthrough(); return;
                 case "resonance": Resonance(); return;

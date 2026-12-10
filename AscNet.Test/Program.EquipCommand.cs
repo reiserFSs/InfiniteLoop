@@ -82,9 +82,14 @@ internal partial class Program
         Drain();
 
         Run("level", wpA.Id.ToString(), "max");
-        AssertEqual(Limit(wpA, 0), ReadPush("level push").EquipDataList.Single().Level, "level push carries cap level");
+        EquipData leveledMax = ReadPush("level max push").EquipDataList.Single();
         Drain();
-        AssertEqual(Limit(wpA, 0), Reloaded(wpA.Id).Level, "level survives reload");
+        AssertEqual((MaxBt((int)wpA.TemplateId), Limit(wpA, MaxBt((int)wpA.TemplateId))), (leveledMax.Breakthrough, leveledMax.Level), "level max raises breakthrough and level to max");
+        AssertEqual((MaxBt((int)wpA.TemplateId), Limit(wpA, MaxBt((int)wpA.TemplateId))), (Reloaded(wpA.Id).Breakthrough, Reloaded(wpA.Id).Level), "level max survives reload");
+        Run("breakthrough", wpA.Id.ToString(), "0");
+        ReadPush("bt reset push");
+        Drain();
+        AssertEqual((0, Limit(wpA, 0)), (wpA.Breakthrough, wpA.Level), "lowering breakthrough back to 0 clamps level");
         Run("level", wpB.Id.ToString(), "3");
         AssertEqual(3, ReadPush("level push B").EquipDataList.Single().Level, "second weapon level 3");
         Drain();
@@ -97,9 +102,9 @@ internal partial class Program
         ReadPush("bt push");
         Drain();
         AssertEqual(2, Reloaded(wpA.Id).Breakthrough, "breakthrough survives reload");
-        Run("level", wpA.Id.ToString(), "max");
+        Run("level", wpA.Id.ToString(), Limit(wpA, 2).ToString());
         Drain();
-        AssertEqual(Limit(wpA, 2), Reloaded(wpA.Id).Level, "level cap follows breakthrough");
+        AssertEqual(Limit(wpA, 2), Reloaded(wpA.Id).Level, "explicit level follows breakthrough");
         Run("breakthrough", wpA.Id.ToString(), "0");
         Drain();
         AssertEqual(Limit(wpA, 0), wpA.Level, "lowering breakthrough clamps level");
@@ -282,5 +287,50 @@ internal partial class Program
         AssertEqual((true, suitId), (suited.ActiveSuits.Contains(suitId), suited.ChoseSuit), "suit activated and chosen");
         AssertEqual(suitId, Reloaded(specific.Id).WeaponOverrunData.ChoseSuit, "suit survives reload");
         Rejected("not a 6-star", "unknown suit", "overrun", specific.Id.ToString(), "suit", "1");
+
+        // ---- /equip max: breakthrough + level + eligible overrun (+ wearer skill clamp) + resonated hypertune ----
+        generic.Breakthrough = 0;
+        generic.Level = 1;
+        generic.WeaponOverrunData = new();
+        Run("max", generic.Id.ToString());
+        EquipData maxedGeneric = ReadPush("max generic push").EquipDataList.Single();
+        Drain();
+        AssertEqual((MaxBt((int)generic.TemplateId), Limit(generic, MaxBt((int)generic.TemplateId)), 1),
+            (maxedGeneric.Breakthrough, maxedGeneric.Level, maxedGeneric.WeaponOverrunData.Level),
+            "/equip max raises weapon breakthrough, level and overrun in one step");
+        AssertEqual((MaxBt((int)generic.TemplateId), Limit(generic, MaxBt((int)generic.TemplateId)), 1),
+            (Reloaded(generic.Id).Breakthrough, Reloaded(generic.Id).Level, Reloaded(generic.Id).WeaponOverrunData.Level),
+            "/equip max weapon survives reload");
+
+        // Resonated 6-star memory gets breakthrough, level and hypertuned slots; unresonated memory keeps AwakeSlotList empty.
+        bool memoryAwakeable = TableReaderV2.Parse<EquipAwakeTable>().Any(row => row.Id == memory.TemplateId);
+        Run("max", memory.Id.ToString());
+        EquipData maxedMemory = ReadPush("max memory push").EquipDataList.Single();
+        Drain();
+        AssertEqual((MaxBt((int)memory.TemplateId), Limit(memory, MaxBt((int)memory.TemplateId))),
+            (maxedMemory.Breakthrough, maxedMemory.Level), "/equip max memory reaches max breakthrough and level");
+        AssertEqual(memoryAwakeable ? "1,2" : "", string.Join(",", maxedMemory.AwakeSlotList.Select(s => Convert.ToInt32(s)).Order()),
+            "/equip max hypertunes resonated memory slots");
+        EquipData unresonatedMem = Add(memoryRow.Id);
+        Drain();
+        Run("max", unresonatedMem.Id.ToString());
+        EquipData maxedUnresonated = ReadPush("max unresonated memory push").EquipDataList.Single();
+        Drain();
+        AssertEqual(0, maxedUnresonated.AwakeSlotList.Count, "/equip max does not hypertune unresonated slots");
+
+        // Worn character-specific weapon: /equip max c<id> maxes overrun and clamps wearer skill to EffectiveSkillCap.
+        specific.Breakthrough = 0;
+        specific.Level = 1;
+        specific.WeaponOverrunData = new();
+        specificChar.SkillList.Single(s => s.Id == groupSkill).Level = capOverrun + 1;
+        Run("max", $"c{specificRow.CharacterId}");
+        EquipData maxedSpecific = ReadPush("max worn specific push").EquipDataList.Single(e => e.Id == specific.Id);
+        Drain();
+        AssertEqual((MaxBt((int)specific.TemplateId), Limit(specific, MaxBt((int)specific.TemplateId)), specificMax),
+            (maxedSpecific.Breakthrough, maxedSpecific.Level, maxedSpecific.WeaponOverrunData.Level),
+            "/equip max c<id> maxes worn weapon breakthrough, level and character-specific overrun");
+        int reloadedGroupSkill = Reload().Characters.Single(c => c.Id == specificRow.CharacterId).SkillList.Single(s => s.Id == groupSkill).Level;
+        AssertEqual(true, reloadedGroupSkill <= capOverrun,
+            "/equip max clamps wearer base skill level so overrun bonus stays within client cap");
     }
 }
