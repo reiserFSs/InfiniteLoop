@@ -202,7 +202,7 @@ internal static partial class Theatre3Module
             }
             deployed.Add(character);
             Theatre3BattleEffects effects = GetBattleEffects(mutation, checked((int)character.Id), position + 1);
-            role.NpcData[position] = new
+            role.NpcData[position] = new Theatre3FightNpcData
             {
                 Character = character, Equips = equips, WeaponFashionId = weaponFashionId,
                 EventIds = GetFightEvents(mutation, checked((int)character.Id), position + 1),
@@ -214,9 +214,9 @@ internal static partial class Theatre3Module
                 MagicIds = new Dictionary<int, int>()
             };
         }
-        foreach (dynamic npc in role.NpcData.Values)
-            foreach (var magic in FightModule.BuildCharacterMagicIds(deployed, (CharacterData)npc.Character))
-                npc.MagicIds.Add(magic.Key, magic.Value);
+        foreach (Theatre3FightNpcData npc in role.NpcData.Values)
+            foreach (var magic in FightModule.BuildCharacterMagicIds(deployed, npc.Character))
+                npc.MagicIds[magic.Key] = magic.Value;
         Require(FightModule.IsValidGeneralSkill(generalSkill, deployed), 20203034);
         if (generalSkill > 0) data.EventIds.AddRange(FightModule.GeneralSkillFightEventIds(generalSkill, deployed));
         data.RoleData.Add(role);

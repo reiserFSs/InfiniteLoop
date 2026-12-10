@@ -696,3 +696,23 @@ public sealed class Theatre3FightEventLevel
     public int FightEventId { get; set; }
     public int FightEventLevel { get; set; }
 }
+
+// Named DTO for Theatre3 PreFight NpcData: an equivalent 13-field anonymous type exceeds .NET's
+// 1,024-char RuntimeTypeBuilder name limit when MessagePack emits its dynamic formatter.
+[MessagePackObject(true)]
+public sealed class Theatre3FightNpcData
+{
+    public CharacterData Character { get; set; } = null!;
+    public IReadOnlyList<EquipData> Equips { get; set; } = [];
+    public int WeaponFashionId { get; set; }
+    public List<int> EventIds { get; set; } = [];
+    public List<Theatre3FightEventLevel> FightEventsWithLevel { get; set; } = [];
+    public Dictionary<int, int> BaseAttrs { get; set; } = [];
+    public PartnerData? Partner { get; set; }
+    public bool IsRobot { get; set; }
+    public int RobotId { get; set; }
+    public bool IsNpc { get; set; }
+    public int CharacterCareer { get; set; }
+    public Dictionary<int, int> CharacterSkillPlus { get; set; } = [];
+    public Dictionary<int, int> MagicIds { get; set; } = [];
+}
