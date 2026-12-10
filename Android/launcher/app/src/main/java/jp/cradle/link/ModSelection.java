@@ -32,11 +32,6 @@ final class ModSelection {
             && (!enabled || savedVersion >= 0 && savedVersion == currentVersion && savedInstall >= 0 && savedInstall == currentInstall);
     }
 
-    /** bash arguments that run the bundled update script (assets/update-runtime.sh) for one release. */
-    static String[] runtimeUpdateArguments(String script, String repository, String tag) {
-        return new String[] {"-c", script, "update-runtime", repository, tag};
-    }
-
     /** bash arguments that write the game's logcat to Download/InfiniteLoop/client.log. */
     static String[] clientLogArguments(String setup, String packageName) {
         return new String[] {setup, "client-log", packageName};

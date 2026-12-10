@@ -11,12 +11,6 @@ public final class ModSelectionTest {
     private static final String PACKAGE = "com.herogame.gplay.punishing.grayraven.jp";
 
     @Test
-    public void runtimeUpdateRunsTheBundledScriptForOneRelease() {
-        assertArrayEquals(new String[] {"-c", "echo hi", "update-runtime", "owner/repo", "android-v0.3.0"},
-            ModSelection.runtimeUpdateArguments("echo hi", "owner/repo", "android-v0.3.0"));
-    }
-
-    @Test
     public void clientLogRunsSetupWithTheGamePackage() {
         assertArrayEquals(new String[] {SETUP, "client-log", PACKAGE}, ModSelection.clientLogArguments(SETUP, PACKAGE));
         assertArrayEquals(new String[] {SETUP, "client-log", PACKAGE, "0123456789abcdef0123456789abcdef"},

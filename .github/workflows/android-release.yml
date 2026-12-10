@@ -7,7 +7,7 @@ name: Android release
 # runtime content): the app keeps the runtime half and downloads it again only when that id changes. Older apps still
 # use the full zip, so it stays.
 #
-# Triggers automatically on push to master whenever versionName in Android/launcher/app/build.gradle.kts has
+# Triggers automatically on push to the default branch whenever versionName in Android/launcher/app/build.gradle.kts has
 # no android-v<versionName> release yet (otherwise the check job skips build and release). Can also be run manually
 # via workflow_dispatch from the default branch.
 #
@@ -20,6 +20,7 @@ name: Android release
 on:
   push:
     branches:
+      - main
       - master
   workflow_dispatch:
     inputs:
@@ -108,7 +109,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime
-          key: arm-runtime-${{ hashFiles('Android/moddetect/Cargo.lock', 'Android/moddetect/src/**', 'AscNet.Launcher/src/bundle.rs', 'Android/runtime/requirements.txt', 'Android/wheelhouse.py', 'Android/debbundle.py') }}
+          key: arm-runtime-${{ hashFiles('.github/workflows/android-release.yml', 'Android/moddetect/Cargo.toml', 'Android/moddetect/Cargo.lock', 'Android/moddetect/src/**', 'AscNet.Launcher/src/bundle.rs', 'Android/runtime/requirements.txt', 'Android/wheelhouse.py', 'Android/debbundle.py') }}
 
       - name: Cache Cargo dependencies
         if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
@@ -169,6 +170,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

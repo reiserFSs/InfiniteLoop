@@ -142,8 +142,12 @@ public final class MainActivity extends Activity {
     private boolean setupFinished;
     private boolean noClientDismissed;
     private int playStep;
+    private long vpnStartDeadline;
     private boolean playSawStart;
     private RuntimeUpdate runtimeUpdate;
+    private boolean serverUpdateChecking;
+    private boolean runtimeMetadataChecking;
+    private UpdateChecker.ServerBuild selectedServerBuild;
     private Phase updatePhase = Phase.IDLE;
     private String updateDetail = "";
     private int installPhase = -1;
@@ -166,7 +170,7 @@ public final class MainActivity extends Activity {
     private long maintenanceDeadline;
     private boolean restartStackAfterStop;
     private RuntimeState runtimeState = RuntimeState.read("");
-    private long runtimeProbeAt;
+    private long runtimeProbeAt = -1;
     private boolean visible;
     private boolean probing;
     private long lastServiceCheckAt;
@@ -181,10 +185,6 @@ public final class MainActivity extends Activity {
     private String errorText;
     private String notice;
     private ModSelection pendingModSelection;
-    private String modCommandPackage;
-    private String modCommandGateState;
-    private long modCommandVersion;
-    private long modCommandInstallTime;
     private boolean modBusy;
     /** Whether Shizuku's service answers rish: null until checked. */
     private Boolean shizukuRunning;
@@ -201,6 +201,9 @@ public final class MainActivity extends Activity {
     private byte[] inAppLogcat;
     private boolean freshClientLog;
     private String clientLogCaptureName;
+    private String exportCaptureCache;
+    private boolean restoringExportCapture;
+    private boolean exportAfterRestore;
     private Uri logFolder;
     private int exportPhase;
     private int exportStep;
@@ -310,6 +313,9 @@ public final class MainActivity extends Activity {
             maintenanceRequested = savedInstanceState.getBoolean("maintenanceRequested");
             maintenanceDelete = savedInstanceState.getString("maintenanceDelete");
             maintenanceDeadline = savedInstanceState.getLong("maintenanceDeadline");
+            runtimeProbeAt = savedInstanceState.getLong("runtimeProbeAt", -1);
+            selectedServerBuild = UpdateChecker.ServerBuild.from(savedInstanceState.getString("selectedServerCommit", ""),
+                savedInstanceState.getString("selectedServerHash", ""));
             int phase = savedInstanceState.getInt("updatePhase");
             if (phase >= 0 && phase < Phase.values().length) updatePhase = Phase.values()[phase];
             screen = Screen.values()[savedInstanceState.getInt("screen", 0)];
@@ -319,6 +325,38 @@ public final class MainActivity extends Activity {
             unModDone = savedInstanceState.getBoolean("unModDone");
             unDataDone = savedInstanceState.getBoolean("unDataDone");
             unFilesDone = savedInstanceState.getBoolean("unFilesDone");
+            freshClientLog = savedInstanceState.getBoolean("freshClientLog");
+            clientLogCaptureName = savedInstanceState.getString("clientLogCaptureName");
+            exportCaptureCache = savedInstanceState.getString("exportCaptureCache");
+            if (exportCaptureCache != null) {
+                restoringExportCapture = true;
+                String cacheName = exportCaptureCache;
+                executeIfActive(executor, () -> {
+                    byte[] restored = null;
+                    try { restored = ExportCapture.load(getCacheDir(), cacheName); }
+                    catch (IOException error) { record("Client log restore failed: " + error.getClass().getSimpleName()); }
+                    byte[] result = restored;
+                    postIfActive(() -> {
+                        inAppLogcat = result;
+                        restoringExportCapture = false;
+                        if (exportAfterRestore) {
+                            exportAfterRestore = false;
+                            buildZip();
+                        }
+                    });
+                });
+            }
+            playStep = savedInstanceState.getInt("playStep");
+            vpnStartDeadline = savedInstanceState.getLong("vpnStartDeadline");
+            playSawStart = savedInstanceState.getBoolean("playSawStart");
+            modBusy = savedInstanceState.getBoolean("modBusy");
+            modRestoring = savedInstanceState.getBoolean("modRestoring");
+            if (modBusy) modLabelRes = modRestoring ? R.string.restoring : R.string.building;
+            if (savedInstanceState.getBoolean("pendingMod")) {
+                pendingModSelection = new ModSelection(savedInstanceState.getBoolean("pendingModGm"),
+                    savedInstanceState.getBoolean("pendingModLua"), savedInstanceState.getString("pendingModGateMode", "off"),
+                    savedInstanceState.getString("pendingModGateOrigin", ""));
+            }
         } else {
             String savedPackage = getPreferences(MODE_PRIVATE).getString("regionPackage", "");
             int saved = -1;
@@ -471,7 +509,11 @@ public final class MainActivity extends Activity {
 
     private boolean runtimeOutdated() {
         SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
-        return setup.getBoolean("runtimeInstalled", false) && !currentVersion().equals(setup.getString("runtimeVersion", ""));
+        if (!setup.getBoolean("runtimeInstalled", false)) return false;
+        UpdateChecker.ServerBuild published = cachedServerBuild();
+        String installedRevision = setup.getString("serverRevision", "");
+        return !currentVersion().equals(setup.getString("runtimeVersion", ""))
+            || (published != null && !published.commit.equals(installedRevision));
     }
 
     private void renderMain() {
@@ -484,9 +526,11 @@ public final class MainActivity extends Activity {
             if (appUpdating) content.addView(thinBar("app", appFraction));
         }
         if (runtimeOutdated() && updatePhase == Phase.IDLE) {
-            Button action = w.small(getString(R.string.update_action), this::requestRuntimeUpdate);
-            action.setEnabled(startDeadline == 0);
-            content.addView(w.row(getString(R.string.update_server, currentVersion()), null, pal.sub, action, null));
+            Button action = w.small(getString(runtimeMetadataChecking ? R.string.checking_server : R.string.update_action), this::requestRuntimeUpdate);
+            action.setEnabled(startDeadline == 0 && !runtimeMetadataChecking);
+            UpdateChecker.ServerBuild build = cachedServerBuild();
+            String revision = build == null ? null : getString(R.string.server_revision, build.commit.substring(0, 12));
+            content.addView(w.row(getString(R.string.update_server, currentVersion()), revision, pal.sub, action, null));
         }
         UiKit.Band band = new UiKit.Band(this, pal);
         band.setPadding(w.dp(20), w.dp(26), w.dp(20), w.dp(40));
@@ -780,7 +824,10 @@ public final class MainActivity extends Activity {
         }));
         content.addView(w.divider());
         String runtime = getSharedPreferences("setup", MODE_PRIVATE).getString("runtimeVersion", "");
-        content.addView(w.row(getString(R.string.set_version), runtime.isEmpty() ? currentVersion() : currentVersion() + " · " + runtime, pal.sub, null, null));
+        String revision = getSharedPreferences("setup", MODE_PRIVATE).getString("serverRevision", "");
+        String installed = runtime.isEmpty() ? currentVersion() : currentVersion() + " · " + runtime;
+        if (revision.matches("[0-9a-f]{40}")) installed += " · " + getString(R.string.server_revision, revision.substring(0, 12));
+        content.addView(w.row(getString(R.string.set_version), installed, pal.sub, null, null));
         content.addView(w.divider());
         content.addView(w.row(getString(R.string.set_uninstall), null, pal.sub, w.chevronBox(), () -> go(Screen.UNINSTALL)));
         content.addView(w.divider());
@@ -980,7 +1027,7 @@ public final class MainActivity extends Activity {
         if (errorText != null) body.addView(w.paragraph(errorText, pal.bad), w.params(Widgets.MATCH, Widgets.WRAP, 0, 12));
 
         String primaryLabel;
-        boolean primaryEnabled = updatePhase == Phase.IDLE && !modBusy && !dependencyBusy;
+        boolean primaryEnabled = updatePhase == Phase.IDLE && !modBusy && !dependencyBusy && !runtimeMetadataChecking;
         Runnable primaryAction;
         if (!termuxInstalled) {
             primaryLabel = stripNumber(getString(R.string.step_termux_missing));
@@ -1094,7 +1141,7 @@ public final class MainActivity extends Activity {
             band.setPadding(w.dp(20), w.dp(26), w.dp(20), w.dp(40));
             band.addView(w.headline(getString(R.string.ex_done)));
             band.addView(w.mono(exportResult.name, 12, pal.ink), w.params(Widgets.MATCH, Widgets.WRAP, 14, 0));
-            if (exportResult.failures > 0) band.addView(w.text("Some logs could not be collected (" + exportResult.failures + "). See collect-errors.txt.", 13, pal.sub));
+            if (exportResult.failures > 0) band.addView(w.text(getString(R.string.ex_partial, exportResult.failures), 13, pal.sub));
             band.addView(w.text(LogZip.size(exportResult.size) + " · Download/InfiniteLoop", 13, pal.sub), w.params(Widgets.MATCH, Widgets.WRAP, 6, 0));
             content.addView(band, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
             LinearLayout body = padded(14);
@@ -1246,8 +1293,10 @@ public final class MainActivity extends Activity {
     private void checkServices() {
         ui.removeCallbacks(probe);
         if (!visible || probing) return;
-        if (SystemClock.elapsedRealtime() - runtimeProbeAt >= PROBE_INTERVAL_MS || runtimeProbeAt == 0) {
-            runtimeProbeAt = SystemClock.elapsedRealtime();
+        long now = SystemClock.elapsedRealtime();
+        boolean pending = getSharedPreferences("termux-operations", MODE_PRIVATE).contains(RUNTIME_STATE_ACTION);
+        if (RuntimeState.probeDue(now, runtimeProbeAt, pending, PROBE_INTERVAL_MS)) {
+            runtimeProbeAt = now;
             queryRuntimeState();
         }
         probing = true;
@@ -1541,7 +1590,13 @@ public final class MainActivity extends Activity {
 
     private void refreshVpnButton() {
         String failure = GameProxyVpnService.takeError();
+        if (playStep != 2 || GameProxyVpnService.isConnectedFor(clientPackage(selectedRegion()))) {
+            vpnStartDeadline = 0;
+        } else if (failure == null && vpnStartDeadline != 0 && SystemClock.elapsedRealtime() >= vpnStartDeadline) {
+            failure = "RELAY_START_TIMEOUT";
+        }
         if (failure != null) {
+            vpnStartDeadline = 0;
             playStep = RuntimeState.playStepAfterVpnFailure(playStep);
             reportError("RELAY", failure);
             refreshWizard();
@@ -1630,6 +1685,83 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private UpdateChecker.ServerBuild cachedServerBuild() {
+        SharedPreferences state = getSharedPreferences("server-update", MODE_PRIVATE);
+        if (!getString(R.string.update_repository).equals(state.getString("repository", ""))) return null;
+        return UpdateChecker.ServerBuild.from(state.getString("commit", ""), state.getString("sha256", ""));
+    }
+
+    private void cacheServerBuild(UpdateChecker.ServerBuild build) {
+        SharedPreferences.Editor state = getSharedPreferences("server-update", MODE_PRIVATE).edit()
+            .putString("repository", getString(R.string.update_repository));
+        if (build == null) state.remove("commit").remove("sha256");
+        else state.putString("commit", build.commit).putString("sha256", build.sha256);
+        state.apply();
+    }
+
+    private void checkServerUpdate() {
+        if (serverUpdateChecking) return;
+        serverUpdateChecking = true;
+        String repository = getString(R.string.update_repository);
+        executeIfActive(updateExecutor, () -> {
+            try {
+                UpdateChecker.ServerBuild build = AppUpdater.checkServer(repository);
+                cacheServerBuild(build);
+                postIfActive(() -> {
+                    serverUpdateChecking = false;
+                    if (screen == Screen.MAIN || screen == Screen.SETTINGS) render();
+                });
+            } catch (Exception error) {
+                postIfActive(() -> {
+                    serverUpdateChecking = false;
+                    record("Server update check failed: " + error.getClass().getSimpleName());
+                });
+            }
+        });
+    }
+
+    private void selectRuntimeUpdate() {
+        if (runtimeMetadataChecking) return;
+        runtimeMetadataChecking = true;
+        render();
+        String repository = getString(R.string.update_repository);
+        String installed = getSharedPreferences("setup", MODE_PRIVATE).getString("serverRevision", "");
+        UpdateChecker.ServerBuild cached = cachedServerBuild();
+        executeIfActive(updateExecutor, () -> {
+            UpdateChecker.ServerBuild choice;
+            try {
+                choice = AppUpdater.checkServer(repository);
+                cacheServerBuild(choice);
+            } catch (Exception error) {
+                choice = installed.isEmpty() || (cached != null && installed.equals(cached.commit)) ? cached : null;
+                record("Server update metadata unavailable: " + error.getClass().getSimpleName());
+            }
+            if (!installed.isEmpty() && choice == null && cached != null && installed.equals(cached.commit)) choice = cached;
+            if (!installed.isEmpty() && choice == null) {
+                postIfActive(() -> {
+                    runtimeMetadataChecking = false;
+                    reportError("UPDATE_FAILED", getString(R.string.server_update_unavailable));
+                });
+                return;
+            }
+            UpdateChecker.ServerBuild selected = choice;
+            postIfActive(() -> {
+                runtimeMetadataChecking = false;
+                if (updatePhase != Phase.IDLE || startDeadline != 0 || unBusy != 0 || maintenanceRequested || accountChanging) return;
+                selectedServerBuild = selected;
+                updatePhase = Phase.CHECKING_SERVICES;
+                installPhase = -1;
+                updateFraction = -1f;
+                updateStage = -1;
+                updateInStage = -1f;
+                notice = null;
+                errorText = null;
+                refreshServerButton();
+                checkServices();
+            });
+        });
+    }
+
     private void installAppUpdate() {
         String tag = availableTag;
         if (tag == null || appUpdating) return;
@@ -1702,7 +1834,8 @@ public final class MainActivity extends Activity {
     }
 
     private void queryRuntimeState() {
-        runTermuxCommand(TermuxCommands.state(), new Intent(RUNTIME_STATE_ACTION));
+        if (!runTermuxCommand(TermuxCommands.state(), new Intent(RUNTIME_STATE_ACTION)))
+            TermuxResultReceiver.clear(this, RUNTIME_STATE_ACTION);
     }
 
     private boolean runSetupCommand(String[] args, Intent result) {
@@ -1979,15 +2112,7 @@ public final class MainActivity extends Activity {
             startActivityForResult(choose, PROGRESS_FOLDER_REQUEST);
             return;
         }
-        updatePhase = Phase.CHECKING_SERVICES;
-        installPhase = -1;
-        updateFraction = -1f;
-        updateStage = -1;
-        updateInStage = -1f;
-        notice = null;
-        errorText = null;
-        refreshServerButton();
-        checkServices();
+        selectRuntimeUpdate();
     }
 
     private void dispatchRuntimeUpdate() {
@@ -1995,7 +2120,7 @@ public final class MainActivity extends Activity {
         String tag = UpdateChecker.TAG_PREFIX + currentVersion();
         String[] arguments;
         try (InputStream script = getAssets().open("update-runtime.sh")) {
-            arguments = runtimeUpdate.prepare(script, repository, tag);
+            arguments = runtimeUpdate.prepare(script, repository, tag, selectedServerBuild);
         } catch (IOException exception) {
             updatePhase = Phase.INSTALLING;
             finishRuntimeUpdate(false, exception.getMessage());
@@ -2021,6 +2146,7 @@ public final class MainActivity extends Activity {
 
     private void finishRuntimeUpdate(boolean success, String detail) {
         boolean wasWizard = fullScreenWizard;
+        String installedRevision = runtimeUpdate.serverRevision();
         updatePhase = Phase.IDLE;
         runtimeUpdate.finish();
         TermuxResultReceiver.clear(this, UPDATE_ACTION);
@@ -2030,7 +2156,7 @@ public final class MainActivity extends Activity {
         SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
         if (success) {
             setup.edit().putBoolean("termuxReady", true).putBoolean("runtimeInstalled", true)
-                .putString("runtimeVersion", currentVersion()).apply();
+                .putString("runtimeVersion", currentVersion()).putString("serverRevision", installedRevision).apply();
             termuxStatusReady = runtimeStatusInstalled = true;
             setupFailed = false;
             setupFinished = wasWizard;
@@ -2070,24 +2196,21 @@ public final class MainActivity extends Activity {
         command.putExtra("com.termux.RUN_COMMAND_BACKGROUND", true);
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "Infinite Loop MODs");
         command.putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", "Builds and applies the selected client MODs.");
-        Intent result = new Intent();
-        result.setAction("jp.cradle.link.MOD_RESULT");
-        command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, result));
         try {
             android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(gamePackage, 0);
+            Intent result = new Intent("jp.cradle.link.MOD_RESULT").putExtra("modCommandPackage", gamePackage)
+                .putExtra("modCommandGateState", selection.gateState()).putExtra("modCommandVersion", info.getLongVersionCode())
+                .putExtra("modCommandInstallTime", info.firstInstallTime).putExtra("modRestoring", restoring);
             if (!getSharedPreferences("gate-mod-state", MODE_PRIVATE).edit().putString(gamePackage, "pending").commit()) {
                 reportError("MOD_GATE", getString(R.string.gate_mod_reapply));
                 return;
             }
+            command.putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", TermuxResultReceiver.pending(this, result));
             if (startForegroundService(command) == null) {
                 reportError("TERMUX_SERVICE", "Termux service not found");
                 return;
             }
             modBusy = true;
-            modCommandPackage = gamePackage;
-            modCommandGateState = selection.gateState();
-            modCommandVersion = info.getLongVersionCode();
-            modCommandInstallTime = info.firstInstallTime;
             modRestoring = restoring;
             errorText = null;
             modLabelRes = restoring ? R.string.restoring : R.string.building;
@@ -2299,6 +2422,9 @@ public final class MainActivity extends Activity {
                 if (runtimeStatusInstalled && !version.isEmpty())
                     setup.putString("runtimeVersion", version);
                 else if (!runtimeStatusInstalled) setup.remove("runtimeVersion");
+                String revision = status.optString("serverRevision", "");
+                if (runtimeStatusInstalled && revision.matches("[0-9a-f]{40}")) setup.putString("serverRevision", revision);
+                else setup.remove("serverRevision");
                 setup.apply();
             } catch (org.json.JSONException ignored) { }
             refreshWizard();
@@ -2380,7 +2506,7 @@ public final class MainActivity extends Activity {
             if (success) {
                 if (step == 3) {
                     unDataDone = true;
-                    getSharedPreferences("setup", MODE_PRIVATE).edit().remove("runtimeInstalled").remove("runtimeVersion").apply();
+                    getSharedPreferences("setup", MODE_PRIVATE).edit().remove("runtimeInstalled").remove("runtimeVersion").remove("serverRevision").apply();
                     playerNames.clear();
                     playerLabels.clear();
                     playerCurrent = "";
@@ -2412,6 +2538,10 @@ public final class MainActivity extends Activity {
         String errorMessage = result.getString("errmsg", "").trim();
         if (exitCode == 0 && errorCode == Activity.RESULT_OK) {
             boolean committed = false;
+            String modCommandPackage = intent.getStringExtra("modCommandPackage");
+            String modCommandGateState = intent.getStringExtra("modCommandGateState");
+            long modCommandVersion = intent.getLongExtra("modCommandVersion", -1);
+            long modCommandInstallTime = intent.getLongExtra("modCommandInstallTime", -1);
             if (modCommandPackage != null && modCommandGateState != null) {
                 try {
                     android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(modCommandPackage, 0);
@@ -2420,8 +2550,6 @@ public final class MainActivity extends Activity {
                             .putLong(modCommandPackage + ".version", modCommandVersion).putLong(modCommandPackage + ".installed", modCommandInstallTime).commit();
                 } catch (PackageManager.NameNotFoundException ignored) { }
             }
-            modCommandPackage = null;
-            modCommandGateState = null;
             if (!committed) {
                 modLabelRes = R.string.apply_mods;
                 reportError("MOD_GATE", getString(R.string.gate_mod_reapply));
@@ -2430,7 +2558,7 @@ public final class MainActivity extends Activity {
             }
             errorText = null;
             modLabelRes = R.string.applied_restart;
-            if (modRestoring) unModDone = true;
+            if (intent.getBooleanExtra("modRestoring", false)) unModDone = true;
             record("Client MOD command completed");
             render();
         } else {
@@ -2492,7 +2620,7 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == VPN_REQUEST && resultCode == RESULT_OK) {
-            startRelayVpn();
+            if (playStep == 2) startRelayVpn();
         } else if (requestCode == VPN_REQUEST) {
             record("Relay permission not granted");
             playStep = 0;
@@ -2515,7 +2643,8 @@ public final class MainActivity extends Activity {
                     getPreferences(MODE_PRIVATE).edit().putString("serverLogFolder", logFolder.toString()).apply();
                 } catch (SecurityException ignored) { }
             }
-            buildZip();
+            if (restoringExportCapture) exportAfterRestore = true;
+            else buildZip();
         }
     }
 
@@ -2689,14 +2818,30 @@ public final class MainActivity extends Activity {
     private void continueExport() {
         logFolder = savedLogFolder();
         if (logFolder == null) {
-            Toast.makeText(this, R.string.select_log_folder, Toast.LENGTH_LONG).show();
-            Intent choose = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            choose.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
-            choose.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            startActivityForResult(choose, LOG_FOLDER_REQUEST);
+            if (inAppLogcat != null && exportCaptureCache == null) {
+                byte[] capture = inAppLogcat;
+                executeIfActive(executor, () -> {
+                    String cacheName = null;
+                    try { cacheName = ExportCapture.save(getCacheDir(), capture); }
+                    catch (IOException error) { record("Client log save failed: " + error.getClass().getSimpleName()); }
+                    String saved = cacheName;
+                    postIfActive(() -> {
+                        exportCaptureCache = saved;
+                        chooseLogFolder();
+                    });
+                });
+            } else chooseLogFolder();
             return;
         }
         buildZip();
+    }
+
+    private void chooseLogFolder() {
+        Toast.makeText(this, R.string.select_log_folder, Toast.LENGTH_LONG).show();
+        Intent choose = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        choose.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+        choose.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(choose, LOG_FOLDER_REQUEST);
     }
 
     private void buildZip() {
@@ -2707,8 +2852,11 @@ public final class MainActivity extends Activity {
         byte[] client = inAppLogcat;
         boolean freshClient = freshClientLog;
         String captureName = clientLogCaptureName;
+        String cacheName = exportCaptureCache;
+        exportCaptureCache = null;
         String appText = diagnosticsText() + "\n" + recentLogSnapshot();
         executeIfActive(executor, () -> {
+            ExportCapture.delete(getCacheDir(), cacheName);
             try {
                 LogZip.Result saved = LogZip.save(getContentResolver(), folder, appText, client, freshClient, captureName, group -> postIfActive(() -> {
                     exportStep = group + 2;
@@ -2762,7 +2910,9 @@ public final class MainActivity extends Activity {
 
     private void startRelayVpn() {
         try {
-            startForegroundService(new Intent(this, GameProxyVpnService.class).putExtra("gamePackage", clientPackage(selectedRegion())));
+            Intent service = new Intent(this, GameProxyVpnService.class).putExtra("gamePackage", clientPackage(selectedRegion()));
+            if (startForegroundService(service) == null) throw new IllegalStateException("VPN service unavailable");
+            vpnStartDeadline = SystemClock.elapsedRealtime() + 30_000;
             record("Relay start requested");
         } catch (RuntimeException exception) {
             playStep = RuntimeState.playStepAfterVpnFailure(playStep);
@@ -2777,6 +2927,10 @@ public final class MainActivity extends Activity {
         visible = true;
         foreground = true;
         TermuxResultReceiver.attach(this);
+        if (modBusy && !getSharedPreferences("termux-operations", MODE_PRIVATE).contains("jp.cradle.link.MOD_RESULT")) {
+            modBusy = false;
+            modLabelRes = R.string.apply_mods;
+        }
         restoreAccountCreation();
         checkTermuxStatus();
         InstallResultReceiver.resumePending(this);
@@ -2784,6 +2938,7 @@ public final class MainActivity extends Activity {
         refreshWizard();
         checkServices();
         checkAppUpdate();
+        checkServerUpdate();
         if (shizukuRecheck || (screen == Screen.MOD && !Boolean.TRUE.equals(shizukuRunning))) {
             shizukuRecheck = false;
             if (screen == Screen.MOD) checkShizuku();
@@ -2811,7 +2966,12 @@ public final class MainActivity extends Activity {
         outState.putBoolean("maintenanceRequested", maintenanceRequested);
         outState.putString("maintenanceDelete", maintenanceDelete);
         outState.putLong("maintenanceDeadline", maintenanceDeadline);
+        outState.putLong("runtimeProbeAt", runtimeProbeAt);
         outState.putInt("updatePhase", updatePhase.ordinal());
+        if (selectedServerBuild != null) {
+            outState.putString("selectedServerCommit", selectedServerBuild.commit);
+            outState.putString("selectedServerHash", selectedServerBuild.sha256);
+        }
         outState.putInt("screen", screen.ordinal());
         int[] stack = new int[backStack.size()];
         int position = 0;
@@ -2821,6 +2981,21 @@ public final class MainActivity extends Activity {
         outState.putBoolean("unModDone", unModDone);
         outState.putBoolean("unDataDone", unDataDone);
         outState.putBoolean("unFilesDone", unFilesDone);
+        outState.putBoolean("freshClientLog", freshClientLog);
+        outState.putString("clientLogCaptureName", clientLogCaptureName);
+        outState.putString("exportCaptureCache", exportCaptureCache);
+        outState.putInt("playStep", playStep);
+        outState.putLong("vpnStartDeadline", vpnStartDeadline);
+        outState.putBoolean("playSawStart", playSawStart);
+        outState.putBoolean("modBusy", modBusy);
+        outState.putBoolean("modRestoring", modRestoring);
+        if (pendingModSelection != null) {
+            outState.putBoolean("pendingMod", true);
+            outState.putBoolean("pendingModGm", pendingModSelection.gm);
+            outState.putBoolean("pendingModLua", pendingModSelection.lua);
+            outState.putString("pendingModGateMode", pendingModSelection.gateMode);
+            outState.putString("pendingModGateOrigin", pendingModSelection.gateOrigin);
+        }
         super.onSaveInstanceState(outState);
     }
 

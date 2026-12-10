@@ -213,13 +213,25 @@ guest_install() (
 
 enable_client_debug() {
     "$app/.venv/bin/python" - "$1" <<'PY'
-import json, sys
-path = sys.argv[1]
+import json, os, stat, sys, tempfile
+from pathlib import Path
+
+path = Path(sys.argv[1]).resolve()
 with open(path, encoding='utf-8-sig') as source:
     config = json.load(source)
-config.setdefault('Client', {})['Debug'] = True
-with open(path, 'w', encoding='utf-8', newline='\n') as target:
-    json.dump(config, target, indent=2)
+client = config.setdefault('Client', {})
+if client.get('Debug') is not True:
+    client['Debug'] = True
+    target = tempfile.NamedTemporaryFile(mode='w', dir=path.parent, encoding='utf-8', newline='\n', delete=False)
+    try:
+        with target:
+            json.dump(config, target, indent=2)
+            target.flush()
+            os.chmod(target.name, stat.S_IMODE(path.stat().st_mode))
+            os.fsync(target.fileno())
+        os.replace(target.name, path)
+    finally:
+        Path(target.name).unlink(missing_ok=True)
 PY
 }
 
@@ -695,11 +707,11 @@ apply_mods() {
     local package=$1 gm=$2 lua=$3 gate_mode=${4:-off} gate_origin=${5:-} bundle detect_output gate_region=
     gate_origin=${gate_origin%/}
     case "$package" in
-        com.kurogame.haru.hero) gate_region=cn ;;
-        com.herogame.gplay.punishing.grayraven.tw) gate_region=tw ;;
-        com.herogame.gplay.punishing.grayraven.kr) gate_region=kr ;;
-        com.herogame.gplay.punishing.grayraven.jp) gate_region=jp ;;
-        com.kurogame.gplay.punishing.grayraven.en) gate_region=en ;;
+        com.kurogame.haru.hero|com.kurogame.haru.kuro) gate_region=cn ;;
+        com.herogame.gplay.punishing.grayraven.tw|com.kurogame.punishing.grayraven.tw) gate_region=tw ;;
+        com.herogame.gplay.punishing.grayraven.kr|com.kurogame.punishing.grayraven.kr) gate_region=kr ;;
+        com.herogame.gplay.punishing.grayraven.jp|com.kurogame.punishing.grayraven.jp) gate_region=jp ;;
+        com.kurogame.gplay.punishing.grayraven.en|com.kurogame.punishing.grayraven.en) gate_region=en ;;
     esac
     mkdir -p /sdcard/Download/InfiniteLoop/mod-staging/{source,bundles}
     phase 'Detecting client Lua bundle' running
@@ -802,7 +814,7 @@ case ${1:-} in
             && -s $script_dir/runtime/debs/Packages && -s $script_dir/runtime/debs/install-roots.txt \
             && -f $script_dir/runtime/requirements.lock ]] \
             || die 'Android runtime files are missing.'
-        mkdir -p "$control" "$termux_dir/releases" "$termux_dir/Mods" /sdcard/Download/InfiniteLoop
+        mkdir -p "$control" "$termux_dir/releases" "$termux_dir/Mods"
         prune_releases
         stage=$(mktemp -d "$termux_dir/releases/runtime.XXXXXXXX")
         next="$termux_dir/.next.${stage##*.}"
@@ -914,12 +926,19 @@ case ${1:-} in
     start|relay-only|maintenance)
         command -v proot-distro >/dev/null || die 'Run install first.'
         [[ $# == 1 || ( $1 == relay-only && $# == 2 ) ]] || die 'Invalid runtime arguments.'
-        mkdir -p "$control" /sdcard/Download/InfiniteLoop
+        mkdir -p "$control"
+        log_dir=/sdcard/Download/InfiniteLoop
+        if ! mkdir -p "$log_dir" 2>/dev/null || ! probe=$(mktemp "$log_dir/.write.XXXXXXXX" 2>/dev/null); then
+            log_dir=$HOME/.cache/infinite-loop-logs
+            mkdir -p "$log_dir"
+        else
+            rm -f -- "$probe"
+        fi
         rm -f -- "$control/stop"
         runtime_command=$1
         shift
         proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" --bind "$control:/mnt/infinite-loop-control" \
-            --bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs \
+            --bind "$log_dir:/mnt/infinite-loop-logs" \
             -- env INFINITE_LOOP_APP="$guest_app" /bin/bash -s -- --guest "$runtime_command" "$@" < "$0" 8>&-
         ;;
     stop)

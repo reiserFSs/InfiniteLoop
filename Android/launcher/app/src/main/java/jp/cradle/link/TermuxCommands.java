@@ -12,7 +12,11 @@ final class TermuxCommands {
 
     static String[] status() {
         String status = "root=\"$HOME/.local/share/infinite-loop\"; "
-            + "if [ -f \"$root/current/setup.sh\" ]; then bash \"$root/current/setup.sh\" status --json; "
+            + "if [ -f \"$root/current/setup.sh\" ]; then "
+            + "active=$(realpath \"$root/current\") || exit 1; info=$(bash \"$active/setup.sh\" status --json) || exit 1; "
+            + "revision=; if [ -r \"$active/server/server-revision\" ]; then read -r revision < \"$active/server/server-revision\"; fi; "
+            + "if [[ $info == '{\"installed\":true,'*'}' && $revision =~ ^[0-9a-f]{40}$ ]]; then "
+            + "printf '%s,\"serverRevision\":\"%s\"}\\n' \"${info%\\}}\" \"$revision\"; else printf '%s\\n' \"$info\"; fi; "
             + "elif [ -f \"$root/setup.sh\" ] && command -v proot-distro >/dev/null && "
             + "timeout -k 5 20 proot-distro login infinite-loop -- /bin/bash -c "
             + "'root=$HOME/.local/share/infinite-loop/server; test -s \"$root/AscNet.dll\" && "

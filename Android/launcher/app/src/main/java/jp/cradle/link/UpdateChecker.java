@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
  */
 final class UpdateChecker {
     static final String TAG_PREFIX = "android-v";
+    static final String SERVER_TAG = "android-server-latest";
     static final String APK = "Infinite-Loop.apk";
     static final String SUMS = "SHA256SUMS";
 
@@ -28,6 +29,21 @@ final class UpdateChecker {
         "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"));
 
     private UpdateChecker() { }
+
+    static final class ServerBuild {
+        final String commit;
+        final String sha256;
+
+        private ServerBuild(String commit, String sha256) {
+            this.commit = commit;
+            this.sha256 = sha256;
+        }
+
+        static ServerBuild from(String commit, String sha256) {
+            if (commit == null || !commit.matches("[0-9a-f]{40}") || sha256 == null || !sha256.matches("[0-9a-f]{64}")) return null;
+            return new ServerBuild(commit, sha256);
+        }
+    }
 
     static final class Asset {
         final String name;

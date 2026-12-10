@@ -28,10 +28,15 @@ reported: set[str] = set()
 
 SDK_PACKAGES = {
     "com.kurogame.haru.hero": ("cn", "and"),
+    "com.kurogame.haru.kuro": ("cn", "and"),
     "com.kurogame.gplay.punishing.grayraven.en": ("global", "android"),
+    "com.kurogame.punishing.grayraven.en": ("global", "android"),
     "com.herogame.gplay.punishing.grayraven.jp": ("global", "android"),
+    "com.kurogame.punishing.grayraven.jp": ("global", "android"),
     "com.herogame.gplay.punishing.grayraven.tw": ("global", "android"),
+    "com.kurogame.punishing.grayraven.tw": ("global", "android"),
     "com.herogame.gplay.punishing.grayraven.kr": ("global", "android"),
+    "com.kurogame.punishing.grayraven.kr": ("global", "android"),
 }
 SDK_HOSTS = {
     "sdkapi.kurogame.com": "cn", "sdkapi.kurogame.xyz": "cn",

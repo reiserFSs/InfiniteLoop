@@ -9,8 +9,9 @@ on:
       - "AscNet.Launcher/src/bundle.rs"
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release.yml"
+      - ".github/workflows/android-server.yml"
   push:
-    branches: [master]
+    branches: [main, master]
     paths:
       - "Android/**"
       - "Scripts/pgr_*.py"
@@ -18,6 +19,7 @@ on:
       - "AscNet.Launcher/src/bundle.rs"
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release.yml"
+      - ".github/workflows/android-server.yml"
 
 permissions:
   contents: read
@@ -49,6 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

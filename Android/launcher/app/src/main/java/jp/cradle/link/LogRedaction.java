@@ -20,6 +20,8 @@ final class LogRedaction {
     private static final Pattern LOGCAT_HEADER = Pattern.compile("^\\s*\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+(\\d+\\s+\\d+\\s+[VDIWEF]\\s+[^:\\r\\n]+:)");
     private static final Pattern UNICODE_ESCAPE = Pattern.compile("\\\\+u([0-9a-fA-F]{4})");
     private static final Pattern LOG_BOUNDARY = Pattern.compile("^\\s*(?:\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+\\d+\\s+\\d+\\s+[VDIWEF]\\s+[^:\\r\\n]+:|\\[\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?\\]\\[(?:DEBUG|INFO|WARN|ERROR|TRACE|FATAL)\\])");
+    private static final Pattern MONGO_RECORD = Pattern.compile("^\\s*\\{\\s*\"t\"\\s*:\\s*\\{\\s*\"\\$date\"\\s*:\\s*\"[^\"\\r\\n]+\"\\s*\\}\\s*,\\s*\"s\"\\s*:\\s*\"[A-Z]\"\\s*,.*\\}\\s*$");
+    private static final Pattern SETUP_RECORD = Pattern.compile("^(?:phase=(?:Checking network|Installing Ubuntu|Installing system packages|System packages already installed|Reusing Python runtime|Installing Python packages|Dependencies installed|Runtime verified|Starting MongoDB|MongoDB online|Relay online|Starting relay|Starting AscNet|AscNet online|Detecting client Lua bundle|Staging original Lua bundle|Building selected MODs|Installing selected MODs|Runtime rolled back|Preparing Termux|Setup complete) status=(?:running|ok)|Repairing Termux packages|Checking release|Downloading [0-9]+(?:%| MB)|Verifying|Unpacking|Installing)\\s*$");
     private static final Pattern EMAIL = Pattern.compile("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b");
     private static final Pattern DISPLAY_UID = Pattern.compile("(?i)(\\bUID[ \\t]+)\\d+\\b");
     private static final Pattern ACCOUNT_EVENT = Pattern.compile("(?im)(\\bAccount(?: added| deleted)?:[ \\t]*)[^\\r\\n]+");
@@ -27,10 +29,25 @@ final class LogRedaction {
     private LogRedaction() { }
 
     static boolean isRecordBoundary(String line) {
-        return LOG_BOUNDARY.matcher(line).find();
+        return isRecordBoundary(line, "");
+    }
+
+    static boolean isRecordBoundary(String line, String source) {
+        return LOG_BOUNDARY.matcher(line).find()
+            || (source.equals("mongodb.log") && MONGO_RECORD.matcher(line).matches())
+            || (isSetupSource(source) && SETUP_RECORD.matcher(line).matches());
+    }
+
+    private static boolean isSetupSource(String source) {
+        return source.equals("update-progress.txt") || source.startsWith("install.log") || source.startsWith("update-")
+            || source.startsWith("mod-") || source.startsWith("start-cradle.log") || source.startsWith("maintenance.log");
     }
 
     static String text(String input) {
+        return text(input, "");
+    }
+
+    static String text(String input, String source) {
         StringBuilder safe = new StringBuilder();
         boolean redactNext = false;
         String sensitiveHeader = null;
@@ -43,7 +60,7 @@ final class LogRedaction {
             normalized = decoded.toString();
             Matcher header = LOGCAT_HEADER.matcher(normalized);
             String headerText = header.find() ? header.group(1) : null;
-            if (redactNext && LOG_BOUNDARY.matcher(normalized).find() && (headerText == null || !headerText.equals(sensitiveHeader))) {
+            if (redactNext && isRecordBoundary(normalized.replaceFirst("[\\r\\n]+$", ""), source) && (headerText == null || !headerText.equals(sensitiveHeader))) {
                 redactNext = false;
                 sensitiveHeader = null;
             }
@@ -84,6 +101,10 @@ final class LogRedaction {
     }
 
     static byte[] bytes(byte[] input) {
-        return text(new String(input, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+        return bytes(input, "");
+    }
+
+    static byte[] bytes(byte[] input, String source) {
+        return text(new String(input, StandardCharsets.UTF_8), source).getBytes(StandardCharsets.UTF_8);
     }
 }

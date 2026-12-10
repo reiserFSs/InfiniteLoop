@@ -246,4 +246,7 @@
     <string name="mod_step_shizuku_open">Open Shizuku to start</string>
     <string name="mod_step_shizuku_allow">Allow Termux in Shizuku</string>
     <string name="shizuku_unauthorized">Allow Termux in Shizuku</string>
+    <string name="ex_partial">Some logs could not be collected (%1$d). See collect-errors.txt.</string>
+    <string name="server_revision">Server revision %1$s</string>
+    <string name="server_update_unavailable">Server update information is unavailable. Retry when online.</string>
 </resources>

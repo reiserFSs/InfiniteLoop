@@ -19,6 +19,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntConsumer;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -50,6 +51,22 @@ final class AppUpdater {
             if (found.size() < RELEASES_PER_PAGE) break;
         }
         return UpdateChecker.newest(repository, currentVersion, releases);
+    }
+
+    static UpdateChecker.ServerBuild checkServer(String repository) throws IOException, JSONException {
+        if (!UpdateChecker.validRepository(repository)) throw new IOException("Invalid update repository");
+        String url = UpdateChecker.assetUrl(repository, UpdateChecker.SERVER_TAG, "android-server.json");
+        byte[] data;
+        try {
+            data = read(url, 4096);
+        } catch (Retry.HttpStatus error) {
+            if (error.code == HttpURLConnection.HTTP_NOT_FOUND) return null;
+            throw error;
+        }
+        JSONObject manifest = new JSONObject(new String(data, StandardCharsets.UTF_8));
+        UpdateChecker.ServerBuild build = UpdateChecker.ServerBuild.from(manifest.getString("commit"), manifest.getString("sha256"));
+        if (build == null) throw new IOException("Invalid Android server manifest");
+        return build;
     }
 
     private static List<UpdateChecker.ReleaseInfo> parse(String json) throws JSONException {
@@ -165,24 +182,30 @@ final class AppUpdater {
         install(context, apk, context.getPackageName(), result);
     }
 
-    static void install(Context context, File apk, String packageName, android.app.PendingIntent result) throws IOException {
+    static void recoverInstallSession(int id, boolean sealed, IntConsumer abandon) throws IOException {
+        if (sealed) throw new IOException("An installation is already pending");
+        abandon.accept(id);
+    }
+
+    static synchronized void install(Context context, File apk, String packageName, android.app.PendingIntent result) throws IOException {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
-        int previousId = context.getSharedPreferences("install-session", Context.MODE_PRIVATE).getInt("id", -1);
-        if (previousId >= 0 && installer.getSessionInfo(previousId) != null) throw new IOException("An installation is already pending");
+        for (PackageInstaller.SessionInfo previous : installer.getMySessions()) {
+            recoverInstallSession(previous.getSessionId(), previous.isSealed(), installer::abandonSession);
+        }
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(packageName);
         int id = installer.createSession(params);
-        context.getSharedPreferences("install-session", Context.MODE_PRIVATE).edit().putInt("id", id).putBoolean("waiting", false).commit();
         try (PackageInstaller.Session session = installer.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
                 byte[] buffer = new byte[16 * 1024];
                 for (int count; (count = in.read(buffer)) > 0; ) out.write(buffer, 0, count);
                 session.fsync(out);
             }
+            if (!InstallResultReceiver.recordSession(context, id)) throw new IOException("Cannot save installation state");
             session.commit(result.getIntentSender());
         } catch (IOException | RuntimeException exception) {
             installer.abandonSession(id);
-            context.getSharedPreferences("install-session", Context.MODE_PRIVATE).edit().clear().apply();
+            InstallResultReceiver.clearSession(context, id);
             throw exception;
         }
     }

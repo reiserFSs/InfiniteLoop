@@ -1,4 +1,6 @@
 import hashlib
+import io
+import tarfile
 import os
 import shutil
 import stat
@@ -82,7 +84,7 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
             (self.release / "SHA256SUMS").write_bytes(
                 f"{'f' * 64}  Infinite-Loop.apk{newline}{digest.upper()}  {ARCHIVE}{newline}".encode("utf-8"))
 
-    def start_script(self, repo=REPO, tag=TAG, operation="", **extra):
+    def start_script(self, repo=REPO, tag=TAG, operation="", rolling_args=(), **extra):
         environment = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", HOME=str(self.home),
                            FAKE_RELEASE=str(self.release), FAKE_LOG=str(self.root / "curl.log"),
                            FAKE_REPAIRED=str(self.root / "repaired"), **extra)
@@ -92,11 +94,11 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         # Run from a file: on Windows a command line is cut at 8191 characters, which this script is longer than.
         path = self.root / f"update-runtime-{time.monotonic_ns()}.sh"
         path.write_text(script, encoding="utf-8", newline="\n")
-        return subprocess.Popen([os.environ.get("BASH_FOR_TESTS", "bash"), path.as_posix(), repo, tag, operation],
+        return subprocess.Popen([os.environ.get("BASH_FOR_TESTS", "bash"), path.as_posix(), repo, tag, operation, *rolling_args],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
 
-    def run_script(self, repo=REPO, tag=TAG, operation="", **extra):
-        with self.start_script(repo, tag, operation, **extra) as process:
+    def run_script(self, repo=REPO, tag=TAG, operation="", rolling_args=(), **extra):
+        with self.start_script(repo, tag, operation, rolling_args, **extra) as process:
             try:
                 stdout, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
@@ -119,6 +121,63 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         self.assertTrue(ran[1].endswith("/package/server-arm64.tar.gz"))
         self.assertIn("/infinite-loop-update.", ran[1].replace("\\", "/"))
         self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-update.*")))
+
+    def publish_rolling(self, commit, marker=None):
+        path = self.release / f"server-{commit}.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            for name, data in (("server-revision", (marker or commit).encode() + b"\n"),
+                               ("AscNet.dll", b"rolling server")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_rolling_server_replaces_base_payload_and_preserves_setup_arguments(self):
+        commit = "a1" * 20
+        captured = self.root / "installed.tar.gz"
+        self.publish(setup_extra=f'cp -- "$2" "{captured.as_posix()}"\n')
+        archive, digest = self.publish_rolling(commit)
+        result = self.run_script(rolling_args=(commit, digest))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(f"https://github.com/{REPO}/releases/download/android-server-latest/server-{commit}.tar.gz", self.urls())
+        self.assertEqual(archive.read_bytes(), captured.read_bytes())
+        args = self.marker.read_text(encoding="utf-8").split()
+        self.assertEqual(3, len(args))
+        self.assertEqual("install", args[0])
+        self.assertEqual(TAG.removeprefix("android-v"), args[2])
+
+    def test_next_server_commit_reuses_verified_base_and_runtime(self):
+        self.publish_split()
+        for commit in ("a" * 40, "b" * 40):
+            _, digest = self.publish_rolling(commit)
+            result = self.run_script(rolling_args=(commit, digest))
+            self.assertEqual(0, result.returncode, result.stderr)
+        paths = [url.rsplit("/", 1)[-1] for url in self.urls()]
+        self.assertEqual(1, paths.count(SERVER_ARCHIVE))
+        self.assertEqual(1, paths.count(RUNTIME_ARCHIVE))
+        self.assertIn("server-" + "b" * 40 + ".tar.gz", paths)
+
+    def test_rolling_checksum_and_revision_mismatches_do_not_install(self):
+        commit = "a1" * 20
+        for mismatch in ("checksum", "revision"):
+            with self.subTest(mismatch=mismatch):
+                self.publish()
+                _, digest = self.publish_rolling(commit, "b" * 40 if mismatch == "revision" else None)
+                result = self.run_script(rolling_args=(commit, "0" * 64 if mismatch == "checksum" else digest))
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse(self.marker.exists())
+
+    def test_invalid_rolling_arguments_do_not_download_or_install(self):
+        self.publish()
+        commit, digest = "a" * 40, "b" * 64
+        for args in ((commit,), ("", digest), (commit, ""), ("A" * 40, digest),
+                     ("a" * 39, digest), (commit + "/x", digest), (commit, "B" * 64),
+                     (commit, "b" * 63), (commit, digest + "/x")):
+            with self.subTest(args=args):
+                result = self.run_script(rolling_args=args)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual([], self.urls())
+                self.assertFalse(self.marker.exists())
 
     def test_exit_status_survives_a_missing_launcher_callback(self):
         operation = "e46e96b5-2f0a-4c1a-b2d6-50f73e172414"
@@ -144,6 +203,22 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         self.assertEqual("Downloading 80%", progress.read_text(encoding="utf-8"))
         phase, _, status = (self.home / ".cache/infinite-loop-updates" / operation).read_text(encoding="utf-8").split()
         self.assertEqual(("finished", str(result.returncode)), (phase, status))
+
+    def test_abandoned_work_is_removed_only_after_lock_acquisition(self):
+        cache = self.home / ".cache"
+        cache.mkdir()
+        abandoned = [cache / "infinite-loop-update.a1B2c3D4", cache / "infinite-loop-runtime-cache.4D3c2B1a"]
+        unrelated = [cache / "infinite-loop-update.backup", cache / "infinite-loop-runtime-cache"]
+        for folder in abandoned + unrelated:
+            folder.mkdir()
+            (folder / "data").touch()
+        self.publish()
+        self.assertNotEqual(0, self.run_script(FAKE_LOCK_BUSY="1").returncode)
+        self.assertTrue(all(folder.exists() for folder in abandoned))
+        result = self.run_script()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(any(folder.exists() for folder in abandoned))
+        self.assertTrue(all((folder / "data").exists() for folder in unrelated))
 
     @unittest.skipUnless(shutil.which("flock"), "flock unavailable")
     def test_concurrent_update_waits_and_reuses_the_verified_install(self):

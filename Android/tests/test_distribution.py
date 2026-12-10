@@ -391,7 +391,7 @@ grep -q dpkg "$root/called"
         self.assertIn('| tee "$work_log"', setup)
         self.assertIn('cp -f -- "$work_log" "$share/$1" 2>/dev/null || true', setup)
         self.assertIn('[[ $log_name != start-cradle ]]', setup)
-        self.assertIn('--bind /sdcard/Download/InfiniteLoop:/mnt/infinite-loop-logs', setup)
+        self.assertIn('--bind "$log_dir:/mnt/infinite-loop-logs"', setup)
         self.assertIn('> "$logs/relay.log"', setup)
         self.assertIn('> "$logs/mongodb.log"', setup)
         self.assertIn('client-log)', setup)
@@ -484,6 +484,41 @@ grep -q dpkg "$root/called"
             self.assertEqual({"SkipCommonGuides": True, "VerboseLevel": 1, "Client": {"Debug": True}}, json.loads(config.read_text(encoding="utf-8")))
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         self.assertLess(setup.index('enable_client_debug "$app/Configs/config.json"'), setup.index("phase 'Starting AscNet' running"))
+
+    def test_failed_config_write_leaves_original_intact(self):
+        import errno, json, sys
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        script = re.search(r"(?s)enable_client_debug\(\) \{.*?<<'PY'\n(.*?)\nPY\n", setup).group(1)
+        def no_space(value, target, **kwargs):
+            target.write('{"partial":')
+            raise OSError(errno.ENOSPC, "No space left on device")
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "config.json"
+            original = b'{"Client":{"Debug":false},"custom":1}'
+            config.write_bytes(original)
+            with mock.patch.object(sys, "argv", ["-", str(config)]), mock.patch.object(json, "dump", no_space), self.assertRaises(OSError):
+                exec(compile(script, "enable_client_debug", "exec"), {})
+            self.assertEqual(original, config.read_bytes())
+            self.assertEqual([config], list(config.parent.iterdir()))
+
+    @unittest.skipUnless(shutil.which("flock"), "needs flock")
+    def test_start_binds_private_log_directory_when_downloads_unavailable(self):
+        import os
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shared = root / "shared"
+            shared.touch()
+            setup = root / "setup.sh"
+            setup.write_text((ANDROID / "setup.sh").read_text(encoding="utf-8").replace("/sdcard/Download", shared.as_posix()))
+            proot = root / "proot-distro"
+            proot.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            proot.chmod(0o755)
+            env = dict(os.environ, HOME=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(["bash", str(setup), "start"], env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(0, result.returncode, result.stderr)
+            log_dir = root / ".cache/infinite-loop-logs"
+            self.assertIn(str(log_dir) + ":/mnt/infinite-loop-logs", result.stdout)
+            self.assertTrue((log_dir / "start-cradle.log").is_file())
 
 
 if __name__ == "__main__":

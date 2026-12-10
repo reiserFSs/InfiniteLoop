@@ -7,25 +7,24 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.ProxyInfo;
 import android.net.VpnService;
-import android.os.Build;
+import java.util.concurrent.atomic.AtomicReference;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 
 public final class GameProxyVpnService extends VpnService {
     private static final String CHANNEL_ID = "cradle-link";
-    private static GameProxyVpnService active;
-    private static String lastError;
+    private static volatile GameProxyVpnService active;
+    private static final AtomicReference<String> lastError = new AtomicReference<>();
     private ParcelFileDescriptor tunnel;
     private String appliedPackage;
 
     static boolean isConnected() { return active != null; }
     static boolean isConnectedFor(String gamePackage) {
-        return active != null && gamePackage.equals(active.appliedPackage);
+        GameProxyVpnService service = active;
+        return service != null && gamePackage.equals(service.appliedPackage);
     }
     static String takeError() {
-        String error = lastError;
-        lastError = null;
-        return error;
+        return lastError.getAndSet(null);
     }
 
     static void disconnect() {
@@ -55,12 +54,12 @@ public final class GameProxyVpnService extends VpnService {
                     active = this;
                 }
                 else {
-                    lastError = "RELAY_ESTABLISH: No tunnel returned";
+                    lastError.set("RELAY_ESTABLISH: No tunnel returned");
                     stopSelf();
                 }
             }
         } catch (RuntimeException | android.content.pm.PackageManager.NameNotFoundException exception) {
-            lastError = "RELAY_START: " + exception.getClass().getSimpleName();
+            lastError.set("RELAY_START: " + exception.getClass().getSimpleName());
             closeTunnel();
             stopSelf();
         }
@@ -79,6 +78,7 @@ public final class GameProxyVpnService extends VpnService {
 
     @Override
     public void onRevoke() {
+        lastError.set("RELAY_REVOKED");
         closeTunnel();
         stopSelf();
         super.onRevoke();
@@ -97,7 +97,7 @@ public final class GameProxyVpnService extends VpnService {
             try {
                 tunnel.close();
             } catch (java.io.IOException exception) {
-                lastError = "RELAY_CLOSE: " + exception.getClass().getSimpleName();
+                lastError.set("RELAY_CLOSE: " + exception.getClass().getSimpleName());
             }
             tunnel = null;
         }

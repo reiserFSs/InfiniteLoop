@@ -136,11 +136,27 @@ def detected_bundle(output: str) -> str:
     return matches[0]
 
 
+def recover_bundle_script(target: str, root: str, cache: str, bundle_name: str) -> str:
+    rollback = target + ".ascnet-rollback"
+    rollback_temp = rollback + ".tmp"
+    temporary = target + ".ascnet-tmp"
+    return (
+        f"rm -f '{rollback_temp}' '{temporary}'; "
+        f"if [ -e '{rollback}' ] || [ -L '{rollback}' ]; then "
+        f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
+        f"if [ -f '{rollback}' ] && [ ! -L '{rollback}' ] && cmp -s '{target}' '{rollback}'; then "
+        f"rm -f '{rollback}'; else "
+        f"i=0; while [ -e '{rollback}.ascnet-preserved.'$i ] || [ -L '{rollback}.ascnet-preserved.'$i ]; do i=$((i + 1)); done; "
+        f"mv '{rollback}' '{rollback}.ascnet-preserved.'$i; fi; fi; "
+    )
+
+
 def install_bundle_script(package_name: str, bundle_name: str) -> str:
     source = f"{BUNDLE_STAGING}/{bundle_name}"
     target = bundle_target(package_name, bundle_name)
     temporary = target + ".ascnet-tmp"
     rollback = target + ".ascnet-rollback"
+    rollback_temp = rollback + ".tmp"
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
     return (
@@ -148,11 +164,12 @@ def install_bundle_script(package_name: str, bundle_name: str) -> str:
         + f"test -f '{source}'; "
         f"test -f '{target}'; "
         f"test -x '{DETECTOR_EXECUTABLE}'; "
-        f"if [ -e '{rollback}' ] || [ -L '{rollback}' ]; then echo 'Interrupted MOD install: rollback file requires inspection.' >&2; exit 1; fi; "
-        f"rm -f '{temporary}'; "
-        f"cp -f '{source}' '{temporary}'; "
+        + recover_bundle_script(target, root, cache, bundle_name)
+        + f"cp -f '{source}' '{temporary}'; "
         f"'{DETECTOR_EXECUTABLE}' --verify '{temporary}'; "
-        f"cp -p '{target}' '{rollback}'; "
+        f"cp -p '{target}' '{rollback_temp}'; "
+        f"cmp -s '{target}' '{rollback_temp}'; "
+        f"mv '{rollback_temp}' '{rollback}'; "
         f"trap \"code=\\$?; rm -f '{temporary}'; "
         f"if [ \\$code -ne 0 ] && [ -f '{rollback}' ]; then mv -f '{rollback}' '{target}'; "
         f"else rm -f '{rollback}'; fi; exit \\$code\" EXIT; "
@@ -177,11 +194,11 @@ def stage_bundle_script(package_name: str, bundle_name: str) -> str:
 
 def remove_bundle_script(package_name: str, bundle_name: str) -> str:
     target = bundle_target(package_name, bundle_name)
-    rollback = target + ".ascnet-rollback"
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
+    cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
     return (
         "set -eu; " + stopped_script(package_name)
-        + f"if [ -e '{rollback}' ] || [ -L '{rollback}' ]; then echo 'Interrupted MOD install: rollback file requires inspection.' >&2; exit 1; fi; "
+        + recover_bundle_script(target, root, cache, bundle_name)
         + f"'{DETECTOR_EXECUTABLE}' --restore-backup '{root}' '{bundle_name}'"
     )
 
@@ -323,7 +340,7 @@ class RishClient:
         reason = "Shizuku did not answer"
         for attempt in range(attempts):
             try:
-                result = subprocess.run([self.executable, "-c", "id"], check=False, capture_output=True, text=True, env=env, timeout=20)
+                result = subprocess.run([self.executable, "-c", "id"], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=20)
             except subprocess.TimeoutExpired:
                 reason = "Shizuku did not answer in time"
             except OSError as error:
@@ -352,6 +369,8 @@ class RishClient:
                 check=False,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=env,
                 timeout=300,
             )
