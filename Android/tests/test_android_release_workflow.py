@@ -22,7 +22,9 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
     def test_rolling_publisher_accepts_only_the_default_branch_tip_artifact(self):
         workflow = yaml.safe_load((WORKFLOW.parent / "android-server.yml").read_text(encoding="utf-8"))
         trigger = workflow.get("on", workflow.get(True))
-        self.assertEqual({"branches": ["**"]}, trigger["push"])
+        self.assertEqual(["main", "master"], trigger["push"]["branches"])
+        self.assertIn("AscNet/**", trigger["push"]["paths"])
+        self.assertIn("Resources/**", trigger["push"]["paths"])
         self.assertIn("workflow_dispatch", trigger)
         self.assertEqual({"contents": "read"}, workflow["permissions"])
         build = workflow["jobs"]["build"]

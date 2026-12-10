@@ -20,21 +20,9 @@ def load(name):
 
 
 publisher = load("publish-server")
-planner = load("server-build-matrix")
 
 
 class RollingPackageTests(unittest.TestCase):
-    def test_plans_each_commit_and_keeps_only_tip_in_publishable_batch(self):
-        commits = [f"{n:040x}" for n in range(260)]
-        head = commits[-1]
-        for before in (commits[0], "0" * 40):
-            groups = planner.batches({"before": before, "commits": [{"id": sha} for sha in commits + [head]]}, head)
-            self.assertLessEqual(len(groups), 256)
-            self.assertEqual([head], groups[-1])
-            self.assertEqual(commits, [sha for group in groups for sha in group])
-        self.assertEqual([[head]], planner.batches({}, head))
-        self.assertEqual([[head]], planner.batches({"before": "0" * 40, "commits": []}, head))
-
     def test_package_uses_selected_source_and_records_its_revision(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
