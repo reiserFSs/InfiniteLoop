@@ -12,8 +12,9 @@ internal static partial class Theatre3Module
     private static List<T> NodeRows<T>() where T : ITable => TableReaderV2.Parse<T>();
 
     // Documented local generation: nonnegative weights, uniform only for all-zero
-    // authored pools. Slot multiplicity may repeat eligible encounters; selection
-    // consumes game-repeat eligibility. Missing/exhausted pools remain errors.
+    // authored pools. Node encounters omit NodeRepeatable (0), so each distinct
+    // positive-weight encounter appears at most once per node; selection consumes
+    // game-repeat eligibility. Missing/exhausted pools remain errors.
     internal static T Weighted<T>(IEnumerable<T> source, Func<T, int> weight)
     {
         var rows = source.ToList();
@@ -188,44 +189,63 @@ internal static partial class Theatre3Module
     private static int LinkWeight(Mutation m, int type, int target) => NodeRows<Theatre3NodeLinkTable>()
         .Where(x => m.State.ActiveLinkGroups.Contains(x.GroupId) && x.LinkType == type && x.LinkTargetId == target).Sum(x => x.LinkAddWeight);
 
+    private static int FightWeight(Mutation m, Theatre3FightLibTable x) =>
+        (m.State.EncounterUseCounts.ContainsKey(EncounterKey(1, x.FightNodeId)) ? x.RepeatWeight ?? x.Weight ?? 0 : x.Weight ?? 0)
+        + LinkWeight(m, 1, x.FightNodeId);
+
+    private static int EventWeight(Mutation m, Theatre3EventGroupTable x) =>
+        (x.Weight ?? 0) + LinkWeight(m, 2, x.EventId)
+        + x.AddWeight.Select((w, i) => i < x.AddWeightCondition.Count && IsConditionSatisfied(m, x.AddWeightCondition[i]) ? w : 0).Sum();
+
+    private static int ShopWeight(Mutation m, Theatre3NodeShopGroupTable x) =>
+        (x.Weight ?? 0) + LinkWeight(m, 3, x.ShopId);
+
     private static IEnumerable<Theatre3FightLibTable> NodeFightPool(Mutation m, int group) =>
         NodeRows<Theatre3FightLibTable>().Where(x => x.GroupId == group && IsConditionSatisfied(m, x.ConditionId ?? 0)
-            && EncounterAvailable(m, 1, x.FightNodeId, x.GameRepeatable));
+            && EncounterAvailable(m, 1, x.FightNodeId, x.GameRepeatable) && FightWeight(m, x) > 0);
 
     private static IEnumerable<Theatre3EventGroupTable> NodeEventPool(Mutation m, int group) =>
         NodeRows<Theatre3EventGroupTable>().Where(x => x.GroupId == group && IsConditionSatisfied(m, x.ConditionId ?? 0)
-            && EncounterAvailable(m, 2, x.EventId, x.GameRepeatable ?? 0));
+            && EncounterAvailable(m, 2, x.EventId, x.GameRepeatable ?? 0) && EventWeight(m, x) > 0);
 
     private static IEnumerable<Theatre3NodeShopGroupTable> NodeShopPool(Mutation m, int group) =>
         NodeRows<Theatre3NodeShopGroupTable>().Where(x => x.GroupId == group && IsConditionSatisfied(m, x.ConditionId ?? 0)
-            && EncounterAvailable(m, 3, x.ShopId, x.GameRepeatable));
+            && EncounterAvailable(m, 3, x.ShopId, x.GameRepeatable) && ShopWeight(m, x) > 0);
 
-    private static bool ContentAvailable(Mutation m, Theatre3ContentLibTable content) => content.UpperLimit > 0
-        && IsConditionSatisfied(m, content.ConditionId ?? 0) && (content.Type switch
+    private static int ContentCapacity(Mutation m, Theatre3ContentLibTable content)
+    {
+        if (content.UpperLimit <= 0 || !IsConditionSatisfied(m, content.ConditionId ?? 0)) return 0;
+        // All authored FightLib, EventGroup, and NodeShopGroup rows omit NodeRepeatable (0),
+        // so each distinct positive-weight encounter can appear at most once per node.
+        int distinct = content.Type switch
         {
-            1 => NodeFightPool(m, content.LibId).Any(),
-            2 => NodeEventPool(m, content.LibId).Any(),
-            3 => NodeShopPool(m, content.LibId).Any(),
+            1 => NodeFightPool(m, content.LibId).Select(x => x.FightNodeId).Distinct().Count(),
+            2 => NodeEventPool(m, content.LibId).Select(x => x.EventId).Distinct().Count(),
+            3 => NodeShopPool(m, content.LibId).Select(x => x.ShopId).Distinct().Count(),
             _ => throw new InvalidDataException($"Unknown Theatre3 content type {content.Type}.")
-        });
+        };
+        return Math.Min(content.UpperLimit, distinct);
+    }
 
     private static Theatre3NodeData GenerateNode(Mutation m, Theatre3NodeTable source)
     {
         int count = Weighted(Enumerable.Range(1, source.CountWeight.Count), n => source.CountWeight[n - 1]);
-        var content = NodeRows<Theatre3ContentLibTable>().Where(x => x.GroupId == source.ContentLibId
-            && ContentAvailable(m, x)).OrderBy(x => x.Id).ToList();
+        var content = NodeRows<Theatre3ContentLibTable>().Where(x => x.GroupId == source.ContentLibId)
+            .Select(x => (Row: x, Capacity: ContentCapacity(m, x)))
+            .Where(x => x.Capacity > 0).OrderBy(x => x.Row.Id).ToList();
         Require(content.Count > 0, 20203018);
         var picks = new List<Theatre3ContentLibTable>();
         // Local rule for inconsistent authored constraints: only eligible libraries
         // participate; clamp the drawn count to their feasible lower/upper capacity.
         // Never remove a condition or insert a candidate from a different library.
-        foreach (var row in content)
-            for (int i = 0; i < Math.Clamp(row.LowerLimit ?? 0, 0, row.UpperLimit); i++) picks.Add(row);
-        count = Math.Clamp(count, Math.Max(1, picks.Count), content.Sum(x => x.UpperLimit));
+        foreach (var entry in content)
+            for (int i = 0; i < Math.Clamp(entry.Row.LowerLimit ?? 0, 0, entry.Capacity); i++) picks.Add(entry.Row);
+        count = Math.Clamp(count, Math.Max(1, picks.Count), content.Sum(x => x.Capacity));
         while (picks.Count < count)
-            picks.Add(Weighted(content.Where(x => picks.Count(y => y.Id == x.Id) < x.UpperLimit),
-                x => x.Weight + (IsConditionSatisfied(m, x.AddWeightCondition ?? 0) ? x.AddWeight ?? 0 : 0)));
+            picks.Add(Weighted(content.Where(x => picks.Count(y => y.Id == x.Row.Id) < x.Capacity),
+                x => x.Row.Weight + (IsConditionSatisfied(m, x.Row.AddWeightCondition ?? 0) ? x.Row.AddWeight ?? 0 : 0)).Row);
         var node = new Theatre3NodeData { ChapterId = source.ChapterId, NodeId = source.Id };
+        var usedInNode = new HashSet<int>();
         foreach (var row in picks)
         {
             var slot = new Theatre3NodeSlot { SlotId = AllocateUid(m), SlotType = row.Type };
@@ -234,23 +254,26 @@ internal static partial class Theatre3Module
             switch (row.Type)
             {
                 case 1:
-                    var fights = NodeFightPool(m, row.LibId);
-                    var fight = Weighted(fights, x => m.State.EncounterUseCounts.ContainsKey(EncounterKey(1, x.FightNodeId)) ? x.RepeatWeight ?? x.Weight ?? 0 : x.Weight ?? 0);
+                    var fights = NodeFightPool(m, row.LibId).Where(x => !usedInNode.Contains(EncounterKey(1, x.FightNodeId)));
+                    var fight = Weighted(fights, x => FightWeight(m, x));
+                    usedInNode.Add(EncounterKey(1, fight.FightNodeId));
                     InitializeFightSlot(m, slot, fight.FightNodeId);
                     slot.NodeRewards.AddRange(GenerateDrops(m, row.DropGroupId ?? 0));
                     break;
                 case 2:
-                    var events = NodeEventPool(m, row.LibId);
-                    var ev = Weighted(events, x => (x.Weight ?? 0) + LinkWeight(m, 2, x.EventId)
-                        + x.AddWeight.Select((w, i) => i < x.AddWeightCondition.Count && IsConditionSatisfied(m, x.AddWeightCondition[i]) ? w : 0).Sum());
+                    var events = NodeEventPool(m, row.LibId).Where(x => !usedInNode.Contains(EncounterKey(2, x.EventId)));
+                    var ev = Weighted(events, x => EventWeight(m, x));
+                    usedInNode.Add(EncounterKey(2, ev.EventId));
                     slot.EventId = ev.EventId; slot.LinkGroupId = ev.LinkGroupId ?? 0;
                     slot.CurStepId = NodeRows<Theatre3EventTable>().Where(x => x.EventId == ev.EventId).Min(x => x.StepId);
                     var first = NodeRows<Theatre3EventTable>().Single(x => x.EventId == slot.EventId && x.StepId == slot.CurStepId);
                     if (first.Type == 4) InitializeFightSlot(m, slot, first.FightNodeId ?? 0);
                     break;
                 case 3:
-                    var shops = NodeShopPool(m, row.LibId);
-                    slot.ShopId = Weighted(shops, x => x.Weight ?? 0).ShopId;
+                    var shops = NodeShopPool(m, row.LibId).Where(x => !usedInNode.Contains(EncounterKey(3, x.ShopId)));
+                    var shop = Weighted(shops, x => ShopWeight(m, x));
+                    usedInNode.Add(EncounterKey(3, shop.ShopId));
+                    slot.ShopId = shop.ShopId;
                     GenerateShopItems(m, slot);
                     break;
                 default: throw new InvalidDataException($"Unknown Theatre3 content type {row.Type}.");

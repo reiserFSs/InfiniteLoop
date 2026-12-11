@@ -526,7 +526,7 @@ internal partial class Program
         test.Call(nameof(Theatre3SwitchParallelChapterRequest), new Theatre3SwitchParallelChapterRequest { ChapterId = destinationNode.ChapterId });
         test.Call(nameof(Theatre3SelectNodeRequest), new Theatre3SelectNodeRequest { NodeId = destinationNode.Id, SlotId = parallel.ConnectNodeData.Slots[0].SlotId });
         test.Reject(nameof(Theatre3SwitchParallelChapterRequest), new Theatre3SwitchParallelChapterRequest { ChapterId = chapter.Id }, "Cannot switch after choosing a branch node");
-        // Source-defined singleton event pool must still fill its authored two slots.
+        // Non-node-repeatable event pools draw without replacement and clamp to distinct eligible encounters.
         test.Data.DifficultyId = 2;
         test.Data.CurChapterId = 101;
         test.Data.EndingRecord.Remove(2);
@@ -538,10 +538,69 @@ internal partial class Program
         };
         Theatre3GenerateFixture(test);
         AssertEqual(21, test.Step.NodeData!.NodeId, "Normal difficulty reaches source singleton-pool node");
-        AssertEqual(2, test.Step.NodeData.Slots.Count, "Authored two-slot node is not collapsed by singleton pool");
-        AssertEqual(true, test.Step.NodeData.Slots.All(slot => slot.EventId == 2), "Both slots use the only eligible event");
-        AssertEqual(2, test.Step.NodeData.Slots.Select(slot => slot.SlotId).Distinct().Count(), "Repeated event offers retain distinct selectable identities");
+        AssertEqual(1, test.Step.NodeData.Slots.Count, "Single eligible non-node-repeatable event does not duplicate");
+        AssertEqual(2, test.Step.NodeData.Slots[0].EventId, "Singleton pool offers the sole eligible event");
         test.Relog("singleton event pool");
+
+        // Once Ending [Here] unlocks event 90001 (weight 10 vs 99999), Node 21 always offers both {2, 90001}.
+        test.Data.EndingRecord.Add(2);
+        for (int trial = 0; trial < 10; trial++)
+        {
+            test.Data.CurChapterId = 101;
+            test.State.EncounterUseCounts.Clear();
+            test.Data.CurChapterDb = new()
+            {
+                ChapterId = 101,
+                PassNodeIds = nodes.Where(row => row.ChapterId == 101 && row.Id < 21).Select(row => row.Id).ToList()
+            };
+            Theatre3GenerateFixture(test);
+            AssertEqual(2, test.Step.NodeData!.Slots.Count, "Unlocked beta opener node offers two distinct events");
+            AssertEqual(true, test.Step.NodeData.Slots.Select(slot => slot.EventId).Order().SequenceEqual([2, 90001]),
+                "Without-replacement draw always includes beta opener 90001 alongside event 2");
+        }
+        test.Relog("beta opener pool");
+
+        // Multi-tier priority pools (999999/999/1, 99999/1, 99999/9999) offer every eligible branch without duplication.
+        test.State.RunPassedEventStepIds.Add(9001504);
+        test.State.RunPassedEventStepIds.Add(30708);
+        test.Data.CurChapterId = 9103;
+        test.Data.CurChapterDb = new()
+        {
+            ChapterId = 103,
+            ConnectChapterId = 9103,
+            PassNodeIds = nodes.Where(row => row.ChapterId == 9103 && row.Id < 146).Select(row => row.Id).ToList()
+        };
+        Theatre3GenerateFixture(test);
+        AssertEqual(146, test.Step.NodeData!.NodeId, "Beta ch.3 reaches three-branch node 146");
+        AssertEqual(true, test.Step.NodeData.Slots.Select(slot => slot.EventId).Order().SequenceEqual([90010, 90016, 90018]),
+            "Three-slot 999999/999/1 pool offers all three distinct story events");
+
+        test.State.RunPassedEventStepIds.Add(9001903);
+        test.Data.CurChapterId = 9105;
+        test.Data.CurChapterDb = new()
+        {
+            ChapterId = 105,
+            ConnectChapterId = 9105,
+            PassNodeIds = nodes.Where(row => row.ChapterId == 9105 && row.Id < 161).Select(row => row.Id).ToList()
+        };
+        Theatre3GenerateFixture(test);
+        AssertEqual(161, test.Step.NodeData!.NodeId, "Beta ch.5 reaches ending-branch node 161");
+        AssertEqual(true, test.Step.NodeData.Slots.Select(slot => slot.EventId).Order().SequenceEqual([90012, 90020]),
+            "Two-slot 99999/1 pool offers both Jetavie and Daybreaker branch events");
+
+        test.State.RunPassedEventStepIds.Add(30402);
+        test.Data.CurChapterId = 105;
+        test.Data.CurChapterDb = new()
+        {
+            ChapterId = 105,
+            ConnectChapterId = 9105,
+            PassNodeIds = nodes.Where(row => row.ChapterId == 105 && row.Id < 49).Select(row => row.Id).ToList()
+        };
+        Theatre3GenerateFixture(test);
+        AssertEqual(49, test.Step.NodeData!.NodeId, "Alpha ch.5 reaches ending-branch node 49");
+        AssertEqual(true, test.Step.NodeData.Slots.Select(slot => slot.EventId).Order().SequenceEqual([501, 502]),
+            "Two-slot 99999/9999 pool offers both Here and Alternate Route events");
+        test.State.RunPassedEventStepIds.Clear();
 
         test.Data.CurChapterId = 9102;
         test.Data.CurChapterDb = new() { ChapterId = 102, ConnectChapterId = 9102, PassNodeIds = [22, 134] };
