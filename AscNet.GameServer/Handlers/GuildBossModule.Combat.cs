@@ -69,6 +69,7 @@ internal static partial class GuildBossModule
                     && previous.GuildId == mutation.Guild.Id
                     && previous.Period == mutation.Guild.Boss.Period && previous.StageId == input.StageId
                     && previous.CaptainPos == input.CaptainPos && previous.FirstFightPos == input.FirstFightPos
+                    && previous.GeneralSkill == input.GeneralSkill
                     && previous.CardIds.SequenceEqual(input.CardIds!.Select(id => checked((int)id)))
                     && previous.RobotIds.SequenceEqual(input.RobotIds!) && previous.PreFightBytes.Length > 0)
                 {
@@ -80,7 +81,8 @@ internal static partial class GuildBossModule
                     GuildId = mutation.Guild.Id, Period = mutation.Guild.Boss.Period, StageId = input.StageId,
                     FightId = Random.Shared.NextInt64(1, int.MaxValue), Seed = Random.Shared.NextInt64(0, (long)uint.MaxValue + 1),
                     StartedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), CaptainPos = input.CaptainPos,
-                    FirstFightPos = input.FirstFightPos, CardIds = input.CardIds!.Select(id => checked((int)id)).ToList(),
+                    FirstFightPos = input.FirstFightPos, GeneralSkill = input.GeneralSkill,
+                    CardIds = input.CardIds!.Select(id => checked((int)id)).ToList(),
                     RobotIds = input.RobotIds!.ToList()
                 };
                 prepared.FightData = BuildBossFight(session, player, attempt, input);
@@ -203,6 +205,10 @@ internal static partial class GuildBossModule
         foreach (dynamic npc in role.NpcData.Values)
             foreach (var magic in FightModule.BuildCharacterMagicIds(deployed, (CharacterData)npc.Character))
                 npc.MagicIds.Add(magic.Key, magic.Value);
+        if (input.GeneralSkill > 0
+            && Convert.ToInt32(stage.IsBanGeneralSkill) == 0
+            && FightModule.IsValidGeneralSkill(input.GeneralSkill, deployed))
+            data.EventIds.AddRange(FightModule.GeneralSkillFightEventIds(input.GeneralSkill, deployed));
         data.RoleData.Add(role);
         return data;
     }

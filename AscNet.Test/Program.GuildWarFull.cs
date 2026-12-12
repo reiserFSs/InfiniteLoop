@@ -2,6 +2,7 @@ using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer.Handlers;
+using AscNet.Table.V2.share.character.skill;
 using AscNet.Table.V2.share.guildwar;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -327,6 +328,27 @@ internal partial class Program
                 "Guild expedition combat is local node combat, never fabricated multiplayer matching");
             GuildAssert(GuildWarCall(actor, "PreFightRequest", preRequest)["FightData"]!.Value<long>("FightId") == fightId,
                 "Retrying the same unsettled deployment must reuse its authorized fight");
+            CharacterGeneralSkillTable warAffix = TableReaderV2.Parse<CharacterGeneralSkillTable>()
+                .First(row => row.FightEventId > 0 && row.EnhanceSkillId.Any(id => id > 0));
+            int warAffixIndex = warAffix.EnhanceSkillId.FindIndex(id => id > 0);
+            CharacterData warLeadChar = actor.Session.character.Characters.Single(row => row.Id == character);
+            List<CharacterSkill> savedWarEnhanceSkills = warLeadChar.EnhanceSkillList.ToList();
+            warLeadChar.EnhanceSkillList.Add(new CharacterSkill
+            {
+                Id = (uint)warAffix.EnhanceSkillId[warAffixIndex],
+                Level = Math.Max(1, warAffix.EnhanceSkillLevel.ElementAtOrDefault(warAffixIndex))
+            });
+            actor.Session.character.Save();
+            preRequest.PreFightData.GeneralSkill = warAffix.Id;
+            JObject warAffixFight = GuildWarCall(actor, "PreFightRequest", preRequest);
+            GuildAssert(warAffixFight["FightData"]!.Value<long>("FightId") != fightId
+                && warAffixFight["FightData"]!["EventIds"]!.Values<int>().Contains(warAffix.FightEventId!.Value),
+                "GuildWar PreFight with changed GeneralSkill must rebuild and append the affix fight event");
+            warLeadChar.EnhanceSkillList = savedWarEnhanceSkills;
+            actor.Session.character.Save();
+            preRequest.PreFightData.GeneralSkill = 0;
+            started = GuildWarCall(actor, "PreFightRequest", preRequest);
+            fightId = started["FightData"]!.Value<long>("FightId");
             GuildAssert(GuildWarBalance(actor, energy) == ap, "Pre-fight must not spend confirmation AP");
             GuildWarCall(actor, "GuildWarConfirmFightResultRequest", new GuildWarConfirmFightResultRequest { StageId = stageId }, false);
             FightSettleRequest settle = CreateMissingStageSettleRequest(checked((uint)stageId), fightId, uid);

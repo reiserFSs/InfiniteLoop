@@ -86,7 +86,8 @@ internal static partial class GuildWarModule
                 Require(mutation.Balance(session.player.PlayerData.Id, Setting("ActivityPointItemId")) >= encounter.Energy, 20012004);
                 GuildWarFightCandidate? previous = player.PendingFight;
                 if (previous is { Settled: false } && previous.Uid == encounter.Uid && previous.StageId == data.StageId
-                    && previous.GameThrough == round.GameThrough && MessagePackSerializer.Serialize(previous.Team).SequenceEqual(MessagePackSerializer.Serialize(team)))
+                    && previous.GameThrough == round.GameThrough && previous.GeneralSkill == data.GeneralSkill
+                    && MessagePackSerializer.Serialize(previous.Team).SequenceEqual(MessagePackSerializer.Serialize(team)))
                 {
                     result = MessagePackSerializer.Deserialize<PreFightResponse>(previous.PreFightResponse);
                     return;
@@ -97,7 +98,8 @@ internal static partial class GuildWarModule
                     StageId = checked((int)data.StageId), Uid = encounter.Uid, Type = encounter.Type,
                     NodeId = encounter.Node?.NodeId ?? 0, MonsterId = encounter.Monster?.MonsterId ?? 0,
                     GameThrough = round.GameThrough, AliveType = encounter.Hp > 0 ? 1 : 2, Energy = encounter.Energy,
-                    CreatedAt = Now, Team = MessagePackSerializer.Deserialize<GuildWarTeamInfo>(MessagePackSerializer.Serialize(team))
+                    CreatedAt = Now, GeneralSkill = data.GeneralSkill,
+                    Team = MessagePackSerializer.Deserialize<GuildWarTeamInfo>(MessagePackSerializer.Serialize(team))
                 };
                 result.FightData = BuildWarFightData(mutation, round, encounter, candidate, data);
                 candidate.PreFightResponse = MessagePackSerializer.Serialize(result);
@@ -179,6 +181,10 @@ internal static partial class GuildWarModule
         foreach (dynamic npc in role.NpcData.Values)
             foreach (var magic in FightModule.BuildCharacterMagicIds(deployed, (CharacterData)npc.Character))
                 npc.MagicIds.Add(magic.Key, magic.Value);
+        if (request.GeneralSkill > 0
+            && Convert.ToInt32(stage.IsBanGeneralSkill) == 0
+            && FightModule.IsValidGeneralSkill(request.GeneralSkill, deployed))
+            data.EventIds.AddRange(FightModule.GeneralSkillFightEventIds(request.GeneralSkill, deployed));
         data.RoleData.Add(role);
         return data;
     }

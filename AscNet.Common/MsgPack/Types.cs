@@ -423,6 +423,9 @@ namespace AscNet.Common.MsgPack
         [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
         public Dictionary<int, long> TeamData { get; set; }
         public string? TeamName { get; set; }
+        public int SelectedGeneralSkill { get; set; }
+        public int EnterCgIndex { get; set; }
+        public int SettleCgIndex { get; set; }
     }
 
     [MessagePackObject(true)]
@@ -3154,6 +3157,9 @@ public sealed class NotifyBfrtProgressInfo
             public Dictionary<int, long> TeamData { get; set; }
             public Int32 FirstFightPos { get; set; }
             public String TeamName { get; set; }
+            public Int32 SelectedGeneralSkill { get; set; }
+            public Int32 EnterCgIndex { get; set; }
+            public Int32 SettleCgIndex { get; set; }
         }
 
         public TeamSetTeamRequestTeamData TeamData { get; set; }

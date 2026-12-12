@@ -68,7 +68,7 @@ internal static partial class BiancaTheatreModule
                     fight.Seed = (uint)Random.Shared.NextInt64(0, (long)uint.MaxValue + 1);
                     fight.StageId = request.PreFightData.StageId;
                 }
-                result.FightData = BuildCombatData(mutation, team, template, stage);
+                result.FightData = BuildCombatData(mutation, team, template, stage, request.PreFightData.GeneralSkill);
             });
             session.fight = new(request, result.FightData.FightId);
         }
@@ -122,7 +122,7 @@ internal static partial class BiancaTheatreModule
     }
 
     private static PreFightResponse.PreFightResponseFightData BuildCombatData(Mutation mutation,
-        BiancaTheatreTeamData team, BiancaTheatreFightStageTemplateTable template, StageTable stage)
+        BiancaTheatreTeamData team, BiancaTheatreFightStageTemplateTable template, StageTable stage, int generalSkill)
     {
         BiancaTheatreFightState fight = mutation.State.Fight!;
         long vision = mutation.Balance(VisionItem);
@@ -235,6 +235,10 @@ internal static partial class BiancaTheatreModule
         foreach (dynamic npc in role.NpcData.Values)
             foreach (var magic in FightModule.BuildCharacterMagicIds(deployed, (CharacterData)npc.Character))
                 npc.MagicIds.Add(magic.Key, magic.Value);
+        if (generalSkill > 0
+            && Convert.ToInt32(stage.IsBanGeneralSkill) == 0
+            && FightModule.IsValidGeneralSkill(generalSkill, deployed))
+            data.EventIds.AddRange(FightModule.GeneralSkillFightEventIds(generalSkill, deployed));
         data.RoleData.Add(role);
         return data;
     }

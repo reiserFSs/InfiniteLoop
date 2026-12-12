@@ -159,6 +159,9 @@ namespace AscNet.GameServer.Handlers
             public Dictionary<int, long>? TeamData { get; set; }
             public int FirstFightPos { get; set; }
             public string? TeamName { get; set; }
+            public int SelectedGeneralSkill { get; set; }
+            public int EnterCgIndex { get; set; }
+            public int SettleCgIndex { get; set; }
         }
 
         public TeamDataWire? TeamData { get; set; }
@@ -1455,6 +1458,11 @@ namespace AscNet.GameServer.Handlers
                     ? existing.TeamType
                     : 1);
 
+            int selectedGeneralSkill = teamData.SelectedGeneralSkill > 0
+                && CharacterGeneralSkillRowsById.Value.ContainsKey(teamData.SelectedGeneralSkill)
+                ? teamData.SelectedGeneralSkill
+                : 0;
+
             session.player.TeamGroups[teamId] = new()
             {
                 CaptainPos = teamData.CaptainPos,
@@ -1462,7 +1470,10 @@ namespace AscNet.GameServer.Handlers
                 TeamId = teamId,
                 TeamType = teamType,
                 TeamName = teamData.TeamName,
-                TeamData = teamData.TeamData ?? new()
+                TeamData = teamData.TeamData ?? new(),
+                SelectedGeneralSkill = selectedGeneralSkill,
+                EnterCgIndex = Math.Max(0, teamData.EnterCgIndex),
+                SettleCgIndex = Math.Max(0, teamData.SettleCgIndex)
             };
             session.player.Save();
 

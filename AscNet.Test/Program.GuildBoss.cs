@@ -2,6 +2,7 @@ using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer.Handlers;
+using AscNet.Table.V2.share.character.skill;
 using AscNet.Table.V2.share.config;
 using AscNet.Table.V2.share.guild.boss;
 using AscNet.Table.V2.share.reward;
@@ -426,6 +427,36 @@ internal partial class Program
         byte[] committed = LoadGuild().Boss.ToBson();
         Reject(resumed, "GuildBossUploadRequest", new GuildBossUploadRequest { StageId = bossStage });
         GuildAssert(committed.SequenceEqual(LoadGuild().Boss.ToBson()), "Duplicate upload changed shared boss state");
+        CharacterGeneralSkillTable bossAffix = TableReaderV2.Parse<CharacterGeneralSkillTable>()
+            .First(row => row.FightEventId > 0 && row.EnhanceSkillId.Any(id => id > 0));
+        int bossAffixSkillIndex = bossAffix.EnhanceSkillId.FindIndex(id => id > 0);
+        CharacterData bossLeadChar = resumed.Session.character.Characters.First();
+        List<CharacterSkill> savedBossEnhanceSkills = bossLeadChar.EnhanceSkillList.ToList();
+        bossLeadChar.EnhanceSkillList.Add(new CharacterSkill
+        {
+            Id = (uint)bossAffix.EnhanceSkillId[bossAffixSkillIndex],
+            Level = Math.Max(1, bossAffix.EnhanceSkillLevel.ElementAtOrDefault(bossAffixSkillIndex))
+        });
+        PreFightRequest baseBossPreFight = new()
+        {
+            PreFightData = new()
+            {
+                StageId = checked((uint)bossStage),
+                ChallengeCount = 1,
+                CardIds = [checked((uint)bossLeadChar.Id), 0, 0],
+                RobotIds = [0, supportRobots[0], supportRobots[1]],
+                CaptainPos = 1,
+                FirstFightPos = 1,
+                GeneralSkill = 0
+            }
+        };
+        long baseAffixFightId = Call(resumed, nameof(PreFightRequest), baseBossPreFight)["FightData"]!.Value<long>("FightId");
+        baseBossPreFight.PreFightData.GeneralSkill = bossAffix.Id;
+        JObject affixFight = Call(resumed, nameof(PreFightRequest), baseBossPreFight);
+        GuildAssert(affixFight["FightData"]!.Value<long>("FightId") != baseAffixFightId
+            && affixFight["FightData"]!["EventIds"]!.Values<int>().Contains(bossAffix.FightEventId!.Value),
+            "GuildBoss PreFight with changed GeneralSkill must start a new attempt and append the affix fight event");
+        bossLeadChar.EnhanceSkillList = savedBossEnhanceSkills;
         Candidate(resumed, StartFight(resumed, 12_282_304), 409_410);
         foreach (var boundary in new[] { (Damage: 29L, Score: 0L), (Damage: 30L, Score: 1L), (Damage: 31L, Score: 1L) })
             Candidate(resumed, StartFight(resumed, boundary.Damage), boundary.Score);

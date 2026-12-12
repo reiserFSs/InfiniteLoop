@@ -22,6 +22,7 @@ public sealed class GuildBossAttemptState
     public long Period { get; set; }
     public int CaptainPos { get; set; }
     public int FirstFightPos { get; set; }
+    public int GeneralSkill { get; set; }
     public long FightId { get; set; }
     public long Seed { get; set; }
     public long StartedAt { get; set; }

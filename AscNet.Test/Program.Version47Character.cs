@@ -474,6 +474,129 @@ internal partial class Program
         AssertEqual(0, invalidResponse.Code, "GeneralSkill invalid selection still authorizes PreFight");
         AssertEqual(false, invalidResponse.FightData.EventIds.Select(Convert.ToInt32).Contains(invalidEventId),
             "GeneralSkill unowned selection does not append event id");
+
+        // Leap-skill (EnhanceSkillList) affix triggers identically solo and in multi-member teams.
+        CharacterGeneralSkillTable leapGeneralSkill = TableReaderV2.Parse<CharacterGeneralSkillTable>()
+            .First(row => row.FightEventId > 0 && row.EnhanceSkillId.Any(id => id > 0));
+        int leapSkillIndex = leapGeneralSkill.EnhanceSkillId.FindIndex(id => id > 0);
+        int leapSkillId = leapGeneralSkill.EnhanceSkillId[leapSkillIndex];
+        int leapSkillLevel = Math.Max(1, leapGeneralSkill.EnhanceSkillLevel.ElementAtOrDefault(leapSkillIndex));
+        EnhanceSkillGroupTable leapGroup = TableReaderV2.Parse<EnhanceSkillGroupTable>()
+            .First(group => group.SkillId.Contains(leapSkillId));
+        EnhanceSkillTable leapOwner = TableReaderV2.Parse<EnhanceSkillTable>()
+            .First(row => row.SkillGroupId.Contains(leapGroup.Id));
+        int teammateSkillIndex = leapGeneralSkill.SkillId.FindIndex(id => id > 0);
+        int teammateSkillId = leapGeneralSkill.SkillId[teammateSkillIndex];
+        int teammateOwnerId = TableReaderV2.Parse<CharacterSkillTable>()
+            .First(row => row.CharacterId != leapOwner.CharacterId && row.SkillGroupId.Any(groupId =>
+                TableReaderV2.Parse<CharacterSkillGroupTable>().Find(group => group.Id == groupId)?.SkillId.Contains(teammateSkillId) == true)).CharacterId;
+        int nonQualifyingCharId = TableReaderV2.Parse<CharacterTable>()
+            .First(row => row.Id != leapOwner.CharacterId && row.Id != teammateOwnerId).Id;
+        roster.Characters =
+        [
+            new CharacterData
+            {
+                Id = (uint)leapOwner.CharacterId,
+                Level = 80,
+                EnhanceSkillList = [new CharacterSkill { Id = (uint)leapSkillId, Level = leapSkillLevel }]
+            },
+            new CharacterData
+            {
+                Id = (uint)teammateOwnerId,
+                Level = 80,
+                SkillList = [new CharacterSkill { Id = (uint)teammateSkillId, Level = Math.Max(1, leapGeneralSkill.SkillLevel.ElementAtOrDefault(teammateSkillIndex)) }]
+            },
+            new CharacterData { Id = (uint)nonQualifyingCharId, Level = 80 }
+        ];
+        int leapEventId = leapGeneralSkill.FightEventId!.Value;
+        PreFightRequest leapTeamRequest = new()
+        {
+            PreFightData = new()
+            {
+                StageId = 0,
+                CardIds = [(uint)leapOwner.CharacterId, (uint)nonQualifyingCharId, 0],
+                CaptainPos = 1,
+                FirstFightPos = 1,
+                GeneralSkill = leapGeneralSkill.Id
+            }
+        };
+        InvokeRegisteredRequestHandler(nameof(PreFightRequest), harness.Session, 12_703, leapTeamRequest);
+        PreFightResponse leapSingleQualResponse = ReadResponsePayload<PreFightResponse>(
+            harness, 12_703, nameof(PreFightResponse), "Leap GeneralSkill 2-member team PreFight");
+        AssertEqual(1, leapSingleQualResponse.FightData.EventIds.Select(Convert.ToInt32).Count(id => id == leapEventId),
+            "Leap GeneralSkill appends one fight event when one team member qualifies via EnhanceSkillList");
+
+        leapTeamRequest.PreFightData.CardIds = [(uint)leapOwner.CharacterId, (uint)teammateOwnerId, (uint)nonQualifyingCharId];
+        InvokeRegisteredRequestHandler(nameof(PreFightRequest), harness.Session, 12_704, leapTeamRequest);
+        PreFightResponse leapDualQualResponse = ReadResponsePayload<PreFightResponse>(
+            harness, 12_704, nameof(PreFightResponse), "Leap GeneralSkill 3-member team PreFight");
+        AssertEqual(2, leapDualQualResponse.FightData.EventIds.Select(Convert.ToInt32).Count(id => id == leapEventId),
+            "Leap GeneralSkill appends one fight event per qualifying team member");
+
+        // TeamSetTeamRequest persists SelectedGeneralSkill, EnterCgIndex, and SettleCgIndex.
+        using MongoCollectionOverride teamMongo = MongoCollectionOverride.InstallForDailySignInCompatibility(
+            out _, out _, out _);
+        InvokeRegisteredRequestHandler("TeamSetTeamRequest", harness.Session, 12_705, new TeamSetTeamRequest
+        {
+            TeamData = new()
+            {
+                TeamId = 1,
+                CaptainPos = 1,
+                FirstFightPos = 2,
+                TeamName = "AffixTeam",
+                TeamData = new Dictionary<int, long> { [1] = leapOwner.CharacterId, [2] = teammateOwnerId, [3] = nonQualifyingCharId },
+                SelectedGeneralSkill = leapGeneralSkill.Id,
+                EnterCgIndex = 2,
+                SettleCgIndex = 3
+            }
+        });
+        TeamSetTeamResponse teamRsp = ReadResponsePayload<TeamSetTeamResponse>(
+            harness, 12_705, nameof(TeamSetTeamResponse), "TeamSetTeam valid GeneralSkill");
+        AssertEqual(0, teamRsp.Code, "TeamSetTeamRequest succeeds");
+        AssertEqual(leapGeneralSkill.Id, harness.Session.player.TeamGroups[1].SelectedGeneralSkill,
+            "TeamSetTeamRequest persists SelectedGeneralSkill");
+        AssertEqual(2, harness.Session.player.TeamGroups[1].EnterCgIndex, "TeamSetTeamRequest persists EnterCgIndex");
+        AssertEqual(3, harness.Session.player.TeamGroups[1].SettleCgIndex, "TeamSetTeamRequest persists SettleCgIndex");
+
+        InvokeRegisteredRequestHandler("TeamSetTeamRequest", harness.Session, 12_706, new TeamSetTeamRequest
+        {
+            TeamData = new()
+            {
+                TeamId = 1,
+                CaptainPos = 1,
+                FirstFightPos = 1,
+                TeamName = "AffixTeam",
+                TeamData = new Dictionary<int, long> { [1] = leapOwner.CharacterId, [2] = 0, [3] = 0 },
+                SelectedGeneralSkill = 9999
+            }
+        });
+        AssertEqual(0, ReadResponsePayload<TeamSetTeamResponse>(
+            harness, 12_706, nameof(TeamSetTeamResponse), "TeamSetTeam none-select GeneralSkill").Code,
+            "TeamSetTeamRequest accepts 9999 none-select GeneralSkill");
+        AssertEqual(9999, harness.Session.player.TeamGroups[1].SelectedGeneralSkill,
+            "TeamSetTeamRequest preserves 9999 none-select GeneralSkill");
+
+        InvokeRegisteredRequestHandler("TeamSetTeamRequest", harness.Session, 12_707, new TeamSetTeamRequest
+        {
+            TeamData = new()
+            {
+                TeamId = 1,
+                CaptainPos = 1,
+                FirstFightPos = 1,
+                TeamName = "AffixTeam",
+                TeamData = new Dictionary<int, long> { [1] = leapOwner.CharacterId, [2] = 0, [3] = 0 },
+                SelectedGeneralSkill = 888888,
+                EnterCgIndex = -1,
+                SettleCgIndex = -2
+            }
+        });
+        AssertEqual(0, ReadResponsePayload<TeamSetTeamResponse>(
+            harness, 12_707, nameof(TeamSetTeamResponse), "TeamSetTeam unknown GeneralSkill").Code,
+            "TeamSetTeamRequest tolerates unknown GeneralSkill");
+        AssertEqual(0, harness.Session.player.TeamGroups[1].SelectedGeneralSkill,
+            "TeamSetTeamRequest clears unknown SelectedGeneralSkill to 0");
+        AssertEqual(0, harness.Session.player.TeamGroups[1].EnterCgIndex, "TeamSetTeamRequest clamps negative EnterCgIndex");
+        AssertEqual(0, harness.Session.player.TeamGroups[1].SettleCgIndex, "TeamSetTeamRequest clamps negative SettleCgIndex");
     }
 
     private static void ValidateVersion47HeadEquipValidation()

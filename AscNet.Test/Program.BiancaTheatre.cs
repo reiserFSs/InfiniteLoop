@@ -4,6 +4,8 @@ using AscNet.Common.Util;
 using AscNet.GameServer;
 using AscNet.GameServer.Handlers;
 using AscNet.Table.V2.share.biancatheatre;
+using AscNet.Table.V2.share.character.skill;
+using AscNet.Table.V2.share.robot;
 using AscNet.Table.V2.share.reward;
 using AscNet.Table.V2.share.item;
 using AscNet.Table.V2.share.fuben;
@@ -992,6 +994,39 @@ internal partial class Program
         {
             PreFightData = new() { StageId = pending.StageId, ChallengeCount = 1, CaptainPos = 1, FirstFightPos = 1, CardIds = [0, 0, 0], RobotIds = [robot, 0, 0] }
         };
+        CharacterGeneralSkillTable leapAffix = TableReaderV2.Parse<CharacterGeneralSkillTable>()
+            .First(row => row.FightEventId > 0 && row.EnhanceSkillId.Any(id => id > 0));
+        int leapIndex = leapAffix.EnhanceSkillId.FindIndex(id => id > 0);
+        CharacterData? ownedRecruit = test.Session.character.Characters.FirstOrDefault(row => row.Id == (uint)recruit.CharacterId);
+        if (ownedRecruit is not null)
+        {
+            List<CharacterSkill> savedEnhance = ownedRecruit.EnhanceSkillList.ToList();
+            ownedRecruit.EnhanceSkillList.Add(new CharacterSkill
+            {
+                Id = (uint)leapAffix.EnhanceSkillId[leapIndex],
+                Level = Math.Max(1, leapAffix.EnhanceSkillLevel.ElementAtOrDefault(leapIndex))
+            });
+            test.Call(nameof(BiancaTheatreSetSingleTeamRequest), new BiancaTheatreSetSingleTeamRequest
+            {
+                TeamData = new BiancaTheatreTeamData { CaptainPos = 1, FirstFightPos = 1, CardIds = [recruit.CharacterId, 0, 0], RobotIds = [0, 0, 0] }
+            });
+            test.Call(nameof(PreFightRequest), new PreFightRequest
+            {
+                PreFightData = new()
+                {
+                    StageId = pending.StageId, ChallengeCount = 1, CaptainPos = 1, FirstFightPos = 1,
+                    CardIds = [(uint)recruit.CharacterId, 0, 0], RobotIds = [0, 0, 0], GeneralSkill = leapAffix.Id
+                }
+            });
+            PreFightResponse affixPreFight = MessagePackSerializer.Deserialize<PreFightResponse>(test.LastResponseContent);
+            AssertEqual(true, affixPreFight.FightData.EventIds.Select(Convert.ToInt32).Contains(leapAffix.FightEventId!.Value),
+                "BiancaTheatre PreFight appends qualifying GeneralSkill fight event");
+            ownedRecruit.EnhanceSkillList = savedEnhance;
+            test.Call(nameof(BiancaTheatreSetSingleTeamRequest), new BiancaTheatreSetSingleTeamRequest
+            {
+                TeamData = new BiancaTheatreTeamData { CaptainPos = 1, FirstFightPos = 1, CardIds = [0, 0, 0], RobotIds = [robot, 0, 0] }
+            });
+        }
         test.Call(nameof(PreFightRequest), request);
         PreFightResponse preFight = MessagePackSerializer.Deserialize<PreFightResponse>(test.LastResponseContent);
         if (preFight.FightData is null) throw new InvalidDataException("Authorized fight has no deployment.");

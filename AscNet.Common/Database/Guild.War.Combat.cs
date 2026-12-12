@@ -27,6 +27,7 @@ public sealed class GuildWarFightCandidate
     public int LeftTime { get; set; }
     public long BasePoint { get; set; }
     public GuildWarTeamInfo Team { get; set; } = new();
+    public int GeneralSkill { get; set; }
     public GuildWarFightResult Result { get; set; } = new();
     public byte[] PreFightResponse { get; set; } = [];
 }
