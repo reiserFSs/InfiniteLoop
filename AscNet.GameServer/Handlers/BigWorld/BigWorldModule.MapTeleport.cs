@@ -40,62 +40,40 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (level != current)
                 return CodeInvalidRequest;
 
-            // Pinless RpcPlayerSwitchLevelRequest (MapPinLevelId == 0, MapPinId == 0) is sent by CMD_TELEPORT_PLAYER
-            // (entering a gameplay sub-level such as Kuroro Cafe 4004 or Shopping Street 4005/4007) and
+            // AscNet policy [INF]: pinless RpcPlayerSwitchLevelRequest (MapPinLevelId == 0, MapPinId == 0) is sent by
+            // CMD_TELEPORT_PLAYER (entering a gameplay sub-level such as Kuroro Cafe 4004 or Shopping Street 4005) and
             // CMD_TELEPORT_PLAYER_TO_LAST_LEVEL (returning from that sub-level to the open-world level).
             if (pinLevel == 0 && pinId == 0)
             {
-                if (!IsWorldLevel(session.BigWorldWorldId, target) || IsInstanceLevel(target))
+                if (state.InstLevelId != 0 || !IsWorldLevel(session.BigWorldWorldId, target) || IsInstanceLevel(target))
                     return CodeInvalidRequest;
                 if (target == current)
                     return 0;
-                bool enteringSubLevel = IsGameplaySubLevel(target);
-                int expectedReturnLevel = session.BigWorldSubLevelReturnLevelId > 0
-                    ? session.BigWorldSubLevelReturnLevelId
-                    : WorldDefaultLevels.Value[session.BigWorldWorldId];
-                bool exitingSubLevel = IsGameplaySubLevel(current) && target == expectedReturnLevel;
+                bool enteringSubLevel = state.SubLevelId == 0 && IsGameplaySubLevel(target);
+                bool exitingSubLevel = state.SubLevelId != 0 && target == state.LastLevelId;
                 if (!enteringSubLevel && !exitingSubLevel)
                     return CodeInvalidRequest;
-
-                Theatre5DlcVector3 subPos = new() { X = (float)pos[0], Y = (float)pos[1], Z = (float)pos[2] };
-                Theatre5DlcVector3 subRot = new() { Y = (float)(Math.Atan2(2 * (quat[3] * quat[1] + quat[0] * quat[2]), 1 - 2 * (quat[1] * quat[1] + quat[0] * quat[0])) * 180 / Math.PI) };
-                int subCode = TransferLevel(session, 0, target, subPos, subRot, out bool subNewLevel);
-                if (subCode != 0)
-                    return subCode;
-                if (enteringSubLevel)
-                {
-                    if (!IsGameplaySubLevel(current))
-                        session.BigWorldSubLevelReturnLevelId = current;
-                }
-                else
-                {
-                    session.BigWorldSubLevelReturnLevelId = 0;
-                }
-                afterResponse = () =>
-                {
-                    BigWorldLevelSwitch.Send(session, current, target, subPos, subRot);
-                    AfterLevelTransfer(session, target, subNewLevel);
-                };
-                return 0;
+            }
+            else
+            {
+                if (!MapPinsByLevel.Value.TryGetValue(pinLevel, out Dictionary<int, LevelMapPinTable>? pins) || !pins.TryGetValue(pinId, out LevelMapPinTable? pin)
+                    || pin.TeleportEnable != 1 || target != (pin.TeleportLevelId != 0 ? pin.TeleportLevelId : pinLevel))
+                    return CodeInvalidRequest;
+                // AscNet policy [INF]: XBWMapPinData.IsActive/CheckTeleporterActive. NPC pins are always active; a scene-object pin is
+                // active when its object is no teleporter component, is active by default, or was activated (TeleporterData).
+                // The pin's ConditionId display gate is not evaluated.
+                bool active = pin.NpcPlaceId != 0
+                    || (pin.SceneObjectPlaceId != 0 && (!SceneObjectsOf(pinLevel).TryGetValue(pin.SceneObjectPlaceId, out LevelSceneObjectTable? so)
+                        || so.IsTeleporter != 1 || so.TeleporterDefaultActive == 1
+                        || state.TeleporterData.TryGetValue(pinLevel, out List<int>? placeIds) && placeIds.Contains(pin.SceneObjectPlaceId)));
+                if (!active)
+                    return CodeInvalidRequest;
+                if (target == current)
+                    return 0;
             }
 
-            if (!MapPinsByLevel.Value.TryGetValue(pinLevel, out Dictionary<int, LevelMapPinTable>? pins) || !pins.TryGetValue(pinId, out LevelMapPinTable? pin)
-                || pin.TeleportEnable != 1 || target != (pin.TeleportLevelId != 0 ? pin.TeleportLevelId : pinLevel))
-                return CodeInvalidRequest;
-            // AscNet policy [INF]: XBWMapPinData.IsActive/CheckTeleporterActive. NPC pins are always active; a scene-object pin is
-            // active when its object is no teleporter component, is active by default, or was activated (TeleporterData).
-            // The pin's ConditionId display gate is not evaluated.
-            bool active = pin.NpcPlaceId != 0
-                || (pin.SceneObjectPlaceId != 0 && (!SceneObjectsOf(pinLevel).TryGetValue(pin.SceneObjectPlaceId, out LevelSceneObjectTable? so)
-                    || so.IsTeleporter != 1 || so.TeleporterDefaultActive == 1
-                    || state.TeleporterData.TryGetValue(pinLevel, out List<int>? placeIds) && placeIds.Contains(pin.SceneObjectPlaceId)));
-            if (!active)
-                return CodeInvalidRequest;
-            if (target == current)
-                return 0;
             Theatre5DlcVector3 position = new() { X = (float)pos[0], Y = (float)pos[1], Z = (float)pos[2] };
-            // Unity quaternion yaw (degrees), the unit of Level.RotationY and the persisted rotation.
-            Theatre5DlcVector3 rotation = new() { Y = (float)(Math.Atan2(2 * (quat[3] * quat[1] + quat[0] * quat[2]), 1 - 2 * (quat[1] * quat[1] + quat[0] * quat[0])) * 180 / Math.PI) };
+            Theatre5DlcVector3 rotation = new() { Y = (float)QuaternionYaw(quat[0], quat[1], quat[2], quat[3]) };
             int code = TransferLevel(session, 0, target, position, rotation, out bool newLevel);
             if (code != 0)
                 return code;
@@ -110,7 +88,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static bool TryVector(object? value, int length, out double[] components)
         {
             double[] result = components = new double[length];
-            return value is object?[] items && items.Length >= length && Enumerable.Range(0, length).All(i => BigWorldXRpc.TryToDouble(items[i], out result[i]));
+            return value is object?[] items
+                && items.Length >= length
+                && Enumerable.Range(0, length).All(i => BigWorldXRpc.TryToDouble(items[i], out result[i]) && double.IsFinite(result[i]));
         }
     }
 }

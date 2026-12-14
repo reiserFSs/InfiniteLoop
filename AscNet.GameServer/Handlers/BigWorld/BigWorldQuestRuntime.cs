@@ -207,16 +207,19 @@ namespace AscNet.GameServer.Handlers.BigWorld
         }
 
         // RpcPlayerSwitchLevelNotify makes the client load the target level; level actions pushed before its RpcPlayerEnterLevelComplete
-        // reach no level (the invite instances 4038/4039 open their quest during the switch: trial NPC, first-person view and quest pop
-        // never showed). A list of an objective that plays in the instance being entered therefore stays pending, like in a silent
-        // scope, and resumes in OnPlayerEnterLevelComplete. Open-world objectives are not held: the client rebuilds those from the
-        // world-entry data and a late replay would run them twice.
+        // reach no level (the invite instances 4038/4039 and post-Cafe/Street 4004/4005 -> 4001 exits open objectives during the switch:
+        // LoadNpc/dramas pushed before InitLevelByProto are dropped by the client). Hold lists for the level being entered until
+        // OnPlayerEnterLevelComplete; world-entry open-world objectives (PendingBigWorldLoadCompleteXRpc == false) are not held.
         private static bool AwaitsLevelLoad(Session session, int objectiveId)
         {
-            int instLevelId = session.player.BigWorldState.InstLevelId;
-            if (instLevelId == 0 || Of(session).LevelLoaded || !BigWorldQuestModule.Objectives.Value.TryGetValue(objectiveId, out DlcQuestObjectiveTable? cfg))
+            if (Of(session).LevelLoaded || !BigWorldQuestModule.Objectives.Value.TryGetValue(objectiveId, out DlcQuestObjectiveTable? cfg))
                 return false;
-            return (I(cfg.LevelId) > 0 ? I(cfg.LevelId) : BigWorldQuestModule.Quests.Value[cfg.QuestId].LevelId) == instLevelId;
+            int targetLevelId = session.player.BigWorldState.InstLevelId != 0
+                ? session.player.BigWorldState.InstLevelId
+                : (session.PendingBigWorldLoadCompleteXRpc ? BigWorldModule.CurrentLevelId(session.player.BigWorldState) : 0);
+            if (targetLevelId == 0)
+                return false;
+            return (I(cfg.LevelId) > 0 ? I(cfg.LevelId) : BigWorldQuestModule.Quests.Value[cfg.QuestId].LevelId) == targetLevelId;
         }
 
         // The client keeps a quest object after the quest finished and refuses a second one with the same id; RpcRemoveQuest
@@ -488,6 +491,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return;
             }
             if (TypeOf(cfg) != TypeDramaPlayFinish || string.IsNullOrEmpty(cfg.DramaName) || Of(session).Silent)
+                return;
+            // During an in-world level switch, defer drama until RpcPlayerEnterLevelComplete so InitLevelByProto does not drop it.
+            if (session.PendingBigWorldLoadCompleteXRpc && !Of(session).LevelLoaded)
                 return;
             // The drama plays in its objective's level; entering that level replays it (OnPlayerEnterLevelComplete).
             if (I(cfg.LevelId) > 0 && I(cfg.LevelId) != BigWorldModule.CurrentLevelId(session.player.BigWorldState))

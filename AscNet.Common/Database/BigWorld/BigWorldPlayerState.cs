@@ -10,6 +10,11 @@ namespace AscNet.Common.Database
         [BsonElement("last_level_id")]
         public int LastLevelId { get; set; }
 
+        // Ephemeral active gameplay sub-level (e.g. Kuroro Cafe 4004 / Shopping Street 4005); never persisted so relogging
+        // restores the player's saved open-world LastLevelId/LastPosition instead of softlocking inside the sub-level.
+        [BsonIgnore]
+        public int SubLevelId { get; set; }
+
         [BsonElement("last_position")]
         public BigWorldVector3? LastPosition { get; set; }
 

@@ -85,13 +85,17 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static bool IsInstanceLevel(int levelId) => Levels.Value.TryGetValue(levelId, out LevelTable? level) && level.LevelType == InstanceLevelType;
 
-        // Open-world-typed minigame sub-levels (LevelType 1, DisableSyncPlayerTransformData 1, e.g. Kuroro Cafe 4004 /
-        // Shopping Street 4005, 4007): entered via CMD_TELEPORT_PLAYER without a map pin and exited via CMD_TELEPORT_PLAYER_TO_LAST_LEVEL.
+        // AscNet policy [INF]: open-world-typed minigame sub-levels (LevelType 1, DisableSyncPlayerTransformData 1, e.g.
+        // Kuroro Cafe 4004 / Shopping Street 4005) are entered via pinless CMD_TELEPORT_PLAYER and exited via
+        // CMD_TELEPORT_PLAYER_TO_LAST_LEVEL; kept ephemeral in state.SubLevelId so relogging preserves open-world pose.
         internal static bool IsGameplaySubLevel(int levelId) =>
             Levels.Value.TryGetValue(levelId, out LevelTable? level)
             && level.LevelType != InstanceLevelType
             && level.DisableSyncPlayerTransformData == 1
             && GameplayActors.Value.ContainsKey(levelId);
+
+        internal static bool DisablesPlayerTransformSync(int levelId) =>
+            Levels.Value.TryGetValue(levelId, out LevelTable? level) && level.DisableSyncPlayerTransformData == 1;
 
         // BigWorldLevelPlay rows of XBigWorldInstanceAgency.LevelPlayType.JumpPlay (1) with a quest: Space Leap and the other jumper
         // challenges. Their engine progress is never saved (Level.ShouldSaveInstLevelProgress 0) and the settle UI offers
@@ -122,7 +126,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static IReadOnlyDictionary<int, LevelSceneObjectTable> SceneObjectsOf(int levelId) =>
             LevelSceneObjects.Value.TryGetValue(levelId, out Dictionary<int, LevelSceneObjectTable>? objects) ? objects : new Dictionary<int, LevelSceneObjectTable>();
 
-        internal static int CurrentLevelId(BigWorldPlayerState state) => state.InstLevelId != 0 ? state.InstLevelId : state.LastLevelId;
+        internal static int CurrentLevelId(BigWorldPlayerState state) =>
+            state.InstLevelId != 0 ? state.InstLevelId
+            : state.SubLevelId != 0 ? state.SubLevelId
+            : state.LastLevelId;
 
         // Collected collectable scene objects (CollectableComponent.RewardId > 0) in a level.
         internal static int CountCollected(Player player, int levelId)
@@ -228,9 +235,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 state.EnteredWorldIds.Add(worldId);
             // The level is announced through PlayerData.EnteredLevelIds: XBigWorldMapModel._UnlockLevelMap does not exist until
             // BigWorldOnModuleLoadComplete runs UpdatePlayerData, so a NotifyNewEnteredBigWorldLevelId pushed here would throw.
+            // AscNet policy: clear any transient sub-level on world entry and guard legacy saves whose LastLevelId was a sub-level.
+            state.SubLevelId = 0;
             MarkLevelEntered(state, levelId);
             session.BigWorldWorldId = worldId;
-            session.BigWorldSubLevelReturnLevelId = 0;
             session.player.Save();
 
             BigWorldEnterWorldResponse response = new()
@@ -283,8 +291,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (session.BigWorldWorldId == 0)
                 return;
             BigWorldQuestRuntime.OnPlayerLeaveLevel(session);
+            session.player.BigWorldState.SubLevelId = 0;
             session.BigWorldWorldId = 0;
-            session.BigWorldSubLevelReturnLevelId = 0;
             session.PendingBigWorldLoadCompleteXRpc = false;
             session.PendingBigWorldStartFightNotify = false;
             session.player.Save();
@@ -352,7 +360,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     state.InstPosition = ToVector(targetPos);
                     state.InstRotationY = targetRot?.Y;
                 }
-                else if (targetPos is not null)
+                else if (targetPos is not null && state.SubLevelId == 0 && !DisablesPlayerTransformSync(levelId))
                 {
                     state.LastPosition = ToVector(targetPos);
                     state.LastRotation = null;
@@ -366,17 +374,27 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 LeaveInstance(session.player, InstSaveOptionNone);
             if (IsInstanceLevel(levelId))
             {
+                state.SubLevelId = 0;
                 state.InstLevelId = levelId;
                 state.InstPosition = ToVector(targetPos);
                 state.InstRotationY = targetRot?.Y;
                 StartPlayRun(session, levelId);
             }
+            else if (IsGameplaySubLevel(levelId) && levelId != WorldDefaultLevels.Value[worldId])
+            {
+                // AscNet policy: keep open-world LastLevelId/LastPosition intact while inside an ephemeral gameplay sub-level.
+                state.SubLevelId = levelId;
+            }
             else
             {
+                state.SubLevelId = 0;
                 state.LastLevelId = levelId;
-                state.LastPosition = ToVector(targetPos);
-                state.LastRotation = null;
-                state.LastRotationY = targetRot?.Y;
+                if (!DisablesPlayerTransformSync(levelId))
+                {
+                    state.LastPosition = ToVector(targetPos);
+                    state.LastRotation = null;
+                    state.LastRotationY = targetRot?.Y;
+                }
             }
             newLevel = MarkLevelEntered(state, levelId);
             session.player.Save();
@@ -598,7 +616,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             DlcWorldEnterSucceedRequest request = packet.Deserialize<DlcWorldEnterSucceedRequest>();
             BigWorldPlayerState state = session.player.BigWorldState;
             if (session.BigWorldWorldId == 0 || request.WorldId != session.BigWorldWorldId || request.LevelId != state.LastLevelId
-                || state.InstLevelId != 0 || request.LastPosition is null)
+                || state.InstLevelId != 0 || state.SubLevelId != 0 || DisablesPlayerTransformSync(request.LevelId) || request.LastPosition is null)
             {
                 session.log.Warn($"BigWorld DlcWorldEnterSucceed ignored: world {request.WorldId} level {request.LevelId} does not match the open-world location.");
                 return;

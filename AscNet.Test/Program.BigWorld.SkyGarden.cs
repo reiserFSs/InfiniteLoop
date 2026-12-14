@@ -114,16 +114,30 @@ internal static partial class Program
         // ---------------- Cafe ----------------
         Dictionary<int, SGCafeStageTable> cafeStages = TableReaderV2.Parse<SGCafeStageTable>().ToDictionary(row => row.Id);
         SGCafeStageTable s1 = cafeStages[1001];
-        XBigWorldCafeDb cafeLoginDb = (XBigWorldCafeDb)Sg("SkyGardenCafeModule", "State", player)!;
+        // Read-only condition checks must not lazily initialize or mutate SgCafe.
+        AssertEqual(null, player.BigWorldState.SgCafe, "SgCafe initially null");
+        AssertEqual(false, BigWorldConditionService_Check(player, 50000101), "10203001 false on null SgCafe");
+        AssertEqual(false, BigWorldConditionService_Check(player, 50010008), "10203002 false on null SgCafe");
+        AssertEqual(null, player.BigWorldState.SgCafe, "condition checks leave SgCafe null");
+        // SendCafeData initializes and persists BeginTime + all playable cards, and persists backfill for existing accounts.
+        int savesBeforeCafeInit = playerSaves.ReplaceOneCalls;
+        Sg("SkyGardenCafeModule", "SendCafeData", session);
+        NotifyBigWorldCafeData initialCafePush = MessagePackSerializer.Deserialize<NotifyBigWorldCafeData>(
+            MessagePackSerializer.Deserialize<Packet.Push>(harness.ReadPacket("NotifyBigWorldCafeData init").Content).Content);
+        AssertEqual(true, playerSaves.ReplaceOneCalls > savesBeforeCafeInit && initialCafePush.Data.BeginTime > 0, "SendCafeData persists initial SgCafe record");
+        XBigWorldCafeDb cafeLoginDb = Reload().BigWorldState.SgCafe!;
         int presetCard = TableReaderV2.Parse<SGCafeCustomerPresetTable>().First().CustomerIds[0];
         AssertEqual(TableReaderV2.Parse<SGCafeCustomerTable>().Single(row => row.Id == presetCard).DefaultNum, cafeLoginDb.CardDict[presetCard], "initial CardDict from preset/DefaultNum");
         int expectedPlayableCards = TableReaderV2.Parse<SGCafeCustomerTable>().Count(row => row.IsShow == 1 && row.DefaultNum > 0);
-        AssertEqual(expectedPlayableCards, cafeLoginDb.CardDict.Count, "all IsShow=1 DefaultNum>0 cafe customer cards owned");
+        AssertEqual(expectedPlayableCards, cafeLoginDb.CardDict.Count, "all IsShow=1 DefaultNum>0 cafe customer cards persisted");
         AssertEqual(true, cafeLoginDb.CardDict.ContainsKey(1001) && cafeLoginDb.CardDict.ContainsKey(2001) && cafeLoginDb.CardDict.ContainsKey(2008),
             "non-preset playable cards (Leonie 2, Leia 1, Rosa 1) are unlocked");
-        // Existing player backfill: removing a default card and calling State() restores it.
-        cafeLoginDb.CardDict.Remove(1001);
-        AssertEqual(2, ((XBigWorldCafeDb)Sg("SkyGardenCafeModule", "State", player)!).CardDict[1001], "existing player missing default card backfilled");
+        // Existing player backfill: removing a default card and calling SendCafeData restores and persists it.
+        player.BigWorldState.SgCafe!.CardDict.Remove(1001);
+        int savesBeforeBackfill = playerSaves.ReplaceOneCalls;
+        Sg("SkyGardenCafeModule", "SendCafeData", session);
+        harness.ReadPacket("NotifyBigWorldCafeData backfill");
+        AssertEqual((true, 2), (playerSaves.ReplaceOneCalls > savesBeforeBackfill, Reload().BigWorldState.SgCafe!.CardDict[1001]), "existing player missing default card backfilled and persisted");
         CafeGambling Run(int stage, int round, int sales) => new() { StageId = stage, Round = round, SumSales = sales, ActPoint = 3, HandCards = [presetCard] };
         int NewRound(CafeGambling run, int group = 0, List<int>? cards = null) =>
             Call<BigWorldCafeNewRoundResponse>("BigWorldCafeNewRoundRequest", new BigWorldCafeNewRoundRequest { CafeGambling = run, CardGroupId = group, CardList = cards ?? [] }).Code;
@@ -182,7 +196,29 @@ internal static partial class Program
         AssertEqual(25200045, SaveDeck(1, Enumerable.Repeat(presetCard, cafeLoginDb.CardDict[presetCard] + 1).ToList()), "more copies than owned");
         int unowned = TableReaderV2.Parse<SGCafeCustomerTable>().First(row => !cafeLoginDb.CardDict.ContainsKey(row.Id)).Id;
         AssertEqual(25200057, SaveDeck(1, [unowned]), "unowned card");
+        AssertEqual(0, SaveDeck(2, null!), "null deck list coalesced to empty");
         AssertEqual(0, SaveDeck(2, [presetCard]), "valid deck");
+        // Challenge stage (2001, Signature Mix - 1): custom deck with newly unlocked cards, Critic card hand-cap allowance, NextRoundBuffs validation, and settle.
+        player.BigWorldState.SgCafe!.CafeStageList[1006] = new CafeStageRecord { StageId = 1006, GetMaxStarReward = 1 };
+        List<int> challengeDeck = [1001, 1001, 2001, 2008, presetCard];
+        AssertEqual(25200053, NewRound(Run(2001, 1, 0), 1, []), "challenge stage rejects empty deck");
+        AssertEqual(0, NewRound(Run(2001, 1, 0), 1, challengeDeck), "challenge stage starts with newly unlocked custom deck");
+        AssertEqual("1001,1001,2001,2008," + presetCard, string.Join(",", player.BigWorldState.SgCafe.CardGroupList[1]), "challenge deck synced on NewRound");
+        AssertEqual(25200061, NextRound(new CafeGambling { StageId = 2001, Round = 2, ActPoint = 3, HandCards = Enumerable.Repeat(presetCard, 8).ToList() }), "8 playable hand cards rejected");
+        AssertEqual(25200061, NextRound(new CafeGambling { StageId = 2001, Round = 2, ActPoint = 3, HandCardPosNum = -1, HandCards = [presetCard] }), "negative HandCardPosNum rejected");
+        AssertEqual(25200061, NextRound(new CafeGambling { StageId = 2001, Round = 2, ActPoint = 3, HandCards = [presetCard], NextRoundBuffs = [new CafeBuff { BuffId = 999999, CardId = 0 }] }), "unknown NextRoundBuffs effect rejected");
+        AssertEqual(25200050, NextRound(new CafeGambling { StageId = 2001, Round = 2, ActPoint = 3, HandCards = [presetCard], NextRoundBuffs = [new CafeBuff { BuffId = 1003, CardId = 42 }] }), "unknown NextRoundBuffs card rejected");
+        // 7 playable StayInHand cards + 1 RoundBegin Critic card (10001, Type == 0) = 8 total HandCards is valid.
+        List<int> sevenPlayablePlusCritic = [.. Enumerable.Repeat(presetCard, 7), 10001];
+        AssertEqual(0, NextRound(new CafeGambling
+        {
+            StageId = 2001, Round = 2, SumSales = 100, ActPoint = 3, HandCards = sevenPlayablePlusCritic,
+            NextRoundBuffs = [new CafeBuff { BuffId = 1003, CardId = 1003 }]
+        }), "7 playable cards + 1 Critic card (8 HandCards) and valid NextRoundBuff accepted");
+        foreach (int round in new[] { 3, 4 }) AssertEqual(0, NextRound(Run(2001, round, round * 80)), $"challenge round {round}");
+        AssertEqual(0, NextRound(Run(2001, 5, 400)), "challenge final round settles");
+        NotifyBigWorldCafeSettle challengeSettle = Pushed<NotifyBigWorldCafeSettle>("NotifyBigWorldCafeSettle");
+        AssertEqual((2001, 3), (challengeSettle.StageId, challengeSettle.Star), "challenge stage 2001 settled 3 stars");
         int Kick(int stage) => Call<BigWorldCafeGuideKickOutSceneResponse>("BigWorldCafeGuideKickOutSceneRequest", new BigWorldCafeGuideKickOutSceneRequest { StageId = stage }).Code;
         AssertEqual(25200060, Kick(1001), "stage without kick-out");
         AssertEqual(25200058, Kick(1002), "kick-out before pass");

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
@@ -35,24 +36,40 @@ namespace AscNet.GameServer.Handlers.BigWorld
             TableReaderV2.GetOrBuildIndex<SGCafeStageTable, int>("Id", static row => row.Id);
         private static IReadOnlyDictionary<int, SGCafeCustomerTable> Customers =>
             TableReaderV2.GetOrBuildIndex<SGCafeCustomerTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, SGCafeEffectTable> Effects =>
+            TableReaderV2.GetOrBuildIndex<SGCafeEffectTable, int>("Id", static row => row.Id);
         private static IReadOnlyDictionary<string, SGCafeConfigTable> Config =>
             TableReaderV2.GetOrBuildIndex<SGCafeConfigTable, string>("Id", static row => row.Id);
+
+        private static readonly ConditionalWeakTable<IReadOnlyDictionary<int, SGCafeCustomerTable>, (int Id, int DefaultNum)[]> DefaultPlayableCardsCache = new();
+        private static (int Id, int DefaultNum)[] DefaultPlayableCards() => DefaultPlayableCardsCache.GetValue(Customers, static customers =>
+            customers.Values.Where(static c => c.IsShow == 1 && c.DefaultNum > 0).Select(static c => (c.Id, c.DefaultNum)).ToArray());
 
         private static int ConfigInt(string key) => int.Parse(Config[key].Value ?? "0");
 
         internal static void RegisterConditions()
         {
-            // XSkyGardenCafeAgency:CheckStageStar / CheckStageRound.
+            // XSkyGardenCafeAgency:CheckStageStar / CheckStageRound (read-only: never mutate SgCafe during condition probes).
             BigWorldConditionService.Register(10203001, (player, p) =>
-                p.Count >= 2 && p[0] > 0 && State(player).CafeStageList.TryGetValue(p[0], out CafeStageRecord? record) && record.GetMaxStarReward >= p[1]);
+                p.Count >= 2 && p[0] > 0 && player.BigWorldState.SgCafe is { } db
+                && db.CafeStageList.TryGetValue(p[0], out CafeStageRecord? record) && record.GetMaxStarReward >= p[1]);
             BigWorldConditionService.Register(10203002, (player, p) =>
-                p.Count >= 2 && p[0] > 0 && State(player).CafeGambling is { } run && run.StageId == p[0] && run.Round == p[1]);
+                p.Count >= 2 && p[0] > 0 && player.BigWorldState.SgCafe is { } db
+                && db.CafeGambling is { } run && run.StageId == p[0] && run.Round == p[1]);
         }
 
-        internal static XBigWorldCafeDb State(Player player)
+        internal static XBigWorldCafeDb State(Player player) => GetOrInitState(player, out _);
+
+        private static XBigWorldCafeDb GetOrInitState(Player player, out bool changed)
         {
-            XBigWorldCafeDb db = player.BigWorldState.SgCafe ??= CreateInitial();
-            EnsureDefaultCards(db);
+            if (player.BigWorldState.SgCafe is not { } db)
+            {
+                db = CreateInitial();
+                player.BigWorldState.SgCafe = db;
+                changed = true;
+                return db;
+            }
+            changed = EnsureDefaultCards(db);
             return db;
         }
 
@@ -69,26 +86,39 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         // AscNet policy: SGCafeCustomer has no unlock-source column and SGCafeStage.RewardCard is empty; every
         // visible deck-buildable customer (IsShow == 1 && DefaultNum > 0) is owned with DefaultNum copies.
-        private static void EnsureDefaultCards(XBigWorldCafeDb db)
+        private static bool EnsureDefaultCards(XBigWorldCafeDb db)
         {
-            foreach (SGCafeCustomerTable customer in Customers.Values)
-                if (customer.IsShow == 1 && customer.DefaultNum > 0 && !db.CardDict.ContainsKey(customer.Id))
-                    db.CardDict[customer.Id] = customer.DefaultNum;
+            bool changed = false;
+            foreach ((int id, int defaultNum) in DefaultPlayableCards())
+            {
+                if (!db.CardDict.ContainsKey(id))
+                {
+                    db.CardDict[id] = defaultNum;
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         // Core: BigWorld enter. Without this push the client's cafe IsOpen() is false (Model:60-73).
-        internal static void SendCafeData(Session session) =>
-            session.SendPush(new NotifyBigWorldCafeData { Data = State(session.player) });
+        internal static void SendCafeData(Session session)
+        {
+            XBigWorldCafeDb db = GetOrInitState(session.player, out bool changed);
+            if (changed)
+                session.player.Save();
+            session.SendPush(new NotifyBigWorldCafeData { Data = db });
+        }
 
         [RequestPacketHandler("BigWorldCafeCardGroupListSaveRequest")]
         public static void BigWorldCafeCardGroupListSaveRequestHandler(Session session, Packet.Request packet)
         {
             BigWorldCafeCardGroupListSaveRequest request = packet.Deserialize<BigWorldCafeCardGroupListSaveRequest>();
             XBigWorldCafeDb db = State(session.player);
-            int code = ValidateDeck(db, request.GroupId, request.CardList);
+            List<int> cards = request.CardList ?? [];
+            int code = ValidateDeck(db, request.GroupId, cards);
             if (code == 0)
             {
-                db.CardGroupList[request.GroupId] = request.CardList;
+                db.CardGroupList[request.GroupId] = cards;
                 session.player.Save();
             }
             session.SendResponse(new BigWorldCafeCardGroupListSaveResponse { Code = code }, packet.Id);
@@ -140,8 +170,23 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 .Concat(run.BuffAdditionDict?.Keys ?? Enumerable.Empty<int>());
             if (ids.Any(id => !Customers.ContainsKey(id)))
                 return CardIdNotInConfig;
-            if (handCards.Count > ConfigInt("MaxHandCardNum") || run.ActPoint > ConfigInt("MaxSeat") || run.ActPoint < 0)
+            // AscNet policy: round-begin Critic cards (Type == "0", CreateNew effect) are added on top of StayInHand
+            // customers, so cap playable hand cards at MaxHandCardNum and total hand size at GroupMaxCardNum.
+            if (handCards.Count(id => Customers[id].Type != "0") > ConfigInt("MaxHandCardNum")
+                || handCards.Count > ConfigInt("GroupMaxCardNum")
+                || run.ActPoint > ConfigInt("MaxSeat") || run.ActPoint < 0
+                || run.HandCardPosNum < 0)
                 return RoundCardError;
+            if (run.NextRoundBuffs is { } nextBuffs)
+            {
+                foreach (CafeBuff? buff in nextBuffs)
+                {
+                    if (buff is null || !Effects.ContainsKey(buff.BuffId))
+                        return RoundCardError;
+                    if (buff.CardId != 0 && !Customers.ContainsKey(buff.CardId))
+                        return CardIdNotInConfig;
+                }
+            }
             if (run.SumSales < 0 || run.ReviewNum < 0)
                 return RoundReviewError;
             return 0;
@@ -204,7 +249,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return;
             }
 
-            SGCafeStageTable stage = Stages[run!.StageId];
+            if (!Stages.TryGetValue(run!.StageId, out SGCafeStageTable? stage))
+            {
+                session.SendResponse(new BigWorldCafeNextRoundResponse { Code = StageConfigError }, packet.Id);
+                return;
+            }
             if (run.Round <= stage.Rounds)
             {
                 db.CafeGambling = run;

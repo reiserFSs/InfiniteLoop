@@ -160,45 +160,104 @@ namespace AscNet.Test
             Rejected("current level mismatch", Teleport(4003, 4003, [18.43, 1.144, 17.55], -95, 4001, 100008));
             Rejected("target is not the pin's", Teleport(4001, 4005, [18.43, 1.144, 17.55], -95, 4001, 100008));
             Rejected("unknown pin", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 4001, 123_456));
+            Rejected("NaN position", new object[] { "RpcPlayerSwitchLevelRequest",
+                MessagePackSerializer.Serialize(new object[] { 1, 4001, 4003, new[] { float.NaN, 0f, 0f }, new[] { 0f, 0f, 0f, 1f }, 4001, 100008 }), (byte)15, (byte)1, 4001 });
+            Rejected("Infinity quaternion", new object[] { "RpcPlayerSwitchLevelRequest",
+                MessagePackSerializer.Serialize(new object[] { 1, 4001, 4003, new[] { 18.43f, 1.144f, 17.55f }, new[] { 0f, float.PositiveInfinity, 0f, 1f }, 4001, 100008 }), (byte)15, (byte)1, 4001 });
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 4001, 100008)).Code, "teleport to the lounge");
             AssertEqual(true, client.Pushes.First().Name == "XRpcCommon" && (string)MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content)[0]! == "RpcPlayerSwitchLevelNotify", "lounge switch notify first");
-            AssertEqual((4003, 18.43, 17.55, true), (bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2), Math.Abs(bw.LastRotationY!.Value + 95) < 0.1), "lounge pose persisted");
+            AssertEqual((4003, 18.43, 17.55, true), (bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2), Math.Abs(bw.LastRotationY!.Value - 265) < 0.1), "lounge pose persisted");
             Rejected("inactive teleporter pin from the lounge", Teleport(4003, 4001, [594.03, 150.83, 1295.72], -146, 4001, 100010));
             bw.TeleporterData[4001] = [100121];
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4003, 4001, [594.03, 150.83, 1295.72], -146, 4001, 100010)).Code, "teleport to activated teleporter");
             object?[] back = MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content);
             AssertEqual(("RpcPlayerSwitchLevelNotify", 4003L, 4001L), ((string)back[0]!, BwInt(((object?[])MessagePackSerializer.Deserialize<object?[]>((byte[])back[1]!)[4]!)[0]), BwInt(((object?[])MessagePackSerializer.Deserialize<object?[]>((byte[])back[1]!)[5]!)[0])), "switch back leaves 4003, enters 4001");
-            AssertEqual((4001, 594.03, 1295.72, true), (bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2), Math.Abs(bw.LastRotationY!.Value + 146) < 0.1), "teleporter pose persisted");
+            AssertEqual((4001, 594.03, 1295.72, true), (bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2), Math.Abs(bw.LastRotationY!.Value - 214) < 0.1), "teleporter pose persisted");
             // Same-level teleports are executed by the client locally: acknowledged, nothing pushed or moved.
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4001, [594.03, 150.83, 1295.72], -146, 4001, 100010)).Code, "same-level teleport");
             AssertEqual(0, client.Pushes.Count, "same-level teleport: no pushes");
 
-            // ---- Kuroro Cafe (level 4004) pinless enter/exit (CMD_TELEPORT_PLAYER / CMD_TELEPORT_PLAYER_TO_LAST_LEVEL).
+            // ---- Kuroro Cafe (level 4004) & Shopping Street (level 4005) pinless enter/exit (CMD_TELEPORT_PLAYER / CMD_TELEPORT_PLAYER_TO_LAST_LEVEL).
             Rejected("pinless teleport to non-sub-level hub 4003", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 0, 0));
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4004, [575.52, 144.59, 1338.37], 0, 0, 0)).Code, "pinless enter cafe 4004");
             object?[] cafeSwitch = MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content);
             object?[] cafeSwitchArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])cafeSwitch[1]!);
             AssertEqual(("RpcPlayerSwitchLevelNotify", 4001L, 4004L), ((string)cafeSwitch[0]!, BwInt(((object?[])cafeSwitchArgs[4]!)[0]), BwInt(((object?[])cafeSwitchArgs[5]!)[0])), "cafe enter switches 4001 -> 4004");
             AssertEqual(true, MessagePackSerializer.ConvertToJson((byte[])cafeSwitchArgs[3]!).Contains("XGameplayCafe", StringComparison.Ordinal), "cafe 4004 LevelData replicates XGameplayCafe");
+            AssertEqual((4004, 4001, 594.03, 1295.72), (bw.SubLevelId, bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2)), "cafe sub-level preserves open-world LastLevelId and LastPosition");
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4004 }).Code, "cafe 4004 loaded");
             AssertEqual(true, Names().Contains("RpcBeginUpdateLevel"), "cafe 4004 load complete pushes RpcBeginUpdateLevel");
-            // Relogging from inside gameplay sub-level 4004 must return to default open-world level 4001, never softlock in 4004.
-            AssertEqual(4004, bw.LastLevelId, "in cafe 4004");
+            // Movement inside sub-level 4004 must not clobber the preserved open-world LastPosition.
+            int cafePlayerNpcUuid = AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TeamNpcUuid(harness.Session, 4004, bw.CurNpcPos);
+            AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] { "XRpcNpcPositionAndRotation",
+                MessagePackSerializer.Serialize(new object[] { 10.0, 2.0, 30.0, 0.0, 0.0, 0.0, 1.0 }), (byte)0, (byte)1, 4004, cafePlayerNpcUuid }).Code, "cafe npc move acked");
+            AssertEqual((594.03, 1295.72), (Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2)), "cafe npc movement does not overwrite open-world pose");
+            // Sub-level chaining (4004 -> 4005) and direct BigWorldEnterWorld into a sub-level must be rejected.
+            Rejected("pinless sub-level chaining 4004 -> 4005", Teleport(4004, 4005, [0, 0, 0], 0, 0, 0));
+            AssertEqual(20290019, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, LevelId = 4004 }).Code, "direct BigWorldEnterWorld into 4004 rejected");
+            // Relogging from inside gameplay sub-level 4004 restores open-world 4001 at the preserved pre-Cafe pose.
             BigWorldEnterWorldResponse relogFromCafe = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 0, LevelId = 0 });
-            AssertEqual((0, 4001), (relogFromCafe.Code, relogFromCafe.EnterResultData!.WorldData.LevelId), "relog while in cafe 4004 spawns safely in 4001");
-            // Re-enter cafe 4004 and exit cleanly back to 4001 via pinless CMD_TELEPORT_PLAYER_TO_LAST_LEVEL.
+            AssertEqual((0, 4001, 0, 594.03, 1295.72), (relogFromCafe.Code, relogFromCafe.EnterResultData!.WorldData.LevelId, bw.SubLevelId,
+                Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2)), "relog while in cafe 4004 spawns in 4001 at preserved open-world pose");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4001 }).Code, "relog 4001 loaded");
+
+            // Re-enter cafe 4004, set Quest 2003 at objective 200301391 (EnterLevel 4001 -> 200301392 Drama_2003151 + LoadNpc 500016..500030),
+            // and verify exiting 4004 -> 4001 holds LoadNpc and Drama_2003151 until RpcPlayerEnterLevelComplete for 4001 arrives.
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4004, [575.52, 144.59, 1338.37], 0, 0, 0)).Code, "re-enter cafe 4004");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4004 }).Code, "re-enter cafe 4004 loaded");
             Rejected("pinless exit from cafe to wrong level 4003", Teleport(4004, 4003, [18.43, 1.144, 17.55], -95, 0, 0));
+            Theatre5DlcQuest q2003 = bw.QuestData.ActiveQuests[2003] = new Theatre5DlcQuest
+            {
+                QuestId = 2003,
+                DynamicData = new Theatre5DlcQuestDynamicData
+                {
+                    QuestState = 2,
+                    Steps = new Dictionary<int, Theatre5DlcQuestStep>
+                    {
+                        [200301] = new Theatre5DlcQuestStep
+                        {
+                            StepId = 200301, StepState = 1,
+                            Objectives = TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.quest.DlcQuestObjectiveTable>()
+                                .Where(o => o.StepId == 200301)
+                                .OrderBy(o => Convert.ToInt32(o.Order))
+                                .ToDictionary(o => o.Id, o => new Theatre5DlcQuestStepObjective
+                                {
+                                    Id = o.Id,
+                                    ObjectiveState = Convert.ToInt32(o.Order) < 40 ? 6 : o.Id == 200301391 ? 3 : 0
+                                })
+                        }
+                    }
+                }
+            };
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4004, 4001, [594.03, 150.83, 1295.72], -146, 0, 0)).Code, "pinless exit cafe 4004 -> 4001");
             object?[] cafeExit = MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content);
             object?[] cafeExitArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])cafeExit[1]!);
             AssertEqual(("RpcPlayerSwitchLevelNotify", 4004L, 4001L), ((string)cafeExit[0]!, BwInt(((object?[])cafeExitArgs[4]!)[0]), BwInt(((object?[])cafeExitArgs[5]!)[0])), "cafe exit switches 4004 -> 4001");
-            AssertEqual(4001, bw.LastLevelId, "returned to 4001 after cafe exit");
+            AssertEqual((0, 4001), (bw.SubLevelId, bw.LastLevelId), "returned to 4001 after cafe exit");
+            AssertEqual((6, 2), (q2003.DynamicData!.Steps[200301].Objectives[200301391].ObjectiveState, q2003.DynamicData.Steps[200301].Objectives[200301392].ObjectiveState), "200301391 finished and 200301392 held in ScriptEnter before 4001 loads");
+            AssertEqual(false, client.Pushes.Any(p => p.Name == "XRpcActorReplicate"), "200301392 LoadNpc not pushed before 4001 RpcPlayerEnterLevelComplete");
+            AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(r => (string)r[0]! == "RpcPlayQuestDramaRequest"), "200301392 Drama_2003151 not pushed before 4001 RpcPlayerEnterLevelComplete");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4001 }).Code, "post-cafe 4001 loaded");
+            AssertEqual(true, client.Pushes.Any(p => p.Name == "XRpcActorReplicate") && AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TryGetUuid(harness.Session, 4001, 1, 500016, out _), "200301392 LoadNpc delivered after 4001 loaded");
+            object?[] drama2003151 = client.XRpcPushes("XRpcCommon").Single(r => (string)r[0]! == "RpcPlayQuestDramaRequest");
+            AssertEqual((2003L, "Drama_2003151"), (BwInt(DecodeRpcArgs((byte[])drama2003151[1]!)[0]), (string)DecodeRpcArgs((byte[])drama2003151[1]!)[1]!), "200301392 Drama_2003151 delivered after 4001 loaded");
+            bw.QuestData.ActiveQuests.Remove(2003);
+
+            // Shopping Street (4005) symmetry and non-default hub return (4003 -> 4004 -> 4003).
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4005, [0, 0, 0], 0, 0, 0)).Code, "pinless enter shopping street 4005");
+            AssertEqual((4005, 4001), (bw.SubLevelId, bw.LastLevelId), "shopping street sub-level preserves 4001");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4005, 4001, [594.03, 150.83, 1295.72], -146, 0, 0)).Code, "pinless exit shopping street 4005 -> 4001");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 4001, 100008)).Code, "teleport to lounge 4003");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4003, 4004, [575.52, 144.59, 1338.37], 0, 0, 0)).Code, "enter cafe 4004 from lounge 4003");
+            Rejected("pinless exit from cafe entered via 4003 cannot target 4001", Teleport(4004, 4001, [594.03, 150.83, 1295.72], -146, 0, 0));
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4004, 4003, [18.43, 1.144, 17.55], -95, 0, 0)).Code, "pinless exit cafe 4004 -> lounge 4003");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4003, 4001, [594.03, 150.83, 1295.72], -146, 4001, 100010)).Code, "return to 4001 before Space Leap");
 
             // ---- Space Leap (instance 4008, quest 5001): cogs are touch-collected (RpcTriggerInteractNotify) and scored by the step's
             // StatisticModule (collectable type 2000 -> Score +20 and GoldCount +1, 2001 -> Score +100); a cog is collected once;
             // the death zone trigger (host 300026) counts DeathCount; 50010201 (Score >= 300) completes and counts a Star.
             AssertEqual(0, client.Call<EnterInstLevelResponse>("EnterInstLevelRequest", new EnterInstLevelRequest { WorldId = 400, InstLevelId = 4008 }).Code, "enter Space Leap");
+            Rejected("pinless sub-level entry rejected while inside instance 4008", Teleport(4008, 4004, [575.52, 144.59, 1338.37], 0, 0, 0));
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4008 }).Code, "Space Leap loaded");
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Interact(1, 300001, 1, 1, levelId: 4008)).Code, "start the run");
             var runtime = AscNet.GameServer.Handlers.BigWorld.BigWorldQuestRuntime.GetVar;

@@ -45,7 +45,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // The client indexes its team by CurNpcPos (XController.CurNpc): a stale position outside the team throws there.
             state.CurNpcPos = Math.Clamp(state.CurNpcPos, 0, Math.Max(0, npcs.Count - 1));
 
-            bool openWorldPose = levelId == state.LastLevelId && state.InstLevelId == 0 && state.LastPosition is not null;
+            bool openWorldPose = levelId == state.LastLevelId && state.InstLevelId == 0 && state.SubLevelId == 0 && state.LastPosition is not null;
             // A resumed instance spawns at its saved pose (an explicit transfer target wins).
             if (levelId == state.InstLevelId && targetPos is null)
             {
@@ -296,9 +296,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // XNpcMoveComponent.Deserialize throws on a nil snapshot, so a team actor always needs one.
         internal static (BigWorldVector3 Position, double? RotationY)? CurrentPose(BigWorldPlayerState state)
         {
-            int levelId = state.InstLevelId != 0 ? state.InstLevelId : state.LastLevelId;
-            if (state.InstLevelId != 0 ? state.InstPosition is { } inst : state.LastPosition is { })
-                return state.InstLevelId != 0 ? (state.InstPosition!, state.InstRotationY) : (state.LastPosition!, state.LastRotationY);
+            int levelId = CurrentLevelId(state);
+            if (state.InstLevelId != 0 && state.InstPosition is { } inst)
+                return (inst, state.InstRotationY);
+            if (state.InstLevelId == 0 && state.SubLevelId == 0 && state.LastPosition is { } open)
+                return (open, state.LastRotationY);
             return Levels.Value.TryGetValue(levelId, out AscNet.Table.V2.share.statussyncfight.level.LevelTable? level)
                 ? (new BigWorldVector3 { X = level.PositionX, Y = level.PositionY, Z = level.PositionZ }, level.RotationY)
                 : null;
@@ -1249,7 +1251,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 session.player.Save();
                 return;
             }
-            if (levelId != state.LastLevelId)
+            if (state.SubLevelId != 0 || levelId != state.LastLevelId || DisablesPlayerTransformSync(levelId))
                 return;
             state.LastPosition = new BigWorldVector3 { X = values[0], Y = values[1], Z = values[2] };
             state.LastRotation = new BigWorldVector4 { X = values[3], Y = values[4], Z = values[5], W = values[6] };
