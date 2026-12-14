@@ -257,6 +257,13 @@ class WineLaunchEnvTests(unittest.TestCase):
             unix = run_steam.local_mongod_command("/usr/bin/mongod", "/data", "127.0.0.1", 27017, "/data/mongod.log")
         self.assertNotIn("--setParameter", unix)
 
+    def test_probe_tcp_host_normalizes_wildcard_binds(self) -> None:
+        self.assertEqual(run_steam.probe_tcp_host("0.0.0.0"), "127.0.0.1")
+        self.assertEqual(run_steam.probe_tcp_host("*"), "127.0.0.1")
+        self.assertEqual(run_steam.probe_tcp_host("::"), "::1")
+        self.assertEqual(run_steam.probe_tcp_host("[::]"), "::1")
+        self.assertEqual(run_steam.probe_tcp_host("127.0.0.1"), "127.0.0.1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -786,6 +786,11 @@ namespace AscNet.Common.Database
                 SaveImmediate();
         }
 
+        public void DiscardDeferredSave()
+        {
+            _hasDeferredSave = false;
+        }
+
         public sealed class DeferredSaveScope : IDisposable
         {
             private Player? _player;

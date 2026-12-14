@@ -160,7 +160,7 @@ namespace AscNet.Common.Database
             {
                 if ((uint)idx < (uint)list.Count && list[idx].Id == itemId)
                     return list[idx];
-                // Handle rare in-place Item.Id mutation on an existing element.
+                // Cached slot no longer holds itemId (e.g. direct mutation without changing List._version); rebuild once.
                 _itemIndexVersion = -1;
                 EnsureItemIndex();
                 if (_itemIndex.TryGetValue(itemId, out idx) && (uint)idx < (uint)list.Count && list[idx].Id == itemId)
@@ -226,7 +226,7 @@ namespace AscNet.Common.Database
                         Item single = list[idx];
                         return IsExpired(single, now) ? 0 : single.Count;
                     }
-                    // Rare in-place Item.Id mutation invalidated the cached slot; rebuild once.
+                    // Cached slot no longer holds id; rebuild once.
                     _itemIndexVersion = -1;
                     EnsureItemIndex();
                     if (!_itemIndexHasDuplicates)

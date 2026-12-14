@@ -47,16 +47,22 @@ internal static class BossInshotModule
     private static List<BossInshotActivityTable> ActivitiesList => TableReaderV2.Parse<BossInshotActivityTable>();
     private static IReadOnlyDictionary<int, BossInshotTowerTable> TowersById =>
         TableReaderV2.GetOrBuildIndex<BossInshotTowerTable, int>("Id", static x => x.Id);
-    private static readonly Lazy<Dictionary<int, BossInshotTowerStageTable>> TowerStages = new(() => TableReaderV2.Parse<BossInshotTowerStageTable>().ToDictionary(x => x.StageId));
-    private static readonly Lazy<Dictionary<int, BossInshotStageTable>> Stages = new(() => TableReaderV2.Parse<BossInshotStageTable>().ToDictionary(x => x.StageId));
-    private static readonly Lazy<Dictionary<int, BossInshotCharacterTable>> Characters = new(() => TableReaderV2.Parse<BossInshotCharacterTable>().ToDictionary(x => x.Id));
-    private static readonly Lazy<Dictionary<int, RobotTable>> Robots = new(() => TableReaderV2.Parse<RobotTable>().ToDictionary(x => x.Id));
-    private static readonly Lazy<List<BossInshotTalentTable>> Talents = new(() => TableReaderV2.Parse<BossInshotTalentTable>());
-    private static readonly Lazy<List<BossInshotSkillTable>> Skills = new(() => TableReaderV2.Parse<BossInshotSkillTable>());
-    private static readonly Lazy<List<BossInshotBossTable>> Bosses = new(() => TableReaderV2.Parse<BossInshotBossTable>());
-    private static readonly Lazy<int> TalentSlotMax = new(() => int.Parse(TableReaderV2.Parse<ConfigTable>().Single(row => row.Key == "BosssInshotTalentSlotMax").Value));
-    private static readonly Lazy<Dictionary<int, BossInshotScoreTable>> Scores = new(() => TableReaderV2.Parse<BossInshotScoreTable>().ToDictionary(x => x.Id));
-    private static readonly Lazy<Dictionary<int, ConditionTable>> Conditions = new(() => TableReaderV2.Parse<ConditionTable>().ToDictionary(x => x.Id));
+    private static IReadOnlyDictionary<int, BossInshotTowerStageTable> TowerStages =>
+        TableReaderV2.GetOrBuildIndex<BossInshotTowerStageTable, int>("StageId", static x => x.StageId);
+    private static IReadOnlyDictionary<int, BossInshotStageTable> Stages =>
+        TableReaderV2.GetOrBuildIndex<BossInshotStageTable, int>("StageId", static x => x.StageId);
+    private static IReadOnlyDictionary<int, BossInshotCharacterTable> Characters =>
+        TableReaderV2.GetOrBuildIndex<BossInshotCharacterTable, int>("Id", static x => x.Id);
+    private static IReadOnlyDictionary<int, RobotTable> Robots =>
+        TableReaderV2.GetOrBuildIndex<RobotTable, int>("Id", static x => x.Id);
+    private static List<BossInshotTalentTable> Talents => TableReaderV2.Parse<BossInshotTalentTable>();
+    private static List<BossInshotSkillTable> Skills => TableReaderV2.Parse<BossInshotSkillTable>();
+    private static List<BossInshotBossTable> Bosses => TableReaderV2.Parse<BossInshotBossTable>();
+    private static int TalentSlotMax => int.Parse(TableReaderV2.Parse<ConfigTable>().Single(row => row.Key == "BosssInshotTalentSlotMax").Value);
+    private static IReadOnlyDictionary<int, BossInshotScoreTable> Scores =>
+        TableReaderV2.GetOrBuildIndex<BossInshotScoreTable, int>("Id", static x => x.Id);
+    private static IReadOnlyDictionary<int, ConditionTable> Conditions =>
+        TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static x => x.Id);
     private static readonly Lazy<int[]> FunctionOpenConditions = new(() =>
     {
         HashSet<int> functionIds = TableReaderV2.Parse<SkipFunctionalTable>()
@@ -147,7 +153,7 @@ internal static class BossInshotModule
 
     private static bool PlayerConditionSatisfied(Player player, int conditionId, HashSet<int> visiting)
     {
-        if (!Conditions.Value.TryGetValue(conditionId, out ConditionTable? condition) || !visiting.Add(conditionId))
+        if (!Conditions.TryGetValue(conditionId, out ConditionTable? condition) || !visiting.Add(conditionId))
             return false;
         try
         {
@@ -206,12 +212,12 @@ internal static class BossInshotModule
     internal static NotifyBossInshotPlayback BuildNotifyBossInshotPlayback(Player player)
     {
         BossInshotActivityTable? activity = ActiveActivity(player);
-        bool hasReplayableStage = activity is not null && Stages.Value.Values.Any(stage =>
+        bool hasReplayableStage = activity is not null && Stages.Values.Any(stage =>
             stage.StageId != activity.TeachStageId && activity.BossIds.Contains(stage.BossId));
         return new NotifyBossInshotPlayback { IsPlayback = hasReplayableStage };
     }
     internal static bool IsStage(uint stageId) => stageId <= int.MaxValue
-        && (TowerStages.Value.ContainsKey((int)stageId) || Stages.Value.ContainsKey((int)stageId));
+        && (TowerStages.ContainsKey((int)stageId) || Stages.ContainsKey((int)stageId));
 
     [RequestPacketHandler("BossInshotEnterNextTowerRequest")]
     public static void Enter(Session session, Packet.Request packet)
@@ -257,12 +263,12 @@ internal static class BossInshotModule
         if (!TryActive(session, out BossInshotActivityTable activity, out BossInshotState state)) return NotOpen;
         if (!state.IsPassTeach) return NeedPassTeach;
         // The client sends the skill's practice stage and fight event (XUiPanelBossInshotTowerRight._OnBtnPracticeClick).
-        BossInshotSkillTable? skill = Skills.Value.FirstOrDefault(row =>
+        BossInshotSkillTable? skill = Skills.FirstOrDefault(row =>
             (int?)row.PracticeStageId is > 0 && (int)row.PracticeStageId! == request.StageId
             && (int?)row.FightEventId == request.EventId);
-        if (skill is null || !Bosses.Value.Any(boss => activity.BossIds.Contains(boss.Id) && boss.SkillIds.Contains(skill.Id)))
+        if (skill is null || !Bosses.Any(boss => activity.BossIds.Contains(boss.Id) && boss.SkillIds.Contains(skill.Id)))
             return SkillNotFound;
-        if (!Stages.Value.TryGetValue(request.StageId, out BossInshotStageTable? stage) || !activity.BossIds.Contains(stage.BossId))
+        if (!Stages.TryGetValue(request.StageId, out BossInshotStageTable? stage) || !activity.BossIds.Contains(stage.BossId))
             return NotMatchStage;
         session.SelectedBossInshotSkill = (request.StageId, request.EventId);
         return 0;
@@ -282,12 +288,12 @@ internal static class BossInshotModule
         if (!activity.CharacterIds.Any(cfg => ResolveCharacter(cfg, out int id) && id == request.CharacterId)) return RoleDataNotFound;
         // An empty Lua table arrives as nil: treat as no selection.
         List<int> ids = request.SelectTalentIds ?? new();
-        if (ids.Count > TalentSlotMax.Value) return TalentSlotLimit;
+        if (ids.Count > TalentSlotMax) return TalentSlotLimit;
         List<int> chosen = ids.Where(id => id != 0).ToList();
         if (chosen.Count != chosen.Distinct().Count()) return TalentSlotLimit;
         foreach (int talentId in chosen)
         {
-            BossInshotTalentTable? talent = Talents.Value.FirstOrDefault(row => row.Id == talentId);
+            BossInshotTalentTable? talent = Talents.FirstOrDefault(row => row.Id == talentId);
             if (talent is null || talent.CharacterId != request.CharacterId || talent.TalentType != HandWearTalent
                 || !TalentUnlocked(state, talent))
                 return TalentLocked;
@@ -297,7 +303,7 @@ internal static class BossInshotModule
             ?? new BossInshotCharacterState { CharacterId = request.CharacterId };
         bool added = !state.Characters.Contains(character);
         List<int> previous = character.SelectTalentIds;
-        character.SelectTalentIds = ids.Concat(Enumerable.Repeat(0, TalentSlotMax.Value - ids.Count)).ToList();
+        character.SelectTalentIds = ids.Concat(Enumerable.Repeat(0, TalentSlotMax - ids.Count)).ToList();
         if (added) state.Characters.Add(character);
         try
         {
@@ -319,7 +325,7 @@ internal static class BossInshotModule
     private static IEnumerable<int> TalentFightEvents(BossInshotState state, int characterId)
     {
         List<int> selected = state.Characters.FirstOrDefault(row => row.CharacterId == characterId)?.SelectTalentIds ?? new();
-        return Talents.Value
+        return Talents
             .Where(row => row.CharacterId == characterId
                 && (row.TalentType == DefaultWearTalent
                     || row.TalentType == HandWearTalent && selected.Contains(row.Id) && TalentUnlocked(state, row)))
@@ -663,7 +669,7 @@ internal static class BossInshotModule
         {
             foreach ((int id, int value) in records)
             {
-                if (!Scores.Value.TryGetValue(id, out BossInshotScoreTable? row)
+                if (!Scores.TryGetValue(id, out BossInshotScoreTable? row)
                     || value < 0
                     || row.Type == 2 && value > 1)
                     throw new ArgumentOutOfRangeException(nameof(records));
@@ -710,8 +716,8 @@ internal static class BossInshotModule
         int stageId = (int)request.StageId;
         if (!TryActive(session, out BossInshotActivityTable activity, out BossInshotState state)) { code = NotOpen; return true; }
 
-        BossInshotStageTable? ordinaryStage = Stages.Value.GetValueOrDefault(stageId);
-        BossInshotTowerStageTable? towerStage = TowerStages.Value.GetValueOrDefault(stageId);
+        BossInshotStageTable? ordinaryStage = Stages.GetValueOrDefault(stageId);
+        BossInshotTowerStageTable? towerStage = TowerStages.GetValueOrDefault(stageId);
         int? towerId = request.BossInshotTowerId;
         if (towerId.HasValue)
         {
@@ -760,7 +766,7 @@ internal static class BossInshotModule
         }
         int robotId = robotIds[0];
         List<int> matchingConfigs = activity.CharacterIds
-            .Where(cfg => Characters.Value.TryGetValue(cfg, out BossInshotCharacterTable? character)
+            .Where(cfg => Characters.TryGetValue(cfg, out BossInshotCharacterTable? character)
                 && character.RobotId == robotId)
             .ToList();
         if (matchingConfigs.Count != 1) { code = InvalidLineup; return true; }
@@ -808,7 +814,7 @@ internal static class BossInshotModule
         int npcKey = deployed.Key;
         Dictionary<string, object?> augmented = ((object)deployed.Value).GetType().GetProperties().ToDictionary(p => p.Name, p => p.GetValue((object)deployed.Value));
         augmented["BossInshotCharacterCfgUid"] = context.CharacterConfigId;
-        int characterEvent = Characters.Value[context.CharacterConfigId].FightEventIds;
+        int characterEvent = Characters[context.CharacterConfigId].FightEventIds;
         BossInshotState fightState = session.player.BossInshot!;
         augmented["EventIds"] = (characterEvent > 0 ? new[] { characterEvent } : Array.Empty<int>())
             .Concat(TalentFightEvents(fightState, context.CharacterId)).ToArray();
@@ -903,7 +909,7 @@ internal static class BossInshotModule
         if (pending.Kind is BossInshotFightKind.Tower { TowerId: int towerId })
         {
             if (!TowersById.TryGetValue(towerId, out BossInshotTowerTable? config)
-                || !TowerStages.Value.TryGetValue(stageId, out BossInshotTowerStageTable? stage)
+                || !TowerStages.TryGetValue(stageId, out BossInshotTowerStageTable? stage)
                 || !config.Stages.Contains(stageId))
             {
                 response = new FightSettleResponse { Code = PreFightDataError };
@@ -943,7 +949,7 @@ internal static class BossInshotModule
         }
         else
         {
-            if (!Stages.Value.TryGetValue(stageId, out BossInshotStageTable? ordinary)
+            if (!Stages.TryGetValue(stageId, out BossInshotStageTable? ordinary)
                 || (ordinary.StageId != activity.TeachStageId && !activity.BossIds.Contains(ordinary.BossId)))
             {
                 response = new FightSettleResponse { Code = PreFightDataError };
@@ -1187,7 +1193,7 @@ internal static class BossInshotModule
             })
             .ToList();
     }
-    private static bool ResolveCharacter(int cfg, out int id) { id = 0; if (!Characters.Value.TryGetValue(cfg, out var c) || !Robots.Value.TryGetValue(c.RobotId, out var r)) return false; id = r.CharacterId; return id > 0; }
+    private static bool ResolveCharacter(int cfg, out int id) { id = 0; if (!Characters.TryGetValue(cfg, out var c) || !Robots.TryGetValue(c.RobotId, out var r)) return false; id = r.CharacterId; return id > 0; }
 
     private static bool TowerAccessAllowed(Session session, BossInshotActivityTable activity, BossInshotState state, out int code)
     {
@@ -1200,7 +1206,7 @@ internal static class BossInshotModule
 
     private static bool ConditionSatisfied(BossInshotState state, int conditionId, HashSet<int> visiting)
     {
-        if (!Conditions.Value.TryGetValue(conditionId, out ConditionTable? condition) || !visiting.Add(conditionId)) return false;
+        if (!Conditions.TryGetValue(conditionId, out ConditionTable? condition) || !visiting.Add(conditionId)) return false;
         try
         {
             if (!string.IsNullOrWhiteSpace(condition.Formula))
@@ -1303,7 +1309,7 @@ internal static class BossInshotModule
         ActivityId = state.ActivityId, IsPassTeach = state.IsPassTeach, CurrentTowerId = state.CurrentTowerId,
         PassStageDatas = state.PassStages.Select(x => new BossInshotPassStageData { StageId = x.StageId, MaxScore = x.MaxScore }).ToList(),
         BossUnlockDatas = state.BossUnlocks.Select(x => new BossInshotBossUnlockData { BossId = x.BossId, DifficultySet = x.DifficultySet.ToList() }).ToList(),
-        CharacterDatas = state.IsPassTeach ? activity.CharacterIds.Where(cfg => ResolveCharacter(cfg, out _)).Select(cfg => { ResolveCharacter(cfg, out int id); var persisted = state.Characters.FirstOrDefault(x => x.CharacterId == id); var talents = Talents.Value.Where(x => x.CharacterId == id).ToList(); return new BossInshotCharacterData { CharacterId = id, DefaultTalentId = talents.FirstOrDefault(x => x.TalentType == 1)?.Id ?? 0, UnlockTalentIds = talents.Where(x => x.TalentType == HandWearTalent && TalentUnlocked(state, x)).Select(x => x.Id).ToList(), SelectTalentIds = persisted?.SelectTalentIds.ToList() ?? new(), TotalScore = persisted?.TotalScore ?? 0, PassStageSet = persisted?.PassStageSet.ToList() ?? new() }; }).ToList() : new(),
+        CharacterDatas = state.IsPassTeach ? activity.CharacterIds.Where(cfg => ResolveCharacter(cfg, out _)).Select(cfg => { ResolveCharacter(cfg, out int id); var persisted = state.Characters.FirstOrDefault(x => x.CharacterId == id); var talents = Talents.Where(x => x.CharacterId == id).ToList(); return new BossInshotCharacterData { CharacterId = id, DefaultTalentId = talents.FirstOrDefault(x => x.TalentType == 1)?.Id ?? 0, UnlockTalentIds = talents.Where(x => x.TalentType == HandWearTalent && TalentUnlocked(state, x)).Select(x => x.Id).ToList(), SelectTalentIds = persisted?.SelectTalentIds.ToList() ?? new(), TotalScore = persisted?.TotalScore ?? 0, PassStageSet = persisted?.PassStageSet.ToList() ?? new() }; }).ToList() : new(),
         TowerDataDict = state.Towers.ToDictionary(x => x.TowerId, BuildTower)
     };
     private static BossInshotTowerData BuildTower(BossInshotTowerState tower) => new() { TowerId = tower.TowerId, DrawStageIds = tower.DrawStageIds?.ToList() ?? new(), SelectStageId = tower.SelectStageId, SelectStageIdAfterAllPass = tower.SelectStageIdAfterAllPass, IsPass = tower.IsPass, TriggerProtectCount = tower.TriggerProtectCount, BossMaxScoreDict = (tower.Scores ?? new()).GroupBy(x => x.BossId).ToDictionary(g => g.Key, g => new BossInshotBossMaxScoreData { CharacterScoreDict = g.GroupBy(x => x.CharacterId).ToDictionary(x => x.Key, x => x.Max(score => score.MaxScore)) }) };

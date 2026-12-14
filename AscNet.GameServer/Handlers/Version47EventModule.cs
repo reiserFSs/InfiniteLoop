@@ -28,22 +28,22 @@ namespace AscNet.GameServer.Handlers
         // authored window is closed. Production default stays the real clock.
         internal static Func<DateTimeOffset> Clock = () => DateTimeOffset.UtcNow;
 
-        private static readonly Lazy<IReadOnlyList<EnvelopeActivityTable>> EnvelopeActivities = new(() =>
-            TableReaderV2.Parse<EnvelopeActivityTable>());
-        private static readonly Lazy<IReadOnlyList<EnvelopeListTable>> EnvelopeLists = new(() =>
-            TableReaderV2.Parse<EnvelopeListTable>());
-        private static readonly Lazy<IReadOnlyList<EnvelopeInstrumentTable>> EnvelopeInstruments = new(() =>
-            TableReaderV2.Parse<EnvelopeInstrumentTable>());
-        private static readonly Lazy<HashSet<int>> EnvelopeCharacters = new(() =>
-            TableReaderV2.Parse<EnvelopeCharacterTable>().Select(row => row.Id).ToHashSet());
-        private static readonly Lazy<IReadOnlyList<PBRActivityTable>> PbrActivities = new(() =>
-            TableReaderV2.Parse<PBRActivityTable>());
+        private static IReadOnlyList<EnvelopeActivityTable> EnvelopeActivities =>
+            TableReaderV2.Parse<EnvelopeActivityTable>();
+        private static IReadOnlyList<EnvelopeListTable> EnvelopeLists =>
+            TableReaderV2.Parse<EnvelopeListTable>();
+        private static IReadOnlyList<EnvelopeInstrumentTable> EnvelopeInstruments =>
+            TableReaderV2.Parse<EnvelopeInstrumentTable>();
+        private static IReadOnlyDictionary<int, EnvelopeCharacterTable> EnvelopeCharacters =>
+            TableReaderV2.GetOrBuildIndex<EnvelopeCharacterTable, int>("Id", static row => row.Id);
+        private static IReadOnlyList<PBRActivityTable> PbrActivities =>
+            TableReaderV2.Parse<PBRActivityTable>();
         private static IReadOnlyList<ConcertPreHeatingActivityTable> ConcertActivitiesList =>
             TableReaderV2.Parse<ConcertPreHeatingActivityTable>();
-        private static readonly Lazy<IReadOnlyList<ConcertPreHeatingStageTable>> ConcertStages = new(() =>
-            TableReaderV2.Parse<ConcertPreHeatingStageTable>());
-        private static readonly Lazy<IReadOnlyList<ConcertVideoConfigTable>> VideoConfigs = new(() =>
-            TableReaderV2.Parse<ConcertVideoConfigTable>());
+        private static IReadOnlyList<ConcertPreHeatingStageTable> ConcertStages =>
+            TableReaderV2.Parse<ConcertPreHeatingStageTable>();
+        private static IReadOnlyList<ConcertVideoConfigTable> VideoConfigs =>
+            TableReaderV2.Parse<ConcertVideoConfigTable>();
 
         /// <summary>
         /// Login startup push stream for the 4.7 event families, in the retail-observed order:
@@ -99,7 +99,7 @@ namespace AscNet.GameServer.Handlers
                 return null;
 
             Dictionary<int, ConcertVideoConfigEntry> configs = new();
-            foreach (ConcertVideoConfigTable row in VideoConfigs.Value)
+            foreach (ConcertVideoConfigTable row in VideoConfigs)
             {
                 configs[row.Id] = new ConcertVideoConfigEntry
                 {
@@ -183,7 +183,7 @@ namespace AscNet.GameServer.Handlers
             ConcertPreHeatingActivityTable? activity = ActiveConcert(now);
             if (activity is null)
                 return new() { Code = 20426001 };
-            ConcertPreHeatingStageTable? stage = ConcertStages.Value.FirstOrDefault(row => row.Id == stageId);
+            ConcertPreHeatingStageTable? stage = ConcertStages.FirstOrDefault(row => row.Id == stageId);
             if (stage is null)
                 return new() { Code = 20426002 };
             if (!activity.StageIds.Contains(stageId))
@@ -256,7 +256,7 @@ namespace AscNet.GameServer.Handlers
         }
 
         private static PBRActivityTable? ActivePbr(DateTimeOffset now) =>
-            PbrActivities.Value
+            PbrActivities
                 .Where(candidate => candidate.TimeId is int timeId && timeId > 0
                     && ActivityScheduleService.IsOpen(timeId, now))
                 .OrderByDescending(candidate => candidate.Id)
@@ -491,7 +491,7 @@ namespace AscNet.GameServer.Handlers
             if (activity is not null)
             {
                 EnvelopeState state = ReconcileEnvelope(session.player, activity.Id);
-                if (!EnvelopeCharacters.Value.Contains(request.CharacterId))
+                if (!EnvelopeCharacters.ContainsKey(request.CharacterId))
                     code = 20428002;
                 else if (!state.OpenedCharacterIds.Contains(request.CharacterId))
                     code = 20428008;
@@ -518,7 +518,7 @@ namespace AscNet.GameServer.Handlers
             if (activity is not null)
             {
                 EnvelopeState state = ReconcileEnvelope(session.player, activity.Id);
-                EnvelopeListTable? envelope = EnvelopeLists.Value.FirstOrDefault(row => row.Id == request.Id);
+                EnvelopeListTable? envelope = EnvelopeLists.FirstOrDefault(row => row.Id == request.Id);
                 if (envelope is null)
                     code = 20428003;
                 else if (state.OpenedCharacterIds.Contains(envelope.CharacterId))
@@ -542,7 +542,7 @@ namespace AscNet.GameServer.Handlers
             if (activity is not null)
             {
                 EnvelopeState state = ReconcileEnvelope(session.player, activity.Id);
-                if (!EnvelopeCharacters.Value.Contains(request.CharacterId))
+                if (!EnvelopeCharacters.ContainsKey(request.CharacterId))
                     code = 20428002;
                 else if (state.OpenedCharacterIds.Contains(request.CharacterId))
                     code = 20428004;
@@ -585,13 +585,13 @@ namespace AscNet.GameServer.Handlers
             {
                 EnvelopeState state = ReconcileEnvelope(session.player, activity.Id);
                 Dictionary<int, int>? bindings = request.Bindings;
-                if (bindings is null || bindings.Count > EnvelopeInstruments.Value.Count)
+                if (bindings is null || bindings.Count > EnvelopeInstruments.Count)
                     code = 20428010;
                 else
                 {
                     foreach ((int instrumentId, int characterId) in bindings)
                     {
-                        EnvelopeInstrumentTable? instrument = EnvelopeInstruments.Value.FirstOrDefault(row => row.Id == instrumentId);
+                        EnvelopeInstrumentTable? instrument = EnvelopeInstruments.FirstOrDefault(row => row.Id == instrumentId);
                         if (instrument is null) { code = 20428006; break; }
                         if (state.OpenedCharacterIds.Count < instrument.OpenTarget) { code = 20428007; break; }
                         if (!state.OpenedCharacterIds.Contains(characterId)) { code = 20428008; break; }
@@ -610,7 +610,7 @@ namespace AscNet.GameServer.Handlers
         }
 
         private static EnvelopeActivityTable? ActiveEnvelope(DateTimeOffset now) =>
-            EnvelopeActivities.Value
+            EnvelopeActivities
                 .Where(candidate => candidate.TimeId > 0
                     && ActivityScheduleService.IsOpen(candidate.TimeId, now))
                 .OrderByDescending(candidate => candidate.Id)

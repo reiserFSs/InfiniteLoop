@@ -507,7 +507,7 @@ namespace AscNet.GameServer.Handlers
             PreFightRequest req = packet.Deserialize<PreFightRequest>();
             if (req.PreFightData is null)
             {
-                session.SendResponse(new PreFightResponse { Code = 20017001 }, packet.Id);
+                session.SendResponse(new PreFightResponse { Code = 20003027 }, packet.Id);
                 return;
             }
             int cerberusRecoveryCode = CerberusGameModule.RecoverPendingFight(session);

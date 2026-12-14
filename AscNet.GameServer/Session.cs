@@ -727,6 +727,7 @@ namespace AscNet.GameServer
             }
         }
         private bool archiveReconcilePendingRetry;
+        private bool maintainerActionUnlockPendingRetry;
         public readonly Logger log;
         private int startState;
         private int packetNo = 0;
@@ -1177,15 +1178,25 @@ namespace AscNet.GameServer
                         catch (MongoDB.Driver.MongoException exception) { log.Warn("Maintainer Action reset could not be saved; retrying on the next request.", exception); }
                     }
                     long levelBeforeHandler = player.PlayerData.Level;
-                    int stageCountBeforeHandler = stage.Stages.Count;
+                    int passedStageCountBeforeHandler = CountPassedStages(stage);
                     requestPacketHandler.Invoke(this, request);
                     if (State is SessionState.Authenticated)
                     {
                         if (player.MaintainerAction.ConfigId == 0
-                            && (player.PlayerData.Level > levelBeforeHandler || stage.Stages.Count > stageCountBeforeHandler))
+                            && (maintainerActionUnlockPendingRetry
+                                || player.PlayerData.Level > levelBeforeHandler
+                                || CountPassedStages(stage) > passedStageCountBeforeHandler))
                         {
-                            try { Handlers.MaintainerActionModule.EnsureResets(this); }
-                            catch (MongoDB.Driver.MongoException exception) { log.Warn("Maintainer Action mid-session unlock could not be saved; retrying on the next request.", exception); }
+                            try
+                            {
+                                Handlers.MaintainerActionModule.EnsureResets(this);
+                                maintainerActionUnlockPendingRetry = false;
+                            }
+                            catch (MongoDB.Driver.MongoException exception)
+                            {
+                                maintainerActionUnlockPendingRetry = true;
+                                log.Warn("Maintainer Action mid-session unlock could not be saved; retrying on the next request.", exception);
+                            }
                         }
                         if (!IsReadOnlyRequest(request.Name))
                             Handlers.TaskModule.SendSnapshotTaskSync(this);
@@ -1194,6 +1205,17 @@ namespace AscNet.GameServer
                     }
                 }
             }
+        }
+
+        private static int CountPassedStages(Stage currentStage)
+        {
+            int count = 0;
+            foreach (StageDatum datum in currentStage.Stages.Values)
+            {
+                if (datum.Passed)
+                    count++;
+            }
+            return count;
         }
 
         private void ReconcileArchiveAfterRequest()
@@ -1250,7 +1272,7 @@ namespace AscNet.GameServer
                             idleTimeout = new CancellationTokenSource();
                         }
                         TimeSpan readTimeout = GetReadIdleTimeout();
-                        if (!IsAuthenticated && GetConfiguredIdleTimeoutMs() is null)
+                        if (!IsAuthenticated)
                         {
                             long remainingMs = PreLoginAbsoluteDeadlineMs - (Environment.TickCount64 - preLoginStartTick);
                             if (remainingMs <= 0)
@@ -1380,6 +1402,7 @@ namespace AscNet.GameServer
                                 throw new InvalidDataException($"Receive buffer filled without a complete packet; bufferedBytes={prevBuf}, pendingPacketLen={pendingPacketLen}");
                             }
 
+                            bool disconnectAfterBatch = false;
                             foreach (var packet in packets)
                             {
                                 if (State is SessionState.Disconnected)
@@ -1476,6 +1499,11 @@ namespace AscNet.GameServer
                                     // Never log ex.Message (may contain client payload/secrets); include sanitized request name + id + error type.
                                     string safeName = IsSafeRpcIdentifier(dispatchRequestName) ? dispatchRequestName! : "<invalid>";
                                     log.Error($"Failed to invoke handler: name={safeName}, id={dispatchRequestId}, type={(int)packet.Type}, contentBytes={packet.Content?.Length ?? 0}, error={ex.GetType().Name}");
+                                    if (!IsAuthenticated)
+                                    {
+                                        disconnectAfterBatch = true;
+                                        break;
+                                    }
                                     if (!activeDispatchResponseSent
                                         && State is not SessionState.Disconnected
                                         && IsSafeRpcIdentifier(dispatchRequestName))
@@ -1494,6 +1522,8 @@ namespace AscNet.GameServer
                                 }
                             }
                             packets.Clear();
+                            if (disconnectAfterBatch)
+                                break;
                         }
 
                     }
@@ -1607,6 +1637,13 @@ namespace AscNet.GameServer
                 byte[] rawPayload = MessagePackSerializer.Serialize(push);
                 payloadLen = rawPayload.Length;
                 (byte[] envBuf, int envLen) = PacketCodec.SerializePushEnvelopePooled(name, rawPayload);
+                Packet pkt = new()
+                {
+                    Type = Packet.ContentType.Push,
+                    Content = envBuf,
+                    ContentLength = envLen,
+                    ContentPooled = true
+                };
                 bool handedOff = false;
                 try
                 {
@@ -1614,45 +1651,40 @@ namespace AscNet.GameServer
                     {
                         ProbeBigWorldPacket("push", name, rawPayload, null, packetNo + 1);
                         if (EquipPushProbeEnabled) ProbeEquipmentPush(name, push);
-                        Send(new Packet()
-                        {
-                            No = ++packetNo,
-                            Type = Packet.ContentType.Push,
-                            Content = envBuf,
-                            ContentLength = envLen,
-                            ContentPooled = true
-                        });
+                        pkt.No = ++packetNo;
+                        Send(pkt);
                         handedOff = true;
                     }
                 }
                 finally
                 {
-                    if (!handedOff) ArrayPool<byte>.Shared.Return(envBuf);
+                    if (!handedOff) pkt.ReleasePooledContent();
                 }
             }
             else
             {
                 (byte[] envBuf, int envLen) = PacketCodec.SerializePushEnvelopePooled(name, push, out payloadLen);
+                Packet pkt = new()
+                {
+                    Type = Packet.ContentType.Push,
+                    Content = envBuf,
+                    ContentLength = envLen,
+                    ContentPooled = true
+                };
                 bool handedOff = false;
                 try
                 {
                     lock (outboundLock)
                     {
                         if (EquipPushProbeEnabled) ProbeEquipmentPush(name, push);
-                        Send(new Packet()
-                        {
-                            No = ++packetNo,
-                            Type = Packet.ContentType.Push,
-                            Content = envBuf,
-                            ContentLength = envLen,
-                            ContentPooled = true
-                        });
+                        pkt.No = ++packetNo;
+                        Send(pkt);
                         handedOff = true;
                     }
                 }
                 finally
                 {
-                    if (!handedOff) ArrayPool<byte>.Shared.Return(envBuf);
+                    if (!handedOff) pkt.ReleasePooledContent();
                 }
             }
             if (Common.Common.config.VerboseLevel > VerboseLevel.Silent && log.IsEnabled(LogLevel.INFO))
@@ -1668,6 +1700,13 @@ namespace AscNet.GameServer
                 push = Game.ClientRegionTables.FilterTasks(region, name, push);
 
             (byte[] envBuf, int envLen) = PacketCodec.SerializePushEnvelopePooled(name, push);
+            Packet pkt = new()
+            {
+                Type = Packet.ContentType.Push,
+                Content = envBuf,
+                ContentLength = envLen,
+                ContentPooled = true
+            };
             bool handedOff = false;
             try
             {
@@ -1676,20 +1715,14 @@ namespace AscNet.GameServer
                     if (BigWorldPacketDumpEnvEnabled && ShouldDumpBigWorldPacket(name))
                         ProbeBigWorldPacket("push", name, push, null, packetNo + 1);
                     if (EquipPushProbeEnabled) ProbeEquipmentPush(name, push);
-                    Send(new Packet()
-                    {
-                        No = ++packetNo,
-                        Type = Packet.ContentType.Push,
-                        Content = envBuf,
-                        ContentLength = envLen,
-                        ContentPooled = true
-                    });
+                    pkt.No = ++packetNo;
+                    Send(pkt);
                     handedOff = true;
                 }
             }
             finally
             {
-                if (!handedOff) ArrayPool<byte>.Shared.Return(envBuf);
+                if (!handedOff) pkt.ReleasePooledContent();
             }
             if (Common.Common.config.VerboseLevel > VerboseLevel.Silent && log.IsEnabled(LogLevel.INFO))
                 log.Info(ShouldLogPacketJson()

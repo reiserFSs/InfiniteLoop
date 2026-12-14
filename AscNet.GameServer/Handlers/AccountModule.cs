@@ -1504,6 +1504,7 @@ namespace AscNet.GameServer.Handlers
         static void DoLogin(Session session, bool updateLoginAccounting)
         {
             bool requireCheckedSave = false;
+            bool mutationsCompleted = false;
             try
             {
             using (session.player.BeginDeferredSave())
@@ -1786,6 +1787,7 @@ namespace AscNet.GameServer.Handlers
             SendEmptyStartupPush(session, "NotifyWheelchairManualActivityUpdate");
 
             ChatModule.FlushPendingLoginChat(session);
+            mutationsCompleted = true;
             }
             if (requireCheckedSave)
                 session.player.SaveChecked();
@@ -1794,7 +1796,9 @@ namespace AscNet.GameServer.Handlers
             }
             catch
             {
-                try { session.player.FlushDeferredSave(); } catch { }
+                // Never flush partially-reconciled mutations on mid-login failure; leave durable DB state intact.
+                if (!mutationsCompleted)
+                    session.player.DiscardDeferredSave();
                 throw;
             }
         }

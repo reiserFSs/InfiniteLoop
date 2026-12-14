@@ -168,7 +168,8 @@ public static class GuildDormRoomService
 
     internal static void Enter(GuildDormConnection connection, Packet.Request packet)
     {
-        var request = MessagePackSerializer.Deserialize<GuildDormEnterRoomRequest>(packet.Content, HandshakeOptions);
+        var request = MessagePackSerializer.Deserialize<GuildDormEnterRoomRequest?>(packet.Content, HandshakeOptions)
+            ?? throw new InvalidDataException("Decoded guild dorm enter request is null.");
         Handoff? handoff;
         lock (Gate)
         {

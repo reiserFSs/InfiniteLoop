@@ -4161,7 +4161,7 @@ public sealed class StrongholdGroupStageData
 {
     public Int32 Id { get; set; }
     public List<UInt32> StageIds { get; set; } = new();
-    [MongoDB.Bson.Serialization.Attributes.BsonDictionaryOptions(MongoDB.Bson.Serialization.Options.DictionaryRepresentation.ArrayOfDocuments)]
+    [MongoDB.Bson.Serialization.Attributes.BsonSerializer(typeof(AscNet.Common.Database.LegacyCompatibleIntDictionarySerializer))]
     public Dictionary<Int32, Int32> StageBuffId { get; set; } = new();
     public Int32 SupportId { get; set; }
     public Int32 ExtendBuffId { get; set; }

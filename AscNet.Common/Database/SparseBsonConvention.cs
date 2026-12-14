@@ -1,10 +1,15 @@
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
+using MongoDB.Bson;
+using MongoDB.Bson.IO;
 using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Attributes;
 using MongoDB.Bson.Serialization.Conventions;
+using MongoDB.Bson.Serialization.Options;
+using MongoDB.Bson.Serialization.Serializers;
 
 namespace AscNet.Common.Database
 {
@@ -433,6 +438,54 @@ namespace AscNet.Common.Database
             catch
             {
                 return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes <see cref="Dictionary{TKey, TValue}"/> (<c>int -> int</c>) as BSON <see cref="DictionaryRepresentation.ArrayOfDocuments"/>
+    /// while also reading legacy <see cref="BsonType.Document"/> payloads (such as pre-sparse empty <c>{}</c>) without throwing.
+    /// </summary>
+    public sealed class LegacyCompatibleIntDictionarySerializer : SerializerBase<Dictionary<int, int>>
+    {
+        private static readonly DictionaryInterfaceImplementerSerializer<Dictionary<int, int>> ArraySerializer =
+            new(DictionaryRepresentation.ArrayOfDocuments);
+
+        public override void Serialize(BsonSerializationContext context, BsonSerializationArgs args, Dictionary<int, int> value)
+        {
+            ArraySerializer.Serialize(context, args, value);
+        }
+
+        public override Dictionary<int, int> Deserialize(BsonDeserializationContext context, BsonDeserializationArgs args)
+        {
+            IBsonReader reader = context.Reader;
+            BsonType bsonType = reader.GetCurrentBsonType();
+            switch (bsonType)
+            {
+                case BsonType.Null:
+                    reader.ReadNull();
+                    return new Dictionary<int, int>();
+                case BsonType.Array:
+                    return ArraySerializer.Deserialize(context, args) ?? new Dictionary<int, int>();
+                case BsonType.Document:
+                    Dictionary<int, int> result = new();
+                    reader.ReadStartDocument();
+                    while (reader.ReadBsonType() != BsonType.EndOfDocument)
+                    {
+                        string name = reader.ReadName();
+                        int val = reader.GetCurrentBsonType() switch
+                        {
+                            BsonType.Int32 => reader.ReadInt32(),
+                            BsonType.Int64 => checked((int)reader.ReadInt64()),
+                            _ => throw new FormatException($"Cannot deserialize int value from BsonType '{reader.GetCurrentBsonType()}'.")
+                        };
+                        if (int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int key))
+                            result[key] = val;
+                    }
+                    reader.ReadEndDocument();
+                    return result;
+                default:
+                    throw new FormatException($"Cannot deserialize a 'Dictionary<Int32, Int32>' from BsonType '{bsonType}'.");
             }
         }
     }

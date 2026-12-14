@@ -38,10 +38,49 @@ internal partial class Program
 
     private static void ValidatePersistedBsonDictionaries()
     {
-        Type[] roots = [typeof(Player), typeof(Character), typeof(Inventory), typeof(Stage), typeof(Guild), typeof(Account)];
+        HashSet<Type> rootSet =
+        [
+            typeof(Player), typeof(Character), typeof(Inventory), typeof(Stage), typeof(Guild), typeof(Account),
+            typeof(VoteRecord), typeof(BossInshotRankEntry), typeof(TransfiniteTowerRankEntry),
+            typeof(SameColorGameRankEntry)
+        ];
+        // Also discover every IMongoCollection<T> root type across Common and GameServer automatically.
+        foreach (Assembly asm in new[] { typeof(Player).Assembly, typeof(Session).Assembly })
+        {
+            foreach (Type type in asm.GetTypes())
+            {
+                foreach (FieldInfo f in type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                {
+                    if (f.FieldType.IsGenericType && f.FieldType.GetGenericTypeDefinition() == typeof(IMongoCollection<>))
+                    {
+                        Type docType = f.FieldType.GetGenericArguments()[0];
+                        if (docType != typeof(BsonDocument))
+                            rootSet.Add(docType);
+                    }
+                }
+            }
+        }
         HashSet<Type> visited = [];
-        Queue<Type> queue = new(roots);
+        Queue<Type> queue = new(rootSet);
         List<string> violations = [];
+
+        void CheckMember(Type owner, MemberInfo member, Type memberType)
+        {
+            if (member.IsDefined(typeof(BsonIgnoreAttribute), true)) return;
+            if (memberType.IsGenericType && memberType.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            {
+                Type keyType = memberType.GetGenericArguments()[0];
+                if (keyType != typeof(string))
+                {
+                    var dictOpt = member.GetCustomAttribute<BsonDictionaryOptionsAttribute>();
+                    var customSer = member.GetCustomAttribute<BsonSerializerAttribute>();
+                    if (customSer is null && (dictOpt is null || dictOpt.Representation == DictionaryRepresentation.Document))
+                        violations.Add($"{owner.FullName}.{member.Name}");
+                }
+            }
+            queue.Enqueue(memberType);
+        }
+
         while (queue.Count > 0)
         {
             Type t = queue.Dequeue();
@@ -63,28 +102,31 @@ internal partial class Program
             foreach (PropertyInfo prop in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
             {
                 if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0) continue;
-                if (prop.IsDefined(typeof(BsonIgnoreAttribute), true)) continue;
-
-                Type pt = prop.PropertyType;
-                if (pt.IsGenericType && pt.GetGenericTypeDefinition() == typeof(Dictionary<,>))
-                {
-                    Type keyType = pt.GetGenericArguments()[0];
-                    if (keyType != typeof(string))
-                    {
-                        var dictOpt = prop.GetCustomAttribute<BsonDictionaryOptionsAttribute>();
-                        var customSer = prop.GetCustomAttribute<BsonSerializerAttribute>();
-                        if (customSer is null && (dictOpt is null || dictOpt.Representation == DictionaryRepresentation.Document))
-                            violations.Add($"{t.FullName}.{prop.Name}");
-                    }
-                }
-                queue.Enqueue(pt);
+                CheckMember(t, prop, prop.PropertyType);
+            }
+            foreach (FieldInfo field in t.GetFields(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (field.IsInitOnly || field.IsLiteral) continue;
+                CheckMember(t, field, field.FieldType);
             }
         }
         AssertEqual(0, violations.Count, $"Persisted non-string dictionaries missing ArrayOfDocuments/BsonSerializer: {string.Join(", ", violations)}");
 
         StrongholdGroupStageData stageData = new() { Id = 1, StageBuffId = new() { [101] = 202 } };
         StrongholdGroupStageData roundTripped = BsonSerializer.Deserialize<StrongholdGroupStageData>(stageData.ToBson());
-        AssertEqual(202, roundTripped.StageBuffId[101], "StrongholdGroupStageData.StageBuffId survives BSON round-trip");
+        AssertEqual(202, roundTripped.StageBuffId[101], "StrongholdGroupStageData.StageBuffId survives ArrayOfDocuments BSON round-trip");
+
+        // Legacy pre-sparse documents that stored empty StageBuffId as {} (BsonType.Document) must still deserialize cleanly.
+        BsonDocument legacyEmptyDoc = new()
+        {
+            { "Id", 2 },
+            { "StageIds", new BsonArray() },
+            { "StageBuffId", new BsonDocument() },
+            { "SupportId", 0 },
+            { "ExtendBuffId", 0 }
+        };
+        StrongholdGroupStageData legacyLoaded = BsonSerializer.Deserialize<StrongholdGroupStageData>(legacyEmptyDoc);
+        AssertEqual(0, legacyLoaded.StageBuffId.Count, "Legacy empty Document StageBuffId deserializes without FormatException");
     }
 
     private static void ValidateSparseBsonNestedAndQuerySafety()
@@ -200,8 +242,9 @@ internal partial class Program
             { "verbosity", "queryPlanner" }
         };
         BsonDocument explain = Common.Common.db.RunCommand<BsonDocument>(cmd);
-        AssertEqual(false, explain.ToJson().Contains("\"COLLSCAN\"", StringComparison.Ordinal),
-            "Guild.FindPendingForLogin query plan must use IXSCAN across all $or branches");
+        BsonDocument winningPlan = explain["queryPlanner"]["winningPlan"].AsBsonDocument;
+        AssertEqual(false, winningPlan.ToJson().Contains("\"COLLSCAN\"", StringComparison.Ordinal),
+            $"Guild.FindPendingForLogin winningPlan must use IXSCAN across all $or branches (got: {winningPlan})");
     }
 
     private static void ValidateEconomyAndPersistenceRegressionGuards()
@@ -269,6 +312,45 @@ internal partial class Program
             preLogin.WriteClientBytes(header);
             if (!preLogin.Session.Completion.Wait(TimeSpan.FromSeconds(5)))
                 throw new InvalidDataException("Pre-login session did not disconnect on >16 KiB frame header.");
+        }
+
+        // 1b. Pre-login malformed inner Request envelope must also disconnect immediately.
+        using (LoopbackSessionHarness preLoginInner = new(CreateDrawCompatibilityCharacter(981_007), sessionId: "prelogin-malformed-inner", authenticate: false))
+        {
+            byte[] badOuter = MessagePackSerializer.Serialize(new Packet
+            {
+                No = 1,
+                Type = Packet.ContentType.Request,
+                Content = [0xC0]
+            }, MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4Block));
+            Crypto.HaruCrypt.Encrypt(badOuter);
+            byte[] badFrame = new byte[sizeof(int) + badOuter.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(badFrame, badOuter.Length);
+            badOuter.CopyTo(badFrame, sizeof(int));
+            preLoginInner.WriteClientBytes(badFrame);
+            if (!preLoginInner.Session.Completion.Wait(TimeSpan.FromSeconds(5)))
+                throw new InvalidDataException("Pre-login session did not disconnect on malformed inner Request envelope.");
+        }
+
+        // 1c. ConfigController.PublicHttpOrigin must reject X-Forwarded-Host containing UserInfo or Fragment.
+        MethodInfo? publicOriginMethod = typeof(AscNet.SDKServer.SDKServer).Assembly
+            .GetType("AscNet.SDKServer.Controllers.ConfigController")?
+            .GetMethod("PublicHttpOrigin", BindingFlags.NonPublic | BindingFlags.Static);
+        if (publicOriginMethod is not null)
+        {
+            var fakeCtx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+            fakeCtx.Request.Scheme = "http";
+            fakeCtx.Request.Host = new Microsoft.AspNetCore.Http.HostString("127.0.0.1", 8080);
+            fakeCtx.Request.Headers["X-Forwarded-Host"] = "user:pass@evil.example";
+            AssertEqual("http://127.0.0.1:8080", (string)publicOriginMethod.Invoke(null, [fakeCtx])!,
+                "PublicHttpOrigin rejects X-Forwarded-Host with UserInfo");
+            fakeCtx.Request.Headers["X-Forwarded-Host"] = "evil.example#frag";
+            AssertEqual("http://127.0.0.1:8080", (string)publicOriginMethod.Invoke(null, [fakeCtx])!,
+                "PublicHttpOrigin rejects X-Forwarded-Host with Fragment");
+            fakeCtx.Request.Headers["X-Forwarded-Host"] = "valid.example:8443";
+            fakeCtx.Request.Headers["X-Forwarded-Proto"] = "https";
+            AssertEqual("https://valid.example:8443", (string)publicOriginMethod.Invoke(null, [fakeCtx])!,
+                "PublicHttpOrigin accepts clean host:port and proto");
         }
 
         // 2. Encrypted MessagePack nil (0xC0) packet must throw InvalidDataException in PacketCodec.Decode, never null.
@@ -361,6 +443,20 @@ internal partial class Program
 
         long baseUid = 982_000;
         long uid = baseUid;
+        void CleanFuzzRange(long minUid, long maxUid)
+        {
+            Player.collection.DeleteMany(x => x.PlayerData.Id >= minUid && x.PlayerData.Id <= maxUid);
+            Character.collection.DeleteMany(x => x.Uid >= minUid && x.Uid <= maxUid);
+            Inventory.collection.DeleteMany(x => x.Uid >= minUid && x.Uid <= maxUid);
+            Stage.collection.DeleteMany(x => x.Uid >= minUid && x.Uid <= maxUid);
+            Guild.collection.DeleteMany(x => x.LeaderId >= minUid && x.LeaderId <= maxUid);
+            BossInshotRankEntry.collection.DeleteMany(x => x.PlayerId >= minUid && x.PlayerId <= maxUid);
+            TransfiniteTowerRankEntry.collection.DeleteMany(x => x.PlayerId >= minUid && x.PlayerId <= maxUid);
+            SameColorGameRankEntry.collection.DeleteMany(x => x.PlayerId >= minUid && x.PlayerId <= maxUid);
+            Common.Common.db.GetCollection<BsonDocument>("boss_activity_stories")
+                .DeleteMany(Builders<BsonDocument>.Filter.Gte("uid", minUid) & Builders<BsonDocument>.Filter.Lte("uid", maxUid));
+        }
+        CleanFuzzRange(baseUid, baseUid + 128);
         LoopbackSessionHarness CreateFuzzHarness(long id)
         {
             Player p = CreateDrawCompatibilityPlayer(id);
@@ -382,16 +478,27 @@ internal partial class Program
 
         LoopbackSessionHarness harness = CreateFuzzHarness(uid);
         int pktId = 500;
+        int responsesObserved = 0;
         try
         {
             foreach (KeyValuePair<string, RequestPacketHandlerDelegate> kv in PacketFactory.ReqHandlers.OrderBy(k => k.Key, StringComparer.Ordinal))
             {
                 if (skip.Contains(kv.Key)) continue;
 
+                void DrainHarness()
+                {
+                    while (harness.TryReadAvailablePacket("fuzz-drain", out Packet drained))
+                    {
+                        if (drained.Type == Packet.ContentType.Response)
+                            responsesObserved++;
+                    }
+                }
+
                 void RunCase(string kind, byte[] content)
                 {
                     if (!harness.Session.IsAuthenticated)
                     {
+                        DrainHarness();
                         harness.Dispose();
                         harness = CreateFuzzHarness(++uid);
                     }
@@ -402,6 +509,10 @@ internal partial class Program
                     catch (Exception ex)
                     {
                         failures.Add($"{kv.Key}[{kind}]: {ex.GetType().Name}");
+                    }
+                    finally
+                    {
+                        DrainHarness();
                     }
                 }
 
@@ -414,7 +525,7 @@ internal partial class Program
                     Dictionary<string, object?> nullMap = new();
                     foreach (PropertyInfo p in reqType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
                     {
-                        if (!p.CanWrite || !p.PropertyType.IsValueType)
+                        if (p.CanWrite && !p.PropertyType.IsValueType)
                             nullMap[p.Name] = null;
                     }
                     if (nullMap.Count > 0)
@@ -425,12 +536,11 @@ internal partial class Program
         finally
         {
             harness.Dispose();
-            Player.collection.DeleteMany(x => x.PlayerData.Id >= baseUid && x.PlayerData.Id <= uid);
-            Character.collection.DeleteMany(x => x.Uid >= baseUid && x.Uid <= uid);
-            Inventory.collection.DeleteMany(x => x.Uid >= baseUid && x.Uid <= uid);
-            Stage.collection.DeleteMany(x => x.Uid >= baseUid && x.Uid <= uid);
+            CleanFuzzRange(baseUid, Math.Max(uid, baseUid + 128));
         }
 
+        if (responsesObserved == 0)
+            throw new InvalidDataException("Adversarial handler fuzz observed zero responses on the loopback client socket.");
         if (failures.Count > 0)
             throw new InvalidDataException($"Adversarial handler fuzz found {failures.Count} unhandled exception(s): {string.Join("; ", failures.Take(10))}");
     }

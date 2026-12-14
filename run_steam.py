@@ -286,6 +286,15 @@ def normalise_local_sdk_url(value: str) -> str:
     return urllib.parse.urlunparse((parsed.scheme, netloc, "", "", "", ""))
 
 
+def probe_tcp_host(host: str) -> str:
+    stripped = host.strip()
+    if stripped in {"", "*", "0.0.0.0"}:
+        return "127.0.0.1"
+    if stripped in {"::", "[::]"}:
+        return "::1"
+    return stripped.strip("[]")
+
+
 def wait_for_tcp(
     host: str,
     port: int,
@@ -293,15 +302,16 @@ def wait_for_tcp(
     label: str,
     process: subprocess.Popen[bytes] | None = None,
 ) -> None:
+    target_host = probe_tcp_host(host)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if can_connect(host, port):
-            print(f"{label} OK: {host}:{port}", flush=True)
+        if can_connect(target_host, port):
+            print(f"{label} OK: {target_host}:{port}", flush=True)
             return
         if process is not None and (code := process.poll()) is not None:
-            raise SystemExit(f"{label} exited with code {code} before becoming reachable on {host}:{port}.")
+            raise SystemExit(f"{label} exited with code {code} before becoming reachable on {target_host}:{port}.")
         time.sleep(0.25)
-    raise SystemExit(f"{label} did not become reachable on {host}:{port} within {timeout:g}s.")
+    raise SystemExit(f"{label} did not become reachable on {target_host}:{port} within {timeout:g}s.")
 
 
 def _lock_build_file(lock_file: BinaryIO) -> None:

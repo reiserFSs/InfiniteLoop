@@ -818,9 +818,12 @@ namespace AscNet.SDKServer.Controllers
             string? forwardedScheme = FirstForwardedValue(ctx.Request.Headers["X-Forwarded-Proto"]);
             string scheme = forwardedScheme is "http" or "https" ? forwardedScheme : ctx.Request.Scheme;
             string? forwardedHost = FirstForwardedValue(ctx.Request.Headers["X-Forwarded-Host"]);
-            string host = !string.IsNullOrEmpty(forwardedHost) && Uri.TryCreate($"{scheme}://{forwardedHost}", UriKind.Absolute, out Uri? parsed)
+            string host = !string.IsNullOrEmpty(forwardedHost)
+                && Uri.TryCreate($"{scheme}://{forwardedHost}", UriKind.Absolute, out Uri? parsed)
                 && parsed.PathAndQuery == "/"
-                ? forwardedHost
+                && string.IsNullOrEmpty(parsed.UserInfo)
+                && string.IsNullOrEmpty(parsed.Fragment)
+                ? parsed.Authority
                 : ctx.Request.Host.Value;
             return $"{scheme}://{host}".TrimEnd('/');
         }

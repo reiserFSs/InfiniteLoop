@@ -2738,7 +2738,16 @@ namespace AscNet.GameServer.Handlers
             {
                 if (characterPersisted)
                 {
-                    try { originalCharacter.SaveChecked(); } catch { }
+                    try
+                    {
+                        originalCharacter.SaveChecked();
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        session.log.Error($"Failed to roll back EquipDecompose character state for uid {originalCharacter.Uid}: {rollbackEx.GetType().Name}");
+                        session.AbortAfterUnresolvedWrite();
+                        return;
+                    }
                 }
                 session.SendResponse(new EquipDecomposeResponse { Code = 1 }, packet.Id);
                 return;

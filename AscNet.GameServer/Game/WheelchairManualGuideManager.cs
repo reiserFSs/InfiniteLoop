@@ -17,26 +17,21 @@ public static class WheelchairManualGuideManager
         TableReaderV2.Parse<WheelchairManualGuideActivityTable>();
     private static IReadOnlyDictionary<int, WheelchairManualGuideActivityPeriodTable> PeriodsById =>
         TableReaderV2.GetOrBuildIndex<WheelchairManualGuideActivityPeriodTable, int>("Id", static row => row.Id);
-    private static readonly Lazy<IReadOnlyList<WheelchairManualGuideWeekActivityTable>> Weeks = new(() =>
-        TableReaderV2.Parse<WheelchairManualGuideWeekActivityTable>().OrderBy(row => row.Id).ToArray());
-    private static readonly Lazy<IReadOnlyDictionary<int, WheelchairManualGuideWeekRewardTable[]>> WeekRewards = new(() =>
-        TableReaderV2.Parse<WheelchairManualGuideWeekRewardTable>().GroupBy(row => row.MainId)
-            .ToDictionary(group => group.Key, group => group.ToArray()));
-    private static readonly Lazy<IReadOnlyDictionary<int, TaskTable[]>> SourceTasks = new(() =>
-        TableReaderV2.Parse<TaskTable>().Where(row => row.SourceGroupId is > 0)
-            .GroupBy(row => row.SourceGroupId!.Value)
-            .ToDictionary(group => group.Key, group => group.ToArray()));
-    private static readonly Lazy<IReadOnlyDictionary<int, SkipFunctionalTable>> Skips = new(() =>
-        TableReaderV2.Parse<SkipFunctionalTable>().ToDictionary(row => row.SkipId));
-    private static readonly Lazy<IReadOnlyDictionary<int, FunctionalOpenTable>> Functions = new(() =>
-        TableReaderV2.Parse<FunctionalOpenTable>().ToDictionary(row => row.Id));
-    private static readonly Lazy<IReadOnlyDictionary<int, BossSingleGradeTable>> BossGrades = new(() =>
-        TableReaderV2.Parse<BossSingleGradeTable>().ToDictionary(row => row.LevelType));
+    private static IReadOnlyList<WheelchairManualGuideWeekActivityTable> Weeks =>
+        TableReaderV2.Parse<WheelchairManualGuideWeekActivityTable>();
+    private static IReadOnlyList<WheelchairManualGuideWeekRewardTable> WeekRewardsList =>
+        TableReaderV2.Parse<WheelchairManualGuideWeekRewardTable>();
+    private static IReadOnlyDictionary<int, SkipFunctionalTable> Skips =>
+        TableReaderV2.GetOrBuildIndex<SkipFunctionalTable, int>("SkipId", static row => row.SkipId);
+    private static IReadOnlyDictionary<int, FunctionalOpenTable> Functions =>
+        TableReaderV2.GetOrBuildIndex<FunctionalOpenTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, BossSingleGradeTable> BossGrades =>
+        TableReaderV2.GetOrBuildIndex<BossSingleGradeTable, int>("LevelType", static row => row.LevelType);
 
     public static int? GetUniqueWeeklyEventCause(int chapterType)
     {
-        int[] causes = Weeks.Value.Where(row => row.ChapterType == chapterType)
-            .SelectMany(row => WeekRewards.Value.GetValueOrDefault(row.Id) ?? [])
+        HashSet<int> matchingWeeks = Weeks.Where(row => row.ChapterType == chapterType).Select(row => row.Id).ToHashSet();
+        int[] causes = WeekRewardsList.Where(row => matchingWeeks.Contains(row.MainId))
             .SelectMany(row => row.EventCause).Where(cause => cause > 0).Distinct().Take(2).ToArray();
         return causes.Length == 1 ? causes[0] : null;
     }
@@ -49,7 +44,7 @@ public static class WheelchairManualGuideManager
         if (session.player.WheelchairManualGuideRewardReceipts.Any(receipt => receipt.ClaimKey == claimKey))
             return;
         if (!ActivitiesList.Any(row => row.EventCause.Contains(eventCause))
-            && !WeekRewards.Value.Values.SelectMany(rows => rows).Any(row => row.EventCause.Contains(eventCause)))
+            && !WeekRewardsList.Any(row => row.EventCause.Contains(eventCause)))
             return;
         session.player.WheelchairManualGuideRewardReceipts =
         [
@@ -77,15 +72,15 @@ public static class WheelchairManualGuideManager
         ActivitiesList.Where(row => IsGuideOpen(row.TimeId, now)
                 && PayModule.AreConditionsSatisfied(session, new[] { row.ConditionId }.Where(id => id > 0))
                 && CanSkip(session, row.SkipId)).Select(row => row.Id)
-            .Concat(Weeks.Value.Where(row => CanSkip(session, row.SkipId)).Select(row => row.Id))
+            .Concat(Weeks.OrderBy(row => row.Id).Where(row => CanSkip(session, row.SkipId)).Select(row => row.Id))
             .Select(id => (7L << 32) + id);
 
     private static bool CanSkip(Session session, int skipId)
     {
-        if (!Skips.Value.TryGetValue(skipId, out var skip))
+        if (!Skips.TryGetValue(skipId, out var skip))
             return false;
         return skip.FunctionalId is not > 0
-            || Functions.Value.TryGetValue(skip.FunctionalId.Value, out var function)
+            || Functions.TryGetValue(skip.FunctionalId.Value, out var function)
                 && PayModule.AreConditionsSatisfied(session, function.Condition.Where(id => id > 0));
     }
 
@@ -137,13 +132,14 @@ public static class WheelchairManualGuideManager
     private static List<object> BuildWeeklyProgress(Session session, DateTimeOffset now)
     {
         List<object> result = [];
-        foreach (WheelchairManualGuideWeekActivityTable activity in Weeks.Value)
+        foreach (WheelchairManualGuideWeekActivityTable activity in Weeks.OrderBy(row => row.Id))
         {
-            if (!WeekRewards.Value.TryGetValue(activity.Id, out var rewards))
+            WheelchairManualGuideWeekRewardTable[] rewards = WeekRewardsList.Where(row => row.MainId == activity.Id).ToArray();
+            if (rewards.Length == 0)
                 continue;
             int subId = rewards.Length == 1 ? rewards[0].SubId : activity.ChapterType switch
             {
-                5 => BossGrades.Value.TryGetValue(
+                5 => BossGrades.TryGetValue(
                     session.player.SimulatedBattlefield.BossLevelType > 0
                         ? session.player.SimulatedBattlefield.BossLevelType
                         : session.player.SimulatedBattlefield.BossOldLevelType, out var grade) ? grade.GradeType : 0,
@@ -177,12 +173,15 @@ public static class WheelchairManualGuideManager
         int? sourceGroupId, IReadOnlyList<int> templateIds, IReadOnlyList<int> eventCauses, long beginTime)
     {
         Dictionary<int, int> counts = [];
-        if (sourceGroupId is > 0 && SourceTasks.Value.TryGetValue(sourceGroupId.Value, out var tasks))
+        if (sourceGroupId is > 0)
         {
+            List<TaskTable> allTasks = TableReaderV2.Parse<TaskTable>();
             MissionProgressState state = session.player.MissionProgress;
             long timestamp = now.ToUnixTimeSeconds();
-            foreach (TaskTable task in tasks)
+            foreach (TaskTable task in allTasks)
             {
+                if (task.SourceGroupId != sourceGroupId.Value)
+                    continue;
                 if (!state.ClaimedTaskIds.Contains(task.Id) && !session.stage.FinishedTasks.Contains(task.Id))
                     continue;
                 if (task.Type == 2 && state.DailyResetDay != TaskModule.CurrentDailyResetPeriod(timestamp)

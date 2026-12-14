@@ -27,7 +27,7 @@ namespace AscNet.SDKServer.Controllers
 
         public static void Register(WebApplication app)
         {
-            // CN form data is read asynchronously once with a bounded body cap; existing EN/TW handlers retain their contract.
+            // Bound raw form body bytes (including chunked URL-encoded requests) before ReadFormAsync.
             app.Use(async (ctx, next) =>
             {
                 if (ctx.Request.Path.StartsWithSegments("/sdkcom") && ctx.Request.HasFormContentType)
@@ -39,6 +39,24 @@ namespace AscNet.SDKServer.Controllers
                     }
                     try
                     {
+                        using MemoryStream bounded = new();
+                        byte[] chunk = new byte[4096];
+                        int total = 0;
+                        while (true)
+                        {
+                            int read = await ctx.Request.Body.ReadAsync(chunk, ctx.RequestAborted);
+                            if (read == 0)
+                                break;
+                            total += read;
+                            if (total > MaxSdkFormBodyBytes)
+                            {
+                                await Results.Json(new { code = -1, msg = "Payload too large", data = new { } }).ExecuteAsync(ctx);
+                                return;
+                            }
+                            bounded.Write(chunk, 0, read);
+                        }
+                        bounded.Position = 0;
+                        ctx.Request.Body = bounded;
                         await ctx.Request.ReadFormAsync(
                             new Microsoft.AspNetCore.Http.Features.FormOptions
                             {
