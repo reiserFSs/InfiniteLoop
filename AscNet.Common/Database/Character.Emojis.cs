@@ -27,13 +27,13 @@ public partial class Inventory
 
 public partial class Character
 {
-    private static readonly Lazy<Dictionary<int, EmojiTable>> EmojiCatalog = new(() =>
-        TableReaderV2.Parse<EmojiTable>().ToDictionary(row => row.Id));
+    private static IReadOnlyDictionary<int, EmojiTable> EmojiCatalog =>
+        TableReaderV2.GetOrBuildIndex<EmojiTable, int>("Id", row => row.Id);
 
     [BsonElement("chat_emojis")]
     public List<OwnedChatEmoji> ChatEmojis { get; set; } = [];
 
-    public static EmojiTable? GetChatEmojiConfig(int id) => EmojiCatalog.Value.GetValueOrDefault(id);
+    public static EmojiTable? GetChatEmojiConfig(int id) => EmojiCatalog.GetValueOrDefault(id);
 
     public bool CanUseChatEmoji(int id, long now)
     {
@@ -45,11 +45,21 @@ public partial class Character
     }
 
     public List<NotifyChatLoginData.NotifyChatLoginDataUnlockEmoji> GetUnlockedEmojis(long now) =>
-        EmojiCatalog.Value.Values.Where(row => CanUseChatEmoji(row.Id, now)).Select(row =>
-            new NotifyChatLoginData.NotifyChatLoginDataUnlockEmoji
+        EmojiCatalog.Values.Where(row => CanUseChatEmoji(row.Id, now)).Select(row =>
+        {
+            int endTime = 0;
+            if (Convert.ToInt32(row.IsFree) != 1 && row.TimeLimitType != 1)
+            {
+                long maxEnd = ChatEmojis.Where(emoji => emoji.Id == row.Id && emoji.EndTime > now)
+                    .Select(emoji => emoji.EndTime)
+                    .DefaultIfEmpty(0)
+                    .Max();
+                endTime = (int)Math.Clamp(maxEnd, 0, int.MaxValue);
+            }
+            return new NotifyChatLoginData.NotifyChatLoginDataUnlockEmoji
             {
                 Id = checked((uint)row.Id),
-                EndTime = Convert.ToInt32(row.IsFree) == 1 || row.TimeLimitType == 1 ? 0
-                    : checked((int)ChatEmojis.First(emoji => emoji.Id == row.Id).EndTime)
-            }).ToList();
+                EndTime = endTime
+            };
+        }).ToList();
 }

@@ -352,22 +352,33 @@ namespace AscNet.Common.Util
 
             private static RowParser<T> CreateParser()
             {
-                Type utf8Interface = typeof(ITableRowParserUtf8<>).MakeGenericType(typeof(T));
-                if (utf8Interface.IsAssignableFrom(typeof(T)))
+                Type[] interfaces = typeof(T).GetInterfaces();
+                for (int i = 0; i < interfaces.Length; i++)
                 {
-                    MethodInfo factory = typeof(TableReaderV2)
-                        .GetMethod(nameof(CreateGeneratedUtf8Parser), BindingFlags.Static | BindingFlags.NonPublic)!
-                        .MakeGenericMethod(typeof(T));
-                    return (RowParser<T>)factory.Invoke(null, null)!;
+                    Type iface = interfaces[i];
+                    if (iface.IsGenericType
+                        && iface.GetGenericTypeDefinition() == typeof(ITableRowParserUtf8<>)
+                        && iface.GetGenericArguments()[0] == typeof(T))
+                    {
+                        MethodInfo factory = typeof(TableReaderV2)
+                            .GetMethod(nameof(CreateGeneratedUtf8Parser), BindingFlags.Static | BindingFlags.NonPublic)!
+                            .MakeGenericMethod(typeof(T));
+                        return (RowParser<T>)factory.Invoke(null, null)!;
+                    }
                 }
 
-                Type targetInterface = typeof(ITableRowParser<>).MakeGenericType(typeof(T));
-                if (targetInterface.IsAssignableFrom(typeof(T)))
+                for (int i = 0; i < interfaces.Length; i++)
                 {
-                    MethodInfo factory = typeof(TableReaderV2)
-                        .GetMethod(nameof(CreateGeneratedParser), BindingFlags.Static | BindingFlags.NonPublic)!
-                        .MakeGenericMethod(typeof(T));
-                    return (RowParser<T>)factory.Invoke(null, null)!;
+                    Type iface = interfaces[i];
+                    if (iface.IsGenericType
+                        && iface.GetGenericTypeDefinition() == typeof(ITableRowParser<>)
+                        && iface.GetGenericArguments()[0] == typeof(T))
+                    {
+                        MethodInfo factory = typeof(TableReaderV2)
+                            .GetMethod(nameof(CreateGeneratedParser), BindingFlags.Static | BindingFlags.NonPublic)!
+                            .MakeGenericMethod(typeof(T));
+                        return (RowParser<T>)factory.Invoke(null, null)!;
+                    }
                 }
 
                 return RowParser<T>.Reflection.Instance;
@@ -843,8 +854,12 @@ namespace AscNet.Common.Util
                         throw new InvalidDataException("Table header line is missing.");
 
                     int[] colMap = BuildColumnMap(headerLine, generated.ResolveMember);
-                    while (reader.ReadLine() is { Length: > 0 } dataLine)
+                    while (reader.ReadLine() is { } dataLine)
+                    {
+                        if (dataLine.Length == 0)
+                            continue;
                         result.Add(generated.ParseRow(dataLine.AsSpan(), colMap, stringPool));
+                    }
                     return;
                 }
 
@@ -884,6 +899,8 @@ namespace AscNet.Common.Util
                 // Strip UTF-8 BOM if present.
                 if (data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
                     data = data[3..];
+                if (data.IsEmpty)
+                    throw new InvalidDataException("Table header line is missing.");
 
                 int headerEnd = data.IndexOf((byte)'\n');
                 ReadOnlySpan<byte> headerBytes = headerEnd >= 0 ? data[..headerEnd] : data;
@@ -973,8 +990,10 @@ namespace AscNet.Common.Util
                 .Select(group => (Property: group.Key, Columns: group.Select(column => column.Index).ToArray()))
                 .ToArray();
 
-            while (reader.ReadLine() is { Length: > 0 } dataLine)
+            while (reader.ReadLine() is { } dataLine)
             {
+                if (dataLine.Length == 0)
+                    continue;
                 string[] values = dataLine.Split('\t');
                 T obj = MapToObject<T>(properties, values, stringPool);
                 result.Add(obj);
@@ -1038,6 +1057,22 @@ namespace AscNet.Common.Util
                         string value = values[i];
                         prop.SetValue(obj, string.IsNullOrEmpty(value) ? string.Empty : stringPool.Intern(value.AsSpan()));
                     }
+                }
+                else if (prop.PropertyType == typeof(List<int>))
+                {
+                    prop.SetValue(obj, new List<int>(0));
+                }
+                else if (prop.PropertyType == typeof(List<double>))
+                {
+                    prop.SetValue(obj, new List<double>(0));
+                }
+                else if (prop.PropertyType == typeof(List<string>))
+                {
+                    prop.SetValue(obj, new List<string>(0));
+                }
+                else if (prop.PropertyType == typeof(string))
+                {
+                    prop.SetValue(obj, string.Empty);
                 }
             }
 

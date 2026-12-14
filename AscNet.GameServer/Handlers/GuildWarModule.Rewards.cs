@@ -221,6 +221,8 @@ internal static partial class GuildWarModule
         }).ToList()
     };
 
+    internal static bool IsRewardTask(int taskId) => RewardTasks.Value.ContainsKey(taskId);
+
     internal static bool TryGetTaskProgress(Session session, int taskId, out int progress, out bool claimed)
     {
         progress = 0; claimed = false;

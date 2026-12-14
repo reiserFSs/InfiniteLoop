@@ -28,6 +28,7 @@ namespace AscNet.GameServer.Commands
                     Level = (int)session.player.PlayerData.Level
                 };
                 session.SendPush(notifyPlayerLevel);
+                session.player.Save();
                 session.ExpSanityCheck();
                 MentorModule.OnPlayerLevelChanged(session);
             }
@@ -36,16 +37,22 @@ namespace AscNet.GameServer.Commands
                 if (session.player.PlayerData.Level > level)
                 {
                     session.player.PlayerData.Level = level;
+                    session.player.Save();
                     // Waiting for SendChatResponse, pls fix later
                     Task.Run(() =>
                     {
-                        // ReconnectPlayerLogout
-                        session.SendPush(new ForceLogoutNotify() { Code = 1030 });
-                        session.DisconnectProtocol();
+                        try
+                        {
+                            // ReconnectPlayerLogout
+                            session.SendPush(new ForceLogoutNotify() { Code = 1030 });
+                            session.DisconnectProtocol();
+                        }
+                        catch { }
                     });
                     return;
                 }
                 session.player.PlayerData.Level = level;
+                session.player.Save();
                 NotifyPlayerLevel notifyPlayerLevel = new()
                 {
                     Level = (int)session.player.PlayerData.Level

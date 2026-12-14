@@ -81,10 +81,22 @@ internal static partial class CharacterPower
         if (!anySkillResonance && !anyOverrun && !hasAssignments)
         {
             // Zero-dictionary fast path for the common case (no skill resonances, overruns, or Border Pact garrisons).
+            // Matches slow-path last-write-wins deduplication if SkillList contains duplicate skill IDs.
             List<CharacterSkill> skills = character.SkillList;
             for (int i = 0; i < skills.Count; i++)
             {
                 CharacterSkill skill = skills[i];
+                bool overwrittenLater = false;
+                for (int j = i + 1; j < skills.Count; j++)
+                {
+                    if (skills[j].Id == skill.Id)
+                    {
+                        overwrittenLater = true;
+                        break;
+                    }
+                }
+                if (overwrittenLater)
+                    continue;
                 if (PowerSkillEffects.TryGetValue(((int)skill.Id, skill.Level), out CharacterSkillLevelEffectTable? effect))
                     skillAbility += effect.Ability ?? 0;
             }

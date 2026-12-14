@@ -328,7 +328,11 @@ namespace AscNet.GameServer.Handlers
         public static void ChangeCommunicationRequestHandler(Session session, Packet.Request packet)
         {
             ChangeCommunicationRequest request = packet.Deserialize<ChangeCommunicationRequest>();
-            session.player.PlayerData.Communications.Add(request.Id);
+            if (!session.player.PlayerData.Communications.Contains(request.Id))
+            {
+                session.player.PlayerData.Communications.Add(request.Id);
+                session.player.Save();
+            }
 
             session.SendResponse(new ChangeCommunicationResponse(), packet.Id);
         }
@@ -346,8 +350,15 @@ namespace AscNet.GameServer.Handlers
         public static void ChangePlayerNameRequestHandler(Session session, Packet.Request packet)
         {
             ChangePlayerNameRequest request = packet.Deserialize<ChangePlayerNameRequest>();
-            session.player.PlayerData.Name = request.Name;
+            string name = (request.Name ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 32)
+            {
+                session.SendResponse(new ChangePlayerNameResponse() { Code = 20002003, NextCanChangeTime = session.player.PlayerData.ChangeNameTime }, packet.Id);
+                return;
+            }
+            session.player.PlayerData.Name = name;
             session.player.PlayerData.ChangeNameTime = DateTimeOffset.Now.ToUnixTimeSeconds();
+            session.player.Save();
 
             NotifyPlayerName notifyPlayerName = new() { Name = session.player.PlayerData.Name };
             session.SendPush(notifyPlayerName);
@@ -529,7 +540,7 @@ namespace AscNet.GameServer.Handlers
             GetPlayerInfoListResponse response = new();
             HashSet<uint> emittedPlayerIds = new();
 
-            foreach (uint id in request.Ids)
+            foreach (uint id in request.Ids ?? [])
             {
                 if (!emittedPlayerIds.Add(id))
                     continue;
@@ -637,9 +648,11 @@ namespace AscNet.GameServer.Handlers
         public static void UpdatePlayerDisplayCharIdRequestHandler(Session session, Packet.Request packet)
         {
             UpdatePlayerDisplayCharIdRequest request = packet.Deserialize<UpdatePlayerDisplayCharIdRequest>();
-            if (session.player.PlayerData.DisplayCharIdList.Contains(request.OldCharId))
+            int idx = session.player.PlayerData.DisplayCharIdList.IndexOf(request.OldCharId);
+            if (idx >= 0)
             {
-                session.player.PlayerData.DisplayCharIdList[session.player.PlayerData.DisplayCharIdList.IndexOf(request.OldCharId)] = request.NewCharId;
+                session.player.PlayerData.DisplayCharIdList[idx] = request.NewCharId;
+                session.player.Save();
             }
 
             session.SendResponse(new UpdatePlayerDisplayCharIdResponse() { DisplayCharIdList = session.player.PlayerData.DisplayCharIdList }, packet.Id);
@@ -649,7 +662,11 @@ namespace AscNet.GameServer.Handlers
         public static void AddPlayerDisplayCharIdRequestHandler(Session session, Packet.Request packet)
         {
             AddPlayerDisplayCharIdRequest request = packet.Deserialize<AddPlayerDisplayCharIdRequest>();
-            session.player.PlayerData.DisplayCharIdList.Add(request.CharId);
+            if (!session.player.PlayerData.DisplayCharIdList.Contains(request.CharId))
+            {
+                session.player.PlayerData.DisplayCharIdList.Add(request.CharId);
+                session.player.Save();
+            }
 
             session.SendResponse(new AddPlayerDisplayCharIdResponse() { DisplayCharIdList = session.player.PlayerData.DisplayCharIdList }, packet.Id);
         }
@@ -658,7 +675,8 @@ namespace AscNet.GameServer.Handlers
         public static void RemovePlayerDisplayCharIdRequestHandler(Session session, Packet.Request packet)
         {
             RemovePlayerDisplayCharIdRequest request = packet.Deserialize<RemovePlayerDisplayCharIdRequest>();
-            session.player.PlayerData.DisplayCharIdList.Remove(request.CharId);
+            if (session.player.PlayerData.DisplayCharIdList.Remove(request.CharId))
+                session.player.Save();
 
             session.SendResponse(new RemovePlayerDisplayCharIdResponse() { DisplayCharIdList = session.player.PlayerData.DisplayCharIdList }, packet.Id);
         }
@@ -669,6 +687,7 @@ namespace AscNet.GameServer.Handlers
             SetDisplayCharIdFirstRequest request = packet.Deserialize<SetDisplayCharIdFirstRequest>();
             session.player.PlayerData.DisplayCharIdList.Remove(request.CharId);
             session.player.PlayerData.DisplayCharIdList.Insert(0, request.CharId);
+            session.player.Save();
 
             session.SendResponse(new SetDisplayCharIdFirstResponse() { DisplayCharIdList = session.player.PlayerData.DisplayCharIdList }, packet.Id);
         }

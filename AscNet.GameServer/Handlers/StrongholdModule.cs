@@ -682,14 +682,15 @@ internal static class StrongholdModule
     {
         Reconcile(s);
         SetStrongholdElectricTeamRequest request = p.Deserialize<SetStrongholdElectricTeamRequest>();
-        if (request.CharacterIds.Count > Config("MaxElectricTeamMemberCount")
-            || request.CharacterIds.Distinct().Count() != request.CharacterIds.Count
-            || request.CharacterIds.Any(id => !Own(s, id)))
+        List<int> charIds = request.CharacterIds ?? [];
+        if (charIds.Count > Config("MaxElectricTeamMemberCount")
+            || charIds.Distinct().Count() != charIds.Count
+            || charIds.Any(id => !Own(s, id)))
         {
             s.SendResponse(new SetStrongholdElectricTeamResponse { Code = 20113014 }, p.Id);
             return;
         }
-        State(s).ElectricCharacterIds = request.CharacterIds.ToList();
+        State(s).ElectricCharacterIds = charIds.ToList();
         Save(s);
         s.SendResponse(new SetStrongholdElectricTeamResponse(), p.Id);
     }
@@ -725,16 +726,18 @@ internal static class StrongholdModule
     {
         Reconcile(s);
         SetStrongholdFightTeamRequest request = p.Deserialize<SetStrongholdFightTeamRequest>();
+        List<StrongholdTeamInfo> fightTeams = request.TeamInfos ?? [];
         StrongholdState state = State(s);
         bool valid = request.Id > 0
             && Next(state, request.Id) > 0
-            && request.TeamInfos.Count > 0
-            && request.TeamInfos.Count <= Config("MaxPreTeamCount")
-            && request.TeamInfos.Select(team => team.Id).Distinct().Count() == request.TeamInfos.Count
-            && request.TeamInfos.All(team => ValidMembers(s, team.CharacterInfos, requireMember: true));
+            && fightTeams.Count > 0
+            && fightTeams.Count <= Config("MaxPreTeamCount")
+            && fightTeams.All(team => team is not null)
+            && fightTeams.Select(team => team.Id).Distinct().Count() == fightTeams.Count
+            && fightTeams.All(team => ValidMembers(s, team.CharacterInfos ?? [], requireMember: true));
         if (valid)
         {
-            state.FightTeamInfos[request.Id] = request.TeamInfos;
+            state.FightTeamInfos[request.Id] = fightTeams;
             state.PendingGroupId = request.Id;
             state.PendingStageId = Next(state, request.Id);
             Save(s);
@@ -746,13 +749,15 @@ internal static class StrongholdModule
     {
         Reconcile(s);
         SetStrongholdTeamRequest request = p.Deserialize<SetStrongholdTeamRequest>();
-        bool valid = request.TeamInfos.Count > 0
-            && request.TeamInfos.Count <= Config("MaxPreTeamCount")
-            && request.TeamInfos.Select(team => team.Id).Distinct().Count() == request.TeamInfos.Count
-            && request.TeamInfos.All(team => ValidMembers(s, team.CharacterInfos, requireMember: false));
+        List<StrongholdTeamInfo> teams = request.TeamInfos ?? [];
+        bool valid = teams.Count > 0
+            && teams.Count <= Config("MaxPreTeamCount")
+            && teams.All(team => team is not null)
+            && teams.Select(team => team.Id).Distinct().Count() == teams.Count
+            && teams.All(team => ValidMembers(s, team.CharacterInfos ?? [], requireMember: false));
         if (valid)
         {
-            State(s).TeamInfos = request.TeamInfos.ToDictionary(team => team.Id);
+            State(s).TeamInfos = teams.ToDictionary(team => team.Id);
             Save(s);
         }
         s.SendResponse(new SetStrongholdTeamResponse { Code = valid ? 0 : 20113023 }, p.Id);
@@ -769,7 +774,7 @@ internal static class StrongholdModule
         Reconcile(s);
         GetStrongholdRewardRequest request = p.Deserialize<GetStrongholdRewardRequest>();
         StrongholdState state = State(s);
-        List<int> ids = request.Ids.Distinct().ToList();
+        List<int> ids = (request.Ids ?? []).Distinct().ToList();
         List<StrongholdRewardTable> rows = Rows<StrongholdRewardTable>()
             .Where(row => ids.Contains(row.Id)
                 && !state.RewardIds.Contains(row.Id)

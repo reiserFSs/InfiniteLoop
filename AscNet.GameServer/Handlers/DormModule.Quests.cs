@@ -157,7 +157,7 @@ internal partial class DormModule
         {
             foreach (QuestAcceptParam parameter in request.QuestAcceptParams)
             {
-                PlayerDormQuest board = state.TotalQuest.Single(quest => quest.Index == parameter.Index);
+                PlayerDormQuest board = state.TotalQuest.First(quest => quest.Index == parameter.Index && quest.ResetCount == state.ResetCount);
                 QuestTable quest = QuestRowsById()[board.QuestId];
                 state.QuestAccept.Add(new PlayerDormQuestAccept
                 {
@@ -434,7 +434,7 @@ internal partial class DormModule
     private static int ValidateAccept(Session session, QuestAcceptRequest request)
     {
         PlayerDormQuestState state = session.player.Dorm.Quest;
-        if (request.QuestAcceptParams.Count == 0 || request.QuestAcceptParams.Select(value => value.Index).Distinct().Count() != request.QuestAcceptParams.Count) return QuestIndexRepeat;
+        if (request.QuestAcceptParams is null || request.QuestAcceptParams.Count == 0 || request.QuestAcceptParams.Any(value => value is null) || request.QuestAcceptParams.Select(value => value.Index).Distinct().Count() != request.QuestAcceptParams.Count) return QuestIndexRepeat;
         if (state.QuestAccept.Count(accept => !accept.IsAward) + request.QuestAcceptParams.Count > (Terminal(state.TerminalLv)?.TeamCount ?? 0)) return QuestTerminalIdleCountNotEnough;
         HashSet<uint> owned = session.character.Characters.Select(character => character.Id).ToHashSet();
         HashSet<uint> busy = state.QuestAccept.Where(accept => !accept.IsAward).SelectMany(accept => accept.TeamCharacter).ToHashSet();
@@ -445,11 +445,12 @@ internal partial class DormModule
             if (board is null) return QuestNotExist;
             if (state.QuestAccept.Any(accept => accept.Index == parameter.Index && accept.ResetCount == state.ResetCount)) return QuestAlreadyAccept;
             if (!quests.TryGetValue(board.QuestId, out QuestTable? quest)) return QuestCfgNotExist;
-            if (parameter.TeamCharacter.Count != quest.MemberCount) return QuestTeamCharacterNotEnough;
-            if (parameter.TeamCharacter.Distinct().Count() != parameter.TeamCharacter.Count) return QuestTeamCharacterRepeat;
-            if (parameter.TeamCharacter.Any(id => !owned.Contains(id))) return QuestConditionNotFinish;
-            if (parameter.TeamCharacter.Any(busy.Contains)) return QuestCharacterIsInQuest;
-            foreach (uint id in parameter.TeamCharacter) busy.Add(id);
+            List<uint> team = parameter.TeamCharacter ?? [];
+            if (team.Count != quest.MemberCount) return QuestTeamCharacterNotEnough;
+            if (team.Distinct().Count() != team.Count) return QuestTeamCharacterRepeat;
+            if (team.Any(id => !owned.Contains(id))) return QuestConditionNotFinish;
+            if (team.Any(busy.Contains)) return QuestCharacterIsInQuest;
+            foreach (uint id in team) busy.Add(id);
         }
         return 0;
     }

@@ -1,10 +1,29 @@
-﻿using Config.Net;
+﻿using System.Runtime.CompilerServices;
+using Config.Net;
 using MongoDB.Bson.Serialization.Conventions;
 using MongoDB.Driver;
 using AscNet.Common.Database;
 
 namespace AscNet.Common
 {
+    internal static class BsonConventionBootstrap
+    {
+        // Register before any AscNet type can be serialized or mapped, even before Common.config/db is touched.
+#pragma warning disable CA2255
+        [ModuleInitializer]
+#pragma warning restore CA2255
+        internal static void RegisterConventions()
+        {
+            ConventionRegistry.Register("AscNetIgnoreExtraElements",
+                new ConventionPack
+                {
+                    new IgnoreExtraElementsConvention(true),
+                    new AscNetSparseBsonConvention()
+                },
+                type => type.Namespace?.StartsWith("AscNet", StringComparison.Ordinal) == true);
+        }
+    }
+
     public static class Common
     {
         public static readonly IConfig config;
@@ -14,16 +33,6 @@ namespace AscNet.Common
         static Common()
         {
             config = new ConfigurationBuilder<IConfig>().UseJsonFile("Configs/config.json").Build();
-
-            // One rule for every persisted AscNet class (Player, MissionProgressState, Character, ...): a renamed/removed field in an old save
-            // must not fail deserialization. Registered before any class map is built (first Common.db use).
-            ConventionRegistry.Register("AscNetIgnoreExtraElements",
-                new ConventionPack
-                {
-                    new IgnoreExtraElementsConvention(true),
-                    new AscNetSparseBsonConvention()
-                },
-                type => type.Namespace?.StartsWith("AscNet", StringComparison.Ordinal) == true);
             
             string? androidPasswordFile = Environment.GetEnvironmentVariable("ASCNET_ANDROID_MONGO_PASSWORD_FILE");
             mongoClient = new(

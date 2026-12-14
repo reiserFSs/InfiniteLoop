@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import http.client
 import json
 import contextlib
 import os
@@ -285,12 +286,20 @@ def normalise_local_sdk_url(value: str) -> str:
     return urllib.parse.urlunparse((parsed.scheme, netloc, "", "", "", ""))
 
 
-def wait_for_tcp(host: str, port: int, timeout: float, label: str) -> None:
+def wait_for_tcp(
+    host: str,
+    port: int,
+    timeout: float,
+    label: str,
+    process: subprocess.Popen[bytes] | None = None,
+) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if can_connect(host, port):
             print(f"{label} OK: {host}:{port}", flush=True)
             return
+        if process is not None and (code := process.poll()) is not None:
+            raise SystemExit(f"{label} exited with code {code} before becoming reachable on {host}:{port}.")
         time.sleep(0.25)
     raise SystemExit(f"{label} did not become reachable on {host}:{port} within {timeout:g}s.")
 
@@ -359,17 +368,28 @@ def popen(cmd: list[str], *, env: dict[str, str] | None = None) -> subprocess.Po
     return subprocess.Popen(cmd, cwd=ROOT, env=env)
 
 
-def smoke_check(sdk_url: str, timeout: float) -> None:
+def smoke_check(sdk_url: str, timeout: float, process: subprocess.Popen[bytes] | None = None) -> None:
+    deadline = time.monotonic() + timeout
     for label, path, required in CONFIG_SMOKE_TARGETS:
-        smoke_config_target(sdk_url, timeout, label, path, required)
+        remaining = max(0.5, deadline - time.monotonic())
+        smoke_config_target(sdk_url, remaining, label, path, required, process=process)
 
 
-def smoke_config_target(sdk_url: str, timeout: float, label: str, path: str, required: list[str]) -> None:
+def smoke_config_target(
+    sdk_url: str,
+    timeout: float,
+    label: str,
+    path: str,
+    required: list[str],
+    process: subprocess.Popen[bytes] | None = None,
+) -> None:
     url = sdk_url.rstrip("/") + path
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
 
     while time.monotonic() < deadline:
+        if process is not None and (code := process.poll()) is not None:
+            raise SystemExit(f"AscNet exited with code {code} before passing {label} config smoke.")
         try:
             with local_sdk_open(url, timeout=2.0) as response:
                 body = response.read().decode("utf-8", errors="replace")
@@ -378,7 +398,7 @@ def smoke_config_target(sdk_url: str, timeout: float, label: str, path: str, req
                 raise RuntimeError(f"{label} smoke response is missing: " + ", ".join(missing))
             print(f"Smoke OK [{label}]: {url}", flush=True)
             return
-        except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, RuntimeError) as exc:
             last_error = exc
             time.sleep(0.5)
 
@@ -427,7 +447,7 @@ def ensure_ascnet_account(sdk_url: str, username: str, password: str, timeout: f
             return account
 
         raise RuntimeError(str(register_payload.get("msg") or login_payload.get("msg") or "unknown account error"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
         raise SystemExit(
             f"Could not ensure AscNet account '{username}'. Start MongoDB with --with-mongo, "
             f"or pass --no-ensure-account for config-only testing. Details: {exc}"
@@ -439,7 +459,7 @@ def read_json_file(path: Path, fallback: object) -> object:
         return fallback
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return fallback
 
 
@@ -610,14 +630,21 @@ def gate_fallback_username(args: argparse.Namespace) -> str | None:
 def terminate(processes: Iterable[subprocess.Popen[bytes]]) -> None:
     alive = [process for process in processes if process.poll() is None]
     for process in reversed(alive):
-        process.terminate()
+        try:
+            process.terminate()
+        except OSError:
+            pass
     deadline = time.monotonic() + 5.0
     for process in reversed(alive):
         remaining = max(0.0, deadline - time.monotonic())
         try:
             process.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
-            process.kill()
+            try:
+                process.kill()
+                process.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 def main() -> int:
@@ -643,40 +670,39 @@ def main() -> int:
 
     def handle_signal(signum: int, _frame: object) -> None:
         print(f"Received signal {signum}; stopping children...", flush=True)
-        terminate(processes)
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
 
-    if args.with_mongo:
-        if can_connect(args.mongo_host, args.mongo_port):
-            print(f"MongoDB already reachable: {args.mongo_host}:{args.mongo_port}", flush=True)
-        else:
-            mongod = resolve_mongod(args.mongod)
-            dbpath = (ROOT / args.mongo_dbpath).resolve()
-            dbpath.mkdir(parents=True, exist_ok=True)
-            logpath = dbpath.parent / "mongod.log"
-            mongo = popen(local_mongod_command(mongod, str(dbpath), args.mongo_host, args.mongo_port, str(logpath)), env=env)
-            processes.append(mongo)
-            wait_for_tcp(args.mongo_host, args.mongo_port, 20.0, "MongoDB")
-    elif not can_connect(args.mongo_host, args.mongo_port):
-        print(f"MongoDB not reachable on {args.mongo_host}:{args.mongo_port}; config endpoints work, but login/player APIs will fail until MongoDB is running.", flush=True)
-
-    region, identity, source = resolve_region(Path(args.client_dir).expanduser(), args.client_region)
-    print(f"Client region {region} ({source}): KRSDK cache {krsdk_cache_dir(identity)}, profile {local_low_dir(identity)}", flush=True)
-    cache_dir_arg = krsdk_cache_dir(identity) if args.krsdk_cache_dir is None else args.krsdk_cache_dir
-    cache_dir = Path(cache_dir_arg).expanduser() if cache_dir_arg else None
-    if cache_dir and not args.no_repair_krsdk_cache and not args.seed_krsdk_cache:
-        repair_krsdk_login_cache(cache_dir)
-
     try:
+        if args.with_mongo:
+            if can_connect(args.mongo_host, args.mongo_port):
+                print(f"MongoDB already reachable: {args.mongo_host}:{args.mongo_port}", flush=True)
+            else:
+                mongod = resolve_mongod(args.mongod)
+                dbpath = (ROOT / args.mongo_dbpath).resolve()
+                dbpath.mkdir(parents=True, exist_ok=True)
+                logpath = dbpath.parent / "mongod.log"
+                mongo = popen(local_mongod_command(mongod, str(dbpath), args.mongo_host, args.mongo_port, str(logpath)), env=env)
+                processes.append(mongo)
+                wait_for_tcp(args.mongo_host, args.mongo_port, 20.0, "MongoDB", process=mongo)
+        elif not can_connect(args.mongo_host, args.mongo_port):
+            print(f"MongoDB not reachable on {args.mongo_host}:{args.mongo_port}; config endpoints work, but login/player APIs will fail until MongoDB is running.", flush=True)
+
+        region, identity, source = resolve_region(Path(args.client_dir).expanduser(), args.client_region)
+        print(f"Client region {region} ({source}): KRSDK cache {krsdk_cache_dir(identity)}, profile {local_low_dir(identity)}", flush=True)
+        cache_dir_arg = krsdk_cache_dir(identity) if args.krsdk_cache_dir is None else args.krsdk_cache_dir
+        cache_dir = Path(cache_dir_arg).expanduser() if cache_dir_arg else None
+        if cache_dir and not args.no_repair_krsdk_cache and not args.seed_krsdk_cache:
+            repair_krsdk_login_cache(cache_dir)
+
         build_ascnet(dotnet, env)
         ascnet = popen(ascnet_run_command(dotnet, args.sdk_url), env=env)
         processes.append(ascnet)
 
         if not args.no_smoke:
-            smoke_check(args.sdk_url, args.smoke_timeout)
+            smoke_check(args.sdk_url, args.smoke_timeout, process=ascnet)
 
         account = None
         if not args.no_ensure_account:
@@ -691,6 +717,7 @@ def main() -> int:
         if mitm:
             proxy = popen([mitm, "--listen-host", args.proxy_host, "--listen-port", str(args.proxy_port), "-s", "proxy.py"], env=child_env)
             processes.append(proxy)
+            wait_for_tcp(args.proxy_host, args.proxy_port, 15.0, "mitmproxy", process=proxy)
             print(f"Proxy env: http_proxy=http://{args.proxy_host}:{args.proxy_port}; ASCNET_PROXY_TARGET={child_env['ASCNET_PROXY_TARGET']}; flow log={args.proxy_log or '<disabled>'}", flush=True)
 
         if launch_cmd:

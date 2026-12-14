@@ -189,7 +189,7 @@ namespace AscNet.GameServer.Handlers
         public static void MailGetRewardRequestHandler(Session session, Packet.Request packet)
         {
             MailGetRewardRequest request = packet.Deserialize<MailGetRewardRequest>();
-            Claim(session, packet.Id, request.IdList, false);
+            Claim(session, packet.Id, request.IdList ?? [], false);
         }
 
         private static void Claim(Session session, int packetId, IReadOnlyList<string> ids, bool single)

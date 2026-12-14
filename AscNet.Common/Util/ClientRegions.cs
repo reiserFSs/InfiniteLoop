@@ -16,10 +16,32 @@ public static class ClientRegions
     public const string Default = "en";
     public static readonly string[] GateRegions = ["tw", "kr", "jp", "cn"];
     public static IEnumerable<string> AndroidGateRegions => GateRegions.Prepend(Default);
+    private const int MaxTrackedTokens = 16_384;
     private static readonly ConcurrentDictionary<string, (string Region, bool IsAndroid)> byPlayerToken = new();
+    private static readonly ConcurrentDictionary<string, long> byPlayerTokenTouched = new();
 
-    public static void Remember(string playerToken, string region, bool isAndroid = false) =>
+    public static void Remember(string playerToken, string region, bool isAndroid = false)
+    {
+        if (byPlayerToken.Count >= MaxTrackedTokens && !byPlayerToken.ContainsKey(playerToken))
+        {
+            long cutoff = Environment.TickCount64 - 30 * 60 * 1000L;
+            foreach (KeyValuePair<string, long> entry in byPlayerTokenTouched)
+            {
+                if (entry.Value < cutoff)
+                {
+                    byPlayerToken.TryRemove(entry.Key, out _);
+                    byPlayerTokenTouched.TryRemove(entry.Key, out _);
+                }
+            }
+            if (byPlayerToken.Count >= MaxTrackedTokens)
+            {
+                byPlayerToken.Clear();
+                byPlayerTokenTouched.Clear();
+            }
+        }
         byPlayerToken[playerToken] = (region, isAndroid);
+        byPlayerTokenTouched[playerToken] = Environment.TickCount64;
+    }
 
     public static string? Recall(string playerToken) => byPlayerToken.TryGetValue(playerToken, out var profile) ? profile.Region : null;
     public static bool IsAndroid(string playerToken) => byPlayerToken.TryGetValue(playerToken, out var profile) && profile.IsAndroid;

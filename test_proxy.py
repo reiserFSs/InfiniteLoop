@@ -298,6 +298,33 @@ class ProxyRoutingTests(unittest.TestCase):
         proxy.request(flow)
         self.assertEqual("sdkapi2.kurogame.com", flow.request.host)
 
+    def test_none_pretty_host_and_unwritable_log_do_not_crash(self):
+        flow = self.flow("/feedback", "example.com")
+        flow.request.pretty_host = None
+        with patch.dict(os.environ, {"ASCNET_PROXY_LOG": "/nonexistent-dir-ascnet/flows.log"}):
+            proxy.request(flow)
+        self.assertIsNone(flow.response)
+
+    def test_ipv6_proxy_target_brackets_origin_and_host_header(self):
+        flow = self.flow("/api/Login/Login-tw?token=abc", "gate.example")
+        with patch.dict(os.environ, {"ASCNET_PROXY_TARGET": "http://[::1]:8080"}):
+            self.assertEqual("http://[::1]:8080", proxy._ascnet_origin())
+            proxy.request(flow)
+        self.assertEqual("::1", flow.request.host)
+        self.assertEqual(8080, flow.request.port)
+        self.assertEqual("[::1]:8080", flow.request.headers["Host"])
+
+    def test_non_200_authoritative_config_response_is_not_rewritten(self):
+        flow = self.flow(
+            "/prod/client/config/Pxk4VQxGusWDqGN5/com.kurogame.punishing.grayraven.tw/4.7.0/standalone/config.tab",
+            "prod-twcdn-tx.kurogame.net",
+        )
+        original_body = b"ServerListStr\tstring\tTW#http://1.2.3.4:1/api/Login/Login\n"
+        flow.response = SimpleNamespace(status_code=503, content=original_body)
+        with patch.dict(os.environ, {"ASCNET_PROXY_TARGET": "http://127.0.0.1:8080"}):
+            proxy.response(flow)
+        self.assertEqual(original_body, flow.response.content)
+
 
 if __name__ == "__main__":
     unittest.main()

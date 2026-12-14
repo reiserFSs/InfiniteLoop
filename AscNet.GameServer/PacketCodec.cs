@@ -273,6 +273,8 @@ public static class PacketCodec
         public void EndFrame(int frameStart, bool encrypted)
         {
             int bodyLength = written - frameStart - sizeof(int);
+            if (bodyLength < 1 || bodyLength > MaxFrameLength)
+                throw new InvalidDataException($"Outbound frame length {bodyLength} exceeds maximum {MaxFrameLength}.");
             Span<byte> frameSpan = buffer!.AsSpan(frameStart, sizeof(int) + bodyLength);
             BinaryPrimitives.WriteInt32LittleEndian(frameSpan[..sizeof(int)], bodyLength);
             if (encrypted)
@@ -374,7 +376,8 @@ public static class PacketCodec
     {
         ValidateLength(body.Length);
         if (encrypted) Crypto.HaruCrypt.Decrypt(body.AsSpan());
-        return MessagePackSerializer.Deserialize<Packet>(body, options ?? Packet.InboundOptions);
+        return MessagePackSerializer.Deserialize<Packet>(body, options ?? Packet.InboundOptions)
+            ?? throw new InvalidDataException("Decoded packet is null.");
     }
 
     // Zero-copy slice decode: decrypts buffer[offset..offset+length] in place and deserializes without copying.
@@ -382,7 +385,8 @@ public static class PacketCodec
     {
         ValidateLength(length);
         if (encrypted) Crypto.HaruCrypt.Decrypt(buffer.AsSpan(offset, length));
-        return MessagePackSerializer.Deserialize<Packet>(new ReadOnlyMemory<byte>(buffer, offset, length), options ?? Packet.InboundOptions);
+        return MessagePackSerializer.Deserialize<Packet>(new ReadOnlyMemory<byte>(buffer, offset, length), options ?? Packet.InboundOptions)
+            ?? throw new InvalidDataException("Decoded packet is null.");
     }
 
     public static int ReadLength(ReadOnlySpan<byte> header)

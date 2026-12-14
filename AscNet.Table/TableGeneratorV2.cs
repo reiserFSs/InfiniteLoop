@@ -172,7 +172,10 @@ namespace AscNet.Table
                         sb.Append("public ").Append(clrType);
                         if (memberType.Nullable)
                             sb.Append('?');
-                        sb.Append(' ').Append(memberType.Name).Append(" { get; set; }\r\n\t");
+                        sb.Append(' ').Append(memberType.Name).Append(" { get; set; }");
+                        if (memberType.Type == InferredType.String)
+                            sb.Append(" = string.Empty;");
+                        sb.Append("\r\n\t");
                     }
                 }
 
@@ -305,7 +308,7 @@ namespace AscNet.Table
                     _ => "string"
                 };
                 sb.Append("            if (__l").Append(i).Append(" is not null) __row.").Append(m.Name).Append(" = __l").Append(i)
-                  .Append("; else if (__p").Append(i).Append(" > 0) __row.").Append(m.Name)
+                  .Append("; else __row.").Append(m.Name)
                   .Append(" = new global::System.Collections.Generic.List<").Append(elemType).Append(">(0);\r\n");
             }
 
@@ -417,7 +420,7 @@ namespace AscNet.Table
                     _ => "string"
                 };
                 sb.Append("            if (__l").Append(i).Append(" is not null) __row.").Append(m.Name).Append(" = __listPool.").Append(finishMethod).Append("(__l").Append(i)
-                  .Append("); else if (__p").Append(i).Append(" > 0) __row.").Append(m.Name)
+                  .Append("); else __row.").Append(m.Name)
                   .Append(" = new global::System.Collections.Generic.List<").Append(elemType).Append(">(0);\r\n");
             }
 

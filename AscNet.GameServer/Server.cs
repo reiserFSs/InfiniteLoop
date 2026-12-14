@@ -15,7 +15,7 @@ namespace AscNet.GameServer
 
         public static Logger log;
         public readonly ConcurrentDictionary<string, Session> Sessions = new();
-        private static Server? _instance;
+        private static readonly Lazy<Server> _instance = new(() => new Server(), LazyThreadSafetyMode.ExecutionAndPublication);
         private readonly TcpListener listener;
         private readonly object connectionGate = new();
         private readonly Dictionary<IPAddress, int> connectionsByIp = new();
@@ -25,13 +25,7 @@ namespace AscNet.GameServer
         private volatile bool isListening;
         private volatile bool isStopping;
 
-        public static Server Instance
-        {
-            get
-            {
-                return _instance ??= new Server();
-            }
-        }
+        public static Server Instance => _instance.Value;
 
         public bool IsListening => isListening;
 
@@ -41,7 +35,11 @@ namespace AscNet.GameServer
             LogLevel logLevel = LogLevel.DEBUG;
             LogLevel fileLogLevel = LogLevel.DEBUG;
             log = new(typeof(Server), logLevel, fileLogLevel);
-            AppDomain.CurrentDomain.ProcessExit += (_, _) => _instance?.Stop();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                if (_instance.IsValueCreated)
+                    _instance.Value.Stop();
+            };
         }
 
         public Server()
@@ -189,35 +187,50 @@ namespace AscNet.GameServer
                             continue;
                         }
 
-                        log.Warn($"{id} connected");
-                        Session session = new(id, tcpClient);
-                        session.MarkConnectionSlotAcquired();
-                        if (Sessions.TryAdd(id, session))
+                        if (isStopping)
                         {
-                            try
+                            ReleaseConnectionSlot(remoteAddress);
+                            tcpClient.Close();
+                            break;
+                        }
+
+                        log.Warn($"{id} connected");
+                        Session? session = null;
+                        try
+                        {
+                            session = new Session(id, tcpClient, remoteAddress);
+                            session.MarkConnectionSlotAcquired();
+                            if (!isStopping && Sessions.TryAdd(id, session))
                             {
                                 session.Start();
                             }
-                            catch
+                            else
                             {
-                                Sessions.TryRemove(id, out _);
                                 session.ReleaseConnectionSlotIfHeld();
                                 tcpClient.Close();
-                                throw;
                             }
                         }
-                        else
+                        catch (Exception sessionEx)
                         {
-                            session.ReleaseConnectionSlotIfHeld();
-                            tcpClient.Close();
+                            log.Warn($"Failed to initialize session {id}: {sessionEx.GetType().Name}");
+                            if (session is not null)
+                            {
+                                Sessions.TryRemove(KeyValuePair.Create(id, session));
+                                session.ReleaseConnectionSlotIfHeld();
+                            }
+                            else
+                            {
+                                ReleaseConnectionSlot(remoteAddress);
+                            }
+                            try { tcpClient.Close(); } catch { }
                         }
                     }
                 }
                 catch (Exception ex)
                 {
                     isListening = false;
-                    GuildDormRoomService.Stop();
-                    listener.Stop();
+                    try { GuildDormRoomService.Stop(); } catch { }
+                    try { listener.Stop(); } catch { }
                     if (isStopping) break;
                     log.Error("TCP listener error: " + ex.Message);
                     log.Info("Waiting 3 seconds before restarting...");

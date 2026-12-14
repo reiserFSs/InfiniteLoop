@@ -25,6 +25,16 @@ public static class GuildDormRoomWorld
         public sealed record Action(int Id, long EndsAt) : PresenceActivity;
     }
 
+    public static void Stop()
+    {
+        lock (Gate)
+        {
+            timer?.Dispose();
+            timer = null;
+            Rooms.Clear();
+        }
+    }
+
     private sealed class Presence
     {
         public required GuildDormConnection Connection;
@@ -90,15 +100,15 @@ public static class GuildDormRoomWorld
             Require(GuildDormRoomService.IsCurrent(connection), 20173010);
             if (!Rooms.TryGetValue(Key(connection), out RoomState? room) || room.Reloading)
             {
-                room = new() { Data = metadata };
-                Rooms[Key(connection)] = room;
+                RoomState initialized = new() { Data = metadata };
                 foreach (GuildDormDefaultFurnitureTable row in Rows<GuildDormDefaultFurnitureTable>().Where(row => row.ThemeId == theme.Id))
                 {
                     Require(Rows<GuildDormFurnitureTable>().Any(item => item.Id == row.FurnitureId), 20173006);
                     // Furniture is scene-authored: RoomBuild resolves PrefabName, not a server transform.
-                    room.Furniture.Add(row.Id, new() { Id = row.Id });
+                    initialized.Furniture.Add(row.Id, new() { Id = row.Id });
                 }
-                RefreshNpcs(room, theme, DateTimeOffset.UtcNow, false);
+                RefreshNpcs(initialized, theme, DateTimeOffset.UtcNow, false);
+                Rooms[Key(connection)] = room = initialized;
             }
             Require(room.Data.ThemeId == theme.Id, 20173020);
             if (room.Players.TryGetValue(connection.PlayerId, out Presence? old)) Release(room, old);

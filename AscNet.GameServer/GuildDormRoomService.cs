@@ -55,7 +55,11 @@ public static class GuildDormRoomService
             sockets = Sockets.ToArray();
         }
         foreach (var socket in sockets) socket.Close();
+        GuildDormRoomWorld.Stop();
     }
+
+    private const int MaxUnauthenticatedPerIp = 4;
+    internal const int PostEntryFrameLimit = 64 * 1024;
 
     private static async Task AcceptAsync(TcpListener server, CancellationToken stop)
     {
@@ -64,12 +68,22 @@ public static class GuildDormRoomService
             while (!stop.IsCancellationRequested)
             {
                 TcpClient client = await server.AcceptTcpClientAsync(stop);
+                IPAddress? remoteIp = null;
+                try { remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address; } catch { }
+                if (remoteIp is not null && remoteIp.IsIPv4MappedToIPv6) remoteIp = remoteIp.MapToIPv4();
+
                 GuildDormConnection connection;
                 lock (Gate)
                 {
                     if (stop.IsCancellationRequested) { client.Close(); return; }
                     if (Sockets.Count(socket => socket.PlayerId == 0) >= 64) { client.Close(); continue; }
-                    connection = new(client);
+                    if (remoteIp is not null && !IPAddress.IsLoopback(remoteIp)
+                        && Sockets.Count(socket => socket.PlayerId == 0 && Equals(socket.RemoteIp, remoteIp)) >= MaxUnauthenticatedPerIp)
+                    {
+                        client.Close();
+                        continue;
+                    }
+                    connection = new(client, remoteIp);
                     Sockets.Add(connection);
                 }
                 _ = connection.RunAsync();
@@ -248,9 +262,12 @@ public sealed class GuildDormConnection
     public Session Actor => Identity?.Actor ?? null!;
     public bool IsClosed => Volatile.Read(ref state) is DormConnectionState.Closed;
 
-    internal GuildDormConnection(TcpClient client)
+    internal IPAddress? RemoteIp { get; }
+
+    internal GuildDormConnection(TcpClient client, IPAddress? remoteIp = null)
     {
         this.client = client;
+        RemoteIp = remoteIp;
         client.NoDelay = true;
         writer = new PacketWriter(client, _ => Close(), encrypted: false);
     }
@@ -358,7 +375,7 @@ public sealed class GuildDormConnection
                 using CancellationTokenSource idle = new(TimeSpan.FromMilliseconds(timeout));
                 phase = awaitingEntry ? "reading entry frame" : "reading room frame";
                 Packet? packet = await PacketCodec.ReadAsync(stream, idle.Token,
-                    awaitingEntry ? GuildDormRoomService.HandshakeLimit : PacketCodec.MaxFrameLength,
+                    awaitingEntry ? GuildDormRoomService.HandshakeLimit : GuildDormRoomService.PostEntryFrameLimit,
                     awaitingEntry ? GuildDormRoomService.HandshakeOptions : Packet.InboundOptions, encrypted: false);
                 if (packet is null)
                 {
@@ -370,7 +387,8 @@ public sealed class GuildDormConnection
                     phase = "decoding entry request";
                     if (packet.Type != Packet.ContentType.Request)
                         throw new InvalidDataException("Expected guild dorm entry request packet.");
-                    Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, GuildDormRoomService.HandshakeOptions);
+                    Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, GuildDormRoomService.HandshakeOptions)
+                        ?? throw new InvalidDataException("Decoded guild dorm entry request is null.");
                     if (request.Name != nameof(GuildDormEnterRoomRequest))
                         throw new InvalidDataException("Expected guild dorm entry request name.");
                     phase = "validating entry";
@@ -391,20 +409,35 @@ public sealed class GuildDormConnection
                     continue;
                 }
                 phase = "processing room packet";
-                lock (GuildModule.MembershipLock)
-                lock (Session.GetPlayerOperationLock(PlayerId))
+                if (packet.Type == Packet.ContentType.Request)
                 {
-                    GuildDormRoomService.RequireCurrent(this);
-                    if (packet.Type == Packet.ContentType.Request)
+                    Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions)
+                        ?? throw new InvalidDataException("Decoded guild dorm request is null.");
+                    if (request.Name == nameof(GuildDormHeartbeatRequest))
                     {
-                        Packet.Request request = MessagePackSerializer.Deserialize<Packet.Request>(packet.Content, Packet.InboundOptions);
+                        GuildDormRoomService.RequireCurrent(this);
+                        Respond(new GuildDormHeartbeatResponse(), request.Id);
+                        continue;
+                    }
+                    if (request.Name == nameof(GuildDormKcpConfirmRequest))
+                    {
+                        GuildDormRoomService.RequireCurrent(this);
+                        Respond(new GuildDormKcpConfirmResponse { Code = 20173017 }, request.Id);
+                        continue;
+                    }
+                    if (request.Name == nameof(GuildDormExitRoomRequest))
+                    {
+                        Close();
+                        break;
+                    }
+                    lock (GuildModule.MembershipLock)
+                    lock (Session.GetPlayerOperationLock(PlayerId))
+                    {
+                        GuildDormRoomService.RequireCurrent(this);
                         try
                         {
                             switch (request.Name)
                             {
-                                case nameof(GuildDormHeartbeatRequest): Respond(new GuildDormHeartbeatResponse(), request.Id); break;
-                                case nameof(GuildDormKcpConfirmRequest): Respond(new GuildDormKcpConfirmResponse { Code = 20173017 }, request.Id); break;
-                                case nameof(GuildDormExitRoomRequest): Close(); break;
                                 case nameof(GuildDormEnterRoomRequest): throw new ServerCodeException("Room already entered", 20173011);
                                 case nameof(GuildDormChangeCharacterRequest):
                                 case nameof(GuildDormFurnitureInteractRequest):
@@ -419,13 +452,18 @@ public sealed class GuildDormConnection
                             Respond(request.Name[..^7] + "Response", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["Code"] = exception.Code }), request.Id);
                         }
                     }
-                    else if (packet.Type == Packet.ContentType.Push)
-                    {
-                        Packet.Push message = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content, Packet.InboundOptions);
-                        GuildDormRoomWorld.Message(this, message.Name, message.Content);
-                    }
-                    else throw new InvalidDataException("Invalid guild dorm packet type.");
                 }
+                else if (packet.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push message = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content, Packet.InboundOptions)
+                        ?? throw new InvalidDataException("Decoded guild dorm push is null.");
+                    lock (Session.GetPlayerOperationLock(PlayerId))
+                    {
+                        GuildDormRoomService.RequireCurrent(this);
+                        GuildDormRoomWorld.Message(this, message.Name ?? string.Empty, message.Content ?? []);
+                    }
+                }
+                else throw new InvalidDataException("Invalid guild dorm packet type.");
             }
         }
         catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException or OperationCanceledException or MessagePackSerializationException or InvalidDataException or ServerCodeException)
@@ -435,7 +473,7 @@ public sealed class GuildDormConnection
         catch (Exception exception) { Server.log.Error("Guild dorm connection failed.", exception); }
         finally
         {
-            await writer.CompleteAsync();
+            try { await writer.CompleteAsync(); } catch { }
             Close();
             GuildDormRoomService.Remove(this);
         }

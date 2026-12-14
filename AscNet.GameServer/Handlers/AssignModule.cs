@@ -107,8 +107,8 @@ internal static class AssignModule
     {
         AssignSetTeamRequest request = packet.Deserialize<AssignSetTeamRequest>();
         if (!Runtime.Value.ByGroup.TryGetValue(request.GroupId, out GroupData? group)) { SendTeam(session, packet, GroupMissing); return; }
-        if (request.TeamList.Count == 0) { SendTeam(session, packet, TeamListEmpty); return; }
-        if (request.TeamList.Count != group.Config.TeamInfoId.Count || request.CaptainPosList.Count != request.TeamList.Count || request.FirstFightPosList.Count != request.TeamList.Count) { SendTeam(session, packet, TeamCountMismatch); return; }
+        if (request.TeamList is null || request.TeamList.Count == 0) { SendTeam(session, packet, TeamListEmpty); return; }
+        if (request.CaptainPosList is null || request.FirstFightPosList is null || request.TeamList.Count != group.Config.TeamInfoId.Count || request.CaptainPosList.Count != request.TeamList.Count || request.FirstFightPosList.Count != request.TeamList.Count) { SendTeam(session, packet, TeamCountMismatch); return; }
 
         AssignState state = session.player.Assign ??= new();
         if (!IsUnlocked(state, group)) { SendTeam(session, packet, PreGroupUnfinished); return; }
@@ -117,8 +117,8 @@ internal static class AssignModule
         for (int index = 0; index < request.TeamList.Count; index++)
         {
             if (!Runtime.Value.Teams.TryGetValue(group.Config.TeamInfoId[index], out AssignTeamInfoTable? config)) { SendTeam(session, packet, GroupMissing); return; }
-            List<long> members = request.TeamList[index];
-            if (members.Count != config.NeedCharacter || members.Any(characterId => characterId <= 0) || members.Distinct().Count() != members.Count || members.Any(characterId => session.character.Characters.All(character => character.Id != characterId))) { SendTeam(session, packet, DuplicateMember); return; }
+            List<long>? members = request.TeamList[index];
+            if (members is null || members.Count != config.NeedCharacter || members.Any(characterId => characterId <= 0) || members.Distinct().Count() != members.Count || members.Any(characterId => session.character.Characters.All(character => character.Id != characterId))) { SendTeam(session, packet, DuplicateMember); return; }
             if (request.CaptainPosList[index] < 1 || request.FirstFightPosList[index] < 1 || request.CaptainPosList[index] > members.Count || request.FirstFightPosList[index] > members.Count) { SendTeam(session, packet, TeamCountMismatch); return; }
             if (progress.FinishStageIds.Contains(group.Config.StageId[index]) && (existing is null || existing.TeamInfoList.Count <= index || !existing.TeamInfoList[index].SequenceEqual(members) || existing.CaptainPosList.Count <= index || existing.CaptainPosList[index] != request.CaptainPosList[index] || existing.FirstFightPosList.Count <= index || existing.FirstFightPosList[index] != request.FirstFightPosList[index])) { SendTeam(session, packet, FinishedTeamImmutable); return; }
         }

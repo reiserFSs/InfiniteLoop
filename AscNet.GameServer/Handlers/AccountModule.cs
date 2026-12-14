@@ -254,8 +254,9 @@ namespace AscNet.GameServer.Handlers
                 ids.Add(timeId);
             return ids.Distinct().ToArray();
         });
+        private sealed record TimeLimitControlCacheEntry(long Second, bool Wheelchair, List<TimeLimitCtrlConfigList> Controls);
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<long, string> TimeLimitBoundStringCache = new();
-        private static (long Second, bool Wheelchair, List<TimeLimitCtrlConfigList> Controls)? CachedTimeLimitControls;
+        private static TimeLimitControlCacheEntry? CachedTimeLimitControls;
 
         private const long DefaultChatBoardId = 25000001;
         private const int ChangeAssistCharIdRejectedCode = 20002006;
@@ -696,11 +697,16 @@ namespace AscNet.GameServer.Handlers
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
             bool wheelchair = WheelchairManualModule.IsActive(now);
+            if (ActivityScheduleService.TestEntries.Count > 0)
+                return BuildTimeLimitControlConfigList(now, wheelchair);
+
             long sec = now.ToUnixTimeSeconds();
-            if (CachedTimeLimitControls is { } cached && cached.Second == sec && cached.Wheelchair == wheelchair)
+            TimeLimitControlCacheEntry? cached = Volatile.Read(ref CachedTimeLimitControls);
+            if (cached is not null && cached.Second == sec && cached.Wheelchair == wheelchair)
                 return cached.Controls;
+
             List<TimeLimitCtrlConfigList> built = BuildTimeLimitControlConfigList(now, wheelchair);
-            CachedTimeLimitControls = (sec, wheelchair, built);
+            Volatile.Write(ref CachedTimeLimitControls, new TimeLimitControlCacheEntry(sec, wheelchair, built));
             return built;
         }
 
@@ -1498,6 +1504,8 @@ namespace AscNet.GameServer.Handlers
         static void DoLogin(Session session, bool updateLoginAccounting)
         {
             bool requireCheckedSave = false;
+            try
+            {
             using (session.player.BeginDeferredSave())
             {
             // Recover the frozen outcome before login accounting can save the player's document.
@@ -1783,6 +1791,12 @@ namespace AscNet.GameServer.Handlers
                 session.player.SaveChecked();
             else
                 session.player.Save();
+            }
+            catch
+            {
+                try { session.player.FlushDeferredSave(); } catch { }
+                throw;
+            }
         }
 
         /// <summary>The home marquee: the free notice always, plus the hosted warning when the player is not on a loopback session.</summary>

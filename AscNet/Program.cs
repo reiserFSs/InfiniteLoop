@@ -15,6 +15,7 @@ namespace AscNet
     internal class Program
     {
         private static int shutdownStarted;
+        private static readonly ManualResetEventSlim shutdownCompleted = new(false);
         private static PosixSignalRegistration? sigTermRegistration;
         private static TcpListener? accountMaintenanceGuard;
 
@@ -153,8 +154,23 @@ namespace AscNet
         {
             if (Interlocked.Exchange(ref shutdownStarted, 1) == 0)
             {
-                LoggerFactory.Info("Shutting down...", memberName: "");
-                Server.Instance.Stop();
+                try
+                {
+                    LoggerFactory.Info("Shutting down...", memberName: "");
+                    Server.Instance.Stop();
+                    SDKServer.SDKServer.Stop();
+                    try { accountMaintenanceGuard?.Stop(); } catch { }
+                    try { sigTermRegistration?.Dispose(); } catch { }
+                }
+                finally
+                {
+                    shutdownCompleted.Set();
+                }
+            }
+            else
+            {
+                // Wait for the primary shutdown thread to finish flushing DB saves before exiting.
+                shutdownCompleted.Wait(TimeSpan.FromSeconds(10));
             }
 
             if (exitProcess)

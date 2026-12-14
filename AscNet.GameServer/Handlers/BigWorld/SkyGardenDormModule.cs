@@ -156,7 +156,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             }
             if (request.SaveLayoutId <= 0)
                 return 0;
-            if (request.SaveFurnitureInfos.Count == 0)
+            List<SgDormFurnitureInfo> saveInfos = request.SaveFurnitureInfos ?? [];
+            if (saveInfos.Count == 0)
                 return FurnitureInfoIsNull;
 
             Dictionary<int, int> owned = dorm.FurnitureList.ToDictionary(item => item.Id, item => item.CfgId);
@@ -164,8 +165,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
             HashSet<int> usedPhotos = [];
             int placedCount = 0;
             int photoTypeId = int.Parse(Config.Value["LocalPhotoFurnitureTypeId"][0]);
-            foreach (SgDormFurnitureInfo info in request.SaveFurnitureInfos)
+            foreach (SgDormFurnitureInfo info in saveInfos)
             {
+                if (info is null)
+                    return FurnitureInfoIsNull;
                 SgDormPlacedFurniture? container = info.Container;
                 if (container is null || container.Id <= 0)
                     return FurnitureInfoIsNull;
@@ -180,7 +183,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 Dictionary<int, int> capacity = containerCfg!.PutMajorType.Zip(containerCfg.PutCapacity)
                     .Where(pair => pair.First > 0).ToDictionary(pair => pair.First, pair => pair.Second);
                 Dictionary<int, int> put = [];
-                foreach (SgDormPlacedFurniture placed in info.PlacementFurniture)
+                foreach (SgDormPlacedFurniture placed in info.PlacementFurniture ?? [])
                 {
                     SgDormFurnitureTypeTable? type;
                     if (placed.Id <= 0)

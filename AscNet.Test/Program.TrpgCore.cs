@@ -256,10 +256,10 @@ internal partial class Program
         MethodInfo applyPunish = module.GetMethod("ApplyPunish", BindingFlags.NonPublic | BindingFlags.Static)!;
         TRPGExamineTable debuff = new() { Id = 1, PunishId = [20_001], PunishWeight = [100], ActionId = [1] };
         TRPGExamineTable lose = new() { Id = 2, PunishId = [30_001], PunishWeight = [100], ActionId = [1] };
-        AssertEqual(20_001, (int)applyPunish.Invoke(null, [h.Session, debuff])!, "debuff punishment id");
+        AssertEqual(20_001, ((ValueTuple<int, AscNet.GameServer.Handlers.TrpgExaminePhase>)applyPunish.Invoke(null, [h.Session, debuff])!).Item1, "debuff punishment id");
         AssertEqual(1, player.Trpg.Roles.Sum(r => r.Buffs.Count(x => x.Id == 3_001)), "debuff reaches one investigator");
         long money = Held(h, 61_001);
-        AssertEqual(30_001, (int)applyPunish.Invoke(null, [h.Session, lose])!, "lose-item punishment id");
+        AssertEqual(30_001, ((ValueTuple<int, AscNet.GameServer.Handlers.TrpgExaminePhase>)applyPunish.Invoke(null, [h.Session, lose])!).Item1, "lose-item punishment id");
         AssertEqual(money - 20, Held(h, 61_001), "lose-item takes 20");
         inventory.Items.Single(x => x.Id == 61_001).Count = 5;
         applyPunish.Invoke(null, [h.Session, lose]);

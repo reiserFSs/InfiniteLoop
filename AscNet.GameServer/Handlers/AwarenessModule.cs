@@ -109,15 +109,15 @@ internal static class AwarenessModule
     {
         AwarenessSetTeamRequest r = packet.Deserialize<AwarenessSetTeamRequest>();
         if (!Runtime.Value.ByChapter.TryGetValue(r.ChapterId, out AwarenessChapterTable? chapter)) { SendTeam(session, packet, ChapterMissing); return; }
-        if (r.TeamList.Count == 0) { SendTeam(session, packet, TeamListEmpty); return; }
-        if (r.TeamList.Count != chapter.TeamInfoId.Count || r.CaptainPosList.Count != r.TeamList.Count || r.FirstFightPosList.Count != r.TeamList.Count) { SendTeam(session, packet, TeamCountMismatch); return; }
+        if (r.TeamList is null || r.TeamList.Count == 0) { SendTeam(session, packet, TeamListEmpty); return; }
+        if (r.CaptainPosList is null || r.FirstFightPosList is null || r.TeamList.Count != chapter.TeamInfoId.Count || r.CaptainPosList.Count != r.TeamList.Count || r.FirstFightPosList.Count != r.TeamList.Count) { SendTeam(session, packet, TeamCountMismatch); return; }
         AwarenessState state = session.player.Awareness ??= new();
         AwarenessChallengeState challenge = Challenge(state, r.ChapterId);
         for (int i = 0; i < r.TeamList.Count; i++)
         {
             if (!Runtime.Value.Teams.TryGetValue(chapter.TeamInfoId[i], out AwarenessTeamInfoTable? config)) { SendTeam(session, packet, TeamMissing); return; }
-            List<long> team = r.TeamList[i];
-            if (team.Count != config.NeedCharacter || team.Any(x => x <= 0) || team.Distinct().Count() != team.Count || team.Any(x => session.character.Characters.All(c => c.Id != x))) { SendTeam(session, packet, DuplicateMember); return; }
+            List<long>? team = r.TeamList[i];
+            if (team is null || team.Count != config.NeedCharacter || team.Any(x => x <= 0) || team.Distinct().Count() != team.Count || team.Any(x => session.character.Characters.All(c => c.Id != x))) { SendTeam(session, packet, DuplicateMember); return; }
             if (r.CaptainPosList[i] < 1 || r.FirstFightPosList[i] < 1 || r.CaptainPosList[i] > team.Count || r.FirstFightPosList[i] > team.Count) { SendTeam(session, packet, TeamCountMismatch); return; }
             if (i < chapter.StageId.Count && challenge.FinishStageIds.Contains(chapter.StageId[i])) { SendTeam(session, packet, FinishedTeamImmutable); return; }
         }
@@ -162,9 +162,10 @@ internal static class AwarenessModule
         response = null!;
         AwarenessChapterTable? chapter = Runtime.Value.Chapters.FirstOrDefault(x => x.StageId.Contains((int)result.StageId));
         if (chapter is null) return false;
+        int clampedLeftTime = (int)Math.Clamp(result.LeftTime, 0, int.MaxValue);
         if (!result.IsWin || result.IsForceExit)
         {
-            response = new FightSettleResponse { Code = 0, Settle = new FightSettleResponse.FightSettleResponseSettle { IsWin = false, StageId = result.StageId, LeftTime = checked((int)result.LeftTime), NpcHpInfo = result.NpcHpInfo, RewardGoodsList = [], MultiRewardGoodsList = [], ChallengeCount = 0 } };
+            response = new FightSettleResponse { Code = 0, Settle = new FightSettleResponse.FightSettleResponseSettle { IsWin = false, StageId = result.StageId, LeftTime = clampedLeftTime, NpcHpInfo = result.NpcHpInfo, RewardGoodsList = [], MultiRewardGoodsList = [], ChallengeCount = 0 } };
             return true;
         }
         AwarenessState state = session.player.Awareness ??= new(); AwarenessChallengeState challenge = Challenge(state, chapter.Id);
@@ -175,7 +176,7 @@ internal static class AwarenessModule
         if (!challenge.FinishStageIds.Contains((int)result.StageId)) challenge.FinishStageIds.Add((int)result.StageId);
         if (chapter.StageId.All(challenge.FinishStageIds.Contains)) { challenge.Count++; challenge.FinishStageIds.Clear(); Chapter(state, chapter.Id); }
         session.player.Save();
-        response = new FightSettleResponse { Code = 0, Settle = new FightSettleResponse.FightSettleResponseSettle { IsWin = true, StageId = result.StageId, LeftTime = checked((int)result.LeftTime), NpcHpInfo = result.NpcHpInfo, RewardGoodsList = [], MultiRewardGoodsList = [], ChallengeCount = 0 } };
+        response = new FightSettleResponse { Code = 0, Settle = new FightSettleResponse.FightSettleResponseSettle { IsWin = true, StageId = result.StageId, LeftTime = clampedLeftTime, NpcHpInfo = result.NpcHpInfo, RewardGoodsList = [], MultiRewardGoodsList = [], ChallengeCount = 0 } };
         return true;
     }
 

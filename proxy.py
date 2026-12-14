@@ -58,8 +58,11 @@ def _log_flow(prefix, flow):
         return
     status = getattr(flow.response, "status_code", "-") if getattr(flow, "response", None) else "-"
     line = f"{prefix} {flow.request.method} {_diagnostic_url(flow.request.pretty_url)} -> {status}\n"
-    with open(path, "a", encoding="utf-8") as handle:
-        handle.write(line)
+    try:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line)
+    except OSError:
+        pass
 
 
 # Region CDN host prefixes. A new region (e.g. JP) is added here only.
@@ -101,12 +104,27 @@ def _is_upstream_notice_html_request(flow):
     )
 
 
+ASC_GATE_PATHS = {
+    "/api/Login/Login",
+    "/api/Login/Login-cn",
+    "/api/Login/Login-tw",
+    "/api/Login/Login-kr",
+    "/api/Login/Login-jp",
+    "/api/Login/Login-en-android",
+    "/api/Login/Login-cn-android",
+    "/api/Login/Login-tw-android",
+    "/api/Login/Login-kr-android",
+    "/api/Login/Login-jp-android",
+}
+
+
 def _is_ascnet_gate_request(flow):
-    return flow.request.path.split("?", 1)[0] in {"/api/Login/Login", CN_GATE_PATH}
+    return flow.request.path.split("?", 1)[0] in ASC_GATE_PATHS
 
 
 def _is_feedback_request(flow):
-    return "zspnslog." in flow.request.pretty_host and flow.request.path.split("?", 1)[0] == "/feedback"
+    host = flow.request.pretty_host
+    return bool(host) and "zspnslog." in host and flow.request.path.split("?", 1)[0] == "/feedback"
 
 def _is_wildcard_connect_request(flow):
     return flow.request.method == "CONNECT" and _is_local_wildcard_host(flow.request.pretty_host)
@@ -123,7 +141,8 @@ def _is_config_tab_request(flow, prefixes):
     host = flow.request.pretty_host
     path = flow.request.path.split("?", 1)[0]
     return (
-        host.startswith(prefixes)
+        bool(host)
+        and host.startswith(prefixes)
         and host.endswith((".kurogame.net", ".pgr-game.com"))
         and path.startswith("/prod/client/config/")
         and path.endswith("/standalone/config.tab")
@@ -152,11 +171,14 @@ def _is_cn_telemetry_request(flow):
     return flow.request.pretty_host in CN_SDK_HOSTS and flow.request.path.split("?", 1)[0] == "/ad-service/v1/sendEvent"
 
 
+def _format_host_header(host, port):
+    host_part = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return host_part if port in (80, 443) else f"{host_part}:{port}"
+
+
 def _ascnet_origin():
     scheme, host, port = _ascnet_target()
-    if port in (80, 443):
-        return f"{scheme}://{host}"
-    return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{_format_host_header(host, port)}"
 
 
 def _rewrite_login_url(value, target_origin, login_path=None):
@@ -245,7 +267,7 @@ def request(flow: http.HTTPFlow) -> None:
     flow.request.scheme = scheme
     flow.request.host = host
     flow.request.port = port
-    flow.request.headers["Host"] = host if port in (80, 443) else f"{host}:{port}"
+    flow.request.headers["Host"] = _format_host_header(host, port)
     flow.request.headers["X-Forwarded-Host"] = original_host
     flow.request.headers["X-Forwarded-Proto"] = original_scheme
 
@@ -257,6 +279,8 @@ def response(flow: http.HTTPFlow) -> None:
     # endpoint URLs to the local target so the client reaches local AscNet,
     # keeping all authoritative metadata (version, channel, CDNs, labels).
     if not _is_authoritative_config_request(flow) or flow.response is None:
+        return
+    if getattr(flow.response, "status_code", 200) != 200:
         return
 
     body = flow.response.content

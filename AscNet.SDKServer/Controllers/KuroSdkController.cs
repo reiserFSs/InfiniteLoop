@@ -23,13 +23,38 @@ namespace AscNet.SDKServer.Controllers
         private const string LocalAccessToken = "ascnet-local-access-token";
         private const int SteamLoginType = 23;
 
+        private const int MaxSdkFormBodyBytes = 16 * 1024;
+
         public static void Register(WebApplication app)
         {
-            // CN form data is read asynchronously once; existing EN/TW handlers retain their contract.
+            // CN form data is read asynchronously once with a bounded body cap; existing EN/TW handlers retain their contract.
             app.Use(async (ctx, next) =>
             {
                 if (ctx.Request.Path.StartsWithSegments("/sdkcom") && ctx.Request.HasFormContentType)
-                    await ctx.Request.ReadFormAsync(ctx.RequestAborted);
+                {
+                    if (ctx.Request.ContentLength is > MaxSdkFormBodyBytes)
+                    {
+                        await Results.Json(new { code = -1, msg = "Payload too large", data = new { } }).ExecuteAsync(ctx);
+                        return;
+                    }
+                    try
+                    {
+                        await ctx.Request.ReadFormAsync(
+                            new Microsoft.AspNetCore.Http.Features.FormOptions
+                            {
+                                ValueLengthLimit = MaxSdkFormBodyBytes,
+                                MultipartBodyLengthLimit = MaxSdkFormBodyBytes,
+                                KeyLengthLimit = 256,
+                                ValueCountLimit = 64
+                            },
+                            ctx.RequestAborted);
+                    }
+                    catch (InvalidDataException)
+                    {
+                        await Results.Json(new { code = -1, msg = "Payload too large", data = new { } }).ExecuteAsync(ctx);
+                        return;
+                    }
+                }
                 await next(ctx);
             });
             app.MapMethods("/sdkcom/v2/login/accLogin.lg", ["GET", "POST"], HandleAccountLogin);
@@ -280,30 +305,43 @@ namespace AscNet.SDKServer.Controllers
             _ => throw new UnreachableException()
         };
 
-        private static IResult HandleAccessToken(HttpContext ctx) => IsAndroidLocalSdk(ctx)
-            ? (ResolveTenant(ctx) == SdkTenant.Cn && Account.FromToken(RequestValue(ctx, "code") ?? "") is not null
-                ? HandleCnAccessToken(ctx) : HandleAndroidAccessToken(ctx)) : ResolveTenant(ctx) switch
+        private static IResult HandleAccessToken(HttpContext ctx)
         {
-            SdkTenant.Cn => HandleCnAccessToken(ctx),
-            SdkTenant.GlobalLocal => Results.Json(new
+            if (IsAndroidLocalSdk(ctx))
             {
-                code = 0,
-                msg = "success",
-                access_token = LocalAccessToken,
-                expires_in = 2592000,
-                data = new
+                if (!AndroidRequestWithinLimit(ctx) || !AccountController.TryAndroidSdkLogin(ctx))
+                    return InvalidCredentials();
+                return ResolveTenant(ctx) == SdkTenant.Cn && Account.FromToken(RequestValue(ctx, "code") ?? "") is not null
+                    ? HandleCnAccessToken(ctx)
+                    : HandleAndroidAccessToken(ctx);
+            }
+            return ResolveTenant(ctx) switch
+            {
+                SdkTenant.Cn => HandleCnAccessToken(ctx),
+                SdkTenant.GlobalLocal => Results.Json(new
                 {
+                    code = 0,
+                    msg = "success",
                     access_token = LocalAccessToken,
-                    expires_in = 2592000
-                }
-            }),
-            _ => throw new UnreachableException()
-        };
+                    expires_in = 2592000,
+                    data = new
+                    {
+                        access_token = LocalAccessToken,
+                        expires_in = 2592000
+                    }
+                }),
+                _ => throw new UnreachableException()
+            };
+        }
 
         private static IResult HandleCnAccessToken(HttpContext ctx)
         {
+            if (!AccountController.TryCheckSharedAuthRateLimit(ctx))
+                return Results.Json(new { code = -1, msg = "Too many requests", data = new { } }, statusCode: StatusCodes.Status429TooManyRequests);
             string? code = RequestValue(ctx, "code");
-            Account? account = string.IsNullOrEmpty(code) ? null : Account.FromToken(code);
+            if (string.IsNullOrEmpty(code) || code.Length > 256)
+                return InvalidCredentials();
+            Account? account = Account.FromToken(code);
             if (account is null)
                 return InvalidCredentials();
             // AscNet policy: local OAuth codes use the persisted, randomly generated account token.
@@ -630,9 +668,12 @@ namespace AscNet.SDKServer.Controllers
 
         private static IResult HandleCnAccountLogin(HttpContext ctx)
         {
+            if (!AccountController.TryCheckSharedAuthRateLimit(ctx))
+                return Results.Json(new { code = -1, msg = "Too many requests", data = new { } }, statusCode: StatusCodes.Status429TooManyRequests);
             string? username = RequestValue(ctx, "loginName");
             string? password = RequestValue(ctx, "password");
-            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(password))
+            if (string.IsNullOrWhiteSpace(username) || username.Length > 128 || username.Any(char.IsControl)
+                || string.IsNullOrEmpty(password) || password.Length > 256)
                 return InvalidCredentials();
             Account? account = Account.FromUsername(username, password);
             if (account is null)
@@ -655,14 +696,23 @@ namespace AscNet.SDKServer.Controllers
             return CnLoginResponse(ctx, account);
         }
 
-        private static IResult HandleAutoLogin(HttpContext ctx) => IsAndroidLocalSdk(ctx)
-            ? (ResolveTenant(ctx) == SdkTenant.Cn && CnAccountFromAutoToken(RequestValue(ctx, "autoToken", "token")) is not null
-                ? HandleCnAutoLogin(ctx) : HandleAndroidAutoLogin(ctx)) : ResolveTenant(ctx) switch
+        private static IResult HandleAutoLogin(HttpContext ctx)
         {
-            SdkTenant.GlobalLocal => HandleLogin(ctx),
-            SdkTenant.Cn => HandleCnAutoLogin(ctx),
-            _ => throw new UnreachableException()
-        };
+            if (IsAndroidLocalSdk(ctx))
+            {
+                if (!AndroidRequestWithinLimit(ctx) || !AccountController.TryAndroidSdkLogin(ctx))
+                    return InvalidCredentials();
+                return ResolveTenant(ctx) == SdkTenant.Cn && CnAccountFromAutoToken(RequestValue(ctx, "autoToken", "token")) is not null
+                    ? HandleCnAutoLogin(ctx)
+                    : HandleAndroidAutoLogin(ctx);
+            }
+            return ResolveTenant(ctx) switch
+            {
+                SdkTenant.GlobalLocal => HandleLogin(ctx),
+                SdkTenant.Cn => HandleCnAutoLogin(ctx),
+                _ => throw new UnreachableException()
+            };
+        }
 
         private static Account? CnAccountFromAutoToken(string? autoToken)
         {
@@ -678,7 +728,12 @@ namespace AscNet.SDKServer.Controllers
 
         private static IResult HandleCnAutoLogin(HttpContext ctx)
         {
-            Account? account = CnAccountFromAutoToken(RequestValue(ctx, "autoToken", "token"));
+            if (!AccountController.TryCheckSharedAuthRateLimit(ctx))
+                return Results.Json(new { code = -1, msg = "Too many requests", data = new { } }, statusCode: StatusCodes.Status429TooManyRequests);
+            string? token = RequestValue(ctx, "autoToken", "token");
+            if (string.IsNullOrEmpty(token) || token.Length > 512)
+                return InvalidCredentials();
+            Account? account = CnAccountFromAutoToken(token);
             if (account is null)
                 return InvalidCredentials();
             return CnLoginResponse(ctx, account);

@@ -447,15 +447,16 @@ internal static class PassportModule
             else if (request.ToLevel > levels.Last().Level) response.Code = 20137008;
             else
             {
-                PassportLevelTable dest = levels.First(row => row.Level == request.ToLevel);
-                if (!BuyWindowOpen(activity, DateTimeOffset.UtcNow)) response.Code = 20137014;
+                PassportLevelTable? dest = levels.FirstOrDefault(row => row.Level == request.ToLevel);
+                if (dest is null) response.Code = 20137008;
+                else if (!BuyWindowOpen(activity, DateTimeOffset.UtcNow)) response.Code = 20137014;
                 else
                 {
                     long totalCost = levels
                         .Where(row => row.Level > baseInfo.Level && row.Level <= request.ToLevel)
                         .Sum(row => (long)row.CostItemCount);
                     int costItemId = dest.CostItemId;
-                    if (costItemId <= 0 || totalCost <= 0 || !Inventory.IsValidClientItemId(costItemId))
+                    if (costItemId <= 0 || totalCost <= 0 || totalCost > int.MaxValue || !Inventory.IsValidClientItemId(costItemId))
                         response.Code = 20137012;
                     else if (!HasItems(session, costItemId, totalCost)) response.Code = 20012004;
                     else

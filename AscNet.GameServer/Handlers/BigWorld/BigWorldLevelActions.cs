@@ -203,11 +203,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static void OnTimer(Session session, State state, ActionList list, int token)
         {
-            lock (Session.GetPlayerOperationLock(session.player.PlayerData.Id))
+            AscNet.Common.Database.Player? currentPlayer = session.player;
+            if (currentPlayer is null || !session.IsAuthenticated)
+                return;
+            try
             {
-                if (list.Done || list.TimerToken != token || !States.TryGetValue(session, out State? current) || current != state)
-                    return;
-                Walk(session, state, list);
+                lock (Session.GetPlayerOperationLock(currentPlayer.PlayerData.Id))
+                {
+                    if (!session.IsAuthenticated || list.Done || list.TimerToken != token || !States.TryGetValue(session, out State? current) || current != state)
+                        return;
+                    Walk(session, state, list);
+                }
+            }
+            catch (Exception ex)
+            {
+                session.log.Warn($"BigWorldLevelActions timer failed: {ex.GetType().Name}");
             }
         }
 

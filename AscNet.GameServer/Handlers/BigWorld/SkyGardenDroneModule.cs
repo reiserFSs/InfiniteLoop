@@ -154,12 +154,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static int ValidateSettle(SgDroneGameStageTable stage, SgDroneGameStageSettleRequest request, List<int> finished)
         {
             List<int> targets = StarTargets(stage);
-            if (request.CostTime < 0 || request.Score < 0 || request.TargetProgress.Keys.Any(id => !targets.Contains(id))
-                || request.TargetProgress.Values.Any(value => value < 0))
+            Dictionary<int, int> targetProgress = request.TargetProgress ?? [];
+            if (request.CostTime < 0 || request.Score < 0 || targetProgress.Keys.Any(id => !targets.Contains(id))
+                || targetProgress.Values.Any(value => value < 0))
                 return InvalidSettleData;
             foreach (int id in targets)
             {
-                if (!request.TargetProgress.TryGetValue(id, out int progress) || !Targets.Value.TryGetValue(id, out SgDroneGameStarTargetTable? target))
+                if (!targetProgress.TryGetValue(id, out int progress) || !Targets.Value.TryGetValue(id, out SgDroneGameStarTargetTable? target))
                     continue;
                 int param = target.Params.FirstOrDefault();
                 bool done = target.Type switch

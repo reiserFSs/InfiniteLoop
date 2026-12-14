@@ -512,7 +512,7 @@ namespace AscNet.GameServer.Handlers
             lock (MentorLock)
             {
                 ReconcileStateLocked(session, pushNotifications: true);
-                foreach (long id in req.Ids.Distinct())
+                foreach (long id in (req.Ids ?? []).Distinct())
                 {
                     Player? target = LoadPlayer(id, session);
                     if (target is not null)

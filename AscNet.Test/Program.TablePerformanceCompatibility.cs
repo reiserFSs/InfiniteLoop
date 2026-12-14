@@ -18,12 +18,10 @@ internal partial class Program
         Type dorm = RequiredAscNetGameServerType("AscNet.GameServer.Handlers.DormModule");
         var satisfied = dorm.GetMethod("ConditionsSatisfied", BindingFlags.Static | BindingFlags.NonPublic)!
             .CreateDelegate<Func<Session, IEnumerable<int>, QuestTable?, IEnumerable<uint>, bool>>();
-        var cache = (ConcurrentDictionary<Type, object>)typeof(TableReaderV2)
-            .GetField("cache", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         string originalDirectory = Directory.GetCurrentDirectory();
         string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"ascnet-dorm-index-{Guid.NewGuid():N}");
         string conditionPath = Path.Combine(temporaryDirectory, ConditionTable.File);
-        cache.TryRemove(typeof(ConditionTable), out object? originalConditions);
+        TableReaderV2.ClearCache();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(conditionPath)!);
@@ -61,10 +59,8 @@ internal partial class Program
         }
         finally
         {
-            cache.TryRemove(typeof(ConditionTable), out _);
-            if (originalConditions is not null)
-                cache[typeof(ConditionTable)] = originalConditions;
             Directory.SetCurrentDirectory(originalDirectory);
+            TableReaderV2.ClearCache();
             Directory.Delete(temporaryDirectory, recursive: true);
         }
     }
@@ -72,9 +68,8 @@ internal partial class Program
     private static void ValidateTableNumericAndArraySchema()
     {
         CultureInfo originalCulture = CultureInfo.CurrentCulture;
-        var cache = (ConcurrentDictionary<Type, object>)typeof(TableReaderV2)
-            .GetField("cache", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         TableSchemaProbe.File = Path.GetTempFileName();
+        TableReaderV2.ClearCache();
         try
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
@@ -108,7 +103,7 @@ internal partial class Program
         finally
         {
             CultureInfo.CurrentCulture = originalCulture;
-            cache.TryRemove(typeof(TableSchemaProbe), out _);
+            TableReaderV2.ClearCache();
             System.IO.File.Delete(TableSchemaProbe.File);
         }
     }

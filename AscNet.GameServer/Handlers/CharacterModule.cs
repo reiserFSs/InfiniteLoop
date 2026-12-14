@@ -1260,10 +1260,11 @@ namespace AscNet.GameServer.Handlers
         public static void CharacterResetNewFlagRequestHandler(Session session, Packet.Request packet)
         {
             CharacterResetNewFlagRequest request = packet.Deserialize<CharacterResetNewFlagRequest>();
+            List<int> resetIds = request.CharacterIds ?? [];
             NotifyCharacterDataList notifyCharacterData = new();
             foreach (CharacterData character in session.character.Characters)
             {
-                if (character.Id > (uint)int.MaxValue || character.NewFlag == 0 || !request.CharacterIds.Contains((int)character.Id))
+                if (character.Id > (uint)int.MaxValue || character.NewFlag == 0 || !resetIds.Contains((int)character.Id))
                     continue;
 
                 character.NewFlag = 0;

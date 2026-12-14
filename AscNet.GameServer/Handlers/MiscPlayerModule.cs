@@ -219,12 +219,13 @@ namespace AscNet.GameServer.Handlers
                 return AutoFightNotEnoughActionPoint;
 
             // Duration per run is the stage's last recorded clear time (dialog: RecordTime * times).
+            long duration = Math.Max(0L, (long)datum.LastRecordTime) * request.Times;
             record = new AutoFightRecordState
             {
                 StageId = request.StageId,
                 CardIds = datum.LastCardIds.ToList(),
                 Times = request.Times,
-                CompleteTime = now + datum.LastRecordTime * request.Times
+                CompleteTime = now + duration
             };
             NotifyItemDataList items = new();
             if (cost > 0)
@@ -272,8 +273,8 @@ namespace AscNet.GameServer.Handlers
             for (int i = 0; i < record.Times; i++) all.AddRange(goods);
 
             // XFubenAgency:GetTeamExp/GetCardExp fall back to Finish* when the base column is 0 for a passed stage.
-            int teamExp = checked((stage.TeamExp is > 0 ? stage.TeamExp.Value : stage.FinishTeamExp ?? 0) * record.Times);
-            int cardExp = checked((stage.CardExp is > 0 ? stage.CardExp.Value : stage.FinishCardExp ?? 0) * record.Times);
+            int teamExp = (int)Math.Clamp((long)(stage.TeamExp is > 0 ? stage.TeamExp.Value : stage.FinishTeamExp ?? 0) * record.Times, 0, int.MaxValue);
+            int cardExp = (int)Math.Clamp((long)(stage.CardExp is > 0 ? stage.CardExp.Value : stage.FinishCardExp ?? 0) * record.Times, 0, int.MaxValue);
             // XAutoFightManager: robot stages report CharacterExp 0 (no owned character fights).
             bool robotStage = stage.RobotId?.Any(x => x > 0) == true;
             if (robotStage) cardExp = 0;

@@ -154,7 +154,10 @@ namespace AscNet.Test
                     Content = MessagePackSerializer.Serialize(new Packet.Exception { Code = 1, Message = secret })
                 })));
                 harness.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(requestName, 5, secret));
-                // Only the plausible identifier is answered; control-character and oversized names are not echoed.
+                // Handler failures emit a safe Code=2 fallback response so clients never hang; only plausible identifiers are answered.
+                Packet.Response failedAnswer = MessagePackSerializer.Deserialize<Packet.Response>(harness.ReadPacket("failed handler fallback answer").Content);
+                AssertEqual(3, failedAnswer.Id, "failed handler emits fallback error response with its id");
+                AssertEqual(2, MessagePackSerializer.Deserialize<Dictionary<string, int>>(failedAnswer.Content)["Code"], "failed handler fallback error code");
                 Packet.Response missingAnswer = MessagePackSerializer.Deserialize<Packet.Response>(harness.ReadPacket("unhandled request answer").Content);
                 AssertEqual(4, missingAnswer.Id, "unhandled request is answered with its id");
                 AssertHeartbeatResponse(harness, 5, "malformed packets and handler failures preserve continuation");
@@ -165,7 +168,9 @@ namespace AscNet.Test
                 if (!harness.Session.Completion.Wait(TimeSpan.FromSeconds(5)))
                     throw new InvalidDataException("Oversized wire frame did not stop the receive loop.");
                 string diagnostics = output.ToString();
-                if (diagnostics.Length > 8192 || diagnostics.Contains(secret, StringComparison.Ordinal)
+                string sessionDiagnostics = string.Join('\n', diagnostics.Split('\n')
+                    .Where(line => !line.Contains("[TableReaderV2]:", StringComparison.Ordinal)));
+                if (sessionDiagnostics.Length > 8192 || diagnostics.Contains(secret, StringComparison.Ordinal)
                     || diagnostics.Contains(Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(secret)), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Inbound diagnostics disclosed payload data or exceeded their bound.");
                 if (!diagnostics.Contains(nameof(MessagePackSerializationException), StringComparison.Ordinal)

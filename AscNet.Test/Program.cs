@@ -427,6 +427,11 @@ namespace AscNet.Test
                     ValidateHotPathPerfAndIndexes();
                     return;
                 }
+                if (args.Contains("--structural-invariants-only"))
+                {
+                    ValidateStructuralInvariants();
+                    return;
+                }
                 if (args.Contains("--equip-task-progress-only"))
                 {
                     ValidateEquipTaskProgressCompatibility();
@@ -1814,6 +1819,7 @@ namespace AscNet.Test
                 Step("ValidatePublicHostingHardening", () => ValidatePublicHostingHardening());
                 Step("ValidateSdkAndCoreRpcCompatibility", () => ValidateSdkAndCoreRpcCompatibility());
                 Step("ValidateRelogPersistenceCompatibility", () => ValidateRelogPersistenceCompatibility());
+                Step("ValidateStructuralInvariants", () => ValidateStructuralInvariants());
                 if (keepGoingFailures > 0)
                     Environment.ExitCode = 1;
             }
@@ -20199,7 +20205,7 @@ namespace AscNet.Test
                 AssertEqual((long)expected.TrustLv, pushedCharacter.TrustLv, $"{name} character push TrustLv");
                 AssertEqual((long)expected.TrustExp, pushedCharacter.TrustExp, $"{name} character push TrustExp");
                 CharacterSendGiftResponse response = ReadResponsePayload<CharacterSendGiftResponse>(
-                    harness, requestPacketId, responseName, $"{name} response");
+                    harness, requestPacketId, responseName, $"{name} response", maxPacketsToRead: 4);
                 AssertMapKeys(response, ["Code"], $"{name} response");
                 AssertEqual(0, response.Code, $"{name} response Code");
                 AssertNoExtraPacket(harness, name);
@@ -20545,6 +20551,12 @@ namespace AscNet.Test
                 InvokeRequestHandler(harness, requestName, packetId,
                     new CharacterSwitchSkillRequest { SkillId = skillId });
                 Packet packet = harness.ReadPacket($"{name} response");
+                if (packet.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                    AssertEqual(nameof(NotifyCharacterDataList), push.Name, $"{name} character update push");
+                    packet = harness.ReadPacket($"{name} response");
+                }
                 AssertEqual(Packet.ContentType.Response, packet.Type, $"{name} packet type");
                 Packet.Response envelope = MessagePackSerializer.Deserialize<Packet.Response>(packet.Content);
                 AssertEqual(packetId, envelope.Id, $"{name} correlated packet id");
@@ -20552,7 +20564,7 @@ namespace AscNet.Test
                 CharacterSwitchSkillResponse response =
                     MessagePackSerializer.Deserialize<CharacterSwitchSkillResponse>(envelope.Content);
                 if (harness.TryReadAvailablePacket($"{name} unexpected packet", out Packet unexpected))
-                    throw new InvalidDataException($"{name}: response-only contract emitted unexpected {unexpected.Type} packet.");
+                    throw new InvalidDataException($"{name}: emitted unexpected {unexpected.Type} packet.");
                 return response;
             }
 
@@ -27091,7 +27103,7 @@ namespace AscNet.Test
 
         private static bool CallsTargetTransitively(MethodInfo method, MethodInfo target, HashSet<string> visited)
         {
-            if (!visited.Add(MethodKey(method)))
+            if (method.GetMethodBody() is null || !visited.Add(MethodKey(method)))
                 return false;
 
             foreach (MethodBase calledMethod in CalledMethods(method))

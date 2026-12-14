@@ -10,34 +10,55 @@ public sealed partial class Guild
 {
     public static IMongoCollection<Guild> collection = Common.db.GetCollection<Guild>("guilds");
     private static readonly IMongoCollection<BsonDocument> counters = Common.db.GetCollection<BsonDocument>("guild_counters");
-    private static readonly Lazy<bool> indexes = new(() =>
+    private static readonly object indexGate = new();
+    private static volatile bool indexesEnsured;
+
+    public static void EnsureIndexes()
     {
-        // Legacy inactive documents with members are paid-creation reservations, not disposable guilds.
-        collection.UpdateMany(new BsonDocument
+        if (indexesEnsured)
+            return;
+
+        lock (indexGate)
         {
-            { "active", false }, { "creation_reserved", new BsonDocument("$exists", false) },
-            { "member_ids.0", new BsonDocument("$exists", true) }
-        }, Builders<Guild>.Update.Set(guild => guild.CreationReserved, true).Inc(guild => guild.Version, 1));
-        var reserved = Builders<Guild>.Filter.Eq(guild => guild.Active, true) |
-            Builders<Guild>.Filter.Eq(guild => guild.CreationReserved, true);
-        collection.Indexes.CreateMany(
-        [
-            new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.Name),
-                new CreateIndexOptions<Guild> { Name = "guild_reserved_name", Unique = true,
-                    PartialFilterExpression = reserved & Builders<Guild>.Filter.Gt(guild => guild.Name, "") }),
-            new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.MemberIds),
-                new CreateIndexOptions<Guild> { Name = "guild_reserved_members", Unique = true,
-                    PartialFilterExpression = reserved & Builders<Guild>.Filter.Exists("member_ids.0") }),
-            new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending("pending_operation.Players.Uid"),
-                new CreateIndexOptions { Name = "guild_pending_players" }),
-            new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.PendingMembershipChanges),
-                new CreateIndexOptions { Name = "guild_pending_membership_changes" })
-        ]);
-        foreach (BsonDocument index in collection.Indexes.List().ToList())
-            if (index["name"].AsString is "guild_name" or "guild_members")
-                collection.Indexes.DropOne(index["name"].AsString);
-        return true;
-    });
+            if (indexesEnsured)
+                return;
+
+            // Legacy inactive documents with members are paid-creation reservations, not disposable guilds.
+            collection.UpdateMany(new BsonDocument
+            {
+                { "active", false }, { "creation_reserved", new BsonDocument("$exists", false) },
+                { "member_ids.0", new BsonDocument("$exists", true) }
+            }, Builders<Guild>.Update.Set(guild => guild.CreationReserved, true).Inc(guild => guild.Version, 1));
+            var reserved = Builders<Guild>.Filter.Eq(guild => guild.Active, true) |
+                Builders<Guild>.Filter.Eq(guild => guild.CreationReserved, true);
+            collection.Indexes.CreateMany(
+            [
+                new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.Name),
+                    new CreateIndexOptions<Guild> { Name = "guild_reserved_name", Unique = true,
+                        PartialFilterExpression = reserved & Builders<Guild>.Filter.Gt(guild => guild.Name, "") }),
+                new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.MemberIds),
+                    new CreateIndexOptions<Guild> { Name = "guild_reserved_members", Unique = true,
+                        PartialFilterExpression = reserved & Builders<Guild>.Filter.Exists("member_ids.0") }),
+                new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending("pending_operation.ActorId"),
+                    new CreateIndexOptions { Name = "guild_pending_actor", Sparse = true }),
+                new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending("pending_operation.Players.Uid"),
+                    new CreateIndexOptions { Name = "guild_pending_players" }),
+                new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.PendingMembershipChanges),
+                    new CreateIndexOptions { Name = "guild_pending_membership_changes" }),
+                new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.LeaderId),
+                    new CreateIndexOptions<Guild>
+                    {
+                        Name = "guild_pending_founder_leader",
+                        PartialFilterExpression = Builders<Guild>.Filter.Eq(guild => guild.Active, false)
+                            & Builders<Guild>.Filter.Eq(guild => guild.CreationReserved, true)
+                    })
+            ]);
+            foreach (BsonDocument index in collection.Indexes.List().ToList())
+                if (index["name"].AsString is "guild_name" or "guild_members")
+                    collection.Indexes.DropOne(index["name"].AsString);
+            indexesEnsured = true;
+        }
+    }
 
     [BsonId]
     [BsonRepresentation(BsonType.Int64)]
@@ -125,7 +146,7 @@ public sealed partial class Guild
 
     public void SaveChecked()
     {
-        _ = indexes.Value;
+        EnsureIndexes();
         Normalize();
         long previous = Version;
         var filter = Builders<Guild>.Filter;
@@ -153,7 +174,7 @@ public sealed partial class Guild
 
     public static Guild? FindPendingByFounder(long id)
     {
-        _ = indexes.Value;
+        EnsureIndexes();
         return Normalized(collection.Find(guild => !guild.Active && guild.CreationReserved && guild.LeaderId == id).FirstOrDefault());
     }
 
@@ -166,7 +187,7 @@ public sealed partial class Guild
 
     public static List<Guild> FindPendingForLogin(long uid)
     {
-        _ = indexes.Value;
+        EnsureIndexes();
         var f = Builders<Guild>.Filter;
         var pendingOp = f.Ne(guild => guild.PendingOperation, null) &
             (f.Eq("pending_operation.ActorId", uid) | f.Eq("pending_operation.Players.Uid", uid));
@@ -187,7 +208,7 @@ public sealed partial class Guild
         ArgumentNullException.ThrowIfNull(requested);
         ArgumentException.ThrowIfNullOrWhiteSpace(requested.Name);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requested.LeaderId);
-        _ = indexes.Value;
+        EnsureIndexes();
         Guild? existing = collection.Find(guild => (guild.Active || guild.CreationReserved) && guild.MemberIds.Contains(requested.LeaderId)).FirstOrDefault();
         if (existing is not null)
             return existing;
@@ -284,12 +305,12 @@ public sealed partial class Guild
             new FindOneAndUpdateOptions<BsonDocument> { ReturnDocument = ReturnDocument.After });
         if (counter is null)
             throw new InvalidOperationException("The eight-digit guild ID range is exhausted.");
-        return checked((uint)counter["sequence"].AsInt64);
+        return checked((uint)counter["sequence"].ToInt64());
     }
 
     public static Guild? Activate(uint id, long founderId)
     {
-        _ = indexes.Value;
+        EnsureIndexes();
         return collection.FindOneAndUpdate(
             Builders<Guild>.Filter.Where(guild => guild.Id == id && guild.LeaderId == founderId && guild.MemberIds.Contains(founderId)
                 && (guild.Active || guild.CreationReserved) && guild.PendingOperation == null && guild.CreationQuotaPeriod != null),
@@ -302,7 +323,7 @@ public sealed partial class Guild
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(playerId);
         if (capacity <= 0)
             return null;
-        _ = indexes.Value;
+        EnsureIndexes();
         Guild? guild = FindById(id);
         if (guild is not { Active: true, PendingOperation: null }) return null;
         // Existing membership is a successful retry even if the guild has since filled up.
@@ -342,7 +363,7 @@ public sealed partial class Guild
         ArgumentOutOfRangeException.ThrowIfNegative(now);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeoutSecs);
-        _ = indexes.Value;
+        EnsureIndexes();
         long cutoff = checked(now - timeoutSecs);
         var liveApplications = new BsonDocument("$filter", new BsonDocument
         {
@@ -384,7 +405,7 @@ public sealed partial class Guild
 
     public static Guild? RemoveApplication(uint id, long playerId)
     {
-        _ = indexes.Value;
+        EnsureIndexes();
         return collection.FindOneAndUpdate(Builders<Guild>.Filter.Where(guild => guild.Id == id && guild.Active && guild.PendingOperation == null),
             Builders<Guild>.Update.PullFilter(guild => guild.Applications, application => application.PlayerId == playerId).Inc(guild => guild.Version, 1),
             new FindOneAndUpdateOptions<Guild> { ReturnDocument = ReturnDocument.After });

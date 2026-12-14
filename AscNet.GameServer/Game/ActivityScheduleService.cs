@@ -127,16 +127,12 @@ public static class ActivityScheduleService
     /// the season end. Rounds must change on the weekly reset because that reset clears the per-week Passport task claims and counters
     /// (TaskModule.EnsureMissionResets). The client gates each round by CheckInTimeByTimeId. Empty when the season has no dated start.
     /// </summary>
-    private static long OriginalLastEntryId;
-
     private static readonly Lazy<Dictionary<long, int>> EntryIndexById = new(() =>
     {
         IReadOnlyList<ActivityScheduleEntry> all = Entries.Value;
         Dictionary<long, int> map = new(all.Count);
         for (int i = 0; i < all.Count; i++)
             map[all[i].Id] = i;
-        if (all.Count > 0)
-            OriginalLastEntryId = all[^1].Id;
         return map;
     });
 
@@ -326,16 +322,13 @@ public static class ActivityScheduleService
                 return entry.Id != 0;
             }
         }
-        // Fallback when a test replaces an existing slot in-place with a previously absent TimeId.
-        if (all.Count > 0 && all[^1].Id != OriginalLastEntryId)
+        // Fallback when a test replaces any existing slot in-place with a previously absent TimeId.
+        for (int i = all.Count - 1; i >= 0; i--)
         {
-            for (int i = all.Count - 1; i >= 0; i--)
+            if (all[i].Id == timeId)
             {
-                if (all[i].Id == timeId)
-                {
-                    entry = all[i];
-                    return entry.Id != 0;
-                }
+                entry = all[i];
+                return entry.Id != 0;
             }
         }
         entry = default;

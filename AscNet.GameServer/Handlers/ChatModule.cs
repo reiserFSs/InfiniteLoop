@@ -163,6 +163,8 @@ namespace AscNet.GameServer.Handlers
         private const int ChatChannelNotExist = 20033013;
         private static readonly ConcurrentDictionary<long, int> SelectedWorldChannels = new();
 
+        internal static void ClearChannelSelection(long playerId) => SelectedWorldChannels.TryRemove(playerId, out _);
+
         [RequestPacketHandler("ReportBanChatRequest")]
         public static void ReportBanChatRequestHandler(Session session, Packet.Request packet)
         {

@@ -505,6 +505,11 @@ namespace AscNet.GameServer.Handlers
         public static void PreFightRequestHandler(Session session, Packet.Request packet)
         {
             PreFightRequest req = packet.Deserialize<PreFightRequest>();
+            if (req.PreFightData is null)
+            {
+                session.SendResponse(new PreFightResponse { Code = 20017001 }, packet.Id);
+                return;
+            }
             int cerberusRecoveryCode = CerberusGameModule.RecoverPendingFight(session);
             if (cerberusRecoveryCode != 0)
             {

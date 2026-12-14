@@ -194,7 +194,9 @@ internal partial class Program
                         SpinWait.SpinUntil(() => (bool)(supersededField.GetValue(oldSession.Session) ?? false), TimeSpan.FromSeconds(2)),
                         "ReconnectRequestHandler marks previous session superseded before acquiring opLock");
 
-                    oldSession.WriteClientBytes(LoginStallRequestFrame(nameof(HeartbeatRequest), 4, no: 38));
+                    // Use an unregistered RPC probe so oldSession answers without blocking on opLock
+                    // even when PacketFactory handlers are already loaded in a full-suite run.
+                    oldSession.WriteClientBytes(LoginStallRequestFrame("LoginStallSupersededProbeRequest", 4, no: 38));
                     while (oldSession.ReadPacket("superseded in-flight heartbeat").Type != Packet.ContentType.Response) { }
 
                     // Detach oldSession before releasing opLock so the mock MongoCollectionOverride does not hit Player.FromToken(AsQueryable).

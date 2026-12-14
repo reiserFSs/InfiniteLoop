@@ -23,21 +23,29 @@ namespace AscNet.Common.MsgPack
             List<T> list = [];
             if (reader.TryReadNil())
                 return list;
-            IMessagePackFormatter<T> formatter = options.Resolver.GetFormatterWithVerify<T>();
-            if (reader.NextMessagePackType == MessagePackType.Map)
+            options.Security.DepthStep(ref reader);
+            try
             {
-                int count = reader.ReadMapHeader();
-                for (int i = 0; i < count; i++)
+                IMessagePackFormatter<T> formatter = options.Resolver.GetFormatterWithVerify<T>();
+                if (reader.NextMessagePackType == MessagePackType.Map)
                 {
-                    reader.Skip();
-                    list.Add(formatter.Deserialize(ref reader, options));
+                    int count = reader.ReadMapHeader();
+                    for (int i = 0; i < count; i++)
+                    {
+                        reader.Skip();
+                        list.Add(formatter.Deserialize(ref reader, options));
+                    }
+                    return list;
                 }
+                int length = reader.ReadArrayHeader();
+                for (int i = 0; i < length; i++)
+                    list.Add(formatter.Deserialize(ref reader, options));
                 return list;
             }
-            int length = reader.ReadArrayHeader();
-            for (int i = 0; i < length; i++)
-                list.Add(formatter.Deserialize(ref reader, options));
-            return list;
+            finally
+            {
+                reader.Depth--;
+            }
         }
     }
 
@@ -60,21 +68,42 @@ namespace AscNet.Common.MsgPack
             Dictionary<int, TValue> dict = [];
             if (reader.TryReadNil())
                 return dict;
-            IMessagePackFormatter<TValue> formatter = options.Resolver.GetFormatterWithVerify<TValue>();
-            if (reader.NextMessagePackType == MessagePackType.Array)
+            options.Security.DepthStep(ref reader);
+            try
             {
-                int length = reader.ReadArrayHeader();
-                for (int i = 1; i <= length; i++)
-                    dict[i] = formatter.Deserialize(ref reader, options);
+                IMessagePackFormatter<TValue> formatter = options.Resolver.GetFormatterWithVerify<TValue>();
+                if (reader.NextMessagePackType == MessagePackType.Array)
+                {
+                    int length = reader.ReadArrayHeader();
+                    for (int i = 1; i <= length; i++)
+                        dict[i] = formatter.Deserialize(ref reader, options);
+                    return dict;
+                }
+                int count = reader.ReadMapHeader();
+                for (int i = 0; i < count; i++)
+                {
+                    int key;
+                    if (reader.NextMessagePackType == MessagePackType.String)
+                    {
+                        string? raw = reader.ReadString();
+                        if (!int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out key))
+                        {
+                            reader.Skip();
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        key = reader.ReadInt32();
+                    }
+                    dict[key] = formatter.Deserialize(ref reader, options);
+                }
                 return dict;
             }
-            int count = reader.ReadMapHeader();
-            for (int i = 0; i < count; i++)
+            finally
             {
-                int key = reader.NextMessagePackType == MessagePackType.String ? int.Parse(reader.ReadString()!) : reader.ReadInt32();
-                dict[key] = formatter.Deserialize(ref reader, options);
+                reader.Depth--;
             }
-            return dict;
         }
     }
 
@@ -140,25 +169,33 @@ namespace AscNet.Common.MsgPack
         {
             if (reader.TryReadNil())
                 return null;
-            CafeBuff buff = new();
-            int count = reader.ReadMapHeader();
-            for (int i = 0; i < count; i++)
+            options.Security.DepthStep(ref reader);
+            try
             {
-                switch (reader.ReadString())
+                CafeBuff buff = new();
+                int count = reader.ReadMapHeader();
+                for (int i = 0; i < count; i++)
                 {
-                    case "BuffId":
-                    case "BUffId":
-                        buff.BuffId = reader.ReadInt32();
-                        break;
-                    case "CardId":
-                        buff.CardId = reader.ReadInt32();
-                        break;
-                    default:
-                        reader.Skip();
-                        break;
+                    switch (reader.ReadString())
+                    {
+                        case "BuffId":
+                        case "BUffId":
+                            buff.BuffId = reader.ReadInt32();
+                            break;
+                        case "CardId":
+                            buff.CardId = reader.ReadInt32();
+                            break;
+                        default:
+                            reader.Skip();
+                            break;
+                    }
                 }
+                return buff;
             }
-            return buff;
+            finally
+            {
+                reader.Depth--;
+            }
         }
     }
 

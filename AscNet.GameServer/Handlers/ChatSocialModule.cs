@@ -270,11 +270,13 @@ internal static class ChatSocialModule
                     if (senderIdSet.Contains(memberId)) senderGuilds.TryAdd(memberId, guild);
             }
             uint receiverId = (uint)session.player.PlayerData.Id;
-            return pending.Select(gift => GiftMessage(
-                senders.GetValueOrDefault(gift.SenderId) ?? throw new InvalidDataException($"Gift sender {gift.SenderId} is missing."),
-                characters.GetValueOrDefault(gift.SenderId),
-                senderGuilds.GetValueOrDefault(gift.SenderId),
-                receiverId, gift, gift.GiftId, now)).ToList();
+            return pending
+                .Where(gift => senders.ContainsKey(gift.SenderId))
+                .Select(gift => GiftMessage(
+                    senders[gift.SenderId],
+                    characters.GetValueOrDefault(gift.SenderId),
+                    senderGuilds.GetValueOrDefault(gift.SenderId),
+                    receiverId, gift, gift.GiftId, now)).ToList();
         }
     }
 

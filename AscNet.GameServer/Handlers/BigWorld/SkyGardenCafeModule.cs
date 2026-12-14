@@ -156,13 +156,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return code;
             if (run.Round != 1)
                 return NewRoundError;
-            if (stage!.Type == StoryType && request.CardList.Count > 0)
+            List<int> cardList = request.CardList ?? [];
+            if (stage!.Type == StoryType && cardList.Count > 0)
                 return StoryListNotNull;
             if (stage.Type == ChallengeType)
             {
-                if (request.CardList.Count == 0)
+                if (cardList.Count == 0)
                     return ChallengeListIsNull;
-                code = ValidateDeck(db, request.CardGroupId, request.CardList);
+                code = ValidateDeck(db, request.CardGroupId, cardList);
                 if (code != 0)
                     return code;
             }

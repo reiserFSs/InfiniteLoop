@@ -8,6 +8,8 @@ namespace AscNet.Common.Util
     {
         public static byte[] XORCrypt(byte[] data, byte[] key)
         {
+            if (key.Length == 0)
+                throw new ArgumentException("XOR key must not be empty.", nameof(key));
             byte[] encryptedData = GC.AllocateUninitializedArray<byte>(data.Length);
             int keyLen = key.Length;
             for (int i = 0; i < data.Length; i++)

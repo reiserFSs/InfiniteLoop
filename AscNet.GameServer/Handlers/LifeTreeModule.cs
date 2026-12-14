@@ -164,7 +164,8 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("LifeTreeUnlockCharacterRequest")]
         public static void LifeTreeUnlockCharacterRequestHandler(Session session, Packet.Request packet)
         {
-            LifeTreeUnlockCharacterRequest? request = packet.Deserialize<LifeTreeUnlockCharacterRequest>();
+            bool emptyOrNil = packet.Content is null || packet.Content.Length == 0 || (packet.Content.Length == 1 && packet.Content[0] == 0xC0);
+            LifeTreeUnlockCharacterRequest? request = emptyOrNil ? null : packet.Deserialize<LifeTreeUnlockCharacterRequest>();
             if (request is null)
             {
                 session.SendResponse(new LifeTreeUnlockCharacterResponse { Code = InvalidRequest }, packet.Id);

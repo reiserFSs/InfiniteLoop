@@ -39,15 +39,21 @@ namespace AscNet.GameServer.Handlers
             }
 
             CharacterData? character = session.character.Characters.Find(x => x.Id == request.CharId);
+            bool characterChanged = false;
             if (character is not null && character.FashionId != request.FashionId && TableReaderV2.Parse<FashionTable>().Any(x => x.CharacterId == request.CharId && x.Id == request.FashionId))
             {
                 character.FashionId = (uint)request.FashionId;
+                characterChanged = true;
 
                 NotifyCharacterDataList notifyCharacterData = new();
                 notifyCharacterData.CharacterDataList.Add(character);
 
                 session.SendPush(notifyCharacterData);
             }
+
+            session.player.Save();
+            if (characterChanged)
+                session.character.Save();
 
             session.SendResponse(new ChangeDisplayResponse() { DisplayCharIdList = session.player.PlayerData.DisplayCharIdList }, packet.Id);
         }

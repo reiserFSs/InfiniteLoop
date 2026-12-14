@@ -184,7 +184,7 @@ namespace AscNet.GameServer.Commands
             foreach (var command in classes)
             {
                 CommandNameAttribute nameAttr = command.GetCustomAttribute<CommandNameAttribute>()!;
-                commands.Add(nameAttr.Name, command);
+                commands[nameAttr.Name] = command;
             }
 
             log.Info("Finished loading commands");

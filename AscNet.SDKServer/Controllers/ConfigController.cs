@@ -252,8 +252,9 @@ namespace AscNet.SDKServer.Controllers
 
                 string serializedObject = TsvTool.SerializeObject(remoteConfigs);
                 cached = CachedCompressedPayload.FromText(serializedObject, "text/plain; charset=utf-8");
-                if (ConfigTabCache.Count < 256)
-                    ConfigTabCache.TryAdd(cacheKey, cached);
+                if (ConfigTabCache.Count >= 256)
+                    ConfigTabCache.Clear();
+                ConfigTabCache.TryAdd(cacheKey, cached);
             }
 
             return cached;
@@ -421,8 +422,9 @@ namespace AscNet.SDKServer.Controllers
                 JArray notices = TryReadNoticeFixture(ctx, "GameNotice.json", out string fixtureJson) ? JArray.Parse(fixtureJson) : new JArray();
                 notices.Insert(0, FreeNotice.GameNotice(region));
                 cached = CachedCompressedPayload.FromText(notices.ToString(Formatting.None), "text/plain; charset=utf-8");
-                if (GameNoticeCache.Count < 128)
-                    GameNoticeCache.TryAdd(key, cached);
+                if (GameNoticeCache.Count >= 128)
+                    GameNoticeCache.Clear();
+                GameNoticeCache.TryAdd(key, cached);
             }
             return cached;
         }
@@ -805,13 +807,21 @@ namespace AscNet.SDKServer.Controllers
             if (values.Count < 1 || string.IsNullOrWhiteSpace(values[0]))
                 return null;
 
-            return values[0]!.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            string? candidate = values[0]!.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (string.IsNullOrEmpty(candidate) || candidate.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+                return null;
+            return candidate;
         }
 
         private static string PublicHttpOrigin(HttpContext ctx)
         {
-            string scheme = FirstForwardedValue(ctx.Request.Headers["X-Forwarded-Proto"]) ?? ctx.Request.Scheme;
-            string host = FirstForwardedValue(ctx.Request.Headers["X-Forwarded-Host"]) ?? ctx.Request.Host.Value;
+            string? forwardedScheme = FirstForwardedValue(ctx.Request.Headers["X-Forwarded-Proto"]);
+            string scheme = forwardedScheme is "http" or "https" ? forwardedScheme : ctx.Request.Scheme;
+            string? forwardedHost = FirstForwardedValue(ctx.Request.Headers["X-Forwarded-Host"]);
+            string host = !string.IsNullOrEmpty(forwardedHost) && Uri.TryCreate($"{scheme}://{forwardedHost}", UriKind.Absolute, out Uri? parsed)
+                && parsed.PathAndQuery == "/"
+                ? forwardedHost
+                : ctx.Request.Host.Value;
             return $"{scheme}://{host}".TrimEnd('/');
         }
 
@@ -860,8 +870,11 @@ namespace AscNet.SDKServer.Controllers
             }
 
             // A region's own live notice set (Notices/<version>/<package>/) wins; without one the version's set is served.
-            string regionDirectory = Path.Combine(versionDirectory, Path.GetFileName(GetRouteValue(ctx, "package")));
-            string path = Path.Combine(Directory.Exists(regionDirectory) ? regionDirectory : versionDirectory, fileName);
+            string safePackage = Path.GetFileName(GetRouteValue(ctx, "package"));
+            if (safePackage is "." or ".." || string.IsNullOrEmpty(safePackage))
+                safePackage = string.Empty;
+            string regionDirectory = string.IsNullOrEmpty(safePackage) ? string.Empty : Path.Combine(versionDirectory, safePackage);
+            string path = Path.Combine(!string.IsNullOrEmpty(regionDirectory) && Directory.Exists(regionDirectory) ? regionDirectory : versionDirectory, fileName);
             if (!File.Exists(path))
             {
                 fixtureJson = string.Empty;

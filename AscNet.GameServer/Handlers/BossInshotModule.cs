@@ -44,8 +44,9 @@ internal static class BossInshotModule
     private const int NotSelectable = 20215027, PassedSelection = 20215028, RepeatSelection = 20215029, SelectionMissing = 20215030, PreviousNotPassed = 20215031, TowerLocked = 20215032, NotAllPassed = 20215033, InvalidLineup = 20215035;
     private const int RoleDataNotFound = 20215010, TalentLocked = 20215014, SkillNotFound = 20215016, TalentSlotLimit = 20215017, HandWearTalent = 2, DefaultWearTalent = 1;
     private const int LocalRankLimit = 100;
-    private static readonly Lazy<List<BossInshotActivityTable>> Activities = new(() => TableReaderV2.Parse<BossInshotActivityTable>());
-    private static readonly Lazy<Dictionary<int, BossInshotTowerTable>> Towers = new(() => TableReaderV2.Parse<BossInshotTowerTable>().ToDictionary(x => x.Id));
+    private static List<BossInshotActivityTable> ActivitiesList => TableReaderV2.Parse<BossInshotActivityTable>();
+    private static IReadOnlyDictionary<int, BossInshotTowerTable> TowersById =>
+        TableReaderV2.GetOrBuildIndex<BossInshotTowerTable, int>("Id", static x => x.Id);
     private static readonly Lazy<Dictionary<int, BossInshotTowerStageTable>> TowerStages = new(() => TableReaderV2.Parse<BossInshotTowerStageTable>().ToDictionary(x => x.StageId));
     private static readonly Lazy<Dictionary<int, BossInshotStageTable>> Stages = new(() => TableReaderV2.Parse<BossInshotStageTable>().ToDictionary(x => x.StageId));
     private static readonly Lazy<Dictionary<int, BossInshotCharacterTable>> Characters = new(() => TableReaderV2.Parse<BossInshotCharacterTable>().ToDictionary(x => x.Id));
@@ -121,7 +122,7 @@ internal static class BossInshotModule
     }
 
     private static BossInshotActivityTable? SelectOpenActivity(DateTimeOffset now) =>
-        Activities.Value
+        ActivitiesList
             .Where(activity => activity.TimeId is > 0 && ActivityScheduleService.IsOpen(activity.TimeId.Value, now))
             .OrderByDescending(activity => activity.Id)
             .FirstOrDefault();
@@ -133,7 +134,7 @@ internal static class BossInshotModule
             && activity.TowerConditions is > 0
             && ConditionSatisfied(state, activity.TowerConditions.Value, new HashSet<int>()))
         {
-            timeIds.AddRange(Towers.Value.Values
+            timeIds.AddRange(TowersById.Values
                 .Select(tower => tower.TimeId)
                 .Where(timeId => timeId > 0 && ActivityScheduleService.IsOpen(timeId, now)));
         }
@@ -218,9 +219,9 @@ internal static class BossInshotModule
         BossInshotState? original = session.player.BossInshot;
         if (!TryActive(session, out BossInshotActivityTable activity, out BossInshotState state)) { session.SendResponse(new BossInshotEnterNextTowerResponse { Code = NotOpen }, packet.Id); return; }
         if (!TowerAccessAllowed(session, activity, state, out int gate)) { session.SendResponse(new BossInshotEnterNextTowerResponse { Code = gate }, packet.Id); return; }
-        int next = state.CurrentTowerId == 0 ? Towers.Value.Keys.Min() : state.CurrentTowerId + 1;
+        int next = state.CurrentTowerId == 0 ? TowersById.Keys.Min() : state.CurrentTowerId + 1;
         if (state.CurrentTowerId != 0 && state.Towers.FirstOrDefault(x => x.TowerId == state.CurrentTowerId)?.IsPass != true) { session.SendResponse(new BossInshotEnterNextTowerResponse { Code = PreviousNotPassed }, packet.Id); return; }
-        if (!Towers.Value.TryGetValue(next, out BossInshotTowerTable? table)) { session.SendResponse(new BossInshotEnterNextTowerResponse { Code = TowerIdError }, packet.Id); return; }
+        if (!TowersById.TryGetValue(next, out BossInshotTowerTable? table)) { session.SendResponse(new BossInshotEnterNextTowerResponse { Code = TowerIdError }, packet.Id); return; }
         if (table.TimeId <= 0 || !state.AuthorizedTimeIds.Contains(table.TimeId)) { session.SendResponse(new BossInshotEnterNextTowerResponse { Code = TowerConditionNotMet }, packet.Id); return; }
 
         BossInshotState candidate = CloneState(state);
@@ -716,7 +717,7 @@ internal static class BossInshotModule
         {
             if (!TowerAccessAllowed(session, activity, state, out code)) return true;
             if (towerId.Value > state.CurrentTowerId) { code = TowerLocked; return true; }
-            if (!Towers.Value.TryGetValue(towerId.Value, out BossInshotTowerTable? towerConfig)
+            if (!TowersById.TryGetValue(towerId.Value, out BossInshotTowerTable? towerConfig)
                 || !state.Towers.Any(x => x.TowerId == towerId.Value)
                 || towerStage is null) { code = TowerIdError; return true; }
             if (towerConfig.TimeId <= 0 || !state.AuthorizedTimeIds.Contains(towerConfig.TimeId)) { code = TowerConditionNotMet; return true; }
@@ -901,7 +902,7 @@ internal static class BossInshotModule
             && settled.WasNewRecord;
         if (pending.Kind is BossInshotFightKind.Tower { TowerId: int towerId })
         {
-            if (!Towers.Value.TryGetValue(towerId, out BossInshotTowerTable? config)
+            if (!TowersById.TryGetValue(towerId, out BossInshotTowerTable? config)
                 || !TowerStages.Value.TryGetValue(stageId, out BossInshotTowerStageTable? stage)
                 || !config.Stages.Contains(stageId))
             {
@@ -1097,14 +1098,14 @@ internal static class BossInshotModule
         BossInshotState? original = session.player.BossInshot;
         if (!TryActive(session, out BossInshotActivityTable activity, out BossInshotState state)) return NotOpen;
         if (!TowerAccessAllowed(session, activity, state, out int gate)) return gate;
-        if (!Towers.Value.TryGetValue(towerId, out BossInshotTowerTable? config)) return TowerIdError;
+        if (!TowersById.TryGetValue(towerId, out BossInshotTowerTable? config)) return TowerIdError;
         if (config.TimeId <= 0 || !state.AuthorizedTimeIds.Contains(config.TimeId)) return TowerConditionNotMet;
         BossInshotTowerState? tower = state.Towers.FirstOrDefault(x => x.TowerId == towerId);
         if (tower is null) return PlayerTowerDataError;
         if (config.Type != 2) return NotSelectable;
         if (afterPass)
         {
-            if (state.Towers.FirstOrDefault(x => x.TowerId == Towers.Value.Keys.Max())?.IsPass != true) return NotAllPassed;
+            if (state.Towers.FirstOrDefault(x => x.TowerId == TowersById.Keys.Max())?.IsPass != true) return NotAllPassed;
             if (!config.Stages.Contains(stageId)) return SelectionMissing;
             int effective = tower.SelectStageIdAfterAllPass != 0 ? tower.SelectStageIdAfterAllPass : tower.SelectStageId;
             if (effective == stageId) return RepeatSelection;

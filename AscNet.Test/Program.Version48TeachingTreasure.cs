@@ -147,6 +147,7 @@ internal static partial class Program
                     StageId = 30100237,
                     Passed = true
                 };
+                byte[] stalePlayerBson = stale.Session.player.ToBson();
                 AssertEqual(true, Server.Instance.Sessions.TryAdd(staleSessionId, stale.Session),
                     "Teaching stale-session failure registers the session");
                 try
@@ -187,7 +188,7 @@ internal static partial class Program
                         "Teaching acknowledgement loss durably credits one reward");
 
                     using LoopbackSessionHarness reload = new(durableCharacter,
-                        BsonSerializer.Deserialize<AscNet.Common.Database.Player>(stale.Session.player.ToBson()),
+                        BsonSerializer.Deserialize<AscNet.Common.Database.Player>(stalePlayerBson),
                         durableInventory, "teaching-treasure-stale-reload");
                     reload.Session.stage = CreateLoginAccountCompatibilityStage(stalePlayerId);
                     InvokeRegisteredRequestHandler(nameof(TeachingTreasureRewardRequest), reload.Session, 83_002,

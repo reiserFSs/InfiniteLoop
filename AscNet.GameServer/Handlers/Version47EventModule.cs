@@ -38,8 +38,8 @@ namespace AscNet.GameServer.Handlers
             TableReaderV2.Parse<EnvelopeCharacterTable>().Select(row => row.Id).ToHashSet());
         private static readonly Lazy<IReadOnlyList<PBRActivityTable>> PbrActivities = new(() =>
             TableReaderV2.Parse<PBRActivityTable>());
-        private static readonly Lazy<IReadOnlyList<ConcertPreHeatingActivityTable>> ConcertActivities = new(() =>
-            TableReaderV2.Parse<ConcertPreHeatingActivityTable>());
+        private static IReadOnlyList<ConcertPreHeatingActivityTable> ConcertActivitiesList =>
+            TableReaderV2.Parse<ConcertPreHeatingActivityTable>();
         private static readonly Lazy<IReadOnlyList<ConcertPreHeatingStageTable>> ConcertStages = new(() =>
             TableReaderV2.Parse<ConcertPreHeatingStageTable>());
         private static readonly Lazy<IReadOnlyList<ConcertVideoConfigTable>> VideoConfigs = new(() =>
@@ -117,7 +117,7 @@ namespace AscNet.GameServer.Handlers
         }
 
         private static ConcertPreHeatingActivityTable? ActiveConcert(DateTimeOffset now) =>
-            ConcertActivities.Value
+            ConcertActivitiesList
                 // Client (xconcertpreheatingagency:479) opens an activity whose TimeId is invalid (0), as 4.9 authors it.
                 .Where(candidate => candidate.TimeId <= 0 || ActivityScheduleService.IsOpen(candidate.TimeId, now))
                 .OrderByDescending(candidate => candidate.Id)

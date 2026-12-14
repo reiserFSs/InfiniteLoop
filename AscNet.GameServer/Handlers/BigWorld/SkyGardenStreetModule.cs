@@ -1446,12 +1446,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 SgStreetInsideShopFoodTable food = T.FoodShop.Value[shop.ShopId];
                 if (!food.Chef.Contains(request.ChefId))
                     return FoodInvalidChef;
-                if (request.GoodsCountList.Count != food.Goods.Count
-                    || request.GoodsCountList.Where((count, i) => count < T.FoodGoods.Value[food.Goods[i]].GoodsMin || count > T.FoodGoods.Value[food.Goods[i]].GoodsMax).Any())
+                List<int> goodsCounts = request.GoodsCountList ?? [];
+                if (goodsCounts.Count != food.Goods.Count
+                    || goodsCounts.Where((count, i) => count < T.FoodGoods.Value[food.Goods[i]].GoodsMin || count > T.FoodGoods.Value[food.Goods[i]].GoodsMax).Any())
                     return FoodInvalidGoodsCount;
                 if (request.GoldCount < food.GoldMin || request.GoldCount > food.GoldMax)
                     return FoodInvalidGold;
-                shop.FoodData = new SgStreetFoodData { ChefId = request.ChefId, GoodsCountList = request.GoodsCountList.ToList(), Gold = request.GoldCount };
+                shop.FoodData = new SgStreetFoodData { ChefId = request.ChefId, GoodsCountList = goodsCounts.ToList(), Gold = request.GoldCount };
                 return 0;
             });
         }
@@ -1484,13 +1485,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Setup<SgStreetShopSetupDessertResponse>(session, packet, request.ShopId, Dessert, DessertTypeError, shop =>
             {
                 SgStreetInsideShopDessertTable dessert = T.DessertShop.Value[shop.ShopId];
-                if (request.GoodsIdList.Count != dessert.Goods.Count)
+                List<int> goodsIds = request.GoodsIdList ?? [];
+                if (goodsIds.Count != dessert.Goods.Count)
                     return DessertInvalidGoodsCount;
-                if (!request.GoodsIdList.Order().SequenceEqual(dessert.Goods.Order()))
+                if (!goodsIds.Order().SequenceEqual(dessert.Goods.Order()))
                     return DessertInvalidGoods;
                 if (request.GoldCount < dessert.GoldMin || request.GoldCount > dessert.GoldMax)
                     return DessertInvalidGold;
-                shop.DessertData = new SgStreetDessertData { GoodsIdList = request.GoodsIdList.ToList(), Gold = request.GoldCount };
+                shop.DessertData = new SgStreetDessertData { GoodsIdList = goodsIds.ToList(), Gold = request.GoldCount };
                 return 0;
             });
         }

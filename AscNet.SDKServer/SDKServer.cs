@@ -5,6 +5,23 @@ namespace AscNet.SDKServer
     public class SDKServer
     {
         public static readonly Logger log = new(typeof(SDKServer), Logging.LogLevel.DEBUG, Logging.LogLevel.DEBUG);
+        private static volatile WebApplication? runningApp;
+
+        public static void Stop()
+        {
+            WebApplication? app = Interlocked.Exchange(ref runningApp, null);
+            if (app is null)
+                return;
+
+            try
+            {
+                app.StopAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                log.Warn($"SDKServer stop encountered {ex.GetType().Name}");
+            }
+        }
 
         internal static void ConfigureServices(WebApplicationBuilder builder)
         {
@@ -49,6 +66,8 @@ namespace AscNet.SDKServer
                 app.Urls.Add("https://*:443");
             }
 
+            app.UseMiddleware<RequestLoggingMiddleware>();
+
             IEnumerable<Type> controllers = AppDomain.CurrentDomain.GetAssemblies()
                 .SelectMany(s => s.GetTypes())
                 .Where(p => typeof(IRegisterable).IsAssignableFrom(p) && !p.IsInterface)
@@ -62,9 +81,18 @@ namespace AscNet.SDKServer
 #endif
             }
 
-            app.UseMiddleware<RequestLoggingMiddleware>();
-
-            new Thread(() => app.Run()).Start();
+            runningApp = app;
+            new Thread(() =>
+            {
+                try
+                {
+                    app.Run();
+                }
+                catch (Exception ex)
+                {
+                    log.Error($"SDKServer stopped with error: {ex.GetType().Name}: {ex.Message}");
+                }
+            }).Start();
             log.Info($"{nameof(SDKServer)} started in port {string.Join(", ", app.Urls.Select(x => x.Split(':').Last()))}!");
         }
 

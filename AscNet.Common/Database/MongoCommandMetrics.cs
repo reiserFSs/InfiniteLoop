@@ -8,8 +8,7 @@ namespace AscNet.Common.Database;
 
 public static class MongoCommandMetrics
 {
-    private static readonly object Gate = new();
-    private static Scope? Active;
+    private static readonly AsyncLocal<Scope?> Active = new();
     private static readonly ConcurrentDictionary<int, PendingCommand> Pending = new();
     private static readonly Logger Log = new(typeof(MongoCommandMetrics), LogLevel.DEBUG, LogLevel.DEBUG);
 
@@ -30,16 +29,14 @@ public static class MongoCommandMetrics
         if (!Enabled)
             return NullScope.Instance;
 
-        // ponytail: diagnostic mode serializes request scopes; use explicit Mongo command comments if concurrent attribution becomes necessary.
-        Monitor.Enter(Gate);
-        Scope scope = new(scenario, Active);
-        Volatile.Write(ref Active, scope);
+        Scope scope = new(scenario, Active.Value);
+        Active.Value = scope;
         return scope;
     }
 
     private static void OnStarted(CommandStartedEvent command)
     {
-        Scope? scope = Volatile.Read(ref Active);
+        Scope? scope = Active.Value;
         if (scope is null)
             return;
 
@@ -134,9 +131,8 @@ public static class MongoCommandMetrics
             }
             finally
             {
-                Interlocked.CompareExchange(ref Active, parent, this);
-                if (Monitor.IsEntered(Gate))
-                    Monitor.Exit(Gate);
+                if (ReferenceEquals(Active.Value, this))
+                    Active.Value = parent;
             }
         }
     }

@@ -10,8 +10,7 @@ namespace AscNet.Common
             {
                 int upType = item.SubTypeParams[0];
                 int exp = item.SubTypeParams[1];
-                int upPercentage = item.SubTypeParams[2] / 100 - 100;
-                int upMultiple = item.SubTypeParams[2] / 10000;
+                float upMultiple = item.SubTypeParams[2] / 10000f;
 
                 if (cardType == upType)
                     return (int)MathF.Round(exp * upMultiple);

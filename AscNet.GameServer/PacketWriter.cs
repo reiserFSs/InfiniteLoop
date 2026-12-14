@@ -22,6 +22,7 @@ internal sealed class PacketWriter
     private Task? worker;
     private int queuedBytes;
     private bool completing;
+    private bool closedDisposed;
 
     internal PacketWriter(TcpClient client, Action<Exception?> onClosed, bool encrypted = true)
     {
@@ -61,7 +62,11 @@ internal sealed class PacketWriter
         {
             completing = true;
             outgoing.Writer.TryComplete();
-            if (worker is null) client.Close();
+            if (worker is null)
+            {
+                try { client.Close(); } catch { }
+                DisposeClosedLocked();
+            }
             return worker ?? Task.CompletedTask;
         }
     }
@@ -72,8 +77,21 @@ internal sealed class PacketWriter
         {
             completing = true;
             outgoing.Writer.TryComplete();
-            closed.Cancel();
-            client.Close();
+            if (!closedDisposed)
+            {
+                try { closed.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+            try { client.Close(); } catch { }
+        }
+    }
+
+    private void DisposeClosedLocked()
+    {
+        if (!closedDisposed)
+        {
+            closedDisposed = true;
+            closed.Dispose();
         }
     }
 
@@ -138,7 +156,7 @@ internal sealed class PacketWriter
                 for (int i = 0; i < batch.Count; i++)
                 {
                     var item = batch[i];
-                    item.OnWritten?.Invoke();
+                    try { item.OnWritten?.Invoke(); } catch { }
                     item.Written?.TrySetResult();
                 }
                 batch.Clear();
@@ -157,13 +175,14 @@ internal sealed class PacketWriter
         {
             closeReg.Dispose();
             writeTimeout.Dispose();
-            Close();
+            try { Close(); } catch { }
             while (outgoing.Reader.TryRead(out var entry))
             {
                 entry.Packet.ReleasePooledContent();
                 entry.Written?.TrySetCanceled();
             }
-            onClosed(failure);
+            lock (gate) DisposeClosedLocked();
+            try { onClosed(failure); } catch { }
         }
     }
 }

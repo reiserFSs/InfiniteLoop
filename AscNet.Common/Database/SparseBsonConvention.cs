@@ -42,7 +42,10 @@ namespace AscNet.Common.Database
             "InitializedSeasonId",
             "Score",
             "PendingDefenseOutcomes",
-            "PointRecordInfo"
+            "PointRecordInfo",
+            "BossActivityNo",
+            "BossLevelType",
+            "ActivityId"
         };
 
         private static readonly ConcurrentDictionary<Type, object?> Prototypes = new();
@@ -268,6 +271,12 @@ namespace AscNet.Common.Database
 
             if (IsEligibleType(memberType))
             {
+                // If the parent initializes this nested property to a non-default state (e.g. EquipChipAutoRecycleSite
+                // with RecycleStar = [1, 2, 3, 4]), never omit it based on memberType's own blank prototype.
+                Func<object, bool>? defaultChecker = GetOrBuildIsDefaultChecker(memberType);
+                if (defaultChecker is null || !defaultChecker(defaultValue))
+                    return null;
+
                 return Expression.Call(
                     IsDefaultNestedMethod,
                     Expression.Convert(memberExpr, typeof(object)),
@@ -300,6 +309,9 @@ namespace AscNet.Common.Database
             }
             if (IsEligibleType(memberType))
             {
+                Func<object, bool>? defaultChecker = GetOrBuildIsDefaultChecker(memberType);
+                if (defaultChecker is null || !defaultChecker(defaultValue))
+                    return null;
                 return obj => IsNonDefaultNested(getter(obj), memberType);
             }
             return null;

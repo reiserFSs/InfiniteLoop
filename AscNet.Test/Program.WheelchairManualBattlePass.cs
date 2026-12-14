@@ -409,7 +409,7 @@ internal static partial class Program
     {
         while (harness.TryReadAvailablePacket(name, out Packet packet))
             if (packet.Type != Packet.ContentType.Push
-                || MessagePackSerializer.Deserialize<Packet.Push>(packet.Content).Name != nameof(NotifyTask))
+                || MessagePackSerializer.Deserialize<Packet.Push>(packet.Content).Name is not (nameof(NotifyTask) or nameof(NotifyArchiveCgs)))
                 throw new InvalidDataException($"{name}: unexpected {packet.Type} packet.");
     }
 }

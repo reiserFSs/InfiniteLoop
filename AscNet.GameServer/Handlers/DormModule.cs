@@ -262,20 +262,21 @@ internal partial class DormModule
     public static void DormPutCharacterRequestHandler(Session session, Packet.Request packet)
     {
         DormPutCharacterRequest request = packet.Deserialize<DormPutCharacterRequest>();
+        List<uint> charIds = request.CharacterIds ?? [];
         PlayerDormRoom? room = session.player.Dorm.Rooms.FirstOrDefault(saved => saved.Id == request.DormitoryId);
         DormitoryTable? config = TableReaderV2.Parse<DormitoryTable>().FirstOrDefault(row => row.Id == request.DormitoryId);
         HashSet<uint> owned = session.character.Characters.Select(character => character.Id).ToHashSet();
-        List<PlayerDormCharacter> characters = request.CharacterIds
+        List<PlayerDormCharacter> characters = charIds
             .Select(id => session.player.Dorm.Characters.FirstOrDefault(character => character.CharacterId == id))
             .Where(character => character is not null)
             .Cast<PlayerDormCharacter>()
             .ToList();
         int retained = session.player.Dorm.Characters.Count(character =>
-            character.DormitoryId == request.DormitoryId && !request.CharacterIds.Contains(character.CharacterId));
-        bool valid = room is not null && config is not null && request.CharacterIds.Count > 0
-            && request.CharacterIds.Distinct().Count() == request.CharacterIds.Count
-            && characters.Count == request.CharacterIds.Count
-            && request.CharacterIds.All(owned.Contains)
+            character.DormitoryId == request.DormitoryId && !charIds.Contains(character.CharacterId));
+        bool valid = room is not null && config is not null && charIds.Count > 0
+            && charIds.Distinct().Count() == charIds.Count
+            && characters.Count == charIds.Count
+            && charIds.All(owned.Contains)
             && characters.All(character => character.DormitoryId == -1)
             && characters.All(character => session.player.Dorm.WorkList.All(work =>
                 work.WorkEndTime == 0 || work.CharacterId != character.CharacterId))
@@ -297,21 +298,22 @@ internal partial class DormModule
         session.player.Save();
         TaskModule.RecordTableDrivenProgress(session, [(29002, null, 1)]);
         SendCharacterRecovery(session);
-        session.SendResponse(new DormPutCharacterResponse { SuccessIds = request.CharacterIds }, packet.Id);
+        session.SendResponse(new DormPutCharacterResponse { SuccessIds = charIds }, packet.Id);
     }
 
     [RequestPacketHandler("DormRemoveCharacterRequest")]
     public static void DormRemoveCharacterRequestHandler(Session session, Packet.Request packet)
     {
         DormRemoveCharacterRequest request = packet.Deserialize<DormRemoveCharacterRequest>();
-        List<PlayerDormCharacter> characters = request.CharacterIds
+        List<uint> charIds = request.CharacterIds ?? [];
+        List<PlayerDormCharacter> characters = charIds
             .Select(id => session.player.Dorm.Characters.FirstOrDefault(character => character.CharacterId == id))
             .Where(character => character is not null)
             .Cast<PlayerDormCharacter>()
             .ToList();
-        bool valid = request.CharacterIds.Count > 0
-            && request.CharacterIds.Distinct().Count() == request.CharacterIds.Count
-            && characters.Count == request.CharacterIds.Count
+        bool valid = charIds.Count > 0
+            && charIds.Distinct().Count() == charIds.Count
+            && characters.Count == charIds.Count
             && characters.All(character => character.DormitoryId > 0)
             && characters.All(character => session.player.Dorm.WorkList.All(work =>
                 work.WorkEndTime == 0 || work.CharacterId != character.CharacterId));
@@ -398,17 +400,18 @@ internal partial class DormModule
     public static void DormWorkRewardRequestHandler(Session session, Packet.Request packet)
     {
         DormWorkRewardRequest request = packet.Deserialize<DormWorkRewardRequest>();
+        List<int> posList = request.PosList ?? [];
         uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         Dictionary<int, DormCharacterWorkTable> workByRoom = TableReaderV2.Parse<DormCharacterWorkTable>().ToDictionary(row => row.DormitoryNum);
         int multiplier = Config().GetValueOrDefault("DormWorkRewardPerVitality");
-        List<PlayerDormWork> work = request.PosList
+        List<PlayerDormWork> work = posList
             .Select(pos => session.player.Dorm.WorkList.FirstOrDefault(entry => entry.WorkPos == pos))
             .OfType<PlayerDormWork>()
             .ToList();
         foreach (PlayerDormWork entry in work.Where(entry => entry.WorkEndTime > 0 && entry.WorkEndTime <= now && string.IsNullOrEmpty(entry.ClaimKey)))
             entry.ClaimKey = Guid.NewGuid().ToString("N");
-        bool valid = work.Count == request.PosList.Count && request.PosList.Count > 0
-            && request.PosList.Distinct().Count() == request.PosList.Count
+        bool valid = work.Count == posList.Count && posList.Count > 0
+            && posList.Distinct().Count() == posList.Count
             && work.All(entry => workByRoom.ContainsKey(entry.DormitoryNum)
                 && (entry.WorkEndTime > 0 && entry.WorkEndTime <= now
                     || entry.WorkEndTime == 0 && session.player.Dorm.PendingRewards.Any(

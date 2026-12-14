@@ -37,16 +37,17 @@ internal partial class DormModule
     {
         CreateFurnitureRequest request = packet.Deserialize<CreateFurnitureRequest>();
         FurnitureTables tables = FurnitureData.Value;
+        List<int> typeIds = request.TypeIds ?? [];
         long cost = (long)request.CostA + request.CostB + request.CostC;
         int max = Config().GetValueOrDefault("DormMaxCreateCount", 1);
-        if (request.Count <= 0 || request.Count > max || request.CostA < 0 || request.CostB < 0 || request.CostC < 0 || cost <= 0 || request.TypeIds.Count == 0 || request.TypeIds.Count != request.TypeIds.Distinct().Count() || request.TypeIds.Any(type => !tables.Types.Any(row => row.Id == type)) || cost > int.MaxValue / request.Count / request.TypeIds.Count)
+        if (request.Count <= 0 || request.Count > max || request.CostA < 0 || request.CostB < 0 || request.CostC < 0 || cost <= 0 || typeIds.Count == 0 || typeIds.Count != typeIds.Distinct().Count() || typeIds.Any(type => !tables.Types.Any(row => row.Id == type)) || cost > int.MaxValue / request.Count / typeIds.Count)
         { session.SendResponse(new CreateFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
-        int totalCost = (int)(cost * request.Count * request.TypeIds.Count);
-        if (session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.FurnitureCoin)?.Count < totalCost)
+        int totalCost = (int)(cost * request.Count * typeIds.Count);
+        if ((session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.FurnitureCoin)?.Count ?? 0) < totalCost)
         { session.SendResponse(new CreateFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
 
         List<PlayerDormFurniture> created = [];
-        foreach (int type in request.TypeIds)
+        foreach (int type in typeIds)
             for (int count = 0; count < request.Count; count++)
             {
                 PlayerDormFurniture? furniture = GenerateFurniture(type, (int)cost, [request.CostA, request.CostB, request.CostC], null);
@@ -79,7 +80,7 @@ internal partial class DormModule
         [
             (29008, null, created.Count),
             (29017, null, 1),
-            .. request.TypeIds.GroupBy(type => tables.Types.Single(row => row.Id == type).MinorType)
+            .. typeIds.GroupBy(type => tables.Types.Single(row => row.Id == type).MinorType)
                 .Select(group => (29008, (int?)group.Key, group.Count() * request.Count))
         ];
         TaskModule.RecordTableDrivenProgress(session, progress, includeDormDecor: true);
@@ -105,8 +106,9 @@ internal partial class DormModule
     public static void DecomposeFurnitureRequestHandler(Session session, Packet.Request packet)
     {
         DecomposeFurnitureRequest request = packet.Deserialize<DecomposeFurnitureRequest>();
-        int[] ids = request.FurnitureIds.Order().ToArray();
-        if (ids.Length == 0 || ids.Length != request.FurnitureIds.Count
+        List<int> requestedIds = request.FurnitureIds ?? [];
+        int[] ids = requestedIds.Distinct().Order().ToArray();
+        if (ids.Length == 0 || ids.Length != requestedIds.Count
             || ids.Length > Config().GetValueOrDefault("DormMaxRecycleCount", int.MaxValue))
         {
             session.SendResponse(new DecomposeFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
@@ -118,7 +120,7 @@ internal partial class DormModule
         List<RewardGoodsTable> rewards;
         if (pending is null)
         {
-            if (!OwnedFreeFurniture(session.player.Dorm, request.FurnitureIds,
+            if (!OwnedFreeFurniture(session.player.Dorm, requestedIds,
                     Config().GetValueOrDefault("DormMaxRecycleCount", int.MaxValue),
                     out List<PlayerDormFurniture> furniture))
             {
@@ -159,7 +161,7 @@ internal partial class DormModule
             session.player.SaveChecked();
             TaskModule.RecordTableDrivenProgress(session, [(29015, null, ids.Length)]);
             grant?.SendPushes(session);
-            session.SendResponse(new DecomposeFurnitureResponse { SuccessIds = request.FurnitureIds, RewardGoods = grant?.RewardGoods ?? [] }, packet.Id);
+            session.SendResponse(new DecomposeFurnitureResponse { SuccessIds = requestedIds, RewardGoods = grant?.RewardGoods ?? [] }, packet.Id);
         }
         catch
         {
@@ -172,9 +174,15 @@ internal partial class DormModule
     public static void RemouldFurnitureRequestHandler(Session session, Packet.Request packet)
     {
         RemouldFurnitureRequest request = packet.Deserialize<RemouldFurnitureRequest>();
+        List<RemouldFurnitureParam> parameters = request.Params ?? [];
         int max = Config().GetValueOrDefault("DormMaxRemouldCount", 1);
-        List<int> consumedIds = request.Params.SelectMany(parameter => parameter.FurnitureIds).ToList();
-        if (request.Params.Count == 0 || consumedIds.Distinct().Count() != consumedIds.Count
+        if (parameters.Count == 0 || parameters.Any(parameter => parameter?.FurnitureIds is null))
+        {
+            session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
+            return;
+        }
+        List<int> consumedIds = parameters.SelectMany(parameter => parameter.FurnitureIds).ToList();
+        if (consumedIds.Distinct().Count() != consumedIds.Count
             || !OwnedFreeFurniture(session.player.Dorm, consumedIds, max, out List<PlayerDormFurniture> consumed))
         {
             session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
@@ -184,7 +192,7 @@ internal partial class DormModule
         FurnitureTables tables = FurnitureData.Value;
         List<PlayerDormFurniture> created = [];
         Dictionary<int, int> costs = [];
-        foreach (RemouldFurnitureParam parameter in request.Params)
+        foreach (RemouldFurnitureParam parameter in parameters)
         {
             FurnitureTable? config = parameter.ItemId > 0
                 ? tables.Furniture.FirstOrDefault(row => row.PicId == parameter.ItemId)
@@ -195,7 +203,15 @@ internal partial class DormModule
                 return;
             }
             if (config.PicNum is int picNum and > 0)
-                AddCost(costs, parameter.ItemId, checked(picNum * parameter.FurnitureIds.Count));
+            {
+                long picCost = (long)picNum * parameter.FurnitureIds.Count;
+                if (picCost > int.MaxValue)
+                {
+                    session.SendResponse(new RemouldFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id);
+                    return;
+                }
+                AddCost(costs, parameter.ItemId, (int)picCost);
+            }
             foreach (int id in parameter.FurnitureIds)
             {
                 PlayerDormFurniture source = consumed.First(furniture => furniture.Id == id);
@@ -266,15 +282,16 @@ internal partial class DormModule
     public static void FurnitureRemakeRequestHandler(Session session, Packet.Request packet)
     {
         FurnitureRemakeRequest request = packet.Deserialize<FurnitureRemakeRequest>();
+        List<int> remakeIds = request.FurnitureIds ?? [];
         long cost = (long)request.CostA + request.CostB + request.CostC;
-        if (!OwnedUnlockedFurniture(session.player.Dorm, request.FurnitureIds, Config().GetValueOrDefault("DormMaxRemakeCount", 1), out List<PlayerDormFurniture> old) || request.CostA < 0 || request.CostB < 0 || request.CostC < 0 || cost <= 0 || cost * old.Count > int.MaxValue)
+        if (!OwnedUnlockedFurniture(session.player.Dorm, remakeIds, Config().GetValueOrDefault("DormMaxRemakeCount", 1), out List<PlayerDormFurniture> old) || request.CostA < 0 || request.CostB < 0 || request.CostC < 0 || cost <= 0 || cost * old.Count > int.MaxValue)
         { session.SendResponse(new FurnitureRemakeResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
 
         int totalCost = (int)(cost * old.Count);
         List<RewardGoodsTable> rewards = old.SelectMany(RemakeRewards).ToList();
         int refund = rewards.Where(reward => reward.TemplateId == Inventory.FurnitureCoin).Sum(reward => reward.Count);
         int netCost = Math.Max(0, totalCost - refund);
-        if (session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.FurnitureCoin)?.Count < netCost) { session.SendResponse(new FurnitureRemakeResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
+        if ((session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.FurnitureCoin)?.Count ?? 0) < netCost) { session.SendResponse(new FurnitureRemakeResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
         List<PlayerDormFurniture> remade = [];
         foreach (PlayerDormFurniture furniture in old)
         {

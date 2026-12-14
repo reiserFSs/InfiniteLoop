@@ -953,7 +953,11 @@ namespace AscNet.GameServer.Handlers
 
         private static List<int> ReadMaterialPartnerIds(byte[] content)
         {
+            if (content is null || content.Length == 0)
+                return [];
             MessagePackReader reader = new(content);
+            if (reader.NextMessagePackType != MessagePackType.Map)
+                return [];
             int fieldCount = reader.ReadMapHeader();
             for (int fieldIndex = 0; fieldIndex < fieldCount; fieldIndex++)
             {

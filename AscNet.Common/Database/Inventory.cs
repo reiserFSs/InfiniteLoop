@@ -112,25 +112,30 @@ namespace AscNet.Common.Database
             return starts;
         });
 
-        // Fast O(1) item-slot lookup cache (stores list index so in-place Items[idx] replacements stay live).
+        // Fast O(1) item-slot lookup cache keyed to List<Item>._version via zero-alloc .NET 8 UnsafeAccessor,
+        // automatically invalidating on any external Add/Remove/Clear/Sort/indexer replacement (even same-count).
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_version")]
+        private static extern ref int GetListVersion(List<Item> list);
+
         [BsonIgnore]
         private Dictionary<int, int>? _itemIndex;
         [BsonIgnore]
         private List<Item>? _itemIndexSource;
         [BsonIgnore]
-        private int _itemIndexCount = -1;
+        private int _itemIndexVersion = -1;
         [BsonIgnore]
         private bool _itemIndexHasDuplicates;
 
         public void InvalidateItemIndex()
         {
-            _itemIndexCount = -1;
+            _itemIndexVersion = -1;
         }
 
         private void EnsureItemIndex()
         {
             List<Item> list = Items;
-            if (_itemIndex is not null && ReferenceEquals(_itemIndexSource, list) && _itemIndexCount == list.Count)
+            int version = GetListVersion(list);
+            if (_itemIndex is not null && ReferenceEquals(_itemIndexSource, list) && _itemIndexVersion == version)
                 return;
 
             Dictionary<int, int> dict = _itemIndex ?? new Dictionary<int, int>(list.Count + 16);
@@ -143,7 +148,7 @@ namespace AscNet.Common.Database
             }
             _itemIndex = dict;
             _itemIndexSource = list;
-            _itemIndexCount = list.Count;
+            _itemIndexVersion = version;
             _itemIndexHasDuplicates = dupes;
         }
 
@@ -151,16 +156,15 @@ namespace AscNet.Common.Database
         {
             EnsureItemIndex();
             List<Item> list = Items;
-            if (_itemIndex!.TryGetValue(itemId, out int idx) && (uint)idx < (uint)list.Count && list[idx].Id == itemId)
-                return list[idx];
-            // Fallback in case a caller reordered or mutated item IDs without changing list.Count.
-            for (int i = 0; i < list.Count; i++)
+            if (_itemIndex!.TryGetValue(itemId, out int idx))
             {
-                if (list[i].Id == itemId)
-                {
-                    _itemIndexCount = -1;
-                    return list[i];
-                }
+                if ((uint)idx < (uint)list.Count && list[idx].Id == itemId)
+                    return list[idx];
+                // Handle rare in-place Item.Id mutation on an existing element.
+                _itemIndexVersion = -1;
+                EnsureItemIndex();
+                if (_itemIndex.TryGetValue(itemId, out idx) && (uint)idx < (uint)list.Count && list[idx].Id == itemId)
+                    return list[idx];
             }
             return null;
         }
@@ -222,8 +226,8 @@ namespace AscNet.Common.Database
                         Item single = list[idx];
                         return IsExpired(single, now) ? 0 : single.Count;
                     }
-                    // Same-count external mutation invalidated the cached slot; rebuild once.
-                    _itemIndexCount = -1;
+                    // Rare in-place Item.Id mutation invalidated the cached slot; rebuild once.
+                    _itemIndexVersion = -1;
                     EnsureItemIndex();
                     if (!_itemIndexHasDuplicates)
                     {
@@ -348,13 +352,17 @@ namespace AscNet.Common.Database
                     RefreshTime = nowUnix,
                     CreateTime = nowUnix
                 };
+                int prevVersion = GetListVersion(Items);
+                bool indexWasCurrent = _itemIndex is not null
+                    && ReferenceEquals(_itemIndexSource, Items)
+                    && _itemIndexVersion == prevVersion;
                 int newIdx = Items.Count;
                 Items.Add(item);
-                if (_itemIndex is not null && ReferenceEquals(_itemIndexSource, Items))
+                if (indexWasCurrent)
                 {
-                    if (!_itemIndex.TryAdd(itemId, newIdx))
+                    if (!_itemIndex!.TryAdd(itemId, newIdx))
                         _itemIndexHasDuplicates = true;
-                    _itemIndexCount = Items.Count;
+                    _itemIndexVersion = GetListVersion(Items);
                 }
             }
 

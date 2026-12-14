@@ -4967,17 +4967,24 @@ internal static partial class DrawManager
         DrawInfo normalTemplate = result.Single(x => x.GroupId == 35);
         DrawInfo fateTemplate = result.Single(x => x.GroupId == 36);
 
-        foreach (DrawRotationWindow window in ResolveRotationWindows())
+        HashSet<int> assignedDrawIds = [];
+        foreach (DrawRotationWindow window in ResolveRotationWindows().OrderBy(w => w.StartTime))
         {
             if (!DrawProbShowsById.TryGetValue(normalTemplate.Id, out DrawProbShowTable? normalProfile)
                 || !DrawProbShowsById.TryGetValue(fateTemplate.Id, out DrawProbShowTable? fateProfile)
-                || !TryResolveRotationDraws(window, normalProfile, fateProfile, out DrawPreviewTable[] normal, out DrawPreviewTable[] fate))
+                || !TryResolveRotationDraws(window, normalProfile, fateProfile, assignedDrawIds, out DrawPreviewTable[] normal, out DrawPreviewTable[] fate))
                 continue;
 
             foreach (DrawPreviewTable preview in normal)
+            {
+                assignedDrawIds.Add(preview.Id);
                 AddRotationDraw(result, normalTemplate, preview, 12, window);
+            }
             foreach (DrawPreviewTable preview in fate)
+            {
+                assignedDrawIds.Add(preview.Id);
                 AddRotationDraw(result, fateTemplate, preview, 13, window);
+            }
         }
 
         foreach (DrawServerCatalogTable row in DrawServerCatalog)
@@ -5041,6 +5048,7 @@ internal static partial class DrawManager
         DrawRotationWindow window,
         DrawProbShowTable normalProfile,
         DrawProbShowTable fateProfile,
+        HashSet<int> assignedDrawIds,
         out DrawPreviewTable[] normal,
         out DrawPreviewTable[] fate)
     {
@@ -5061,16 +5069,21 @@ internal static partial class DrawManager
             .ToArray();
 
         // DrawProbShow defines the banner's probability profile; scene prefabs may be shared by both variants.
+        // Prefer unassigned DrawPreview IDs chronologically so duplicate rerun triplets map 1:1 to their windows.
         normal = candidates
             .Where(preview => DrawProbShowsById.TryGetValue(preview.Id, out DrawProbShowTable? profile)
                 && profile.Name.SequenceEqual(normalProfile.Name)
                 && profile.ProbShow.SequenceEqual(normalProfile.ProbShow))
+            .GroupBy(preview => preview.UpGoodsId[0])
+            .Select(group => group.OrderBy(preview => assignedDrawIds.Contains(preview.Id) ? 1 : 0).ThenBy(preview => preview.Id).First())
             .OrderBy(preview => Array.IndexOf(window.CharacterIds, preview.UpGoodsId[0]))
             .ToArray();
         fate = candidates
             .Where(preview => DrawProbShowsById.TryGetValue(preview.Id, out DrawProbShowTable? profile)
                 && profile.Name.SequenceEqual(fateProfile.Name)
                 && profile.ProbShow.SequenceEqual(fateProfile.ProbShow))
+            .GroupBy(preview => preview.UpGoodsId[0])
+            .Select(group => group.OrderBy(preview => assignedDrawIds.Contains(preview.Id) ? 1 : 0).ThenBy(preview => preview.Id).First())
             .OrderBy(preview => Array.IndexOf(window.CharacterIds, preview.UpGoodsId[0]))
             .ToArray();
 

@@ -138,8 +138,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             actorUuid = 0;
             try
             {
-                object?[] rpc = MessagePackSerializer.Deserialize<object?[]>(payload, Packet.InboundOptions);
-                if (rpc.Length < 5 || rpc[0] is not string name || rpc[1] is not byte[] content)
+                object?[]? rpc = MessagePackSerializer.Deserialize<object?[]>(payload, Packet.InboundOptions);
+                if (rpc is null || rpc.Length < 5 || rpc[0] is not string name || rpc[1] is not byte[] content)
                     return false;
                 int parsedLevelId = ToInt(rpc[4]);
                 int parsedActorUuid = rpc.Length > 5 ? ToInt(rpc[5]) : 0;

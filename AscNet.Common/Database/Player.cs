@@ -364,7 +364,8 @@ namespace AscNet.Common.Database
                     new CreateIndexOptions { Name = "stages_uid", Unique = true }))),
                 Task.Run(BossInshotRankEntry.EnsureIndexes),
                 Task.Run(TransfiniteTowerRankEntry.EnsureIndexes),
-                Task.Run(SameColorGameRankEntry.EnsureIndexes)).GetAwaiter().GetResult();
+                Task.Run(SameColorGameRankEntry.EnsureIndexes),
+                Task.Run(Guild.EnsureIndexes)).GetAwaiter().GetResult();
         }
 
         private static void EnsureUniqueIndex<T>(IMongoCollection<T> target, CreateIndexModel<T> model)
@@ -756,24 +757,36 @@ namespace AscNet.Common.Database
         private int _deferSaveDepth;
 
         [BsonIgnore]
-        private bool _hasDeferredSave;
+        private volatile bool _hasDeferredSave;
 
         [BsonIgnore]
         public bool HasDeferredSave => _hasDeferredSave;
 
         public DeferredSaveScope BeginDeferredSave()
         {
-            _deferSaveDepth++;
+            Interlocked.Increment(ref _deferSaveDepth);
             return new DeferredSaveScope(this);
         }
 
         private void EndDeferredSave()
         {
-            if (_deferSaveDepth > 0)
-                _deferSaveDepth--;
+            while (true)
+            {
+                int current = Volatile.Read(ref _deferSaveDepth);
+                if (current <= 0)
+                    return;
+                if (Interlocked.CompareExchange(ref _deferSaveDepth, current - 1, current) == current)
+                    return;
+            }
         }
 
-        public struct DeferredSaveScope : IDisposable
+        public void FlushDeferredSave()
+        {
+            if (_hasDeferredSave && Volatile.Read(ref _deferSaveDepth) == 0)
+                SaveImmediate();
+        }
+
+        public sealed class DeferredSaveScope : IDisposable
         {
             private Player? _player;
 
@@ -781,15 +794,14 @@ namespace AscNet.Common.Database
 
             public void Dispose()
             {
-                Player? player = _player;
-                _player = null;
+                Player? player = Interlocked.Exchange(ref _player, null);
                 player?.EndDeferredSave();
             }
         }
 
         public void Save()
         {
-            if (_deferSaveDepth > 0)
+            if (Volatile.Read(ref _deferSaveDepth) > 0)
             {
                 _hasDeferredSave = true;
                 return;
@@ -799,12 +811,14 @@ namespace AscNet.Common.Database
 
         private void SaveImmediate()
         {
-            _hasDeferredSave = false;
             ReplaceOneResult result = collection.ReplaceOne(Builders<Player>.Filter.Eq(x => x.Id, Id), this);
-            // The flag means "a durable write is still owed": an unacknowledged or
-            // no-match result wrote nothing, so it must not clear the retry state.
-            if (DrawState is not null && result.IsAcknowledged && result.MatchedCount > 0)
-                DrawState.HasUnsavedPityRounds = false;
+            // Only clear dirty/retry flags once the write is acknowledged and matched the document.
+            if (result.IsAcknowledged && result.MatchedCount > 0)
+            {
+                _hasDeferredSave = false;
+                if (DrawState is not null)
+                    DrawState.HasUnsavedPityRounds = false;
+            }
         }
 
         public void SaveChecked()

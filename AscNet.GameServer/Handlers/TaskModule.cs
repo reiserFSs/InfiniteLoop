@@ -117,7 +117,7 @@ namespace AscNet.GameServer.Handlers
         private static readonly HashSet<int> SnapshotConditionTypes =
             [10101, 10102, 10202, 11201, 12201, 12208, 12209, 12211, 13101, 13102, 13104, 13105, 13106, 13107, 13213, 13214, 15101, 15201, 15207, 15220, 15225, 15226, 15227, 19002, 35002, 76100, 76101, 76102, 76103, 89001];
         private static readonly HashSet<int> StageSnapshotConditionTypes =
-            [15101, 15201, 15207, 15220, 15225, 15226, 15227];
+            [15101, 15201, 15207, 15220, 15225, 15226, 15227, 25001];
         private static readonly HashSet<int> StageClearConditionTypes =
             [15101, 15201, 15202, 15217, 15220, 15221, 15222, 15225, 15227];
 
@@ -388,7 +388,7 @@ namespace AscNet.GameServer.Handlers
         private static readonly Lazy<SnapshotPartitionIndex> SnapshotPartitions = new(() => new SnapshotPartitionIndex(SnapshotTaskEntries.Value));
 
         private static readonly Lazy<CurrentTaskEntry[]> StageSnapshotTaskEntries = new(() =>
-            SnapshotTaskEntries.Value.Where(entry => entry.Condition is CurrentConditionTable condition
+            CurrentTaskEntries.Value.Where(entry => entry.Condition is CurrentConditionTable condition
                 && StageSnapshotConditionTypes.Contains(condition.Type)).ToArray());
         private static readonly Lazy<IReadOnlyList<CurrentTaskTable>> SnapshotTasksByPriority = new(() =>
             SnapshotTaskEntries.Value.Select(entry => entry.Task).ToArray());
@@ -600,6 +600,12 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
             FinishMultiTaskRequest request = packet.Deserialize<FinishMultiTaskRequest>();
+            request.TaskIds ??= [];
+            if (request.TaskIds.Count == 0)
+            {
+                session.SendResponse(new FinishMultiTaskResponse(), packet.Id);
+                return;
+            }
             if (request.TaskIds.Any(BigWorld.BigWorldTaskModule.IsTask))
             {
                 FinishMultiTaskResponse bigWorldResponse = new();
@@ -1472,34 +1478,41 @@ namespace AscNet.GameServer.Handlers
 
             CurrentTaskEntry[] currentEntries = CurrentTaskEntries.Value;
             CurrentEvalContext ctx = CurrentEvalContext.Create();
-            for (int i = 0; i < currentEntries.Length; i++)
+            try
             {
-                ref readonly CurrentTaskEntry entry = ref currentEntries[i];
-                if (entry.Task.Type == WarZoneTaskType)
+                for (int i = 0; i < currentEntries.Length; i++)
                 {
-                    if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                    ref readonly CurrentTaskEntry entry = ref currentEntries[i];
+                    if (entry.Task.Type == WarZoneTaskType)
+                    {
+                        if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                            continue;
+                    }
+                    else if (!entry.IsVisibleAtLogin(now))
+                    {
                         continue;
-                }
-                else if (!entry.IsVisibleAtLogin(now))
-                {
-                    continue;
-                }
-                uint id = (uint)entry.Task.Id;
-                if (!seenIds.Add(id))
-                    continue;
-                (int conditionId, int value, int taskState) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
-                if (snapshotIds.Contains(entry.Task.Id))
-                    snapshot[entry.Task.Id] = (value, taskState);
-                var syncState = new Session.TaskSyncState(taskState, (uint)conditionId, value);
-                if (seedOnly)
-                {
+                    }
+                    uint id = (uint)entry.Task.Id;
+                    if (!seenIds.Add(id))
+                        continue;
+                    (int conditionId, int value, int taskState) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
+                    if (snapshotIds.Contains(entry.Task.Id))
+                        snapshot[entry.Task.Id] = (value, taskState);
+                    var syncState = new Session.TaskSyncState(taskState, (uint)conditionId, value);
+                    if (seedOnly)
+                    {
+                        lastSent[id] = syncState;
+                        continue;
+                    }
+                    if (hasBaseline && lastSent.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(syncState))
+                        continue;
                     lastSent[id] = syncState;
-                    continue;
+                    changed!.Add(ToSyncTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, taskState), recordTime));
                 }
-                if (hasBaseline && lastSent.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(syncState))
-                    continue;
-                lastSent[id] = syncState;
-                changed!.Add(ToSyncTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, taskState), recordTime));
+            }
+            finally
+            {
+                ctx.Release();
             }
 
             Func<int, bool> claimedLookup = claimedSet.Contains;
@@ -1991,12 +2004,19 @@ namespace AscNet.GameServer.Handlers
             CurrentEvalContext ctx = CurrentEvalContext.Create();
             List<MissionTaskProgress> progress = new(selectedIds.Count);
             HashSet<int> catalogIds = new(matchedTasks.Count);
-            for (int i = 0; i < matchedTasks.Count; i++)
+            try
             {
-                CurrentTaskEntry entry = matchedTasks[i];
-                (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx);
-                progress.Add(new MissionTaskProgress(entry.Task.Id, conditionId, value, state));
-                catalogIds.Add(entry.Task.Id);
+                for (int i = 0; i < matchedTasks.Count; i++)
+                {
+                    CurrentTaskEntry entry = matchedTasks[i];
+                    (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx);
+                    progress.Add(new MissionTaskProgress(entry.Task.Id, conditionId, value, state));
+                    catalogIds.Add(entry.Task.Id);
+                }
+            }
+            finally
+            {
+                ctx.Release();
             }
             foreach (int taskId in taskIds)
             {
@@ -2659,58 +2679,65 @@ namespace AscNet.GameServer.Handlers
 
             // Evaluate only CurrentTasks whose condition was credited or is a stage-snapshot condition.
             CurrentEvalContext ctx = CurrentEvalContext.Create();
-            void ConsiderCurrentEntry(in CurrentTaskEntry entry)
+            try
             {
-                if (entry.Task.Type == WarZoneTaskType)
+                void ConsiderCurrentEntry(in CurrentTaskEntry entry)
                 {
-                    if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
-                        return;
-                }
-                else if (!entry.IsVisibleAtLogin(now))
-                {
-                    return;
-                }
-                uint id = (uint)entry.Task.Id;
-                if (!seenIds.Add(id))
-                    return;
-                (int conditionId, int value, int taskState) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
-                if (snapshot is not null && snapshotIds.Contains(entry.Task.Id))
-                    snapshot[entry.Task.Id] = (value, taskState);
-                var syncState = new Session.TaskSyncState(taskState, (uint)conditionId, value);
-                bool forceInclude = creditedConditionIds.Contains(conditionId);
-                if (hasBaseline)
-                {
-                    bool same = lastSent!.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(syncState);
-                    if (same && !forceInclude)
-                        return;
-                    lastSent[id] = syncState;
-                }
-                changed.Add(ToSyncTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, taskState), recordTime));
-            }
-
-            IReadOnlyDictionary<int, CurrentTaskEntry[]> entriesByCondition = CurrentTaskEntriesByCondition.Value;
-            foreach (int conditionId in creditedConditionIds)
-            {
-                if (entriesByCondition.TryGetValue(conditionId, out CurrentTaskEntry[]? condEntries))
-                {
-                    for (int i = 0; i < condEntries.Length; i++)
-                        ConsiderCurrentEntry(in condEntries[i]);
-                }
-            }
-            if (includeActionPointSources && CurrentConditionsByType.TryGetValue(11202, out IReadOnlyList<CurrentConditionTable>? apConditions))
-            {
-                for (int i = 0; i < apConditions.Count; i++)
-                {
-                    if (entriesByCondition.TryGetValue(apConditions[i].Id, out CurrentTaskEntry[]? condEntries))
+                    if (entry.Task.Type == WarZoneTaskType)
                     {
-                        for (int j = 0; j < condEntries.Length; j++)
-                            ConsiderCurrentEntry(in condEntries[j]);
+                        if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                            return;
+                    }
+                    else if (!entry.IsVisibleAtLogin(now))
+                    {
+                        return;
+                    }
+                    uint id = (uint)entry.Task.Id;
+                    if (!seenIds.Add(id))
+                        return;
+                    (int conditionId, int value, int taskState) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive: true);
+                    if (snapshot is not null && snapshotIds.Contains(entry.Task.Id))
+                        snapshot[entry.Task.Id] = (value, taskState);
+                    var syncState = new Session.TaskSyncState(taskState, (uint)conditionId, value);
+                    bool forceInclude = creditedConditionIds.Contains(conditionId);
+                    if (hasBaseline)
+                    {
+                        bool same = lastSent!.TryGetValue(id, out Session.TaskSyncState prev) && prev.Equals(syncState);
+                        if (same && !forceInclude)
+                            return;
+                        lastSent[id] = syncState;
+                    }
+                    changed.Add(ToSyncTask(new MissionTaskProgress(entry.Task.Id, conditionId, value, taskState), recordTime));
+                }
+
+                IReadOnlyDictionary<int, CurrentTaskEntry[]> entriesByCondition = CurrentTaskEntriesByCondition.Value;
+                foreach (int conditionId in creditedConditionIds)
+                {
+                    if (entriesByCondition.TryGetValue(conditionId, out CurrentTaskEntry[]? condEntries))
+                    {
+                        for (int i = 0; i < condEntries.Length; i++)
+                            ConsiderCurrentEntry(in condEntries[i]);
                     }
                 }
+                if (includeActionPointSources && CurrentConditionsByType.TryGetValue(11202, out IReadOnlyList<CurrentConditionTable>? apConditions))
+                {
+                    for (int i = 0; i < apConditions.Count; i++)
+                    {
+                        if (entriesByCondition.TryGetValue(apConditions[i].Id, out CurrentTaskEntry[]? condEntries))
+                        {
+                            for (int j = 0; j < condEntries.Length; j++)
+                                ConsiderCurrentEntry(in condEntries[j]);
+                        }
+                    }
+                }
+                CurrentTaskEntry[] stageSnapshots = StageSnapshotTaskEntries.Value;
+                for (int i = 0; i < stageSnapshots.Length; i++)
+                    ConsiderCurrentEntry(in stageSnapshots[i]);
             }
-            CurrentTaskEntry[] stageSnapshots = StageSnapshotTaskEntries.Value;
-            for (int i = 0; i < stageSnapshots.Length; i++)
-                ConsiderCurrentEntry(in stageSnapshots[i]);
+            finally
+            {
+                ctx.Release();
+            }
 
             ConsiderMission(BuildEnvelopeTaskProgress(session, claimedLookup));
             ConsiderMission(BuildFangKuaiTaskProgress(session, claimedLookup));

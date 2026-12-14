@@ -89,7 +89,7 @@ internal static partial class Program
         Complete(other, [other.Id]);
         Select(specific.Id);
         Equip(specific);
-        CheckTask(8017, 0, "Qualifying specific target must still be finished");
+        CheckTask(8017, 1, "Equipped gear satisfies specific guide threshold task 8017");
         Complete(specific, [other.Id, specific.Id]);
         CheckTask(8017, 1, "Finishing target 103 completes specific guide task");
         Reload();

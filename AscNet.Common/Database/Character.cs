@@ -1232,9 +1232,10 @@ namespace AscNet.Common.Database
 
         public static CharacterQualityFragmentTable? GetMinCharacterFragment(int id)
         {
-            int characterMinQuality = (CharacterQualitiesByCharacterId.GetValueOrDefault(id) ?? [])
-                .Min(x => x.Quality);
+            if (!CharacterQualitiesByCharacterId.TryGetValue(id, out IReadOnlyList<CharacterQualityTable>? qualities) || qualities.Count == 0)
+                return null;
 
+            int characterMinQuality = qualities.Min(x => x.Quality);
             return CharacterQualityFragmentsByQuality.GetValueOrDefault(characterMinQuality);
         }
 
@@ -1601,11 +1602,14 @@ namespace AscNet.Common.Database
             {
                 equipLevelUpByTemplateAndLevel.TryGetValue((equipBreakThroughTable.LevelUpTemplateId, equip.Level), out EquipLevelUpTemplate? levelUpTemplate);
 
-                if (levelUpTemplate is not null)
+                if (levelUpTemplate is not null && exp > 0)
                 {
-                    if ((long)Math.Max(0, exp) + equip.Exp < levelUpTemplate.Exp)
+                    if (levelUpTemplate.Exp <= 0)
+                        return equip;
+
+                    if ((long)exp + equip.Exp < levelUpTemplate.Exp)
                     {
-                        equip.Exp += Math.Max(0, exp);
+                        equip.Exp += exp;
                     }
                     else if (equip.Level < equipBreakThroughTable.LevelLimit)
                     {

@@ -73,23 +73,25 @@ internal partial class DormModule
     public static void PutFurnitureRequestHandler(Session session, Packet.Request packet)
     {
         PutFurnitureRequest request = packet.Deserialize<PutFurnitureRequest>();
+        List<PutFurnitureData> furnitureList = request.FurnitureList ?? [];
         DormitoryTable? room = TableReaderV2.Parse<DormitoryTable>().FirstOrDefault(x => x.Id == request.DormitoryId);
         Dictionary<uint, FurnitureTable> tables = TableReaderV2.Parse<FurnitureTable>().ToDictionary(x => (uint)x.Id);
         bool valid = room is not null && session.player.Dorm.Rooms.Any(x => x.Id == request.DormitoryId)
-            && request.FurnitureList.Count <= DormConfig().GetValueOrDefault("DormMaxPutFurnitureCount")
-            && request.FurnitureList.Select(x => x.Id).Distinct().Count() == request.FurnitureList.Count
-            && request.FurnitureList.All(x => session.player.Dorm.Furniture.FirstOrDefault(y => y.Id == x.Id) is { } owned
+            && furnitureList.Count <= DormConfig().GetValueOrDefault("DormMaxPutFurnitureCount")
+            && furnitureList.All(x => x is not null)
+            && furnitureList.Select(x => x.Id).Distinct().Count() == furnitureList.Count
+            && furnitureList.All(x => session.player.Dorm.Furniture.FirstOrDefault(y => y.Id == x.Id) is { } owned
                 && tables.ContainsKey(owned.ConfigId) && x.X >= 0 && x.X < room.Width && x.Y >= 0 && x.Y < room.Height && x.Angle is >= 0 and <= 7);
         if (!valid) { session.SendResponse(new PutFurnitureResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
         uint now = Now(); SettleRecovery(session, now);
-        foreach (PutFurnitureData placed in request.FurnitureList)
+        foreach (PutFurnitureData placed in furnitureList)
         { PlayerDormFurniture furniture = session.player.Dorm.Furniture.First(x => x.Id == placed.Id); furniture.X = placed.X; furniture.Y = placed.Y; furniture.Angle = placed.Angle; furniture.DormitoryId = request.DormitoryId; }
-        HashSet<int> placedIds = request.FurnitureList.Select(x => x.Id).ToHashSet();
+        HashSet<int> placedIds = furnitureList.Select(x => x.Id).ToHashSet();
         foreach (PlayerDormFurniture furniture in session.player.Dorm.Furniture.Where(x => x.DormitoryId == request.DormitoryId && !placedIds.Contains(x.Id))) furniture.DormitoryId = -1;
         RecalculateRecovery(session);
         foreach (PlayerDormCharacter character in session.player.Dorm.Characters.Where(x => x.DormitoryId == request.DormitoryId)) character.LastRecoveryTime = now;
         session.player.Save();
-        if (request.FurnitureList.Count > 0) TaskModule.RecordTableDrivenProgress(session, [(29016, null, 1)], includeDormDecor: true);
+        if (furnitureList.Count > 0) TaskModule.RecordTableDrivenProgress(session, [(29016, null, 1)], includeDormDecor: true);
         SendCharacterRecovery(session);
         session.SendResponse(new PutFurnitureResponse(), packet.Id);
     }
@@ -98,10 +100,11 @@ internal partial class DormModule
     public static void DormSnapshotLayoutRequestHandler(Session session, Packet.Request packet)
     {
         DormSnapshotLayoutRequest request = packet.Deserialize<DormSnapshotLayoutRequest>(); uint now = Now();
+        List<DormLayoutFurnitureData> furnitureList = request.FurnitureList ?? [];
         if (session.player.Dorm.LastSnapshotTime / 86_400 != now / 86_400) session.player.Dorm.SnapshotTimes = 0;
-        bool valid = ValidLayout(request.FurnitureList) && session.player.Dorm.SnapshotTimes < DormConfig().GetValueOrDefault("DormMaxSnapshotTimes");
+        bool valid = ValidLayout(furnitureList) && session.player.Dorm.SnapshotTimes < DormConfig().GetValueOrDefault("DormMaxSnapshotTimes");
         if (!valid) { session.SendResponse(new DormSnapshotLayoutResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
-        string shareId = Guid.NewGuid().ToString("N"); session.player.Dorm.Shares.Add(new PlayerDormShare { ShareId = shareId, CreateTime = now, FurnitureList = Layout(request.FurnitureList) }); session.player.Dorm.SnapshotTimes++; session.player.Dorm.LastSnapshotTime = now; session.player.Save();
+        string shareId = Guid.NewGuid().ToString("N"); session.player.Dorm.Shares.Add(new PlayerDormShare { ShareId = shareId, CreateTime = now, FurnitureList = Layout(furnitureList) }); session.player.Dorm.SnapshotTimes++; session.player.Dorm.LastSnapshotTime = now; session.player.Save();
         session.SendResponse(new DormSnapshotLayoutResponse { ShareId = shareId, SnapshotTimes = session.player.Dorm.SnapshotTimes }, packet.Id);
     }
 
@@ -146,7 +149,12 @@ internal partial class DormModule
         int timeout = config.GetValueOrDefault("DormVisitTimeoutInterval");
         session.player.Dorm.Visits.RemoveAll(x => x.VisitTime > now || now - x.VisitTime >= timeout);
         int limit = config.GetValueOrDefault("DormRecommendCountLimit"); HashSet<long> visited = session.player.Dorm.Visits.Select(x => x.PlayerId).ToHashSet();
-        List<long> players = Player.collection.Find(x => x.PlayerData.Id != session.player.PlayerData.Id && x.Dorm.Rooms.Count > 0).SortBy(x => x.PlayerData.Id).Limit(config.GetValueOrDefault("DormRecommendedCacheMaxCount")).ToList().Select(x => x.PlayerData.Id).Where(x => !visited.Contains(x)).Take(limit).ToList();
+        int cacheMax = Math.Max(1, config.GetValueOrDefault("DormRecommendedCacheMaxCount", 20));
+        var filter = Builders<Player>.Filter.Ne(x => x.PlayerData.Id, session.player.PlayerData.Id)
+            & Builders<Player>.Filter.Exists("dorm.rooms.0");
+        List<long> players = limit <= 0
+            ? []
+            : Player.collection.Find(filter).SortBy(x => x.PlayerData.Id).Limit(cacheMax).ToList().Select(x => x.PlayerData.Id).Where(x => !visited.Contains(x)).Take(limit).ToList();
         session.player.Dorm.LastRecommendTime = now; session.player.Save(); session.SendResponse(new DormRecommendResponse { PlayerIds = players }, packet.Id);
     }
 
@@ -154,8 +162,9 @@ internal partial class DormModule
     public static void DormDetailsRequestHandler(Session session, Packet.Request packet)
     {
         DormDetailsRequest request = packet.Deserialize<DormDetailsRequest>(); int limit = DormConfig().GetValueOrDefault("DormRecommendPlayerCountLimit");
-        if (request.Players.Count == 0 || request.Players.Count > limit || request.Players.Distinct().Count() != request.Players.Count) { session.SendResponse(new DormDetailsResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
-        List<DormDetail> details = request.Players.Select(Player.TryFromPlayerId).Where(x => x is not null).Cast<Player>().Select(Detail).ToList(); session.SendResponse(new DormDetailsResponse { Details = details }, packet.Id);
+        List<long> requestedPlayers = request.Players ?? [];
+        if (requestedPlayers.Count == 0 || requestedPlayers.Count > limit || requestedPlayers.Distinct().Count() != requestedPlayers.Count) { session.SendResponse(new DormDetailsResponse { Code = DormRequestDataInvalid }, packet.Id); return; }
+        List<DormDetail> details = requestedPlayers.Select(Player.TryFromPlayerId).Where(x => x is not null).Cast<Player>().Select(Detail).ToList(); session.SendResponse(new DormDetailsResponse { Details = details }, packet.Id);
     }
 
     [RequestPacketHandler("DormVisitRequest")]
@@ -176,7 +185,7 @@ internal partial class DormModule
     private static DormFurnitureData RoomFurniture(PlayerDormFurniture x) => new() { Id = x.Id, ConfigId = x.ConfigId, X = x.X, Y = x.Y, Angle = x.Angle, DormitoryId = x.DormitoryId, Addition = x.Addition, AttrList = x.AttrList, BaseAttrList = x.BaseAttrList, IsLocked = x.IsLocked };
     private static List<PlayerDormLayoutFurniture> Layout(IEnumerable<DormLayoutFurnitureData> values) => values.Select(x => new PlayerDormLayoutFurniture { ConfigId = x.ConfigId, X = x.X, Y = x.Y, Angle = x.Angle }).ToList();
     private static List<DormLayoutFurnitureData> Layout(IEnumerable<PlayerDormLayoutFurniture> values) => values.Select(x => new DormLayoutFurnitureData { ConfigId = x.ConfigId, X = x.X, Y = x.Y, Angle = x.Angle }).ToList();
-    private static bool ValidLayout(IEnumerable<DormLayoutFurnitureData> values) { List<DormLayoutFurnitureData> list = values.ToList(); return list.Count > 0 && list.Count <= DormConfig().GetValueOrDefault("DormMaxPutFurnitureCount") && list.All(x => x.ConfigId > 0 && x.X >= 0 && x.Y >= 0 && x.Angle is >= 0 and <= 7); }
+    private static bool ValidLayout(IEnumerable<DormLayoutFurnitureData>? values) { if (values is null) return false; List<DormLayoutFurnitureData> list = values.ToList(); return list.Count > 0 && list.Count <= DormConfig().GetValueOrDefault("DormMaxPutFurnitureCount") && list.All(x => x is not null && x.ConfigId > 0 && x.X >= 0 && x.Y >= 0 && x.Angle is >= 0 and <= 7); }
     private static NotifyDormitoryData.NotifyDormitoryDataCharacter VisitCharacter(PlayerDormCharacter character, int dormitoryId) => new() { CharacterId = character.CharacterId, DormitoryId = dormitoryId, Mood = character.Mood / 100, Vitality = character.Vitality / 100, MoodSpeed = character.MoodSpeed, VitalitySpeed = character.VitalitySpeed, LastFondleRecoveryTime = character.LastFondleRecoveryTime, LeftFondleCount = character.LeftFondleCount, EventList = character.EventList.Select(evt => new NotifyDormitoryData.NotifyDormitoryDataEvent { EventId = evt.EventId, EndTime = evt.EndTime }).ToList() };
     private static DormDetail Detail(Player player) { Dictionary<int, FurnitureAdditionalAttrTable> additions = FurnitureData.Value.AdditionalAttrs.ToDictionary(x => x.AttributeId); (PlayerDormRoom Room, List<PlayerDormFurniture> Furniture) selected = player.Dorm.Rooms.Select(room => (Room: room, Furniture: player.Dorm.Furniture.Where(x => x.DormitoryId == room.Id).ToList())).OrderByDescending(x => x.Furniture.Sum(Score)).ThenBy(x => x.Room.Id).FirstOrDefault(); PlayerDormRoom? room = selected.Room; List<PlayerDormFurniture> furniture = selected.Furniture ?? []; List<int> attrs = Enumerable.Range(0, 3).Select(i => furniture.Sum(x => x.AttrList.ElementAtOrDefault(i) + (additions.GetValueOrDefault(x.Addition)?.AddType == 2 ? additions.GetValueOrDefault(x.Addition)?.AddValue.ElementAtOrDefault(i) ?? 0 : 0))).ToList(); return new DormDetail { PlayerId = player.PlayerData.Id, PlayerName = player.PlayerData.Name, PlayerHead = checked((int)player.PlayerData.CurrHeadPortraitId), PlayerHeadFrame = checked((int)player.PlayerData.CurrHeadFrameId), DormitoryId = (int)(room?.Id ?? 0), DormitoryName = room?.Name ?? string.Empty, FurnitureCount = furniture.Count, FurnitureScore = furniture.Sum(Score), DormitoryAttr = attrs }; }
 }

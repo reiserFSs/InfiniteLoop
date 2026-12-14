@@ -21,6 +21,12 @@ namespace AscNet.SDKServer.Controllers
         {
             app.MapGet("/api/AscNet/commands", (HttpContext ctx) =>
             {
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                if (!AccountController.TryCheckSharedAuthRateLimit(ctx))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Too many requests" }));
+                }
                 if (!PublicHostingPolicy.CanExecuteHttpCommand(GetAdminKeyHeader(ctx)))
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -43,15 +49,21 @@ namespace AscNet.SDKServer.Controllers
                 return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { code = 0, msg = "OK", data = commands }));
             });
 
-            app.MapPost("/api/AscNet/command/{command}", ([FromHeader] string authorization, [FromBody] ExecuteCommandBody body, string command, HttpContext ctx) =>
+            app.MapPost("/api/AscNet/command/{command}", ([FromHeader] string authorization, [FromBody] ExecuteCommandBody? body, string command, HttpContext ctx) =>
             {
+                ctx.Response.ContentType = "application/json; charset=utf-8";
+                if (!AccountController.TryCheckSharedAuthRateLimit(ctx))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Too many requests" }));
+                }
                 if (!PublicHostingPolicy.CanExecuteHttpCommand(GetAdminKeyHeader(ctx)))
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Forbidden" }));
                 }
 
-                Player? player = Player.FromToken(authorization);
+                Player? player = string.IsNullOrEmpty(authorization) ? null : Player.FromToken(authorization);
                 if (player is null)
                 {
                     ctx.Response.StatusCode = 401;
@@ -67,7 +79,7 @@ namespace AscNet.SDKServer.Controllers
 
                 try
                 {
-                    Command? cmd = CommandFactory.CreateCommand(command, session, body.Args);
+                    Command? cmd = CommandFactory.CreateCommand(command, session, body?.Args ?? Array.Empty<string>());
                     if (cmd is null)
                     {
                         ctx.Response.StatusCode = 404;
@@ -83,10 +95,13 @@ namespace AscNet.SDKServer.Controllers
                 catch (Exception ex)
                 {
                     ctx.Response.StatusCode = 400;
-                    return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Execution error!", err = ex.InnerException?.Message ?? ex.Message }));
+                    string safeError = ex is CommandMessageCallbackException or ArgumentException
+                        ? ex.Message
+                        : ex.GetType().Name;
+                    return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "Execution error!", err = safeError }));
                 }
 
-                return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg =  "OK" }));
+                return ctx.Response.WriteAsync(JsonConvert.SerializeObject(new { msg = "OK" }));
             });
         }
     }

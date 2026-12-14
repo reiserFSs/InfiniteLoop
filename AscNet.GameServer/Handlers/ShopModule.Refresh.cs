@@ -27,6 +27,7 @@ internal partial class ShopModule
 
     private static bool ReconcileManualShopRefresh(Player player, uint shopId, DateTimeOffset now)
     {
+        _ = RetailShopSnapshot.Value;
         player.ShopBuyTimes ??= new();
         player.ShopManualRefreshTimes ??= new();
         player.ShopManualRefreshPeriods ??= new();

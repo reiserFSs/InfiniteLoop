@@ -13,10 +13,10 @@ namespace AscNet.GameServer.Game;
 
 public static class WheelchairManualGuideManager
 {
-    private static readonly Lazy<IReadOnlyList<WheelchairManualGuideActivityTable>> Activities = new(() =>
-        TableReaderV2.Parse<WheelchairManualGuideActivityTable>().OrderBy(row => row.Id).ToArray());
-    private static readonly Lazy<IReadOnlyDictionary<int, WheelchairManualGuideActivityPeriodTable>> Periods = new(() =>
-        TableReaderV2.Parse<WheelchairManualGuideActivityPeriodTable>().ToDictionary(row => row.Id));
+    private static IReadOnlyList<WheelchairManualGuideActivityTable> ActivitiesList =>
+        TableReaderV2.Parse<WheelchairManualGuideActivityTable>();
+    private static IReadOnlyDictionary<int, WheelchairManualGuideActivityPeriodTable> PeriodsById =>
+        TableReaderV2.GetOrBuildIndex<WheelchairManualGuideActivityPeriodTable, int>("Id", static row => row.Id);
     private static readonly Lazy<IReadOnlyList<WheelchairManualGuideWeekActivityTable>> Weeks = new(() =>
         TableReaderV2.Parse<WheelchairManualGuideWeekActivityTable>().OrderBy(row => row.Id).ToArray());
     private static readonly Lazy<IReadOnlyDictionary<int, WheelchairManualGuideWeekRewardTable[]>> WeekRewards = new(() =>
@@ -48,7 +48,7 @@ public static class WheelchairManualGuideManager
     {
         if (session.player.WheelchairManualGuideRewardReceipts.Any(receipt => receipt.ClaimKey == claimKey))
             return;
-        if (!Activities.Value.Any(row => row.EventCause.Contains(eventCause))
+        if (!ActivitiesList.Any(row => row.EventCause.Contains(eventCause))
             && !WeekRewards.Value.Values.SelectMany(rows => rows).Any(row => row.EventCause.Contains(eventCause)))
             return;
         session.player.WheelchairManualGuideRewardReceipts =
@@ -74,7 +74,7 @@ public static class WheelchairManualGuideManager
         !ActivityScheduleService.TryGet(timeId, out ActivityScheduleEntry schedule) || schedule.IsOpen(now);
 
     public static IEnumerable<long> GetEligibleRedPointIds(Session session, DateTimeOffset now) =>
-        Activities.Value.Where(row => IsGuideOpen(row.TimeId, now)
+        ActivitiesList.Where(row => IsGuideOpen(row.TimeId, now)
                 && PayModule.AreConditionsSatisfied(session, new[] { row.ConditionId }.Where(id => id > 0))
                 && CanSkip(session, row.SkipId)).Select(row => row.Id)
             .Concat(Weeks.Value.Where(row => CanSkip(session, row.SkipId)).Select(row => row.Id))
@@ -91,7 +91,7 @@ public static class WheelchairManualGuideManager
 
     public static void PopulatePayload(Session session, DateTimeOffset now, NotifyWheelchairManualActivity payload)
     {
-        payload.OpenActivityIds = Activities.Value.Where(row => IsGuideOpen(row.TimeId, now))
+        payload.OpenActivityIds = ActivitiesList.Where(row => IsGuideOpen(row.TimeId, now))
             .Select(row => row.Id).ToList();
         payload.TimeLimitActivityInfos = BuildTimedProgress(session, now, payload.OpenActivityIds);
         payload.WeekActivityInfos = BuildWeeklyProgress(session, now);
@@ -101,7 +101,7 @@ public static class WheelchairManualGuideManager
     public static NotifyWheelchairManualActivityUpdate BuildUpdate(Session session, DateTimeOffset now) => new()
     {
         UpdateTimeLimitActivityInfos = BuildTimedProgress(session, now,
-            Activities.Value.Where(row => IsGuideOpen(row.TimeId, now)).Select(row => row.Id).ToList()),
+            ActivitiesList.Where(row => IsGuideOpen(row.TimeId, now)).Select(row => row.Id).ToList()),
         UpdateWeekActivityInfos = BuildWeeklyProgress(session, now),
         CurrentGuildBossEndTime = AccountModule.GetCurrentGuildBossEndTime(now)
     };
@@ -111,9 +111,9 @@ public static class WheelchairManualGuideManager
     private static List<object> BuildTimedProgress(Session session, DateTimeOffset now, List<int> openIds)
     {
         List<object> result = [];
-        foreach (WheelchairManualGuideActivityTable activity in Activities.Value)
+        foreach (WheelchairManualGuideActivityTable activity in ActivitiesList)
         {
-            if (!openIds.Contains(activity.Id) || !Periods.Value.TryGetValue(activity.PeriodIds, out var period)
+            if (!openIds.Contains(activity.Id) || !PeriodsById.TryGetValue(activity.PeriodIds, out var period)
                 || !IsGuideOpen(period.TimeId, now))
                 continue;
             result.Add(new Dictionary<string, object>

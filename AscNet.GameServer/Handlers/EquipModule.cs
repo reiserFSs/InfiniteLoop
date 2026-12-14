@@ -1422,16 +1422,17 @@ namespace AscNet.GameServer.Handlers
         public static void EquipTakeOffRequestHandler(Session session, Packet.Request packet)
         {
             EquipTakeOffRequest request = packet.Deserialize<EquipTakeOffRequest>();
+            List<int> equipIds = request.EquipIds ?? [];
 
             List<EquipData> affectedEquips = session.character.Equips
-                .Where(equip => request.EquipIds.Contains((int)equip.Id)).ToList();
+                .Where(equip => equipIds.Contains((int)equip.Id)).ToList();
             if (affectedEquips.Any(equip => Character.ResolveEquipTemplate(equip.TemplateId)?.Site == 0))
             {
                 session.SendResponse(new EquipTakeOffResponse { Code = 20021012 }, packet.Id);
                 return;
             }
             bool changed = false;
-            foreach (int equipId in request.EquipIds)
+            foreach (int equipId in equipIds)
             {
                 EquipData? equip = session.character.Equips.Find(candidate => candidate.Id == equipId);
                 if (equip?.CharacterId is not > 0)
@@ -1458,8 +1459,8 @@ namespace AscNet.GameServer.Handlers
                 GroupId = session.player.EquipChipGroups.Count == 0
                     ? 1
                     : checked(session.player.EquipChipGroups.Max(value => value.GroupId) + 1),
-                Name = request.Name.Trim(),
-                ChipIdList = request.ChipIds.ToList(),
+                Name = (request.Name ?? string.Empty).Trim(),
+                ChipIdList = request.ChipIds?.ToList() ?? [],
                 CharacterId = request.CharacterId
             };
             if (!IsValidChipGroup(session, group))
@@ -1574,8 +1575,9 @@ namespace AscNet.GameServer.Handlers
         public static void EquipResonanceRequestHandler(Session session, Packet.Request packet)
         {
             EquipResonanceRequest request = packet.Deserialize<EquipResonanceRequest>();
+            List<int> slots = request.Slots ?? [];
             session.log.Info(
-                $"EquipResonanceRequest received: EquipId={request.EquipId} Slot={request.Slots.FirstOrDefault()} " +
+                $"EquipResonanceRequest received: EquipId={request.EquipId} Slot={slots.FirstOrDefault()} " +
                 $"UseItemId={request.UseItemId} UseEquipId={request.UseEquipId} CharacterId={request.CharacterId ?? 0} " +
                 $"SelectType={(int?)request.SelectType} SelectSkillCount={request.SelectSkillIds?.Count ?? 0}.");
 
@@ -1589,7 +1591,7 @@ namespace AscNet.GameServer.Handlers
             }
 
 
-            int slot = request.Slots.FirstOrDefault();
+            int slot = slots.FirstOrDefault();
             List<EquipTable> equipTables = TableReaderV2.Parse<EquipTable>();
             List<EquipResonanceTable> resonanceTables = TableReaderV2.Parse<EquipResonanceTable>();
             List<EquipResonanceUseItemTable> useItemTables =
@@ -1618,7 +1620,7 @@ namespace AscNet.GameServer.Handlers
                 materialEquip = session.character.Equips.Find(candidate => candidate.Id == request.UseEquipId);
                 EquipTable? materialTable = equipTables.Find(row => row.Id == materialEquip?.TemplateId);
                 if (isMemory || equip.IsRecycle
-                    || request.Slots.Count != 1 || slot is < 1 or > 3
+                    || slots.Count != 1 || slot is < 1 or > 3
                     || materialEquip is null || materialEquip.Id == equip.Id
                     || materialEquip.IsLock || materialEquip.IsRecycle || materialEquip.CharacterId != 0
                     || session.player.IsEquipInTeamPrefab(materialEquip.Id)
@@ -1633,7 +1635,7 @@ namespace AscNet.GameServer.Handlers
             bool usesSelectMaterial = configuredUseItem?.SelectSkillItemId == request.UseItemId;
             bool isSelectedMemoryRequest = isMemory && usesSelectMaterial;
             if (isMemory
-                && (request.Slots.Count != 1
+                && (slots.Count != 1
                     || slot is not (1 or 2)
                     || (usesSelectMaterial
                         && (request.SelectSkillIds is not { Count: 1 }
@@ -1912,9 +1914,10 @@ namespace AscNet.GameServer.Handlers
         public static void EquipQuickResonanceChipRequestHandler(Session session, Packet.Request packet)
         {
             EquipQuickResonanceChipRequest request = packet.Deserialize<EquipQuickResonanceChipRequest>();
+            List<int> quickEquipIds = request.EquipIds ?? [];
             session.log.Info(
                 $"EquipQuickResonanceChipRequest received: Slot={request.Slot} " +
-                $"SelectType={(int)request.SelectType} EquipCount={request.EquipIds.Count} " +
+                $"SelectType={(int)request.SelectType} EquipCount={quickEquipIds.Count} " +
                 $"SelectSkillId={request.SelectSkillId} UseItemId={request.UseItemId} " +
                 $"CharacterId={request.CharacterId}.");
             const int paramError = 20021114;
@@ -1937,8 +1940,8 @@ namespace AscNet.GameServer.Handlers
                 || (!isAttributeSelection && !isCharacterSkillSelection)
                 || request.SelectSkillId <= 0
                 || request.UseItemId <= 0
-                || request.EquipIds.Count == 0
-                || request.EquipIds.Count != request.EquipIds.Distinct().Count()
+                || quickEquipIds.Count == 0
+                || quickEquipIds.Count != quickEquipIds.Distinct().Count()
                 || request.CharacterId <= 0
                 || !session.character.Characters.Any(character => character.Id == request.CharacterId))
             {
@@ -1963,10 +1966,10 @@ namespace AscNet.GameServer.Handlers
                 isCharacterSkillSelection
                     ? TableReaderV2.Parse<CharacterSkillGroupTable>()
                     : [];
-            List<EquipData> equips = new(request.EquipIds.Count);
+            List<EquipData> equips = new(quickEquipIds.Count);
             int totalMaterialCost = 0;
 
-            foreach (int equipId in request.EquipIds)
+            foreach (int equipId in quickEquipIds)
             {
                 EquipData? equip = session.character.Equips.Find(candidate => candidate.Id == equipId);
                 if (equip is null)
@@ -2084,7 +2087,7 @@ namespace AscNet.GameServer.Handlers
             session.SendPush(itemPush);
             session.SendResponse(new EquipQuickResonanceChipResponse
             {
-                SuccessEquipIds = request.EquipIds.ToList()
+                SuccessEquipIds = quickEquipIds.ToList()
             }, packet.Id);
         }
 
@@ -2699,8 +2702,9 @@ namespace AscNet.GameServer.Handlers
                              .Where(reward => reward.Type == RewardType.Item)
                              .GroupBy(reward => reward.TemplateId))
                 {
+                    long totalItemCount = itemRewards.Sum(reward => (long)reward.Count);
                     notifyItemData.ItemDataList.Add(
-                        stagedInventory.Do(itemRewards.Key, itemRewards.Sum(reward => reward.Count)));
+                        stagedInventory.Do(itemRewards.Key, (int)Math.Clamp(totalItemCount, 0, int.MaxValue)));
                 }
 
                 foreach (EquipDecomposeReward reward in rewardSpecs.Where(reward => reward.Type == RewardType.Equip))
@@ -2733,7 +2737,9 @@ namespace AscNet.GameServer.Handlers
             catch
             {
                 if (characterPersisted)
-                    originalCharacter.SaveChecked();
+                {
+                    try { originalCharacter.SaveChecked(); } catch { }
+                }
                 session.SendResponse(new EquipDecomposeResponse { Code = 1 }, packet.Id);
                 return;
             }

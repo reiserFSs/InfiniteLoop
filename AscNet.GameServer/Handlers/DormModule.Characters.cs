@@ -140,14 +140,15 @@ internal partial class DormModule
     public static void DormWordDoneRequestHandler(Session session, Packet.Request packet)
     {
         DormWordDoneRequest request = packet.Deserialize<DormWordDoneRequest>();
+        List<int> workPos = request.WorkPos ?? [];
         uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         Dictionary<int, DormCharacterWorkTable> rows = TableReaderV2.Parse<DormCharacterWorkTable>().ToDictionary(x => x.DormitoryNum);
-        List<PlayerDormWork> work = request.WorkPos.Distinct().Count() == request.WorkPos.Count
-            ? request.WorkPos.Select(pos => session.player.Dorm.WorkList.FirstOrDefault(x => x.WorkPos == pos)).OfType<PlayerDormWork>().ToList() : new List<PlayerDormWork>();
+        List<PlayerDormWork> work = workPos.Count > 0 && workPos.Distinct().Count() == workPos.Count
+            ? workPos.Select(pos => session.player.Dorm.WorkList.FirstOrDefault(x => x.WorkPos == pos)).OfType<PlayerDormWork>().ToList() : new List<PlayerDormWork>();
         List<PlayerDormCharacter> characters = work.Select(x => session.player.Dorm.Characters.FirstOrDefault(character => character.CharacterId == x.CharacterId)).OfType<PlayerDormCharacter>().ToList();
         foreach (PlayerDormWork entry in work.Where(entry => entry.WorkEndTime > now && string.IsNullOrEmpty(entry.ClaimKey)))
             entry.ClaimKey = Guid.NewGuid().ToString("N");
-        bool valid = work.Count == request.WorkPos.Count && characters.Count == work.Count
+        bool valid = workPos.Count > 0 && work.Count == workPos.Count && characters.Count == work.Count
             && work.All(entry => rows.ContainsKey(entry.DormitoryNum)
                 && (entry.WorkEndTime > now || entry.WorkEndTime == 0 && session.player.Dorm.PendingRewards.Any(
                     pending => pending.Key == WorkClaimKey(session, entry)))

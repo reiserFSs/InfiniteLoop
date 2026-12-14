@@ -211,6 +211,18 @@ namespace AscNet.SDKServer.Controllers
 
         private static string RegisterAccount(AuthCredentials credentials)
         {
+            if (string.IsNullOrWhiteSpace(credentials.Username)
+                || credentials.Username.Length > 128
+                || credentials.Username.Any(char.IsControl)
+                || string.IsNullOrEmpty(credentials.Password)
+                || credentials.Password.Length > 256)
+            {
+                return JsonConvert.SerializeObject(new
+                {
+                    code = -1,
+                    msg = "Invalid credentials!"
+                });
+            }
             try
             {
                 Account account = Account.Create(credentials.Username, credentials.Password);
@@ -283,6 +295,8 @@ namespace AscNet.SDKServer.Controllers
 
         private static Account? GateFallbackAccount(int userId, bool androidGate)
         {
+            if (PublicHostingPolicy.IsPublicMode)
+                return null;
             string? fallbackUsername = Environment.GetEnvironmentVariable(GateFallbackUsernameEnv);
             if (string.IsNullOrWhiteSpace(fallbackUsername))
                 return null;
@@ -303,7 +317,8 @@ namespace AscNet.SDKServer.Controllers
 
             try
             {
-                return Account.Create(username, username);
+                string randomPassword = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+                return Account.Create(username, randomPassword);
             }
             catch (ArgumentException)
             {
@@ -329,6 +344,8 @@ namespace AscNet.SDKServer.Controllers
             });
             return false;
         }
+
+        internal static bool TryCheckSharedAuthRateLimit(HttpContext ctx) => RateLimiter.TryAcquire(ctx);
 
         internal static void ResetRateLimiter()
         {
@@ -360,7 +377,7 @@ namespace AscNet.SDKServer.Controllers
                     return true;
 
                 int limit = AuthRateLimitPerMinute();
-                string key = remoteIp?.ToString() ?? "loopback";
+                string key = NormalizeRateLimitKey(remoteIp);
                 long now = Environment.TickCount64;
 
                 MaybePrune(now);
@@ -369,7 +386,11 @@ namespace AscNet.SDKServer.Controllers
                 {
                     if (_buckets.Count >= MaxTrackedBuckets)
                     {
-                        Prune(now);
+                        if (Interlocked.CompareExchange(ref _pruning, 1, 0) == 0)
+                        {
+                            try { Prune(now); }
+                            finally { Volatile.Write(ref _pruning, 0); }
+                        }
                         if (_buckets.Count >= MaxTrackedBuckets)
                             return false;
                     }
@@ -430,6 +451,23 @@ namespace AscNet.SDKServer.Controllers
                     if (stale)
                         _buckets.TryRemove(entry);
                 }
+            }
+
+            private static string NormalizeRateLimitKey(IPAddress? ip)
+            {
+                if (ip is null)
+                    return "loopback";
+                if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    // Bucket IPv6 by /64 prefix to prevent single-host /64 rotation exhausting MaxTrackedBuckets.
+                    Span<byte> bytes = stackalloc byte[16];
+                    if (ip.TryWriteBytes(bytes, out int written) && written == 16)
+                    {
+                        bytes[8..].Clear();
+                        return new IPAddress(bytes).ToString() + "/64";
+                    }
+                }
+                return ip.ToString();
             }
 
             private static int AuthRateLimitPerMinute()

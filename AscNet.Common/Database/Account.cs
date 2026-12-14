@@ -107,14 +107,14 @@ namespace AscNet.Common.Database
                 Builders<BsonDocument>.Update.Inc("sequence", 1L),
                 new FindOneAndUpdateOptions<BsonDocument> { ReturnDocument = ReturnDocument.After });
             if (counter is not null)
-                return counter["sequence"].AsInt64;
+                return counter["sequence"].ToInt64();
 
             SyncCounterToMaxUid();
             counter = counters.FindOneAndUpdate(
                 filter,
                 Builders<BsonDocument>.Update.Inc("sequence", 1L),
                 new FindOneAndUpdateOptions<BsonDocument> { ReturnDocument = ReturnDocument.After });
-            return counter["sequence"].AsInt64;
+            return counter["sequence"].ToInt64();
         }
 
         private static void SyncCounterToMaxUid()
