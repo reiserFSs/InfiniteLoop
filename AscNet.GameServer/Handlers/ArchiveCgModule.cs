@@ -80,6 +80,18 @@ public static partial class ArchiveCgModule
         ulong h1 = 0xCBF29CE484222325UL;
         ulong h2 = 0x84222325CBF29CE4UL;
         h1 = Mix64(h1, (ulong)unlocked.Count);
+        if (unlocked.Count > 0)
+        {
+            ulong uSum = 0, uXor = 0;
+            foreach (int id in unlocked)
+            {
+                ulong v = (ulong)(uint)id * 0x94D049BB133111EBUL;
+                uSum += v;
+                uXor ^= v;
+            }
+            h1 = Mix64(h1, uSum);
+            h2 = Mix64(h2, uXor);
+        }
 
         // Stages passed (10105)
         var stages = session.stage.Stages;
@@ -121,10 +133,19 @@ public static partial class ArchiveCgModule
             for (int i = 0; i < t1.Decorations.Count; i++) h1 = Mix64(h1, (ulong)(uint)t1.Decorations[i]);
             if (t1.PassEventRecord.Count > 0)
             {
-                ulong pe = 0;
+                ulong peSum = 0, peXor = 0;
                 foreach (var kv in t1.PassEventRecord)
-                    pe += (ulong)(uint)kv.Key * 31UL + (ulong)kv.Value.Count;
-                h2 = Mix64(h2, pe);
+                {
+                    foreach (var step in kv.Value)
+                    {
+                        if (!step.Value) continue;
+                        ulong v = (((ulong)(uint)kv.Key << 32) | (uint)step.Key) * 0xBF58476D1CE4E5B9UL;
+                        peSum += v;
+                        peXor ^= v;
+                    }
+                }
+                h1 = Mix64(h1, peSum);
+                h2 = Mix64(h2, peXor);
             }
         }
         var biancaRecords = player.BiancaTheatre?.Data?.TeamRecords;
@@ -199,7 +220,8 @@ public static partial class ArchiveCgModule
             Cg[] scanList;
             if (session.ArchiveCgFingerprintValid
                 && session.ArchiveCgFingerprint1 == fp1
-                && session.ArchiveCgFingerprint2 == fp2)
+                && session.ArchiveCgFingerprint2 == fp2
+                && Game.ActivityScheduleService.TestEntries.Count == 0)
             {
                 if (nowUnix == session.ArchiveCgFingerprintNowUnix)
                     return;

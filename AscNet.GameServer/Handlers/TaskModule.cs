@@ -1768,24 +1768,24 @@ namespace AscNet.GameServer.Handlers
             for (int i = 0; i < equips.Count; i++)
             {
                 EquipData e = equips[i];
-                ulong ef = ((ulong)e.TemplateId << 32) | ((ulong)(uint)e.CharacterId << 16)
-                    | ((ulong)(uint)e.Level << 8) | ((ulong)(uint)e.Breakthrough << 1) | (e.IsRecycle ? 1UL : 0UL);
-                h1 = Mix64(h1, ef);
+                h1 = Mix64(h1, ((ulong)e.TemplateId << 32) | (uint)e.CharacterId);
+                h2 = Mix64(h2, ((ulong)(uint)e.Level << 16) | ((ulong)(uint)e.Breakthrough << 1) | (e.IsRecycle ? 1UL : 0UL));
                 if (e.ResonanceInfo is { Count: > 0 } resList)
                 {
                     for (int r = 0; r < resList.Count; r++)
                     {
                         ResonanceInfo ri = resList[r];
-                        h2 = Mix64(h2, ((ulong)(uint)ri.TemplateId << 32) | ((ulong)(uint)ri.CharacterId << 8) | ((ulong)(uint)ri.Type << 4) | (uint)ri.Slot);
+                        h2 = Mix64(h2, ((ulong)(uint)ri.TemplateId << 32) | (uint)ri.CharacterId);
+                        h1 = Mix64(h1, ((ulong)(uint)ri.Type << 8) | (uint)ri.Slot);
                     }
                 }
                 if (e.AwakeSlotList is { Count: > 0 } awakes)
                 {
                     h2 = Mix64(h2, (ulong)awakes.Count * 0x9E37UL);
                     for (int a = 0; a < awakes.Count; a++)
-                        h1 = Mix64(h1, (ulong)(uint)Convert.ToInt32((object)awakes[a]));
+                        h1 = Mix64(h1, (ulong)(uint)Convert.ToInt32((object)awakes[a], System.Globalization.CultureInfo.InvariantCulture));
                 }
-                if (e.WeaponOverrunData is { Level: > 0 } ov)
+                if (e.WeaponOverrunData is { } ov)
                     h2 = Mix64(h2, ((ulong)(uint)ov.Level << 32) | (uint)ov.ChoseSuit);
             }
 
@@ -1794,9 +1794,8 @@ namespace AscNet.GameServer.Handlers
             for (int i = 0; i < partners.Count; i++)
             {
                 PartnerData p = partners[i];
-                ulong pf = ((ulong)p.TemplateId << 32) | ((ulong)(uint)p.CharacterId << 16)
-                    | ((ulong)(uint)p.Quality << 12) | ((ulong)(uint)p.BreakThrough << 8) | (uint)p.Level;
-                h2 = Mix64(h2, pf);
+                h2 = Mix64(h2, ((ulong)p.TemplateId << 32) | (uint)p.CharacterId);
+                h1 = Mix64(h1, ((ulong)(uint)p.Quality << 24) | ((ulong)(uint)p.BreakThrough << 16) | (uint)p.Level);
                 var pSkills = p.SkillList;
                 for (int s = 0; s < pSkills.Count; s++)
                     h1 = Mix64(h1, ((ulong)(uint)pSkills[s].Type << 16) | (uint)pSkills[s].Level);
@@ -1833,7 +1832,8 @@ namespace AscNet.GameServer.Handlers
             // Exact state fingerprint fast path: skip evaluating unchanged snapshot tasks when all backing inputs match.
             (ulong fp1, ulong fp2) = ComputeSnapshotStateFingerprint(session, now, out int guildLevel, out long coinBalance);
             if (session.SnapshotSyncReady && session.SnapshotFingerprintValid
-                && session.SnapshotFingerprint1 == fp1 && session.SnapshotFingerprint2 == fp2)
+                && session.SnapshotFingerprint1 == fp1 && session.SnapshotFingerprint2 == fp2
+                && ActivityScheduleService.TestEntries.Count == 0)
             {
                 if (nowUnix == session.SnapshotFingerprintNowUnix)
                     return;
@@ -1868,8 +1868,8 @@ namespace AscNet.GameServer.Handlers
             ComputeRosterHashes(session, out int charCount, out ulong charHash, out int partnerCount, out ulong partnerHash);
             bool canUsePartitioned = session.SnapshotSyncReady
                 && claimedSet.Count == session.SnapshotSyncClaimedCount
-                && (charCount > session.SnapshotSyncOwnedCharCount || (charCount == session.SnapshotSyncOwnedCharCount && charHash == session.SnapshotSyncCharHash))
-                && (partnerCount > session.SnapshotSyncOwnedPartnerCount || (partnerCount == session.SnapshotSyncOwnedPartnerCount && partnerHash == session.SnapshotSyncPartnerHash));
+                && charCount == session.SnapshotSyncOwnedCharCount && charHash == session.SnapshotSyncCharHash
+                && partnerCount == session.SnapshotSyncOwnedPartnerCount && partnerHash == session.SnapshotSyncPartnerHash;
 
             CurrentEvalContext ctx = CurrentEvalContext.Create();
             ctx.GuildLevel = guildLevel;
@@ -3791,7 +3791,14 @@ namespace AscNet.GameServer.Handlers
         private static List<StoryTaskProgress> BuildStoryTaskProgress(Session session, Func<int, bool>? claimed = null, bool snapshotOnly = false)
         {
             CurrentEvalContext context = CurrentEvalContext.Create();
-            return BuildStoryTaskProgressCore(session, claimed, snapshotOnly, ref context);
+            try
+            {
+                return BuildStoryTaskProgressCore(session, claimed, snapshotOnly, ref context);
+            }
+            finally
+            {
+                context.Release();
+            }
         }
 
         [ThreadStatic]
@@ -4355,29 +4362,36 @@ namespace AscNet.GameServer.Handlers
             HashSet<int> claimedSet = session.GetClaimedTaskIds();
             CurrentEvalContext ctx = CurrentEvalContext.Create();
             List<MissionTaskProgress> result = new(conditionTypes is null ? 512 : 16);
-            for (int i = 0; i < entries.Length; i++)
+            try
             {
-                ref readonly CurrentTaskEntry entry = ref entries[i];
-                if (conditionTypes is not null && (entry.Condition is null || !conditionTypes.Contains(entry.Condition.Type)))
-                    continue;
-                bool knownActive = false;
-                if (loginOnly)
+                for (int i = 0; i < entries.Length; i++)
                 {
-                    if (entry.Task.Type == WarZoneTaskType)
-                    {
-                        if (!entry.IsActiveAt(now) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
-                            continue;
-                    }
-                    else if (!entry.IsVisibleAtLogin(now))
-                    {
+                    ref readonly CurrentTaskEntry entry = ref entries[i];
+                    if (conditionTypes is not null && (entry.Condition is null || !conditionTypes.Contains(entry.Condition.Type)))
                         continue;
+                    bool knownActive = false;
+                    if (loginOnly)
+                    {
+                        if (entry.Task.Type == WarZoneTaskType)
+                        {
+                            if (!entry.IsActiveAt(nowUnix) || !ArenaModule.IsCurrentTask(session.player.SimulatedBattlefield, entry.Task.Id, nowUnix))
+                                continue;
+                        }
+                        else if (!entry.IsVisibleAtLogin(nowUnix))
+                        {
+                            continue;
+                        }
+                        knownActive = true;
                     }
-                    knownActive = true;
+                    (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive);
+                    result.Add(new MissionTaskProgress(entry.Task.Id, conditionId, value, state));
                 }
-                (int conditionId, int value, int state) = EvaluateCurrentTask(session, in entry, now, nowUnix, claimedSet, ref ctx, knownActive);
-                result.Add(new MissionTaskProgress(entry.Task.Id, conditionId, value, state));
+                return result;
             }
-            return result;
+            finally
+            {
+                ctx.Release();
+            }
         }
 
         private static (int ConditionId, int Value, int State) EvaluateCurrentTask(
@@ -4420,20 +4434,28 @@ namespace AscNet.GameServer.Handlers
             int conditionId = condition?.Id ?? task.Id;
             SimulatedBattlefieldState? battlefield = session.player.SimulatedBattlefield;
             CurrentEvalContext ctx = CurrentEvalContext.Create();
-            if (guildLevel is not null)
-                ctx.GuildLevel = -1;
-            int value = condition switch
+            int value;
+            try
             {
-                null => 0,
-                { Type: 28003 } when task.Type == WarZoneTaskType =>
-                    battlefield is { ArenaJoined: true } && battlefield.ArenaJoinActivity == battlefield.ArenaActivityNo
-                    && ArenaModule.IsCurrentTask(battlefield, task.Id, now.ToUnixTimeSeconds()) ? battlefield.ArenaPoint : 0,
-                { Type: 25006, Params: [_, 0] } when task.Type == 3 =>
-                    battlefield is not null && battlefield.BossActivityNo == CurrentWeeklyResetPeriod(now.ToUnixTimeSeconds())
-                        ? battlefield.BossTotalScore : 0,
-                { Type: 35002 } when guildLevel is not null => guildLevel(),
-                _ => EvaluateCurrentConditionCore(session, condition, ref ctx, balance)
-            };
+                if (guildLevel is not null)
+                    ctx.GuildLevel = -1;
+                value = condition switch
+                {
+                    null => 0,
+                    { Type: 28003 } when task.Type == WarZoneTaskType =>
+                        battlefield is { ArenaJoined: true } && battlefield.ArenaJoinActivity == battlefield.ArenaActivityNo
+                        && ArenaModule.IsCurrentTask(battlefield, task.Id, now.ToUnixTimeSeconds()) ? battlefield.ArenaPoint : 0,
+                    { Type: 25006, Params: [_, 0] } when task.Type == 3 =>
+                        battlefield is not null && battlefield.BossActivityNo == CurrentWeeklyResetPeriod(now.ToUnixTimeSeconds())
+                            ? battlefield.BossTotalScore : 0,
+                    { Type: 35002 } when guildLevel is not null => guildLevel(),
+                    _ => EvaluateCurrentConditionCore(session, condition, ref ctx, balance)
+                };
+            }
+            finally
+            {
+                ctx.Release();
+            }
             if (condition?.Type is not (28003 or 28006))
                 value = Math.Min(value, task.Result);
             HashSet<int>? claimedSet = claimed is null ? session.GetClaimedTaskIds() : null;
@@ -4450,7 +4472,14 @@ namespace AscNet.GameServer.Handlers
         private static int EvaluateCurrentCondition(Session session, CurrentConditionTable condition, Func<int, long>? balance = null)
         {
             CurrentEvalContext ctx = CurrentEvalContext.Create();
-            return EvaluateCurrentConditionCore(session, condition, ref ctx, balance);
+            try
+            {
+                return EvaluateCurrentConditionCore(session, condition, ref ctx, balance);
+            }
+            finally
+            {
+                ctx.Release();
+            }
         }
 
         private static int EvaluateCurrentConditionCore(Session session, CurrentConditionTable condition, ref CurrentEvalContext ctx, Func<int, long>? balance)

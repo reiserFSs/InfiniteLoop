@@ -298,15 +298,15 @@ namespace AscNet.Table
                 if (m.ColumnCount <= 1)
                     continue;
 
-                string emptySingleton = m.Type switch
+                string elemType = m.Type switch
                 {
-                    InferredType.Int => "EmptyIntList",
-                    InferredType.Double => "EmptyDoubleList",
-                    _ => "EmptyStringList"
+                    InferredType.Int => "int",
+                    InferredType.Double => "double",
+                    _ => "string"
                 };
                 sb.Append("            if (__l").Append(i).Append(" is not null) __row.").Append(m.Name).Append(" = __l").Append(i)
                   .Append("; else if (__p").Append(i).Append(" > 0) __row.").Append(m.Name)
-                  .Append(" = global::AscNet.Common.Util.TableReaderV2.").Append(emptySingleton).Append(";\r\n");
+                  .Append(" = new global::System.Collections.Generic.List<").Append(elemType).Append(">(0);\r\n");
             }
 
             sb.Append("            return __row;\r\n        }\r\n\r\n");
@@ -410,15 +410,15 @@ namespace AscNet.Table
                     InferredType.Double => "FinishDoubleList",
                     _ => "FinishStringList"
                 };
-                string emptySingleton = m.Type switch
+                string elemType = m.Type switch
                 {
-                    InferredType.Int => "EmptyIntList",
-                    InferredType.Double => "EmptyDoubleList",
-                    _ => "EmptyStringList"
+                    InferredType.Int => "int",
+                    InferredType.Double => "double",
+                    _ => "string"
                 };
                 sb.Append("            if (__l").Append(i).Append(" is not null) __row.").Append(m.Name).Append(" = __listPool.").Append(finishMethod).Append("(__l").Append(i)
                   .Append("); else if (__p").Append(i).Append(" > 0) __row.").Append(m.Name)
-                  .Append(" = global::AscNet.Common.Util.TableReaderV2.").Append(emptySingleton).Append(";\r\n");
+                  .Append(" = new global::System.Collections.Generic.List<").Append(elemType).Append(">(0);\r\n");
             }
 
             sb.Append("            return __row;\r\n        }\r\n");

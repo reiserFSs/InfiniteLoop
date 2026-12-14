@@ -537,6 +537,7 @@ namespace AscNet.GameServer.Handlers
                 primaryItem.Count = count;
                 foreach (Item duplicateItem in items.Skip(1))
                     inventory.Items.Remove(duplicateItem);
+                inventory.InvalidateItemIndex();
 
                 inventoryItems[itemId] = [primaryItem];
             }

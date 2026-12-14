@@ -119,13 +119,21 @@ internal partial class GuildModule
             // Combine pending operation, membership change, and founder reservation checks into one DB round-trip.
             List<Guild> loginPending = Guild.FindPendingForLogin(uid);
             Guild? pendingFounder = null;
+            bool recoveredAny = false;
             for (int i = 0; i < loginPending.Count; i++)
             {
                 Guild g = loginPending[i];
                 if (g.PendingOperation is { } op && (op.ActorId == uid || op.Players.Any(p => p.Uid == uid)))
+                {
+                    // CompletePending already runs CompleteMembershipChanges on the persisted outcome.
                     CompletePending(session, g, false);
-                if (g.PendingMembershipChanges.Contains(uid))
+                    recoveredAny = true;
+                }
+                else if (g.PendingMembershipChanges.Contains(uid))
+                {
                     CompleteMembershipChanges(g);
+                    recoveredAny = true;
+                }
                 if (pendingFounder is null && !g.Active && g.CreationReserved && g.LeaderId == uid)
                 {
                     g.Normalize();
@@ -133,6 +141,9 @@ internal partial class GuildModule
                 }
             }
             DirtyParticipants.TryRemove(uid, out _);
+
+            if (recoveredAny && pendingFounder is not null)
+                pendingFounder = Guild.FindPendingByFounder(uid);
 
             if (pendingFounder is not null && session.inventory.AppliedRewardClaims.Contains($"guild-create:{pendingFounder.Id}"))
                 CompleteCreation(session, pendingFounder, false);

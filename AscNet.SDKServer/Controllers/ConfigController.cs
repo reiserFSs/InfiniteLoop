@@ -17,11 +17,10 @@ namespace AscNet.SDKServer.Controllers
             new(@"\{origin\}/api/Login/Login(?!-)", System.Text.RegularExpressions.RegexOptions.Compiled);
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCompressedPayload> NoticeHtmlCache = new(StringComparer.OrdinalIgnoreCase);
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (byte[] Bytes, string MediaType, string ETag)> NoticePicCache = new(StringComparer.OrdinalIgnoreCase);
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Package, string Version, bool Android, string Origin, bool Debug, bool Inspector), CachedCompressedPayload> ConfigTabCache = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Package, string Version, bool Android, string Origin, bool Debug, bool Inspector, string RegionName), CachedCompressedPayload> ConfigTabCache = new();
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Version, string Package, string Region), CachedCompressedPayload> GameNoticeCache = new();
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Version, string Package, string FileName), string?> NoticeFixtureTextCache = new();
-        private static volatile string[]? CachedNoticeVersionDirs;
-        private static string? CachedNoticeVersionDirsRoot;
+        private sealed record NoticeDirsCache(string Root, string[] Dirs);
+        private static volatile NoticeDirsCache? CachedNoticeVersionDirs;
 
         private sealed class CachedCompressedPayload
         {
@@ -30,14 +29,16 @@ namespace AscNet.SDKServer.Controllers
             public readonly byte[] Brotli;
             public readonly string ContentType;
             public readonly string ETag;
+            public readonly string? Text;
 
-            public CachedCompressedPayload(byte[] raw, string contentType)
+            public CachedCompressedPayload(byte[] raw, string contentType, string? text = null)
             {
                 Raw = raw;
                 ContentType = contentType;
                 Gzip = CompressGzip(raw);
                 Brotli = CompressBrotli(raw);
                 ETag = ComputeWeakETag(raw);
+                Text = text;
             }
 
             internal static string ComputeWeakETag(byte[] data)
@@ -48,7 +49,7 @@ namespace AscNet.SDKServer.Controllers
             }
 
             public static CachedCompressedPayload FromText(string text, string contentType) =>
-                new(System.Text.Encoding.UTF8.GetBytes(text), contentType);
+                new(System.Text.Encoding.UTF8.GetBytes(text), contentType, text);
 
             private static byte[] CompressGzip(byte[] raw)
             {
@@ -66,20 +67,83 @@ namespace AscNet.SDKServer.Controllers
                 return ms.ToArray();
             }
 
+            internal static bool MatchesIfNoneMatch(string ifNoneMatch, string weakETag)
+            {
+                if (string.IsNullOrEmpty(ifNoneMatch))
+                    return false;
+                ReadOnlySpan<char> target = weakETag.AsSpan();
+                if (target.StartsWith("W/", StringComparison.Ordinal))
+                    target = target[2..];
+
+                ReadOnlySpan<char> span = ifNoneMatch.AsSpan();
+                while (!span.IsEmpty)
+                {
+                    int comma = span.IndexOf(',');
+                    ReadOnlySpan<char> part = (comma < 0 ? span : span[..comma]).Trim();
+                    span = comma < 0 ? ReadOnlySpan<char>.Empty : span[(comma + 1)..];
+                    if (part.IsEmpty)
+                        continue;
+                    if (part.SequenceEqual("*"))
+                        return true;
+                    if (part.StartsWith("W/", StringComparison.Ordinal))
+                        part = part[2..];
+                    if (part.SequenceEqual(target))
+                        return true;
+                }
+                return false;
+            }
+
+            private static bool AcceptsEncoding(string acceptEncoding, string encoding)
+            {
+                if (string.IsNullOrEmpty(acceptEncoding))
+                    return false;
+                ReadOnlySpan<char> span = acceptEncoding.AsSpan();
+                while (!span.IsEmpty)
+                {
+                    int comma = span.IndexOf(',');
+                    ReadOnlySpan<char> item = (comma < 0 ? span : span[..comma]).Trim();
+                    span = comma < 0 ? ReadOnlySpan<char>.Empty : span[(comma + 1)..];
+                    if (item.IsEmpty)
+                        continue;
+                    int semi = item.IndexOf(';');
+                    ReadOnlySpan<char> token = (semi < 0 ? item : item[..semi]).Trim();
+                    if (!token.Equals(encoding.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (semi < 0)
+                        return true;
+                    ReadOnlySpan<char> rest = item[(semi + 1)..];
+                    bool disallowed = false;
+                    while (!rest.IsEmpty)
+                    {
+                        int nextSemi = rest.IndexOf(';');
+                        ReadOnlySpan<char> param = (nextSemi < 0 ? rest : rest[..nextSemi]).Trim();
+                        rest = nextSemi < 0 ? ReadOnlySpan<char>.Empty : rest[(nextSemi + 1)..];
+                        if (param.StartsWith("q=", StringComparison.OrdinalIgnoreCase)
+                            && double.TryParse(param[2..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double q)
+                            && q <= 0)
+                        {
+                            disallowed = true;
+                            break;
+                        }
+                    }
+                    return !disallowed;
+                }
+                return false;
+            }
+
             public IResult ToHttpResult(HttpContext ctx)
             {
                 ctx.Response.Headers.Vary = "Accept-Encoding";
                 ctx.Response.Headers.ETag = ETag;
-                string inm = ctx.Request.Headers.IfNoneMatch.ToString();
-                if (!string.IsNullOrEmpty(inm) && (inm == ETag || inm == "*" || inm.Contains(ETag, StringComparison.Ordinal)))
+                if (MatchesIfNoneMatch(ctx.Request.Headers.IfNoneMatch.ToString(), ETag))
                     return Results.StatusCode(StatusCodes.Status304NotModified);
                 string accept = ctx.Request.Headers.AcceptEncoding.ToString();
-                if (accept.Contains("br", StringComparison.OrdinalIgnoreCase) && Brotli.Length < Raw.Length)
+                if (AcceptsEncoding(accept, "br") && Brotli.Length < Raw.Length)
                 {
                     ctx.Response.Headers.ContentEncoding = "br";
                     return Results.Bytes(Brotli, ContentType);
                 }
-                if (accept.Contains("gzip", StringComparison.OrdinalIgnoreCase) && Gzip.Length < Raw.Length)
+                if (AcceptsEncoding(accept, "gzip") && Gzip.Length < Raw.Length)
                 {
                     ctx.Response.Headers.ContentEncoding = "gzip";
                     return Results.Bytes(Gzip, ContentType);
@@ -95,10 +159,10 @@ namespace AscNet.SDKServer.Controllers
 
         public static void Register(WebApplication app)
         {
-            app.MapGet("/prod/client/config/{package}/{version}/standalone/config.tab", HandleConfigRequest);
-            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/standalone/config.tab", HandleConfigRequest);
-            app.MapGet("/prod/client/config/{package}/{version}/android/config.tab", HandleConfigRequest);
-            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/android/config.tab", HandleConfigRequest);
+            app.MapGet("/prod/client/config/{package}/{version}/standalone/config.tab", ServeConfigRequest);
+            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/standalone/config.tab", ServeConfigRequest);
+            app.MapGet("/prod/client/config/{package}/{version}/android/config.tab", ServeConfigRequest);
+            app.MapGet("/prod/client/config/{cdnKey}/{package}/{version}/android/config.tab", ServeConfigRequest);
 
             app.MapGet("/prod/client/notice/config/{package}/{version}/LoginNotice.json", HandleLoginNoticeRequest);
             app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/LoginNotice.json", HandleLoginNoticeRequest);
@@ -108,14 +172,14 @@ namespace AscNet.SDKServer.Controllers
             app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
             app.MapGet("/prod/client/notice/{package}/{version}/standalone/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
             app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/ScrollTextNotice.json", HandleScrollTextNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/ScrollPicNotice.json", HandleScrollPicNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{package}/{version}/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/{package}/{version}/standalone/GameNotice.json", HandleGameNoticeRequest);
-            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/GameNotice.json", HandleGameNoticeRequest);
+            app.MapGet("/prod/client/notice/config/{package}/{version}/ScrollPicNotice.json", ServeScrollPicNoticeRequest);
+            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/ScrollPicNotice.json", ServeScrollPicNoticeRequest);
+            app.MapGet("/prod/client/notice/{package}/{version}/standalone/ScrollPicNotice.json", ServeScrollPicNoticeRequest);
+            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/ScrollPicNotice.json", ServeScrollPicNoticeRequest);
+            app.MapGet("/prod/client/notice/config/{package}/{version}/GameNotice.json", ServeGameNoticeRequest);
+            app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/GameNotice.json", ServeGameNoticeRequest);
+            app.MapGet("/prod/client/notice/{package}/{version}/standalone/GameNotice.json", ServeGameNoticeRequest);
+            app.MapGet("/prod/client/notice/{cdnKey}/{package}/{version}/standalone/GameNotice.json", ServeGameNoticeRequest);
             app.MapGet("/prod/client/notice/config/{package}/{version}/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
             app.MapGet("/prod/client/notice/config/{cdnKey}/{package}/{version}/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
             app.MapGet("/prod/client/notice/{package}/{version}/standalone/SecondMenuNotice.json", HandleSecondMenuNoticeRequest);
@@ -132,7 +196,13 @@ namespace AscNet.SDKServer.Controllers
             app.Map("/feedback", () => "1");
         }
 
-        private static IResult HandleConfigRequest(HttpContext ctx)
+        private static IResult ServeConfigRequest(HttpContext ctx) =>
+            GetCachedConfigPayload(ctx) is { } cached ? cached.ToHttpResult(ctx) : Results.Text(string.Empty);
+
+        private static string HandleConfigRequest(HttpContext ctx) =>
+            GetCachedConfigPayload(ctx)?.Text ?? string.Empty;
+
+        private static CachedCompressedPayload? GetCachedConfigPayload(HttpContext ctx)
         {
             string package = GetRouteValue(ctx, "package");
             bool android = ctx.Request.Path.Value?.EndsWith("/android/config.tab", StringComparison.OrdinalIgnoreCase) == true;
@@ -140,7 +210,7 @@ namespace AscNet.SDKServer.Controllers
             if (android && androidRegion is null)
             {
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-                return Results.Text(string.Empty);
+                return null;
             }
             if (android && androidRegion is not null)
                 package = CanonicalAndroidPackage(androidRegion);
@@ -148,8 +218,9 @@ namespace AscNet.SDKServer.Controllers
             string publicHttpOrigin = PublicHttpOrigin(ctx);
             bool debugFlag = Common.Common.config.Client.Debug;
             bool inspectorFlag = Common.Common.config.Client.ShowInspector;
+            string regionName = Common.Common.config.GameServer.RegionName ?? string.Empty;
 
-            var cacheKey = (package, version, android, publicHttpOrigin, debugFlag, inspectorFlag);
+            var cacheKey = (package, version, android, publicHttpOrigin, debugFlag, inspectorFlag, regionName);
             if (!ConfigTabCache.TryGetValue(cacheKey, out CachedCompressedPayload? cached))
             {
                 bool currentClient = IsVersionAtLeast(version, 4, 5, 0);
@@ -185,7 +256,7 @@ namespace AscNet.SDKServer.Controllers
                     ConfigTabCache.TryAdd(cacheKey, cached);
             }
 
-            return cached.ToHttpResult(ctx);
+            return cached;
         }
 
         private static string CanonicalAndroidPackage(string region) => region switch
@@ -219,7 +290,13 @@ namespace AscNet.SDKServer.Controllers
 
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Version, string Package, long UtcMinute, long LottoTimeId, long LottoStart, long LottoEnd), CachedCompressedPayload> ScrollPicNoticeCache = new();
 
-        private static IResult HandleScrollPicNoticeRequest(HttpContext ctx)
+        private static IResult ServeScrollPicNoticeRequest(HttpContext ctx) =>
+            GetCachedScrollPicPayload(ctx).ToHttpResult(ctx);
+
+        private static string HandleScrollPicNoticeRequest(HttpContext ctx) =>
+            GetCachedScrollPicPayload(ctx).Text!;
+
+        private static CachedCompressedPayload GetCachedScrollPicPayload(HttpContext ctx)
         {
             string version = GetRouteValue(ctx, "version");
             string package = GetRouteValue(ctx, "package");
@@ -237,7 +314,7 @@ namespace AscNet.SDKServer.Controllers
                     ScrollPicNoticeCache.Clear();
                 ScrollPicNoticeCache.TryAdd(key, cached);
             }
-            return cached.ToHttpResult(ctx);
+            return cached;
         }
 
         // AscNet policy: keep the official 4.7 Fleeting Memories ScrollPicNotice banner visible on >=4.7 clients
@@ -327,7 +404,13 @@ namespace AscNet.SDKServer.Controllers
             return null;
         }
 
-        private static IResult HandleGameNoticeRequest(HttpContext ctx)
+        private static IResult ServeGameNoticeRequest(HttpContext ctx) =>
+            GetCachedGameNoticePayload(ctx).ToHttpResult(ctx);
+
+        private static string HandleGameNoticeRequest(HttpContext ctx) =>
+            GetCachedGameNoticePayload(ctx).Text!;
+
+        private static CachedCompressedPayload GetCachedGameNoticePayload(HttpContext ctx)
         {
             string version = GetRouteValue(ctx, "version");
             string package = GetRouteValue(ctx, "package");
@@ -341,7 +424,7 @@ namespace AscNet.SDKServer.Controllers
                 if (GameNoticeCache.Count < 128)
                     GameNoticeCache.TryAdd(key, cached);
             }
-            return cached.ToHttpResult(ctx);
+            return cached;
         }
 
         private static string HandleSecondMenuNoticeRequest(HttpContext ctx)
@@ -386,8 +469,7 @@ namespace AscNet.SDKServer.Controllers
             }
 
             ctx.Response.Headers.ETag = cachedPic.ETag;
-            string inm = ctx.Request.Headers.IfNoneMatch.ToString();
-            if (!string.IsNullOrEmpty(inm) && (inm == cachedPic.ETag || inm == "*" || inm.Contains(cachedPic.ETag, StringComparison.Ordinal)))
+            if (CachedCompressedPayload.MatchesIfNoneMatch(ctx.Request.Headers.IfNoneMatch.ToString(), cachedPic.ETag))
                 return Results.StatusCode(StatusCodes.Status304NotModified);
             return Results.Bytes(cachedPic.Bytes, cachedPic.MediaType);
         }
@@ -450,8 +532,9 @@ namespace AscNet.SDKServer.Controllers
         private static string[] NoticeVersionDirectories()
         {
             string noticesRoot = JsonSnapshot.ResolveDirectoryPath(Path.Combine("Configs", "Notices"));
-            if (string.Equals(CachedNoticeVersionDirsRoot, noticesRoot, StringComparison.Ordinal) && CachedNoticeVersionDirs is { } cached)
-                return cached;
+            NoticeDirsCache? cached = CachedNoticeVersionDirs;
+            if (cached is not null && string.Equals(cached.Root, noticesRoot, StringComparison.Ordinal))
+                return cached.Dirs;
 
             if (!Directory.Exists(noticesRoot))
                 return Array.Empty<string>();
@@ -459,8 +542,7 @@ namespace AscNet.SDKServer.Controllers
             // Version sets, then each one's per-package (region) sets, so their pictures and html pages resolve too.
             string[] versionDirectories = Directory.GetDirectories(noticesRoot).OrderByDescending(Path.GetFileName).ToArray();
             string[] all = versionDirectories.Concat(versionDirectories.SelectMany(dir => Directory.GetDirectories(dir).Where(sub => Path.GetFileName(sub) != "client"))).ToArray();
-            CachedNoticeVersionDirs = all;
-            CachedNoticeVersionDirsRoot = noticesRoot;
+            CachedNoticeVersionDirs = new NoticeDirsCache(noticesRoot, all);
             return all;
         }
 

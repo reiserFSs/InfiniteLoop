@@ -155,15 +155,14 @@ internal sealed class PacketWriter
         }
         finally
         {
-            while (outgoing.Reader.TryRead(out var leftover))
-            {
-                leftover.Packet.ReleasePooledContent();
-                leftover.Written?.TrySetCanceled();
-            }
             closeReg.Dispose();
             writeTimeout.Dispose();
             Close();
-            while (outgoing.Reader.TryRead(out var entry)) entry.Written?.TrySetCanceled();
+            while (outgoing.Reader.TryRead(out var entry))
+            {
+                entry.Packet.ReleasePooledContent();
+                entry.Written?.TrySetCanceled();
+            }
             onClosed(failure);
         }
     }

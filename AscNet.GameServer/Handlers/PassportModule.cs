@@ -692,10 +692,14 @@ internal static class PassportModule
 
     private static int CurrentRound(PassportActivityTable activity, DateTimeOffset now)
     {
-        List<(long TimeId, long Start, long End)> windows = ActivityScheduleService.PassportRoundWindows(activity);
+        IReadOnlyList<(long TimeId, long Start, long End)> windows = ActivityScheduleService.PassportRoundWindows(activity);
         long unix = now.ToUnixTimeSeconds();
-        int round = windows.FindLastIndex(window => unix >= window.Start);
-        return Math.Max(round, 0);
+        for (int i = windows.Count - 1; i >= 0; i--)
+        {
+            if (unix >= windows[i].Start)
+                return i;
+        }
+        return 0;
     }
 
     private static bool BuyWindowOpen(PassportActivityTable activity, DateTimeOffset now) =>

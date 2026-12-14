@@ -116,6 +116,7 @@ namespace AscNet.GameServer.Commands
                 }
 
                 session.inventory.Items.RemoveAll(item => Inventory.IsValidClientItemId(item.Id));
+                session.inventory.InvalidateItemIndex();
             }
             else
             {
@@ -156,6 +157,7 @@ namespace AscNet.GameServer.Commands
                 }
 
                 session.inventory.Items.RemoveAll(item => Inventory.IsValidClientItemId(item.Id));
+                session.inventory.InvalidateItemIndex();
 
                 foreach (ItemConfig defaultItem in defaultItems.Where(item => itemTables.ContainsKey(item.Id)))
                 {

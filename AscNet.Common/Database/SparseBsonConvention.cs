@@ -137,8 +137,8 @@ namespace AscNet.Common.Database
 
         private static bool IsNonDefaultNested(object? current, Type memberType)
         {
-            if (current is null)
-                return false;
+            if (current is null || current.GetType() != memberType)
+                return true;
             Func<object, bool>? isDefault = GetOrBuildIsDefaultChecker(memberType);
             return isDefault is null || !isDefault(current);
         }
@@ -204,20 +204,6 @@ namespace AscNet.Common.Database
             PropertyInfo? countProp = TryGetCollectionCountProperty(memberType);
             if (defaultValue is null)
             {
-                if (countProp is not null && !memberType.IsValueType)
-                {
-                    ParameterExpression local = Expression.Variable(memberType, "c");
-                    Expression countAccess = countProp.DeclaringType == typeof(ICollection)
-                        ? Expression.Property(Expression.Convert(local, typeof(ICollection)), countProp)
-                        : Expression.Property(local, countProp);
-                    return Expression.Block(
-                        [local],
-                        Expression.Assign(local, memberExpr),
-                        Expression.AndAlso(
-                            Expression.NotEqual(local, Expression.Constant(null, memberType)),
-                            Expression.GreaterThan(countAccess, Expression.Constant(0))));
-                }
-
                 if (!memberType.IsValueType)
                     return Expression.NotEqual(memberExpr, Expression.Constant(null, memberType));
 
@@ -273,8 +259,8 @@ namespace AscNet.Common.Database
                     return Expression.Block(
                         [local],
                         Expression.Assign(local, memberExpr),
-                        Expression.AndAlso(
-                            Expression.NotEqual(local, Expression.Constant(null, memberType)),
+                        Expression.OrElse(
+                            Expression.Equal(local, Expression.Constant(null, memberType)),
                             Expression.GreaterThan(countAccess, Expression.Constant(0))));
                 }
                 return null;
@@ -295,11 +281,7 @@ namespace AscNet.Common.Database
         {
             PropertyInfo? countProp = TryGetCollectionCountProperty(memberType);
             if (defaultValue is null)
-            {
-                if (countProp is not null)
-                    return obj => getter(obj) is { } val && (int)countProp.GetValue(val)! > 0;
                 return obj => getter(obj) is not null;
-            }
             if (memberType == typeof(string))
             {
                 string def = (string)defaultValue;
@@ -313,7 +295,7 @@ namespace AscNet.Common.Database
             if (countProp is not null)
             {
                 if ((int)countProp.GetValue(defaultValue)! == 0)
-                    return obj => getter(obj) is { } val && (int)countProp.GetValue(val)! > 0;
+                    return obj => getter(obj) is not { } val || (int)countProp.GetValue(val)! > 0;
                 return null;
             }
             if (IsEligibleType(memberType))

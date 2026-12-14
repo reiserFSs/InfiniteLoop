@@ -866,17 +866,17 @@ namespace AscNet.Common.Database
             return maxLevel;
         }
 
-        private static List<CharacterSkillGroupTable>? cachedSkillGroupsSource;
-        private static Dictionary<int, IReadOnlyList<uint>>? cachedSkillIdsByGroupId;
+        private sealed record SkillGroupIndexCache(List<CharacterSkillGroupTable> Source, Dictionary<int, IReadOnlyList<uint>> ByGroupId);
+        private static volatile SkillGroupIndexCache? cachedSkillGroups;
 
         private static IReadOnlyDictionary<int, IReadOnlyList<uint>> GetCachedSkillIdsByGroupId()
         {
             List<CharacterSkillGroupTable> rows = TableReaderV2.Parse<CharacterSkillGroupTable>();
-            if (ReferenceEquals(cachedSkillGroupsSource, rows) && cachedSkillIdsByGroupId is { } cached)
-                return cached;
+            SkillGroupIndexCache? current = cachedSkillGroups;
+            if (current is not null && ReferenceEquals(current.Source, rows))
+                return current.ByGroupId;
             Dictionary<int, IReadOnlyList<uint>> built = BuildCharacterSkillIdsByGroupId(rows);
-            cachedSkillIdsByGroupId = built;
-            cachedSkillGroupsSource = rows;
+            cachedSkillGroups = new SkillGroupIndexCache(rows, built);
             return built;
         }
 
@@ -903,8 +903,8 @@ namespace AscNet.Common.Database
         }
         private sealed class CharacterSkillTableIndexes
         {
-            private List<CharacterSkillLevelEffectTable>? maxLevelSource;
-            private Dictionary<int, int>? maxLevelBySkillId;
+            private sealed record MaxLevelCache(List<CharacterSkillLevelEffectTable> Source, Dictionary<int, int> BySkillId);
+            private volatile MaxLevelCache? maxLevelCache;
 
             public IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> UpgradesBySkillId =>
                 CharacterSkillUpgradesBySkillId;
@@ -917,8 +917,9 @@ namespace AscNet.Common.Database
                 get
                 {
                     List<CharacterSkillLevelEffectTable> rows = TableReaderV2.Parse<CharacterSkillLevelEffectTable>();
-                    if (ReferenceEquals(maxLevelSource, rows) && maxLevelBySkillId is { } cached)
-                        return cached;
+                    MaxLevelCache? current = maxLevelCache;
+                    if (current is not null && ReferenceEquals(current.Source, rows))
+                        return current.BySkillId;
 
                     Dictionary<int, int> levels = new(rows.Count / 8 + 16);
                     for (int i = 0; i < rows.Count; i++)
@@ -927,8 +928,7 @@ namespace AscNet.Common.Database
                         if (!levels.TryGetValue(row.SkillId, out int maxLevel) || row.Level > maxLevel)
                             levels[row.SkillId] = row.Level;
                     }
-                    maxLevelBySkillId = levels;
-                    maxLevelSource = rows;
+                    maxLevelCache = new MaxLevelCache(rows, levels);
                     return levels;
                 }
             }

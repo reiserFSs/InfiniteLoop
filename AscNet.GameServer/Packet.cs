@@ -64,12 +64,16 @@ namespace AscNet.GameServer
             [IgnoreMember]
             private object? _cachedDeserialized;
 
+            [IgnoreMember]
+            private Type? _cachedDeserializedType;
+
             public T Deserialize<T>()
             {
-                if (_cachedDeserialized is T cached)
-                    return cached;
+                if (_cachedDeserializedType == typeof(T))
+                    return (T)_cachedDeserialized!;
                 T value = MessagePackSerializer.Deserialize<T>(Content, InboundOptions);
                 _cachedDeserialized = value;
+                _cachedDeserializedType = typeof(T);
                 return value;
             }
         }

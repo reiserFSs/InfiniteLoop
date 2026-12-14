@@ -140,13 +140,12 @@ public static class ActivityScheduleService
         return map;
     });
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, (long Start, long End, List<(long TimeId, long Start, long End)> Windows)> PassportRoundWindowsCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, (long Start, long End, (long TimeId, long Start, long End)[] Windows)> PassportRoundWindowsCache = new();
 
-    internal static List<(long TimeId, long Start, long End)> PassportRoundWindows(PassportActivityTable season)
+    internal static IReadOnlyList<(long TimeId, long Start, long End)> PassportRoundWindows(PassportActivityTable season)
     {
-        List<(long, long, long)> windows = [];
         if (season.TimeId is not > 0 || !TryGet(season.TimeId.Value, out ActivityScheduleEntry schedule) || schedule.StartTime <= 0)
-            return windows;
+            return Array.Empty<(long, long, long)>();
         if (TestEntries.Count == 0
             && PassportRoundWindowsCache.TryGetValue(season.Id, out var cached)
             && cached.Start == schedule.StartTime && cached.End == schedule.EndTime)
@@ -156,7 +155,7 @@ public static class ActivityScheduleService
         IReadOnlyDictionary<int, IReadOnlyList<PassportTaskGroupTable>> groupsByGroup =
             TableReaderV2.GetOrBuildLookup<PassportTaskGroupTable, int>("Group", static g => g.Group);
         if (!groupsByGroup.TryGetValue(season.WeekTaskGroup, out IReadOnlyList<PassportTaskGroupTable>? weekGroups))
-            return windows;
+            return Array.Empty<(long, long, long)>();
         List<long> rounds = new(weekGroups.Count);
         for (int i = 0; i < weekGroups.Count; i++)
         {
@@ -166,9 +165,10 @@ public static class ActivityScheduleService
         }
         rounds.Sort();
         long firstReset = schedule.StartTime + Handlers.TaskModule.RemainingSecondsInWeeklyResetPeriod(schedule.StartTime);
+        (long, long, long)[] windows = new (long, long, long)[rounds.Count];
         for (int index = 0; index < rounds.Count; index++)
-            windows.Add((rounds[index], index == 0 ? schedule.StartTime : firstReset + (index - 1) * 604_800L,
-                index == rounds.Count - 1 ? schedule.EndTime : firstReset + index * 604_800L));
+            windows[index] = (rounds[index], index == 0 ? schedule.StartTime : firstReset + (index - 1) * 604_800L,
+                index == rounds.Count - 1 ? schedule.EndTime : firstReset + index * 604_800L);
         if (TestEntries.Count == 0)
             PassportRoundWindowsCache[season.Id] = (schedule.StartTime, schedule.EndTime, windows);
         return windows;

@@ -1474,7 +1474,7 @@ namespace AscNet.GameServer
         }
 
         private static readonly bool EquipPushProbeEnabled = IsTruthyEnv("ASCNET_EQUIP_PUSH_LOG");
-        private static readonly bool BigWorldPacketDumpEnvEnabled = IsTruthyEnv("ASCNET_BIGWORLD_PACKET_DUMP");
+        private static readonly bool BigWorldPacketDumpEnvEnabled = IsBigWorldPacketDumpEnabled();
         private static readonly bool LogPacketJsonEnvEnabled = IsTruthyEnv("ASCNET_LOG_PACKET_JSON");
 
         public void SendPush<T>(T push) where T : new()

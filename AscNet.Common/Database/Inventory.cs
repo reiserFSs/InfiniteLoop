@@ -122,6 +122,11 @@ namespace AscNet.Common.Database
         [BsonIgnore]
         private bool _itemIndexHasDuplicates;
 
+        public void InvalidateItemIndex()
+        {
+            _itemIndexCount = -1;
+        }
+
         private void EnsureItemIndex()
         {
             List<Item> list = Items;
@@ -210,12 +215,30 @@ namespace AscNet.Common.Database
             List<Item> list = Items;
             if (!_itemIndexHasDuplicates)
             {
-                if (_itemIndex!.TryGetValue(id, out int idx) && (uint)idx < (uint)list.Count && list[idx].Id == id)
+                if (_itemIndex!.TryGetValue(id, out int idx))
                 {
-                    Item single = list[idx];
-                    return IsExpired(single, now) ? 0 : single.Count;
+                    if ((uint)idx < (uint)list.Count && list[idx].Id == id)
+                    {
+                        Item single = list[idx];
+                        return IsExpired(single, now) ? 0 : single.Count;
+                    }
+                    // Same-count external mutation invalidated the cached slot; rebuild once.
+                    _itemIndexCount = -1;
+                    EnsureItemIndex();
+                    if (!_itemIndexHasDuplicates)
+                    {
+                        if (_itemIndex!.TryGetValue(id, out idx) && (uint)idx < (uint)list.Count && list[idx].Id == id)
+                        {
+                            Item single = list[idx];
+                            return IsExpired(single, now) ? 0 : single.Count;
+                        }
+                        return 0;
+                    }
                 }
-                return 0;
+                else
+                {
+                    return 0;
+                }
             }
 
             long total = 0;

@@ -238,46 +238,11 @@ namespace AscNet.Common.Util
     }
 
     /// <summary>
-    /// Per-table-load scratch and structural deduplication pool for read-only table row lists.
-    /// Eliminates intermediate List growth and shares identical small lists across rows.
+    /// Per-table-load reusable scratch pool for table row lists. Eliminates intermediate List growth
+    /// while returning an independent exact-sized List&lt;T&gt; per row so callers/tests never alias mutable lists.
     /// </summary>
     public sealed class TableListPool
     {
-        private const int MaxInternLength = 8;
-
-        private sealed class IntListEntry
-        {
-            public readonly int Hash;
-            public readonly List<int> List;
-            public IntListEntry? Next;
-
-            public IntListEntry(int hash, List<int> list, IntListEntry? next)
-            {
-                Hash = hash;
-                List = list;
-                Next = next;
-            }
-        }
-
-        private sealed class StringListEntry
-        {
-            public readonly int Hash;
-            public readonly List<string> List;
-            public StringListEntry? Next;
-
-            public StringListEntry(int hash, List<string> list, StringListEntry? next)
-            {
-                Hash = hash;
-                List = list;
-                Next = next;
-            }
-        }
-
-        private IntListEntry?[] _intBuckets = new IntListEntry?[256];
-        private int _intCount;
-        private StringListEntry?[] _strBuckets = new StringListEntry?[128];
-        private int _strCount;
-
         // Reusable scratch buffers (one per row list member, cleared and reused across rows).
         private List<int>[] _intScratch = Array.Empty<List<int>>();
         private List<double>[] _dblScratch = Array.Empty<List<double>>();
@@ -326,43 +291,19 @@ namespace AscNet.Common.Util
         {
             int count = scratch.Count;
             if (count == 0)
-                return TableReaderV2.EmptyIntList;
+                return new List<int>(0);
 
-            ReadOnlySpan<int> span = CollectionsMarshal.AsSpan(scratch);
-            if (count > MaxInternLength)
-            {
-                List<int> exact = new(count);
-                CollectionsMarshal.SetCount(exact, count);
-                span.CopyTo(CollectionsMarshal.AsSpan(exact));
-                return exact;
-            }
-
-            int hash = 17;
-            for (int i = 0; i < count; i++)
-                hash = unchecked(hash * 31 + span[i]);
-
-            int idx = hash & (_intBuckets.Length - 1);
-            for (IntListEntry? e = _intBuckets[idx]; e is not null; e = e.Next)
-            {
-                if (e.Hash == hash && CollectionsMarshal.AsSpan(e.List).SequenceEqual(span))
-                    return e.List;
-            }
-
-            List<int> created = new(count);
-            CollectionsMarshal.SetCount(created, count);
-            span.CopyTo(CollectionsMarshal.AsSpan(created));
-
-            _intBuckets[idx] = new IntListEntry(hash, created, _intBuckets[idx]);
-            if (++_intCount > _intBuckets.Length)
-                ResizeIntBuckets();
-            return created;
+            List<int> exact = new(count);
+            CollectionsMarshal.SetCount(exact, count);
+            CollectionsMarshal.AsSpan(scratch).CopyTo(CollectionsMarshal.AsSpan(exact));
+            return exact;
         }
 
         public List<double> FinishDoubleList(List<double> scratch)
         {
             int count = scratch.Count;
             if (count == 0)
-                return TableReaderV2.EmptyDoubleList;
+                return new List<double>(0);
 
             List<double> exact = new(count);
             CollectionsMarshal.SetCount(exact, count);
@@ -374,96 +315,17 @@ namespace AscNet.Common.Util
         {
             int count = scratch.Count;
             if (count == 0)
-                return TableReaderV2.EmptyStringList;
+                return new List<string>(0);
 
-            ReadOnlySpan<string> span = CollectionsMarshal.AsSpan(scratch);
-            if (count > MaxInternLength)
-            {
-                List<string> exact = new(count);
-                CollectionsMarshal.SetCount(exact, count);
-                span.CopyTo(CollectionsMarshal.AsSpan(exact));
-                return exact;
-            }
-
-            int hash = 17;
-            for (int i = 0; i < count; i++)
-                hash = unchecked(hash * 31 + RuntimeHelpers.GetHashCode(span[i]));
-
-            int idx = hash & (_strBuckets.Length - 1);
-            for (StringListEntry? e = _strBuckets[idx]; e is not null; e = e.Next)
-            {
-                if (e.Hash == hash && ReferenceSpanEqual(CollectionsMarshal.AsSpan(e.List), span))
-                    return e.List;
-            }
-
-            List<string> created = new(count);
-            CollectionsMarshal.SetCount(created, count);
-            span.CopyTo(CollectionsMarshal.AsSpan(created));
-
-            _strBuckets[idx] = new StringListEntry(hash, created, _strBuckets[idx]);
-            if (++_strCount > _strBuckets.Length)
-                ResizeStringBuckets();
-            return created;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool ReferenceSpanEqual(ReadOnlySpan<string> a, ReadOnlySpan<string> b)
-        {
-            if (a.Length != b.Length)
-                return false;
-            for (int i = 0; i < a.Length; i++)
-            {
-                if (!ReferenceEquals(a[i], b[i]))
-                    return false;
-            }
-            return true;
-        }
-
-        private void ResizeIntBuckets()
-        {
-            IntListEntry?[] newBuckets = new IntListEntry?[_intBuckets.Length * 2];
-            int mask = newBuckets.Length - 1;
-            for (int i = 0; i < _intBuckets.Length; i++)
-            {
-                IntListEntry? e = _intBuckets[i];
-                while (e is not null)
-                {
-                    IntListEntry? next = e.Next;
-                    int idx = e.Hash & mask;
-                    e.Next = newBuckets[idx];
-                    newBuckets[idx] = e;
-                    e = next;
-                }
-            }
-            _intBuckets = newBuckets;
-        }
-
-        private void ResizeStringBuckets()
-        {
-            StringListEntry?[] newBuckets = new StringListEntry?[_strBuckets.Length * 2];
-            int mask = newBuckets.Length - 1;
-            for (int i = 0; i < _strBuckets.Length; i++)
-            {
-                StringListEntry? e = _strBuckets[i];
-                while (e is not null)
-                {
-                    StringListEntry? next = e.Next;
-                    int idx = e.Hash & mask;
-                    e.Next = newBuckets[idx];
-                    newBuckets[idx] = e;
-                    e = next;
-                }
-            }
-            _strBuckets = newBuckets;
+            List<string> exact = new(count);
+            CollectionsMarshal.SetCount(exact, count);
+            CollectionsMarshal.AsSpan(scratch).CopyTo(CollectionsMarshal.AsSpan(exact));
+            return exact;
         }
     }
 
     public static class TableReaderV2
     {
-        public static readonly List<int> EmptyIntList = new(0);
-        public static readonly List<double> EmptyDoubleList = new(0);
-        public static readonly List<string> EmptyStringList = new(0);
-
         private delegate int ResolveMemberDelegate(string name, out bool isList);
         private delegate T ParseRowDelegate<out T>(ReadOnlySpan<char> line, ReadOnlySpan<int> colMap, TableStringPool stringPool);
         private delegate T ParseRowUtf8Delegate<out T>(ReadOnlySpan<byte> line, ReadOnlySpan<int> colMap, TableStringPool stringPool, TableListPool listPool);
@@ -1137,10 +999,10 @@ namespace AscNet.Common.Util
                         if (last < 0)
                         {
                             object empty = prop.PropertyType == typeof(List<int>)
-                                ? EmptyIntList
+                                ? new List<int>(0)
                                 : prop.PropertyType == typeof(List<double>)
-                                    ? EmptyDoubleList
-                                    : EmptyStringList;
+                                    ? new List<double>(0)
+                                    : new List<string>(0);
                             prop.SetValue(obj, empty);
                             continue;
                         }
