@@ -173,6 +173,28 @@ namespace AscNet.Test
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4001, [594.03, 150.83, 1295.72], -146, 4001, 100010)).Code, "same-level teleport");
             AssertEqual(0, client.Pushes.Count, "same-level teleport: no pushes");
 
+            // ---- Kuroro Cafe (level 4004) pinless enter/exit (CMD_TELEPORT_PLAYER / CMD_TELEPORT_PLAYER_TO_LAST_LEVEL).
+            Rejected("pinless teleport to non-sub-level hub 4003", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 0, 0));
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4004, [575.52, 144.59, 1338.37], 0, 0, 0)).Code, "pinless enter cafe 4004");
+            object?[] cafeSwitch = MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content);
+            object?[] cafeSwitchArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])cafeSwitch[1]!);
+            AssertEqual(("RpcPlayerSwitchLevelNotify", 4001L, 4004L), ((string)cafeSwitch[0]!, BwInt(((object?[])cafeSwitchArgs[4]!)[0]), BwInt(((object?[])cafeSwitchArgs[5]!)[0])), "cafe enter switches 4001 -> 4004");
+            AssertEqual(true, MessagePackSerializer.ConvertToJson((byte[])cafeSwitchArgs[3]!).Contains("XGameplayCafe", StringComparison.Ordinal), "cafe 4004 LevelData replicates XGameplayCafe");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4004 }).Code, "cafe 4004 loaded");
+            AssertEqual(true, Names().Contains("RpcBeginUpdateLevel"), "cafe 4004 load complete pushes RpcBeginUpdateLevel");
+            // Relogging from inside gameplay sub-level 4004 must return to default open-world level 4001, never softlock in 4004.
+            AssertEqual(4004, bw.LastLevelId, "in cafe 4004");
+            BigWorldEnterWorldResponse relogFromCafe = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 0, LevelId = 0 });
+            AssertEqual((0, 4001), (relogFromCafe.Code, relogFromCafe.EnterResultData!.WorldData.LevelId), "relog while in cafe 4004 spawns safely in 4001");
+            // Re-enter cafe 4004 and exit cleanly back to 4001 via pinless CMD_TELEPORT_PLAYER_TO_LAST_LEVEL.
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4004, [575.52, 144.59, 1338.37], 0, 0, 0)).Code, "re-enter cafe 4004");
+            Rejected("pinless exit from cafe to wrong level 4003", Teleport(4004, 4003, [18.43, 1.144, 17.55], -95, 0, 0));
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4004, 4001, [594.03, 150.83, 1295.72], -146, 0, 0)).Code, "pinless exit cafe 4004 -> 4001");
+            object?[] cafeExit = MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content);
+            object?[] cafeExitArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])cafeExit[1]!);
+            AssertEqual(("RpcPlayerSwitchLevelNotify", 4004L, 4001L), ((string)cafeExit[0]!, BwInt(((object?[])cafeExitArgs[4]!)[0]), BwInt(((object?[])cafeExitArgs[5]!)[0])), "cafe exit switches 4004 -> 4001");
+            AssertEqual(4001, bw.LastLevelId, "returned to 4001 after cafe exit");
+
             // ---- Space Leap (instance 4008, quest 5001): cogs are touch-collected (RpcTriggerInteractNotify) and scored by the step's
             // StatisticModule (collectable type 2000 -> Score +20 and GoldCount +1, 2001 -> Score +100); a cog is collected once;
             // the death zone trigger (host 300026) counts DeathCount; 50010201 (Score >= 300) completes and counts a Star.

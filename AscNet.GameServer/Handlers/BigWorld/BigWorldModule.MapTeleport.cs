@@ -37,8 +37,49 @@ namespace AscNet.GameServer.Handlers.BigWorld
             int current = CurrentLevelId(state);
             if (session.BigWorldWorldId == 0)
                 return CodeNotInWorld;
-            if (level != current
-                || !MapPinsByLevel.Value.TryGetValue(pinLevel, out Dictionary<int, LevelMapPinTable>? pins) || !pins.TryGetValue(pinId, out LevelMapPinTable? pin)
+            if (level != current)
+                return CodeInvalidRequest;
+
+            // Pinless RpcPlayerSwitchLevelRequest (MapPinLevelId == 0, MapPinId == 0) is sent by CMD_TELEPORT_PLAYER
+            // (entering a gameplay sub-level such as Kuroro Cafe 4004 or Shopping Street 4005/4007) and
+            // CMD_TELEPORT_PLAYER_TO_LAST_LEVEL (returning from that sub-level to the open-world level).
+            if (pinLevel == 0 && pinId == 0)
+            {
+                if (!IsWorldLevel(session.BigWorldWorldId, target) || IsInstanceLevel(target))
+                    return CodeInvalidRequest;
+                if (target == current)
+                    return 0;
+                bool enteringSubLevel = IsGameplaySubLevel(target);
+                int expectedReturnLevel = session.BigWorldSubLevelReturnLevelId > 0
+                    ? session.BigWorldSubLevelReturnLevelId
+                    : WorldDefaultLevels.Value[session.BigWorldWorldId];
+                bool exitingSubLevel = IsGameplaySubLevel(current) && target == expectedReturnLevel;
+                if (!enteringSubLevel && !exitingSubLevel)
+                    return CodeInvalidRequest;
+
+                Theatre5DlcVector3 subPos = new() { X = (float)pos[0], Y = (float)pos[1], Z = (float)pos[2] };
+                Theatre5DlcVector3 subRot = new() { Y = (float)(Math.Atan2(2 * (quat[3] * quat[1] + quat[0] * quat[2]), 1 - 2 * (quat[1] * quat[1] + quat[0] * quat[0])) * 180 / Math.PI) };
+                int subCode = TransferLevel(session, 0, target, subPos, subRot, out bool subNewLevel);
+                if (subCode != 0)
+                    return subCode;
+                if (enteringSubLevel)
+                {
+                    if (!IsGameplaySubLevel(current))
+                        session.BigWorldSubLevelReturnLevelId = current;
+                }
+                else
+                {
+                    session.BigWorldSubLevelReturnLevelId = 0;
+                }
+                afterResponse = () =>
+                {
+                    BigWorldLevelSwitch.Send(session, current, target, subPos, subRot);
+                    AfterLevelTransfer(session, target, subNewLevel);
+                };
+                return 0;
+            }
+
+            if (!MapPinsByLevel.Value.TryGetValue(pinLevel, out Dictionary<int, LevelMapPinTable>? pins) || !pins.TryGetValue(pinId, out LevelMapPinTable? pin)
                 || pin.TeleportEnable != 1 || target != (pin.TeleportLevelId != 0 ? pin.TeleportLevelId : pinLevel))
                 return CodeInvalidRequest;
             // AscNet policy [INF]: XBWMapPinData.IsActive/CheckTeleporterActive. NPC pins are always active; a scene-object pin is

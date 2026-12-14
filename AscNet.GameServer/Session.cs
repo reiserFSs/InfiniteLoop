@@ -438,6 +438,7 @@ namespace AscNet.GameServer
         public bool PendingBigWorldStartFightNotify;
         // BigWorld world the session is inside (0 = not in BigWorld) and when its fight snapshot was built.
         public int BigWorldWorldId;
+        public int BigWorldSubLevelReturnLevelId;
         public DateTime BigWorldFightStartedAt;
         public readonly Dictionary<(uint EquipId, int Slot), ResonanceInfo> PendingEquipResonances = new();
         public readonly Dictionary<uint, (uint FashionId, int WeaponFashionId)> RandomFashionRolls = new();

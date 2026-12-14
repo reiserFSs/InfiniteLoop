@@ -31,14 +31,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private const int StoryType = 1, ChallengeType = 2; // CafeType
 
-        private static readonly Lazy<Dictionary<int, SGCafeStageTable>> Stages = new(() =>
-            TableReaderV2.Parse<SGCafeStageTable>().ToDictionary(row => row.Id));
-        private static readonly Lazy<Dictionary<int, SGCafeCustomerTable>> Customers = new(() =>
-            TableReaderV2.Parse<SGCafeCustomerTable>().ToDictionary(row => row.Id));
-        private static readonly Lazy<Dictionary<string, string>> Config = new(() =>
-            TableReaderV2.Parse<SGCafeConfigTable>().ToDictionary(row => row.Id, row => row.Value ?? string.Empty));
+        private static IReadOnlyDictionary<int, SGCafeStageTable> Stages =>
+            TableReaderV2.GetOrBuildIndex<SGCafeStageTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<int, SGCafeCustomerTable> Customers =>
+            TableReaderV2.GetOrBuildIndex<SGCafeCustomerTable, int>("Id", static row => row.Id);
+        private static IReadOnlyDictionary<string, SGCafeConfigTable> Config =>
+            TableReaderV2.GetOrBuildIndex<SGCafeConfigTable, string>("Id", static row => row.Id);
 
-        private static int ConfigInt(string key) => int.Parse(Config.Value[key]);
+        private static int ConfigInt(string key) => int.Parse(Config[key].Value ?? "0");
 
         internal static void RegisterConditions()
         {
@@ -49,7 +49,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 p.Count >= 2 && p[0] > 0 && State(player).CafeGambling is { } run && run.StageId == p[0] && run.Round == p[1]);
         }
 
-        internal static XBigWorldCafeDb State(Player player) => player.BigWorldState.SgCafe ??= CreateInitial();
+        internal static XBigWorldCafeDb State(Player player)
+        {
+            XBigWorldCafeDb db = player.BigWorldState.SgCafe ??= CreateInitial();
+            EnsureDefaultCards(db);
+            return db;
+        }
 
         private static XBigWorldCafeDb CreateInitial()
         {
@@ -58,12 +63,17 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 // AscNet policy: BeginTime = creation time of the cafe record (no retail source).
                 BeginTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             };
-            // AscNet policy: SGCafeCustomer has no unlock-source column; every customer referenced by
-            // SGCafeCustomerPreset is owned with SGCafeCustomer.DefaultNum copies.
-            foreach (int id in TableReaderV2.Parse<SGCafeCustomerPresetTable>().SelectMany(row => row.CustomerIds).Where(id => id > 0).Distinct())
-                if (Customers.Value.TryGetValue(id, out SGCafeCustomerTable? customer))
-                    db.CardDict[id] = customer.DefaultNum;
+            EnsureDefaultCards(db);
             return db;
+        }
+
+        // AscNet policy: SGCafeCustomer has no unlock-source column and SGCafeStage.RewardCard is empty; every
+        // visible deck-buildable customer (IsShow == 1 && DefaultNum > 0) is owned with DefaultNum copies.
+        private static void EnsureDefaultCards(XBigWorldCafeDb db)
+        {
+            foreach (SGCafeCustomerTable customer in Customers.Values)
+                if (customer.IsShow == 1 && customer.DefaultNum > 0 && !db.CardDict.ContainsKey(customer.Id))
+                    db.CardDict[customer.Id] = customer.DefaultNum;
         }
 
         // Core: BigWorld enter. Without this push the client's cafe IsOpen() is false (Model:60-73).
@@ -92,7 +102,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return GroupListError;
             foreach (IGrouping<int, int> group in cards.GroupBy(id => id))
             {
-                if (!Customers.Value.ContainsKey(group.Key))
+                if (!Customers.ContainsKey(group.Key))
                     return CardIdNotInConfig;
                 if (!db.CardDict.TryGetValue(group.Key, out int owned) || owned <= 0)
                     return UseNotActivityCard;
@@ -100,16 +110,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     return CardNumOverOwn;
             }
             // AscNet policy: server-side mirror of the client's MaxQuality{n}Limit caps (0 = unlimited, Control.lua:549-563).
-            foreach (IGrouping<int, int> quality in cards.GroupBy(id => Customers.Value[id].Quality))
-                if (Config.Value.TryGetValue($"MaxQuality{quality.Key}Limit", out string? raw)
-                    && int.TryParse(raw, out int limit) && limit > 0 && quality.Count() > limit)
+            foreach (IGrouping<int, int> quality in cards.GroupBy(id => Customers[id].Quality))
+                if (Config.TryGetValue($"MaxQuality{quality.Key}Limit", out SGCafeConfigTable? raw)
+                    && int.TryParse(raw.Value, out int limit) && limit > 0 && quality.Count() > limit)
                     return GroupListError;
             return 0;
         }
 
         private static int CheckStageAccess(Player player, XBigWorldCafeDb db, int stageId, out SGCafeStageTable? stage)
         {
-            if (!Stages.Value.TryGetValue(stageId, out stage))
+            if (!Stages.TryGetValue(stageId, out stage))
                 return StageConfigError;
             if (stage.PreStage > 0 && (!db.CafeStageList.TryGetValue(stage.PreStage, out CafeStageRecord? pre) || pre.GetMaxStarReward <= 0))
                 return StageConditionError;
@@ -119,11 +129,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // AscNet policy: minimum structural checks on a client snapshot (ids known, hand/seat caps, non-negative totals).
         private static int ValidateSnapshot(CafeGambling run)
         {
-            IEnumerable<int> ids = run.HandCards.Concat(run.AbandonCards).Concat(run.BanCards).Concat(run.CardsWarehouse)
-                .Concat(run.PriorityCard).Concat(run.RetainHandCard).Concat(run.UseCardTimes.Keys).Concat(run.BuffAdditionDict.Keys);
-            if (ids.Any(id => !Customers.Value.ContainsKey(id)))
+            List<int> handCards = run.HandCards ?? [];
+            IEnumerable<int> ids = handCards
+                .Concat(run.AbandonCards ?? [])
+                .Concat(run.BanCards ?? [])
+                .Concat(run.CardsWarehouse ?? [])
+                .Concat(run.PriorityCard ?? [])
+                .Concat(run.RetainHandCard ?? [])
+                .Concat(run.UseCardTimes?.Keys ?? Enumerable.Empty<int>())
+                .Concat(run.BuffAdditionDict?.Keys ?? Enumerable.Empty<int>());
+            if (ids.Any(id => !Customers.ContainsKey(id)))
                 return CardIdNotInConfig;
-            if (run.HandCards.Count > ConfigInt("MaxHandCardNum") || run.ActPoint > ConfigInt("MaxSeat") || run.ActPoint < 0)
+            if (handCards.Count > ConfigInt("MaxHandCardNum") || run.ActPoint > ConfigInt("MaxSeat") || run.ActPoint < 0)
                 return RoundCardError;
             if (run.SumSales < 0 || run.ReviewNum < 0)
                 return RoundReviewError;
@@ -140,8 +157,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 db.CafeGambling = request.CafeGambling;
                 // AscNet policy mirroring the client, which Syncs the deck on success.
-                if (Stages.Value[request.CafeGambling!.StageId].Type == ChallengeType)
-                    db.CardGroupList[request.CardGroupId] = request.CardList;
+                if (Stages[request.CafeGambling!.StageId].Type == ChallengeType)
+                    db.CardGroupList[request.CardGroupId] = request.CardList ?? [];
                 session.player.Save();
             }
             session.SendResponse(new BigWorldCafeNewRoundResponse { Code = code, CafeGambling = code == 0 ? db.CafeGambling : null }, packet.Id);
@@ -187,7 +204,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return;
             }
 
-            SGCafeStageTable stage = Stages.Value[run!.StageId];
+            SGCafeStageTable stage = Stages[run!.StageId];
             if (run.Round <= stage.Rounds)
             {
                 db.CafeGambling = run;
@@ -235,7 +252,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldCafeGuideKickOutSceneRequest request = packet.Deserialize<BigWorldCafeGuideKickOutSceneRequest>();
             XBigWorldCafeDb db = State(session.player);
             db.CafeStageList.TryGetValue(request.StageId, out CafeStageRecord? record);
-            int code = !Stages.Value.TryGetValue(request.StageId, out SGCafeStageTable? stage) ? StageConfigError
+            int code = !Stages.TryGetValue(request.StageId, out SGCafeStageTable? stage) ? StageConfigError
                 : stage.IsKickOutCafe != 1 ? NotAllowKickOut
                 : record is null || record.GetMaxStarReward <= 0 ? NotPass
                 : record.IsKickOutCafe ? AlreadyKickOut

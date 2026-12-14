@@ -85,6 +85,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static bool IsInstanceLevel(int levelId) => Levels.Value.TryGetValue(levelId, out LevelTable? level) && level.LevelType == InstanceLevelType;
 
+        // Open-world-typed minigame sub-levels (LevelType 1, DisableSyncPlayerTransformData 1, e.g. Kuroro Cafe 4004 /
+        // Shopping Street 4005, 4007): entered via CMD_TELEPORT_PLAYER without a map pin and exited via CMD_TELEPORT_PLAYER_TO_LAST_LEVEL.
+        internal static bool IsGameplaySubLevel(int levelId) =>
+            Levels.Value.TryGetValue(levelId, out LevelTable? level)
+            && level.LevelType != InstanceLevelType
+            && level.DisableSyncPlayerTransformData == 1
+            && GameplayActors.Value.ContainsKey(levelId);
+
         // BigWorldLevelPlay rows of XBigWorldInstanceAgency.LevelPlayType.JumpPlay (1) with a quest: Space Leap and the other jumper
         // challenges. Their engine progress is never saved (Level.ShouldSaveInstLevelProgress 0) and the settle UI offers
         // DlcReChallengeInst, so every visit is a run of its own.
@@ -180,7 +188,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 levelId = state.InstLevelId;
             else if (levelId > 0)
             {
-                if (!IsWorldLevel(worldId, levelId) || IsInstanceLevel(levelId))
+                if (!IsWorldLevel(worldId, levelId) || IsInstanceLevel(levelId)
+                    || (IsGameplaySubLevel(levelId) && levelId != WorldDefaultLevels.Value[worldId]))
                 {
                     session.SendResponse(new BigWorldEnterWorldResponse { Code = CodeLevelNotFound }, packet.Id);
                     return;
@@ -188,7 +197,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             }
             else
             {
-                levelId = state.LastWorldId == worldId && state.LastLevelId > 0 && IsWorldLevel(worldId, state.LastLevelId) && !IsInstanceLevel(state.LastLevelId)
+                levelId = state.LastWorldId == worldId && state.LastLevelId > 0 && IsWorldLevel(worldId, state.LastLevelId)
+                    && !IsInstanceLevel(state.LastLevelId) && !IsGameplaySubLevel(state.LastLevelId)
                     ? state.LastLevelId
                     : WorldDefaultLevels.Value[worldId];
             }
@@ -220,6 +230,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // BigWorldOnModuleLoadComplete runs UpdatePlayerData, so a NotifyNewEnteredBigWorldLevelId pushed here would throw.
             MarkLevelEntered(state, levelId);
             session.BigWorldWorldId = worldId;
+            session.BigWorldSubLevelReturnLevelId = 0;
             session.player.Save();
 
             BigWorldEnterWorldResponse response = new()
@@ -273,6 +284,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return;
             BigWorldQuestRuntime.OnPlayerLeaveLevel(session);
             session.BigWorldWorldId = 0;
+            session.BigWorldSubLevelReturnLevelId = 0;
             session.PendingBigWorldLoadCompleteXRpc = false;
             session.PendingBigWorldStartFightNotify = false;
             session.player.Save();

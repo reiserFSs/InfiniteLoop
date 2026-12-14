@@ -117,6 +117,13 @@ internal static partial class Program
         XBigWorldCafeDb cafeLoginDb = (XBigWorldCafeDb)Sg("SkyGardenCafeModule", "State", player)!;
         int presetCard = TableReaderV2.Parse<SGCafeCustomerPresetTable>().First().CustomerIds[0];
         AssertEqual(TableReaderV2.Parse<SGCafeCustomerTable>().Single(row => row.Id == presetCard).DefaultNum, cafeLoginDb.CardDict[presetCard], "initial CardDict from preset/DefaultNum");
+        int expectedPlayableCards = TableReaderV2.Parse<SGCafeCustomerTable>().Count(row => row.IsShow == 1 && row.DefaultNum > 0);
+        AssertEqual(expectedPlayableCards, cafeLoginDb.CardDict.Count, "all IsShow=1 DefaultNum>0 cafe customer cards owned");
+        AssertEqual(true, cafeLoginDb.CardDict.ContainsKey(1001) && cafeLoginDb.CardDict.ContainsKey(2001) && cafeLoginDb.CardDict.ContainsKey(2008),
+            "non-preset playable cards (Leonie 2, Leia 1, Rosa 1) are unlocked");
+        // Existing player backfill: removing a default card and calling State() restores it.
+        cafeLoginDb.CardDict.Remove(1001);
+        AssertEqual(2, ((XBigWorldCafeDb)Sg("SkyGardenCafeModule", "State", player)!).CardDict[1001], "existing player missing default card backfilled");
         CafeGambling Run(int stage, int round, int sales) => new() { StageId = stage, Round = round, SumSales = sales, ActPoint = 3, HandCards = [presetCard] };
         int NewRound(CafeGambling run, int group = 0, List<int>? cards = null) =>
             Call<BigWorldCafeNewRoundResponse>("BigWorldCafeNewRoundRequest", new BigWorldCafeNewRoundRequest { CafeGambling = run, CardGroupId = group, CardList = cards ?? [] }).Code;
