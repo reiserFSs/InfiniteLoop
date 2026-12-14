@@ -171,8 +171,8 @@ internal partial class DormModule
         Dictionary<string, int> config = Config();
         bool changed = false;
 
-        Dictionary<uint, DormCharacterFondleTable> fondles = TableReaderV2.Parse<DormCharacterFondleTable>()
-            .ToDictionary(row => (uint)row.CharacterId);
+        IReadOnlyDictionary<uint, DormCharacterFondleTable> fondles =
+            TableReaderV2.GetOrBuildIndex<DormCharacterFondleTable, uint>("CharacterId", static row => (uint)row.CharacterId);
         uint now = checked((uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         foreach (uint characterId in session.character.Characters.Select(character => character.Id).Distinct())
         {

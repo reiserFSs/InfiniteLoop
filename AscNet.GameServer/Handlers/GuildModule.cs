@@ -44,7 +44,8 @@ internal partial class GuildModule
     // dispatch if measured throughput requires concurrency.
     internal static readonly object MembershipLock = new();
     private static readonly Lazy<Dictionary<string, string>> Config = new(() => TableReaderV2.Parse<ConfigTable>().ToDictionary(row => row.Key, row => row.Value));
-    private static readonly Lazy<Dictionary<int, ConditionTable>> Conditions = new(() => TableReaderV2.Parse<ConditionTable>().ToDictionary(row => row.Id));
+    private static IReadOnlyDictionary<int, ConditionTable> Conditions =>
+        TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static row => row.Id);
     private static int Setting(string name) => int.Parse(Config.Value[name], CultureInfo.InvariantCulture);
     private static GuildLevelTable Level(Guild guild) => TableReaderV2.Parse<GuildLevelTable>().Single(row => row.Level == guild.Level);
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -55,7 +56,7 @@ internal partial class GuildModule
 
     internal static bool ConditionSatisfied(Session session, int id, HashSet<int> visiting)
     {
-        if (!Conditions.Value.TryGetValue(id, out ConditionTable? condition) || !visiting.Add(id)) return false;
+        if (!Conditions.TryGetValue(id, out ConditionTable? condition) || !visiting.Add(id)) return false;
         try
         {
             if (!string.IsNullOrWhiteSpace(condition.Formula))
@@ -87,9 +88,11 @@ internal partial class GuildModule
             .GroupBy(cost => cost.Id).ToDictionary(group => group.Key, group => group.Sum(cost => cost.Count));
     }
 
-    private static void RecoverMembershipProgress(Session session, bool sendNotification = true)
+    private static void RecoverMembershipProgress(Session session, bool sendNotification = true) =>
+        RecoverMembershipProgress(session, FindMembership(session.player.PlayerData.Id), sendNotification);
+
+    private static void RecoverMembershipProgress(Session session, Guild? guild, bool sendNotification)
     {
-        Guild? guild = FindMembership(session.player.PlayerData.Id);
         if (guild is null || session.player.GuildProgressRecordedId == guild.Id) return;
         TaskModule.EnsureMissionResets(session);
         session.player.GuildProgressRecordedId = guild.Id;
@@ -111,20 +114,42 @@ internal partial class GuildModule
     {
         lock (MembershipLock)
         {
-            RecoverPending(session, false);
-            Guild? pending = Guild.FindPendingByFounder(session.player.PlayerData.Id);
-            if (pending is not null && session.inventory.AppliedRewardClaims.Contains($"guild-create:{pending.Id}"))
-                CompleteCreation(session, pending, false);
-            PrepareManagement(session);
-            Guild? guild = FindMembership(session.player.PlayerData.Id);
+            session.player.GuildState ??= new();
+            long uid = session.player.PlayerData.Id;
+            // Combine pending operation, membership change, and founder reservation checks into one DB round-trip.
+            List<Guild> loginPending = Guild.FindPendingForLogin(uid);
+            Guild? pendingFounder = null;
+            for (int i = 0; i < loginPending.Count; i++)
+            {
+                Guild g = loginPending[i];
+                if (g.PendingOperation is { } op && (op.ActorId == uid || op.Players.Any(p => p.Uid == uid)))
+                    CompletePending(session, g, false);
+                if (g.PendingMembershipChanges.Contains(uid))
+                    CompleteMembershipChanges(g);
+                if (pendingFounder is null && !g.Active && g.CreationReserved && g.LeaderId == uid)
+                {
+                    g.Normalize();
+                    pendingFounder = g;
+                }
+            }
+            DirtyParticipants.TryRemove(uid, out _);
+
+            if (pendingFounder is not null && session.inventory.AppliedRewardClaims.Contains($"guild-create:{pendingFounder.Id}"))
+                CompleteCreation(session, pendingFounder, false);
+            Guild? guild = FindMembership(uid);
+            if (guild is not null)
+            {
+                PrepareManagementTarget(session, guild);
+                guild = FindMembership(uid);
+            }
             if (guild is not null)
             {
                 GuildMutation mutation = new(session, guild);
                 PrepareEconomy(mutation);
-                PrepareSign(mutation, session.player.PlayerData.Id);
+                PrepareSign(mutation, uid);
                 Persist(mutation, guild, 0, string.Empty, string.Empty, [], false);
             }
-            RecoverMembershipProgress(session, sendNotification: false);
+            RecoverMembershipProgress(session, guild, sendNotification: false);
         }
     }
 

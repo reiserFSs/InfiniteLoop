@@ -136,11 +136,21 @@ namespace AscNet.GameServer.Handlers
             ? Theatre6Shops.Value[shopId].Catalog
             : shopId == 9998 ? GuildProcurementShop.Value : RetailShopSnapshot.Value.GetValueOrDefault(shopId);
 
-        internal static bool IsTheatre5Shop(uint shopId) => shopId > 0
-            && TableReaderV2.Parse<Theatre5TaskShopTable>().Any(row => row.Type == 1 && row.ShopId == shopId);
+        private static readonly Lazy<HashSet<uint>> Theatre5ShopIds = new(() =>
+            TableReaderV2.Parse<Theatre5TaskShopTable>()
+                .Where(row => row.Type == 1 && row.ShopId is > 0)
+                .Select(row => (uint)row.ShopId!.Value)
+                .ToHashSet());
 
-        internal static bool IsTheatre6Shop(uint shopId) => shopId > 0
-            && TableReaderV2.Parse<Theatre6RewardTable>().Any(row => row.ShopId == shopId);
+        private static readonly Lazy<HashSet<uint>> Theatre6ShopIds = new(() =>
+            TableReaderV2.Parse<Theatre6RewardTable>()
+                .Where(row => row.ShopId is > 0)
+                .Select(row => (uint)row.ShopId!.Value)
+                .ToHashSet());
+
+        internal static bool IsTheatre5Shop(uint shopId) => shopId > 0 && Theatre5ShopIds.Value.Contains(shopId);
+
+        internal static bool IsTheatre6Shop(uint shopId) => shopId > 0 && Theatre6ShopIds.Value.Contains(shopId);
 
         private static readonly Lazy<Dictionary<uint, (ClientShop Catalog, int TimeId)>> Theatre6Shops = new(BuildTheatre6Shops);
 

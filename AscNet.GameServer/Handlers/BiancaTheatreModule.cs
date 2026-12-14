@@ -341,13 +341,52 @@ internal static partial class BiancaTheatreModule
     internal static NotifyBiancaTheatreActivityData BuildLoginData(Session session, DateTimeOffset now)
     {
         ResumePending(session, forLogin: true);
-        Mutation mutation = new(session);
         BiancaTheatreActivityTable? activity = OpenActivity(now);
-        mutation.Data.CurActivityId = activity?.Id ?? 0;
+        int expectedActivityId = activity?.Id ?? 0;
+        BiancaTheatreState currentState = session.player.BiancaTheatre;
+        if (currentState.Data.CurActivityId == expectedActivityId
+            && (activity is null || !HasPendingMetaUnlocks(session, currentState)))
+        {
+            return currentState.Data;
+        }
+        Mutation mutation = new(session);
+        mutation.Data.CurActivityId = expectedActivityId;
         if (activity is not null) RefreshMetaUnlocks(mutation);
-        if (!mutation.State.ToBson().AsSpan().SequenceEqual(session.player.BiancaTheatre.ToBson()))
+        if (!mutation.State.ToBson().AsSpan().SequenceEqual(currentState.ToBson()))
             Persist(mutation, string.Empty, string.Empty, null);
         return Clone(session.player.BiancaTheatre.Data);
+    }
+
+    private static bool HasPendingMetaUnlocks(Session session, BiancaTheatreState state)
+    {
+        NotifyBiancaTheatreActivityData data = state.Data;
+        List<BiancaTheatreDifficultyTable> difficulties = Rows<BiancaTheatreDifficultyTable>();
+        for (int i = 0; i < difficulties.Count; i++)
+        {
+            BiancaTheatreDifficultyTable row = difficulties[i];
+            if (row.ConditionId is > 0 && !data.UnlockDifficultyId.Contains(row.Id)
+                && Condition(session, state, row.ConditionId.Value))
+                return true;
+        }
+        List<BiancaTheatreTeamTable> teams = Rows<BiancaTheatreTeamTable>();
+        for (int i = 0; i < teams.Count; i++)
+        {
+            BiancaTheatreTeamTable row = teams[i];
+            if (row.ConditionId is > 0 && !data.UnlockTeamId.Contains(row.Id)
+                && Condition(session, state, row.ConditionId.Value))
+                return true;
+        }
+        List<BiancaTheatreItemTable> items = Rows<BiancaTheatreItemTable>();
+        for (int i = 0; i < items.Count; i++)
+        {
+            BiancaTheatreItemTable row = items[i];
+            if (row.UnlockConditionId is > 0 && !data.UnlockItemId.Contains(row.Id)
+                && Condition(session, state, row.UnlockConditionId.Value))
+                return true;
+        }
+        if (data.AchievementCondition == 0 && Condition(session, state, AchievementConditionIdCache.Value))
+            return true;
+        return false;
     }
 
     internal static void SendRecoveredSettlement(Session session)
@@ -479,42 +518,62 @@ internal static partial class BiancaTheatreModule
         AppendNodeStep(mutation);
     }
 
-    internal static bool Condition(Mutation mutation, int conditionId) => Condition(mutation, conditionId, []);
+    internal static bool Condition(Mutation mutation, int conditionId) => ConditionCore(mutation.Session, mutation.State, mutation, conditionId, null, 0);
 
-    private static bool Condition(Mutation mutation, int conditionId, HashSet<int> visiting)
+    private static bool Condition(Session session, BiancaTheatreState state, int conditionId) =>
+        ConditionCore(session, state, null, conditionId, null, 0);
+
+    private static bool ConditionCore(Session session, BiancaTheatreState state, Mutation? mutation, int conditionId, HashSet<int>? visiting, int depth)
     {
         if (conditionId == 0) return true;
-        if (conditionId < 0 || visiting.Count >= 32 || !visiting.Add(conditionId)) return false;
-        try
+        if (conditionId < 0 || depth >= 32) return false;
+        IReadOnlyDictionary<int, ConditionTable> conditions = TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static r => r.Id);
+        if (!conditions.TryGetValue(conditionId, out ConditionTable? row)) return false;
+        if (!string.IsNullOrWhiteSpace(row.Formula))
         {
-            ConditionTable? row = Rows<ConditionTable>().SingleOrDefault(row => row.Id == conditionId);
-            if (row is null) return false;
-            if (!string.IsNullOrWhiteSpace(row.Formula))
-                return EvaluateConditionFormula(row.Formula, id => id > 0 && Condition(mutation, id, visiting));
-            List<int> args = row.Params;
-            if (args.Count == 0) return false;
-            int value = args[0];
-            return row.Type switch
+            visiting ??= new HashSet<int>(4);
+            if (!visiting.Add(conditionId)) return false;
+            try
             {
-                10101 => mutation.Session.player.PlayerData.Level >= value,
-                17100 => mutation.Data.PassChapterIds.Contains(value),
-                17101 => mutation.Data.HistoryTotalPassFightNodeCount >= value,
-                17102 => mutation.Data.TeamRecords.Any(record => record.TeamId == value && record.EndRecords.Count > 0),
-                17103 => mutation.State.TotalRecruitCount >= value,
-                17105 => mutation.State.TotalCookieSpent >= value,
-                17106 => mutation.State.CompletionCount >= value,
-                17107 => mutation.Data.TeamRecords.Any(record => record.EndRecords.Contains(value)),
-                17110 => args.Count >= 2 && mutation.State.ComboPhaseHistory.GetValueOrDefault(value) >= args[1],
-                17111 => mutation.Data.PassedEventRecord.Values.Any(steps => steps.Contains(value)),
-                17112 => mutation.State.SuccessfulDifficultyIds.Contains(value),
-                17113 => args.Count >= 2 && (args[1] == 0 ? mutation.Data.HistoryTotalItemCount
-                    : mutation.Data.HistoryItemObtainRecords.GetValueOrDefault(args[1])) >= value,
-                17116 => mutation.State.PreviousRunPassChapterIds.Contains(value),
-                17122 => mutation.Data.IsOpenVision != 0 && CurrentVision(mutation)?.Id >= value,
-                _ => false
-            };
+                return EvaluateConditionFormula(row.Formula, id => id > 0 && ConditionCore(session, state, mutation, id, visiting, depth + 1));
+            }
+            finally { visiting.Remove(conditionId); }
         }
-        finally { visiting.Remove(conditionId); }
+        List<int> args = row.Params;
+        if (args.Count == 0) return false;
+        int value = args[0];
+        NotifyBiancaTheatreActivityData data = state.Data;
+        return row.Type switch
+        {
+            10101 => session.player.PlayerData.Level >= value,
+            17100 => data.PassChapterIds.Contains(value),
+            17101 => data.HistoryTotalPassFightNodeCount >= value,
+            17102 => data.TeamRecords.Any(record => record.TeamId == value && record.EndRecords.Count > 0),
+            17103 => state.TotalRecruitCount >= value,
+            17105 => state.TotalCookieSpent >= value,
+            17106 => state.CompletionCount >= value,
+            17107 => data.TeamRecords.Any(record => record.EndRecords.Contains(value)),
+            17110 => args.Count >= 2 && state.ComboPhaseHistory.GetValueOrDefault(value) >= args[1],
+            17111 => data.PassedEventRecord.Values.Any(steps => steps.Contains(value)),
+            17112 => state.SuccessfulDifficultyIds.Contains(value),
+            17113 => args.Count >= 2 && (args[1] == 0 ? data.HistoryTotalItemCount
+                : data.HistoryItemObtainRecords.GetValueOrDefault(args[1])) >= value,
+            17116 => state.PreviousRunPassChapterIds.Contains(value),
+            17122 => data.IsOpenVision != 0 && (mutation is not null ? CurrentVision(mutation) : CurrentVisionFromBalance(session.inventory.CombinedCount(VisionItem, DateTimeOffset.UtcNow)))?.Id >= value,
+            _ => false
+        };
+    }
+
+    private static BiancaTheatreVisionTable? CurrentVisionFromBalance(long value)
+    {
+        List<BiancaTheatreVisionTable> rows = Rows<BiancaTheatreVisionTable>();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            BiancaTheatreVisionTable row = rows[i];
+            if (value >= (row.Min ?? 0) && value <= row.Max)
+                return row;
+        }
+        return null;
     }
 
     private static bool EvaluateConditionFormula(string formula, Func<int, bool> evaluate)

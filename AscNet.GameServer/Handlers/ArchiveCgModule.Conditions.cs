@@ -14,7 +14,8 @@ public static partial class ArchiveCgModule
 
     private static Dictionary<int, Func<Session, DateTimeOffset, bool>> BuildCgConditions()
     {
-        var rows = TableReaderV2.Parse<ConditionTable>().ToDictionary(row => row.Id);
+        IReadOnlyDictionary<int, ConditionTable> rows =
+            TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static row => row.Id);
         Dictionary<int, Func<Session, DateTimeOffset, bool>> predicates = new();
         HashSet<int> visiting = new();
         foreach (Cg cg in Catalog.Value.Values)

@@ -559,22 +559,44 @@ internal static class PassportModule
         return activity is not null && session.player.Passport.ActivityId == activity.Id;
     }
 
-    private static PassportActivityTable? ResolveOpenActivity(DateTimeOffset now) =>
-        TableReaderV2.Parse<PassportActivityTable>()
-            .Where(row => row.TimeId is > 0 && ActivityScheduleService.IsOpen(row.TimeId.Value, now))
-            .OrderByDescending(row => row.Id)
-            .FirstOrDefault();
+    private static IReadOnlyDictionary<int, IReadOnlyList<PassportTaskGroupTable>> TaskGroupsByGroup =>
+        TableReaderV2.GetOrBuildLookup<PassportTaskGroupTable, int>("Group", static g => g.Group);
+
+    private static PassportActivityTable? ResolveOpenActivity(DateTimeOffset now)
+    {
+        long unix = now.ToUnixTimeSeconds();
+        List<PassportActivityTable> rows = TableReaderV2.Parse<PassportActivityTable>();
+        PassportActivityTable? best = null;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            PassportActivityTable row = rows[i];
+            if (row.TimeId is > 0 && ActivityScheduleService.IsOpen(row.TimeId.Value, unix))
+            {
+                if (best is null || row.Id > best.Id)
+                    best = row;
+            }
+        }
+        return best;
+    }
 
     private static IEnumerable<PassportTypeInfoTable> FreeTypes(int activityId) =>
         TableReaderV2.Parse<PassportTypeInfoTable>().Where(row => row.ActivityId == activityId && row.IsFree == 1);
 
     private static long Exp(Session session) =>
-        session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.PassportExp)?.Count ?? 0;
+        session.inventory.CombinedCount(Inventory.PassportExp, DateTimeOffset.UtcNow);
 
     internal static PassportBaseInfo ReadBaseInfo(Session session, int activityId)
     {
         long exp = Exp(session);
         return new PassportBaseInfo { Level = ResolveLevel(activityId, exp), Exp = exp };
+    }
+
+    internal static HashSet<int>? TryGetActivePassportTaskIds(Session session, DateTimeOffset now)
+    {
+        PassportActivityTable? activity = ResolveOpenActivity(now);
+        if (activity is null || session.player.Passport.ActivityId != activity.Id)
+            return null;
+        return ActivePassportTaskIds(activity, now);
     }
 
     internal static bool IsActivePassportTask(Session session, int taskId) =>
@@ -584,35 +606,53 @@ internal static class PassportModule
     internal static IReadOnlySet<int> PassportTaskIdsByType(Session session, int type)
     {
         if (!TryActiveActivity(session, out PassportActivityTable? activity)) return new HashSet<int>();
-        return TableReaderV2.Parse<PassportTaskGroupTable>()
-            .Where(group => group.Group == activity.DailyTaskGroup || group.Group == activity.WeekTaskGroup)
-            .Where(group => group.Type == type && group.TaskId is not null)
-            .SelectMany(group => group.TaskId!)
-            .Where(id => id > 0)
-            .ToHashSet();
+        HashSet<int> ids = [];
+        IReadOnlyDictionary<int, IReadOnlyList<PassportTaskGroupTable>> byGroup = TaskGroupsByGroup;
+        void AddFromGroup(int groupId)
+        {
+            if (!byGroup.TryGetValue(groupId, out IReadOnlyList<PassportTaskGroupTable>? groups))
+                return;
+            for (int i = 0; i < groups.Count; i++)
+            {
+                PassportTaskGroupTable g = groups[i];
+                if (g.Type != type || g.TaskId is null) continue;
+                for (int j = 0; j < g.TaskId.Count; j++)
+                    if (g.TaskId[j] > 0) ids.Add(g.TaskId[j]);
+            }
+        }
+        AddFromGroup(activity.DailyTaskGroup);
+        if (activity.WeekTaskGroup != activity.DailyTaskGroup)
+            AddFromGroup(activity.WeekTaskGroup);
+        return ids;
     }
 
     internal static string PassportTaskClaimKey(Session session, int taskId)
     {
-        PassportActivityTable activity = ResolveOpenActivity(DateTimeOffset.UtcNow)
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        PassportActivityTable activity = ResolveOpenActivity(now)
             ?? throw new InvalidOperationException("No active Passport activity.");
-        PassportTaskGroupTable? group = ActiveTaskGroups(activity, DateTimeOffset.UtcNow)
+        PassportTaskGroupTable? group = ActiveTaskGroups(activity, now)
             .FirstOrDefault(candidate => candidate.TaskId?.Contains(taskId) == true);
         long period = group?.Type == 1
-            ? TaskModule.CurrentDailyResetPeriod(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            : CurrentRound(activity, DateTimeOffset.UtcNow);
+            ? TaskModule.CurrentDailyResetPeriod(now.ToUnixTimeSeconds())
+            : CurrentRound(activity, now);
         return $"passport-task:{activity.Id}:{period}:{taskId}";
     }
 
     private static HashSet<int> ActivePassportTaskIds(PassportActivityTable activity, DateTimeOffset now)
     {
-        HashSet<int> ids = ActiveTaskGroups(activity, now)
-            .Where(group => group.TaskId is not null)
-            .SelectMany(group => group.TaskId!)
-            .Where(id => id > 0)
-            .ToHashSet();
+        HashSet<int> ids = [];
+        foreach (PassportTaskGroupTable group in ActiveTaskGroups(activity, now))
+        {
+            if (group.TaskId is null) continue;
+            for (int i = 0; i < group.TaskId.Count; i++)
+                if (group.TaskId[i] > 0) ids.Add(group.TaskId[i]);
+        }
         if (activity.BPTask is not null)
-            ids.UnionWith(activity.BPTask.Where(id => id > 0));
+        {
+            for (int i = 0; i < activity.BPTask.Count; i++)
+                if (activity.BPTask[i] > 0) ids.Add(activity.BPTask[i]);
+        }
         return ids;
     }
 
@@ -620,15 +660,34 @@ internal static class PassportModule
         PassportActivityTable activity,
         DateTimeOffset now)
     {
-        List<PassportTaskGroupTable> groups = TableReaderV2.Parse<PassportTaskGroupTable>()
-            .Where(group => group.Group == activity.DailyTaskGroup || group.Group == activity.WeekTaskGroup)
-            .ToList();
-        foreach (PassportTaskGroupTable daily in groups.Where(group => group.Type == 1))
-            yield return daily;
-        PassportTaskGroupTable[] rounds = groups.Where(group => group.Type == 2)
-            .OrderBy(group => group.TimeId).ToArray();
-        if (rounds.Length > 0)
-            yield return rounds[Math.Clamp(CurrentRound(activity, now), 0, rounds.Length - 1)];
+        IReadOnlyDictionary<int, IReadOnlyList<PassportTaskGroupTable>> byGroup = TaskGroupsByGroup;
+        List<PassportTaskGroupTable>? rounds = null;
+
+        void VisitGroup(int groupId, List<PassportTaskGroupTable> dailies, ref List<PassportTaskGroupTable>? weeklyRounds)
+        {
+            if (!byGroup.TryGetValue(groupId, out IReadOnlyList<PassportTaskGroupTable>? list))
+                return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                PassportTaskGroupTable g = list[i];
+                if (g.Type == 1) dailies.Add(g);
+                else if (g.Type == 2) (weeklyRounds ??= []).Add(g);
+            }
+        }
+
+        List<PassportTaskGroupTable> dailyGroups = [];
+        VisitGroup(activity.DailyTaskGroup, dailyGroups, ref rounds);
+        if (activity.WeekTaskGroup != activity.DailyTaskGroup)
+            VisitGroup(activity.WeekTaskGroup, dailyGroups, ref rounds);
+
+        for (int i = 0; i < dailyGroups.Count; i++)
+            yield return dailyGroups[i];
+
+        if (rounds is { Count: > 0 })
+        {
+            rounds.Sort(static (a, b) => Nullable.Compare(a.TimeId, b.TimeId));
+            yield return rounds[Math.Clamp(CurrentRound(activity, now), 0, rounds.Count - 1)];
+        }
     }
 
     private static int CurrentRound(PassportActivityTable activity, DateTimeOffset now)

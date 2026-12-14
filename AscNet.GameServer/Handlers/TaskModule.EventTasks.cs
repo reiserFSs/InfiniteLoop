@@ -10,7 +10,7 @@ internal static partial class TaskModule
     // Event-page tasks: Type-11 TaskTimeLimit tasks that no dedicated mode owns, counted while their calendar window is open.
     // 15201 [N, stageIds...] stage clears and 15223 [N, stageId] Simulated Battlefield serum accumulate in ConditionCounters
     // (RecordStageClear / AddEventConditionProgress); 123002 [N, minStar, activityId] is derived from the persisted PacMan2 records.
-    private sealed record EventTask(TaskTable Task, ConditionTable Condition, int[] TimeIds);
+    private sealed record EventTask(TaskTable Task, ConditionTable Condition, int[] TimeIds, TaskTimeWindow TimeWindow);
 
     private static readonly Lazy<IReadOnlyDictionary<int, EventTask>> EventTasks = new(() =>
     {
@@ -22,20 +22,42 @@ internal static partial class TaskModule
             .Select(group => (Task: TaskRowsById.Value.GetValueOrDefault(group.Key), TimeIds: group.Select(entry => entry.TimeId).Distinct().ToArray()))
             .Where(entry => entry.Task is { Type: 11 } task && !CurrentTaskIds.Value.Contains(task.Id)
                 && conditions.ContainsKey(task.Condition) && !HasDedicatedEventOwner(task))
-            .ToDictionary(entry => entry.Task!.Id, entry => new EventTask(entry.Task!, conditions[entry.Task!.Condition], entry.TimeIds));
+            .ToDictionary(entry => entry.Task!.Id, entry => new EventTask(entry.Task!, conditions[entry.Task!.Condition], entry.TimeIds, ParseTaskTimeWindow(entry.Task!.StartTime, entry.Task!.EndTime)));
     });
+
+    private static readonly Lazy<EventTask[]> EventTaskList = new(() => EventTasks.Value.Values.ToArray());
 
     // Modes that project their own tasks (and value rules) for the same condition types.
     private static bool HasDedicatedEventOwner(TaskTable task) =>
         IsCerberusGameTask(task) || IsTransfiniteTowerTask(task) || IsPunishaarTask(task) || IsFangKuaiTask(task)
         || IsReformTask(task) || IsEnvelopeTask(task) || IsSkyTowerActivityTask(task.Id);
 
-    private static bool IsEventTaskOpen(EventTask task, DateTimeOffset now) =>
-        IsTaskActive(task.Task, now) && task.TimeIds.Any(timeId => ActivityScheduleService.IsOpen(timeId, now));
+    private static bool IsEventTaskOpen(in EventTask task, DateTimeOffset now, long nowUnix)
+    {
+        if (!task.TimeWindow.IsActiveAt(now))
+            return false;
+        int[] timeIds = task.TimeIds;
+        for (int i = 0; i < timeIds.Length; i++)
+        {
+            if (ActivityScheduleService.IsOpen(timeIds[i], nowUnix))
+                return true;
+        }
+        return false;
+    }
 
-    private static HashSet<int> EventConditionIds(DateTimeOffset now, Func<ConditionTable, bool> matches) =>
-        EventTasks.Value.Values.Where(task => IsEventTaskOpen(task, now) && matches(task.Condition))
-            .Select(task => task.Condition.Id).ToHashSet();
+    private static HashSet<int> EventConditionIds(DateTimeOffset now, Func<ConditionTable, bool> matches)
+    {
+        long nowUnix = now.ToUnixTimeSeconds();
+        HashSet<int> ids = [];
+        EventTask[] list = EventTaskList.Value;
+        for (int i = 0; i < list.Length; i++)
+        {
+            ref readonly EventTask task = ref list[i];
+            if (IsEventTaskOpen(in task, now, nowUnix) && matches(task.Condition))
+                ids.Add(task.Condition.Id);
+        }
+        return ids;
+    }
 
     private static int EventTaskValue(Session session, ConditionTable condition) => condition switch
     {
@@ -45,17 +67,22 @@ internal static partial class TaskModule
 
     private static List<MissionTaskProgress> BuildEventTaskProgress(Session session, Func<int, bool>? claimed = null)
     {
-        claimed ??= session.player.MissionProgress.ClaimedTaskIds.Contains;
+        HashSet<int>? claimedSet = claimed is null ? session.GetClaimedTaskIds() : null;
         DateTimeOffset now = ProgressClock();
+        long nowUnix = now.ToUnixTimeSeconds();
         List<MissionTaskProgress> progress = [];
-        foreach (EventTask entry in EventTasks.Value.Values)
+        EventTask[] list = EventTaskList.Value;
+        for (int i = 0; i < list.Length; i++)
         {
-            if (!IsEventTaskOpen(entry, now)) continue;
+            ref readonly EventTask entry = ref list[i];
+            if (!IsEventTaskOpen(in entry, now, nowUnix)) continue;
             int target = Math.Max(1, entry.Task.Result ?? 1);
             int value = Math.Min(target, EventTaskValue(session, entry.Condition));
-            bool prerequisite = entry.Task.ShowAfterTaskId is not > 0 || claimed(entry.Task.ShowAfterTaskId.Value);
+            bool isClaimed = claimedSet is not null ? claimedSet.Contains(entry.Task.Id) : claimed!(entry.Task.Id);
+            bool prerequisite = entry.Task.ShowAfterTaskId is not > 0
+                || (claimedSet is not null ? claimedSet.Contains(entry.Task.ShowAfterTaskId.Value) : claimed!(entry.Task.ShowAfterTaskId.Value));
             progress.Add(new MissionTaskProgress(entry.Task.Id, entry.Condition.Id, value,
-                claimed(entry.Task.Id) ? TaskStateFinish : prerequisite && value >= target ? TaskStateAchieved : TaskStateActive));
+                isClaimed ? TaskStateFinish : prerequisite && value >= target ? TaskStateAchieved : TaskStateActive));
         }
         return progress;
     }

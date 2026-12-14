@@ -90,7 +90,7 @@ internal partial class GuildModule
         GuildHeadPortraitTable? icon = TableReaderV2.Parse<GuildHeadPortraitTable>().FirstOrDefault(x => x.Id == id);
         if (icon is null || icon.Cost > 0) return false;
         if (icon.ConditionId is not int conditionId || conditionId <= 0) return true;
-        if (!Conditions.Value.TryGetValue(conditionId, out var condition) || condition.Params.Count == 0) return false;
+        if (!Conditions.TryGetValue(conditionId, out var condition) || condition.Params.Count == 0) return false;
         return condition.Type switch { 16100 => guild.Level >= condition.Params[0], 22005 => guild.DormThemes.Contains(condition.Params[0]), _ => false };
     }
     private static void ConvertMaximumLevelBuild(Guild guild)

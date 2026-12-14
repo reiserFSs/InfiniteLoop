@@ -122,8 +122,9 @@ namespace AscNet.GameServer.Handlers
         private static bool AreaConditionPassed(Session session, int conditionId)
         {
             if (conditionId == 0) return true;
-            ConditionTable? row = TableReaderV2.Parse<ConditionTable>().Find(x => x.Id == conditionId);
-            if (row is { Type: ConditionPlayerLevel } && row.Params.Count > 0) return session.player.PlayerData.Level >= row.Params[0];
+            IReadOnlyDictionary<int, ConditionTable> conditions = TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static x => x.Id);
+            if (conditions.TryGetValue(conditionId, out ConditionTable? row) && row.Type == ConditionPlayerLevel && row.Params.Count > 0)
+                return session.player.PlayerData.Level >= row.Params[0];
             return ConditionSatisfied(session, conditionId);
         }
 

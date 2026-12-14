@@ -161,6 +161,102 @@ namespace AscNet.GameServer.Handlers
         // sessions that never handshook (or sent an empty one) get the shared EN default.
         internal static string DocumentVersionFor(Session session) =>
             string.IsNullOrEmpty(session.ClientDocumentVersion) ? CurrentDocumentVersion : session.ClientDocumentVersion;
+        private static readonly long ProcessStartUnixSeconds = ((DateTimeOffset)Process.GetCurrentProcess().StartTime).ToUnixTimeSeconds();
+        private static readonly Lazy<int> DailyResetOffsetSeconds = new(() =>
+            int.Parse(TableReaderV2.GetOrBuildIndex<AscNet.Table.V2.share.config.ConfigTable, string>("Key", static r => r.Key)["DailyResetTimestamp"].Value));
+        private static readonly Lazy<int[]> BigWorldFunctionIdsCache = new(() =>
+            TableReaderV2.Parse<SkipFunctionalTable>()
+                .Where(row => row.UiName == "SkipToBigWorld" && row.FunctionalId is > 0)
+                .Select(row => row.FunctionalId!.Value)
+                .Distinct()
+                .OrderBy(id => id)
+                .ToArray());
+        private static readonly Lazy<int[]> BigWorldCourseTimeIdsCache = new(() =>
+            TableReaderV2.Parse<BigWorldCourseVersionTable>()
+                .Where(row => row.TimeId is > 0)
+                .Select(row => row.TimeId)
+                .Distinct()
+                .OrderBy(id => id)
+                .ToArray());
+        private static readonly Lazy<int> MonthlyPurchaseUiTypeCache = new(() =>
+        {
+            HashSet<int> packageIds = TableReaderV2.Parse<PurchasePackageYKUiConfigTable>()
+                .Select(package => package.Id).ToHashSet();
+            return TableReaderV2.Parse<SignCardTable>()
+                .Where(card => card.Param.Count >= 2 && card.Param[0] > 0 && packageIds.Contains(card.Param[1]))
+                .Select(card => card.Param[0])
+                .Distinct()
+                .Single();
+        });
+        private static readonly Lazy<int[]> FreeBackgroundIdsCache = new(() =>
+            TableReaderV2.Parse<BackgroundTable>()
+                .Where(background => background.Id > 0 && background.IsFree > 0)
+                .Select(background => background.Id)
+                .Distinct()
+                .Order()
+                .ToArray());
+        private static readonly Lazy<int[]> SimulateTrainBossFirstNpcIdsCache = new(() =>
+            TableReaderV2.Parse<SimulateTrainMonsterTable>()
+                .Where(row => row.NpcId.Count > 0)
+                .Select(row => row.NpcId[0])
+                .Distinct()
+                .ToArray());
+        private static readonly Lazy<uint[]> SimulateTrainBossIdsCache = new(() =>
+            TableReaderV2.Parse<SimulateTrainMonsterTable>()
+                .Where(row => row.NpcId.Count > 0)
+                .Select(row => (uint)row.Id)
+                .Distinct()
+                .Order()
+                .ToArray());
+        private static readonly Lazy<int[]> InitHeadPortraitIdsCache = new(() =>
+            TableReaderV2.Parse<HeadPortraitTable>()
+                .Where(head => head.IsInit == 1)
+                .Select(head => head.Id)
+                .ToArray());
+        private static readonly Lazy<IReadOnlyDictionary<int, List<int>>> BaselineGatherRewardsByCharIdCache = new(() =>
+        {
+            Dictionary<int, List<int>> map = new();
+            foreach (ExhibitionRewardTable reward in TableReaderV2.Parse<ExhibitionRewardTable>())
+            {
+                if (reward.LevelId == 1 && reward.ConditionIds.Count == 0)
+                {
+                    if (!map.TryGetValue(reward.CharacterId, out List<int>? list))
+                        map[reward.CharacterId] = list = new List<int>(1);
+                    list.Add(reward.Id);
+                }
+            }
+            return map;
+        });
+        private static readonly Lazy<IReadOnlyDictionary<int, int>> ExhibitionRewardIdsWithRewardCache = new(() =>
+            TableReaderV2.Parse<ExhibitionRewardTable>()
+                .Where(reward => reward.RewardId is > 0)
+                .ToDictionary(reward => reward.Id, reward => reward.RewardId!.Value));
+        private static readonly Lazy<int[]> SignInType1TimeIdsCache = new(() =>
+            TableReaderV2.Parse<SignInTable>()
+                .Where(signIn => signIn.Type == 1 && signIn.TimeId is > 0)
+                .Select(signIn => signIn.TimeId!.Value)
+                .Distinct()
+                .ToArray());
+        private static readonly Lazy<int[]> WheelchairTimeIdsCache = new(() =>
+        {
+            var skipFunctions = TableReaderV2.GetOrBuildIndex<SkipFunctionalTable, int>("SkipId", static skip => skip.SkipId);
+            List<int> ids = [];
+            foreach (ActivityBtnTable button in TableReaderV2.Parse<ActivityBtnTable>()
+                .Where(button => button.TimeId is > 0 && button.ManagerName?.Contains("Wheelchair", StringComparison.OrdinalIgnoreCase) == true)
+                .OrderBy(button => button.Id))
+            {
+                if (button.TimeId is int timeId && skipFunctions.TryGetValue(button.SkipId, out SkipFunctionalTable? skip)
+                    && skip.UiName?.Contains("Wheelchair", StringComparison.OrdinalIgnoreCase) == true)
+                    ids.Add(timeId);
+            }
+            foreach (int timeId in TableReaderV2.Parse<AscNet.Table.V2.share.wheelchairmanual.WheelchairManualGuideActivityPeriodTable>()
+                .Select(period => period.TimeId))
+                ids.Add(timeId);
+            return ids.Distinct().ToArray();
+        });
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<long, string> TimeLimitBoundStringCache = new();
+        private static (long Second, bool Wheelchair, List<TimeLimitCtrlConfigList> Controls)? CachedTimeLimitControls;
+
         private const long DefaultChatBoardId = 25000001;
         private const int ChangeAssistCharIdRejectedCode = 20002006;
 
@@ -592,22 +688,33 @@ namespace AscNet.GameServer.Handlers
         {
             if (unixSeconds == 0)
                 return null;
-            return DateTimeOffset.FromUnixTimeSeconds(unixSeconds).ToUniversalTime().ToString("yyyy/M/d H:mm");
+            return TimeLimitBoundStringCache.GetOrAdd(unixSeconds, static ts =>
+                DateTimeOffset.FromUnixTimeSeconds(ts).ToUniversalTime().ToString("yyyy/M/d H:mm"));
         }
 
         private static List<TimeLimitCtrlConfigList> BuildTimeLimitControlConfigList()
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            return BuildTimeLimitControlConfigList(now, WheelchairManualModule.IsActive(now));
+            bool wheelchair = WheelchairManualModule.IsActive(now);
+            long sec = now.ToUnixTimeSeconds();
+            if (CachedTimeLimitControls is { } cached && cached.Second == sec && cached.Wheelchair == wheelchair)
+                return cached.Controls;
+            List<TimeLimitCtrlConfigList> built = BuildTimeLimitControlConfigList(now, wheelchair);
+            CachedTimeLimitControls = (sec, wheelchair, built);
+            return built;
         }
 
         internal static List<TimeLimitCtrlConfigList> BuildTimeLimitControlConfigList(
             DateTimeOffset now,
             bool wheelchairActivityActive)
         {
-            Dictionary<long, TimeLimitCtrlConfigList> controls = ActivityScheduleService.All.ToDictionary(
-                row => row.Id,
-                row => MakeTimeLimitControl(row.Id, row.StartTime, row.EndTime));
+            IReadOnlyList<ActivityScheduleEntry> allSchedules = ActivityScheduleService.All;
+            Dictionary<long, TimeLimitCtrlConfigList> controls = new(allSchedules.Count + 64);
+            for (int i = 0; i < allSchedules.Count; i++)
+            {
+                ActivityScheduleEntry row = allSchedules[i];
+                controls[row.Id] = MakeTimeLimitControl(row.Id, row.StartTime, row.EndTime);
+            }
             foreach (var anchor in TransfiniteModule.GetAnchoredActivities())
             {
                 controls[anchor.Schedule.Id] = MakeTimeLimitControl(
@@ -622,162 +729,165 @@ namespace AscNet.GameServer.Handlers
                     controls.TryAdd(id, MakeTimeLimitControl(id, startTime, endTime));
             }
 
-            foreach (PassportActivityTable passport in TableReaderV2.Parse<PassportActivityTable>()
-                .Where(activity => activity.TimeId is > 0
-                    && ActivityScheduleService.TryGet(activity.TimeId.Value, out ActivityScheduleEntry schedule)
-                    && schedule.IsOpen(now)))
+            List<PassportActivityTable> passports = TableReaderV2.Parse<PassportActivityTable>();
+            for (int i = 0; i < passports.Count; i++)
             {
-                foreach ((long timeId, long start, long end) in ActivityScheduleService.PassportRoundWindows(passport))
-                    AddDerived(timeId, start, end);
-            }
-
-
-            Dictionary<int, ActivityBriefGroupTable> groups = TableReaderV2.Parse<ActivityBriefGroupTable>()
-                .ToDictionary(group => group.Id);
-            foreach (ActivityBriefTable brief in TableReaderV2.Parse<ActivityBriefTable>().Where(brief => brief.TimeId > 0))
-            {
-                ActivityScheduleEntry[] openChildSchedules = brief.GroupIdList
-                    .Where(groupId => groupId > 0 && groups.TryGetValue(groupId, out _))
-                    .Select(groupId => groups[groupId].TimeId)
-                    .Where(timeId => timeId is > 0 && ActivityScheduleService.TryGet(timeId.Value, out _))
-                    .Select(timeId => timeId!.Value)
-                    .Select(timeId =>
-                    {
-                        ActivityScheduleService.TryGet(timeId, out ActivityScheduleEntry schedule);
-                        return schedule;
-                    })
-                    .Where(schedule => schedule.IsOpen(now))
-                    .OrderBy(schedule => schedule.Id)
-                    .ToArray();
-                if (openChildSchedules.Length != 0)
+                PassportActivityTable passport = passports[i];
+                if (passport.TimeId is > 0
+                    && ActivityScheduleService.TryGet(passport.TimeId.Value, out ActivityScheduleEntry schedule)
+                    && schedule.IsOpen(now))
                 {
-                    AddDerived(
-                        brief.TimeId,
-                        openChildSchedules.Min(schedule => schedule.StartTime),
-                        openChildSchedules.Any(schedule => schedule.EndTime == 0)
-                            ? 0
-                            : openChildSchedules.Max(schedule => schedule.EndTime));
+                    foreach ((long timeId, long start, long end) in ActivityScheduleService.PassportRoundWindows(passport))
+                        AddDerived(timeId, start, end);
                 }
             }
 
-            Dictionary<int, TeachingActivityTable> teachingActivities = TableReaderV2.Parse<TeachingActivityTable>()
-                .ToDictionary(activity => activity.Id);
-            Dictionary<int, SkipFunctionalTable> skipFunctions = TableReaderV2.Parse<SkipFunctionalTable>()
-                .GroupBy(skip => skip.SkipId)
-                .ToDictionary(group => group.Key, group => group.First());
-            foreach (NewActivityCalendarActivityTable calendar in TableReaderV2.Parse<NewActivityCalendarActivityTable>()
-                .Where(calendar => ActivityScheduleService.TryGet(calendar.MainTimeId, out ActivityScheduleEntry schedule)
-                    && schedule.IsOpen(now))
-                .OrderBy(calendar => calendar.ActivityId))
+            IReadOnlyDictionary<int, ActivityBriefGroupTable> groups =
+                TableReaderV2.GetOrBuildIndex<ActivityBriefGroupTable, int>("Id", static group => group.Id);
+            List<ActivityBriefTable> briefs = TableReaderV2.Parse<ActivityBriefTable>();
+            for (int i = 0; i < briefs.Count; i++)
             {
-                ActivityScheduleService.TryGet(calendar.MainTimeId, out ActivityScheduleEntry outerSchedule);
-                if (!skipFunctions.TryGetValue(calendar.SkipId, out SkipFunctionalTable? skip))
+                ActivityBriefTable brief = briefs[i];
+                if (brief.TimeId <= 0)
                     continue;
-
-                foreach (int teachingActivityId in skip.CustomParams
-                    .Append(skip.ParamId ?? 0)
-                    .Where(id => id > 0)
-                    .Distinct()
-                    .OrderBy(id => id))
+                bool anyOpen = false;
+                long minStart = long.MaxValue;
+                long maxEnd = 0;
+                bool anyUnboundedEnd = false;
+                List<int> gids = brief.GroupIdList;
+                for (int j = 0; j < gids.Count; j++)
                 {
-                    if (teachingActivities.TryGetValue(teachingActivityId, out TeachingActivityTable? teaching)
-                        && teaching.TimeId is > 0)
+                    int groupId = gids[j];
+                    if (groupId > 0 && groups.TryGetValue(groupId, out ActivityBriefGroupTable? grp)
+                        && grp.TimeId is int tid and > 0
+                        && ActivityScheduleService.TryGet(tid, out ActivityScheduleEntry schedule)
+                        && schedule.IsOpen(now))
                     {
-                        AddDerived(teaching.TimeId.Value, outerSchedule.StartTime, outerSchedule.EndTime);
+                        anyOpen = true;
+                        if (schedule.StartTime < minStart) minStart = schedule.StartTime;
+                        if (schedule.EndTime == 0) anyUnboundedEnd = true;
+                        else if (schedule.EndTime > maxEnd) maxEnd = schedule.EndTime;
+                    }
+                }
+                if (anyOpen)
+                    AddDerived(brief.TimeId, minStart, anyUnboundedEnd ? 0 : maxEnd);
+            }
+
+            IReadOnlyDictionary<int, TeachingActivityTable> teachingActivities =
+                TableReaderV2.GetOrBuildIndex<TeachingActivityTable, int>("Id", static activity => activity.Id);
+            IReadOnlyDictionary<int, SkipFunctionalTable> skipFunctions =
+                TableReaderV2.GetOrBuildIndex<SkipFunctionalTable, int>("SkipId", static skip => skip.SkipId);
+            List<NewActivityCalendarActivityTable> calendars = TableReaderV2.Parse<NewActivityCalendarActivityTable>();
+            List<NewActivityCalendarActivityTable>? openCalendars = null;
+            for (int i = 0; i < calendars.Count; i++)
+            {
+                NewActivityCalendarActivityTable cal = calendars[i];
+                if (ActivityScheduleService.TryGet(cal.MainTimeId, out ActivityScheduleEntry schedule) && schedule.IsOpen(now))
+                    (openCalendars ??= []).Add(cal);
+            }
+            if (openCalendars is not null)
+            {
+                if (openCalendars.Count > 1)
+                    openCalendars.Sort(static (a, b) => a.ActivityId.CompareTo(b.ActivityId));
+                for (int i = 0; i < openCalendars.Count; i++)
+                {
+                    NewActivityCalendarActivityTable calendar = openCalendars[i];
+                    ActivityScheduleService.TryGet(calendar.MainTimeId, out ActivityScheduleEntry outerSchedule);
+                    if (!skipFunctions.TryGetValue(calendar.SkipId, out SkipFunctionalTable? skip))
+                        continue;
+
+                    List<int> cparams = skip.CustomParams;
+                    int pId = skip.ParamId ?? 0;
+                    if (cparams.Count == 0)
+                    {
+                        if (pId > 0 && teachingActivities.TryGetValue(pId, out TeachingActivityTable? teaching) && teaching.TimeId is > 0)
+                            AddDerived(teaching.TimeId.Value, outerSchedule.StartTime, outerSchedule.EndTime);
+                    }
+                    else
+                    {
+                        foreach (int teachingActivityId in cparams.Append(pId).Where(id => id > 0).Distinct().OrderBy(id => id))
+                        {
+                            if (teachingActivities.TryGetValue(teachingActivityId, out TeachingActivityTable? teaching) && teaching.TimeId is > 0)
+                                AddDerived(teaching.TimeId.Value, outerSchedule.StartTime, outerSchedule.EndTime);
+                        }
                     }
                 }
             }
-            foreach (SignInTable signIn in TableReaderV2.Parse<SignInTable>())
-            {
-                if (signIn.Type == 1 && signIn.TimeId is int timeId && timeId > 0)
-                    AddDerived(timeId, 0, 0);
-            }
+
+            int[] signInTimeIds = SignInType1TimeIdsCache.Value;
+            for (int i = 0; i < signInTimeIds.Length; i++)
+                AddDerived(signInTimeIds[i], 0, 0);
 
             if (wheelchairActivityActive)
             {
-                foreach (ActivityBtnTable button in TableReaderV2.Parse<ActivityBtnTable>()
-                    .Where(button => button.TimeId is > 0
-                        && button.ManagerName?.Contains("Wheelchair", StringComparison.OrdinalIgnoreCase) == true)
-                    .OrderBy(button => button.Id))
-                {
-                    if (button.TimeId is not int timeId)
-                        continue;
-                    if (skipFunctions.TryGetValue(button.SkipId, out SkipFunctionalTable? skip)
-                        && skip.UiName?.Contains("Wheelchair", StringComparison.OrdinalIgnoreCase) == true)
-                    {
-                        AddDerived(timeId, 0, 0);
-                    }
-                }
-                // Server-owned policy: configured manual periods remain available without a supplied window.
-                foreach (int timeId in TableReaderV2.Parse<AscNet.Table.V2.share.wheelchairmanual.WheelchairManualGuideActivityPeriodTable>()
-                    .Select(period => period.TimeId).Distinct())
-                    AddDerived(timeId, 0, 0);
+                int[] wcTimeIds = WheelchairTimeIdsCache.Value;
+                for (int i = 0; i < wcTimeIds.Length; i++)
+                    AddDerived(wcTimeIds[i], 0, 0);
             }
 
             foreach (TimeLimitCtrlConfigList control in GuildWarModule.BuildTimeLimits(now))
                 controls[control.Id] = control;
             foreach (TimeLimitCtrlConfigList control in GuildBossModule.BuildTimeLimits(now))
                 controls[control.Id] = control;
-            return controls.Values.OrderBy(control => control.Id).Select(control =>
+
+            List<TimeLimitCtrlConfigList> result = new(controls.Count);
+            foreach (TimeLimitCtrlConfigList control in controls.Values)
             {
                 (long start, long end) = ActivityScheduleService.ClientWindow(control.StartTime, control.EndTime, now);
-                return start == control.StartTime && end == control.EndTime ? control : MakeTimeLimitControl(control.Id, start, end);
-            }).ToList();
+                result.Add(start == control.StartTime && end == control.EndTime ? control : MakeTimeLimitControl(control.Id, start, end));
+            }
+            result.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+            return result;
         }
 
         private static List<FunctionOpenTimeConfig> BuildFunctionOpenTimeConfigList(
-            IEnumerable<TimeLimitCtrlConfigList> controls)
+            IReadOnlyList<TimeLimitCtrlConfigList> controls)
         {
-            HashSet<long> emittedTimeIds = controls.Select(control => control.Id).ToHashSet();
-            int[] bigWorldFunctionIds = TableReaderV2.Parse<SkipFunctionalTable>()
-                .Where(row => row.UiName == "SkipToBigWorld" && row.FunctionalId is > 0)
-                .Select(row => row.FunctionalId!.Value)
-                .Distinct()
-                .OrderBy(id => id)
-                .ToArray();
-            int[] bigWorldTimeIds = TableReaderV2.Parse<BigWorldCourseVersionTable>()
-                .Where(row => row.TimeId is > 0 && emittedTimeIds.Contains(row.TimeId))
-                .Select(row => row.TimeId)
-                .Distinct()
-                .OrderBy(id => id)
-                .ToArray();
+            HashSet<long> emittedTimeIds = new(controls.Count);
+            for (int i = 0; i < controls.Count; i++)
+                emittedTimeIds.Add(controls[i].Id);
 
-            return bigWorldFunctionIds
-                .SelectMany(functionId => bigWorldTimeIds.Select(timeId => new FunctionOpenTimeConfig
-                {
-                    FunctionId = functionId,
-                    TimeId = timeId
-                }))
-                .ToList();
+            int[] bigWorldFunctionIds = BigWorldFunctionIdsCache.Value;
+            int[] allBigWorldTimeIds = BigWorldCourseTimeIdsCache.Value;
+            List<int> activeTimeIds = new(allBigWorldTimeIds.Length);
+            for (int i = 0; i < allBigWorldTimeIds.Length; i++)
+                if (emittedTimeIds.Contains(allBigWorldTimeIds[i]))
+                    activeTimeIds.Add(allBigWorldTimeIds[i]);
+
+            List<FunctionOpenTimeConfig> result = new(bigWorldFunctionIds.Length * activeTimeIds.Count);
+            for (int i = 0; i < bigWorldFunctionIds.Length; i++)
+            {
+                int functionId = bigWorldFunctionIds[i];
+                for (int j = 0; j < activeTimeIds.Count; j++)
+                    result.Add(new FunctionOpenTimeConfig { FunctionId = functionId, TimeId = activeTimeIds[j] });
+            }
+            return result;
         }
 
         private static List<dynamic> BuildPurchaseClientInfoLoginData(Player player)
         {
-            // The monthly-card tab's UiType comes from the shared sign-in cards; the package ids are the client region's own.
-            HashSet<int> packageIds = TableReaderV2.Parse<PurchasePackageYKUiConfigTable>()
-                .Select(package => package.Id).ToHashSet();
             List<PurchasePackageYKUiConfigTable> packages =
                 TableReaderV2.Parse<PurchasePackageYKUiConfigTable>(player.ClientRegion);
-            int monthlyUiType = TableReaderV2.Parse<SignCardTable>()
-                .Where(card => card.Param.Count >= 2
-                    && card.Param[0] > 0
-                    && packageIds.Contains(card.Param[1]))
-                .Select(card => card.Param[0])
-                .Distinct()
-                .Single();
-            return packages
-                .OrderBy(package => package.Id)
-                .Select(package => (dynamic)new GetPurchaseListResponse.GetPurchaseListResponsePurchaseInfo
+            int monthlyUiType = MonthlyPurchaseUiTypeCache.Value;
+            long purchaseDay = PayModule.PurchaseDay();
+            List<PurchasePackageYKUiConfigTable> sorted = new(packages);
+            sorted.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+            List<dynamic> result = new(sorted.Count);
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                uint pkgId = (uint)sorted[i].Id;
+                int remainDays = PayModule.RemainingDays(player, pkgId);
+                result.Add(new GetPurchaseListResponse.GetPurchaseListResponsePurchaseInfo
                 {
-                    Id = (uint)package.Id,
+                    Id = pkgId,
                     UiType = monthlyUiType,
-                    BuyTimes = Math.Max(player.PurchaseBuyTimes.GetValueOrDefault((uint)package.Id),
-                        PayModule.RemainingDays(player, (uint)package.Id) > 0 ? 1 : 0),
-                    DailyRewardRemainDay = PayModule.RemainingDays(player, (uint)package.Id),
-                    BuyLimitRemainDay = PayModule.RemainingDays(player, (uint)package.Id),
-                    IsDailyRewardGet = player.PurchaseDailyPasses.GetValueOrDefault((uint)package.Id)?.LastClaimDay == PayModule.PurchaseDay()
-                })
-                .ToList();
+                    BuyTimes = Math.Max(player.PurchaseBuyTimes.GetValueOrDefault(pkgId), remainDays > 0 ? 1 : 0),
+                    DailyRewardRemainDay = remainDays,
+                    BuyLimitRemainDay = remainDays,
+                    IsDailyRewardGet = player.PurchaseDailyPasses.GetValueOrDefault(pkgId)?.LastClaimDay == purchaseDay
+                });
+            }
+            return result;
         }
 
         private static void SendNotifyLogin(Session session, NotifyLogin payload)
@@ -922,18 +1032,22 @@ namespace AscNet.GameServer.Handlers
 
         internal static List<int> BuildHaveBackgroundIds(Player player)
         {
-            HashSet<int> backgroundIds = TableReaderV2.Parse<BackgroundTable>()
-                .Where(background => background.Id > 0 && background.IsFree > 0)
-                .Select(background => background.Id)
-                .ToHashSet();
+            int[] freeIds = FreeBackgroundIdsCache.Value;
+            if ((player.OwnedBackgroundIds is null || player.OwnedBackgroundIds.Count == 0)
+                && (player.UseBackgroundId <= 0 || Array.BinarySearch(freeIds, player.UseBackgroundId) >= 0))
+            {
+                return [.. freeIds];
+            }
 
+            HashSet<int> backgroundIds = new(freeIds);
             if (player.OwnedBackgroundIds is not null)
                 backgroundIds.UnionWith(player.OwnedBackgroundIds);
-
             if (player.UseBackgroundId > 0)
                 backgroundIds.Add(player.UseBackgroundId);
 
-            return backgroundIds.Order().ToList();
+            List<int> sorted = new(backgroundIds);
+            sorted.Sort();
+            return sorted;
         }
 
         private static Dictionary<long, StageDatum> BuildLoginStageData(Session session)
@@ -1043,8 +1157,7 @@ namespace AscNet.GameServer.Handlers
                 || raw is not Dictionary<dynamic, dynamic> reset)
                 return bought;
 
-            int resetOffset = int.Parse(TableReaderV2.Parse<AscNet.Table.V2.share.config.ConfigTable>()
-                .Single(row => row.Key == "DailyResetTimestamp").Value);
+            int resetOffset = DailyResetOffsetSeconds.Value;
             DateTime date = DateTimeOffset.FromUnixTimeSeconds(last - resetOffset).UtcDateTime;
             DateTime today = DateTimeOffset.FromUnixTimeSeconds(now - resetOffset).UtcDateTime;
             int resetType = reset.TryGetValue("ResetType", out dynamic? rt) && rt is not null ? Convert.ToInt32(rt) : -1;
@@ -1297,36 +1410,48 @@ namespace AscNet.GameServer.Handlers
             List<int> unlockComics = player.UnlockComics is { Count: > 0 }
                 ? player.UnlockComics.Distinct().Order().ToList()
                 : ArchiveDefaults.CreateDefaultUnlockedArchiveComics();
-            List<SimulateTrainMonsterTable> simulateTrainBosses = TableReaderV2.Parse<SimulateTrainMonsterTable>()
-                .Where(row => row.NpcId.Count > 0)
-                .ToList();
+            int[] bossFirstNpcIds = SimulateTrainBossFirstNpcIdsCache.Value;
+            uint[] bossIds = SimulateTrainBossIdsCache.Value;
             // A zero-count record unlocks the archive's main entry without claiming a kill.
-            Dictionary<int, int> archiveMonsters = simulateTrainBosses
-                .Select(row => row.NpcId.First())
-                .Distinct()
-                .ToDictionary(npcId => npcId, _ => 0);
-            foreach ((int npcId, int killed) in player.ArchiveMonsterKills ?? [])
+            Dictionary<int, int> archiveMonsters = new(bossFirstNpcIds.Length + (player.ArchiveMonsterKills?.Count ?? 0));
+            for (int i = 0; i < bossFirstNpcIds.Length; i++)
+                archiveMonsters[bossFirstNpcIds[i]] = 0;
+            if (player.ArchiveMonsterKills is not null)
             {
-                if (npcId > 0 && killed > 0)
-                    archiveMonsters[npcId] = killed;
+                foreach ((int npcId, int killed) in player.ArchiveMonsterKills)
+                {
+                    if (npcId > 0 && killed > 0)
+                        archiveMonsters[npcId] = killed;
+                }
+            }
+
+            List<NotifyArchiveLoginData.NotifyArchiveLoginDataMonster> monsters = new(archiveMonsters.Count);
+            foreach ((int key, int val) in archiveMonsters)
+                monsters.Add(new NotifyArchiveLoginData.NotifyArchiveLoginDataMonster { Id = checked((uint)key), Killed = val });
+            monsters.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+
+            List<uint> monsterUnlockIds;
+            if (player.ArchiveUnlocks.Count == 0)
+            {
+                monsterUnlockIds = [.. bossIds];
+            }
+            else
+            {
+                HashSet<uint> mIds = new(bossIds);
+                for (int i = 0; i < player.ArchiveUnlocks.Count; i++)
+                {
+                    var row = player.ArchiveUnlocks[i];
+                    if (row.Kind == "Monster")
+                        mIds.Add(checked((uint)row.Id));
+                }
+                monsterUnlockIds = new List<uint>(mIds);
+                monsterUnlockIds.Sort();
             }
 
             return new NotifyArchiveLoginData
             {
-                Monsters = archiveMonsters
-                    .OrderBy(record => record.Key)
-                    .Select(record => new NotifyArchiveLoginData.NotifyArchiveLoginDataMonster
-                    {
-                        Id = checked((uint)record.Key),
-                        Killed = record.Value
-                    })
-                    .ToList(),
-                MonsterUnlockIds = simulateTrainBosses
-                    .Select(row => (uint)row.Id)
-                    .Concat(player.ArchiveUnlocks.Where(row => row.Kind == "Monster").Select(row => checked((uint)row.Id)))
-                    .Distinct()
-                    .Order()
-                    .ToList(),
+                Monsters = monsters,
+                MonsterUnlockIds = monsterUnlockIds,
                 WeaponUnlockIds = ArchiveModule.UnlockedIds(player, "Weapon"),
                 AwarenessUnlockIds = ArchiveModule.UnlockedIds(player, "Awareness"),
                 MonsterInfos = ArchiveModule.UnlockedIds(player, "MonsterInfo"),
@@ -1358,13 +1483,15 @@ namespace AscNet.GameServer.Handlers
         }
         private static void ReconcileGatherRewardBaselines(Session session)
         {
-            HashSet<int> ownedCharacterIds = session.character.Characters.Select(character => (int)character.Id).ToHashSet();
-            foreach (ExhibitionRewardTable reward in TableReaderV2.Parse<ExhibitionRewardTable>().Where(reward =>
-                         reward.LevelId == 1
-                         && reward.ConditionIds.Count == 0
-                         && ownedCharacterIds.Contains(reward.CharacterId)))
+            IReadOnlyDictionary<int, List<int>> baselineByChar = BaselineGatherRewardsByCharIdCache.Value;
+            List<CharacterData> chars = session.character.Characters;
+            for (int i = 0; i < chars.Count; i++)
             {
-                session.player.AddGatherReward(reward.Id);
+                if (baselineByChar.TryGetValue((int)chars[i].Id, out List<int>? rewardIds))
+                {
+                    for (int j = 0; j < rewardIds.Count; j++)
+                        session.player.AddGatherReward(rewardIds[j]);
+                }
             }
         }
 
@@ -1415,7 +1542,7 @@ namespace AscNet.GameServer.Handlers
 
             NotifyChatLoginData notifyChatLoginData = new()
             {
-                RefreshTime = ((DateTimeOffset)Process.GetCurrentProcess().StartTime).ToUnixTimeSeconds(),
+                RefreshTime = ProcessStartUnixSeconds,
                 UnlockEmojis = session.character.GetUnlockedEmojis(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             };
 
@@ -1672,14 +1799,15 @@ namespace AscNet.GameServer.Handlers
 
         private static void RepairProfileCosmeticRewards(Session session)
         {
-            HashSet<int> claimedGatherRewardIds = session.player.GatherRewards.ToHashSet();
+            List<int> claimedGatherRewards = session.player.GatherRewards;
+            IReadOnlyDictionary<int, int> rewardsWithId = ExhibitionRewardIdsWithRewardCache.Value;
             bool fashionChanged = false;
             List<HeadPortraitList> repairedHeads = [];
-            foreach (ExhibitionRewardTable exhibitionReward in TableReaderV2.Parse<ExhibitionRewardTable>().Where(reward =>
-                claimedGatherRewardIds.Contains(reward.Id)
-                && reward.RewardId is > 0))
+            for (int i = 0; i < claimedGatherRewards.Count; i++)
             {
-                foreach (var rewardGoods in RewardHandler.GetRewardGoods(exhibitionReward.RewardId!.Value))
+                if (!rewardsWithId.TryGetValue(claimedGatherRewards[i], out int rewardId))
+                    continue;
+                foreach (var rewardGoods in RewardHandler.GetRewardGoods(rewardId))
                 {
                     switch (RewardHandler.GetRewardType(rewardGoods))
                     {
@@ -1699,14 +1827,18 @@ namespace AscNet.GameServer.Handlers
                 }
             }
 
-            foreach (HeadPortraitTable head in TableReaderV2.Parse<HeadPortraitTable>().Where(head => head.IsInit == 1))
-                RewardHandler.UnlockHeadPortraitReward(head.Id, session, repairedHeads);
+            int[] initHeadIds = InitHeadPortraitIdsCache.Value;
+            for (int i = 0; i < initHeadIds.Length; i++)
+                RewardHandler.UnlockHeadPortraitReward(initHeadIds[i], session, repairedHeads);
 
-            Dictionary<int, FashionTable> fashions = TableReaderV2.Parse<FashionTable>()
-                .ToDictionary(fashion => fashion.Id);
-            foreach (FashionList ownedFashion in session.character.Fashions.Where(fashion => !fashion.IsLock))
+            IReadOnlyDictionary<int, FashionTable> fashions =
+                TableReaderV2.GetOrBuildIndex<FashionTable, int>("Id", static fashion => fashion.Id);
+            List<FashionList> ownedFashions = session.character.Fashions;
+            for (int i = 0; i < ownedFashions.Count; i++)
             {
-                if (ownedFashion.Id <= int.MaxValue
+                FashionList ownedFashion = ownedFashions[i];
+                if (!ownedFashion.IsLock
+                    && ownedFashion.Id <= int.MaxValue
                     && fashions.TryGetValue((int)ownedFashion.Id, out FashionTable? fashion))
                 {
                     RewardHandler.UnlockHeadPortraitReward(fashion.GiftId ?? 0, session, repairedHeads);

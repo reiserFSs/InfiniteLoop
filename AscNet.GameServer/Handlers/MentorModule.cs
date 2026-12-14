@@ -2018,8 +2018,9 @@ namespace AscNet.GameServer.Handlers
             int value = player.MissionProgress.ConditionCounters.GetValueOrDefault(condId);
 
             // Snapshot level condition (10101) directly from player level
-            ConditionTable? cond = TableReaderV2.Parse<ConditionTable>().FirstOrDefault(c => c.Id == condId);
-            if (cond is { Type: 10101 })
+            IReadOnlyDictionary<int, ConditionTable> conditions =
+                TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static c => c.Id);
+            if (conditions.TryGetValue(condId, out ConditionTable? cond) && cond.Type == 10101)
                 value = Math.Max(value, (int)player.PlayerData.Level);
 
             value = Math.Min(value, target);

@@ -3361,22 +3361,43 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(fightSettleResponse, packet.Id);
         }
 
+        private static IReadOnlyDictionary<int, StageTable> StagesById =>
+            TableReaderV2.GetOrBuildIndex<StageTable, int>("StageId", static stage => stage.StageId);
+        private static IReadOnlyDictionary<int, IReadOnlyList<StageLevelControlTable>> StageLevelControlsByStageId =>
+            TableReaderV2.GetOrBuildLookup<StageLevelControlTable, int>("StageId", static control => control.StageId);
+        private static IReadOnlyDictionary<int, RobotTable> RobotsById =>
+            TableReaderV2.GetOrBuildIndex<RobotTable, int>("Id", static robot => robot.Id);
+
         private static StageTable? ResolveStageTable(uint stageId, out bool isCurrentStudyStage)
         {
             isCurrentStudyStage = CurrentClientStudyTables.TryGetStage(stageId, out StageTable currentStage);
-            return isCurrentStudyStage
-                ? currentStage
-                : TableReaderV2.Parse<StageTable>().FirstOrDefault(stage => stage.StageId == stageId);
+            if (isCurrentStudyStage)
+                return currentStage;
+            return stageId <= int.MaxValue ? StagesById.GetValueOrDefault((int)stageId) : null;
         }
 
         internal static StageLevelControlTable? ResolveStageLevelControl(uint stageId, int playerLevel)
         {
-            IEnumerable<StageLevelControlTable> controls = CurrentClientStudyTables.TryGetStageLevelControls(stageId, out IReadOnlyList<StageLevelControlTable> currentControls)
-                ? currentControls
-                : TableReaderV2.Parse<StageLevelControlTable>().Where(control => control.StageId == stageId);
-            return controls
-                .OrderBy(control => Math.Abs(playerLevel - control.MaxLevel))
-                .FirstOrDefault();
+            IReadOnlyList<StageLevelControlTable>? controls;
+            if (!CurrentClientStudyTables.TryGetStageLevelControls(stageId, out controls))
+            {
+                if (stageId > int.MaxValue || !StageLevelControlsByStageId.TryGetValue((int)stageId, out controls))
+                    return null;
+            }
+            if (controls.Count == 0)
+                return null;
+            StageLevelControlTable best = controls[0];
+            int bestDiff = Math.Abs(playerLevel - best.MaxLevel);
+            for (int i = 1; i < controls.Count; i++)
+            {
+                int diff = Math.Abs(playerLevel - controls[i].MaxLevel);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    best = controls[i];
+                }
+            }
+            return best;
         }
         internal static bool IsStageUnlockEventForStage(int stageId, int eventId)
         {
@@ -3446,7 +3467,7 @@ namespace AscNet.GameServer.Handlers
             if (isCurrentStudyStage)
                 return CurrentClientStudyTables.TryGetRobot(robotId, out RobotTable currentRobot) ? currentRobot : null;
 
-            return TableReaderV2.Parse<RobotTable>().FirstOrDefault(robot => robot.Id == robotId);
+            return RobotsById.GetValueOrDefault(robotId);
         }
 
         private static bool IsMainLine2AchievementStage(uint stageId)

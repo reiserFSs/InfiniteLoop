@@ -9,7 +9,7 @@ internal static partial class TaskModule
 {
     // Source TaskTimeLimit.DayTaskId Type-11 event dailies whose conditions the server can evaluate:
     // 10201 daily login, 11202 daily item spend [target, itemId], 11203 daily balance [itemId, target].
-    private sealed record DayTask(TaskTable Task, ConditionTable Condition, int[] TimeIds);
+    private sealed record DayTask(TaskTable Task, ConditionTable Condition, int[] TimeIds, TaskTimeWindow TimeWindow);
 
     private static readonly Lazy<IReadOnlyDictionary<int, DayTask>> DayTasks = new(() =>
     {
@@ -22,25 +22,39 @@ internal static partial class TaskModule
                 && !IsEnvelopeTask(task) && !IsFangKuaiTask(task)
                 && conditions.TryGetValue(task.Condition, out ConditionTable? condition)
                 && condition.Type is 10201 or 11202 or 11203)
-            .ToDictionary(entry => entry.Task!.Id, entry => new DayTask(entry.Task!, conditions[entry.Task!.Condition], entry.TimeIds));
+            .ToDictionary(entry => entry.Task!.Id, entry => new DayTask(entry.Task!, conditions[entry.Task!.Condition], entry.TimeIds, ParseTaskTimeWindow(entry.Task!.StartTime, entry.Task!.EndTime)));
     });
+
+    private static readonly Lazy<DayTask[]> DayTaskList = new(() => DayTasks.Value.Values.ToArray());
 
     internal static bool IsDayTask(int taskId) => DayTasks.Value.ContainsKey(taskId);
 
-    private static bool IsDayTaskOpen(DayTask day, DateTimeOffset now) =>
-        IsTaskActive(day.Task, now) && day.TimeIds.Any(timeId => ActivityScheduleService.IsOpen(timeId, now));
+    private static bool IsDayTaskOpen(in DayTask day, DateTimeOffset now, long nowUnix)
+    {
+        if (!day.TimeWindow.IsActiveAt(now))
+            return false;
+        int[] timeIds = day.TimeIds;
+        for (int i = 0; i < timeIds.Length; i++)
+        {
+            if (ActivityScheduleService.IsOpen(timeIds[i], nowUnix))
+                return true;
+        }
+        return false;
+    }
 
     private static string DayTaskClaimKey(int taskId, long dailyResetDay) => $"day-task:{taskId}:{dailyResetDay}";
 
     private static List<MissionTaskProgress> BuildDayTaskProgress(Session session, Func<int, bool>? claimed = null, Func<int, long>? balance = null)
     {
-        claimed ??= session.player.MissionProgress.ClaimedTaskIds.Contains;
-        balance ??= itemId => session.inventory.Items.Where(item => item.Id == itemId).Sum(item => (long)item.Count);
+        HashSet<int>? claimedSet = claimed is null ? session.GetClaimedTaskIds() : null;
         DateTimeOffset now = DateTimeOffset.UtcNow;
+        long nowUnix = now.ToUnixTimeSeconds();
         List<MissionTaskProgress> progress = [];
-        foreach (DayTask day in DayTasks.Value.Values)
+        DayTask[] list = DayTaskList.Value;
+        for (int i = 0; i < list.Length; i++)
         {
-            if (!IsDayTaskOpen(day, now))
+            ref readonly DayTask day = ref list[i];
+            if (!IsDayTaskOpen(in day, now, nowUnix))
                 continue;
             List<int> parameters = day.Condition.Params;
             long value = day.Condition.Type switch
@@ -48,13 +62,16 @@ internal static partial class TaskModule
                 // AscNet policy: an authenticated request inside the business day is that day's login.
                 10201 => 1,
                 11202 => session.player.MissionProgress.DayTaskConditionCounters.GetValueOrDefault(day.Condition.Id),
-                11203 when parameters.Count == 2 => balance(parameters[0]),
+                11203 when parameters.Count == 2 => balance is not null
+                    ? balance(parameters[0])
+                    : session.inventory.CombinedCount(parameters[0], now),
                 _ => 0
             };
             int target = day.Task.Result ?? 1;
             int shown = (int)Math.Clamp(value, 0, target);
+            bool isClaimed = claimedSet is not null ? claimedSet.Contains(day.Task.Id) : claimed!(day.Task.Id);
             progress.Add(new MissionTaskProgress(day.Task.Id, day.Condition.Id, shown,
-                claimed(day.Task.Id) ? TaskStateFinish : shown >= target ? TaskStateAchieved : TaskStateActive));
+                isClaimed ? TaskStateFinish : shown >= target ? TaskStateAchieved : TaskStateActive));
         }
         return progress;
     }
@@ -65,9 +82,12 @@ internal static partial class TaskModule
         Dictionary<int, int> counters = session.player.MissionProgress.DayTaskConditionCounters;
         Dictionary<int, int?> previous = [];
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        foreach (DayTask day in DayTasks.Value.Values)
+        long nowUnix = now.ToUnixTimeSeconds();
+        DayTask[] list = DayTaskList.Value;
+        for (int i = 0; i < list.Length; i++)
         {
-            if (day.Condition.Type != 11202 || previous.ContainsKey(day.Condition.Id) || !IsDayTaskOpen(day, now))
+            ref readonly DayTask day = ref list[i];
+            if (day.Condition.Type != 11202 || previous.ContainsKey(day.Condition.Id) || !IsDayTaskOpen(in day, now, nowUnix))
                 continue;
             int added = amount(day.Condition);
             if (added <= 0)

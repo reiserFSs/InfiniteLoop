@@ -200,8 +200,8 @@ namespace AscNet.GameServer.Handlers
         /// <summary>Client Condition rows the TRPG tables use: finished target (10119) or passed stage (10105).</summary>
         private static bool ConditionSatisfied(Session session, int conditionId)
         {
-            ConditionTable? row = TableReaderV2.Parse<ConditionTable>().Find(x => x.Id == conditionId);
-            if (row is null || row.Params.Count == 0) return false;
+            IReadOnlyDictionary<int, ConditionTable> conditions = TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static x => x.Id);
+            if (!conditions.TryGetValue(conditionId, out ConditionTable? row) || row.Params.Count == 0) return false;
             return row.Type switch
             {
                 ConditionTrpgTarget => row.Params.All(x => TargetFinished(session.player, x)),

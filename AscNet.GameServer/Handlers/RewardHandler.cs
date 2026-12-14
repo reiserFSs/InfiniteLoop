@@ -1196,7 +1196,7 @@ namespace AscNet.GameServer.Handlers
                             Type = RewardType.Item, ConvertFrom = reward.Id }];
                     break;
                 case RewardType.Item:
-                    var itemData = TableReaderV2.Parse<ItemTable>().Find(x => x.Id == reward.Id);
+                    TableReaderV2.GetOrBuildIndex<ItemTable, int>("Id", static x => x.Id).TryGetValue(reward.Id, out ItemTable? itemData);
                     if (itemData is not null)
                     {
                         if (itemData.ItemType == (int)ItemType.WeaponFashion)
@@ -1227,7 +1227,7 @@ namespace AscNet.GameServer.Handlers
                 case RewardType.Character:
                     if (ownedCharacterIds.Contains(reward.Id))
                     {
-                        var characterData = TableReaderV2.Parse<CharacterTable>().Find(x => x.Id == reward.Id);
+                        TableReaderV2.GetOrBuildIndex<CharacterTable, int>("Id", static x => x.Id).TryGetValue(reward.Id, out CharacterTable? characterData);
                         if (characterData == null) return [];
 
                         var decomposeCount = Character.GetMinCharacterFragment(reward.Id)?.DecomposeCount ?? 18;
@@ -1250,7 +1250,7 @@ namespace AscNet.GameServer.Handlers
 
         internal static bool TryResolveWeaponFashionReward(int itemId, out int weaponFashionId)
         {
-            ItemTable? item = TableReaderV2.Parse<ItemTable>().Find(x => x.Id == itemId);
+            TableReaderV2.GetOrBuildIndex<ItemTable, int>("Id", static x => x.Id).TryGetValue(itemId, out ItemTable? item);
             return TryResolveWeaponFashionReward(item, out weaponFashionId);
         }
 

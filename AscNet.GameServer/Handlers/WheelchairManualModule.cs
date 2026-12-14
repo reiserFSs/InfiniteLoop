@@ -83,10 +83,13 @@ internal static class WheelchairManualModule
     private static string LevelReceipt(Session session, int activityId, int level) =>
         $"wheelchair-level:{session.player.PlayerData.Id}:{activityId}:{level}";
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, List<WheelchairManualBattlePassLevelTable>> CachedLevelsByActivityId = new();
+
     private static List<WheelchairManualBattlePassLevelTable> Levels(WheelchairManualActivityTable activity) =>
-        TableReaderV2.Parse<WheelchairManualBattlePassLevelTable>()
-            .Where(row => row.Id >= activity.BpLevelConfig[0] && row.Id <= activity.BpLevelConfig[1])
-            .OrderBy(row => row.Id).ToList();
+        CachedLevelsByActivityId.GetOrAdd(activity.Id, _ =>
+            TableReaderV2.Parse<WheelchairManualBattlePassLevelTable>()
+                .Where(row => row.Id >= activity.BpLevelConfig[0] && row.Id <= activity.BpLevelConfig[1])
+                .OrderBy(row => row.Id).ToList());
 
     private static int LevelIndex(Session session, WheelchairManualActivityTable activity,
         IReadOnlyList<WheelchairManualBattlePassLevelTable> levels)
@@ -387,10 +390,17 @@ internal static class WheelchairManualModule
 
     private static bool IsTeachingStageUnlocked(Session session, int stageId)
     {
-        StageTable? stage = TableReaderV2.Parse<StageTable>().SingleOrDefault(row => row.StageId == stageId);
-        return stage is not null && session.player.PlayerData.Level >= Convert.ToInt32(stage.RequireLevel)
-            && stage.PreStageId.Where(id => id > 0).All(id =>
-                session.stage is not null && session.stage.Stages.TryGetValue(id, out StageDatum? data) && data.Passed);
+        StageTable? stage = TableReaderV2.GetOrBuildIndex<StageTable, int>("StageId", static row => row.StageId).GetValueOrDefault(stageId);
+        if (stage is null || session.player.PlayerData.Level < Convert.ToInt32(stage.RequireLevel))
+            return false;
+        List<int> preStages = stage.PreStageId;
+        for (int i = 0; i < preStages.Count; i++)
+        {
+            int preId = preStages[i];
+            if (preId > 0 && (session.stage is null || !session.stage.Stages.TryGetValue(preId, out StageDatum? data) || !data.Passed))
+                return false;
+        }
+        return true;
     }
 
     private static IEnumerable<long> EligibleRedPointIds(Session session,

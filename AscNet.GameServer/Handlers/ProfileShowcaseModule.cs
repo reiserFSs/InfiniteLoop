@@ -15,8 +15,8 @@ internal static class ProfileShowcaseModule
     private static bool Condition(Player player, int id)
     {
         if (id == 0) return true;
-        var rule = TableReaderV2.Parse<ConditionTable>().FirstOrDefault(x => x.Id == id);
-        return rule is not null && rule.Type == 10101 && rule.Params.Count > 0 && player.PlayerData.Level >= rule.Params[0];
+        IReadOnlyDictionary<int, ConditionTable> conditions = TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static x => x.Id);
+        return conditions.TryGetValue(id, out ConditionTable? rule) && rule.Type == 10101 && rule.Params.Count > 0 && player.PlayerData.Level >= rule.Params[0];
     }
     internal static void EnsureWalls(Player player)
     {

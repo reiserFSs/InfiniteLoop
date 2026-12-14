@@ -210,10 +210,20 @@ internal static partial class BiancaTheatreModule
         return true;
     }
 
+    private static readonly Lazy<int> AchievementConditionIdCache = new(() =>
+        Rows<BiancaTheatreConfigTable>().Single(row => row.Key == "AchievementConditionId").Value);
+
+    private static readonly Lazy<List<TaskTable>> MetaTasksCache = new(() =>
+    {
+        HashSet<int> ids = Rows<BiancaTheatreTaskTable>().SelectMany(row => row.TaskId)
+            .Concat(Rows<BiancaTheatreAchievementTable>().SelectMany(row => row.TaskIds)).ToHashSet();
+        return Rows<TaskTable>().Where(row => ids.Contains(row.Id)).ToList();
+    });
+
     private static void RefreshMetaUnlocks(Mutation m)
     {
         RefreshUnlocks(m);
-        int achievementCondition = Rows<BiancaTheatreConfigTable>().Single(row => row.Key == "AchievementConditionId").Value;
+        int achievementCondition = AchievementConditionIdCache.Value;
         if (m.Data.AchievementCondition == 0 && Condition(m, achievementCondition))
         {
             m.Data.AchievementCondition = 1;
@@ -237,12 +247,7 @@ internal static partial class BiancaTheatreModule
         m.State.ReachedChapterIds.Clear(); m.Data.PassedEventRecord.Clear();
     }
 
-    internal static List<TaskTable> MetaTasks()
-    {
-        HashSet<int> ids = Rows<BiancaTheatreTaskTable>().SelectMany(row => row.TaskId)
-            .Concat(Rows<BiancaTheatreAchievementTable>().SelectMany(row => row.TaskIds)).ToHashSet();
-        return Rows<TaskTable>().Where(row => ids.Contains(row.Id)).ToList();
-    }
+    internal static List<TaskTable> MetaTasks() => MetaTasksCache.Value;
 
     internal static void RecordEventChoice(Mutation m, int eventId, int stepId, int optionId = 0)
     {
