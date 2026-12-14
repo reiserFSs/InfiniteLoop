@@ -489,10 +489,89 @@ namespace AscNet.GameServer
             return cachedClaimedTaskIds;
         }
 
+        internal bool SnapshotSyncReady;
+        internal int SnapshotSyncOwnedCharCount;
+        internal int SnapshotSyncOwnedPartnerCount;
+        internal int SnapshotSyncClaimedCount;
+        internal ulong SnapshotSyncCharHash;
+        internal ulong SnapshotSyncPartnerHash;
+        internal bool SnapshotFingerprintValid;
+        internal ulong SnapshotFingerprint1;
+        internal ulong SnapshotFingerprint2;
+        internal long SnapshotFingerprintNowUnix;
+        internal bool ArchiveCgFingerprintValid;
+        internal ulong ArchiveCgFingerprint1;
+        internal ulong ArchiveCgFingerprint2;
+        internal long ArchiveCgFingerprintNowUnix;
+
+        internal void MarkSnapshotTaskSyncInitialized(int charCount, ulong charHash, int partnerCount, ulong partnerHash, int claimedCount)
+        {
+            SnapshotSyncReady = true;
+            SnapshotSyncOwnedCharCount = charCount;
+            SnapshotSyncCharHash = charHash;
+            SnapshotSyncOwnedPartnerCount = partnerCount;
+            SnapshotSyncPartnerHash = partnerHash;
+            SnapshotSyncClaimedCount = claimedCount;
+            SnapshotFingerprintValid = false;
+        }
+
+        internal void RecordSnapshotFingerprint(ulong fp1, ulong fp2, long nowUnix)
+        {
+            SnapshotFingerprint1 = fp1;
+            SnapshotFingerprint2 = fp2;
+            SnapshotFingerprintNowUnix = nowUnix;
+            SnapshotFingerprintValid = true;
+        }
+
         internal void InvalidateClaimedTaskIdsCache()
         {
             cachedClaimedTaskIdsCount = -1;
             cachedClaimedTaskIdsSource = null;
+        }
+
+        private HashSet<int>? cachedFinishedStoryTaskIds;
+        private List<int>? cachedFinishedStoryTaskIdsSource;
+        private int cachedFinishedStoryTaskIdsCount = -1;
+        private int cachedFinishedStoryTaskIdsFirst;
+        private int cachedFinishedStoryTaskIdsLast;
+
+        internal HashSet<int>? GetFinishedStoryTaskIds()
+        {
+            List<int> source = stage.FinishedTasks;
+            int count = source.Count;
+            if (count == 0)
+                return null;
+            if (cachedFinishedStoryTaskIds is not null
+                && ReferenceEquals(cachedFinishedStoryTaskIdsSource, source))
+            {
+                if (count == cachedFinishedStoryTaskIdsCount
+                    && source[0] == cachedFinishedStoryTaskIdsFirst
+                    && source[count - 1] == cachedFinishedStoryTaskIdsLast)
+                {
+                    return cachedFinishedStoryTaskIds;
+                }
+                if (count > cachedFinishedStoryTaskIdsCount
+                    && cachedFinishedStoryTaskIdsCount > 0
+                    && source[0] == cachedFinishedStoryTaskIdsFirst
+                    && source[cachedFinishedStoryTaskIdsCount - 1] == cachedFinishedStoryTaskIdsLast)
+                {
+                    for (int i = cachedFinishedStoryTaskIdsCount; i < count; i++)
+                        cachedFinishedStoryTaskIds.Add(source[i]);
+                    cachedFinishedStoryTaskIdsCount = count;
+                    cachedFinishedStoryTaskIdsLast = source[count - 1];
+                    return cachedFinishedStoryTaskIds;
+                }
+            }
+
+            cachedFinishedStoryTaskIds ??= new HashSet<int>(count);
+            cachedFinishedStoryTaskIds.Clear();
+            for (int i = 0; i < count; i++)
+                cachedFinishedStoryTaskIds.Add(source[i]);
+            cachedFinishedStoryTaskIdsSource = source;
+            cachedFinishedStoryTaskIdsCount = count;
+            cachedFinishedStoryTaskIdsFirst = source[0];
+            cachedFinishedStoryTaskIdsLast = source[count - 1];
+            return cachedFinishedStoryTaskIds;
         }
 
         internal readonly struct TaskSyncState : IEquatable<TaskSyncState>
@@ -1212,18 +1291,15 @@ namespace AscNet.GameServer
                                 }
 
                                 readbytes += 4;
-                                byte[] packet = GC.AllocateUninitializedArray<byte>(packetLen);
-                                Array.Copy(msg, readbytes, packet, 0, packetLen);
-                                readbytes += packetLen;
-
                                 try
                                 {
-                                    packets.Add(PacketCodec.Decode(packet));
+                                    packets.Add(PacketCodec.DecodeSlice(msg, readbytes, packetLen));
                                 }
                                 catch (Exception ex)
                                 {
                                     log.Error($"Failed to deserialize packet: packetBytes={packetLen}, bufferedBytes={prevBuf}, error={ex.GetType().Name}");
                                 }
+                                readbytes += packetLen;
                             }
 
                             if (rateLimitExceeded)
@@ -1397,51 +1473,81 @@ namespace AscNet.GameServer
             }
         }
 
+        private static readonly bool EquipPushProbeEnabled = IsTruthyEnv("ASCNET_EQUIP_PUSH_LOG");
+        private static readonly bool BigWorldPacketDumpEnvEnabled = IsTruthyEnv("ASCNET_BIGWORLD_PACKET_DUMP");
+        private static readonly bool LogPacketJsonEnvEnabled = IsTruthyEnv("ASCNET_LOG_PACKET_JSON");
+
         public void SendPush<T>(T push) where T : new()
         {
-            Game.ClientRegionTables.FilterTasks(player?.ClientRegion, push!);
-            Packet.Push packet = new()
+            string name = typeof(T).Name;
+            string? region = player?.ClientRegion;
+            if (!string.IsNullOrEmpty(region))
+                Game.ClientRegionTables.FilterTasks(region, push!);
+
+            int payloadLen;
+            if (BigWorldPacketDumpEnvEnabled && ShouldDumpBigWorldPacket(name))
             {
-                Name = typeof(T).Name,
-                Content = MessagePackSerializer.Serialize(push)
-            };
-            lock (outboundLock)
-            {
-                ProbeBigWorldPacket("push", packet.Name, packet.Content, null, packetNo + 1);
-                ProbeEquipmentPush(packet.Name, push);
-                Send(new Packet()
+                byte[] rawPayload = MessagePackSerializer.Serialize(push);
+                payloadLen = rawPayload.Length;
+                (byte[] envBuf, int envLen) = PacketCodec.SerializePushEnvelopePooled(name, rawPayload);
+                lock (outboundLock)
                 {
-                    No = ++packetNo,
-                    Type = Packet.ContentType.Push,
-                    Content = MessagePackSerializer.Serialize(packet)
-                });
+                    ProbeBigWorldPacket("push", name, rawPayload, null, packetNo + 1);
+                    if (EquipPushProbeEnabled) ProbeEquipmentPush(name, push);
+                    Send(new Packet()
+                    {
+                        No = ++packetNo,
+                        Type = Packet.ContentType.Push,
+                        Content = envBuf,
+                        ContentLength = envLen,
+                        ContentPooled = true
+                    });
+                }
             }
-            if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
+            else
+            {
+                (byte[] envBuf, int envLen) = PacketCodec.SerializePushEnvelopePooled(name, push, out payloadLen);
+                lock (outboundLock)
+                {
+                    if (EquipPushProbeEnabled) ProbeEquipmentPush(name, push);
+                    Send(new Packet()
+                    {
+                        No = ++packetNo,
+                        Type = Packet.ContentType.Push,
+                        Content = envBuf,
+                        ContentLength = envLen,
+                        ContentPooled = true
+                    });
+                }
+            }
+            if (Common.Common.config.VerboseLevel > VerboseLevel.Silent && log.IsEnabled(LogLevel.INFO))
                 log.Info(ShouldLogPacketJson()
-                    ? $"{packet.Name}, {JsonConvert.SerializeObject(push)}"
-                    : $"{packet.Name} ({packet.Content.Length}B)");
+                    ? $"{name}, {JsonConvert.SerializeObject(push)}"
+                    : $"{name} ({payloadLen}B)");
         }
 
         public void SendPush(string name, byte[] push)
         {
-            push = Game.ClientRegionTables.FilterTasks(player?.ClientRegion, name, push);
-            Packet.Push packet = new()
-            {
-                Name = name,
-                Content = push
-            };
+            string? region = player?.ClientRegion;
+            if (!string.IsNullOrEmpty(region))
+                push = Game.ClientRegionTables.FilterTasks(region, name, push);
+
+            (byte[] envBuf, int envLen) = PacketCodec.SerializePushEnvelopePooled(name, push);
             lock (outboundLock)
             {
-                ProbeBigWorldPacket("push", packet.Name, packet.Content, null, packetNo + 1);
-                ProbeEquipmentPush(name, push);
+                if (BigWorldPacketDumpEnvEnabled && ShouldDumpBigWorldPacket(name))
+                    ProbeBigWorldPacket("push", name, push, null, packetNo + 1);
+                if (EquipPushProbeEnabled) ProbeEquipmentPush(name, push);
                 Send(new Packet()
                 {
                     No = ++packetNo,
                     Type = Packet.ContentType.Push,
-                    Content = MessagePackSerializer.Serialize(packet)
+                    Content = envBuf,
+                    ContentLength = envLen,
+                    ContentPooled = true
                 });
             }
-            if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
+            if (Common.Common.config.VerboseLevel > VerboseLevel.Silent && log.IsEnabled(LogLevel.INFO))
                 log.Info(ShouldLogPacketJson()
                     ? $"{name}, {FormatMessagePackContent(push)}"
                     : $"{name} ({push.Length}B)");
@@ -1590,41 +1696,49 @@ namespace AscNet.GameServer
 
         public void SendResponse<T>(T response, int clientSeq = 0) where T : new()
         {
-            Packet.Response packet = new()
+            string name = typeof(T).Name;
+            byte[] envBuf;
+            int envLen;
+            int payloadLen;
+            if (BigWorldPacketDumpEnvEnabled && ShouldDumpBigWorldPacket(name))
             {
-                Id = clientSeq,
-                Name = typeof(T).Name,
-                Content = MessagePackSerializer.Serialize(response)
-            };
-            ProbeBigWorldPacket("response", packet.Name, packet.Content, packet.Id, 0);
+                byte[] rawPayload = MessagePackSerializer.Serialize(response);
+                payloadLen = rawPayload.Length;
+                ProbeBigWorldPacket("response", name, rawPayload, clientSeq, 0);
+                (envBuf, envLen) = PacketCodec.SerializeResponseEnvelopePooled(clientSeq, name, rawPayload);
+            }
+            else
+            {
+                (envBuf, envLen) = PacketCodec.SerializeResponseEnvelopePooled(clientSeq, name, response, out payloadLen);
+            }
             SendResponsePacket(new Packet()
             {
                 No = 0,
                 Type = Packet.ContentType.Response,
-                Content = MessagePackSerializer.Serialize(packet)
+                Content = envBuf,
+                ContentLength = envLen,
+                ContentPooled = true
             }, clientSeq);
-            if (ShouldLogPacket(packet.Name))
+            if (ShouldLogPacket(name) && log.IsEnabled(LogLevel.INFO))
                 log.Info(ShouldLogPacketJson()
-                    ? $"{packet.Name}, {JsonConvert.SerializeObject(response)}"
-                    : $"{packet.Name} ({packet.Content.Length}B)");
+                    ? $"{name}, {JsonConvert.SerializeObject(response)}"
+                    : $"{name} ({payloadLen}B)");
         }
 
         public void SendResponse(string name, byte[] responseContent, int clientSeq = 0)
         {
-            Packet.Response packet = new()
-            {
-                Id = clientSeq,
-                Name = name,
-                Content = responseContent
-            };
-            ProbeBigWorldPacket("response", packet.Name, packet.Content, packet.Id, 0);
+            if (BigWorldPacketDumpEnvEnabled && ShouldDumpBigWorldPacket(name))
+                ProbeBigWorldPacket("response", name, responseContent, clientSeq, 0);
+            (byte[] envBuf, int envLen) = PacketCodec.SerializeResponseEnvelopePooled(clientSeq, name, responseContent);
             SendResponsePacket(new Packet()
             {
                 No = 0,
                 Type = Packet.ContentType.Response,
-                Content = MessagePackSerializer.Serialize(packet)
+                Content = envBuf,
+                ContentLength = envLen,
+                ContentPooled = true
             }, clientSeq);
-            if (ShouldLogPacket(name))
+            if (ShouldLogPacket(name) && log.IsEnabled(LogLevel.INFO))
                 log.Info(ShouldLogPacketJson()
                     ? $"{name}, {FormatMessagePackContent(responseContent)}"
                     : $"{name} ({responseContent.Length}B)");
@@ -1666,7 +1780,7 @@ namespace AscNet.GameServer
 
         private static bool ShouldLogPacketJson() =>
             Common.Common.config.VerboseLevel >= VerboseLevel.SuperDebug
-            || IsTruthyEnv("ASCNET_LOG_PACKET_JSON");
+            || LogPacketJsonEnvEnabled;
 
         private void Send(Packet packet)
         {

@@ -6,6 +6,27 @@ namespace AscNet.SDKServer
     {
         public static readonly Logger log = new(typeof(SDKServer), Logging.LogLevel.DEBUG, Logging.LogLevel.DEBUG);
 
+        internal static void ConfigureServices(WebApplicationBuilder builder)
+        {
+            builder.Services.AddResponseCompression(options =>
+            {
+                options.EnableForHttps = true;
+                options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
+                options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+                options.MimeTypes = Microsoft.AspNetCore.ResponseCompression.ResponseCompressionDefaults.MimeTypes.Concat(
+                    ["text/tab-separated-values", "application/json", "text/html", "text/plain"]);
+            });
+            builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProviderOptions>(options =>
+                options.Level = System.IO.Compression.CompressionLevel.Fastest);
+            builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProviderOptions>(options =>
+                options.Level = System.IO.Compression.CompressionLevel.Fastest);
+        }
+
+        internal static void ConfigureMiddleware(WebApplication app)
+        {
+            app.UseResponseCompression();
+        }
+
         public static void Main(string[] args)
         {
             log.LogLevelColor[Logging.LogLevel.INFO] = ConsoleColor.Blue;
@@ -13,8 +34,10 @@ namespace AscNet.SDKServer
 
             // Disables default logger
             builder.Logging.ClearProviders();
+            ConfigureServices(builder);
 
             var app = builder.Build();
+            ConfigureMiddleware(app);
 
             foreach (string url in GetUrls(args))
                 if (!app.Urls.Contains(url))

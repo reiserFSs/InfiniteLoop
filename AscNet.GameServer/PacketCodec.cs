@@ -13,6 +13,177 @@ public static class PacketCodec
     // Native Dorm frames contain ordinary MessagePack, without Haru encryption or LZ4.
     private static readonly MessagePackSerializerOptions PlaintextOutboundOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.None);
 
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? TlsPayloadWriter;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? TlsEnvelopeWriter;
+
+    private static ArrayBufferWriter<byte> GetTlsWriter(ref ArrayBufferWriter<byte>? field, int minCap = 4096)
+    {
+        ArrayBufferWriter<byte>? w = field;
+        if (w is null)
+        {
+            w = new ArrayBufferWriter<byte>(minCap);
+            field = w;
+        }
+        else
+        {
+            w.ResetWrittenCount();
+        }
+        return w;
+    }
+
+    [MessagePackObject(false)]
+    public struct PooledPacketView
+    {
+        [Key(0)]
+        public int No;
+
+        [Key(1)]
+        public Packet.ContentType Type;
+
+        [Key(2)]
+        public ReadOnlyMemory<byte> Content;
+    }
+
+    internal static (byte[] Buffer, int Length) SerializePushEnvelopePooled<T>(string name, T payload, out int payloadLength)
+    {
+        ArrayBufferWriter<byte> payloadWriter = GetTlsWriter(ref TlsPayloadWriter);
+        MessagePackSerializer.Serialize(payloadWriter, payload);
+        ReadOnlySpan<byte> payloadSpan = payloadWriter.WrittenSpan;
+        payloadLength = payloadSpan.Length;
+
+        var result = BuildPushEnvelopePooled(name, payloadSpan);
+
+        if (payloadWriter.Capacity > 256 * 1024)
+            TlsPayloadWriter = null;
+        return result;
+    }
+
+    internal static (byte[] Buffer, int Length) SerializePushEnvelopePooled(string name, ReadOnlySpan<byte> payloadSpan) =>
+        BuildPushEnvelopePooled(name, payloadSpan);
+
+    private static (byte[] Buffer, int Length) BuildPushEnvelopePooled(string name, ReadOnlySpan<byte> payloadSpan)
+    {
+        ArrayBufferWriter<byte> envWriter = GetTlsWriter(ref TlsEnvelopeWriter);
+        MessagePackWriter mp = new(envWriter);
+        mp.WriteArrayHeader(2);
+        mp.Write(name);
+        mp.Write(payloadSpan);
+        mp.Flush();
+        ReadOnlySpan<byte> written = envWriter.WrittenSpan;
+        int len = written.Length;
+        byte[] pooled = ArrayPool<byte>.Shared.Rent(len);
+        written.CopyTo(pooled);
+        if (envWriter.Capacity > 256 * 1024)
+            TlsEnvelopeWriter = null;
+        return (pooled, len);
+    }
+
+    internal static (byte[] Buffer, int Length) SerializeResponseEnvelopePooled<T>(int id, string name, T payload, out int payloadLength)
+    {
+        ArrayBufferWriter<byte> payloadWriter = GetTlsWriter(ref TlsPayloadWriter);
+        MessagePackSerializer.Serialize(payloadWriter, payload);
+        ReadOnlySpan<byte> payloadSpan = payloadWriter.WrittenSpan;
+        payloadLength = payloadSpan.Length;
+
+        var result = BuildResponseEnvelopePooled(id, name, payloadSpan);
+
+        if (payloadWriter.Capacity > 256 * 1024)
+            TlsPayloadWriter = null;
+        return result;
+    }
+
+    internal static (byte[] Buffer, int Length) SerializeResponseEnvelopePooled(int id, string name, ReadOnlySpan<byte> payloadSpan) =>
+        BuildResponseEnvelopePooled(id, name, payloadSpan);
+
+    private static (byte[] Buffer, int Length) BuildResponseEnvelopePooled(int id, string name, ReadOnlySpan<byte> payloadSpan)
+    {
+        ArrayBufferWriter<byte> envWriter = GetTlsWriter(ref TlsEnvelopeWriter);
+        MessagePackWriter mp = new(envWriter);
+        mp.WriteArrayHeader(3);
+        mp.Write(id);
+        mp.Write(name);
+        mp.Write(payloadSpan);
+        mp.Flush();
+        ReadOnlySpan<byte> written = envWriter.WrittenSpan;
+        int len = written.Length;
+        byte[] pooled = ArrayPool<byte>.Shared.Rent(len);
+        written.CopyTo(pooled);
+        if (envWriter.Capacity > 256 * 1024)
+            TlsEnvelopeWriter = null;
+        return (pooled, len);
+    }
+
+    /// <summary>
+    /// Serializes a Push envelope [name, bin(payload)] in one pooled pass, returning the outer Packet.Content byte[]
+    /// without allocating a Packet.Push object or intermediate payload byte[] unless caller requests payloadBytes.
+    /// </summary>
+    internal static byte[] SerializePushEnvelope<T>(string name, T payload, out int payloadLength)
+    {
+        ArrayBufferWriter<byte> payloadWriter = GetTlsWriter(ref TlsPayloadWriter);
+        MessagePackSerializer.Serialize(payloadWriter, payload);
+        ReadOnlySpan<byte> payloadSpan = payloadWriter.WrittenSpan;
+        payloadLength = payloadSpan.Length;
+
+        byte[] result = BuildPushEnvelopeBytes(name, payloadSpan);
+
+        // Avoid retaining huge buffers indefinitely on thread-pool threads.
+        if (payloadWriter.Capacity > 256 * 1024)
+            TlsPayloadWriter = null;
+        return result;
+    }
+
+    internal static byte[] SerializePushEnvelope(string name, ReadOnlySpan<byte> payloadSpan) =>
+        BuildPushEnvelopeBytes(name, payloadSpan);
+
+    private static byte[] BuildPushEnvelopeBytes(string name, ReadOnlySpan<byte> payloadSpan)
+    {
+        ArrayBufferWriter<byte> envWriter = GetTlsWriter(ref TlsEnvelopeWriter);
+        MessagePackWriter mp = new(envWriter);
+        mp.WriteArrayHeader(2);
+        mp.Write(name);
+        mp.Write(payloadSpan);
+        mp.Flush();
+        byte[] result = envWriter.WrittenSpan.ToArray();
+        if (envWriter.Capacity > 256 * 1024)
+            TlsEnvelopeWriter = null;
+        return result;
+    }
+
+    internal static byte[] SerializeResponseEnvelope<T>(int id, string name, T payload, out int payloadLength)
+    {
+        ArrayBufferWriter<byte> payloadWriter = GetTlsWriter(ref TlsPayloadWriter);
+        MessagePackSerializer.Serialize(payloadWriter, payload);
+        ReadOnlySpan<byte> payloadSpan = payloadWriter.WrittenSpan;
+        payloadLength = payloadSpan.Length;
+
+        byte[] result = BuildResponseEnvelopeBytes(id, name, payloadSpan);
+
+        if (payloadWriter.Capacity > 256 * 1024)
+            TlsPayloadWriter = null;
+        return result;
+    }
+
+    internal static byte[] SerializeResponseEnvelope(int id, string name, ReadOnlySpan<byte> payloadSpan) =>
+        BuildResponseEnvelopeBytes(id, name, payloadSpan);
+
+    private static byte[] BuildResponseEnvelopeBytes(int id, string name, ReadOnlySpan<byte> payloadSpan)
+    {
+        ArrayBufferWriter<byte> envWriter = GetTlsWriter(ref TlsEnvelopeWriter);
+        MessagePackWriter mp = new(envWriter);
+        mp.WriteArrayHeader(3);
+        mp.Write(id);
+        mp.Write(name);
+        mp.Write(payloadSpan);
+        mp.Flush();
+        byte[] result = envWriter.WrittenSpan.ToArray();
+        if (envWriter.Capacity > 256 * 1024)
+            TlsEnvelopeWriter = null;
+        return result;
+    }
+
     internal readonly struct EncodedFrame : IDisposable
     {
         private readonly byte[]? buffer;
@@ -33,15 +204,66 @@ public static class PacketCodec
         }
     }
 
-    private sealed class PooledFrameBufferWriter : IBufferWriter<byte>, IDisposable
+    internal sealed class ReusableFrameBufferWriter : IBufferWriter<byte>, IDisposable
     {
         private byte[]? buffer;
         private int written;
 
-        public PooledFrameBufferWriter(int initialCapacity)
+        public ReusableFrameBufferWriter(int initialCapacity = 16384)
         {
             buffer = ArrayPool<byte>.Shared.Rent(Math.Max(initialCapacity, sizeof(int) + 64));
-            written = sizeof(int);
+        }
+
+        public int WrittenCount => written;
+
+        public ReadOnlyMemory<byte> WrittenMemory => buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, written);
+
+        public void Reset()
+        {
+            if (buffer is not null && buffer.Length > 512 * 1024)
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+                buffer = ArrayPool<byte>.Shared.Rent(16384);
+            }
+            written = 0;
+        }
+
+        public int BeginFrame()
+        {
+            EnsureCapacity(sizeof(int) + 64);
+            int frameStart = written;
+            written += sizeof(int);
+            return frameStart;
+        }
+
+        public void EndFrame(int frameStart, bool encrypted)
+        {
+            int bodyLength = written - frameStart - sizeof(int);
+            Span<byte> frameSpan = buffer!.AsSpan(frameStart, sizeof(int) + bodyLength);
+            BinaryPrimitives.WriteInt32LittleEndian(frameSpan[..sizeof(int)], bodyLength);
+            if (encrypted)
+                Crypto.HaruCrypt.Encrypt(frameSpan[sizeof(int)..]);
+        }
+
+        public void AppendPacket(Packet packet, bool encrypted)
+        {
+            int frameStart = BeginFrame();
+            MessagePackSerializerOptions opts = encrypted ? OutboundOptions : PlaintextOutboundOptions;
+            if (packet.ContentLength >= 0)
+            {
+                PooledPacketView view = new()
+                {
+                    No = packet.No,
+                    Type = packet.Type,
+                    Content = packet.Content.AsMemory(0, packet.ContentLength)
+                };
+                MessagePackSerializer.Serialize(this, view, opts);
+            }
+            else
+            {
+                MessagePackSerializer.Serialize(this, packet, opts);
+            }
+            EndFrame(frameStart, encrypted);
         }
 
         public void Advance(int count)
@@ -65,7 +287,7 @@ public static class PacketCodec
 
         public void Detach(out byte[] detachedBuffer, out int totalLength)
         {
-            detachedBuffer = buffer ?? throw new ObjectDisposedException(nameof(PooledFrameBufferWriter));
+            detachedBuffer = buffer ?? throw new ObjectDisposedException(nameof(ReusableFrameBufferWriter));
             totalLength = written;
             buffer = null;
         }
@@ -81,7 +303,7 @@ public static class PacketCodec
 
         private void EnsureCapacity(int sizeHint)
         {
-            byte[] current = buffer ?? throw new ObjectDisposedException(nameof(PooledFrameBufferWriter));
+            byte[] current = buffer ?? throw new ObjectDisposedException(nameof(ReusableFrameBufferWriter));
             int needed = Math.Max(sizeHint, 1);
             if (current.Length - written >= needed)
                 return;
@@ -101,12 +323,9 @@ public static class PacketCodec
     internal static EncodedFrame EncodePooled(Packet packet, bool encrypted = true)
     {
         int initialCapacity = Math.Max(256, checked((packet.Content?.Length ?? 0) + 64));
-        using PooledFrameBufferWriter writer = new(initialCapacity);
-        MessagePackSerializer.Serialize(writer, packet, encrypted ? OutboundOptions : PlaintextOutboundOptions);
+        using ReusableFrameBufferWriter writer = new(initialCapacity);
+        writer.AppendPacket(packet, encrypted);
         writer.Detach(out byte[] buffer, out int totalLength);
-        int bodyLength = totalLength - sizeof(int);
-        BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(0, sizeof(int)), bodyLength);
-        if (encrypted) Crypto.HaruCrypt.Encrypt(buffer, sizeof(int), bodyLength);
         return new EncodedFrame(buffer, totalLength);
     }
 
@@ -120,8 +339,16 @@ public static class PacketCodec
     public static Packet Decode(byte[] body, MessagePackSerializerOptions? options = null, bool encrypted = true)
     {
         ValidateLength(body.Length);
-        if (encrypted) Crypto.HaruCrypt.Decrypt(body);
+        if (encrypted) Crypto.HaruCrypt.Decrypt(body.AsSpan());
         return MessagePackSerializer.Deserialize<Packet>(body, options ?? Packet.InboundOptions);
+    }
+
+    // Zero-copy slice decode: decrypts buffer[offset..offset+length] in place and deserializes without copying.
+    internal static Packet DecodeSlice(byte[] buffer, int offset, int length, MessagePackSerializerOptions? options = null, bool encrypted = true)
+    {
+        ValidateLength(length);
+        if (encrypted) Crypto.HaruCrypt.Decrypt(buffer.AsSpan(offset, length));
+        return MessagePackSerializer.Deserialize<Packet>(new ReadOnlyMemory<byte>(buffer, offset, length), options ?? Packet.InboundOptions);
     }
 
     public static int ReadLength(ReadOnlySpan<byte> header)

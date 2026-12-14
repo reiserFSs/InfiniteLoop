@@ -9,6 +9,16 @@ namespace AscNet.Logging
         private sealed record ConsoleTarget(ConsoleColor Color);
         private sealed record FileTarget(string LoggerNamespace);
 
+        private static readonly ConsoleTarget[] CachedConsoleTargets = Enumerable.Range(0, 16)
+            .Select(c => new ConsoleTarget((ConsoleColor)c))
+            .ToArray();
+
+        private static ConsoleTarget GetConsoleTarget(ConsoleColor color)
+        {
+            uint idx = (uint)color;
+            return idx < (uint)CachedConsoleTargets.Length ? CachedConsoleTargets[idx] : new ConsoleTarget(color);
+        }
+
         private abstract record LogWorkItem
         {
             public sealed record Write(
@@ -147,6 +157,7 @@ namespace AscNet.Logging
         private readonly LogLevel _logLevel = LogLevel.ALL;
         private readonly LogLevel _fileLogLevel = LogLevel.ALL;
         private LoggerState _state = new LoggerState.Active(null);
+        private FileTarget? _cachedFileTarget;
 
         #endregion
 
@@ -282,6 +293,10 @@ namespace AscNet.Logging
             }
         }
 
+        public bool IsEnabled(LogLevel logLevel) =>
+            Volatile.Read(ref _state) is LoggerState.Active
+            && (logLevel <= _logLevel || (EnableFileLogging && logLevel <= _fileLogLevel));
+
         private void Append(string message, string? memberName, LogLevel logLevel)
         {
             if (Volatile.Read(ref _state) is not LoggerState.Active active)
@@ -293,7 +308,7 @@ namespace AscNet.Logging
                 return;
 
             ConsoleTarget? console = writeConsole
-                ? new ConsoleTarget(LogLevelColor.TryGetValue(logLevel, out ConsoleColor configured)
+                ? GetConsoleTarget(LogLevelColor.TryGetValue(logLevel, out ConsoleColor configured)
                     ? configured
                     : ConsoleColor.Gray)
                 : null;
@@ -301,9 +316,14 @@ namespace AscNet.Logging
             FileTarget? file = null;
             if (writeFile)
             {
-                string loggerNamespace = active.LoggerType?.Namespace
-                    ?? throw new InvalidOperationException("File logging requires a logger type with a namespace.");
-                file = new FileTarget(loggerNamespace);
+                file = _cachedFileTarget;
+                if (file is null)
+                {
+                    string loggerNamespace = active.LoggerType?.Namespace
+                        ?? throw new InvalidOperationException("File logging requires a logger type with a namespace.");
+                    file = new FileTarget(loggerNamespace);
+                    _cachedFileTarget = file;
+                }
             }
 
             LogChannel.Writer.TryWrite(new LogWorkItem.Write(
