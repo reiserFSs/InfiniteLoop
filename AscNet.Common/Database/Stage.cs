@@ -15,7 +15,7 @@ namespace AscNet.Common.Database
         
         public static Stage FromUid(long uid)
         {
-            Stage stage = collection.AsQueryable().FirstOrDefault(x => x.Uid == uid) ?? Create(uid);
+            Stage stage = collection.Find(Builders<Stage>.Filter.Eq(x => x.Uid, uid)).FirstOrDefault() ?? Create(uid);
             stage.Course ??= new();
             stage.FinishedTasks ??= new();
             stage.PrequelRewardedStages ??= new();

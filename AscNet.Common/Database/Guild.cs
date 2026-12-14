@@ -164,6 +164,17 @@ public sealed partial class Guild
     public static List<Guild> FindPendingMembershipChanges(long uid) =>
         collection.Find(guild => guild.PendingMembershipChanges.Contains(uid)).ToList();
 
+    public static List<Guild> FindPendingForLogin(long uid)
+    {
+        _ = indexes.Value;
+        var f = Builders<Guild>.Filter;
+        var pendingOp = f.Ne(guild => guild.PendingOperation, null) &
+            (f.Eq("pending_operation.ActorId", uid) | f.Eq("pending_operation.Players.Uid", uid));
+        var pendingMembership = f.AnyEq(guild => guild.PendingMembershipChanges, uid);
+        var pendingFounder = f.Eq(guild => guild.Active, false) & f.Eq(guild => guild.CreationReserved, true) & f.Eq(guild => guild.LeaderId, uid);
+        return collection.Find(pendingOp | pendingMembership | pendingFounder).ToList();
+    }
+
     public static List<Guild> AllActive()
     {
         List<Guild> guilds = collection.Find(guild => guild.Active).ToList();

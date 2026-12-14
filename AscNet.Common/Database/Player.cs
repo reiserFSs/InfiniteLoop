@@ -496,7 +496,7 @@ namespace AscNet.Common.Database
 
         public static Player FromPlayerId(long id)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.PlayerData.Id == id) ?? Create(id);
+            return collection.Find(Builders<Player>.Filter.Eq(x => x.PlayerData.Id, id)).FirstOrDefault() ?? Create(id);
         }
 
         public static Player? TryFromPlayerId(long id)
@@ -514,7 +514,7 @@ namespace AscNet.Common.Database
 
         public static Player? FromToken(string token)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.Token == token);
+            return collection.Find(Builders<Player>.Filter.Eq(x => x.Token, token)).FirstOrDefault();
         }
 
         private static Player Create(long id)

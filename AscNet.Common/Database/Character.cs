@@ -125,7 +125,7 @@ namespace AscNet.Common.Database
 
         public static Character FromUid(long uid, IReadOnlyCollection<int> gatherRewards)
         {
-            Character character = collection.AsQueryable().FirstOrDefault(x => x.Uid == uid) ?? Create(uid);
+            Character character = collection.Find(Builders<Character>.Filter.Eq(x => x.Uid, uid)).FirstOrDefault() ?? Create(uid);
             bool changed = false;
             if (character.NormalizeEquipsForCurrentTables())
                 changed = true;
@@ -201,6 +201,12 @@ namespace AscNet.Common.Database
             EquipTable? equipTable,
             HashSet<uint>? ownedCharacterIds = null)
         {
+            if ((equip.ResonanceInfo is null || equip.ResonanceInfo.Count == 0)
+                && (equip.UnconfirmedResonanceInfo is null || equip.UnconfirmedResonanceInfo.Count == 0))
+            {
+                return false;
+            }
+
             bool ownsCarrier = equip.CharacterId > 0 && (ownedCharacterIds is not null
                 ? ownedCharacterIds.Contains((uint)equip.CharacterId)
                 : Characters.Any(character => character.Id == equip.CharacterId));
@@ -256,6 +262,9 @@ namespace AscNet.Common.Database
 
         private static bool NormalizeEquipResonances(EquipData equip, EquipTable? equipTable)
         {
+            if (equip.ResonanceInfo is { Count: 0 } && equip.UnconfirmedResonanceInfo is { Count: 0 })
+                return false;
+
             foreach (ResonanceInfo dropped in (equip.ResonanceInfo ?? [])
                          .Concat(equip.UnconfirmedResonanceInfo ?? [])
                          .Where(resonance => !IsValidResonance(resonance, equipTable)))
@@ -420,7 +429,7 @@ namespace AscNet.Common.Database
                     equip.AwakeSlotList = new();
                     changed = true;
                 }
-                else
+                else if (equip.AwakeSlotList.Count > 0)
                 {
                     HashSet<int> activeResonanceSlots = equip.ResonanceInfo
                         .Select(resonance => resonance.Slot)
@@ -538,29 +547,45 @@ namespace AscNet.Common.Database
             IReadOnlyDictionary<int, IReadOnlyList<CharacterQualityTable>> qualityRowsByCharacterId = CharacterQualitiesByCharacterId;
             IReadOnlyDictionary<int, EquipTable> equipRowsById = EquipsById;
             IReadOnlyDictionary<int, FashionTable> fashionRowsById = FashionsById;
-            Dictionary<int, IReadOnlyList<uint>> skillIdsByGroupId = BuildCharacterSkillIdsByGroupId(
-                TableReaderV2.Parse<CharacterSkillGroupTable>());
+            IReadOnlyDictionary<int, IReadOnlyList<uint>> skillIdsByGroupId = GetCachedSkillIdsByGroupId();
 
-            HashSet<int> seenFashionIds = new();
-            List<FashionList> normalizedFashions = new();
-            foreach (FashionList fashion in Fashions)
+            HashSet<int> seenFashionIds = new(Fashions.Count);
+            bool fashionsChanged = false;
+            for (int i = 0; i < Fashions.Count; i++)
             {
+                FashionList fashion = Fashions[i];
                 if (fashion.Id <= 0 || !fashionRowsById.ContainsKey((int)fashion.Id) || !seenFashionIds.Add((int)fashion.Id))
                 {
-                    changed = true;
-                    continue;
+                    fashionsChanged = true;
+                    break;
                 }
-
-                normalizedFashions.Add(fashion);
             }
-            Fashions = normalizedFashions;
-
-            HashSet<int> unlockedFashionIds = Fashions
-                .Where(fashion => !fashion.IsLock)
-                .Select(fashion => (int)fashion.Id)
-                .ToHashSet();
-            foreach (FashionColorTable color in TableReaderV2.Parse<FashionColorTable>())
+            if (fashionsChanged)
             {
+                seenFashionIds.Clear();
+                List<FashionList> normalizedFashions = new(Fashions.Count);
+                foreach (FashionList fashion in Fashions)
+                {
+                    if (fashion.Id <= 0 || !fashionRowsById.ContainsKey((int)fashion.Id) || !seenFashionIds.Add((int)fashion.Id))
+                    {
+                        changed = true;
+                        continue;
+                    }
+                    normalizedFashions.Add(fashion);
+                }
+                Fashions = normalizedFashions;
+            }
+
+            HashSet<int> unlockedFashionIds = new(Fashions.Count);
+            for (int i = 0; i < Fashions.Count; i++)
+            {
+                if (!Fashions[i].IsLock)
+                    unlockedFashionIds.Add((int)Fashions[i].Id);
+            }
+            List<FashionColorTable> fashionColorRows = TableReaderV2.Parse<FashionColorTable>();
+            for (int i = 0; i < fashionColorRows.Count; i++)
+            {
+                FashionColorTable color = fashionColorRows[i];
                 if (!unlockedFashionIds.Contains(color.OriginalFashionId)
                     && !unlockedFashionIds.Contains(color.TargetFashionId))
                 {
@@ -577,7 +602,23 @@ namespace AscNet.Common.Database
                 changed = true;
             }
 
-            CharacterSkillTableIndexes? skillTableIndexes = null;
+            // Pre-index worn weapons (Site 0 or unknown template) by CharacterId once to avoid O(C * E) scanning.
+            Dictionary<int, List<EquipData>>? wornWeaponsByCharId = null;
+            for (int i = 0; i < Equips.Count; i++)
+            {
+                EquipData equip = Equips[i];
+                if (equip.CharacterId <= 0)
+                    continue;
+                if (!equipRowsById.TryGetValue((int)equip.TemplateId, out EquipTable? slotRow) || slotRow.Site == 0)
+                {
+                    wornWeaponsByCharId ??= new Dictionary<int, List<EquipData>>(Characters.Count);
+                    if (!wornWeaponsByCharId.TryGetValue(equip.CharacterId, out List<EquipData>? list))
+                        wornWeaponsByCharId[equip.CharacterId] = list = new List<EquipData>(1);
+                    list.Add(equip);
+                }
+            }
+
+            CharacterSkillTableIndexes skillTableIndexes = SharedSkillTableIndexes;
             foreach (CharacterData character in Characters)
             {
                 if (!characterRowsById.TryGetValue((int)character.Id, out CharacterTable? characterRow))
@@ -650,7 +691,7 @@ namespace AscNet.Common.Database
                         character.SkillList,
                         character,
                         skillRow,
-                        skillIdsByGroupId, skillTableIndexes ??= new(), gatherRewards);
+                        skillIdsByGroupId, skillTableIndexes, gatherRewards);
                     if (character.SkillList is null || !character.SkillList.SequenceEqual(normalizedSkills))
                     {
                         character.SkillList = normalizedSkills;
@@ -684,7 +725,7 @@ namespace AscNet.Common.Database
                         changed = true;
                     }
 
-                    if (Fashions.All(fashion => fashion.Id != characterRow.DefaultNpcFashtionId))
+                    if (seenFashionIds.Add(characterRow.DefaultNpcFashtionId))
                     {
                         Fashions.Add(new FashionList
                         {
@@ -700,23 +741,34 @@ namespace AscNet.Common.Database
                     && IsOwnableEquipTemplate(defaultEquipRow))
                 {
                     // Only the weapon slot (Site 0) is repaired; worn Memories (Site 1-6) are never weapon-compatible by Type.
-                    List<EquipData> assignedEquips = Equips
-                        .Where(equip => equip.CharacterId == characterRow.Id
-                            && (!equipRowsById.TryGetValue((int)equip.TemplateId, out EquipTable? slotRow) || slotRow.Site == 0))
-                        .ToList();
-                    bool hasCompatibleAssignedEquip = assignedEquips.Any(equip =>
-                        equipRowsById.TryGetValue((int)equip.TemplateId, out EquipTable? assignedEquipRow)
-                        && assignedEquipRow.Type == characterRow.EquipType);
+                    List<EquipData>? assignedEquips = null;
+                    wornWeaponsByCharId?.TryGetValue(characterRow.Id, out assignedEquips);
+                    bool hasCompatibleAssignedEquip = false;
+                    if (assignedEquips is not null)
+                    {
+                        for (int wi = 0; wi < assignedEquips.Count; wi++)
+                        {
+                            if (equipRowsById.TryGetValue((int)assignedEquips[wi].TemplateId, out EquipTable? assignedEquipRow)
+                                && assignedEquipRow.Type == characterRow.EquipType)
+                            {
+                                hasCompatibleAssignedEquip = true;
+                                break;
+                            }
+                        }
+                    }
 
                     if (!hasCompatibleAssignedEquip)
                     {
-                        foreach (EquipData assignedEquip in assignedEquips)
+                        if (assignedEquips is not null)
                         {
-                            if (!equipRowsById.TryGetValue((int)assignedEquip.TemplateId, out EquipTable? assignedEquipRow)
-                                || assignedEquipRow.Type != characterRow.EquipType)
+                            foreach (EquipData assignedEquip in assignedEquips)
                             {
-                                assignedEquip.CharacterId = 0;
-                                changed = true;
+                                if (!equipRowsById.TryGetValue((int)assignedEquip.TemplateId, out EquipTable? assignedEquipRow)
+                                    || assignedEquipRow.Type != characterRow.EquipType)
+                                {
+                                    assignedEquip.CharacterId = 0;
+                                    changed = true;
+                                }
                             }
                         }
 
@@ -814,11 +866,25 @@ namespace AscNet.Common.Database
             return maxLevel;
         }
 
+        private static List<CharacterSkillGroupTable>? cachedSkillGroupsSource;
+        private static Dictionary<int, IReadOnlyList<uint>>? cachedSkillIdsByGroupId;
+
+        private static IReadOnlyDictionary<int, IReadOnlyList<uint>> GetCachedSkillIdsByGroupId()
+        {
+            List<CharacterSkillGroupTable> rows = TableReaderV2.Parse<CharacterSkillGroupTable>();
+            if (ReferenceEquals(cachedSkillGroupsSource, rows) && cachedSkillIdsByGroupId is { } cached)
+                return cached;
+            Dictionary<int, IReadOnlyList<uint>> built = BuildCharacterSkillIdsByGroupId(rows);
+            cachedSkillIdsByGroupId = built;
+            cachedSkillGroupsSource = rows;
+            return built;
+        }
+
+        private static readonly CharacterSkillTableIndexes SharedSkillTableIndexes = new();
+
         private static List<CharacterSkill> BuildInitialCharacterSkills(CharacterData character, CharacterSkillTable characterSkill)
         {
-            Dictionary<int, IReadOnlyList<uint>> skillIdsByGroupId = BuildCharacterSkillIdsByGroupId(
-                TableReaderV2.Parse<CharacterSkillGroupTable>());
-            return NormalizeCharacterSkills(null, character, characterSkill, skillIdsByGroupId, new(), []);
+            return NormalizeCharacterSkills(null, character, characterSkill, GetCachedSkillIdsByGroupId(), SharedSkillTableIndexes, []);
         }
 
         private static Dictionary<int, IReadOnlyList<uint>> BuildCharacterSkillIdsByGroupId(
@@ -837,6 +903,7 @@ namespace AscNet.Common.Database
         }
         private sealed class CharacterSkillTableIndexes
         {
+            private List<CharacterSkillLevelEffectTable>? maxLevelSource;
             private Dictionary<int, int>? maxLevelBySkillId;
 
             public IReadOnlyDictionary<int, IReadOnlyList<CharacterSkillUpgradeTable>> UpgradesBySkillId =>
@@ -849,16 +916,20 @@ namespace AscNet.Common.Database
             {
                 get
                 {
-                    if (maxLevelBySkillId is not null)
-                        return maxLevelBySkillId;
+                    List<CharacterSkillLevelEffectTable> rows = TableReaderV2.Parse<CharacterSkillLevelEffectTable>();
+                    if (ReferenceEquals(maxLevelSource, rows) && maxLevelBySkillId is { } cached)
+                        return cached;
 
-                    Dictionary<int, int> levels = new();
-                    foreach (CharacterSkillLevelEffectTable row in TableReaderV2.Parse<CharacterSkillLevelEffectTable>())
+                    Dictionary<int, int> levels = new(rows.Count / 8 + 16);
+                    for (int i = 0; i < rows.Count; i++)
                     {
+                        CharacterSkillLevelEffectTable row = rows[i];
                         if (!levels.TryGetValue(row.SkillId, out int maxLevel) || row.Level > maxLevel)
                             levels[row.SkillId] = row.Level;
                     }
-                    return maxLevelBySkillId = levels;
+                    maxLevelBySkillId = levels;
+                    maxLevelSource = rows;
+                    return levels;
                 }
             }
         }
@@ -963,9 +1034,7 @@ namespace AscNet.Common.Database
             if (character.Id > int.MaxValue
                 || !CharacterSkillsByCharacterId.TryGetValue((int)character.Id, out CharacterSkillTable? skillTable))
                 return false;
-            Dictionary<int, IReadOnlyList<uint>> skillsByGroup = BuildCharacterSkillIdsByGroupId(
-                TableReaderV2.Parse<CharacterSkillGroupTable>());
-            return ReconcileQualityGatedSkills(character, character.SkillList, skillTable, skillsByGroup, new(), gatherRewards);
+            return ReconcileQualityGatedSkills(character, character.SkillList, skillTable, GetCachedSkillIdsByGroupId(), SharedSkillTableIndexes, gatherRewards);
         }
 
 

@@ -18,7 +18,11 @@ namespace AscNet.Common
             // One rule for every persisted AscNet class (Player, MissionProgressState, Character, ...): a renamed/removed field in an old save
             // must not fail deserialization. Registered before any class map is built (first Common.db use).
             ConventionRegistry.Register("AscNetIgnoreExtraElements",
-                new ConventionPack { new IgnoreExtraElementsConvention(true) },
+                new ConventionPack
+                {
+                    new IgnoreExtraElementsConvention(true),
+                    new AscNetSparseBsonConvention()
+                },
                 type => type.Namespace?.StartsWith("AscNet", StringComparison.Ordinal) == true);
             
             string? androidPasswordFile = Environment.GetEnvironmentVariable("ASCNET_ANDROID_MONGO_PASSWORD_FILE");

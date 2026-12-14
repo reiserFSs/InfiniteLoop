@@ -59,7 +59,19 @@ namespace AscNet.Common.Database
 
         public static List<Item> FilterClientItems(IEnumerable<Item> items)
         {
-            return items.Where(item => IsValidClientItemId(item.Id)).ToList();
+            HashSet<int> validIds = ClientItemIds.Value;
+            if (items is List<Item> list)
+            {
+                List<Item> filtered = new(list.Count);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    Item item = list[i];
+                    if (item.Id > 0 && validIds.Contains(item.Id))
+                        filtered.Add(item);
+                }
+                return filtered;
+            }
+            return items.Where(item => item.Id > 0 && validIds.Contains(item.Id)).ToList();
         }
 
         // Source ItemCombine: one client-visible balance across physical family members.
@@ -74,10 +86,93 @@ namespace AscNet.Common.Database
                 .ToDictionary(pair => pair.ItemId, pair => pair.Ids);
         });
 
+        private static readonly Lazy<List<ItemConfig>> DefaultItemsCache = new(() =>
+        {
+            string path = JsonSnapshot.ResolvePath("Configs/default_items.json");
+            return File.Exists(path)
+                ? JsonConvert.DeserializeObject<List<ItemConfig>>(File.ReadAllText(path)) ?? []
+                : [];
+        });
+
+        private static readonly Lazy<Dictionary<int, long>> ItemExpiryFromConfigStartUnix = new(() =>
+        {
+            Dictionary<int, long> starts = new();
+            foreach (ItemTable row in TableReaderV2.Parse<ItemTable>())
+            {
+                if (row.Duration is > 0 && row.TimelinessType == 1
+                    && !string.IsNullOrEmpty(row.StartTime)
+                    && DateTimeOffset.TryParseExact(row.StartTime, "yyyy/M/d H:mm",
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                        out DateTimeOffset parsed))
+                {
+                    starts[row.Id] = parsed.ToUnixTimeSeconds();
+                }
+            }
+            return starts;
+        });
+
+        // Fast O(1) item-slot lookup cache (stores list index so in-place Items[idx] replacements stay live).
+        [BsonIgnore]
+        private Dictionary<int, int>? _itemIndex;
+        [BsonIgnore]
+        private List<Item>? _itemIndexSource;
+        [BsonIgnore]
+        private int _itemIndexCount = -1;
+        [BsonIgnore]
+        private bool _itemIndexHasDuplicates;
+
+        private void EnsureItemIndex()
+        {
+            List<Item> list = Items;
+            if (_itemIndex is not null && ReferenceEquals(_itemIndexSource, list) && _itemIndexCount == list.Count)
+                return;
+
+            Dictionary<int, int> dict = _itemIndex ?? new Dictionary<int, int>(list.Count + 16);
+            dict.Clear();
+            bool dupes = false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!dict.TryAdd(list[i].Id, i))
+                    dupes = true;
+            }
+            _itemIndex = dict;
+            _itemIndexSource = list;
+            _itemIndexCount = list.Count;
+            _itemIndexHasDuplicates = dupes;
+        }
+
+        private Item? FindFirstItem(int itemId)
+        {
+            EnsureItemIndex();
+            List<Item> list = Items;
+            if (_itemIndex!.TryGetValue(itemId, out int idx) && (uint)idx < (uint)list.Count && list[idx].Id == itemId)
+                return list[idx];
+            // Fallback in case a caller reordered or mutated item IDs without changing list.Count.
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Id == itemId)
+                {
+                    _itemIndexCount = -1;
+                    return list[i];
+                }
+            }
+            return null;
+        }
+
         public static IReadOnlyList<int> CombinedItemIds(int itemId) =>
             CombinedSpendOrder.Value.TryGetValue(itemId, out int[]? ids) ? ids : [itemId];
 
-        public long CombinedCount(int itemId, DateTimeOffset now) => CombinedItemIds(itemId).Sum(id => UsableCount(id, now));
+        public long CombinedCount(int itemId, DateTimeOffset now)
+        {
+            if (!CombinedSpendOrder.Value.TryGetValue(itemId, out int[]? ids))
+                return UsableCount(itemId, now);
+
+            long sum = 0;
+            for (int i = 0; i < ids.Length; i++)
+                sum += UsableCount(ids[i], now);
+            return sum;
+        }
 
         /// <summary>Physical debits covering <paramref name="cost"/> of <paramref name="itemId"/>'s combined
         /// balance at <paramref name="now"/>; null when invalid or insufficient. Callers apply each debit
@@ -85,10 +180,15 @@ namespace AscNet.Common.Database
         public List<(int ItemId, int Count)>? PlanCombinedCost(int itemId, long cost, DateTimeOffset now)
         {
             if (cost <= 0 || cost > int.MaxValue || !IsValidClientItemId(itemId)) return null;
+            if (!CombinedSpendOrder.Value.TryGetValue(itemId, out int[]? ids))
+            {
+                return UsableCount(itemId, now) >= cost ? [(itemId, (int)cost)] : null;
+            }
             List<(int ItemId, int Count)> plan = [];
             long remaining = cost;
-            foreach (int id in CombinedItemIds(itemId))
+            for (int i = 0; i < ids.Length; i++)
             {
+                int id = ids[i];
                 long take = Math.Min(remaining, UsableCount(id, now));
                 if (take <= 0) continue;
                 plan.Add((id, (int)take));
@@ -104,19 +204,37 @@ namespace AscNet.Common.Database
         // Source Item timeliness: FromConfig(1) = StartTime+Duration, AfterGet(2) = CreateTime+Duration;
         // StartTime is authored "yyyy/M/d H:mm" read as UTC like other table times.
         // ponytail: Batch(3) has no server batch model, so it stays unrestricted; add per-batch expiry with that model.
-        private long UsableCount(int id, DateTimeOffset now) =>
-            Items.Where(item => item.Id == id && !IsExpired(item, now)).Sum(item => item.Count);
+        private long UsableCount(int id, DateTimeOffset now)
+        {
+            EnsureItemIndex();
+            List<Item> list = Items;
+            if (!_itemIndexHasDuplicates)
+            {
+                if (_itemIndex!.TryGetValue(id, out int idx) && (uint)idx < (uint)list.Count && list[idx].Id == id)
+                {
+                    Item single = list[idx];
+                    return IsExpired(single, now) ? 0 : single.Count;
+                }
+                return 0;
+            }
+
+            long total = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                Item item = list[i];
+                if (item.Id == id && !IsExpired(item, now))
+                    total += item.Count;
+            }
+            return total;
+        }
 
         private static bool IsExpired(Item item, DateTimeOffset now)
         {
-            ItemTable? table = ItemsById.GetValueOrDefault(item.Id);
-            if (table?.Duration is not > 0) return false;
+            if (!ItemsById.TryGetValue(item.Id, out ItemTable? table) || table.Duration is not > 0)
+                return false;
             long? start = table.TimelinessType switch
             {
-                1 when DateTimeOffset.TryParseExact(table.StartTime, "yyyy/M/d H:mm",
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
-                    out DateTimeOffset parsed) => parsed.ToUnixTimeSeconds(),
+                1 when ItemExpiryFromConfigStartUnix.Value.TryGetValue(item.Id, out long parsedUnix) => parsedUnix,
                 2 => item.CreateTime,
                 _ => null,
             };
@@ -126,7 +244,7 @@ namespace AscNet.Common.Database
 
         public static Inventory FromUid(long uid)
         {
-            return collection.AsQueryable().FirstOrDefault(x => x.Uid == uid) ?? Create(uid);
+            return collection.Find(Builders<Inventory>.Filter.Eq(x => x.Uid, uid)).FirstOrDefault() ?? Create(uid);
         }
 
         private static Inventory Create(long uid)
@@ -137,16 +255,22 @@ namespace AscNet.Common.Database
                 Items = new()
             };
 
-            List<ItemConfig>? defaultItems = JsonConvert.DeserializeObject<List<ItemConfig>>(File.ReadAllText("./Configs/default_items.json"));
-            if (defaultItems is not null)
+            List<ItemConfig> defaultItems = DefaultItemsCache.Value;
+            if (defaultItems.Count > 0)
             {
-                inventory.Items.AddRange(defaultItems.Select(item => new Item()
+                long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                inventory.Items.Capacity = defaultItems.Count;
+                for (int i = 0; i < defaultItems.Count; i++)
                 {
-                    Id = item.Id,
-                    Count = item.Count,
-                    RefreshTime = DateTimeOffset.Now.ToUnixTimeSeconds(),
-                    CreateTime = DateTimeOffset.Now.ToUnixTimeSeconds()
-                }));
+                    ItemConfig item = defaultItems[i];
+                    inventory.Items.Add(new Item()
+                    {
+                        Id = item.Id,
+                        Count = item.Count,
+                        RefreshTime = nowUnix,
+                        CreateTime = nowUnix
+                    });
+                }
             }
 
             try
@@ -165,38 +289,32 @@ namespace AscNet.Common.Database
 
         public Item Do(int itemId, int amount)
         {
-            long before = Items.FirstOrDefault(x => x.Id == itemId)?.Count ?? 0;
-            Item result = ApplyDelta(itemId, amount);
+            Item? existing = FindFirstItem(itemId);
+            long before = existing?.Count ?? 0;
+            Item result = ApplyDelta(itemId, amount, existing);
             if (amount < 0) RecordSpent(itemId, before - result.Count);
             return result;
         }
 
-        private Item ApplyDelta(int itemId, int amount)
+        private Item ApplyDelta(int itemId, int amount, Item? item)
         {
             if (!IsValidClientItemId(itemId))
                 throw new InvalidDataException($"Cannot mutate unknown client item id {itemId}.");
 
-            Item? item = Items.FirstOrDefault(x => x.Id == itemId);
-            ItemTable? itemTable = ItemsById.GetValueOrDefault(itemId);
+            ItemsById.TryGetValue(itemId, out ItemTable? itemTable);
             long maxCount = GetMaxCount(itemTable);
+            long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
             if (item is not null)
             {
-                if (item.Count + amount <= maxCount && item.Count + amount >= 0)
-                {
-                    item.Count += amount;
-                    item.RefreshTime = DateTimeOffset.Now.ToUnixTimeSeconds();
-                }
-                else if (item.Count + amount < 0)
-                {
+                long next = item.Count + amount;
+                if (next <= maxCount && next >= 0)
+                    item.Count = next;
+                else if (next < 0)
                     item.Count = 0;
-                    item.RefreshTime = DateTimeOffset.Now.ToUnixTimeSeconds();
-                }
                 else
-                {
                     item.Count = maxCount;
-                    item.RefreshTime = DateTimeOffset.Now.ToUnixTimeSeconds();
-                }
+                item.RefreshTime = nowUnix;
             }
             else
             {
@@ -204,10 +322,17 @@ namespace AscNet.Common.Database
                 {
                     Id = itemId,
                     Count = Math.Min(Math.Max(0, amount), maxCount),
-                    RefreshTime = DateTimeOffset.Now.ToUnixTimeSeconds(),
-                    CreateTime = DateTimeOffset.Now.ToUnixTimeSeconds()
+                    RefreshTime = nowUnix,
+                    CreateTime = nowUnix
                 };
+                int newIdx = Items.Count;
                 Items.Add(item);
+                if (_itemIndex is not null && ReferenceEquals(_itemIndexSource, Items))
+                {
+                    if (!_itemIndex.TryAdd(itemId, newIdx))
+                        _itemIndexHasDuplicates = true;
+                    _itemIndexCount = Items.Count;
+                }
             }
 
             return item;
@@ -260,11 +385,14 @@ namespace AscNet.Common.Database
         [BsonElement("spent_totals")]
         public Dictionary<string, long> SpentTotals { get; set; } = new();
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> SpentItemKeyCache = new();
+
         internal void RecordSpent(int itemId, long amount)
         {
             if (amount <= 0) return;
-            string key = itemId.ToString();
-            SpentTotals[key] = SpentTotals.GetValueOrDefault(key) + amount;
+            string key = SpentItemKeyCache.GetOrAdd(itemId, static id => id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            ref long total = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(SpentTotals, key, out _);
+            total += amount;
         }
     }
 
