@@ -1,8 +1,12 @@
 using AscNet.Logging;
+using System.Buffers;
+using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace AscNet.Common.Util
@@ -14,7 +18,7 @@ namespace AscNet.Common.Util
         protected abstract string FilePath { get; }
         private readonly Logger c = new(typeof(TableReader<TSelf, TScheme>), nameof(TableReader<TSelf, TScheme>), LogLevel.DEBUG, LogLevel.DEBUG);
         private static TSelf _instance;
-        
+
         public static TSelf Instance
         {
             get
@@ -30,7 +34,7 @@ namespace AscNet.Common.Util
                 return _instance;
             }
         }
-        
+
         public abstract void Load();
     }
 
@@ -45,42 +49,175 @@ namespace AscNet.Common.Util
         abstract static TSelf ParseRow(ReadOnlySpan<char> line, ReadOnlySpan<int> colMap, TableStringPool stringPool);
     }
 
+    public interface ITableRowParserUtf8<TSelf> : ITableRowParser<TSelf> where TSelf : ITableRowParserUtf8<TSelf>
+    {
+        abstract static TSelf ParseRowUtf8(ReadOnlySpan<byte> line, ReadOnlySpan<int> colMap, TableStringPool stringPool, TableListPool listPool);
+    }
+
+    /// <summary>
+    /// Thread-safe lock-free-read string interning pool supporting zero-allocation UTF-8 lookup on ASCII hits.
+    /// Scoped to a TableReaderV2 CacheGeneration so ClearCache() releases all interned table strings.
+    /// </summary>
     public sealed class TableStringPool
     {
-        private string?[]? _buckets;
+        private readonly object _writeLock = new();
+        private string?[] _buckets = new string?[4096];
         private int _count;
+
+        private const int MaxInternLength = 48;
 
         public string Intern(ReadOnlySpan<char> value)
         {
             if (value.IsEmpty)
                 return string.Empty;
+            if (value.Length > MaxInternLength)
+                return value.ToString();
 
-            string?[] buckets = _buckets ??= new string?[256];
+            int hash = HashChars(value);
+            string?[] buckets = Volatile.Read(ref _buckets);
             int mask = buckets.Length - 1;
-            int idx = string.GetHashCode(value) & mask;
+            int idx = hash & mask;
 
             while (true)
             {
-                string? existing = buckets[idx];
+                string? existing = Volatile.Read(ref buckets[idx]);
                 if (existing is null)
-                {
-                    string created = value.ToString();
-                    buckets[idx] = created;
-                    if (++_count * 3 >= buckets.Length * 2)
-                        Resize();
-                    return created;
-                }
-
+                    break;
                 if (existing.AsSpan().SequenceEqual(value))
                     return existing;
-
                 idx = (idx + 1) & mask;
+            }
+
+            lock (_writeLock)
+            {
+                buckets = _buckets;
+                mask = buckets.Length - 1;
+                idx = hash & mask;
+                while (true)
+                {
+                    string? existing = buckets[idx];
+                    if (existing is null)
+                    {
+                        string created = value.ToString();
+                        Volatile.Write(ref buckets[idx], created);
+                        if (++_count * 3 >= buckets.Length * 2)
+                            ResizeLocked();
+                        return created;
+                    }
+                    if (existing.AsSpan().SequenceEqual(value))
+                        return existing;
+                    idx = (idx + 1) & mask;
+                }
             }
         }
 
-        private void Resize()
+        public string InternUtf8(ReadOnlySpan<byte> utf8)
         {
-            string?[] oldBuckets = _buckets!;
+            if (utf8.IsEmpty)
+                return string.Empty;
+            if (utf8.Length > MaxInternLength)
+                return Encoding.UTF8.GetString(utf8);
+
+            if (Ascii.IsValid(utf8))
+                return InternAscii(utf8);
+
+            // Non-ASCII UTF-8: decode on stack when small to avoid string allocation on hit.
+            int maxChars = Encoding.UTF8.GetMaxCharCount(utf8.Length);
+            if (maxChars <= 256)
+            {
+                Span<char> stackChars = stackalloc char[maxChars];
+                int charCount = Encoding.UTF8.GetChars(utf8, stackChars);
+                return Intern(stackChars[..charCount]);
+            }
+
+            char[] rented = ArrayPool<char>.Shared.Rent(maxChars);
+            try
+            {
+                int charCount = Encoding.UTF8.GetChars(utf8, rented);
+                return Intern(rented.AsSpan(0, charCount));
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(rented);
+            }
+        }
+
+        private string InternAscii(ReadOnlySpan<byte> ascii)
+        {
+            int hash = HashAsciiBytes(ascii);
+            string?[] buckets = Volatile.Read(ref _buckets);
+            int mask = buckets.Length - 1;
+            int idx = hash & mask;
+
+            while (true)
+            {
+                string? existing = Volatile.Read(ref buckets[idx]);
+                if (existing is null)
+                    break;
+                if (AsciiEquals(existing, ascii))
+                    return existing;
+                idx = (idx + 1) & mask;
+            }
+
+            lock (_writeLock)
+            {
+                buckets = _buckets;
+                mask = buckets.Length - 1;
+                idx = hash & mask;
+                while (true)
+                {
+                    string? existing = buckets[idx];
+                    if (existing is null)
+                    {
+                        string created = Encoding.ASCII.GetString(ascii);
+                        Volatile.Write(ref buckets[idx], created);
+                        if (++_count * 3 >= buckets.Length * 2)
+                            ResizeLocked();
+                        return created;
+                    }
+                    if (AsciiEquals(existing, ascii))
+                        return existing;
+                    idx = (idx + 1) & mask;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int HashChars(ReadOnlySpan<char> chars)
+        {
+            uint hash = 2166136261u;
+            for (int i = 0; i < chars.Length; i++)
+                hash = (hash ^ chars[i]) * 16777619u;
+            return (int)hash;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int HashAsciiBytes(ReadOnlySpan<byte> bytes)
+        {
+            uint hash = 2166136261u;
+            for (int i = 0; i < bytes.Length; i++)
+                hash = (hash ^ bytes[i]) * 16777619u;
+            return (int)hash;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool AsciiEquals(string existing, ReadOnlySpan<byte> ascii)
+        {
+            if (existing.Length != ascii.Length)
+                return false;
+            ref char cRef = ref MemoryMarshal.GetReference(existing.AsSpan());
+            ref byte bRef = ref MemoryMarshal.GetReference(ascii);
+            for (int i = 0; i < ascii.Length; i++)
+            {
+                if (Unsafe.Add(ref cRef, i) != Unsafe.Add(ref bRef, i))
+                    return false;
+            }
+            return true;
+        }
+
+        private void ResizeLocked()
+        {
+            string?[] oldBuckets = _buckets;
             string?[] newBuckets = new string?[oldBuckets.Length * 2];
             int mask = newBuckets.Length - 1;
 
@@ -90,13 +227,234 @@ namespace AscNet.Common.Util
                 if (entry is null)
                     continue;
 
-                int idx = string.GetHashCode(entry.AsSpan()) & mask;
+                int idx = HashChars(entry.AsSpan()) & mask;
                 while (newBuckets[idx] is not null)
                     idx = (idx + 1) & mask;
                 newBuckets[idx] = entry;
             }
 
-            _buckets = newBuckets;
+            Volatile.Write(ref _buckets, newBuckets);
+        }
+    }
+
+    /// <summary>
+    /// Per-table-load scratch and structural deduplication pool for read-only table row lists.
+    /// Eliminates intermediate List growth and shares identical small lists across rows.
+    /// </summary>
+    public sealed class TableListPool
+    {
+        private const int MaxInternLength = 8;
+
+        private sealed class IntListEntry
+        {
+            public readonly int Hash;
+            public readonly List<int> List;
+            public IntListEntry? Next;
+
+            public IntListEntry(int hash, List<int> list, IntListEntry? next)
+            {
+                Hash = hash;
+                List = list;
+                Next = next;
+            }
+        }
+
+        private sealed class StringListEntry
+        {
+            public readonly int Hash;
+            public readonly List<string> List;
+            public StringListEntry? Next;
+
+            public StringListEntry(int hash, List<string> list, StringListEntry? next)
+            {
+                Hash = hash;
+                List = list;
+                Next = next;
+            }
+        }
+
+        private IntListEntry?[] _intBuckets = new IntListEntry?[256];
+        private int _intCount;
+        private StringListEntry?[] _strBuckets = new StringListEntry?[128];
+        private int _strCount;
+
+        // Reusable scratch buffers (one per row list member, cleared and reused across rows).
+        private List<int>[] _intScratch = Array.Empty<List<int>>();
+        private List<double>[] _dblScratch = Array.Empty<List<double>>();
+        private List<string>[] _strScratch = Array.Empty<List<string>>();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public List<int> GetIntScratch(int slot)
+        {
+            if (slot >= _intScratch.Length)
+                GrowScratch(ref _intScratch, slot + 1);
+            List<int> list = _intScratch[slot];
+            list.Clear();
+            return list;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public List<double> GetDoubleScratch(int slot)
+        {
+            if (slot >= _dblScratch.Length)
+                GrowScratch(ref _dblScratch, slot + 1);
+            List<double> list = _dblScratch[slot];
+            list.Clear();
+            return list;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public List<string> GetStringScratch(int slot)
+        {
+            if (slot >= _strScratch.Length)
+                GrowScratch(ref _strScratch, slot + 1);
+            List<string> list = _strScratch[slot];
+            list.Clear();
+            return list;
+        }
+
+        private static void GrowScratch<T>(ref List<T>[] array, int minSize)
+        {
+            int oldLen = array.Length;
+            int newLen = Math.Max(minSize, Math.Max(4, oldLen * 2));
+            Array.Resize(ref array, newLen);
+            for (int i = oldLen; i < newLen; i++)
+                array[i] = new List<T>(8);
+        }
+
+        public List<int> FinishIntList(List<int> scratch)
+        {
+            int count = scratch.Count;
+            if (count == 0)
+                return TableReaderV2.EmptyIntList;
+
+            ReadOnlySpan<int> span = CollectionsMarshal.AsSpan(scratch);
+            if (count > MaxInternLength)
+            {
+                List<int> exact = new(count);
+                CollectionsMarshal.SetCount(exact, count);
+                span.CopyTo(CollectionsMarshal.AsSpan(exact));
+                return exact;
+            }
+
+            int hash = 17;
+            for (int i = 0; i < count; i++)
+                hash = unchecked(hash * 31 + span[i]);
+
+            int idx = hash & (_intBuckets.Length - 1);
+            for (IntListEntry? e = _intBuckets[idx]; e is not null; e = e.Next)
+            {
+                if (e.Hash == hash && CollectionsMarshal.AsSpan(e.List).SequenceEqual(span))
+                    return e.List;
+            }
+
+            List<int> created = new(count);
+            CollectionsMarshal.SetCount(created, count);
+            span.CopyTo(CollectionsMarshal.AsSpan(created));
+
+            _intBuckets[idx] = new IntListEntry(hash, created, _intBuckets[idx]);
+            if (++_intCount > _intBuckets.Length)
+                ResizeIntBuckets();
+            return created;
+        }
+
+        public List<double> FinishDoubleList(List<double> scratch)
+        {
+            int count = scratch.Count;
+            if (count == 0)
+                return TableReaderV2.EmptyDoubleList;
+
+            List<double> exact = new(count);
+            CollectionsMarshal.SetCount(exact, count);
+            CollectionsMarshal.AsSpan(scratch).CopyTo(CollectionsMarshal.AsSpan(exact));
+            return exact;
+        }
+
+        public List<string> FinishStringList(List<string> scratch)
+        {
+            int count = scratch.Count;
+            if (count == 0)
+                return TableReaderV2.EmptyStringList;
+
+            ReadOnlySpan<string> span = CollectionsMarshal.AsSpan(scratch);
+            if (count > MaxInternLength)
+            {
+                List<string> exact = new(count);
+                CollectionsMarshal.SetCount(exact, count);
+                span.CopyTo(CollectionsMarshal.AsSpan(exact));
+                return exact;
+            }
+
+            int hash = 17;
+            for (int i = 0; i < count; i++)
+                hash = unchecked(hash * 31 + RuntimeHelpers.GetHashCode(span[i]));
+
+            int idx = hash & (_strBuckets.Length - 1);
+            for (StringListEntry? e = _strBuckets[idx]; e is not null; e = e.Next)
+            {
+                if (e.Hash == hash && ReferenceSpanEqual(CollectionsMarshal.AsSpan(e.List), span))
+                    return e.List;
+            }
+
+            List<string> created = new(count);
+            CollectionsMarshal.SetCount(created, count);
+            span.CopyTo(CollectionsMarshal.AsSpan(created));
+
+            _strBuckets[idx] = new StringListEntry(hash, created, _strBuckets[idx]);
+            if (++_strCount > _strBuckets.Length)
+                ResizeStringBuckets();
+            return created;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool ReferenceSpanEqual(ReadOnlySpan<string> a, ReadOnlySpan<string> b)
+        {
+            if (a.Length != b.Length)
+                return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!ReferenceEquals(a[i], b[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        private void ResizeIntBuckets()
+        {
+            IntListEntry?[] newBuckets = new IntListEntry?[_intBuckets.Length * 2];
+            int mask = newBuckets.Length - 1;
+            for (int i = 0; i < _intBuckets.Length; i++)
+            {
+                IntListEntry? e = _intBuckets[i];
+                while (e is not null)
+                {
+                    IntListEntry? next = e.Next;
+                    int idx = e.Hash & mask;
+                    e.Next = newBuckets[idx];
+                    newBuckets[idx] = e;
+                    e = next;
+                }
+            }
+            _intBuckets = newBuckets;
+        }
+
+        private void ResizeStringBuckets()
+        {
+            StringListEntry?[] newBuckets = new StringListEntry?[_strBuckets.Length * 2];
+            int mask = newBuckets.Length - 1;
+            for (int i = 0; i < _strBuckets.Length; i++)
+            {
+                StringListEntry? e = _strBuckets[i];
+                while (e is not null)
+                {
+                    StringListEntry? next = e.Next;
+                    int idx = e.Hash & mask;
+                    e.Next = newBuckets[idx];
+                    newBuckets[idx] = e;
+                    e = next;
+                }
+            }
+            _strBuckets = newBuckets;
         }
     }
 
@@ -108,9 +466,14 @@ namespace AscNet.Common.Util
 
         private delegate int ResolveMemberDelegate(string name, out bool isList);
         private delegate T ParseRowDelegate<out T>(ReadOnlySpan<char> line, ReadOnlySpan<int> colMap, TableStringPool stringPool);
+        private delegate T ParseRowUtf8Delegate<out T>(ReadOnlySpan<byte> line, ReadOnlySpan<int> colMap, TableStringPool stringPool, TableListPool listPool);
 
         private abstract record RowParser<T> where T : ITable
         {
+            public sealed record GeneratedUtf8(
+                ResolveMemberDelegate ResolveMember,
+                ParseRowUtf8Delegate<T> ParseRowUtf8) : RowParser<T>;
+
             public sealed record Generated(
                 ResolveMemberDelegate ResolveMember,
                 ParseRowDelegate<T> ParseRow) : RowParser<T>;
@@ -127,6 +490,15 @@ namespace AscNet.Common.Util
 
             private static RowParser<T> CreateParser()
             {
+                Type utf8Interface = typeof(ITableRowParserUtf8<>).MakeGenericType(typeof(T));
+                if (utf8Interface.IsAssignableFrom(typeof(T)))
+                {
+                    MethodInfo factory = typeof(TableReaderV2)
+                        .GetMethod(nameof(CreateGeneratedUtf8Parser), BindingFlags.Static | BindingFlags.NonPublic)!
+                        .MakeGenericMethod(typeof(T));
+                    return (RowParser<T>)factory.Invoke(null, null)!;
+                }
+
                 Type targetInterface = typeof(ITableRowParser<>).MakeGenericType(typeof(T));
                 if (targetInterface.IsAssignableFrom(typeof(T)))
                 {
@@ -140,10 +512,123 @@ namespace AscNet.Common.Util
             }
         }
 
+        private static RowParser<T> CreateGeneratedUtf8Parser<T>()
+            where T : ITableRowParserUtf8<T>
+        {
+            return new RowParser<T>.GeneratedUtf8(T.ResolveMember, T.ParseRowUtf8);
+        }
+
         private static RowParser<T> CreateGeneratedParser<T>()
             where T : ITableRowParser<T>
         {
             return new RowParser<T>.Generated(T.ResolveMember, T.ParseRow);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int ParseIntUtf8(ReadOnlySpan<byte> cell)
+        {
+            // Fast inline ASCII integer parse (handles 99.99% of TSV int cells with zero CultureInfo overhead).
+            int len = cell.Length;
+            if (len > 0 && len <= 10)
+            {
+                int i = 0;
+                bool neg = false;
+                byte first = cell[0];
+                if (first == (byte)'-')
+                {
+                    neg = true;
+                    i = 1;
+                }
+                else if (first == (byte)'+')
+                {
+                    i = 1;
+                }
+
+                if (i < len && len - i <= 9)
+                {
+                    int acc = 0;
+                    bool ok = true;
+                    for (; i < len; i++)
+                    {
+                        uint d = (uint)(cell[i] - (byte)'0');
+                        if (d > 9u) { ok = false; break; }
+                        acc = acc * 10 + (int)d;
+                    }
+                    if (ok)
+                        return neg ? -acc : acc;
+                }
+            }
+
+            if (Utf8Parser.TryParse(cell, out int value, out int consumed) && consumed == cell.Length)
+                return value;
+
+            return int.Parse(Encoding.UTF8.GetString(cell), NumberStyles.Integer, CultureInfo.InvariantCulture);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double ParseDoubleUtf8(ReadOnlySpan<byte> cell)
+        {
+            if (Utf8Parser.TryParse(cell, out double value, out int consumed) && consumed == cell.Length)
+                return value;
+
+            return double.Parse(Encoding.UTF8.GetString(cell), NumberStyles.Float, CultureInfo.InvariantCulture);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void AddIntCellUtf8(ref List<int>? scratch, ref int pendingEmpty, ReadOnlySpan<byte> cell, TableListPool listPool, int slot)
+        {
+            if (cell.IsEmpty)
+            {
+                pendingEmpty++;
+                return;
+            }
+
+            int value = ParseIntUtf8(cell);
+            scratch ??= listPool.GetIntScratch(slot);
+            while (pendingEmpty > 0)
+            {
+                scratch.Add(0);
+                pendingEmpty--;
+            }
+            scratch.Add(value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void AddDoubleCellUtf8(ref List<double>? scratch, ref int pendingEmpty, ReadOnlySpan<byte> cell, TableListPool listPool, int slot)
+        {
+            if (cell.IsEmpty)
+            {
+                pendingEmpty++;
+                return;
+            }
+
+            double value = ParseDoubleUtf8(cell);
+            scratch ??= listPool.GetDoubleScratch(slot);
+            while (pendingEmpty > 0)
+            {
+                scratch.Add(0d);
+                pendingEmpty--;
+            }
+            scratch.Add(value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void AddStringCellUtf8(ref List<string>? scratch, ref int pendingEmpty, ReadOnlySpan<byte> cell, TableStringPool stringPool, TableListPool listPool, int slot)
+        {
+            if (cell.IsEmpty)
+            {
+                pendingEmpty++;
+                return;
+            }
+
+            string value = stringPool.InternUtf8(cell);
+            scratch ??= listPool.GetStringScratch(slot);
+            while (pendingEmpty > 0)
+            {
+                scratch.Add(string.Empty);
+                pendingEmpty--;
+            }
+            scratch.Add(value);
         }
 
         public static void AddIntCell(ref List<int>? list, ref int pendingEmpty, ReadOnlySpan<char> cell)
@@ -199,6 +684,7 @@ namespace AscNet.Common.Util
             }
             list.Add(value);
         }
+
         private sealed class CacheGeneration
         {
             public readonly ConcurrentDictionary<Type, object> Tables = new();
@@ -207,26 +693,80 @@ namespace AscNet.Common.Util
             public readonly ConcurrentDictionary<(Type TableType, string IndexName, Type KeyType), object> Lookups = new();
             public readonly ConcurrentDictionary<Type, object> ColdLoadGates = new();
             public readonly ConcurrentDictionary<(Type TableType, string Region), object> RegionColdLoadGates = new();
+            public readonly TableStringPool SharedStringPool = new();
+        }
+
+        private sealed class TableSlotEntry<T>(CacheGeneration generation, List<T> rows)
+        {
+            public readonly CacheGeneration Generation = generation;
+            public readonly List<T> Rows = rows;
+        }
+
+        private static class TableSlot<T> where T : ITable
+        {
+            public static TableSlotEntry<T>? Cached;
+        }
+
+        private sealed class DictSlotEntry<TDict>(CacheGeneration generation, string indexName, TDict dict)
+        {
+            public readonly CacheGeneration Generation = generation;
+            public readonly string IndexName = indexName;
+            public readonly TDict Dict = dict;
+        }
+
+        private static class IndexSlot<T, TKey> where T : ITable where TKey : notnull
+        {
+            public static DictSlotEntry<IReadOnlyDictionary<TKey, T>>? Primary;
+            public static DictSlotEntry<IReadOnlyDictionary<TKey, T>>? Secondary;
+        }
+
+        private static class LookupSlot<T, TKey> where T : ITable where TKey : notnull
+        {
+            public static DictSlotEntry<IReadOnlyDictionary<TKey, IReadOnlyList<T>>>? Primary;
+            public static DictSlotEntry<IReadOnlyDictionary<TKey, IReadOnlyList<T>>>? Secondary;
         }
 
         private static CacheGeneration currentGeneration = new();
         private static readonly Logger c = new(typeof(TableReaderV2), nameof(TableReaderV2), LogLevel.DEBUG, LogLevel.DEBUG);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static List<T> Parse<T>() where T : ITable
         {
-            return Parse<T>(Volatile.Read(ref currentGeneration));
+            CacheGeneration generation = Volatile.Read(ref currentGeneration);
+            TableSlotEntry<T>? slot = Volatile.Read(ref TableSlot<T>.Cached);
+            if (slot is not null && ReferenceEquals(slot.Generation, generation))
+                return slot.Rows;
+
+            return ParseSlow<T>(generation);
         }
 
         private static List<T> Parse<T>(CacheGeneration generation) where T : ITable
         {
+            TableSlotEntry<T>? slot = Volatile.Read(ref TableSlot<T>.Cached);
+            if (slot is not null && ReferenceEquals(slot.Generation, generation))
+                return slot.Rows;
+
+            return ParseSlow<T>(generation);
+        }
+
+        private static List<T> ParseSlow<T>(CacheGeneration generation) where T : ITable
+        {
             if (generation.Tables.TryGetValue(typeof(T), out object? cached))
-                return (List<T>)cached;
+            {
+                List<T> cachedRows = (List<T>)cached;
+                Volatile.Write(ref TableSlot<T>.Cached, new TableSlotEntry<T>(generation, cachedRows));
+                return cachedRows;
+            }
 
             object gate = generation.ColdLoadGates.GetOrAdd(typeof(T), static _ => new object());
             lock (gate)
             {
                 if (generation.Tables.TryGetValue(typeof(T), out cached))
-                    return (List<T>)cached;
+                {
+                    List<T> cachedRows = (List<T>)cached;
+                    Volatile.Write(ref TableSlot<T>.Cached, new TableSlotEntry<T>(generation, cachedRows));
+                    return cachedRows;
+                }
 
                 List<T> result = new();
                 string? path = null;
@@ -234,10 +774,11 @@ namespace AscNet.Common.Util
                 try
                 {
                     path = JsonSnapshot.ResolvePath(T.File);
-                    ReadRows(path, result);
+                    ReadRows(path, result, generation.SharedStringPool);
                     c.Debug($"{typeof(T).Name} Loaded From {path}");
 
                     generation.Tables.TryAdd(typeof(T), result);
+                    Volatile.Write(ref TableSlot<T>.Cached, new TableSlotEntry<T>(generation, result));
                 }
                 catch (Exception ex)
                 {
@@ -248,6 +789,7 @@ namespace AscNet.Common.Util
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static IReadOnlyDictionary<TKey, T> GetOrBuildIndex<T, TKey>(
             string indexName,
             Func<T, TKey> keySelector)
@@ -255,20 +797,59 @@ namespace AscNet.Common.Util
             where TKey : notnull
         {
             CacheGeneration generation = Volatile.Read(ref currentGeneration);
+            var primary = Volatile.Read(ref IndexSlot<T, TKey>.Primary);
+            if (primary is not null && ReferenceEquals(primary.Generation, generation)
+                && (ReferenceEquals(primary.IndexName, indexName) || string.Equals(primary.IndexName, indexName, StringComparison.Ordinal)))
+                return primary.Dict;
+
+            var secondary = Volatile.Read(ref IndexSlot<T, TKey>.Secondary);
+            if (secondary is not null && ReferenceEquals(secondary.Generation, generation)
+                && (ReferenceEquals(secondary.IndexName, indexName) || string.Equals(secondary.IndexName, indexName, StringComparison.Ordinal)))
+                return secondary.Dict;
+
+            return GetOrBuildIndexSlow(generation, indexName, keySelector);
+        }
+
+        private static IReadOnlyDictionary<TKey, T> GetOrBuildIndexSlow<T, TKey>(
+            CacheGeneration generation,
+            string indexName,
+            Func<T, TKey> keySelector)
+            where T : ITable
+            where TKey : notnull
+        {
             var cacheKey = (typeof(T), indexName, typeof(TKey));
             if (generation.Indexes.TryGetValue(cacheKey, out object? cached))
-                return (IReadOnlyDictionary<TKey, T>)cached;
+            {
+                var found = (IReadOnlyDictionary<TKey, T>)cached;
+                PublishIndexSlot<T, TKey>(generation, indexName, found);
+                return found;
+            }
 
             List<T> rows = Parse<T>(generation);
             Dictionary<TKey, T> index = new(rows.Count);
-            foreach (T row in rows)
-                index.TryAdd(keySelector(row), row);
+            for (int i = 0; i < rows.Count; i++)
+                index.TryAdd(keySelector(rows[i]), rows[i]);
 
-            return generation.Tables.ContainsKey(typeof(T))
-                ? (IReadOnlyDictionary<TKey, T>)generation.Indexes.GetOrAdd(cacheKey, index)
-                : index;
+            if (!generation.Tables.ContainsKey(typeof(T)))
+                return index;
+
+            var stored = (IReadOnlyDictionary<TKey, T>)generation.Indexes.GetOrAdd(cacheKey, index);
+            PublishIndexSlot<T, TKey>(generation, indexName, stored);
+            return stored;
         }
 
+        private static void PublishIndexSlot<T, TKey>(CacheGeneration generation, string indexName, IReadOnlyDictionary<TKey, T> dict)
+            where T : ITable where TKey : notnull
+        {
+            var entry = new DictSlotEntry<IReadOnlyDictionary<TKey, T>>(generation, indexName, dict);
+            var primary = Volatile.Read(ref IndexSlot<T, TKey>.Primary);
+            if (primary is null || !ReferenceEquals(primary.Generation, generation))
+                Volatile.Write(ref IndexSlot<T, TKey>.Primary, entry);
+            else if (!string.Equals(primary.IndexName, indexName, StringComparison.Ordinal))
+                Volatile.Write(ref IndexSlot<T, TKey>.Secondary, entry);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static IReadOnlyDictionary<TKey, IReadOnlyList<T>> GetOrBuildLookup<T, TKey>(
             string indexName,
             Func<T, TKey> keySelector)
@@ -276,30 +857,70 @@ namespace AscNet.Common.Util
             where TKey : notnull
         {
             CacheGeneration generation = Volatile.Read(ref currentGeneration);
+            var primary = Volatile.Read(ref LookupSlot<T, TKey>.Primary);
+            if (primary is not null && ReferenceEquals(primary.Generation, generation)
+                && (ReferenceEquals(primary.IndexName, indexName) || string.Equals(primary.IndexName, indexName, StringComparison.Ordinal)))
+                return primary.Dict;
+
+            var secondary = Volatile.Read(ref LookupSlot<T, TKey>.Secondary);
+            if (secondary is not null && ReferenceEquals(secondary.Generation, generation)
+                && (ReferenceEquals(secondary.IndexName, indexName) || string.Equals(secondary.IndexName, indexName, StringComparison.Ordinal)))
+                return secondary.Dict;
+
+            return GetOrBuildLookupSlow(generation, indexName, keySelector);
+        }
+
+        private static IReadOnlyDictionary<TKey, IReadOnlyList<T>> GetOrBuildLookupSlow<T, TKey>(
+            CacheGeneration generation,
+            string indexName,
+            Func<T, TKey> keySelector)
+            where T : ITable
+            where TKey : notnull
+        {
             var cacheKey = (typeof(T), indexName, typeof(TKey));
             if (generation.Lookups.TryGetValue(cacheKey, out object? cached))
-                return (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)cached;
+            {
+                var found = (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)cached;
+                PublishLookupSlot<T, TKey>(generation, indexName, found);
+                return found;
+            }
 
             List<T> rows = Parse<T>(generation);
             Dictionary<TKey, List<T>> grouped = new();
-            foreach (T row in rows)
+            for (int i = 0; i < rows.Count; i++)
             {
+                T row = rows[i];
                 TKey key = keySelector(row);
-                if (!grouped.TryGetValue(key, out List<T>? list))
-                {
-                    list = new List<T>();
-                    grouped[key] = list;
-                }
-                list.Add(row);
+                ref List<T>? list = ref CollectionsMarshal.GetValueRefOrAddDefault(grouped, key, out bool exists);
+                if (!exists)
+                    list = new List<T>(2);
+                list!.Add(row);
             }
 
             Dictionary<TKey, IReadOnlyList<T>> lookup = new(grouped.Count);
             foreach (KeyValuePair<TKey, List<T>> pair in grouped)
+            {
+                pair.Value.TrimExcess();
                 lookup[pair.Key] = pair.Value;
+            }
 
-            return generation.Tables.ContainsKey(typeof(T))
-                ? (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)generation.Lookups.GetOrAdd(cacheKey, lookup)
-                : lookup;
+            if (!generation.Tables.ContainsKey(typeof(T)))
+                return lookup;
+
+            var stored = (IReadOnlyDictionary<TKey, IReadOnlyList<T>>)generation.Lookups.GetOrAdd(cacheKey, lookup);
+            PublishLookupSlot<T, TKey>(generation, indexName, stored);
+            return stored;
+        }
+
+        private static void PublishLookupSlot<T, TKey>(CacheGeneration generation, string indexName, IReadOnlyDictionary<TKey, IReadOnlyList<T>> dict)
+            where T : ITable where TKey : notnull
+        {
+            var entry = new DictSlotEntry<IReadOnlyDictionary<TKey, IReadOnlyList<T>>>(generation, indexName, dict);
+            var primary = Volatile.Read(ref LookupSlot<T, TKey>.Primary);
+            if (primary is null || !ReferenceEquals(primary.Generation, generation))
+                Volatile.Write(ref LookupSlot<T, TKey>.Primary, entry);
+            else if (!string.Equals(primary.IndexName, indexName, StringComparison.Ordinal))
+                Volatile.Write(ref LookupSlot<T, TKey>.Secondary, entry);
         }
 
         public static void ClearCache()
@@ -321,44 +942,138 @@ namespace AscNet.Common.Util
             if (generation.RegionTables.TryGetValue(cacheKey, out object? cached))
                 return (List<T>)cached;
 
-            string overlay = JsonSnapshot.ResolvePath(Path.Combine("regions", region, T.File));
-            if (!File.Exists(overlay))
-                return Parse<T>(generation);
-
             object gate = generation.RegionColdLoadGates.GetOrAdd(cacheKey, static _ => new object());
             lock (gate)
             {
                 if (generation.RegionTables.TryGetValue(cacheKey, out cached))
                     return (List<T>)cached;
 
+                string overlay = JsonSnapshot.ResolvePath(Path.Combine("regions", region, T.File));
+                if (!File.Exists(overlay))
+                {
+                    List<T> shared = Parse<T>(generation);
+                    if (generation.Tables.ContainsKey(typeof(T)))
+                        generation.RegionTables.TryAdd(cacheKey, shared);
+                    return shared;
+                }
+
                 List<T> rows = new();
-                ReadRows(overlay, rows);
+                ReadRows(overlay, rows, generation.SharedStringPool);
                 c.Debug($"{typeof(T).Name} Loaded From {overlay}");
                 generation.RegionTables.TryAdd(cacheKey, rows);
                 return rows;
             }
         }
 
-        private static void ReadRows<T>(string path, List<T> result) where T : ITable
+        private static void ReadRows<T>(string path, List<T> result, TableStringPool stringPool) where T : ITable
         {
-            using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384);
-            string? headerLine = reader.ReadLine();
-            if (headerLine is null)
-                throw new InvalidDataException("Table header line is missing.");
-
-            TableStringPool stringPool = new();
-
             switch (ParserCache<T>.Parser)
             {
+                case RowParser<T>.GeneratedUtf8 generatedUtf8:
+                    ReadRowsUtf8(path, result, generatedUtf8, stringPool);
+                    return;
+
                 case RowParser<T>.Generated generated:
+                {
+                    using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384);
+                    string? headerLine = reader.ReadLine();
+                    if (headerLine is null)
+                        throw new InvalidDataException("Table header line is missing.");
+
                     int[] colMap = BuildColumnMap(headerLine, generated.ResolveMember);
                     while (reader.ReadLine() is { Length: > 0 } dataLine)
                         result.Add(generated.ParseRow(dataLine.AsSpan(), colMap, stringPool));
-                    break;
+                    return;
+                }
 
                 case RowParser<T>.Reflection:
+                {
+                    using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 16384);
+                    string? headerLine = reader.ReadLine();
+                    if (headerLine is null)
+                        throw new InvalidDataException("Table header line is missing.");
+
                     ReadRowsReflection(headerLine, reader, result, stringPool);
-                    break;
+                    return;
+                }
+            }
+        }
+
+        private static void ReadRowsUtf8<T>(string path, List<T> result, RowParser<T>.GeneratedUtf8 parser, TableStringPool stringPool) where T : ITable
+        {
+            using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
+            long fileLen = fs.Length;
+            if (fileLen == 0)
+                throw new InvalidDataException("Table header line is missing.");
+
+            int length = checked((int)fileLen);
+            byte[] rented = ArrayPool<byte>.Shared.Rent(length);
+            try
+            {
+                int totalRead = 0;
+                while (totalRead < length)
+                {
+                    int read = fs.Read(rented, totalRead, length - totalRead);
+                    if (read == 0) break;
+                    totalRead += read;
+                }
+
+                ReadOnlySpan<byte> data = rented.AsSpan(0, totalRead);
+                // Strip UTF-8 BOM if present.
+                if (data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
+                    data = data[3..];
+
+                int headerEnd = data.IndexOf((byte)'\n');
+                ReadOnlySpan<byte> headerBytes = headerEnd >= 0 ? data[..headerEnd] : data;
+                if (headerBytes.Length > 0 && headerBytes[^1] == (byte)'\r')
+                    headerBytes = headerBytes[..^1];
+
+                string headerLine = Encoding.UTF8.GetString(headerBytes);
+                int[] colMap = BuildColumnMap(headerLine, parser.ResolveMember);
+                if (headerEnd < 0)
+                    return;
+
+                ReadOnlySpan<byte> body = data[(headerEnd + 1)..];
+                if (body.IsEmpty)
+                    return;
+
+                // Pre-size result exactly using SIMD newline count to eliminate List<T> resizes and excess capacity.
+                int lineCount = body.Count((byte)'\n') + (body[^1] == (byte)'\n' ? 0 : 1);
+                if (result.Capacity < lineCount)
+                    result.Capacity = lineCount;
+
+                TableListPool listPool = new();
+                ParseRowUtf8Delegate<T> parseRow = parser.ParseRowUtf8;
+
+                int pos = 0;
+                while (pos < body.Length)
+                {
+                    ReadOnlySpan<byte> remaining = body[pos..];
+                    int nl = remaining.IndexOf((byte)'\n');
+                    ReadOnlySpan<byte> line;
+                    if (nl >= 0)
+                    {
+                        line = remaining[..nl];
+                        pos += nl + 1;
+                    }
+                    else
+                    {
+                        line = remaining;
+                        pos = body.Length;
+                    }
+
+                    if (line.Length > 0 && line[^1] == (byte)'\r')
+                        line = line[..^1];
+
+                    if (line.IsEmpty)
+                        continue;
+
+                    result.Add(parseRow(line, colMap, stringPool, listPool));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
             }
         }
 
@@ -468,4 +1183,3 @@ namespace AscNet.Common.Util
         }
     }
 }
-

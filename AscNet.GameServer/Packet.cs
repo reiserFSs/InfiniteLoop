@@ -21,6 +21,26 @@ namespace AscNet.GameServer
         [Key(2)]
         public byte[] Content;
 
+        [IgnoreMember]
+        internal int ContentLength = -1;
+
+        [IgnoreMember]
+        internal bool ContentPooled;
+
+        internal int EffectiveContentLength => ContentLength >= 0 ? ContentLength : (Content?.Length ?? 0);
+
+        internal void ReleasePooledContent()
+        {
+            if (ContentPooled && Content is not null)
+            {
+                byte[] buf = Content;
+                Content = null!;
+                ContentPooled = false;
+                ContentLength = -1;
+                System.Buffers.ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
+
         public enum ContentType
         {
             Request,
@@ -41,9 +61,16 @@ namespace AscNet.GameServer
             [Key(2)]
             public byte[] Content;
 
+            [IgnoreMember]
+            private object? _cachedDeserialized;
+
             public T Deserialize<T>()
             {
-                return MessagePackSerializer.Deserialize<T>(Content, InboundOptions);
+                if (_cachedDeserialized is T cached)
+                    return cached;
+                T value = MessagePackSerializer.Deserialize<T>(Content, InboundOptions);
+                _cachedDeserialized = value;
+                return value;
             }
         }
 
@@ -115,15 +142,24 @@ namespace AscNet.GameServer
         {
             log.Info("Loading Packet Handlers...");
 
-            IEnumerable<Type> classes = from t in Assembly.GetExecutingAssembly().GetTypes()
-                                        select t;
-
-            foreach (var method in classes.SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)))
+            Type[] types = Assembly.GetExecutingAssembly().GetTypes();
+            for (int i = 0; i < types.Length; i++)
             {
-                var attr = method.GetCustomAttribute<RequestPacketHandler>(false);
-                if (attr == null || ReqHandlers.ContainsKey(attr.Name)) 
+                Type t = types[i];
+                if (!t.IsClass || t.IsNested || t.Namespace is null
+                    || !t.Namespace.StartsWith("AscNet.GameServer.Handlers", StringComparison.Ordinal)
+                    || t.IsDefined(typeof(MessagePackObjectAttribute), inherit: false))
                     continue;
-                ReqHandlers.Add(attr.Name, (RequestPacketHandlerDelegate)Delegate.CreateDelegate(typeof(RequestPacketHandlerDelegate), method));
+
+                MethodInfo[] methods = t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                for (int j = 0; j < methods.Length; j++)
+                {
+                    MethodInfo method = methods[j];
+                    RequestPacketHandler? attr = method.GetCustomAttribute<RequestPacketHandler>(false);
+                    if (attr == null || ReqHandlers.ContainsKey(attr.Name))
+                        continue;
+                    ReqHandlers.Add(attr.Name, (RequestPacketHandlerDelegate)Delegate.CreateDelegate(typeof(RequestPacketHandlerDelegate), method));
+                }
             }
 
             log.Info("Finished loading packet handlers");

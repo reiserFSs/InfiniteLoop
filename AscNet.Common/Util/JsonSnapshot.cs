@@ -76,17 +76,31 @@ namespace AscNet.Common.Util
             return result;
         }
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Cwd, string RelativePath), string> ResolvedFileCache = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Cwd, string RelativePath), string> ResolvedDirCache = new();
+
         public static string ResolvePath(string relativePath)
         {
-            foreach (string root in CandidateRoots())
+            string cwd = Directory.GetCurrentDirectory();
+            var key = (cwd, relativePath);
+            if (ResolvedFileCache.TryGetValue(key, out string? cached))
+                return cached;
+
+            foreach (string root in CandidateRoots(cwd))
             {
                 string directPath = Path.Combine(root, relativePath);
                 if (File.Exists(directPath))
+                {
+                    ResolvedFileCache.TryAdd(key, directPath);
                     return directPath;
+                }
 
                 string resourcePath = Path.Combine(root, "Resources", relativePath);
                 if (File.Exists(resourcePath))
+                {
+                    ResolvedFileCache.TryAdd(key, resourcePath);
                     return resourcePath;
+                }
             }
 
             return Path.Combine("Resources", relativePath);
@@ -94,24 +108,35 @@ namespace AscNet.Common.Util
 
         public static string ResolveDirectoryPath(string relativePath)
         {
-            foreach (string root in CandidateRoots())
+            string cwd = Directory.GetCurrentDirectory();
+            var key = (cwd, relativePath);
+            if (ResolvedDirCache.TryGetValue(key, out string? cached))
+                return cached;
+
+            foreach (string root in CandidateRoots(cwd))
             {
                 string directPath = Path.Combine(root, relativePath);
                 if (Directory.Exists(directPath))
+                {
+                    ResolvedDirCache.TryAdd(key, directPath);
                     return directPath;
+                }
 
                 string resourcePath = Path.Combine(root, "Resources", relativePath);
                 if (Directory.Exists(resourcePath))
+                {
+                    ResolvedDirCache.TryAdd(key, resourcePath);
                     return resourcePath;
+                }
             }
 
             return Path.Combine("Resources", relativePath);
         }
 
-        private static IEnumerable<string> CandidateRoots()
+        private static IEnumerable<string> CandidateRoots(string cwd)
         {
             HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
-            foreach (string start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+            foreach (string start in new[] { cwd, AppContext.BaseDirectory })
             {
                 for (DirectoryInfo? directory = new(start); directory is not null; directory = directory.Parent)
                 {
