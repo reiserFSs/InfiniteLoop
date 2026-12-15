@@ -537,16 +537,25 @@ mod tests {
         .unwrap();
         let package = load_package(&root).unwrap();
         for hash in [
-            "910a2988f5819641ba3d0b5fcbcb8659e088b5899e7f3b22f4098efcfe1c4d5e",
-            "ea70a4d72cd11fd9cfdaf9408ae79ab7e926ed1da8593a6d3c62db8f1283dbbd",
-            "9defd05a6c7e6c3172bdc8f55bf9b7e70fba4ba355c92348f0996a82d56654ba",
-            "ccb048f28e779237a6dc07841e0bb96857c6903dc3ec21cdbec3fde71c3d8b33",
-            "48d5374b26608d57d2bf34a81350578285a3cb3c02957615336901990c3efb82",
+            "a98a389487bf4ce8df2c14d908d5497120770d7bc3b6536f04a21f42fb92924d",
+            "e4a5a9bae6843ffc988548913f6ba3049605581dfc062e2a27f9f5699c92bcf0",
+            "9cc49147cb5ee9eb2aa3c70f20854a155e41bc8863640e583f31b3960eae3ff4",
+            "0963da659ae4c5bd8a7100cbed34674293a9d3d4f7666cd0c6d88c7e606e913c",
+            "29f45e6e863d6d5a5a705a07a87e0937dbdf9b7e93517865d677b4f13d0f0ac2",
         ] {
             assert!(package.manifest.accepts_original("GameAssembly.dll", Some(hash)));
             assert!(!package.manifest.accepts_original("PGR.exe", Some(hash)));
             assert!(!package.manifest.accepts_original("PGR_Data/Plugins/KRSDK.dll", Some(hash)));
         }
+        // Pre-7.0 binaries must be rejected so 4.9 installs cannot launch against a 7.0 server.
+        assert!(!package.manifest.accepts_original(
+            "PGR.exe",
+            Some("0cb0cd3a001eeb1c8731456f814dde1bb1663d54003f94fdead4d8832c8d6fa0")
+        ));
+        assert!(!package.manifest.accepts_original(
+            "GameAssembly.dll",
+            Some("af68b08ff132a4ea598c057752491b5854f7ccf8944140225ca0d5ed492c8873")
+        ));
         assert!(!package.manifest.accepts_original("GameAssembly.dll", Some(&"00".repeat(32))));
         assert!(!package.manifest.accepts_original("GameAssembly.dll", None));
         let _ = fs::remove_dir_all(root);
@@ -557,9 +566,9 @@ mod tests {
         let root = package();
         fs::write(root.join("supported-client.json"), include_bytes!("../supported-client.json")).unwrap();
         let manifest = load_package(&root).unwrap().manifest;
-        // SHA-256 of the 4.8.0 retail files (KR G286/50011, JP G282/50007); KRSDK.dll/PGRBase/UnityPlayer are shared.
-        let kr = ("2cd82d51830b2e8ac373162aa2fbb9106ad3760906685abb51611770e1eb310e", "ccb048f28e779237a6dc07841e0bb96857c6903dc3ec21cdbec3fde71c3d8b33");
-        let jp = ("2dd7b482516c0be745fb4e258f3523fb41e02ae16b82e5baae96e0b50c90c026", "48d5374b26608d57d2bf34a81350578285a3cb3c02957615336901990c3efb82");
+        // SHA-256 of the 7.0.0 retail files (KR G286, JP G282); KRSDK.dll/PGRBase/UnityPlayer are shared.
+        let kr = ("3db96b90a88611cd2865a28981b528a4d7da3568c0a7f3dc226a5bb4f1852674", "9cc49147cb5ee9eb2aa3c70f20854a155e41bc8863640e583f31b3960eae3ff4");
+        let jp = ("f8b78834e040d15decdf6df4c3b0d5471c0dee05ed22e43608b09df55f11093b", "0963da659ae4c5bd8a7100cbed34674293a9d3d4f7666cd0c6d88c7e606e913c");
         for (exe, assembly) in [kr, jp] {
             assert!(manifest.accepts_original("PGR.exe", Some(exe)));
             assert!(manifest.accepts_original("GameAssembly.dll", Some(assembly)));
@@ -638,8 +647,8 @@ mod tests {
         fs::write(root.join("supported-client.json"), include_bytes!("../supported-client.json")).unwrap();
         let manifest = load_package(&root).unwrap().manifest;
         let cn = [
-            ("PGR.exe", "489e674af8c981c083a022b1b268d9fec27f4f2d93f9f1ccb655ad0c0b9a3179"),
-            ("GameAssembly.dll", "af68b08ff132a4ea598c057752491b5854f7ccf8944140225ca0d5ed492c8873"),
+            ("PGR.exe", "14aed5d3f9b1fe5a9fa3f53be08fb181a38f86b89c5a1d30c1f9f933cbbd9f36"),
+            ("GameAssembly.dll", "29f45e6e863d6d5a5a705a07a87e0937dbdf9b7e93517865d677b4f13d0f0ac2"),
             (KRSDK_EX, "fa6c877d5f4ebba42728c8765c2fe40bb9cc0995fde7219bc663cdedd727e0a9"),
             (KRSDK_CURL, "c5278160ce6b91af59e8a8d317632564be8c95922248f21cc2768701f7fddc91"),
         ];

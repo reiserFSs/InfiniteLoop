@@ -32,13 +32,8 @@ const PGR_BASE_PATTERNS: [([u8; 10], [u8; 7]); 2] = [
     (PGR_BASE_CN70_HEAD, PGR_BASE_CN70_TAIL),
 ];
 const NOP3: [u8; 3] = [0x0f, 0x1f, 0xc2];
-/// Patched 4.9.1 & 7.0.0 GameAssembly.dll (EN, TW, KR, JP, CN). Only EN is verified in game.
-const KNOWN_PATCHED: [&str; 10] = [
-    "3e9e3d54aa67e5014dcdaa8af36910deceebeb182539dd1f5d07992e2449a39e", // 4.9.1 EN
-    "c45344a7f74c133eaa42720f21c308e40668e7620516ba953588b5aff448079d", // 4.9.1 TW
-    "a18db6b966de19c039d9d1d812efe547b2ef98adc2537e92115b87716c88dc68", // 4.9.1 KR
-    "e4fe4f09435b63d403ceacdd96ded5cf44b597330df361959f4df29ddf2bbfc1", // 4.9.1 JP
-    "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41", // 4.9.1 CN
+/// Patched 7.0.0 GameAssembly.dll (EN, TW, KR, JP, CN). Only EN is verified in game.
+const KNOWN_PATCHED: [&str; 5] = [
     "b7c9c228442ea59d3f34bcaffd8b9df423fcd14b41e2563002d15a70dc5c4871", // 7.0.0 EN
     "39f246f255eb689d85f79aee340c8a6b9e1c3e947e03544c691436c97d221afe", // 7.0.0 TW
     "c574ea0401d76f651af662d991f7de6a45aeb88cc8a482b45eb8fcb61fce9a11", // 7.0.0 KR

@@ -933,6 +933,18 @@ pub fn check_document(source: &ClientSource, dir: &Path, cancel: &AtomicBool) ->
     }
     ensure!(!crate::install::game_running()?, "PGR.exe is running; the patch files were not checked");
     let dir = checked_root(dir)?;
+    // Never overwrite `document/` on an install whose base client is on a different version (or mid-upgrade):
+    // applying 7.0 document bundles onto a 4.9 base binary leaves the client stuck on a black screen.
+    if has_pending_upgrade_marker(&dir, source) {
+        return Ok(None);
+    }
+    if let Ok(detected) = detect(&dir) {
+        if let Some(found) = detected.version.as_deref() {
+            if crate::package::compare_versions(found, &source.version).is_ok_and(|o| o != std::cmp::Ordering::Equal) {
+                return Ok(None);
+            }
+        }
+    }
     let net = Net::new(data)?;
     let full = get_list(&net, &data.index_file, &data.index_md5, cancel).context("downloading the official file list")?;
     let plan = document::inspect(source, &net, &dir, &full, cancel).context("checking the in-game document patch")?;
@@ -4945,6 +4957,31 @@ mod tests {
         let tmp = Tmp::new();
         install(&world, &tmp.path("g"));
         assert!(check_document(&world.source(), &tmp.path("g"), &no_cancel()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_mismatched_base_client_version_never_syncs_document_patch() {
+        let d = docs(None);
+        let tmp = install_docs(&d);
+        let dir = tmp.path("g");
+        // Make document/ stale so check_document would otherwise want to restore it.
+        fs::remove_file(tmp.path(&format!("g/{DOC}/matrix/dddddddddddddddd.uab"))).unwrap();
+        // Base install is an older version than the pinned source.
+        tmp.write("g/version.json", br#"{"package_version":"4.7.0"}"#);
+        d.log.lock().unwrap().clear();
+        assert!(check_document(&d.source, &dir, &no_cancel()).unwrap().is_none());
+        assert!(asked(&d).is_empty(), "must not hit CDN for a mismatched base client");
+
+        // Same when version comes only from KRSDK.bin (Steam/no version.json).
+        fs::remove_file(tmp.path("g/version.json")).unwrap();
+        tmp.write(&format!("g/{KRSDK_BIN}"), b"KR_ProjectId=G143\nKR_GameVersion=4.7.0\n");
+        assert!(check_document(&d.source, &dir, &no_cancel()).unwrap().is_none());
+        assert!(asked(&d).is_empty(), "must not hit CDN when KR_GameVersion differs");
+
+        // Once the base version matches, check_document finds the missing file as usual.
+        tmp.write(&format!("g/{KRSDK_BIN}"), format!("KR_ProjectId=G143\nKR_GameVersion={}\n", d.source.version).as_bytes());
+        let pending = check_document(&d.source, &dir, &no_cancel()).unwrap().expect("matching base detects stale doc");
+        assert_eq!(pending.files, 1);
     }
 
     #[test]
