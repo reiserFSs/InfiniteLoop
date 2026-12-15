@@ -435,6 +435,7 @@ enum WorkResult {
         build: Option<LocalBuild>,
         package: Option<PatchPackage>,
         patch: Option<PatchState>,
+        installed_version: Option<String>,
         fps_migration: Result<Option<i32>>,
         update: Result<Option<bool>>,
         automatic: bool,
@@ -665,6 +666,7 @@ pub struct Controller {
     game_watch_stop: Option<Arc<(Mutex<bool>, Condvar)>>,
     log: VecDeque<(String, Text)>,
     files: Files,
+    installed_version: Option<String>,
     patch_sync: Option<PatchSync>,
     screen: Screen,
     dialog: Option<Dialog>,
@@ -771,6 +773,7 @@ impl Controller {
             game_watch_stop: None,
             log: VecDeque::new(),
             files: Files::new(region),
+            installed_version: None,
             patch_sync: None,
             screen: Screen::Home,
             dialog: None,
@@ -990,7 +993,7 @@ impl Controller {
                 return;
             }
         }
-        if self.settings.selected_game.is_none() {
+        if self.settings.selected_game.is_none() || matches!(self.patch, Some(PatchState::Unsupported(_))) {
             self.open_files();
         } else if matches!(self.update_check, UpdateCheck::Available) || self.ready_install().is_none() {
             self.request_setup();
@@ -1589,10 +1592,11 @@ impl Controller {
                 }
                 automatic_prepare = std::mem::take(&mut self.pending_auto_prepare);
             }
-            Ok(WorkResult::Refresh { build, package, patch, fps_migration, update, automatic }) => {
+            Ok(WorkResult::Refresh { build, package, patch, installed_version, fps_migration, update, automatic }) => {
                 self.startup_refresh_pending = false;
                 self.build = build;
                 self.package = package;
+                self.installed_version = installed_version;
                 if let Some(PatchState::Unsupported(reason) | PatchState::RepairRequired(reason)) = &patch {
                     let _ = local::launcher_log(&format!("Game patch unavailable: {reason}"));
                     notes.push(Text::PatchUnavailable);
@@ -1647,6 +1651,12 @@ impl Controller {
                 self.build = Some(build);
                 self.package = Some(package);
                 self.patch = Some(patch);
+                self.installed_version = self
+                    .settings
+                    .selected_game
+                    .as_deref()
+                    .and_then(|g| download::detect(g).ok())
+                    .and_then(|d| d.version);
                 self.update_check = UpdateCheck::Unchecked;
                 notes.push(Text::SetupDone);
             }
@@ -1690,6 +1700,9 @@ impl Controller {
                 };
                 let (problem, text) = match e.downcast_ref::<PlayBlock>() {
                     Some(block) => (Problem::Blocked(*block), text),
+                    None if matches!(busy, Some(Busy::Setup)) && format!("{e:#}").contains("is not the supported ") => {
+                        (Problem::Blocked(PlayBlock::UnsupportedClient), text)
+                    }
                     None => (problem, text),
                 };
                 self.log(text);
@@ -1795,6 +1808,8 @@ impl Controller {
             prerequisite
         } else if !selected {
             Primary::SelectGame
+        } else if matches!(self.patch, Some(PatchState::Unsupported(_))) {
+            Primary::Update
         } else if matches!(self.update_check, UpdateCheck::Available) {
             Primary::Update
         } else if !can_launch {
@@ -1842,8 +1857,9 @@ impl Controller {
             (None, Some((_, fraction))) => *fraction,
             (None, None) => self.files.working().then(|| self.files.fraction_value()).flatten(),
         };
+        let display_version = self.installed_version.as_deref().unwrap_or(&version).to_owned();
         let home = Home {
-            game: selected.then(|| (self.files.region, version.clone())),
+            game: selected.then(|| (self.files.region, display_version)),
             chip,
             patch,
             server,
@@ -1931,6 +1947,11 @@ fn run_refresh(config: DistributorConfig, game: Option<PathBuf>, check_remote: b
         }
         _ => None,
     };
+    let installed_version = game
+        .as_deref()
+        .filter(|g| crate::steam::valid_game_directory(g))
+        .and_then(|g| download::detect(g).ok())
+        .and_then(|d| d.version);
     // One-time cutover: FPS used to be a bundle patch; a leftover hook is removed (and logged on completion).
     let fps_migration = match &game {
         Some(game) if crate::steam::valid_game_directory(game) => fps::remove_legacy_hook(game),
@@ -1941,7 +1962,7 @@ fn run_refresh(config: DistributorConfig, game: Option<PathBuf>, check_remote: b
     } else {
         Ok(None)
     };
-    Ok(WorkResult::Refresh { build, package, patch, fps_migration, update, automatic })
+    Ok(WorkResult::Refresh { build, package, patch, installed_version, fps_migration, update, automatic })
 }
 
 impl Busy {
@@ -2185,5 +2206,49 @@ mod tests {
         let v = bundled_client_version().expect("bundled supported-client.json has applicationVersion");
         assert!(!v.is_empty());
         assert_eq!(bundled_client_version(), Some(v));
+    }
+
+    #[test]
+    fn unsupported_patch_shows_installed_version_and_opens_game_files() {
+        let (tx, rx) = mpsc::channel();
+        let mut c = Controller {
+            config: DistributorConfig { repository_url: String::new(), branch: String::new() },
+            settings: Settings { selected_game: Some(PathBuf::from("/tmp/fake-pgr")), ..Settings::default() },
+            selected_game_canonical: None,
+            build: None,
+            package: None,
+            patch: Some(PatchState::Unsupported("PGR.exe is not the supported 7.0.0 client".into())),
+            service: ServiceState::Stopped,
+            update_check: UpdateCheck::Available,
+            official_build: None,
+            busy: None,
+            generation: 0,
+            startup_launcher_pending: false,
+            startup_refresh_pending: false,
+            pending_auto_prepare: false,
+            tx: EventTx::new(tx),
+            rx,
+            bgm: BgmState::Muted,
+            music_path: PathBuf::new(),
+            game_running: false,
+            game_watch_stop: None,
+            log: Default::default(),
+            files: Files::new(Region::En),
+            installed_version: Some("4.9.1".into()),
+            patch_sync: None,
+            screen: Screen::Home,
+            dialog: None,
+            mods: Vec::new(),
+            mods_status: None,
+            quit: false,
+            #[cfg(target_os = "macos")]
+            mac: mac::Mac::ready_for_test(),
+        };
+        let view = c.view();
+        assert_eq!(view.home.game, Some((Region::En, "4.9.1".to_owned())));
+        assert_eq!(view.home.primary, Primary::Update);
+        assert_eq!(view.home.hint, Text::HintPatchUnsupported);
+        c.primary();
+        assert_eq!(c.screen, Screen::Files);
     }
 }

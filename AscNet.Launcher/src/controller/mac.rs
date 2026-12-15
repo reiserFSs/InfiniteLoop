@@ -59,6 +59,21 @@ impl Mac {
         };
         Mac { runtime, step: None, offered_folder: false, found: Vec::new() }
     }
+
+    #[cfg(test)]
+    pub fn ready_for_test() -> Self {
+        let crossover = crossover::Installed {
+            app: PathBuf::from("/Applications/CrossOver.app"),
+            root: PathBuf::from("/Applications/CrossOver.app/Contents/SharedSupport/CrossOver"),
+            version: "26.0.0".into(),
+        };
+        Mac {
+            runtime: MacRuntime::Ready { crossover, bottle: bottle::Status::Ready },
+            step: None,
+            offered_folder: false,
+            found: Vec::new(),
+        }
+    }
 }
 
 impl Controller {

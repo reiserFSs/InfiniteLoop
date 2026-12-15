@@ -786,6 +786,7 @@ mod tests {
             game_watch_stop: None,
             log: Default::default(),
             files: Files::new(Region::En),
+            installed_version: None,
             patch_sync: None,
             screen: Screen::Files,
             dialog: None,
