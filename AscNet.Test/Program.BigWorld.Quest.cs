@@ -228,7 +228,7 @@ namespace AscNet.Test
             AssertEqual(true, Q().ActiveQuests[2007].DynamicData!.FinishedObjectiveIds.Contains(20070101), "message record completed objective");
             Packet.Push xrpc = pushes.First(p => p.Name == "XRpcCommon");
             object[] envelope = MessagePackSerializer.Deserialize<object[]>(xrpc.Content);
-            AssertEqual(("RpcQuestObjectiveUpdate", "2007,20070101,4", 0), (envelope[0] as string, string.Join(",", MessagePackSerializer.Deserialize<object[]>((byte[])envelope[1])), Convert.ToInt32(envelope[4])), "xrpc objective push");
+            AssertEqual(("RpcQuestObjectiveUpdate", "2007,20070101,4", 0), (envelope[0] as string, string.Join(",", MessagePackSerializer.Deserialize<object[]>((byte[])envelope[1])), Convert.ToInt32(envelope[3])), "xrpc objective push");
             AssertEqual(false, (bool)Call("TryHandleXRpc", harness.Session, "RpcUnrelated", Array.Empty<byte>(), 5001)!, "xrpc unrelated");
             // Step 200702/200703 are branches gated on quest var "2007" (PreLevelConditionGroup CompareVar).
             AssertEqual(false, Q().ActiveQuests[2007].DynamicData!.Steps.ContainsKey(200702), "branch gated on var");
@@ -581,7 +581,7 @@ namespace AscNet.Test
                         if (push.Name == "XRpcCommon")
                         {
                             object[] envelope = MessagePackSerializer.Deserialize<object[]>(push.Content);
-                            rpcs.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[2]), Convert.ToInt32(envelope[4])));
+                            rpcs.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[4]), Convert.ToInt32(envelope[3])));
                         }
                     }
             }
@@ -599,7 +599,7 @@ namespace AscNet.Test
                     if (push.Name == "XRpcCommon")
                     {
                         object[] envelope = MessagePackSerializer.Deserialize<object[]>(push.Content);
-                        rpcs.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[2]), Convert.ToInt32(envelope[4])));
+                        rpcs.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[4]), Convert.ToInt32(envelope[3])));
                     }
                 }
                 Drain();
@@ -607,7 +607,7 @@ namespace AscNet.Test
             // Client XRpc; the response is followed by the server tick (queued action lists).
             void X(string rpc, byte[] args)
             {
-                Send("XRpcCommon", new object[] { rpc, args, 15, 1, 4001 });
+                Send("XRpcCommon", new object[] { rpc, args, 1, 4001, 15 });
                 Rt("Tick", harness.Session);
                 Drain();
             }
@@ -697,11 +697,11 @@ namespace AscNet.Test
             rpcs.Clear();
 
             // ---- RpcPlayerEnterLevelComplete replays the active nav point (retail B991 fields) ----
-            Send("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", Args(), 15, 1, 4001 });
+            Send("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", Args(), 1, 4001, 15 });
             Drain();
             var nav = rpcs.Single(r => r.Name == "RpcAddQuestNavPointForLevelSceneObject");
-            AssertEqual("31,4001,2002,6,0/2/0,False,False,2002034,False,0,101,,False,100066",
-                string.Join(",", nav.Args.Select(a => a switch { null => "", string text => text, IEnumerable<object?> l => string.Join("/", l.Select(Convert.ToSingle)), float f when f == 0 => "0", _ => a.ToString() })), "nav point fields");
+            AssertEqual("31,4001,2002,6,0/2/0,False,False,2002034,False,0,101,,False,,0,False,6,100066",
+                string.Join(",", nav.Args.Select(a => a switch { null => "", string text => text, IEnumerable<object?> l => string.Join("/", l.Select(Convert.ToSingle)), float f when f == 0 => "0", _ => a.ToString() })), "7.0 nav point fields (18 keys)");
             AssertEqual((1, 0), (nav.Target, nav.Level), "nav envelope target/level");
             rpcs.Clear();
 
@@ -767,7 +767,7 @@ namespace AscNet.Test
             int terminal = TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.message.BigWorldMessageTable>().Single(row => row.Id == 200202).FirstStepId;
             while (msgSteps[terminal].NextStep.Any(id => id > 0))
                 terminal = msgSteps[terminal].NextStep.First(id => id > 0);
-            Send("XRpcCommon", new object[] { "RpcShortMessageReadComplete", Args(200202), 15, 1, 4001 });
+            Send("XRpcCommon", new object[] { "RpcShortMessageReadComplete", Args(200202), 1, 4001, 15 });
             Expect("J read complete is a bare ack");
             Send("BigWorldMessageReadRecordRequest", new BigWorldMessageReadRecordRequest { MessageId = 200202, StepId = terminal });
             Rt("Tick", harness.Session);

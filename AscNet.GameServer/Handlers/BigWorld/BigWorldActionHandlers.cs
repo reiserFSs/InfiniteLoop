@@ -16,6 +16,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             RegisterCore(table);
             RegisterTeamInstance(table);
             RegisterWorldState(table);
+            RegisterV70(table);
             return table;
         }
 
@@ -68,6 +69,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 BoolVar => e.Params.Value<bool?>("BoolValue") ?? throw new InvalidDataException("SetVar Bool without BoolValue."),
                 _ => throw new InvalidDataException($"SetVar VarType {varType} is not supported (Vector vars are not editable in configs)."),
             };
+            if (e.Context is BtActionContextBase)
+            {
+                if (varType == IntVar)
+                    BigWorldBtRuntime.SetIntVar(e.Session, e.Params.Value<string>("Key")!, (int)value);
+                return;
+            }
             BigWorldQuestRuntime.SetVar(e.Session, RequireQuest(e).QuestId, varType, e.Params.Value<string>("Key")!, value);
         }
 

@@ -142,12 +142,12 @@ namespace AscNet.Test
             // A switched level has no LoadComplete: RpcPlayerEnterLevelComplete releases the level-start pushes for the new
             // level (live: without them the client hung loading the immersion projector level 4026). Only once.
             byte[] noArgs = MessagePackSerializer.Serialize(new object[] { 1 });
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", noArgs, (byte)15, (byte)1, 0 }).Code, "switch enter complete");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", noArgs, (byte)1, 0, (byte)15 }).Code, "switch enter complete");
             List<(string Rpc, long Level)> starts = client.Pushes.Where(p => p.Name == "XRpcCommon")
-                .Select(p => MessagePackSerializer.Deserialize<object?[]>(p.Content)).Select(e => ((string)e[0]!, BwInt(e[4])))
+                .Select(p => MessagePackSerializer.Deserialize<object?[]>(p.Content)).Select(e => ((string)e[0]!, BwInt(e[3])))
                 .Where(r => r.Item1 is "RpcBeginCheckRLObjectCompleted" or "RpcSetCombatState" or "RpcBeginUpdateLevel").ToList();
             AssertEqual("RpcBeginCheckRLObjectCompleted:4008,RpcSetCombatState:4008,RpcBeginUpdateLevel:4008", string.Join(",", starts.Select(s => $"{s.Rpc}:{s.Level}")), "level-start pushes after switch");
-            client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", noArgs, (byte)15, (byte)1, 0 });
+            client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", noArgs, (byte)1, 0, (byte)15 });
             AssertEqual(false, client.Pushes.Any(p => p.Name == "XRpcCommon" && (string)MessagePackSerializer.Deserialize<object?[]>(p.Content)[0]! == "RpcBeginUpdateLevel"), "level-start pushes sent once");
             Drain();
 

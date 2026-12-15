@@ -1,0 +1,90 @@
+Id	Name	UltraShout	Desc	Condition	SignalBallCosts[1]	SignalBallCosts[2]	SignalBallCosts[3]	SignalBallCosts[4]	Times	Probability	Emoji	EmojiTime
+1	Emergency Cooling		During the first half of the race, gains a moderate speed boost upon collecting a Red Orb.	5					0	1000		0
+2	Hyperspace Lag	Your speed is under my control!	Significantly slows down opponents.	0	1	3			0	1000		0
+3	Lulu Chef		When gaining a Signal Orb, there is a chance to invite one random opponent ahead to a "meal" to slow them down.	6					0	500		0
+4	Froggie's Protection	Froggie, lead me through the mist and the abyss!	Gains Froggie's protection, granting acceleration and immunity to debuffs.	0	1	2			0	1000		0
+5	Emergency Rescue		When affected by debuffs, there's a chance to gain 1 random Signal Orb	7					0	400		0
+6	Training Plan	Liv, activate acceleration mode!	Analyzes the track conditions and adapts driving style to gain long-lasting acceleration.	0	1		2		0	1000		0
+7	Light-Dark Cycle		Starts in Dark Form and switches to Light Form in the second half of the race.	9					0	1000		0
+8	Final Prayer	Hearken now... to the dirge of the engine!	While in Dark Form, slows all opposing characters when triggered; while in Light Form, gains a speed boost instead.	0	1			2	0	1000		0
+9	Nanami Percent		High chance to gain 1 additional Signal Orb when gaining a Signal Orb.	6					0	700		0
+10	Let's Roll!	Nanami charge! Let's roll!	Gains a large speed boost, with a high chance to extend its duration.	0	1		2		0	1000		0
+11	Battle! Awesome!		When affected by a debuff, there's a chance to be immune to it.	76					0	500		0
+12	Master Heartflow	I'll cut my own path with speed!	Enters Master Mode until the end of the race, gaining increased speed and improved nitro gain from drifting.	0	1			2	1	1000		0
+13	Infrastructure Engineering		Modifies the current track to gain an extra speed boost during the first half of the race.	1					0	1000		0
+14	Center Stage	Spotlight, right here!	Gains a large speed boost. All teammates gain a small speed boost.	0	1	1	1		0	1000		0
+15	The Forsaken		Immune to all effects.	17					0	1000		0
+16	Fearless	I no longer fear disruptions!	Loses The Forsaken's effect and gains permanent speed and acceleration boosts. Can only occur once per game.	0	1	3			1	1000		0
+17	Thunder Charge		Immediately gains 3 random Signal Orbs at the start of the race.	1					1	1000		0
+18	Roar	I will break all limits of speed!	Gains a large speed boost.	0	1	2			0	1000		0
+19	Big Spender		When gaining Signal Orbs in the first half of the race, there is a chance to gain 1 additional random Signal Orb.	18					0	750		0
+20	Color Mixing	This is my draft for "Acceleration."	Gains a small speed boost.	0	2				0	1000		0
+21	Better Safe Than Sorry		Immune to debuffs in the first half of the race.	19					0	1000		0
+22	Change of Plans!	Time for the backup plan.	Removes all debuffs from all allied characters while gaining a large speed boost.	0	1		2		0	1000		0
+23	It's Mine!		During the first half of the race, upon entering a curve, steals one random Signal Orb from a random opponent ahead.	21					0	1000		0
+24	Evernight Flame	The flames shall reveal the empty finish line I leave behind!	Casts Evernight Flame, reducing the speed and acceleration of all opponents.	0	1	2			0	1000		0
+25	Punini Descends		In the second half of the race, the number of Signal Orbs gained each time is doubled.	22					0	1000		0
+26	Ascension Calculation	This is the power of the Ascension-Network!	Slows all higher-ranked opponents.	0	1	2			0	1000		0
+27	My Turn		Upon entering a curve, there's a chance to gain one random Signal Orb and activate its effect.	20					0	750		0
+28	I'm Here To Help!	Can you keep up with my speed?	Grants a speed boost and debuff immunity to both Rosetta and one random teammate ranked below her.	0	1		1	1	0	1000		0
+29	Enthronement		Triggers when dropping in ranks in the second half of the race, granting an instant large speed boost. Can trigger once per race.	24					1	1000		0
+30	Will of Kowloong	Face the combined will... of Kowloong!	All allies gain a small speed boost, while gaining an additional large speed boost.	0	1	1	1		0	1000		0
+31	Nap		In the second half of the race, may randomly fall asleep, gaining a random Signal Orb but slowing down briefly.	45					0	300		0
+32	Morning Grumpiness	Do not disturb my dreams!	Locks onto 6 random opponents ahead and launches an attack.	0	1			2	0	1000	Assets/Product/Texture/Image/UiPokerGuessing2/UiPokerGuessingEmote03.png	1500
+33	Recitativo		During the first half of the race, gains and activates one random Signal Orb upon entering a straight section.	47					0	1000		0
+34	Concerto	Come, let us perform this piece together.	Gains a speed boost and has a chance to slow down 3 random opponents ahead.	0	1	1		1	0	1000		0
+35	Alpha Wolf		Gains a brief large speed boost at the start of the race.	1					0	1000		0
+36	Pursuer	Scents of my prey!	Marks 3 random opponents ahead and steals their speed for a duration.	0	1	2			0	1000		0
+37	Echoes		Upon gaining a speed boost, there is a chance to extend the duration of all her current speed boosts.	48					0	500		0
+38	Encore	The melody refuses to fade. Shall we continue?	Gain a medium speed boost and has a chance to recover 1-2 Signal Orbs.	0	1			2	0	1000		0
+39	Positive Feedback		When affected by a debuff, gains a speed boost.	49					0	1000		0
+40	Cecily!	Cecily! Help me!	Cecily gives a helping push from the sideline, granting a large speed boost.	0	1		2		0	1000		0
+41	Chill		Slightly decelerates during the first half of the race. In the second half, has a chance to gain a medium speed boost at any time.	45					0	300		0
+42	Siren Song	Sink to the bottom of this sea.	Slows down a random number of opponents.	0	1		1	1	0	1000		0
+43	Wish-Mael		When entering the second half of the race, grants Ishmael and the lowest-ranked racer on her team a brief large speed boost.	2					0	1000		0
+44	Chaotic Dimension	Would you like to see something beyond the dimensions?	Summons a strike from a higher dimension, attacking a random number of opponents.	0	1	1	1		0	1000	Assets/Product/Texture/Image/UiPokerGuessing2/UiPokerGuessingEmote03.png	1500
+45	Winner Takes All		After using a Signature Move, becomes immune to debuffs for a short duration.	52					0	1000		0
+46	Loaded Die	Guess your card.	All allied characters, including Lilith, gain one random Signal Orb and immediately trigger its effect (will not trigger skill effects).	0	1	1		1	0	1000		0
+47	Potential Charge		Starts at a lower speed but gradually increases maximum speed throughout the race.	1					0	1000		0
+48	True Dragon Stance	Speed keeps me alive!	Enters Dragoon Mode. Can only trigger once per race. Afterward, gains a short-duration shield every set distance traveled.	0	1	2			1	1000		0
+49	Follow My Lead		When overtaken in the first half of the race, gains 1 Signal Orb. When overtaken in the second half of the race, gains a small speed boost.	80					0	1000		0
+50	Predetermined Ending	This is as far as you go.	Slows opposing racers ahead and grants Nirvatia and teammates behind a moderate speed boost.	0	2			2	0	1000		0
+51	Friendly Greeting		When affected by a debuff, gains 1 Signal Orb.	49					0	600		0
+52	Skilled Negotiator	At your service.	Moderately slows one opposing racer ahead of Helentine and one behind, while giving her a moderate speed boost.	0	1		2		0	1000		0
+53	After-School Tutoring		Each Signal Orb gained has a chance to grant a random teammate 1 random Signal Orb.	6					0	400		0
+54	Full Team Supply	Stay with me! Don't fall behind!	Gives every racer team 2 random Signal Orbs. Adelyde and 1 random teammate gain a speed boost and become immune to debuffs.	0	3				0	1000		0
+55	Carefree		Throughout the race, there's a chance to gain a small speed boost or suffer a small slowdown.	85					0	300		0
+56	Mystery Box Party	Come Play!	Grants Leia and 2 other random characters one of the following: a large speed boost, a small speed boost, or a moderate slowdown.	0	2				0	1000		0
+57	Doom Ward		Has a chance to protect one teammate ahead and one behind throughout the race, making them immune to debuffs.	85					0	700		0
+58	Defiant Echoes	I'm just a little behind. I'll catch up soon.	Moderately reduces Chaos' speed and grants all teammates temporary immunity to debuffs. When the immunity ends, Chaos gains a large speed boost.	0	4				0	1000		0
+59	The Chosen Bear		Each ball received has a moderate chance to grant 1 extra ball and a moderate chance to grant a small speed boost.	6					0	500		0
+60	Cheat Mode	This one's in the bag!	Gains a large speed boost once per race. If outside the top 3, gains a mega speed boost instead.	0	1	3			1	1000		0
+1000	Opening Mark		Starts with Mark Buff	1					1	1000		0
+1001	Half Court Mark		Remove Mark Buff after the midpoint	2					1	1000		0
+1002	Bianca Dark Signature			11					0	1000		0
+1003	Bianca Light Signature			12					0	1000		0
+1004	Nanami Signature extension and acceleration			13					0	1000		0
+1005	Karenina Past Halfway Remove Passive			2					1	1000		0
+1006	Forsaken Actual Effect			1					0	1000		0
+1007	Chrome Passive Effect			1					0	1000		0
+1008	Remove Chrome Passive			2					1	1000		0
+1009	Lamia Passive Acceleration			78					0	1000		0
+1010	Lamia Passive Deceleration			1					0	1000		0
+1011	Veronica Passive Actual Effect			73					0	1000		0
+1012	Veronica Signature Move Shield			75					0	1000		0
+1013	Gains a small speed boost when overtaken in the second half.			24					0	1000		0
+1015	Teddy gains a small speed boost upon receiving a ball.			6					0	500		0
+1016	Teddy Signature Mega Boost			90					0	1000		0
+1017	Teddy Signature Major Boost			91					0	1000		0
+2000	Shark-speare Skill		During the first half of the race, there is a chance to gain a small speed boost upon collecting a Red Orb.	5					0	1000		0
+2001	Shark-speare Signature	Shark-speare, begin testing!	Significantly slows down all other characters.	0	1	3			0	1000		0
+2002	Pointy Skill		When affected by a debuff, there's a chance to be immune to it.	76					0	500		0
+2003	Pointy Signature	Pointy, begin testing!	Gain increased speed and improved nitro gain from drifting until the end of the race.	0	1			2	1	1000		0
+2004	Pokey Skill		When gaining Signal Orbs in the first half of the race, there is a chance to gain 1 additional random Signal Orb.	18					0	1000		0
+2005	Pokey Signature	Pokey, begin testing!	Gain a small speed boost.	0	2				0	1000		0
+2006	Rose Skill		Immune to all effects.	17					0	1000		0
+2007	Rose Signature	Rose, begin testing!	Lose the skill effects and gain permanent speed and acceleration boosts. Can only occur once per game.	0	1	3			1	1000		0
+2008	Spray Skill		Triggers when dropping in ranks in the second half of the race, granting an instant large speed boost. Can trigger once per race.	24					1	1000		0
+2009	Spray Signature	Spray, begin testing!	All characters gain a small speed boost, while you gain an additional large speed boost.	0	1	1	1		0	1000		0
+2010	Repair Skill		After using a Signature Move, becomes immune to debuffs for a short duration.	52					0	1000		0
+2011	Repair Signature	Repair, begin testing!	All characters, including Lilith, gain one random Signal Orb and immediately trigger its effect (will not trigger skill effects).	0	1	1		1	0	1000		0

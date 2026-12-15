@@ -377,11 +377,17 @@ namespace AscNet.GameServer.Commands
 
         void SaveAndPush(List<CharacterData> characters, List<EquipData> equips, List<int> gatherIds, bool playerChanged)
         {
+            List<HeadPortraitList> grantedHeads = [];
+            bool evolutionHeadsChanged = EvolutionHeadPortraitModule.ReconcileOwnedCharacters(session, grantedHeads);
             session.character.SaveChecked();
-            if (playerChanged)
+            if (playerChanged || evolutionHeadsChanged)
                 session.player.SaveChecked();
             foreach (int id in gatherIds)
                 session.SendPush(new NotifyGatherReward { Id = id });
+            if (grantedHeads.Count > 0)
+                session.SendPush(new NotifyHeadPortraitInfos { Heads = grantedHeads });
+            if (evolutionHeadsChanged)
+                session.SendPush(EvolutionHeadPortraitModule.BuildNotify(session.player));
             if (equips.Count > 0)
                 session.SendPush(new NotifyEquipDataList { EquipDataList = equips.DistinctBy(equip => equip.Id).ToList() });
             session.SendPush(new NotifyCharacterDataList { CharacterDataList = characters });

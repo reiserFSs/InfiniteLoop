@@ -176,7 +176,13 @@ internal static partial class Program
             }
             var claimed = ClaimPlan(out var update);
             AssertEqual(0, claimed.Code, "Naturally completed first plan claim");
-            AssertEqual(Expected(plan.RewardId), Signature(claimed.RewardList), "Natural plan authoritative reward");
+            List<int> expectedPlanRewardIds = [plan.RewardId];
+            if (plan.AdditionRewardIds is > 0)
+                expectedPlanRewardIds.Add(plan.AdditionRewardIds.Value);
+            string expectedPlanSignature = Signature(expectedPlanRewardIds.SelectMany(rid =>
+                goods.Where(row => rewards[rid].SubIds.Contains(row.Id))
+                    .Select(row => new RewardGoods { TemplateId = row.TemplateId, Count = row.Count })));
+            AssertEqual(expectedPlanSignature, Signature(claimed.RewardList), "Natural plan authoritative reward");
             AssertEqual(true, update?.GetRewardPlanIds.Contains(plan.Id) == true, "Plan receipt arrives before response");
             harness.Session.player = player = BsonSerializer.Deserialize<Player>(savedPlayers.LastReplacement!.ToBson());
             AssertEqual(true, player.WheelchairManualClaimedPlanIds[activity.Id].Contains(plan.Id), "Natural plan receipt persists");
@@ -316,7 +322,11 @@ internal static partial class Program
             bool arena = taskId == 8021;
             var task = tasks[taskId];
             var condition = conditions[task.Condition];
-            uint matchingId = (uint)condition.Params[arena ? 1 : 4];
+            bool charSpecific = condition.Type is 15210 or 25007;
+            uint matchingId = charSpecific
+                ? (uint)condition.Params[arena ? 1 : 4]
+                : (uint)TableReaderV2.Parse<CharacterTable>()
+                    .First(row => row.Type == 1 && row.EquipId > 0 && Character.IsOwnableCharacter((uint)row.Id)).Id;
             uint otherId = (uint)TableReaderV2.Parse<CharacterTable>()
                 .First(row => row.Type == 1 && row.Id != matchingId && row.EquipId > 0 && Character.IsOwnableCharacter((uint)row.Id)).Id;
             long uid = 50_200 + taskId;
@@ -340,6 +350,7 @@ internal static partial class Program
             int Progress() => player.MissionProgress.ConditionCounters.GetValueOrDefault(task.Condition);
             int areaId = 0;
             int stageId;
+            List<int> bossStageIds = [];
             if (arena)
             {
                 AssertEqual(0, Request<JoinActivityResponse>("JoinActivityRequest", new Dictionary<string, object>()).Code,
@@ -354,9 +365,12 @@ internal static partial class Program
             {
                 InvokePrivateStaticWithArgs<object?>(RequiredAscNetGameServerType("AscNet.GameServer.Handlers.BossModule"),
                     "PrepareLogin", [harness.Session]);
-                int sectionId = player.SimulatedBattlefield.BossList.First();
-                stageId = TableReaderV2.Parse<BossSingleSectionTable>()
-                    .Single(row => row.SectionId == sectionId && row.AfreshId == 1).StageId[0];
+                List<BossSingleSectionTable> bossSections = TableReaderV2.Parse<BossSingleSectionTable>();
+                foreach (int bossSectionId in player.SimulatedBattlefield.BossList)
+                {
+                    bossStageIds.Add(bossSections.Single(row => row.SectionId == bossSectionId && row.AfreshId == 1).StageId[0]);
+                }
+                stageId = bossStageIds[0];
             }
             BossSingleSaveScoreResponse Save() => Request<BossSingleSaveScoreResponse>(nameof(BossSingleSaveScoreRequest),
                 new BossSingleSaveScoreRequest { StageId = stageId });
@@ -402,19 +416,28 @@ internal static partial class Program
             {
                 Fight(matchingId, false);
                 AssertEqual(0, Save().Code, "Pain Cage death score is legitimately saveable");
-                AssertEqual(0, Progress(), "Saved losing score cannot count winning character participation");
+                AssertEqual(charSpecific ? 0 : 1, Progress(),
+                    charSpecific
+                        ? "Saved losing score cannot count winning character participation"
+                        : "7.0 task 8027 (Type 25005) counts saved Pain Cage participation");
             }
-            Fight(otherId, true);
-            if (!arena) AssertEqual(0, Save().Code, "Other-character Pain Cage score commits normally");
-            AssertEqual(0, Progress(), "Owning target character without deploying it cannot complete participation");
-            AssertEqual(true, Request<FinishTaskResponse>(nameof(FinishTaskRequest), new FinishTaskRequest { TaskId = taskId }).Code != 0,
-                "Nonmatching clears cannot authorize manual reward");
-            for (int count = 1; count <= task.Result; count++)
+            if (charSpecific)
             {
-                FightSettleRequest settle = Fight(matchingId, true);
+                Fight(otherId, true);
+                if (!arena) AssertEqual(0, Save().Code, "Other-character Pain Cage score commits normally");
+                AssertEqual(0, Progress(), "Owning target character without deploying it cannot complete participation");
+                AssertEqual(true, Request<FinishTaskResponse>(nameof(FinishTaskRequest), new FinishTaskRequest { TaskId = taskId }).Code != 0,
+                    "Nonmatching clears cannot authorize manual reward");
+            }
+            for (int count = Progress() + 1; count <= task.Result; count++)
+            {
+                if (!arena && !charSpecific && count - 1 < bossStageIds.Count)
+                    stageId = bossStageIds[count - 1];
+                FightSettleRequest settle = Fight(count == 1 && !charSpecific ? otherId : matchingId, true);
                 if (!arena)
                 {
-                    AssertEqual(count - 1, Progress(), "Uncommitted Pain Cage score cannot count participation");
+                    if (charSpecific)
+                        AssertEqual(count - 1, Progress(), "Uncommitted Pain Cage score cannot count participation");
                     AssertEqual(0, Save().Code, "Matching-character Pain Cage commit succeeds");
                     AssertEqual(true, Save().Code != 0, "Repeated Pain Cage save has no pending result");
                 }
@@ -422,6 +445,9 @@ internal static partial class Program
                 {
                     _ = Request<FightSettleResponse>(nameof(FightSettleRequest), settle);
                 }
+                if (count < task.Result)
+                    AssertEqual(true, Request<FinishTaskResponse>(nameof(FinishTaskRequest), new FinishTaskRequest { TaskId = taskId }).Code != 0,
+                        "Incomplete participation cannot authorize manual reward");
                 AssertEqual(count, Progress(), "Only accepted matching participation increments once despite retry");
             }
             harness.Session.player = player = BsonSerializer.Deserialize<Player>(saved.LastReplacement!.ToBson());
@@ -577,7 +603,10 @@ internal static partial class Program
         var task = TableReaderV2.Parse<CurrentTaskTable>().Single(row => row.Id == 8031);
         var condition = TableReaderV2.Parse<ConditionTable>().Single(row => row.Id == task.Condition);
         int threshold = condition.Params[4];
-        var template = TableReaderV2.Parse<CharacterTable>().Single(row => row.Id == condition.Params[0]);
+        var characters = TableReaderV2.Parse<CharacterTable>();
+        var template = condition.Type == 13101
+            ? characters.Single(row => row.Id == condition.Params[0])
+            : characters.First(row => Character.IsOwnableCharacter((uint)row.Id) && row.Type == 1);
         Player player = CreateDrawCompatibilityPlayer(uid);
         player.MissionProgress = new();
         Character roster = CreateDrawCompatibilityCharacter(uid);
@@ -678,7 +707,7 @@ internal static partial class Program
         int EvaluatePrefix(List<int> parameters) => InvokePrivateStaticWithArgs<int>(
             RequiredAscNetGameServerType("AscNet.GameServer.Handlers.TaskModule"), "EvaluateCurrentCondition",
             [harness.Session, new CurrentConditionTable { Id = 987_631, Type = condition.Type ?? throw new InvalidDataException("Missing character condition type."), Params = parameters }, null]);
-        List<int> prefix = [(int)member.Id, member.Quality, member.Level, member.Grade, threshold];
+        List<int> prefix = [condition.Type == 13101 ? (int)member.Id : 1, member.Quality, member.Level, member.Grade, threshold];
         AssertEqual(1, EvaluatePrefix(prefix), "Generic five-field predicate accepts exact known thresholds");
         AssertEqual(1, EvaluatePrefix([.. prefix, 1]), "Sixth field does not reject an otherwise matching known prefix");
         AssertEqual(1, EvaluatePrefix([.. prefix, 77, 88]), "Opaque trailing fields acquire no invented meaning");
@@ -692,8 +721,8 @@ internal static partial class Program
             && row.Type == template.Type && Character.IsOwnableCharacter((uint)row.Id)).Id).Character;
         other.Ability = int.MaxValue;
         roster.Characters.Remove(member);
-        AssertEqual(1, Task().State, "Wrong owned character cannot satisfy target-specific power");
-        AssertEqual(true, Claim().Code != 0, "Wrong character cannot claim8031");
+        AssertEqual(1, Task().State, "Unqualified owned character cannot satisfy power condition");
+        AssertEqual(true, Claim().Code != 0, "Unqualified character cannot claim8031");
         Load(threshold);
         var claim = Claim();
         AssertEqual(0, claim.Code, "8031 claims at exact computed6000");

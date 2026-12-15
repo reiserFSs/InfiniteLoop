@@ -10,6 +10,7 @@ using AscNet.Table.V2.share.character;
 using AscNet.Table.V2.share.equip;
 using AscNet.Table.V2.share.fashion;
 using AscNet.Table.V2.share.headportrait;
+using AscNet.Table.V2.share.photomode;
 using Newtonsoft.Json.Linq;
 
 namespace AscNet.GameServer.Handlers
@@ -378,6 +379,8 @@ namespace AscNet.GameServer.Handlers
                     && TableReaderV2.Parse<FashionColorTable>().Any(row => row.Id == candidate.TemplateId),
                 RewardType.HeadPortrait => candidate.Count == 1
                     && TableReaderV2.Parse<HeadPortraitTable>().Any(row => row.Id == candidate.TemplateId),
+                RewardType.MainUiSkin => candidate.Count == 1
+                    && TableReaderV2.Parse<MainUiSkinTable>().Any(row => row.Id == candidate.TemplateId),
                 RewardType.ChatEmoji => Character.GetChatEmojiConfig(candidate.TemplateId) is not null,
                 _ => false
             };

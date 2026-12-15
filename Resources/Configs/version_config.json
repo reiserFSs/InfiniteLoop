@@ -2900,5 +2900,1116 @@
         ]
       }
     }
+  },
+  "7.0.0": {
+    "DocumentVersion": "7.0.0",
+    "LaunchModuleVersion": "7.0.0",
+    "IndexMd5": "c5d4baac85a6e37b8109ea43dc045d31",
+    "IndexSha1": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb",
+    "LaunchIndexSha1": "992ad8fc4823ba80417fa3da905229adfe0c8369",
+    "Packages": {
+      "com.kurogame.punishing.grayraven.en": {
+        "DocumentVersion": "7.0.0",
+        "LaunchModuleVersion": "7.0.0",
+        "IndexMd5": "c5d4baac85a6e37b8109ea43dc045d31",
+        "IndexSha1": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb",
+        "LaunchIndexSha1": "992ad8fc4823ba80417fa3da905229adfe0c8369",
+        "ConfigRows": [
+          {
+            "Key": "ApplicationVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "DocumentVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "Debug",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "External",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "Channel",
+            "Type": "int",
+            "Value": "5"
+          },
+          {
+            "Key": "PayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult#{origin}/api/XPay/KuroPayResult#{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "PrimaryCdns",
+            "Type": "string",
+            "Value": "http://prod-encdn-ak.pgr-game.com/prod"
+          },
+          {
+            "Key": "SecondaryCdns",
+            "Type": "string",
+            "Value": "http://prod-encdn-aliyun.kurogame.net/prod"
+          },
+          {
+            "Key": "CdnInvalidTime",
+            "Type": "int",
+            "Value": "600"
+          },
+          {
+            "Key": "MtpEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "MemoryLimit",
+            "Type": "int",
+            "Value": "2048"
+          },
+          {
+            "Key": "CloseMsgEncrypt",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "ServerListStr",
+            "Type": "string",
+            "Value": "North America#{origin}/api/Login/Login|Europe#{origin}/api/Login/Login|Asia-Pacific#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "IndexMd5",
+            "Type": "string",
+            "Value": "c5d4baac85a6e37b8109ea43dc045d31"
+          },
+          {
+            "Key": "AndroidReturnEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AndroidPayCallbackList",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgAndroidPayResult#{origin}/api/XPay/HeroHgAndroidPayResult#{origin}/api/XPay/HeroHgAndroidPayResult"
+          },
+          {
+            "Key": "AndroidPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgAndroidPayResult"
+          },
+          {
+            "Key": "IosPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgIosPayResult"
+          },
+          {
+            "Key": "DEEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "DEFilter",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "IndexSha1",
+            "Type": "string",
+            "Value": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb"
+          },
+          {
+            "Key": "WatermarkEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "PicComposition",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "IosPayCallbackList",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgIosPayResult#{origin}/api/XPay/HeroHgIosPayResult#{origin}/api/XPay/HeroHgIosPayResult"
+          },
+          {
+            "Key": "LaunchModuleVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "LaunchIndexSha1",
+            "Type": "string",
+            "Value": "992ad8fc4823ba80417fa3da905229adfe0c8369"
+          },
+          {
+            "Key": "DeepLinkEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "AccountCancellationEnable",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "DownloadMethod",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "PcPayCallbackList",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult#{origin}/api/XPay/KuroPayResult#{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "ParallelDownload",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "ParallelQueueSize",
+            "Type": "string",
+            "Value": "3-7"
+          },
+          {
+            "Key": "WatermarkType",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "IsPCPayEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "ChannelServerListStr",
+            "Type": "string",
+            "Value": "default#Globle#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "IsHeXie",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "UsingXTableBehaviorNodeOptimize",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsUsingCDNAuth",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AuthSignName",
+            "Type": "string",
+            "Value": "sign"
+          },
+          {
+            "Key": "AuthTimeOut",
+            "Type": "int",
+            "Value": "1800"
+          },
+          {
+            "Key": "AuthIsVolKey",
+            "Type": "string",
+            "Value": "volcdn"
+          },
+          {
+            "Key": "UseNewDownloader",
+            "Type": "int",
+            "Value": "3"
+          },
+          {
+            "Key": "LeastVersionFile",
+            "Type": "string",
+            "Value": "1822881"
+          },
+          {
+            "Key": "LeastLaunchVersion",
+            "Type": "string",
+            "Value": "1822881"
+          },
+          {
+            "Key": "PatchedList",
+            "Type": "string",
+            "Value": "1760520,1746920,1739029"
+          }
+        ]
+      },
+      "com.kurogame.punishing.grayraven.tw": {
+        "DocumentVersion": "7.0.0",
+        "LaunchModuleVersion": "7.0.0",
+        "IndexSha1": "ed6b06028977ccb360b7a939ee68025e6e26f447",
+        "LaunchIndexSha1": "14714d1c3234350da25549cea2ed7b4e89a204d0",
+        "ConfigRows": [
+          {
+            "Key": "ApplicationVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "DocumentVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "Debug",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "External",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "Channel",
+            "Type": "int",
+            "Value": "5"
+          },
+          {
+            "Key": "IndexSha1",
+            "Type": "string",
+            "Value": "ed6b06028977ccb360b7a939ee68025e6e26f447"
+          },
+          {
+            "Key": "PayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "AndroidPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgAndroidPayResult"
+          },
+          {
+            "Key": "IosPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgIosPayResult"
+          },
+          {
+            "Key": "PrimaryCdns",
+            "Type": "string",
+            "Value": "http://prod-twcdn-ak.pgr-game.com/prod"
+          },
+          {
+            "Key": "SecondaryCdns",
+            "Type": "string",
+            "Value": "http://prod-twcdn-aliyun.kurogame.net/prod"
+          },
+          {
+            "Key": "CdnInvalidTime",
+            "Type": "int",
+            "Value": "600"
+          },
+          {
+            "Key": "MtpEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "MemoryLimit",
+            "Type": "int",
+            "Value": "2048"
+          },
+          {
+            "Key": "CloseMsgEncrypt",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "ServerListStr",
+            "Type": "string",
+            "Value": "繁體中文服#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "PicComposition",
+            "Type": "string",
+            "Value": "http://"
+          },
+          {
+            "Key": "LaunchIndexMd5",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "LaunchIndexSha1",
+            "Type": "string",
+            "Value": "14714d1c3234350da25549cea2ed7b4e89a204d0"
+          },
+          {
+            "Key": "LaunchModuleVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "AndroidReturnEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "DEEnable",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "DEFilter",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "WatermarkType",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "DownloadMethod",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "AFDeepLinkEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "AccountCancellationEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "DeeplinkEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "PlayCGEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "ParallelDownload",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "KuroSDKPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "ParallelQueueSize",
+            "Type": "string",
+            "Value": "3-7"
+          },
+          {
+            "Key": "IsPCPayEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "ChannelServerListStr",
+            "Type": "string",
+            "Value": "default#繁體中文服#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "IsHeXie",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "UsingXTableBehaviorNodeOptimize",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsUsingCDNAuth",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AuthSignName",
+            "Type": "string",
+            "Value": "sign"
+          },
+          {
+            "Key": "AuthTimeOut",
+            "Type": "int",
+            "Value": "1800"
+          },
+          {
+            "Key": "AuthIsVolKey",
+            "Type": "string",
+            "Value": "volcdn"
+          },
+          {
+            "Key": "UseNewDownloader",
+            "Type": "int",
+            "Value": "3"
+          },
+          {
+            "Key": "LeastVersionFile",
+            "Type": "string",
+            "Value": "1822896"
+          },
+          {
+            "Key": "LeastLaunchVersion",
+            "Type": "string",
+            "Value": "1822896"
+          },
+          {
+            "Key": "PatchedList",
+            "Type": "string",
+            "Value": "1760520,1746911,1739062"
+          }
+        ]
+      },
+      "com.kurogame.punishing.grayraven.kr": {
+        "DocumentVersion": "7.0.0",
+        "LaunchModuleVersion": "7.0.0",
+        "IndexSha1": "87f513c61dc3e213fb823aaea49ba90a1387cdad",
+        "LaunchIndexSha1": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5",
+        "ConfigRows": [
+          {
+            "Key": "ApplicationVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "DocumentVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "Debug",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "External",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "Channel",
+            "Type": "int",
+            "Value": "5"
+          },
+          {
+            "Key": "PayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/xpay/KuroPayResult"
+          },
+          {
+            "Key": "PrimaryCdns",
+            "Type": "string",
+            "Value": "http://prod-krcdn-ak.pgr-game.com/prod"
+          },
+          {
+            "Key": "SecondaryCdns",
+            "Type": "string",
+            "Value": "http://prod-krcdn-aliyun.kurogame.net/prod"
+          },
+          {
+            "Key": "CdnInvalidTime",
+            "Type": "int",
+            "Value": "600"
+          },
+          {
+            "Key": "MtpEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "MemoryLimit",
+            "Type": "int",
+            "Value": "1024"
+          },
+          {
+            "Key": "CloseMsgEncrypt",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "ServerListStr",
+            "Type": "string",
+            "Value": "한국정식서버#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "AndroidPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgAndroidPayResult"
+          },
+          {
+            "Key": "IosPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgIosPayResult"
+          },
+          {
+            "Key": "OneStorePayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgOneStorePayResult"
+          },
+          {
+            "Key": "AndroidReturnEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "IndexSha1",
+            "Type": "string",
+            "Value": "87f513c61dc3e213fb823aaea49ba90a1387cdad"
+          },
+          {
+            "Key": "WatermarkEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "PicComposition",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "LaunchModuleVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "LaunchIndexSha1",
+            "Type": "string",
+            "Value": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5"
+          },
+          {
+            "Key": "AccountCancellationEnable",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "WatermarkType",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "DownloadMethod",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "AFDeepLinkEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "ParallelQueueSize",
+            "Type": "string",
+            "Value": "3-7"
+          },
+          {
+            "Key": "ParallelDownload",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "PcPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "DisableGuide",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "ChannelServerListStr",
+            "Type": "string",
+            "Value": "default#한국정식서버#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "IsPCPayEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsHeXie",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "PreloadMoveCount",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "UsingXTableBehaviorNodeOptimize",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsUsingCDNAuth",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AuthSignName",
+            "Type": "string",
+            "Value": "sign"
+          },
+          {
+            "Key": "AuthTimeOut",
+            "Type": "int",
+            "Value": "1800"
+          },
+          {
+            "Key": "AuthIsVolKey",
+            "Type": "string",
+            "Value": "volcdn"
+          },
+          {
+            "Key": "UseNewDownloader",
+            "Type": "int",
+            "Value": "3"
+          },
+          {
+            "Key": "LeastVersionFile",
+            "Type": "string",
+            "Value": "1823029"
+          },
+          {
+            "Key": "LeastLaunchVersion",
+            "Type": "string",
+            "Value": "1823029"
+          },
+          {
+            "Key": "PatchedList",
+            "Type": "string",
+            "Value": "1760507,1746907,1739050"
+          }
+        ]
+      },
+      "com.kurogame.punishing.grayraven.jp": {
+        "DocumentVersion": "7.0.0",
+        "LaunchModuleVersion": "7.0.0",
+        "IndexMd5": "empty",
+        "IndexSha1": "aee630a5351a29f0d4385c353a7b01963b5cd01c",
+        "LaunchIndexSha1": "896183a62240131d6abad9fddee927c4c014c6b2",
+        "ConfigRows": [
+          {
+            "Key": "ApplicationVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "DocumentVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "Debug",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "External",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "Channel",
+            "Type": "int",
+            "Value": "5"
+          },
+          {
+            "Key": "IndexMd5",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "PayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/xpay/KuroPayResult"
+          },
+          {
+            "Key": "PrimaryCdns",
+            "Type": "string",
+            "Value": "http://prod-jpcdn-ak.pgr-game.com/prod"
+          },
+          {
+            "Key": "SecondaryCdns",
+            "Type": "string",
+            "Value": "http://prod-jpcdn-aliyun.kurogame.net/prod"
+          },
+          {
+            "Key": "CdnInvalidTime",
+            "Type": "int",
+            "Value": "600"
+          },
+          {
+            "Key": "MtpEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "MemoryLimit",
+            "Type": "int",
+            "Value": "2048"
+          },
+          {
+            "Key": "ServerListStr",
+            "Type": "string",
+            "Value": "日本サーバー#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "CloseMsgEncrypt",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AndroidPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgAndroidPayResult"
+          },
+          {
+            "Key": "IosPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/HeroHgIosPayResult"
+          },
+          {
+            "Key": "IndexSha1",
+            "Type": "string",
+            "Value": "aee630a5351a29f0d4385c353a7b01963b5cd01c"
+          },
+          {
+            "Key": "WatermarkEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "PicComposition",
+            "Type": "string",
+            "Value": "empty1"
+          },
+          {
+            "Key": "AndroidReturnEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "LaunchModuleVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "LaunchIndexSha1",
+            "Type": "string",
+            "Value": "896183a62240131d6abad9fddee927c4c014c6b2"
+          },
+          {
+            "Key": "AccountCancellationEnable",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AFDeepLinkEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "WatermarkType",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "DownloadMethod",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "DEFilter",
+            "Type": "string",
+            "Value": "empty"
+          },
+          {
+            "Key": "DEEnable",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "GooglePointOrderUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/CreateReceipt"
+          },
+          {
+            "Key": "IsHideFunc",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "ParallelQueueSize",
+            "Type": "string",
+            "Value": "3-7"
+          },
+          {
+            "Key": "ParallelDownload",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "PcPayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "ChannelServerListStr",
+            "Type": "string",
+            "Value": "default#日本サーバー#{origin}/api/Login/Login"
+          },
+          {
+            "Key": "IsPCPayEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsHeXie",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "UsingXTableBehaviorNodeOptimize",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsUsingCDNAuth",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "AuthSignName",
+            "Type": "string",
+            "Value": "sign"
+          },
+          {
+            "Key": "AuthTimeOut",
+            "Type": "int",
+            "Value": "1800"
+          },
+          {
+            "Key": "AuthIsVolKey",
+            "Type": "string",
+            "Value": "volcdn"
+          },
+          {
+            "Key": "UseNewDownloader",
+            "Type": "int",
+            "Value": "3"
+          },
+          {
+            "Key": "LeastVersionFile",
+            "Type": "string",
+            "Value": "1822914"
+          },
+          {
+            "Key": "LeastLaunchVersion",
+            "Type": "string",
+            "Value": "1822914"
+          },
+          {
+            "Key": "PatchedList",
+            "Type": "string",
+            "Value": "1760706,1746890,1739043"
+          }
+        ]
+      },
+      "com.kurogame.haru.kuro": {
+        "DocumentVersion": "7.0.0",
+        "LaunchModuleVersion": "7.0.0",
+        "IndexSha1": "07f01bbc4a9daf5e38978318b5068a6f42514f63",
+        "LaunchIndexSha1": "2a3eaa80578dbad04ed61bcb811f11891d143b24",
+        "ConfigRows": [
+          {
+            "Key": "ApplicationVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "DocumentVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "Debug",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "External",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "Channel",
+            "Type": "int",
+            "Value": "5"
+          },
+          {
+            "Key": "PayCallbackUrl",
+            "Type": "string",
+            "Value": "{origin}/api/XPay/KuroPayResult"
+          },
+          {
+            "Key": "PrimaryCdns",
+            "Type": "string",
+            "Value": "http://prod-zspns-txcdn.kurogame.com/prod"
+          },
+          {
+            "Key": "SecondaryCdns",
+            "Type": "string",
+            "Value": "http://prod-zspnsalicdn.kurogame.com/prod"
+          },
+          {
+            "Key": "CdnInvalidTime",
+            "Type": "int",
+            "Value": "60"
+          },
+          {
+            "Key": "MtpEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "MemoryLimit",
+            "Type": "int",
+            "Value": "2048"
+          },
+          {
+            "Key": "ServerListStr",
+            "Type": "string",
+            "Value": "星火服#{origin}/api/Login/Login-cn"
+          },
+          {
+            "Key": "CloseMsgEncrypt",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "WatermarkEnabled",
+            "Type": "bool",
+            "Value": "0"
+          },
+          {
+            "Key": "IndexSha1",
+            "Type": "string",
+            "Value": "07f01bbc4a9daf5e38978318b5068a6f42514f63"
+          },
+          {
+            "Key": "LaunchModuleVersion",
+            "Type": "string",
+            "Value": "7.0.0"
+          },
+          {
+            "Key": "LaunchIndexSha1",
+            "Type": "string",
+            "Value": "2a3eaa80578dbad04ed61bcb811f11891d143b24"
+          },
+          {
+            "Key": "WatermarkType",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "DownloadMethod",
+            "Type": "int",
+            "Value": "0"
+          },
+          {
+            "Key": "DeeplinkEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "ChannelServerListStr",
+            "Type": "string",
+            "Value": "18#星火服#{origin}/api/Login/Login-cn|19#星火服#{origin}/api/Login/Login-cn|46#星火服#{origin}/api/Login/Login-cn|56#星火服#{origin}/api/Login/Login-cn|167#星火服#{origin}/api/Login/Login-cn|201#星火服#{origin}/api/Login/Login-cn"
+          },
+          {
+            "Key": "ParallelDownload",
+            "Type": "int",
+            "Value": "1"
+          },
+          {
+            "Key": "ParallelQueueSize",
+            "Type": "string",
+            "Value": "3-7"
+          },
+          {
+            "Key": "ParallelChunkSize",
+            "Type": "string",
+            "Value": "1048576-4096"
+          },
+          {
+            "Key": "IndexSize",
+            "Type": "int",
+            "Value": "9610227"
+          },
+          {
+            "Key": "LaunchIndexSize",
+            "Type": "int",
+            "Value": "2492"
+          },
+          {
+            "Key": "IsShowLogUpload",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "LogUploadOssUrl",
+            "Type": "string",
+            "Value": "prod-sdklog.zspms-game.com"
+          },
+          {
+            "Key": "IsPCPayEnable",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "UsingXTableBehaviorNodeOptimize",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "IsGPMEnabled",
+            "Type": "bool",
+            "Value": "1"
+          },
+          {
+            "Key": "UseNewDownloader",
+            "Type": "int",
+            "Value": "3"
+          },
+          {
+            "Key": "LeastVersionFile",
+            "Type": "string",
+            "Value": "1831740"
+          },
+          {
+            "Key": "LeastLaunchVersion",
+            "Type": "string",
+            "Value": "1831740"
+          },
+          {
+            "Key": "PatchedList",
+            "Type": "string",
+            "Value": "1822726,1786356"
+          }
+        ]
+      }
+    }
   }
 }

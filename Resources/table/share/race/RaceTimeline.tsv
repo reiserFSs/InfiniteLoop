@@ -1,0 +1,404 @@
+Id	MatchId	Time	Type	CamChangeTime	FollowTarget[1]	FollowTarget[2]	LookAtTarget[1]	LookAtTarget[2]	Position[1]	Position[2]	Position[3]	EulerAngles[1]	EulerAngles[2]	EulerAngles[3]	CueId	CueBreak	Text	DamakuID	DamakuCount
+10000000	1	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+10001160	1	116	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+10001161	1	116	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+10003800	1	380	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	No. 21 hits the gas! Racers nearby, better check that gap again!	0	0
+10004160	1	416	1	0	8	0	8	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+10006610	1	661	1	0	18	0	18	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+10006611	1	661	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	No. 21 holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+10008950	1	895	1	0	11	0	11	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+10008960	1	896	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chrome seizes the chance and speeds up, leaving a rival in the dust!	0	0
+10011080	1	1108	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chrome hits the gas! Racers nearby, better check that gap again!	0	0
+10011950	1	1195	1	0	3	0	3	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+10012480	1	1248	1	0	11	0	11	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+10013900	1	1390	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+10013901	1	1390	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Chrome's still pushing for the finish!	0	0
+10014300	1	1430	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+10014301	1	1430	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+10015100	1	1510	1	0	11	0	11	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+10018100	1	1810	1	0	15	0	15	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+10018101	1	1810	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Leave your worries off the track and enjoy the race with Kuroro!	0	0
+10018180	1	1818	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Looks like Lamia's been holding something back!	0	0
+10019860	1	1986	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lamia hits the gas! Racers nearby, better check that gap again!	0	0
+10020620	1	2062	1	0	8	0	8	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+10023250	1	2325	1	0	8	0	8	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+10023251	1	2325	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lamia has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+10024820	1	2482	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+10025430	1	2543	1	0	8	0	8	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+10026810	1	2681	1	0	21	0	21	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+10026820	1	2682	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Watanabe hits the gas! Racers nearby, better check that gap again!	0	0
+10030020	1	3002	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+10030021	1	3002	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Qu has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+10031730	1	3173	1	0	21	0	21	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+10032160	1	3216	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	No. 21 hits the gas! Racers nearby, better check that gap again!	0	0
+10033860	1	3386	1	0	3	0	3	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+10035660	1	3566	1	0	3	0	3	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20000000	2	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+20001160	2	116	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20001161	2	116	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+20004030	2	403	1	0	13	0	13	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+20004160	2	416	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Just hearing the engines roar makes Kuroro want to speed up the commentary too!	0	0
+20005920	2	592	1	0	18	0	18	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+20006840	2	684	1	0	3	0	3	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+20006841	2	684	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Liv holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+20008980	2	898	1	0	3	0	3	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20009030	2	903	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Liv hits the gas! Racers nearby, better check that gap again!	0	0
+20011770	2	1177	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chrome seizes the chance and speeds up, leaving a rival in the dust!	0	0
+20011980	2	1198	1	0	8	0	8	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+20014020	2	1402	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+20014021	2	1402	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Liv's still pushing for the finish!	0	0
+20014420	2	1442	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+20014421	2	1442	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+20015220	2	1522	1	0	3	0	3	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20017310	2	1731	1	0	3	0	3	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+20019020	2	1902	1	0	15	0	15	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+20019820	2	1982	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Qu spots an opening and slips past Leia Liv one clean move!	0	0
+20020910	2	2091	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Qu seizes the chance and speeds up, leaving a rival in the dust!	0	0
+20021080	2	2108	1	0	31	0	31	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+20024150	2	2415	1	0	15	0	15	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20024151	2	2415	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Qu has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+20024720	2	2472	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+20025120	2	2512	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Liv seizes the chance and speeds up, leaving a rival in the dust!	0	0
+20026080	2	2608	1	0	3	0	3	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+20027420	2	2742	1	0	15	0	15	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20029950	2	2995	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+20029951	2	2995	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Qu has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+20031260	2	3126	1	0	15	0	15	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+20034400	2	3440	1	0	8	0	8	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+20034401	2	3440	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lamia passes one racer after another! Kuroro can see her climbing the ranks!	0	0
+20036200	2	3620	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30000000	3	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+30001500	3	150	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30001501	3	150	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+30003960	3	396	1	0	12	0	12	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30003961	3	396	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Heads up, Vera means business now!	0	0
+30006430	3	643	1	0	12	0	12	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+30006431	3	643	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Vera holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+30008620	3	862	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina seizes the chance and speeds up, leaving a rival in the dust!	0	0
+30009430	3	943	1	0	36	0	36	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+30010310	3	1031	1	0	7	0	7	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+30011510	3	1151	1	0	12	0	12	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+30011520	3	1152	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Vera hits the gas! Racers nearby, better check that gap again!	0	0
+30014160	3	1416	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+30014161	3	1416	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Teddy's still pushing for the finish!	0	0
+30014560	3	1456	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+30014561	3	1456	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+30015360	3	1536	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30017200	3	1720	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Heads up, Karenina means business now!	0	0
+30018360	3	1836	1	0	5	0	5	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+30019770	3	1977	1	0	36	0	36	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+30019780	3	1978	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Teddy seizes the chance and speeds up, leaving a rival in the dust!	0	0
+30022770	3	2277	1	0	5	0	5	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+30022780	3	2278	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Commandant, cheer on the racer you're rooting for!	0	0
+30024630	3	2463	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30024631	3	2463	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+30025460	3	2546	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+30026480	3	2648	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina seizes the chance and speeds up, leaving a rival in the dust!	0	0
+30027490	3	2749	1	0	7	0	7	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+30028960	3	2896	1	0	6	0	6	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+30029950	3	2995	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+30029951	3	2995	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Veronica has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+30033000	3	3300	1	0	4	0	4	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+30033030	3	3303	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Veronica seizes the chance and speeds up, leaving a rival in the dust!	0	0
+30034770	3	3477	1	0	5	0	5	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30037000	3	3700	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30037001	3	3700	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina passes one racer after another! Kuroro can see her climbing the ranks!	0	0
+30038800	3	3880	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30039170	3	3917	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Karenina's boxed in, and nobody's giving an inch!	0	0
+30040000	3	4000	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+30040370	3	4037	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Karenina's boxed in, and nobody's giving an inch!	0	0
+40000000	4	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+40001500	4	150	1	0	7	0	7	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+40001501	4	150	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+40004500	4	450	1	0	36	0	36	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+40004501	4	450	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will keep a close eye on the track with everyone here, and wait for the moment a winner is crowned!	0	0
+40005680	4	568	1	0	12	0	12	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+40006740	4	674	1	0	7	0	7	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+40006741	4	674	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+40008590	4	859	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina hits the gas! Racers nearby, better check that gap again!	0	0
+40009730	4	973	1	0	7	0	7	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+40010410	4	1041	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Karenina seizes the chance and speeds up, leaving a rival in the dust!	0	0
+40011430	4	1143	1	0	12	0	12	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+40013790	4	1379	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+40013791	4	1379	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Vera's still pushing for the finish!	0	0
+40014190	4	1419	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+40014191	4	1419	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+40014990	4	1499	1	0	12	0	12	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+40017280	4	1728	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Looks like Teddy's been holding something back!	0	0
+40017410	4	1741	1	0	36	0	36	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+40020230	4	2023	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Vera hits the gas! Racers nearby, better check that gap again!	0	0
+40020410	4	2041	1	0	7	0	7	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+40021430	4	2143	1	0	12	0	12	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+40023960	4	2396	1	0	24	0	24	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+40023961	4	2396	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Veronica has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+40024640	4	2464	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+40026460	4	2646	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Veronica hits the gas! Racers nearby, better check that gap again!	0	0
+40026960	4	2696	1	0	12	0	12	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+40028230	4	2823	1	0	24	0	24	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+40029770	4	2977	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+40029771	4	2977	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Nanami has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+40031840	4	3184	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Bianca hits the gas! Racers nearby, better check that gap again!	0	0
+40032770	4	3277	1	0	5	0	5	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+40034970	4	3497	1	0	6	0	6	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+40034971	4	3497	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kamui passes one racer after another! Kuroro can see him climbing the ranks!	0	0
+40036770	4	3677	1	0	6	0	6	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50000000	5	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+50001480	5	148	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50001481	5	148	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+50004480	5	448	1	0	17	0	17	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+50004481	5	448	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Watching a race takes patience, you know!	0	0
+50006210	5	621	1	0	17	0	17	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+50006211	5	621	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Selena holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+50007890	5	789	1	0	17	0	17	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50009120	5	912	1	0	17	0	17	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+50009390	5	939	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Selena seizes the chance and speeds up, leaving a rival in the dust!	0	0
+50010460	5	1046	1	0	35	0	35	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+50011360	5	1136	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Selena hits the gas! Racers nearby, better check that gap again!	0	0
+50012280	5	1228	1	0	17	0	17	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+50013230	5	1323	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+50013231	5	1323	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Lucia's still pushing for the finish!	0	0
+50013630	5	1363	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+50013631	5	1363	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+50014430	5	1443	1	0	10	0	10	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50015540	5	1554	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50015850	5	1585	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ayla seizes the chance and speeds up, leaving a rival in the dust!	0	0
+50017610	5	1761	1	0	10	0	10	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+50018290	5	1829	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chaos seizes the chance and speeds up, leaving a rival in the dust!	0	0
+50020510	5	2051	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50020511	5	2051	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chaos has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+50020940	5	2094	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+50023900	5	2390	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+50023901	5	2390	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Chaos has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+50025300	5	2530	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50026270	5	2627	1	0	35	0	35	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+50026350	5	2635	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ayla seizes the chance and speeds up, leaving a rival in the dust!	0	0
+50027190	5	2719	1	0	10	0	10	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50029000	5	2900	1	0	10	0	10	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+50030810	5	3081	1	0	10	0	10	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+50030811	5	3081	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ayla crosses the finish line first! Let's give her a thunderous round of applause!	0	0
+50032200	5	3220	1	0	35	0	35	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+50034170	5	3417	1	0	17	0	17	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+50034171	5	3417	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Selena passes one racer after another! Kuroro can see her climbing the ranks!	0	0
+50036220	5	3622	1	0	23	0	23	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60000000	6	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+60001480	6	148	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60001481	6	148	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+60003920	6	392	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Selena hits the gas! Racers nearby, better check that gap again!	0	0
+60004630	6	463	1	0	17	0	17	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60006010	6	601	1	0	17	0	17	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60006920	6	692	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Watching a race takes patience, you know!	0	0
+60007020	6	702	1	0	1	0	1	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+60007021	6	702	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lee holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+60008500	6	850	1	0	35	0	35	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+60010490	6	1049	1	0	17	0	17	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60010590	6	1059	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chaos seizes the chance and speeds up, leaving a rival in the dust!	0	0
+60011150	6	1115	1	0	17	0	17	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60011960	6	1196	1	0	1	0	1	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+60012890	6	1289	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Rosetta seizes the chance and speeds up, leaving a rival in the dust!	0	0
+60014470	6	1447	1	0	14	0	14	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60015760	6	1576	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+60015761	6	1576	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Lucia's still pushing for the finish!	0	0
+60016160	6	1616	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+60016161	6	1616	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+60016960	6	1696	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60018090	6	1809	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ishmael hits the gas! Racers nearby, better check that gap again!	0	0
+60019960	6	1996	1	0	1	0	1	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+60020300	6	2030	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ishmael seizes the chance and speeds up, leaving a rival in the dust!	0	0
+60021450	6	2145	1	0	35	0	35	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+60023420	6	2342	1	0	2	0	2	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60023421	6	2342	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lucia has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+60023890	6	2389	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+60024490	6	2449	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lucia hits the gas! Racers nearby, better check that gap again!	0	0
+60025450	6	2545	1	0	2	0	2	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60026970	6	2697	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+60026971	6	2697	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Chaos has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+60028010	6	2801	1	0	35	0	35	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60028770	6	2877	1	0	35	0	35	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60029550	6	2955	1	0	35	0	35	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60029740	6	2974	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Looks like Chaos's been holding something back!	0	0
+60030460	6	3046	1	0	35	0	35	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+60031220	6	3122	1	0	2	0	2	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+60031230	6	3123	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lucia seizes the chance and speeds up, leaving a rival in the dust!	0	0
+60034220	6	3422	1	0	22	0	22	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+60035920	6	3592	1	0	2	0	2	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60035921	6	3592	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Lucia's boxed in, and nobody's giving an inch!	0	0
+60037920	6	3792	1	0	2	0	2	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+60037921	6	3792	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Lucia's boxed in, and nobody's giving an inch!	0	0
+70000000	7	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+70001280	7	128	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+70001281	7	128	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+70003750	7	375	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Leia seizes the chance and speeds up, leaving a rival in the dust!	0	0
+70004280	7	428	1	0	9	0	9	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+70006750	7	675	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Engines roaring, passion at full throttle!	0	0
+70007000	7	700	1	0	9	0	9	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+70007001	7	700	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+70008500	7	850	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+70009280	7	928	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+70012280	7	1228	1	0	34	0	34	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+70013570	7	1357	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+70013571	7	1357	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Wanshi's still pushing for the finish!	0	0
+70013970	7	1397	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+70013971	7	1397	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+70014770	7	1477	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+70017760	7	1776	1	0	9	0	9	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+70018300	7	1830	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alisa passes one racer after another! Kuroro can see her climbing the ranks!	0	0
+70018860	7	1886	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alisa seizes the chance and speeds up, leaving a rival in the dust!	0	0
+70019520	7	1952	1	0	16	0	16	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+70021490	7	2149	1	0	16	0	16	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+70023150	7	2315	1	0	20	0	20	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+70023151	7	2315	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alisa has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+70023650	7	2365	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+70024200	7	2420	1	0	20	0	20	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+70026390	7	2639	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Helentine hits the gas! Racers nearby, better check that gap again!	0	0
+70027200	7	2720	1	0	16	0	16	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+70027620	7	2762	1	0	32	0	32	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+70028390	7	2839	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+70028391	7	2839	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Helentine has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+70030240	7	3024	1	0	9	0	9	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+70030250	7	3025	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha seizes the chance and speeds up, leaving a rival in the dust!	0	0
+70032050	7	3205	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha seizes the chance and speeds up, leaving a rival in the dust!	0	0
+70032560	7	3256	1	0	34	0	34	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+70034570	7	3457	1	0	33	0	33	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+70034571	7	3457	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Adelyde passes one racer after another! Kuroro can see her climbing the ranks!	0	0
+80000000	8	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+80001510	8	151	1	0	16	0	16	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80001511	8	151	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+80004070	8	407	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80004510	8	451	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Everyone has their eyes on the finish line, but the journey there is just as exciting too!	0	0
+80006540	8	654	1	0	16	0	16	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+80006541	8	654	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Wanshi holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+80008340	8	834	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Looks like Wanshi's been holding something back!	0	0
+80009100	8	910	1	0	9	0	9	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+80009110	8	911	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+80012230	8	1223	1	0	16	0	16	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+80014050	8	1405	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+80014051	8	1405	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Leia's still pushing for the finish!	0	0
+80014450	8	1445	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+80014451	8	1445	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+80015250	8	1525	1	0	34	0	34	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80017200	8	1720	1	0	33	0	33	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80017201	8	1720	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Heads up, Adelyde means business now!	0	0
+80019050	8	1905	1	0	33	0	33	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+80019650	8	1965	1	0	16	0	16	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80020880	8	2088	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Wanshi seizes the chance and speeds up, leaving a rival in the dust!	0	0
+80021890	8	2189	1	0	16	0	16	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+80024200	8	2420	1	0	34	0	34	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80024201	8	2420	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Leia has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+80024660	8	2466	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+80025080	8	2508	1	0	16	0	16	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+80026420	8	2642	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Wanshi seizes the chance and speeds up, leaving a rival in the dust!	0	0
+80028080	8	2808	1	0	9	0	9	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+80029660	8	2966	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+80029661	8	2966	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Wanshi has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+80031450	8	3145	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha seizes the chance and speeds up, leaving a rival in the dust!	0	0
+80031970	8	3197	1	0	20	0	20	0	-20.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+80033250	8	3325	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alisa seizes the chance and speeds up, leaving a rival in the dust!	0	0
+80033770	8	3377	1	0	34	0	34	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+80034910	8	3491	1	0	33	0	33	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90000000	9	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+90001160	9	116	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90001161	9	116	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+90003720	9	372	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	No. 21 seizes the chance and speeds up, leaving a rival in the dust!	0	0
+90004160	9	416	1	0	13	0	13	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+90005120	9	512	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90006720	9	672	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Leave your worries off the track and enjoy the race with Kuroro!	0	0
+90006950	9	695	1	0	5	0	5	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+90006951	9	695	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Nanami holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+90008890	9	889	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Nanami hits the gas! Racers nearby, better check that gap again!	0	0
+90009950	9	995	1	0	4	0	4	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+90010860	9	1086	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Nanami seizes the chance and speeds up, leaving a rival in the dust!	0	0
+90013290	9	1329	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+90013291	9	1329	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Nanami's still pushing for the finish!	0	0
+90013690	9	1369	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+90013691	9	1369	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+90014490	9	1449	1	0	5	0	5	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90015820	9	1582	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Nanami hits the gas! Racers nearby, better check that gap again!	0	0
+90017490	9	1749	1	0	4	0	4	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+90018270	9	1827	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Heads up, Nanami means business now!	0	0
+90019600	9	1960	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Nanami hits the gas! Racers nearby, better check that gap again!	0	0
+90020490	9	2049	1	0	4	0	4	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+90022220	9	2222	1	0	5	0	5	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90022221	9	2222	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Nanami has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+90023260	9	2326	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90023580	9	2358	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+90023920	9	2392	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Bianca hits the gas! Racers nearby, better check that gap again!	0	0
+90026630	9	2663	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+90026631	9	2663	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Bianca has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+90028790	9	2879	1	0	4	0	4	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+90028791	9	2879	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Bianca crosses the finish line first! Let's give her a thunderous round of applause!	0	0
+90031160	9	3116	1	0	4	0	4	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90031161	9	3116	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Bianca's boxed in, and nobody's giving an inch!	0	0
+90032360	9	3236	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Bianca's boxed in, and nobody's giving an inch!	0	0
+90032830	9	3283	1	0	4	0	4	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+90033430	9	3343	1	0	4	0	4	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+90036430	9	3643	1	0	24	0	24	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100000000	10	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+100001280	10	128	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+100001281	10	128	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+100004280	10	428	1	0	16	0	16	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100004281	10	428	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Just hearing the engines roar makes Kuroro want to speed up the commentary too!	0	0
+100005540	10	554	1	0	35	0	35	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+100005541	10	554	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chaos holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+100008540	10	854	1	0	16	0	16	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100008550	10	855	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Chaos seizes the chance and speeds up, leaving a rival in the dust!	0	0
+100009240	10	924	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+100010980	10	1098	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Lucia hits the gas! Racers nearby, better check that gap again!	0	0
+100012240	10	1224	1	0	9	0	9	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100013320	10	1332	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+100013321	10	1332	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Chaos's still pushing for the finish!	0	0
+100013720	10	1372	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+100013721	10	1372	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+100014520	10	1452	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+100016630	10	1663	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+100017190	10	1719	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+100019630	10	1963	1	0	2	0	2	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100020250	10	2025	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+100020251	10	2025	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+100020840	10	2084	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+100022000	10	2200	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+100023250	10	2325	1	0	10	0	10	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100024220	10	2422	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+100024221	10	2422	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Alpha has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+100025500	10	2550	1	0	9	0	9	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+100025700	10	2570	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+100027640	10	2764	1	0	9	0	9	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+100027641	10	2764	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha crosses the finish line first! Let's give her a thunderous round of applause!	0	0
+100031440	10	3144	1	0	22	0	22	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+100031441	10	3144	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ishmael passes one racer after another! Kuroro can see her climbing the ranks!	0	0
+100033240	10	3324	1	0	22	0	22	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110000000	11	0	1	1	0	0	0	0	33.0	177.0	1310.0	16.0	-163.0	0.0	0	0		0	0
+110001150	11	115	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110001151	11	115	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	They're trading places at every turn, and the next round of racing is already on!	0	0
+110004150	11	415	1	0	4	0	4	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+110004151	11	415	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	To the fans watching outside—let your cheers match the rhythm of those engines!	0	0
+110005270	11	527	1	0	18	0	18	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110006840	11	684	1	0	9	0	9	0	0.0	15.0	-25.0	0.0	0.0	0.0	0	0		0	0
+110006841	11	684	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha holds a strong position in the standings—for now. Let's see how our other racers will surprise us!	0	0
+110009840	11	984	1	0	34	0	34	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+110009970	11	997	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+110012190	11	1219	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110013730	11	1373	1	0	0	0	0	0	1135.0	536.0	113.0	48.0	5.0	-21.0	0	0		0	0
+110013731	11	1373	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	We're past the halfway mark, and Ayla's still pushing for the finish!	0	0
+110014130	11	1413	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+110014131	11	1413	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Kuroro will break down the current standings for you all now.	0	0
+110014930	11	1493	1	0	13	0	13	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110016200	11	1620	1	0	9	0	9	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+110017300	11	1730	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Heads up, Alpha means business now!	0	0
+110019200	11	1920	1	0	10	0	10	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+110019620	11	1962	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110019621	11	1962	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha has hit the three-quarter mark! The finish line is getting closer—will any of our other racers make a move?	0	0
+110020340	11	2034	3	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	0		0	0
+110020700	11	2070	1	0	9	0	9	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+110021580	11	2158	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha seizes the chance and speeds up, leaving a rival in the dust!	0	0
+110022570	11	2257	1	0	9	0	9	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110024870	11	2487	1	0	9	0	9	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+110025550	11	2555	1	0	0	0	0	0	2212.0	386.0	766.0	40.0	-309.0	0.0	0	0		0	0
+110025551	11	2555	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Ninety percent! Alpha has entered the final sprint! Kuroro can't wait to see how it all ends!	0	0
+110026570	11	2657	1	0	9	0	9	0	0.0	3.0	10.0	0.0	0.0	0.0	0	0		0	0
+110029270	11	2927	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	Alpha hits the gas! Racers nearby, better check that gap again!	0	0
+110029570	11	2957	1	0	18	0	18	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+110030410	11	3041	1	0	9	0	9	0	-4.0	9.0	-15.0	0.0	0.0	0.0	0	0		0	0
+110032840	11	3284	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110032841	11	3284	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Chaos's boxed in, and nobody's giving an inch!	0	0
+110034040	11	3404	1	0	35	0	35	0	2.0	9.0	18.0	0.0	0.0	0.0	0	0		0	0
+110034041	11	3404	2	0	0	0	0	0	0.0	0.0	0.0	0.0	0.0	0.0	0	2	It's a scramble right from the start! Chaos's boxed in, and nobody's giving an inch!	0	0

@@ -1,16 +1,17 @@
-Id	Type	Name	Priority	IncompleteText	Icon	Quest[1]	Quest[2]	Quest[3]	Quest[4]	Quest[5]
-1	1	Beyond Time's Shore	1			1001				
-2	2	Commercial Square Development Plan	1			2001	2004	2005		
-4	2	Caffeine Conundrum	1			2003				
-5	6	Leisure Time Invitation	1			2002				
-6	3	A Tap on the Heart	1			3004				
-7	3	Mechanoid Carnival	1			3005				
-8	4	Frostheart Shadow	1			1002				
-9	6	Toward Undiscovered Beauty	1			7001				
-10	5	Invitation	1			2007	2009	2015	2016	2006
-11	2	Bewilderment of a Nascent Will	1			2011	2013	2014		
-12	2	Wishes Adrift in the Starry Sea	1			2012				
-13	6	Homecoming and A New Journey	1			7003				
-14	3	Spear of Safety	1			3027				
-15	3	Post-Grad Sparring	1			3020				
-16	3	Undeciphered Code	1			3025				
+Id	Type	Name	Priority	IncompleteText	Icon	Quest[1]	Quest[2]	Quest[3]	Quest[4]	Quest[5]	Quest[6]
+1	1	Beyond Time's Shore	1			1001					
+2	2	Commercial Square Development Plan	1			2001	2004	2005			
+4	2	Caffeine Conundrum	1			2003					
+5	6	Leisure Time Invitation	1			2002					
+6	3	A Tap on the Heart	1			3004					
+7	3	Mechanoid Carnival	1			3005					
+8	4	Frostheart Shadow	1			1002					
+9	6	Toward Undiscovered Beauty	1			7001					
+10	5	Invitation	1			2007	2009	2015	2016	2006	2018
+11	2	Bewilderment of a Nascent Will	1			2011	2013	2014			
+12	2	Wishes Adrift in the Starry Sea	1			2012					
+13	6	Homecoming and A New Journey	1			7003					
+14	3	Spear of Safety	1			3027					
+15	3	Post-Grad Sparring	1			3020					
+16	3	Undeciphered Code	1			3025					
+17	6	Character Affection Mission	1			1101					

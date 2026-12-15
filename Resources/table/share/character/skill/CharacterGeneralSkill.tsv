@@ -1,5 +1,5 @@
 Id	FightEventId	SkillId[1]	SkillId[2]	SkillId[3]	SkillId[4]	SkillId[5]	SkillId[6]	SkillId[7]	SkillId[8]	SkillId[9]	SkillId[10]	SkillId[11]	SkillId[12]	SkillId[13]	SkillId[14]	SkillLevel[1]	SkillLevel[2]	SkillLevel[3]	SkillLevel[4]	SkillLevel[5]	SkillLevel[6]	SkillLevel[7]	SkillLevel[8]	SkillLevel[9]	SkillLevel[10]	SkillLevel[11]	SkillLevel[12]	SkillLevel[13]	SkillLevel[14]	EnhanceSkillId[1]	EnhanceSkillId[2]	EnhanceSkillId[3]	EnhanceSkillLevel[1]	EnhanceSkillLevel[2]	EnhanceSkillLevel[3]	IsSkipSkillCheck
-1	5001	129216	129221	117417	117421	132317	132321	139321	139317							0	0	0	0	0	0	0	0													0
+1	5001	129216	129221	117417	117421	132317	132321	139321	139317	144321						0	0	0	0	0	0	0	0													0
 2	5002	130211	130217	130221	105517	105518	105521	132217	132221	132201	136321	138321	102701	102706	102711	0	0	0	0	0	0	0	0	0	0	0	0	0	0							0
 3	5004	124321	135301	135311	135316	135317	135321	137221	114421	142321						0	0	0	0	0	0	0	0							104428	104429	104430	1	1	1	0
 4	5003	102611	102616	102617	102621	133316	133317	106421	106406							0	0	0	0	0	0	0	0							107428	107430		9	9		0

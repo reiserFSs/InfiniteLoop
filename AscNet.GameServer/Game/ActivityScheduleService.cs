@@ -15,6 +15,7 @@ using AscNet.Table.V2.share.theatre4;
 using AscNet.Table.V2.share.miniactivity.fangkuai;
 using AscNet.Table.V2.share.fuben.transfinitetower;
 using AscNet.Table.V2.client.activitybrief;
+using AscNet.Table.V2.client.activitycenter;
 using AscNet.Table.V2.client.functional;
 using AscNet.Table.V2.client.fuben;
 using AscNet.Table.V2.share.fuben;
@@ -85,7 +86,8 @@ public static class ActivityScheduleService
             .Concat(MissingCalendar49Entries())
             .Concat(SkyTowerEntries())
             .Concat(ClientCalendarEntries())
-            // After the derived/4.9 lists: 51101/51102 are also referenced there and keep that label; only 51103 is new.
+            .Concat(MissingCalendar70Entries())
+            // After the derived/4.9/7.0 lists: 51101/51102 are also referenced there and keep that label; only 51103 is new.
             .Concat(PacMan2Entries())
             .DistinctBy(row => row.Id)
             .OrderBy(row => row.Id)
@@ -103,21 +105,55 @@ public static class ActivityScheduleService
             $"local-policy:missing-calendar:unbounded-calendar:{row.Source}:TimeId={row.TimeId}:4.9:user-approved"));
 
     /// <summary>
-    /// AscNet policy (missing-calendar, user-approved, not retail parity): a Passport season whose TimeId has no authored window
-    /// starts when the previous season (PassportActivity.Id - 1) ends, and stays open-ended like the other 4.9 policy windows.
-    /// A dated start is what lets the weekly rounds (PassportRoundWindows) unlock one after another; an official window wins.
+    /// AscNet policy (user-approved missing-calendar availability, AGENTS.md; not retail parity): the 7.0
+    /// client tables reference these TimeIds and no authoritative window exists yet. Each opens unbounded
+    /// (positive end keeps client countdowns valid) and any official or derived window for the same TimeId
+    /// wins because DistinctBy keeps the earlier entry. H5/external URL promos and Fate draws stay closed.
+    /// </summary>
+    private static IEnumerable<ActivityScheduleEntry> MissingCalendar70Entries() =>
+        MissingCalendar70.Select(row => new ActivityScheduleEntry(row.TimeId, 0, UnboundedEnd,
+            $"local-policy:missing-calendar:unbounded-calendar:{row.Source}:TimeId={row.TimeId}:7.0:user-approved"));
+
+    // AscNet policy: duration assigned to an unauthored intermediate Passport season superseded by a newer season.
+    private const long SupersededPolicySeasonSeconds = 5 * 7 * 86_400L;
+
+    /// <summary>
+    /// AscNet policy (missing-calendar, user-approved, not retail parity): unauthored Passport seasons chain
+    /// in Id order from the previous season's end time. Any superseded intermediate unauthored season (e.g. S48
+    /// once S49 exists) receives a bounded 5-week duration so the latest season (S49) gets a dated start before
+    /// now and stays open-ended; weekly rounds (PassportRoundWindows) unlock sequentially from that start.
+    /// An official window always wins.
     /// </summary>
     private static IEnumerable<ActivityScheduleEntry> PassportSeasonEntries()
     {
         Dictionary<int, ActivityScheduleTable> authored = TableReaderV2.Parse<ActivityScheduleTable>().ToDictionary(row => row.Id);
         Dictionary<int, PassportActivityTable> seasons = TableReaderV2.Parse<PassportActivityTable>().ToDictionary(row => row.Id);
-        foreach (PassportActivityTable season in seasons.Values.Where(row => row.TimeId is > 0 && !authored.ContainsKey(row.TimeId.Value)))
+        int maxSeasonId = seasons.Values.Where(row => row.TimeId is > 0).Select(row => row.Id).DefaultIfEmpty(0).Max();
+        Dictionary<int, (long Start, long End)> resolved = new();
+
+        foreach (PassportActivityTable season in seasons.Values.OrderBy(row => row.Id))
+        {
+            if (season.TimeId is not > 0)
+                continue;
+            if (authored.TryGetValue(season.TimeId.Value, out ActivityScheduleTable? authoredWindow))
+            {
+                resolved[season.Id] = (authoredWindow.StartTime, authoredWindow.EndTime);
+                continue;
+            }
             if (seasons.TryGetValue(season.Id - 1, out PassportActivityTable? previous)
-                && previous.TimeId is > 0 && authored.TryGetValue(previous.TimeId.Value, out ActivityScheduleTable? previousWindow)
-                && previousWindow.EndTime > 0)
-                yield return new ActivityScheduleEntry(season.TimeId!.Value, previousWindow.EndTime, UnboundedEnd,
+                && resolved.TryGetValue(previous.Id, out (long Start, long End) previousWindow)
+                && previousWindow.End > 0
+                && previousWindow.End != UnboundedEnd)
+            {
+                long start = previousWindow.End;
+                long end = season.Id < maxSeasonId ? start + SupersededPolicySeasonSeconds : UnboundedEnd;
+                resolved[season.Id] = (start, end);
+                string endLabel = season.Id < maxSeasonId ? "bounded-superseded" : "unbounded-end";
+                yield return new ActivityScheduleEntry(season.TimeId.Value, start, end,
                     $"local-policy:missing-calendar:season-after-previous:PassportActivity:Id={season.Id}:TimeId={season.TimeId}:"
-                    + $"start=end of PassportActivity Id={previous.Id} TimeId={previous.TimeId}:unbounded-end:user-approved");
+                    + $"start=end of PassportActivity Id={previous.Id} TimeId={previous.TimeId}:{endLabel}:user-approved");
+            }
+        }
     }
 
     /// <summary>
@@ -202,7 +238,11 @@ public static class ActivityScheduleService
     {
         Dictionary<int, SkipFunctionalTable> skips = TableReaderV2.Parse<SkipFunctionalTable>()
             .GroupBy(skip => skip.SkipId).ToDictionary(group => group.Key, group => group.First());
-        bool Served(int? skipId) => skipId is not int id || !skips.TryGetValue(id, out SkipFunctionalTable? skip) || skip.Origin != 9;
+        bool Served(int? skipId) => skipId is not int id
+            || !skips.TryGetValue(id, out SkipFunctionalTable? skip)
+            || (skip.Origin != 9
+                && !string.Equals(skip.UiName, "XReCallActivity", StringComparison.Ordinal)
+                && !string.Equals(skip.UiName, "SkipToDiceGame", StringComparison.Ordinal));
         Dictionary<int, ActivityBriefGroupTable> groups = TableReaderV2.Parse<ActivityBriefGroupTable>()
             .ToDictionary(group => group.Id);
 
@@ -219,6 +259,11 @@ public static class ActivityScheduleService
                 .SelectMany(brief => brief.GroupIdList)
                 .Where(groupId => groups.ContainsKey(groupId) && Served(groups[groupId].SkipId))
                 .Select(groupId => ("ActivityBriefGroup.TimeId", groups[groupId].TimeId ?? 0)))
+            // 7.0 Event Hub / ActivityCenter: derive TemporaryShowTime generically for every served entry
+            // (Origin 9 external URL / H5 promos like 3002 stay closed).
+            .Concat(TableReaderV2.Parse<ActivityCenterTable>()
+                .Where(row => row.TemporaryShowTime > 0 && Served(row.SkipTo))
+                .Select(row => ("ActivityCenter.TemporaryShowTime", row.TemporaryShowTime)))
             // Dreamscape Disequilibrium: the activity, its chapters and their staggered stage windows (51301-51304).
             .Concat(TableReaderV2.Parse<ReformCfgTable>().Select(row => ("ReformCfg.OpenTimeId", row.OpenTimeId)))
             .Concat(TableReaderV2.Parse<ReformChapterTable>().Select(row => ("ReformChapter.OpenTime", row.OpenTime)))
@@ -281,6 +326,68 @@ public static class ActivityScheduleService
         (51910, "SignIn.TimeId"),
         (51920, "PassportTimeLimitTaskReward.ExTimeId"),
         (51942, "NewActivityCalendarActivity.MainTimeId+NewActivityCalendarPeriod.TimeId"),
+    ];
+
+    private static readonly (int TimeId, string Source)[] MissingCalendar70 =
+    [
+        (913, "WheelchairManualActivity.LottoIdTime+Lotto.TimeId"),
+        (914, "ActivityCenter.TemporaryShowTime"),
+        (1292, "MailCollectionBoxActivity.TimeId"),
+        (1293, "MailCollectionBoxActivity.TimeId"),
+        (1294, "MailCollectionBoxActivity.TimeId"),
+        (1295, "MailCollectionBoxActivity.TimeId"),
+        (1296, "MailCollectionBoxActivity.TimeId"),
+        (1297, "MailCollectionBoxActivity.TimeId"),
+        (1298, "MailCollectionBoxActivity.TimeId"),
+        (1299, "MailCollectionBoxActivity.TimeId"),
+        (1300, "MailCollectionBoxActivity.TimeId"),
+        (1301, "MailCollectionBoxActivity.TimeId"),
+        (1302, "MailCollectionBoxActivity.TimeId"),
+        (1303, "MailCollectionBoxActivity.TimeId"),
+        (1304, "MailCollectionBoxActivity.TimeId"),
+        (1305, "MailCollectionBoxActivity.TimeId"),
+        (42710, "StageMemory.TimeId"),
+        (50950, "RaceActivity.TimeId+ChatActivityChannel.TimeId+TaskTimeLimit.TimeId"),
+        (52000, "Gacha.TimeId+FestivalActivity.TimeId"),
+        (52101, "DrawAimProbability.NewTimeId"),
+        (52102, "DrawAimProbability.NewTimeId"),
+        (52103, "DrawExtraTagGroup.TimeId"),
+        (52104, "DrawExtraTagGroup.TimeId"),
+        (52105, "RepeatChallenge.TimeId+ActivityBriefShop.TimeId"),
+        (52106, "TaskTimeLimit.TimeId"),
+        (52107, "RepeatChallengeMultiReward.TimeId"),
+        (52112, "ActivityCenter.TemporaryShowTime"),
+        (52113, "SkipFunctional.TimeId+AnniversaryDrawGroup17"),
+        (52301, "DyeMerge.TimeId+TaskTimeLimit.TimeId"),
+        (52302, "DyeMerge.TimeId"),
+        (52303, "DyeMerge.TimeId"),
+        (52304, "DyeMerge.TimeId"),
+        (52500, "StageMemory.TimeId"),
+        (52501, "StageMemory.TimeId"),
+        (52502, "StageMemory.TimeId"),
+        (52503, "StageMemory.TimeId"),
+        (52504, "StageMemory.TimeId"),
+        (52702, "AccumulateExpend.TimeId"),
+        (52801, "ExperimentLevel.TimeId"),
+        (52802, "ExperimentLevel.TimeId"),
+        (52803, "ExperimentLevel.TimeId"),
+        (52804, "PartnerTeachingChapter.TimeId"),
+        (52805, "FubenActivity.TimeId"),
+        (52811, "BountyChallenge.TimeId+TaskTimeLimit.TimeId"),
+        (52812, "BountyChallenge.TimeId"),
+        (52813, "BountyChallenge.TimeId"),
+        (52814, "BountyChallenge.TimeId"),
+        (52815, "BountyChallenge.TimeId"),
+        (52903, "TaskTimeLimit.TimeId"),
+        (52904, "BigWorldMainlineChapter.ActivityTimeId"),
+        (52905, "SignIn.TimeId"),
+        (52906, "SignIn.TimeId"),
+        (52907, "SignIn.TimeId"),
+        (52920, "PassportTimeLimitTaskReward.ExTimeId"),
+        (52921, "DlcRelinkActivity.TimeId+DlcRelinkChapter.TimeId+TaskTimeLimit.TimeId"),
+        (52922, "DlcRelinkConfig.FinalRankingOpenTimeId"),
+        (52935, "SignIn.TimeId"),
+        (52936, "ActivityCenter.TemporaryShowTime"),
     ];
 
     public static IReadOnlyList<ActivityScheduleEntry> All => Entries.Value;

@@ -150,3 +150,6 @@ Id	EquipType	ItemId	ItemCount	ItemCountByHour	WeaponSkillId	EffectTimeStr	Expire
 12670001	67	45	6	2	0		
 12690001	69	45	6	2	0		
 12700001	70	45	6	2	0		
+12650002	65	45	6	2	0		
+12660002	66	45	6	2	0		
+12710001	71	45	6	2	0		

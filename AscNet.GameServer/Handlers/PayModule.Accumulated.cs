@@ -62,52 +62,109 @@ internal partial class PayModule
             return AccumulatedPayRewardIdNotExist;
         if (current.PayRewardId?.Contains(request.RewardId) != true)
             return AccumulatedPayRewardIdError;
-        AccumulatedExtraPayRewardTable? extra = TableReaderV2.Parse<AccumulatedExtraPayRewardTable>()
-            .SingleOrDefault(row => row.Id == reward.ExtraPayRewardId);
-        if (extra is null)
+        List<int> configuredExtraIds = reward.ExtraPayRewardIds
+            .Where(id => id > 0)
+            .Distinct()
+            .ToList();
+        if (configuredExtraIds.Count == 0 && reward.ExtraPayRewardId > 0)
+            configuredExtraIds.Add(reward.ExtraPayRewardId);
+
+        Dictionary<int, AccumulatedExtraPayRewardTable> extraById = TableReaderV2.Parse<AccumulatedExtraPayRewardTable>()
+            .ToDictionary(row => row.Id);
+        List<AccumulatedExtraPayRewardTable> extras = [];
+        foreach (int extraId in configuredExtraIds)
+        {
+            if (!extraById.TryGetValue(extraId, out AccumulatedExtraPayRewardTable? extra))
+                return AccumulatedExtraRewardIdNotExist;
+            extras.Add(extra);
+        }
+        if (extras.Count == 0)
             return AccumulatedExtraRewardIdNotExist;
         if (session.player.AccumulatedPayMoney < reward.Money)
             return AccumulatedPayMoneyNotEnough;
-        if (session.player.AccumulatedPayRewardIds.Contains(reward.Id))
+        bool baseClaimed = session.player.AccumulatedPayRewardIds.Contains(reward.Id);
+        List<AccumulatedExtraPayRewardTable> unclaimedExtras = extras
+            .Where(extra => !session.player.AccumulatedExtraPayRewardIds.Contains(extra.Id))
+            .ToList();
+        if (baseClaimed && unclaimedExtras.Count == 0)
             return AccumulatedPayRewardAlreadyGot;
 
-        List<RewardGoodsTable> goods = [];
-        foreach (int rewardId in new[] { reward.BigRewardId, reward.SmallRewardId, extra.ExtraBigRewardId, extra.ExtraSmallRewardId })
+        long uid = session.player.PlayerData.Id;
+        List<RewardGrant> grants = [];
+        List<RewardGoodsTable> pendingCapacityGoods = [];
+
+        bool TryCollectGoods(IEnumerable<int> ids, out List<RewardGoodsTable> collected)
         {
-            if (rewardId <= 0)
-                continue;
-            List<RewardGoodsTable> rows = RewardHandler.GetRewardGoods(rewardId);
-            if (rows.Count == 0)
-                return 1;
-            goods.AddRange(rows);
+            collected = [];
+            foreach (int rewardId in ids)
+            {
+                if (rewardId <= 0)
+                    continue;
+                List<RewardGoodsTable> rows = RewardHandler.GetRewardGoods(rewardId);
+                if (rows.Count == 0)
+                    return false;
+                collected.AddRange(rows);
+            }
+            return true;
         }
 
-        string claimKey = $"accumulated-pay:{session.player.PlayerData.Id}:{reward.Id}";
-        bool alreadyGranted = session.inventory.AppliedRewardClaims.Contains(claimKey, StringComparer.Ordinal)
-            && session.character.AppliedRewardClaims.Contains(claimKey, StringComparer.Ordinal);
-        if (!alreadyGranted && !HasItemCapacity(session, goods))
+        void AddGrantIfUnclaimed(string key, List<RewardGoodsTable> grantGoods)
+        {
+            grants.Add(new RewardGrant(key, grantGoods));
+            bool alreadyGranted = session.inventory.AppliedRewardClaims.Contains(key, StringComparer.Ordinal)
+                && session.character.AppliedRewardClaims.Contains(key, StringComparer.Ordinal);
+            if (!alreadyGranted)
+                pendingCapacityGoods.AddRange(grantGoods);
+        }
+
+        if (!baseClaimed)
+        {
+            if (!TryCollectGoods([reward.BigRewardId, reward.SmallRewardId], out List<RewardGoodsTable> baseGoods))
+                return 1;
+            AddGrantIfUnclaimed($"accumulated-pay:{uid}:{reward.Id}", baseGoods);
+        }
+
+        foreach (AccumulatedExtraPayRewardTable extra in unclaimedExtras)
+        {
+            if (!TryCollectGoods([extra.ExtraBigRewardId, extra.ExtraSmallRewardId], out List<RewardGoodsTable> extraGoods))
+                return 1;
+            AddGrantIfUnclaimed($"accumulated-pay:{uid}:{reward.Id}:extra:{extra.Id}", extraGoods);
+        }
+
+        if (pendingCapacityGoods.Count > 0 && !HasItemCapacity(session, pendingCapacityGoods))
             return PayItemCapacityNotEnough;
 
-        RewardApplicationResult result = RewardHandler.ApplyRewardsOnceAndPersist(
-            [new RewardGrant(claimKey, goods)], session);
-        session.player.AccumulatedPayRewardIds.Add(reward.Id);
-        bool addedExtra = extra.Id > 0 && !session.player.AccumulatedExtraPayRewardIds.Contains(extra.Id);
-        if (addedExtra)
-            session.player.AccumulatedExtraPayRewardIds.Add(extra.Id);
+        RewardApplicationResult result = RewardHandler.ApplyRewardsOnceAndPersist(grants, session);
+        bool addedBase = false;
+        if (!baseClaimed)
+        {
+            session.player.AccumulatedPayRewardIds.Add(reward.Id);
+            addedBase = true;
+        }
+        List<int> addedExtraIds = [];
+        foreach (AccumulatedExtraPayRewardTable extra in unclaimedExtras)
+        {
+            if (extra.Id > 0 && !session.player.AccumulatedExtraPayRewardIds.Contains(extra.Id))
+            {
+                session.player.AccumulatedExtraPayRewardIds.Add(extra.Id);
+                addedExtraIds.Add(extra.Id);
+            }
+        }
         try
         {
             session.player.SaveChecked();
         }
         catch
         {
-            session.player.AccumulatedPayRewardIds.Remove(reward.Id);
-            if (addedExtra)
-                session.player.AccumulatedExtraPayRewardIds.Remove(extra.Id);
+            if (addedBase)
+                session.player.AccumulatedPayRewardIds.Remove(reward.Id);
+            foreach (int extraId in addedExtraIds)
+                session.player.AccumulatedExtraPayRewardIds.Remove(extraId);
             throw;
         }
 
         session.SendPush(BuildAccumulatedPayData(session.player));
-        response.ExtraPayRewardId = extra.Id;
+        response.ExtraPayRewardIds = unclaimedExtras.Select(extra => extra.Id).ToList();
         response.RewardGoodsList = result.RewardGoods;
         result.SendPushes(session);
         return 0;

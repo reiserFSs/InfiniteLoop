@@ -255,7 +255,7 @@ namespace AscNet.Test
                 private void Quiesce()
                 {
                     Drain();
-                    RequestCore("XRpcCommon", new object[] { "RpcEcologyConstructClearStateRequest", Pack(), 15, 1, Level });
+                    RequestCore("XRpcCommon", new object[] { "RpcEcologyConstructClearStateRequest", Pack(), 1, Level, 15 });
                     Drain();
                 }
 
@@ -304,7 +304,7 @@ namespace AscNet.Test
                 }
 
                 private int X(string rpc, byte[] args, string envelope = "XRpcCommon", int actorUuid = 0) =>
-                    Request(envelope, envelope == "XRpcCommon" ? new object[] { rpc, args, 15, 1, Level } : new object[] { rpc, args, 15, 1, Level, actorUuid });
+                    Request(envelope, envelope == "XRpcCommon" ? new object[] { rpc, args, 1, Level, 15 } : new object[] { rpc, args, 1, Level, 15, actorUuid });
 
                 private static byte[] Pack(params object[] values) => MessagePackSerializer.Serialize(values);
 

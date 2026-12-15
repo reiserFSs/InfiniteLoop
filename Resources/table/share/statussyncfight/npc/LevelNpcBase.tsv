@@ -267,7 +267,7 @@ Id	Name	FightNpcId	RolePartModelIds[1]	RolePartModelIds[2]	RolePartModelIds[3]	O
 101292	Teddy	6094				110
 101293	Heavy Artillery - Chubby Coo Coo	7003				
 101295	Heavy Artillery - Fusion Turret	7005				
-101298	White Dragon	6999				
+101298	White Dragon	3506				
 101299	Military Drone NPC	6095				
 101300	极地白熊NPC（主线用）	6096				
 101301	Asimov	6097				
@@ -279,7 +279,7 @@ Id	Name	FightNpcId	RolePartModelIds[1]	RolePartModelIds[2]	RolePartModelIds[3]	O
 101307	白色无帽士兵男4	6003	Npc1MaleMd00003Hair04_Lod0	Npc1MaleMd00001Face	Npc1MaleMd00009Body01_Lod0	
 101308	白色无帽士兵男5	6003	Npc1MaleMd00002Hair05_Lod0	Npc1MaleMd00003Face	Npc1MaleMd00009Body01_Lod0	
 101309	白色无帽士兵男6	6003	Npc1MaleMd00003Hair05_Lod0	Npc1MaleMd00001Face	Npc1MaleMd00009Body01_Lod0	
-101310	蓝色贝雷帽人类士兵男1	6003	Npc1MaleMd00006Hair02_Lod0	Npc1MaleMd00003Face	Npc1MaleMd00009Body02_Lod0	
+101310	Human Soldier in Blue Beret (Male 1)	6003	Npc1MaleMd00006Hair02_Lod0	Npc1MaleMd00003Face	Npc1MaleMd00009Body02_Lod0	
 101311	蓝色头盔人类士兵男1	6003	Npc1MaleMd00005Hair02_Lod0	Npc1MaleMd00009Body02_Lod0		
 101312	蓝色无帽士兵男1	6003	Npc1MaleMd00002Hair03_Lod0	Npc1MaleMd00003Face	Npc1MaleMd00009Body02_Lod0	
 101313	蓝色无帽士兵男2	6003	Npc1MaleMd00003Hair06_Lod0	Npc1MaleMd00001Face	Npc1MaleMd00009Body02_Lod0	
@@ -395,4 +395,56 @@ Id	Name	FightNpcId	RolePartModelIds[1]	RolePartModelIds[2]	RolePartModelIds[3]	O
 101423	Transportation Hub Dancing Robot	6122				
 101424	指挥官男-礼服形象	6123	Com1ChiefmMd03001Hair	Com1ChiefmMd03001Face		
 101425	指挥官女-礼服形象	6124	Com1ChieffMd03001Hair	Com1ChieffMd03001Face		
-101426	老男白衣工程师1	6003	Npc1MaleMd00001Hair01_Lod0	Npc1MaleMd00010Face	Npc1MaleMd00001Body_Lod0	
+101426	骨王boss	8020				
+101427	2.0测试怪-超低血量炮台	3507				0
+101428	演出卡俄斯	6125				0
+101429	小沧龙（演出用）	6126				0
+101430	Von	3512				0
+101431	战斗卡俄斯	3511				0
+101432	亚利乌斯（演出用）	6127				0
+101433	Arius (Battle Phase 1)	8031				0
+101434	大沧龙（火露战斗关演出用换色克希拉）	6130				0
+101435	指挥官（战斗）	7000				0
+101436	亚利乌斯BOSS战三阶段	3510				0
+101437	BOSS空战用卡俄斯	3508				0
+101438	指挥官男-灰袍形象	6028	Com1ChiefmMd01001Hair	Com1ChiefmMd01001Body02	Com1ChiefmMd01001Face	0
+101439	指挥官女-灰袍形象	6069	Com1ChieffMd01001Hair	Com1ChieffMd01001Body02	Com1ChieffMd01001Face	0
+101440	真大沧龙（几何城市版）	6132				0
+101441	小沧龙（战斗用）	80250				0
+101442	亚利乌斯（战斗二阶段）	8032				0
+101443	Chela Host - Mutant	85031				0
+101444	Surge Mimicry	85021				0
+101445	Hetero-Sapien	85081				0
+101446	Buthus	85091				0
+101447	老冯心理医生	6133				0
+101448	火露（主线资源）	6134				0
+101449	神经元怪物	85101				0
+101450	仿钳宿体-变异（演出用）	6136				0
+101451	异潮拟物（演出用）	6137				0
+101452	"Sea Fairy" (Basic)	85011				0
+101453	Surge Mimicry (Basic)	8512				0
+101454	Chela Host (Basic)	85031				0
+101455	"Sea Fairy" (Basic)	85041				0
+101456	Surge Mimicry (Basic)	85051				0
+101457	丽芙（NPC用）	6138				0
+101458	实机卡俄斯	7013				0
+101464	卡俄斯（伴生皮肤）	6144				0
+101459	洁塔薇原皮（演出用）	6139				0
+101460	vtuber洁塔薇（演出用）	6140				0
+101461	泳装洁塔薇（演出用）	6141				0
+101462	大头洁塔薇（演出用）	6142				0
+101463	大头洁塔薇雕像	6143				0
+101465	v7_1含英（演出用）	6148				0
+101466	7.1平民主角	6003	Npc1MaleMd00001Hair01_Lod0	Npc1MaleMd00001Face_Lod0	Npc1MaleMd00002Body01_Lod0	0
+101467	Mr. White	6146				0
+101468	机械炮台（演出用）	6149				0
+101469	求道者NPC（演出用）	6150				0
+101470	齿轮NPC(演出用）	6151				0
+101471	观世(演出用）	6153				0
+101472	贝雅(演出用）	6154				0
+101473	太阿一型(演出用）	6155				0
+101474	R3含英（演出用）	6157				0
+101475	主线含英（演出用）	6156				0
+101476	观世（战斗boss）	8040				0
+101477	Mr. White	7006				0
+101478	无模型NPC2006	8518				0

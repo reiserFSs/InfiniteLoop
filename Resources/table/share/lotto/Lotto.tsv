@@ -13,7 +13,7 @@ Id	LottoGroupId	Priority	Banner	ReachRewardTimes	ExtraRewardId	ConsumeId	BuyTick
 12	12	12	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra03.prefab	8	1250	50121	111	112	113	114	115	116	117	118	119	120	50	200	400	600	800	1200	1600	2000	2500	3150				
 13	13	13	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1288	50122	121	122	123	124	125	126	127	128	129	130	50	100	250	400	600	800	1200	1700	2200	2700	36	UiLottoKarenina	27801	
 14	14	14	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra03.prefab	8	1250	50128	131	132	133	134	135	136	137	138	139	140	50	200	400	600	800	1200	1600	2000	2500	3150				
-15	15	15	Assets/Product/Ui/ComponentPrefab/UiWheelChairManual/UiWheelChairManualLottoBg.prefab			50130	141	142	143	144	145	146	147	148	149	150	100	250	400	750	1000	1500	2000	2500	3000	3500			906	
+15	15	15	Assets/Product/Ui/ComponentPrefab/UiWheelChairManual/UiWheelChairManualLottoBg.prefab			50130	141	142	143	144	145	146	147	148	149	150	100	250	400	750	1000	1500	2000	2500	3000	3500			913	
 16	16	16	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1363	50131	151	152	153	154	155	156	157	158	159	160	50	100	250	400	600	800	1200	1700	2200	2700	40	UiLottoLuna	33020	
 17	17	17	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1363	50144	151	152	153	154	155	156	157	158	159	160	50	100	250	400	600	800	1200	1700	2200	2700	46	UiLottoLuna		
 18	18	18	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1309	50145	91	92	93	94	95	96	97	98	99	100	50	100	250	400	600	800	1200	1700	2200	2700		UiLottoVera		
@@ -23,8 +23,9 @@ Id	LottoGroupId	Priority	Banner	ReachRewardTimes	ExtraRewardId	ConsumeId	BuyTick
 100001	100001	2	Assets/Product/Ui/ComponentPrefab/DrawCoating/EnDrawCoating01.prefab	1	1211	260001	1										50												2160016	
 110001	110001	1	Assets/Product/Ui/ComponentPrefab/DrawCoating/DrawCoating02.prefab	8	1211	400066	110001	110002	110003	110004	110005	110006	110007	110008	110009	110010	50	100	250	400	600	800	1200	1700	2200	2700			2160134	
 22	22	22	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	67146	50157	181	182	183	184	185	186	187	188	189	190	50	100	250	400	600	800	1200	1700	2200	2700	54	UiLottoCibeizhe		2
-2001	2001	17	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1363	50171	151	152	153	154	155	156	157	158	159	160	50	100	250	400	600	800	1200	1700	2200	2700	65	UiLottoLuna	49501	
-2002	2002	18	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1309	50172	91	92	93	94	95	96	97	98	99	100	50	100	250	400	600	800	1200	1700	2200	2700		UiLottoVera	49501	
-2003	2003	19	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1288	50173	121	122	123	124	125	126	127	128	129	130	50	100	250	400	600	800	1200	1700	2200	2700	66	UiLottoKarenina	49501	
-2004	2004	22	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	67146	50174	181	182	183	184	185	186	187	188	189	190	50	100	250	400	600	800	1200	1700	2200	2700	67	UiLottoCibeizhe	49501	2
+2001	2001	17	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1363	50171	151	152	153	154	155	156	157	158	159	160	50	100	250	400	600	800	1200	1700	2200	2700	65	UiLottoLuna	0	
+2002	2002	18	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1309	50172	91	92	93	94	95	96	97	98	99	100	50	100	250	400	600	800	1200	1700	2200	2700		UiLottoVera	0	
+2003	2003	19	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	1288	50173	121	122	123	124	125	126	127	128	129	130	50	100	250	400	600	800	1200	1700	2200	2700	66	UiLottoKarenina	0	
+2004	2004	22	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra02.prefab	8	67146	50174	181	182	183	184	185	186	187	188	189	190	50	100	250	400	600	800	1200	1700	2200	2700	67	UiLottoCibeizhe	0	2
 23	23	23	Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawExtra03.prefab	8	1250	50179	191	192	193	194	195	196	197	198	199	200	50	200	400	600	800	1200	1600	2000	2500	3150	0		51401	0
+24	24	24	Assets/Product/Ui/ComponentPrefab/UiWheelChairManual/UiWheelChairManualLottoBg2.prefab	0	0	50130	201	202	203	204	205	206	207	208	209	210	100	250	400	750	1000	1500	2000	2500	3000	3500	0		906	0

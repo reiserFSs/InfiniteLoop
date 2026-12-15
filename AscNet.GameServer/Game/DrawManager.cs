@@ -4850,6 +4850,16 @@ internal static partial class DrawManager
                 IsShowBubble = false,
                 BtnDrawCount = [1, 10],
             },
+            "Anniversary" => new DrawInfo
+            {
+                DrawType = 3,
+                UseItemId = 50005,
+                UseItemCount = 250,
+                Banner = "Assets/Product/Ui/ComponentPrefab/DrawCollaboration/DrawCollaborationV700Zhounian01.prefab",
+                IsShowShop = false,
+                IsShowBubble = false,
+                BtnDrawCount = [1, 10],
+            },
             "Fate" or "CollabFate" => new DrawInfo
             {
                 DrawType = 3,
@@ -4896,7 +4906,7 @@ internal static partial class DrawManager
         };
         draw.Id = row.Id;
         draw.GroupId = row.GroupId;
-        draw.ResourceIds = new() { [1] = row.TargetId };
+        draw.ResourceIds = row.TargetId > 0 ? new() { [1] = row.TargetId } : new();
         draw.StartTime = row.StartTime;
         draw.EndTime = row.EndTime;
         draw.MaxBottomTimes = row.MaxBottomTimes;
@@ -5068,24 +5078,65 @@ internal static partial class DrawManager
                 && scene.ModelId == preview.UpGoodsId[0])
             .ToArray();
 
+        DrawPreviewTable[] SelectByProfile(DrawPreviewTable[] pool, DrawProbShowTable profile) => pool
+            .Where(preview => DrawProbShowsById.TryGetValue(preview.Id, out DrawProbShowTable? row)
+                && row.Name.SequenceEqual(profile.Name)
+                && row.ProbShow.SequenceEqual(profile.ProbShow))
+            .GroupBy(preview => preview.UpGoodsId[0])
+            .Select(group => group.OrderBy(preview => assignedDrawIds.Contains(preview.Id) ? 1 : 0).ThenBy(preview => preview.Id).First())
+            .OrderBy(preview => Array.IndexOf(window.CharacterIds, preview.UpGoodsId[0]))
+            .ToArray();
+
         // DrawProbShow defines the banner's probability profile; scene prefabs may be shared by both variants.
         // Prefer unassigned DrawPreview IDs chronologically so duplicate rerun triplets map 1:1 to their windows.
-        normal = candidates
-            .Where(preview => DrawProbShowsById.TryGetValue(preview.Id, out DrawProbShowTable? profile)
-                && profile.Name.SequenceEqual(normalProfile.Name)
-                && profile.ProbShow.SequenceEqual(normalProfile.ProbShow))
-            .GroupBy(preview => preview.UpGoodsId[0])
-            .Select(group => group.OrderBy(preview => assignedDrawIds.Contains(preview.Id) ? 1 : 0).ThenBy(preview => preview.Id).First())
-            .OrderBy(preview => Array.IndexOf(window.CharacterIds, preview.UpGoodsId[0]))
-            .ToArray();
-        fate = candidates
-            .Where(preview => DrawProbShowsById.TryGetValue(preview.Id, out DrawProbShowTable? profile)
-                && profile.Name.SequenceEqual(fateProfile.Name)
-                && profile.ProbShow.SequenceEqual(fateProfile.ProbShow))
-            .GroupBy(preview => preview.UpGoodsId[0])
-            .Select(group => group.OrderBy(preview => assignedDrawIds.Contains(preview.Id) ? 1 : 0).ThenBy(preview => preview.Id).First())
-            .OrderBy(preview => Array.IndexOf(window.CharacterIds, preview.UpGoodsId[0]))
-            .ToArray();
+        normal = SelectByProfile(candidates, normalProfile);
+        fate = SelectByProfile(candidates, fateProfile);
+
+        // 7.0 Arrival DrawPreview rows list standard off-banner S-ranks in GoodsId instead of the sibling rotation targets.
+        // Match only contiguous triplets sharing the same off-banner GoodsId pool so unrelated historical draws never pair up.
+        if (normal.Length < targets.Count || fate.Length < targets.Count)
+        {
+            Dictionary<int, DrawAimProbabilityTable> aimById = TableReaderV2.Parse<DrawAimProbabilityTable>()
+                .ToDictionary(row => row.Id);
+            DrawPreviewTable[] fallback = DrawPreviews
+                .Where(preview => preview.UpGoodsId.Count == 1
+                    && targets.Contains(preview.UpGoodsId[0])
+                    && aimById.TryGetValue(preview.Id, out DrawAimProbabilityTable? aim)
+                    && (aim.UpProbability?.Contains("70%", StringComparison.Ordinal) == true)
+                    && DrawScenesById.TryGetValue(preview.Id, out DrawSceneTable? scene)
+                    && scene.ModelId == preview.UpGoodsId[0])
+                .OrderBy(preview => preview.Id)
+                .ToArray();
+
+            DrawPreviewTable[] FindContiguousTriplet(DrawProbShowTable profile)
+            {
+                DrawPreviewTable[] byProfile = fallback
+                    .Where(preview => DrawProbShowsById.TryGetValue(preview.Id, out DrawProbShowTable? row)
+                        && row.Name.SequenceEqual(profile.Name)
+                        && row.ProbShow.SequenceEqual(profile.ProbShow))
+                    .ToArray();
+                List<DrawPreviewTable[]> matches = [];
+                for (int i = 0; i + targets.Count <= byProfile.Length; i++)
+                {
+                    DrawPreviewTable[] slice = byProfile[i..(i + targets.Count)];
+                    if (slice[^1].Id - slice[0].Id == targets.Count - 1
+                        && slice.All(x => x.GoodsId.SequenceEqual(slice[0].GoodsId))
+                        && slice.Select(x => x.UpGoodsId[0]).ToHashSet().SetEquals(targets))
+                    {
+                        matches.Add(slice.OrderBy(x => Array.IndexOf(window.CharacterIds, x.UpGoodsId[0])).ToArray());
+                    }
+                }
+                return matches
+                    .OrderBy(group => group.Any(x => assignedDrawIds.Contains(x.Id)) ? 1 : 0)
+                    .ThenBy(group => group[0].Id)
+                    .FirstOrDefault() ?? [];
+            }
+
+            if (normal.Length < targets.Count)
+                normal = FindContiguousTriplet(normalProfile);
+            if (fate.Length < targets.Count)
+                fate = FindContiguousTriplet(fateProfile);
+        }
 
         return normal.Length == targets.Count
             && fate.Length == targets.Count
@@ -5203,29 +5254,99 @@ internal static partial class DrawManager
     // Extracted from installed GuideData's UiNewDrawMain PanelBanner/<group>/PanelSwitchS targets.
     private static readonly Lazy<int> MemberTargetCalibrationGuideId = new(() =>
         TableReaderV2.Parse<DrawCalibrationGuideTable>().Single(row => row.DrawGroupId == 1).GuideGroupId);
+    // 7.0 Anniversary Limited (GroupId 17, DrawId 5125) selects its 100% Up S-rank via DrawAdjustTargetRequest;
+    // DrawActivityTargetShow's empty-BannerPrefab row keeps the banner prefab (DrawCollaborationV700Zhounian01) and hides Check Event rules.
+    private static readonly Lazy<int> AnniversaryTargetActivityId = new(() =>
+        TableReaderV2.Parse<DrawActivityTargetShowTable>()
+            .Where(row => row.Id > 0 && string.IsNullOrWhiteSpace(row.BannerPrefab))
+            .Select(row => row.Id).DefaultIfEmpty().Min());
+    private static readonly Lazy<int[]> AnniversaryTargetCandidates = new(() =>
+        DrawsByGroup.TryGetValue(17, out List<DrawInfo>? draws)
+            ? draws.SelectMany(RarePool).Distinct().Order().ToArray()
+            : []);
+
+    internal static bool RequiresSelectedActivityTarget(DrawInfo draw) =>
+        draw.GroupId == 17 && draw.ResourceIds.GetValueOrDefault(1) == 0;
+
+    internal static int GetActiveActivityTargetId(Player player, int groupId)
+    {
+        if (groupId != 17)
+            return 0;
+        int targetId = player.DrawState?.ActivityTargetByGroup?.GetValueOrDefault(17) ?? 0;
+        return AnniversaryTargetCandidates.Value.Contains(targetId) ? targetId : 0;
+    }
+
+    public static bool HasValidDrawSelection(Player player, int drawId) =>
+        DrawsById.TryGetValue(drawId, out DrawInfo? draw)
+        && (!RequiresSelectedActivityTarget(draw) || GetActiveActivityTargetId(player, draw.GroupId) > 0);
 
     public static List<DrawAdjustActivityInfo> GetDrawAdjustActivityInfos(Player player)
     {
-        if (MemberTargetCalibrationActivityId.Value == 0 || MemberTargetCalibrationTargets.Value.Length == 0
-            || !GroupsById.TryGetValue(1, out var group) || !IsActive(group) || !HasActiveDraws(group)) return [];
-        int targetId = player.DrawState?.MemberTargetCalibrationTargetId ?? 0;
-        return [new()
+        List<DrawAdjustActivityInfo> result = [];
+        if (MemberTargetCalibrationActivityId.Value != 0 && MemberTargetCalibrationTargets.Value.Length > 0
+            && GroupsById.TryGetValue(1, out var group) && IsActive(group) && HasActiveDraws(group))
         {
-            ActivityId = MemberTargetCalibrationActivityId.Value,
-            DrawGroupId = 1,
-            ActivityStatus = 1,
-            // Explicit local lifetime entitlement, not a retail campaign or calendar reset.
-            AdjustTimes = 1,
-            TargetTimes = player.DrawState?.MemberTargetCalibrationConsumed == true ? 1 : 0,
-            TargetId = MemberTargetCalibrationTargets.Value.Contains(targetId) ? targetId : 0,
-            EffectTargetTemplateIds = [.. MemberTargetCalibrationTargets.Value]
-        }];
+            int targetId = player.DrawState?.MemberTargetCalibrationTargetId ?? 0;
+            result.Add(new()
+            {
+                ActivityId = MemberTargetCalibrationActivityId.Value,
+                DrawGroupId = 1,
+                ActivityStatus = 1,
+                // Explicit local lifetime entitlement, not a retail campaign or calendar reset.
+                AdjustTimes = 1,
+                TargetTimes = player.DrawState?.MemberTargetCalibrationConsumed == true ? 1 : 0,
+                TargetId = MemberTargetCalibrationTargets.Value.Contains(targetId) ? targetId : 0,
+                EffectTargetTemplateIds = [.. MemberTargetCalibrationTargets.Value]
+            });
+        }
+        if (AnniversaryTargetActivityId.Value != 0 && AnniversaryTargetCandidates.Value.Length > 0
+            && GroupsById.TryGetValue(17, out var anniversaryGroup) && IsActive(anniversaryGroup) && HasActiveDraws(anniversaryGroup))
+        {
+            // AscNet local policy (missing retail switch/calendar config): unlimited target selection on Anniversary Limited.
+            result.Add(new()
+            {
+                ActivityId = AnniversaryTargetActivityId.Value,
+                DrawGroupId = 17,
+                ActivityStatus = 1,
+                AdjustTimes = 0,
+                TargetTimes = 0,
+                MaxSwitchDrawIdCount = 0,
+                SwitchDrawIdCount = player.DrawState?.SwitchCountByGroup.GetValueOrDefault(17) ?? 0,
+                TargetId = GetActiveActivityTargetId(player, 17),
+                EffectTargetTemplateIds = [.. AnniversaryTargetCandidates.Value]
+            });
+        }
+        return result;
     }
 
     public static int SetMemberTargetCalibration(Player player, int activityId, int targetId)
     {
-        if (activityId != MemberTargetCalibrationActivityId.Value || activityId == 0) return 20018027;
-        DrawAdjustActivityInfo? activity = GetDrawAdjustActivityInfos(player).FirstOrDefault();
+        if (activityId == 0) return 20018027;
+        if (activityId == AnniversaryTargetActivityId.Value)
+        {
+            DrawAdjustActivityInfo? anniversary = GetDrawAdjustActivityInfos(player)
+                .FirstOrDefault(info => info.ActivityId == activityId && info.DrawGroupId == 17);
+            if (anniversary is null) return 20018026;
+            if (targetId != 0 && !AnniversaryTargetCandidates.Value.Contains(targetId)) return 20018024;
+            if (anniversary.TargetId == targetId) return 0;
+            EnsureState(player);
+            player.DrawState.ActivityTargetByGroup ??= new();
+            int previousTarget = player.DrawState.ActivityTargetByGroup.GetValueOrDefault(17);
+            int previousSwitch = player.DrawState.SwitchCountByGroup.GetValueOrDefault(17);
+            player.DrawState.ActivityTargetByGroup[17] = targetId;
+            player.DrawState.SwitchCountByGroup[17] = previousSwitch + 1;
+            try { player.SaveChecked(); }
+            catch
+            {
+                player.DrawState.ActivityTargetByGroup[17] = previousTarget;
+                player.DrawState.SwitchCountByGroup[17] = previousSwitch;
+                throw;
+            }
+            return 0;
+        }
+        if (activityId != MemberTargetCalibrationActivityId.Value) return 20018027;
+        DrawAdjustActivityInfo? activity = GetDrawAdjustActivityInfos(player)
+            .FirstOrDefault(info => info.DrawGroupId == 1);
         if (activity is null) return 20018026;
         if (targetId != 0 && !MemberTargetCalibrationTargets.Value.Contains(targetId)) return 20018024;
         if (activity.TargetId == targetId) return 0;
@@ -5290,6 +5411,7 @@ internal static partial class DrawManager
         // Member draws run the shared pity engine; their per-banner reward
         // composition stays inside the member branch of RollDraw.
         if (draw.GroupId == 1 && !MemberTargetPools.Value.ContainsKey(drawId)) return [];
+        if (RequiresSelectedActivityTarget(draw) && GetActiveActivityTargetId(player, draw.GroupId) <= 0) return [];
         // Each result advances its own pity round, including within a ten-pull.
         return [RollDraw(player, draw, Random.Shared)];
     }

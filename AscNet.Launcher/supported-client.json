@@ -1,11 +1,12 @@
 {
-  "applicationVersion": "4.9.1",
+  "applicationVersion": "7.0.0",
   "patchVersion": "0.6.0",
   "pgrBase": {
     "originals": [
       "fbb01424adb76a2b4ea206eb550977276b2e30e5b316a32e2b5af7d90ceba9fe",
       "6c2abc3486218a2ee21ecbe55540e3f2083022a339a2e10b698eaa4293f9102d",
-      "0347b7859090e33b7ecaf7d4336eaf1e1a9ad2008f141d443693faa3971e72a9"
+      "0347b7859090e33b7ecaf7d4336eaf1e1a9ad2008f141d443693faa3971e72a9",
+      "0850cee1b454ba9e9eabfef948acc26fed3b0cc890ee970295ccaab14312d256"
     ],
     "unityPlayers": ["5a913706320879d1c189053dafc8bc6e29bddc15f5a4564d4326be225d9c91e5"],
     "originalExportJumps": [[233, 174, 101, 44, 1], [233, 11, 27, 0, 1]]
@@ -21,7 +22,12 @@
       "b9458127233b27214902f3052f2cf8ac1e952b8d0c0ec59737a7df2a2f05e25f",
       "bd29acb579914d08a9e4d85b76b946a93553bd5d7f13df3c37cb0c50debd7cbe",
       "52f8ae46f6502fdaa834e0b192b4e0337fe6cf887ae9e43134e5c6ab2db34395",
-      "76aa84e953beed542b71f434522bcbd01c15ead770e64d71456b60c3b3132d68"
+      "76aa84e953beed542b71f434522bcbd01c15ead770e64d71456b60c3b3132d68",
+      "b3213b4de3e8d96213ede299893853bacebb57ea78aba4a5ec6229f7e140684b",
+      "1e1c72b34e8544b728cca4c7b9dc6ed5436a996be08871cfd32f3cca0531600a",
+      "3db96b90a88611cd2865a28981b528a4d7da3568c0a7f3dc226a5bb4f1852674",
+      "f8b78834e040d15decdf6df4c3b0d5471c0dee05ed22e43608b09df55f11093b",
+      "14aed5d3f9b1fe5a9fa3f53be08fb181a38f86b89c5a1d30c1f9f933cbbd9f36"
     ],
     "GameAssembly.dll": [
       "910a2988f5819641ba3d0b5fcbcb8659e088b5899e7f3b22f4098efcfe1c4d5e",
@@ -39,13 +45,24 @@
       "c45344a7f74c133eaa42720f21c308e40668e7620516ba953588b5aff448079d",
       "a18db6b966de19c039d9d1d812efe547b2ef98adc2537e92115b87716c88dc68",
       "e4fe4f09435b63d403ceacdd96ded5cf44b597330df361959f4df29ddf2bbfc1",
-      "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41"
+      "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41",
+      "a98a389487bf4ce8df2c14d908d5497120770d7bc3b6536f04a21f42fb92924d",
+      "b7c9c228442ea59d3f34bcaffd8b9df423fcd14b41e2563002d15a70dc5c4871",
+      "e4a5a9bae6843ffc988548913f6ba3049605581dfc062e2a27f9f5699c92bcf0",
+      "39f246f255eb689d85f79aee340c8a6b9e1c3e947e03544c691436c97d221afe",
+      "9cc49147cb5ee9eb2aa3c70f20854a155e41bc8863640e583f31b3960eae3ff4",
+      "c574ea0401d76f651af662d991f7de6a45aeb88cc8a482b45eb8fcb61fce9a11",
+      "0963da659ae4c5bd8a7100cbed34674293a9d3d4f7666cd0c6d88c7e606e913c",
+      "f5012ded1a602e32fb1c076eac9b14925258ed6a0664565464f29d8ea0d2e8a9",
+      "29f45e6e863d6d5a5a705a07a87e0937dbdf9b7e93517865d677b4f13d0f0ac2",
+      "dc523cd05189cd9869ca30483b1e27b27aba13bb7365be890972421084e46d66"
     ],
     "PGR_Data/Plugins/KRSDK.dll": [
       "2a1d8f5def0e3a0ccb712a471d7f0b2097d6444d701e399524663c87c1d34c88",
       "59a1d02def4c18ece4467cc4cf7b1da264055f1f09be94dafc61c6765b37465f",
       "8ab7b3616f707eb4ff23de33436ef1d49a90f8514b6b0d9668f62927c00c641d",
-      "2281afee389e256c7c95af20fdb0cb8c7ca7be75196968687e3f18359d45cfc0"
+      "2281afee389e256c7c95af20fdb0cb8c7ca7be75196968687e3f18359d45cfc0",
+      "ac5c2b2cec0f8e2105313e95a7ecbbeb3a7b532e0dc702374934c03aac8126d4"
     ],
     "PGR_Data/Plugins/KRSDKEx.dll": [
       "fa6c877d5f4ebba42728c8765c2fe40bb9cc0995fde7219bc663cdedd727e0a9",
@@ -59,192 +76,103 @@
   "downloads": {
     "en": {
       "projectId": "G143",
-      "version": "4.9.1",
-      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G143/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/G143/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ/index.json"],
-      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-txcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/"],
+      "version": "7.0.0",
+      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G143/en/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G143/en/index.json"],
+      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/", "https://zspms-txcdn-gamestarter.kurogame.net/"],
       "resourcesExcludePath": ["PGR_Data/StreamingAssets/resource"],
-      "baseUrl": "launcher/game/G143/50015/4.9.1/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/zip/",
-      "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/indexFile.json",
-      "indexFileMd5": "b823c24ef71fc4825416f3b103c02956",
-      "size": 68417752404,
+      "baseUrl": "launcher/game/G143/50004/7.0.0/fe16131268ac4c91a419eaeba50c536f/zip/",
+      "indexFile": "launcher/game/G143/50004/7.0.0/aedb1c69a793448297f4d547719412a9/default/indexFile.json",
+      "indexFileMd5": "00f188748b5f4aa641e236fbe5bd1158",
+      "size": 73039152231,
       "documentPatch": {
         "cdns": ["https://prod-encdn-ak.pgr-game.com/prod/", "https://prod-encdn-aliyun.kurogame.net/prod/"],
-        "key": "clEoudH0zUSDQsQa",
+        "key": "O7flkAzXnuVnBmYk",
         "identifier": "com.kurogame.punishing.grayraven.en",
-        "defaultVersion": "4.9.0",
-        "versions": {"1709830": "4.9.1"},
-        "defaultBuild": "1807562",
-        "builds": {"1807562": {"matrixSha1": "9994dfca8c7fabd14bceccee626cd9af4cc61d3c", "launchSha1": "7d860d793c0a03cd8388bfd2df717063e457d03a"}}
+        "defaultVersion": "7.0.0",
+        "defaultBuild": "1822881",
+        "builds": {"1822881": {"matrixSha1": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb", "launchSha1": "992ad8fc4823ba80417fa3da905229adfe0c8369"}}
       },
-      "patches": [
-        {"version": "2.17.0.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/2.17.0.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/2.17.0.0/indexFile.json", "indexFileMd5": "27f90b9d1020513e336baa56d9bb810a", "size": 67057695995},
-        {"version": "3.1.0.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.1.0.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.1.0.0/indexFile.json", "indexFileMd5": "b87c481f5958465d9d28d12a9921da23", "size": 67057695995},
-        {"version": "3.4.0.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.4.0.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.4.0.0/indexFile.json", "indexFileMd5": "30b205ac1e5b1aa7fbab96168f820c2a", "size": 67025146931},
-        {"version": "3.5.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.5.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.5.0/indexFile.json", "indexFileMd5": "68a051f008bda8ad906b9109f44514e9", "size": 67025099499},
-        {"version": "3.8.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.8.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/3.8.0/indexFile.json", "indexFileMd5": "b61464ea8045c3545af0acdbc195927b", "size": 67012067478},
-        {"version": "4.0.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.0.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.0.0/indexFile.json", "indexFileMd5": "bc3e39961eb9c1be6ee13ebc08cdacc2", "size": 67012067478},
-        {"version": "4.1.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.1.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.1.0/indexFile.json", "indexFileMd5": "9a736b6cee86ecdf062e306b3f9b479c", "size": 66969898195},
-        {"version": "4.1.1", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.1.1/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.1.1/indexFile.json", "indexFileMd5": "a1fc2f83b13711102e71a54002bc5929", "size": 66955497558},
-        {"version": "4.2.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.2.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.2.0/indexFile.json", "indexFileMd5": "3ceb941a5f5e20b17ef7a81e24659cfe", "size": 66955479455},
-        {"version": "4.3.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.3.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.3.0/indexFile.json", "indexFileMd5": "509e59ae20d55dfecbde9603d828236d", "size": 66955479455},
-        {"version": "4.4.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.4.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.4.0/indexFile.json", "indexFileMd5": "0c7d6e05e8b4677e64a35f50a542edfb", "size": 66955479455},
-        {"version": "4.5.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.5.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.5.0/indexFile.json", "indexFileMd5": "2ccdc8fffa35100bf6e2887e92c100c1", "size": 66955479455},
-        {"version": "4.6.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.6.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.6.0/indexFile.json", "indexFileMd5": "947bfda58380912c0569add7f91b7e84", "size": 66955479455},
-        {"version": "4.7.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.7.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.7.0/indexFile.json", "indexFileMd5": "65bc0da4b07cbb73e5f975494f76cc42", "size": 66955479455},
-        {"version": "4.8.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.8.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.8.0/indexFile.json", "indexFileMd5": "33e72b7eb720ff35d5dccda20e5ed0c5", "size": 66952810207},
-        {"version": "4.9.0", "baseUrl": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.9.0/resources/", "indexFile": "launcher/game/G143/50015/4.9.0/QQGkKrpYIBdJPKpXTzGsGHGwAMhTQTXE/resource/50015/4.9.0/4.9.0/indexFile.json", "indexFileMd5": "8a987e589ab49d58fb6102e7dff73e1e", "size": 67091940683}
-      ]
+      "patches": []
     },
     "tw": {
       "projectId": "G279",
-      "version": "4.9.1",
-      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G279/50016_i2n5NLmdCAmOGP3J1tJOlWKNSMQuyWL7/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/G279/50016_i2n5NLmdCAmOGP3J1tJOlWKNSMQuyWL7/index.json"],
-      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-txcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/"],
+      "version": "7.0.0",
+      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G279/tw/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G279/tw/index.json"],
+      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/", "https://zspms-txcdn-gamestarter.kurogame.net/"],
       "resourcesExcludePath": ["PGR_Data/StreamingAssets/resource"],
-      "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/zip/",
-      "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/indexFile.json",
-      "indexFileMd5": "98b4acf7dd55ad2e2db62d410d946cc9",
-      "size": 68163103891,
+      "baseUrl": "launcher/game/G279/50004/7.0.0/340119200ab948888010e1cee37db0ee/zip/",
+      "indexFile": "launcher/game/G279/50004/7.0.0/a587cb7d714742789c096f9159a6c85f/default/indexFile.json",
+      "indexFileMd5": "424f4c971fe5e56b7c64b466a4f33cc7",
+      "size": 72786022350,
       "documentPatch": {
         "cdns": ["https://prod-twcdn-ak.pgr-game.com/prod/", "https://prod-twcdn-aliyun.kurogame.net/prod/"],
-        "key": "KaWGXt8A8wm5iqm5",
+        "key": "03uQL9cxI4DIJHTn",
         "identifier": "com.kurogame.punishing.grayraven.tw",
-        "defaultVersion": "4.9.0",
-        "defaultBuild": "1806858",
-        "builds": {"1806858": {"matrixSha1": "0db3b6c61382d42e1c3afa68c9572c29e4b24621", "launchSha1": "20ba91c35d2ecaa04d18e1d098be1e790a65837b"}}
+        "defaultVersion": "7.0.0",
+        "defaultBuild": "1822896",
+        "builds": {"1822896": {"matrixSha1": "ed6b06028977ccb360b7a939ee68025e6e26f447", "launchSha1": "14714d1c3234350da25549cea2ed7b4e89a204d0"}}
       },
-      "patches": [
-        {"version": "2.7.9", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/2.7.9/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/2.7.9/indexFile.json", "indexFileMd5": "4a96faa90f1100da2d400d6f695bdb91", "size": 66771406977},
-        {"version": "3.2.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.2.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.2.0/indexFile.json", "indexFileMd5": "7910125c4d03ffcb6064309a7b9096b0", "size": 66804004293},
-        {"version": "3.4.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.4.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.4.0/indexFile.json", "indexFileMd5": "c4790da42b197d1e9db2f460ee0f4c07", "size": 66771454409},
-        {"version": "3.5.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.5.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.5.0/indexFile.json", "indexFileMd5": "7cab5b9248ea186d6ffa514700893e92", "size": 66771406977},
-        {"version": "3.6.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.6.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.6.0/indexFile.json", "indexFileMd5": "dd9d411314040c2f089d14054542e8a9", "size": 66771406977},
-        {"version": "3.8.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.8.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/3.8.0/indexFile.json", "indexFileMd5": "3a298fdedd845c17c3eb3b352f04e702", "size": 66758375776},
-        {"version": "4.0.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.0.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.0.0/indexFile.json", "indexFileMd5": "4b41bc75a144d85e496dc0ff3d066792", "size": 66758375776},
-        {"version": "4.1.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.1.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.1.0/indexFile.json", "indexFileMd5": "62e8462e5b8fed75aa59ecd0374ce041", "size": 66716206493},
-        {"version": "4.2.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.2.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.2.0/indexFile.json", "indexFileMd5": "70757dc2377d07c3415ab4f717193deb", "size": 66701787753},
-        {"version": "4.3.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.3.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.3.0/indexFile.json", "indexFileMd5": "95681cc4eba23f0c1d13c54779655cef", "size": 66701787753},
-        {"version": "4.4.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.4.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.4.0/indexFile.json", "indexFileMd5": "1f8d4779e8b012c03115e5dd761dea56", "size": 66701787753},
-        {"version": "4.5.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.5.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.5.0/indexFile.json", "indexFileMd5": "ad61e8db772c61b4e67b94d69cc05093", "size": 66701787753},
-        {"version": "4.6.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.6.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.6.0/indexFile.json", "indexFileMd5": "0b672a458e06d0dc0c347ab6786d9530", "size": 66701787753},
-        {"version": "4.7.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.7.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.7.0/indexFile.json", "indexFileMd5": "ffb989971436064ad1aa49b5ad11aee2", "size": 66701787753},
-        {"version": "4.8.0", "baseUrl": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.8.0/resources/", "indexFile": "launcher/game/G279/50016/4.9.1/kpmyVjymSnjnNNnlaJrbljwuqlWsYBHT/resource/50016/4.9.1/4.8.0/indexFile.json", "indexFileMd5": "bb5f9539ebc9588be722ff976d0f8450", "size": 66699118505}
-      ]
+      "patches": []
     },
     "kr": {
       "projectId": "G286",
-      "version": "4.9.1",
-      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G286/50011_XefwDdpgPxxLABoTOD0yuqTFBC3koJZ0/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/G286/50011_XefwDdpgPxxLABoTOD0yuqTFBC3koJZ0/index.json"],
-      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-txcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/"],
+      "version": "7.0.0",
+      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G286/kr/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G286/kr/index.json"],
+      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/", "https://zspms-txcdn-gamestarter.kurogame.net/"],
       "resourcesExcludePath": ["PGR_Data/StreamingAssets/resource"],
-      "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/zip/",
-      "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/indexFile.json",
-      "indexFileMd5": "6c97c40cc27c21b1322f3ba5e527f058",
-      "size": 68467720433,
+      "baseUrl": "launcher/game/G286/50004/7.0.0/35433089df824097ba9096f89e6826c7/zip/",
+      "indexFile": "launcher/game/G286/50004/7.0.0/ab9371f2ceef4f91892a9b93765a67e6/default/indexFile.json",
+      "indexFileMd5": "ea090f814c4535f396be572107bd6ec3",
+      "size": 73088708541,
       "documentPatch": {
         "cdns": ["https://prod-krcdn-ak.pgr-game.com/prod/", "https://prod-krcdn-aliyun.kurogame.net/prod/"],
-        "key": "vxUrzyBXEyY1L5T8",
+        "key": "52z50zHrAOOW8xqo",
         "identifier": "com.kurogame.punishing.grayraven.kr",
-        "defaultVersion": "4.9.0",
-        "defaultBuild": "1806452",
-        "builds": {"1806452": {"matrixSha1": "9cadc887f652f577ef0db36ec7333ed32a024763", "launchSha1": "6b592dc3d811e46fb0dd51dd137b81807feec5a9"}}
+        "defaultVersion": "7.0.0",
+        "defaultBuild": "1823029",
+        "builds": {"1823029": {"matrixSha1": "87f513c61dc3e213fb823aaea49ba90a1387cdad", "launchSha1": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5"}}
       },
-      "patches": [
-        {"version": "3.1.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.1.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.1.0/indexFile.json", "indexFileMd5": "ca40b365095a59b5030cb5f8e8e5efe0", "size": 67106931554},
-        {"version": "3.4.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.4.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.4.0/indexFile.json", "indexFileMd5": "1974753e188465d423a15ba0fd1f2306", "size": 67074382490},
-        {"version": "3.5.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.5.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.5.0/indexFile.json", "indexFileMd5": "37313e0c230429804927f25eb38907b9", "size": 67074329021},
-        {"version": "3.5.1", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.5.1/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.5.1/indexFile.json", "indexFileMd5": "e603e0f2be6d2148d26a3c6a05d8b8a2", "size": 67074329021},
-        {"version": "3.6.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.6.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.6.0/indexFile.json", "indexFileMd5": "7774f9ecb4db06587e79996ff4c3cdac", "size": 67074329021},
-        {"version": "3.6.1", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.6.1/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.6.1/indexFile.json", "indexFileMd5": "fe7ac1a62811c5f5ad8bc5b582320cac", "size": 67074329021},
-        {"version": "3.8.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.8.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/3.8.0/indexFile.json", "indexFileMd5": "bc89b1ae31f109a13510704be7258124", "size": 67061297000},
-        {"version": "4.0.2", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.0.2/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.0.2/indexFile.json", "indexFileMd5": "08fb7b5a4edaa3a397d817b8c55793dd", "size": 67061297000},
-        {"version": "4.1.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.1.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.1.0/indexFile.json", "indexFileMd5": "c578f86ffae726007ef5151471b766de", "size": 67019127717},
-        {"version": "4.2.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.2.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.2.0/indexFile.json", "indexFileMd5": "c0e44779ad6784c108534c1c8594d723", "size": 67004708977},
-        {"version": "4.3.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.3.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.3.0/indexFile.json", "indexFileMd5": "c445b6b45af3b519f1f353338326064f", "size": 67004708977},
-        {"version": "4.4.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.4.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.4.0/indexFile.json", "indexFileMd5": "e0d85fed991d0c41028551b7f0a81a1d", "size": 67004708977},
-        {"version": "4.5.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.5.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.5.0/indexFile.json", "indexFileMd5": "ad3214ffc8a78f00288a04a6a6b257fa", "size": 67004708977},
-        {"version": "4.6.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.6.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.6.0/indexFile.json", "indexFileMd5": "eb97a9860560a07a47f3e6cd55735508", "size": 67004708977},
-        {"version": "4.7.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.7.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.7.0/indexFile.json", "indexFileMd5": "464b59ad5b7ba1a988eb48bd64e73304", "size": 67004708977},
-        {"version": "4.8.0", "baseUrl": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.8.0/resources/", "indexFile": "launcher/game/G286/50011/4.9.1/JrJxYAyJoKcrsVDerRMeUxezGocuAIAq/resource/50011/4.9.1/4.8.0/indexFile.json", "indexFileMd5": "87286800e324521265ced2c046cefecf", "size": 67002039729}
-      ]
+      "patches": []
     },
     "jp": {
       "projectId": "G282",
-      "version": "4.9.1",
-      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G282/50007_NxWGZ0d254oWqZKuuL6szOK7WRLPt668/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/G282/50007_NxWGZ0d254oWqZKuuL6szOK7WRLPt668/index.json"],
-      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-txcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/"],
+      "version": "7.0.0",
+      "discovery": ["https://prod-alicdn-gamestarter.kurogame.com/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G282/jp/index.json", "https://prod-volcdn-gamestarter.kurogame.net/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e/G282/jp/index.json"],
+      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.net/", "https://zspms-akcdn-gamestarter.pgr-game.com/", "https://zspms-txcdn-gamestarter.kurogame.net/"],
       "resourcesExcludePath": ["PGR_Data/StreamingAssets/resource"],
-      "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/zip/",
-      "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/indexFile.json",
-      "indexFileMd5": "79f2bda3d60005753e9f5889ef3072d2",
-      "size": 68369245496,
+      "baseUrl": "launcher/game/G282/50004/7.0.0/557b842d3f43497d919ddb10be5bacd6/zip/",
+      "indexFile": "launcher/game/G282/50004/7.0.0/2bf239bbc9734b939082cd6f311b71f6/default/indexFile.json",
+      "indexFileMd5": "5f1369e2905ea770669a5ef652bd2050",
+      "size": 73003963002,
       "documentPatch": {
         "cdns": ["https://prod-jpcdn-ak.pgr-game.com/prod/", "https://prod-jpcdn-aliyun.kurogame.net/prod/"],
-        "key": "u6ubWH4wy50y8LDz",
+        "key": "PmbFdeo7JRE4Z47K",
         "identifier": "com.kurogame.punishing.grayraven.jp",
-        "defaultVersion": "4.9.0",
-        "defaultBuild": "1806406",
-        "builds": {"1806406": {"matrixSha1": "6d1ec0057f22079899947d0e172fe1994e7d5811", "launchSha1": "7e463b6e9786299c1f5033b01d69db0f32d19943"}}
+        "defaultVersion": "7.0.0",
+        "defaultBuild": "1822914",
+        "builds": {"1822914": {"matrixSha1": "aee630a5351a29f0d4385c353a7b01963b5cd01c", "launchSha1": "896183a62240131d6abad9fddee927c4c014c6b2"}}
       },
-      "patches": [
-        {"version": "3.2.0.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.2.0.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.2.0.0/indexFile.json", "indexFileMd5": "dea9e5e553da3ff7189216ec83aa4257", "size": 67013465233},
-        {"version": "3.4.0.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.4.0.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.4.0.0/indexFile.json", "indexFileMd5": "1a6afe731d3d120064378978ce8674e8", "size": 66980916169},
-        {"version": "3.5.0.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.5.0.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.5.0.0/indexFile.json", "indexFileMd5": "cfe8afb368a397fa52900ed72afcd3b9", "size": 66980868737},
-        {"version": "3.6.0.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.6.0.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.6.0.0/indexFile.json", "indexFileMd5": "2a0fb9562c7f36a89b26e53d1864e5ca", "size": 66980868737},
-        {"version": "3.8.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.8.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/3.8.0/indexFile.json", "indexFileMd5": "5412ce9de24b5b42af7b1f9d70110045", "size": 66967836716},
-        {"version": "4.0.4", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.0.4/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.0.4/indexFile.json", "indexFileMd5": "e6a43ed77d9bbe26a086f12e47a14e15", "size": 66967836716},
-        {"version": "4.1.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.1.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.1.0/indexFile.json", "indexFileMd5": "aa9a8fea3d22fe3123505282c6225da6", "size": 66925667433},
-        {"version": "4.2.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.2.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.2.0/indexFile.json", "indexFileMd5": "d4576d228ec7539cc9b4bbeaa0d15396", "size": 66911248693},
-        {"version": "4.3.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.3.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.3.0/indexFile.json", "indexFileMd5": "1e4f67f155b7984c5cf80fdd809b4011", "size": 66911248693},
-        {"version": "4.4.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.4.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.4.0/indexFile.json", "indexFileMd5": "6840ed3882664c4b5c7e8ac47c6a34bb", "size": 66911248693},
-        {"version": "4.5.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.5.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.5.0/indexFile.json", "indexFileMd5": "6bc1317a337d86c3932abdb3b0f2b06d", "size": 66911248693},
-        {"version": "4.6.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.6.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.6.0/indexFile.json", "indexFileMd5": "5f709ed5db51605dd7cf95a00fce6a38", "size": 66911248693},
-        {"version": "4.7.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.7.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.7.0/indexFile.json", "indexFileMd5": "eaf3bab26f42670392228297bd98b482", "size": 66911248693},
-        {"version": "4.8.0", "baseUrl": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.8.0/resources/", "indexFile": "launcher/game/G282/50007/4.9.1/lRjDUchscFPSlqPGHXlKYLKvyIGyZPJl/resource/50007/4.9.1/4.8.0/indexFile.json", "indexFileMd5": "c6f55b7d71cc2f49ccdedb5f490d8a81", "size": 66911248693}
-      ]
+      "patches": []
     },
     "cn": {
       "projectId": "G148",
-      "version": "4.9.1",
-      "discovery": ["https://prod-cn-alicdn-gamestarter.kurogame.com/launcher/game/G148/10012_RnIUKs3r59Csliu3N0rl5uRWWBOFDaJL/index.json", "https://prod-volcdn-gamestarter.kurogame.xyz/launcher/game/G148/10012_RnIUKs3r59Csliu3N0rl5uRWWBOFDaJL/index.json"],
-      "cdnList": ["https://zspms-alicdn-gamestarter.kurogame.com/", "https://zspms-txcdn-gamestarter.kurogame.com/", "https://zspms-volcdn-gamestarter.kurogame.com/"],
+      "version": "7.0.0",
+      "discovery": ["https://prod-cn-alicdn-gamestarter.kurogame.com/launcher/game/10003_oLNgHF1CESo51DGHN2odtp40e3oI1HfZ/G148/official/index.json", "https://prod-volcdn-gamestarter.kurogame.xyz/launcher/game/10003_oLNgHF1CESo51DGHN2odtp40e3oI1HfZ/G148/official/index.json"],
+      "cdnList": ["https://zspms-volcdn-gamestarter.kurogame.com/", "https://zspms-txcdn-gamestarter.kurogame.com/", "https://zspms-alicdn-gamestarter.kurogame.com/"],
       "resourcesExcludePath": ["PGR_Data/StreamingAssets/resource"],
-      "baseUrl": "launcher/game/G148/10012/4.9.1/oZAVZdjVyCofYySVooaLxbTABngpVFhu/zip/",
-      "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/indexFile.json",
-      "indexFileMd5": "06b9f70449183a73bd87a4c06cf7d434",
-      "size": 68754938042,
+      "baseUrl": "launcher/game/G148/10003/7.0.0/d691df15a16c443eb3d870db007a0f50/zip/",
+      "indexFile": "launcher/game/G148/10003/7.0.0/33bc2e1e277e4bba919cc94f1dd4d2c7/default/indexFile.json",
+      "indexFileMd5": "3269597034a754b82a90e1d758d6032c",
+      "size": 73014448112,
       "documentPatch": {
         "cdns": ["https://prod-zspns-txcdn.kurogame.com/prod/", "https://prod-zspnsalicdn.kurogame.com/prod/"],
-        "key": "tAWC541FSRl5WHwq",
+        "key": "5gzSUOFaooIZ6Qmd",
         "identifier": "com.kurogame.haru.kuro",
-        "defaultVersion": "4.9.0",
-        "defaultBuild": "1806819",
-        "builds": {"1806819": {"matrixSha1": "49d9d5b86bc8c1d4b03f0003ac0753758f29b0d0", "launchSha1": "18bda0405167f5954fbb99a202d06b654e778908"}}
+        "defaultVersion": "7.0.0",
+        "defaultBuild": "1831740",
+        "builds": {"1831740": {"matrixSha1": "07f01bbc4a9daf5e38978318b5068a6f42514f63", "launchSha1": "2a3eaa80578dbad04ed61bcb811f11891d143b24"}}
       },
-      "patches": [
-        {"version": "3.2.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.2.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.2.0/indexFile.json", "indexFileMd5": "983a54dcb3dd84ba1314d12bbaadd86f", "size": 67321378371},
-        {"version": "3.3.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.3.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.3.0/indexFile.json", "indexFileMd5": "894869d647ce5155fd768b885a25c1da", "size": 67353928255},
-        {"version": "3.4.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.4.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.4.0/indexFile.json", "indexFileMd5": "94ec9fbb4474c593f668657be56d19ee", "size": 67353928255},
-        {"version": "3.5.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.5.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.5.0/indexFile.json", "indexFileMd5": "ed9fa9f964b848ca5ace7412d2e63067", "size": 67321378371},
-        {"version": "3.5.1", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.5.1/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.5.1/indexFile.json", "indexFileMd5": "77b7525544d4fcfb1fb5504fdcf0be0c", "size": 67321378371},
-        {"version": "3.5.2", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.5.2/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.5.2/indexFile.json", "indexFileMd5": "3584f6fa381868907d989bc4878d851b", "size": 67321378371},
-        {"version": "3.6.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.6.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.6.0/indexFile.json", "indexFileMd5": "0b694357bab3f7761c22215856120ebb", "size": 67321378371},
-        {"version": "3.6.1", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.6.1/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.6.1/indexFile.json", "indexFileMd5": "99d33b33fcca95b040f22708f229677d", "size": 67320652382},
-        {"version": "3.7.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.7.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.7.0/indexFile.json", "indexFileMd5": "6ff5c86a3178880743a58fd8113fb3e9", "size": 67320652382},
-        {"version": "3.7.1", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.7.1/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.7.1/indexFile.json", "indexFileMd5": "8f346933a835508d7f05166e8a575349", "size": 67143600768},
-        {"version": "3.8.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.8.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/3.8.0/indexFile.json", "indexFileMd5": "d6d5f57826baff8a269da0bd6ea669e1", "size": 67140629712},
-        {"version": "4.0.1", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.0.1/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.0.1/indexFile.json", "indexFileMd5": "1d6931a06a635448e27899bded4592e2", "size": 67140629712},
-        {"version": "4.0.2", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.0.2/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.0.2/indexFile.json", "indexFileMd5": "929b3ef70a6488aca6ab0641837400fa", "size": 67140629712},
-        {"version": "4.1.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.1.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.1.0/indexFile.json", "indexFileMd5": "d23ee5293f545ab06c29bc1269451def", "size": 67140629712},
-        {"version": "4.2.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.2.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.2.0/indexFile.json", "indexFileMd5": "2b0f7eb96a08c2e6d164b6c78c9c352d", "size": 67140611609},
-        {"version": "4.3.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.3.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.3.0/indexFile.json", "indexFileMd5": "45106ae8da9893b973896e277461288d", "size": 67140611609},
-        {"version": "4.4.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.4.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.4.0/indexFile.json", "indexFileMd5": "b7f99eab94661597a9b6323d3394e757", "size": 67140439823},
-        {"version": "4.5.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.5.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.5.0/indexFile.json", "indexFileMd5": "75fdd9d0a60b9b911d109c28b63cc496", "size": 67140435429},
-        {"version": "4.6.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.6.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.6.0/indexFile.json", "indexFileMd5": "92f9200381d04f0dcf479e99b9b6f5e2", "size": 67140428941},
-        {"version": "4.7.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.7.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.7.0/indexFile.json", "indexFileMd5": "04d335be8bb4f72f471bba76fe96cbb1", "size": 67140428941},
-        {"version": "4.8.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.8.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.8.0/indexFile.json", "indexFileMd5": "e54a84c58e05f34efc004810d91c67d0", "size": 67133300125},
-        {"version": "4.9.0", "baseUrl": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.9.0/resources/", "indexFile": "launcher/game/G148/10012/4.9.0/oZAVZdjVyCofYySVooaLxbTABngpVFhu/resource/10012/4.9.0/4.9.0/indexFile.json", "indexFileMd5": "3169e0082b38ce97e66b2e095749b685", "size": 67400896663}
-      ]
+      "patches": []
     }
   }
 }

@@ -11,18 +11,18 @@ Id	Desc	Param[1]	Param[2]	Param[3]	Param[4]	Param[5]	Param[6]	Param[7]	Param[8]	
 50202	Guide to upgrade Liv	1									
 50203	Guide to deploy Liv	1									
 50301	Complete 1-4 Guide: Lucia Upgrade (Originally Lucia Skill Upgrade)	1									
-50611	Complete 1-4 Guide: Thunderbolt Manual	1									
+50611	Complete 1-4 Guide: Firestorm Manual	1									
 50401	Complete 1-6 Guide: Beginner Target	1									
 50501	Complete 1-6 Guide: Memory Equipment (Originally 1-8 Guide: Promotion)	1									
 50610	Complete 1-4 Guide: Thunderbolt Manual	1									
 50612	Complete 1-6 Guide: Memory Equipment (Originally 1-8 Guide: Promotion)	1									
-50613	Complete 1-8 Guide: Member Info (Originally 2-1 Return to Main Story Guide)	1									
-50614	Complete 1-8 Guide: Check Research	1									
-50615	完成1-12 引导疾雷手册 关注21号	1									
-50616	lv11 从任务界面 领取21号	1									
-50617	21号进教学	1									
-50618	关注后续	1									
-50619	疾雷手册 关注剩余任务	1									
+50613	Complete 1-12 Guide: Firestorm Manual Claim Lucia: Pyroath	1									
+50614	Complete 1-12 Guide: Firestorm Manual Lucia: Pyroath Tutorial	1									
+50615	Complete 1-12 Guide: Firestorm Manual Check Vera: Geiravor	1									
+50616	Lv.11 Guide: Claim Vera: Geiravor from the mission screen	1									
+50617	Lv.11 Firestorm Manual Guide: Start the Vera: Geiravor tutorial	1									
+50618	Lv.11 Firestorm Manual Guide: Check upcoming missions	1									
+50619	Lv.22 Firestorm Manual Guide: Check remaining missions	1									
 50601	4★ katana Distribution	1									
 50602	Equip 4★ katana	1									
 50603	Enhance 4★ katana	1									
@@ -897,3 +897,27 @@ Id	Desc	Param[1]	Param[2]	Param[3]	Param[4]	Param[5]	Param[6]	Param[7]	Param[8]	
 65133	v4.9 通天塔八层	1									
 65134	v4.9 通天塔指定工位	1									
 65135	v4.9 通天塔建筑订单	1									
+64612	v7.0 疾速追缉-终焉难度	1									
+65200	v7.0 七周年主界面改版介绍	1									
+65211	v7.0 relink教学关	1									
+65212	v7.0 relink房间界面	1									
+65213	v7.0 relink角色界面	1									
+65214	v7.0 relink装备	1									
+65215	v7.0 relink潜能	1									
+65216	v7.0 relink深数作战	1									
+65221	v7.0 跑马2.0主界面	1									
+65222	v7.0 跑马2.0应援界面	1									
+65223	v7.0 跑马2.0赛程	1									
+65224	v7.0 跑马2.0商店	1									
+65231	v7.0 大染色2.0主界面	1									
+65232	v7.0 大染色2.0 1-2	1									
+65233	v7.0 大染色2.0 1-3	1									
+65234	v7.0 大染色2.0 1-6	1									
+65235	v7.0 大染色2.0 2-1	1									
+65236	v7.0 大染色2.0 3-1	1									
+65237	v7.0 大染色2.0 4-1	1									
+65238	v7.0 大染色2.0 4-4	1									
+65217	v7.0 relink角色解锁	1									
+65241	v7.0 新主线挑战模式	1									
+65242	v7.0 新主线挑战模式关卡机制	1									
+65243	v7.0 新主线战术特化	1									

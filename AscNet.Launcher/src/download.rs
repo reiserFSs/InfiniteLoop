@@ -98,6 +98,341 @@ impl ClientSource {
     pub fn full_size(&self) -> u64 {
         self.full_size
     }
+    /// Returns a copy of this source pointed at a resolved pack from a live Kuro manifest (`predownload` or `default`),
+    /// merging any validated CDN hosts from the manifest ahead of the pinned fallback hosts.
+    pub fn with_manifest_pack(&self, manifest: &LauncherManifest, pack: &ResolvedPack) -> Result<ClientSource> {
+        ensure!(!pack.base_url.is_empty() && pack.base_url.ends_with('/'), "manifest baseUrl must end with '/'");
+        check_url_path(&pack.base_url)?;
+        check_url_path(&pack.index_file)?;
+        ensure!(is_md5(&pack.index_file_md5), "manifest indexFileMd5 is invalid");
+        let mut cdns = manifest.cdns.clone();
+        for host in &self.data.cdns {
+            if !cdns.iter().any(|h| h == host) {
+                cdns.push(host.clone());
+            }
+        }
+        ensure!(!cdns.is_empty(), "no valid CDN hosts available");
+        let version_matches = crate::package::compare_versions(&pack.version, &self.version)
+            .is_ok_and(|o| o == std::cmp::Ordering::Equal);
+        Ok(ClientSource {
+            region: self.region,
+            version: pack.version.clone(),
+            full_size: pack.size,
+            data: Arc::new(SourceData {
+                discovery: self.data.discovery.clone(),
+                cdns,
+                exclude: self.data.exclude.clone(),
+                base_url: pack.base_url.clone(),
+                index_file: pack.index_file.clone(),
+                index_md5: pack.index_file_md5.to_ascii_lowercase(),
+                patches: if version_matches { self.data.patches.clone() } else { Vec::new() },
+                originals: self.data.originals.clone(),
+                document: if version_matches { self.data.document.clone() } else { None },
+            }),
+        })
+    }
+}
+
+/// Which channel of a Kuro launcher manifest a resolved release came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManifestChannel {
+    Live,
+    Predownload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestPatch {
+    pub version: String,
+    pub base_url: String,
+    pub index_file: String,
+    pub index_file_md5: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPack {
+    pub channel: ManifestChannel,
+    pub version: String,
+    pub base_url: String,
+    pub index_file: String,
+    pub index_file_md5: String,
+    pub size: u64,
+    pub patches: Vec<ManifestPatch>,
+}
+
+/// Parsed Kuro PC launcher `index.json`, supporting both the unified `50004`/`10003` schema
+/// (top-level `cdnList` + `bundles`/`resourcePacks` + `predownload`) and the legacy `default.cdnList` schema.
+#[derive(Clone, Debug)]
+pub struct LauncherManifest {
+    pub cdns: Vec<String>,
+    pub live: Option<ResolvedPack>,
+    pub predownload: Option<ResolvedPack>,
+}
+
+impl LauncherManifest {
+    /// Selects the target release pack:
+    /// - With `Some(want)`: uses `live` (`default`) once Kuro promotes `want` live, else `predownload` when staged there.
+    /// - With `None`: picks `predownload` when its version is newer than `live`, otherwise `live`.
+    pub fn resolve_pack(&self, target_version: Option<&str>) -> Option<&ResolvedPack> {
+        if let Some(want) = target_version {
+            if let Some(live) = self.live.as_ref().filter(|p| {
+                crate::package::compare_versions(&p.version, want).is_ok_and(|o| o == std::cmp::Ordering::Equal)
+            }) {
+                return Some(live);
+            }
+            return self.predownload.as_ref().filter(|p| {
+                crate::package::compare_versions(&p.version, want).is_ok_and(|o| o == std::cmp::Ordering::Equal)
+            });
+        }
+        match (&self.live, &self.predownload) {
+            (Some(live), Some(pre)) => {
+                if crate::package::compare_versions(&pre.version, &live.version)
+                    .is_ok_and(|o| o == std::cmp::Ordering::Greater)
+                {
+                    Some(pre)
+                } else {
+                    Some(live)
+                }
+            }
+            (None, Some(pre)) => Some(pre),
+            (Some(live), None) => Some(live),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Extracts validated, priority-sorted CDN hosts from a Kuro launcher `index.json` without failing on unrelated
+/// `resourcePacks`/`predownload` schema changes (used by live CDN host failover in `Net::discover`).
+fn extract_manifest_cdns(raw: &[u8]) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct RawCdn {
+        url: String,
+        #[serde(rename = "P", default)]
+        p: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawDefaultCdns {
+        #[serde(default)]
+        cdn_list: Vec<RawCdn>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawCdnIndex {
+        #[serde(default)]
+        cdn_list: Vec<RawCdn>,
+        #[serde(default)]
+        default: Option<RawDefaultCdns>,
+    }
+    let index: RawCdnIndex = serde_json::from_slice(raw).context("invalid Kuro launcher index.json")?;
+    let mut raw_cdns = if !index.cdn_list.is_empty() {
+        index.cdn_list
+    } else {
+        index.default.map(|d| d.cdn_list).unwrap_or_default()
+    };
+    raw_cdns.sort_by_key(|c| c.p);
+    let mut cdns = Vec::new();
+    for cdn in raw_cdns {
+        if cdn.url.ends_with('/') && check_host_url(&cdn.url).is_ok() && !cdns.iter().any(|h| h == &cdn.url) {
+            cdns.push(cdn.url);
+        }
+    }
+    Ok(cdns)
+}
+
+/// Parses Kuro's unified `50004`/`10003` launcher `index.json` or legacy `default`/`predownload` `index.json`.
+pub fn parse_launcher_manifest(raw: &[u8]) -> Result<LauncherManifest> {
+    #[derive(Deserialize)]
+    struct RawCdn {
+        url: String,
+        #[serde(rename = "P", default)]
+        p: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawBundle {
+        #[serde(default)]
+        resource_packs: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPatchEntry {
+        version: String,
+        base_url: String,
+        index_file: String,
+        index_file_md5: String,
+        #[serde(default)]
+        size: u64,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPackEntry {
+        #[serde(default)]
+        version: Option<String>,
+        base_url: String,
+        index_file: String,
+        index_file_md5: String,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        patch_config: Vec<RawPatchEntry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawLegacyChannel {
+        #[serde(default)]
+        cdn_list: Vec<RawCdn>,
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        config: Option<RawPackEntry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawPredownload {
+        #[serde(default)]
+        bundles: Option<BTreeMap<String, RawBundle>>,
+        #[serde(default)]
+        resource_packs: Option<BTreeMap<String, RawPackEntry>>,
+        #[serde(default)]
+        version: Option<String>,
+        #[serde(default)]
+        config: Option<RawPackEntry>,
+        #[serde(default)]
+        base_url: Option<String>,
+        #[serde(default)]
+        index_file: Option<String>,
+        #[serde(default)]
+        index_file_md5: Option<String>,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        patch_config: Vec<RawPatchEntry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawIndex {
+        #[serde(default)]
+        cdn_list: Vec<RawCdn>,
+        #[serde(default)]
+        bundles: Option<BTreeMap<String, RawBundle>>,
+        #[serde(default)]
+        resource_packs: Option<BTreeMap<String, RawPackEntry>>,
+        #[serde(default)]
+        default: Option<RawLegacyChannel>,
+        #[serde(default)]
+        predownload: Option<RawPredownload>,
+    }
+
+    fn normalize_dir_url(path: &str) -> Result<String> {
+        let normalized = if path.ends_with('/') { path.to_owned() } else { format!("{path}/") };
+        check_url_path(&normalized)?;
+        Ok(normalized)
+    }
+
+    fn build_pack(channel: ManifestChannel, entry: RawPackEntry, fallback_version: Option<String>) -> Result<ResolvedPack> {
+        let version = entry.version.or(fallback_version).filter(|v| !v.is_empty()).context("manifest pack missing version")?;
+        crate::package::compare_versions(&version, &version).with_context(|| format!("invalid manifest version {version:?}"))?;
+        let base_url = normalize_dir_url(&entry.base_url)?;
+        check_url_path(&entry.index_file)?;
+        ensure!(is_md5(&entry.index_file_md5), "invalid manifest indexFileMd5");
+        let mut patches = Vec::new();
+        for p in entry.patch_config {
+            if let Ok(p_base) = normalize_dir_url(&p.base_url) {
+                if check_url_path(&p.index_file).is_ok()
+                    && is_md5(&p.index_file_md5)
+                    && crate::package::compare_versions(&p.version, &p.version).is_ok()
+                {
+                    patches.push(ManifestPatch {
+                        version: p.version,
+                        base_url: p_base,
+                        index_file: p.index_file,
+                        index_file_md5: p.index_file_md5.to_ascii_lowercase(),
+                        size: p.size,
+                    });
+                }
+            }
+        }
+        Ok(ResolvedPack {
+            channel,
+            version,
+            base_url,
+            index_file: entry.index_file,
+            index_file_md5: entry.index_file_md5.to_ascii_lowercase(),
+            size: entry.size,
+            patches,
+        })
+    }
+
+    fn select_unified_pack(
+        channel: ManifestChannel,
+        bundles: Option<BTreeMap<String, RawBundle>>,
+        mut packs: BTreeMap<String, RawPackEntry>,
+    ) -> Result<Option<ResolvedPack>> {
+        let pack_key = bundles
+            .as_ref()
+            .and_then(|b| b.get("default"))
+            .and_then(|b| b.resource_packs.first())
+            .map(String::as_str)
+            .unwrap_or("default");
+        let Some(entry) = packs.remove(pack_key).or_else(|| packs.remove("default")) else {
+            return Ok(None);
+        };
+        Ok(Some(build_pack(channel, entry, None)?))
+    }
+
+    let index: RawIndex = serde_json::from_slice(raw).context("invalid Kuro launcher index.json")?;
+    let mut raw_cdns = if !index.cdn_list.is_empty() {
+        index.cdn_list
+    } else {
+        index.default.as_ref().map(|d| d.cdn_list.iter().map(|c| RawCdn { url: c.url.clone(), p: c.p }).collect()).unwrap_or_default()
+    };
+    raw_cdns.sort_by_key(|c| c.p);
+    let mut cdns = Vec::new();
+    for cdn in raw_cdns {
+        if cdn.url.ends_with('/') && check_host_url(&cdn.url).is_ok() && !cdns.iter().any(|h| h == &cdn.url) {
+            cdns.push(cdn.url);
+        }
+    }
+
+    let live = if let Some(packs) = index.resource_packs {
+        select_unified_pack(ManifestChannel::Live, index.bundles, packs)?
+    } else if let Some(default) = index.default {
+        match default.config {
+            Some(cfg) => Some(build_pack(ManifestChannel::Live, cfg, default.version)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let predownload = if let Some(pre) = index.predownload {
+        if let Some(packs) = pre.resource_packs {
+            select_unified_pack(ManifestChannel::Predownload, pre.bundles, packs)?
+        } else if let Some(cfg) = pre.config {
+            Some(build_pack(ManifestChannel::Predownload, cfg, pre.version)?)
+        } else if let (Some(base_url), Some(index_file), Some(index_file_md5)) = (pre.base_url, pre.index_file, pre.index_file_md5) {
+            Some(build_pack(
+                ManifestChannel::Predownload,
+                RawPackEntry {
+                    version: pre.version,
+                    base_url,
+                    index_file,
+                    index_file_md5,
+                    size: pre.size,
+                    patch_config: pre.patch_config,
+                },
+                None,
+            )?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    ensure!(!cdns.is_empty() || live.is_some() || predownload.is_some(), "launcher index.json contains neither CDN hosts nor release packs");
+    Ok(LauncherManifest { cdns, live, predownload })
 }
 
 #[derive(Clone, Debug)]
@@ -302,10 +637,11 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
                     note = Some(format!("Updating {found} -> {} with Kuro's patch.", source.version));
                 }
                 None => {
+                    route = Route::Upgrade;
                     note = Some(format!(
-                        "Kuro offers no patch from {found}; verifying and repairing the folder against {} instead.",
-                        source.version
-                    ))
+                        "Updating {found} -> {} by syncing changed files against {}.",
+                        source.version, source.version
+                    ));
                 }
             },
             _ => {}
@@ -313,14 +649,25 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
     } else if !matches!(route, Route::Install) {
         note = Some("The installed version could not be read; verifying and repairing against the supported version.".into());
     }
+    if matches!(route, Route::Repair) && has_pending_upgrade_marker(&dir, source) {
+        route = Route::Upgrade;
+        note = Some(format!(
+            "Resuming interrupted upgrade to {} by syncing changed files and cleaning up obsolete files.",
+            source.version
+        ));
+    }
     let effective = match (&job, &route) {
         (Job::Install { .. }, _) => job.clone(),
-        (_, Route::Patch(_)) => Job::Update { dir: dir.clone() },
+        (_, Route::Patch(_) | Route::Upgrade) => Job::Update { dir: dir.clone() },
         (Job::Update { .. }, _) => Job::Repair { dir: dir.clone() },
         _ => with_dir(&job, dir.clone()),
     };
     let managed = Managed::new(data);
-    let guard = Guard::new(data, &dir);
+    let guard = if matches!(route, Route::Upgrade) {
+        Guard::for_upgrade(data, &dir)
+    } else {
+        Guard::new(data, &dir)
+    };
     let dir_cache = DirCache::new();
     let have = |dest: &str, size: u64| -> bool {
         match safe_path_cached(&dir, dest, Some(&dir_cache)) {
@@ -328,7 +675,11 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
             _ => false,
         }
     };
-    let scope: Vec<&Entry> = full.resource.iter().filter(|e| matches!(route, Route::Install) || !managed.covers(&e.dest)).collect();
+    let scope: Vec<&Entry> = full
+        .resource
+        .iter()
+        .filter(|e| matches!(route, Route::Install | Route::Upgrade) || !managed.covers(&e.dest))
+        .collect();
     let mut download = 0u64;
     let mut extracted = 0u64;
     let mut files = 0usize;
@@ -415,7 +766,9 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
         download += dl_sum;
         files += f_sum;
     }
-    if !matches!(route, Route::Install) {
+    if matches!(route, Route::Upgrade) {
+        delete += obsolete_upgrade_files(&dir, &managed, &full)?.len();
+    } else if !matches!(route, Route::Install) {
         for entry in managed.gaps_cached(&dir, &full.resource, &dir_cache).0 {
             if !covered.contains(entry.dest.as_str()) {
                 download += entry.size;
@@ -423,8 +776,16 @@ pub fn plan(source: &ClientSource, job: Job) -> Result<Plan> {
             }
         }
     }
-    let document = document::inspect(source, &net, &dir, &full, &no_cancel).context("checking the in-game document patch")?;
-    let (document_bytes, document_files) = document::estimate(&document, &dir);
+    let document = if matches!(route, Route::Upgrade) {
+        document::inspect_fresh(source, &net, &dir, &full, &no_cancel).context("checking the in-game document patch")?
+    } else {
+        document::inspect(source, &net, &dir, &full, &no_cancel).context("checking the in-game document patch")?
+    };
+    let (document_bytes, document_files) = if matches!(route, Route::Upgrade) {
+        document::estimate_fresh(&document)
+    } else {
+        document::estimate(&document, &dir)
+    };
     download += document_bytes;
     files += document_files;
     if !document.notes.is_empty() {
@@ -468,13 +829,21 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
     }
     fs::create_dir_all(state.join("parts")).context("creating the resume folder")?;
     let marker = Marker {
-        kind: if matches!(prep.route, Route::Install) { MarkerKind::Install } else { MarkerKind::Repair },
+        kind: match prep.route {
+            Route::Install => MarkerKind::Install,
+            Route::Upgrade => MarkerKind::Upgrade,
+            Route::Repair | Route::Patch(_) => MarkerKind::Repair,
+        },
         region: prep.source.region,
         version: prep.source.version.clone(),
     };
     fs::write(state.join(MARKER), serde_json::to_vec(&marker)?)?;
 
-    let guard = Guard::new(data, &dir);
+    let guard = if matches!(prep.route, Route::Upgrade) {
+        Guard::for_upgrade(data, &dir)
+    } else {
+        Guard::new(data, &dir)
+    };
     let ctx = Ctx::new(cancel);
     let dir_cache = DirCache::new();
     let mut runner = Runner {
@@ -501,6 +870,27 @@ pub fn run(plan: Plan, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) 
             let scope: Vec<&Entry> = prep.full.resource.iter().filter(|e| !managed.covers(&e.dest)).collect();
             runner.fix(&scope, &data.base_url, true)?;
             runner.restore_managed(&managed, &prep.full.resource, &data.base_url)?;
+        }
+        Route::Upgrade => {
+            // Defer version-identity files (version.json, KRSDK.bin, KRSDKConfig.json) until after all other files
+            // are verified and obsolete resource/document overlays are cleared so an interrupted upgrade (including
+            // Steam installs without version.json) still detects the old version and resumes as Upgrade.
+            let mut deferred_version: Vec<&Entry> = Vec::new();
+            let mut main: Vec<&Entry> = Vec::with_capacity(prep.full.resource.len());
+            for entry in &prep.full.resource {
+                if matches!(entry.dest.as_str(), "version.json" | KRSDK_BIN | KRSDK_CONFIG) {
+                    deferred_version.push(entry);
+                } else {
+                    main.push(entry);
+                }
+            }
+            runner.fix(&main, &data.base_url, false)?;
+            let obsolete = obsolete_upgrade_files(&dir, &managed, &prep.full)?;
+            runner.delete_paths(&obsolete)?;
+            remove_empty_document_dir(&dir)?;
+            if !deferred_version.is_empty() {
+                runner.fix(&deferred_version, &data.base_url, false)?;
+            }
         }
         Route::Patch(patch) => {
             runner.patch(patch)?;
@@ -871,6 +1261,7 @@ fn get_list(net: &Net, path: &str, md5: &str, cancel: &AtomicBool) -> Result<Arc
 enum Route {
     Install,
     Repair,
+    Upgrade,
     Patch(Arc<Patch>),
 }
 
@@ -908,6 +1299,7 @@ fn with_dir(job: &Job, dir: PathBuf) -> Job {
 pub enum MarkerKind {
     Install,
     Repair,
+    Upgrade,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -915,6 +1307,12 @@ struct Marker {
     kind: MarkerKind,
     region: Region,
     version: String,
+}
+
+fn has_pending_upgrade_marker(dir: &Path, source: &ClientSource) -> bool {
+    let Ok(bytes) = fs::read(dir.join(STATE_DIR).join(MARKER)) else { return false };
+    serde_json::from_slice::<Marker>(&bytes)
+        .is_ok_and(|m| m.kind == MarkerKind::Upgrade && m.region == source.region && m.version == source.version)
 }
 
 /// Install needs an empty folder, or one this very install already started (resume).
@@ -959,6 +1357,65 @@ impl Managed {
         }
         (missing, resized)
     }
+}
+
+const DOCUMENT_REL: &str = "PGR_Data/StreamingAssets/document";
+
+fn collect_rel_files(root: &Path, rel_prefix: &str, out: &mut Vec<String>) -> Result<()> {
+    let (start_abs, meta) = safe_path_cached(root, rel_prefix, None)?;
+    let Some(meta) = meta else { return Ok(()) };
+    ensure!(!is_link(&meta), "refusing link: {}", start_abs.display());
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let mut stack = vec![(start_abs, rel_prefix.to_owned())];
+    while let Some((dir_abs, dir_rel)) = stack.pop() {
+        for entry in fs::read_dir(&dir_abs).with_context(|| format!("reading {}", dir_abs.display()))? {
+            let entry = entry?;
+            let path = entry.path();
+            let m = fs::symlink_metadata(&path).with_context(|| format!("inspecting {}", path.display()))?;
+            ensure!(!is_link(&m), "refusing link: {}", path.display());
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = format!("{dir_rel}/{name}");
+            if m.is_dir() {
+                stack.push((path, rel));
+            } else if m.is_file() {
+                out.push(rel);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Files to remove during a full-index version upgrade: obsolete files under Kuro-managed resource folders
+/// (`resourcesExcludePath`) not present in the target file list, plus stale `StreamingAssets/document/` overlays
+/// from the previous version that would break the upgraded client.
+fn obsolete_upgrade_files(dir: &Path, managed: &Managed, full: &FileList) -> Result<Vec<String>> {
+    let keep: HashSet<&str> = full.resource.iter().map(|e| e.dest.as_str()).collect();
+    let mut obsolete = Vec::new();
+    for prefix in &managed.0 {
+        let trimmed = prefix.trim_end_matches('/');
+        let mut found = Vec::new();
+        collect_rel_files(dir, trimmed, &mut found)?;
+        for rel in found {
+            if !keep.contains(rel.as_str()) {
+                obsolete.push(rel);
+            }
+        }
+    }
+    collect_rel_files(dir, DOCUMENT_REL, &mut obsolete)?;
+    obsolete.sort();
+    obsolete.dedup();
+    Ok(obsolete)
+}
+
+fn remove_empty_document_dir(dir: &Path) -> Result<()> {
+    let (path, meta) = safe_path_cached(dir, DOCUMENT_REL, None)?;
+    let Some(meta) = meta else { return Ok(()) };
+    if meta.is_dir() && !is_link(&meta) {
+        let _ = fs::remove_dir(&path);
+    }
+    Ok(())
 }
 
 /// Thread-safe cache of verified (non-link) existing ancestor directories relative to a game root.
@@ -1494,29 +1951,16 @@ impl Net {
             } else {
                 &body[..]
             };
-            #[derive(Deserialize)]
-            struct Cdn {
-                url: String,
-                #[serde(rename = "P", default)]
-                p: u64,
+            let Ok(cdns) = extract_manifest_cdns(raw) else { continue };
+            if cdns.is_empty() {
+                continue;
             }
-            #[derive(Deserialize)]
-            struct Default {
-                #[serde(rename = "cdnList")]
-                cdn_list: Vec<Cdn>,
-            }
-            #[derive(Deserialize)]
-            struct Index {
-                default: Default,
-            }
-            let Ok(mut index) = serde_json::from_slice::<Index>(raw) else { continue };
-            index.default.cdn_list.sort_by_key(|c| c.p);
             let mut state = self.state.lock().unwrap();
             let mut added = false;
-            for cdn in index.default.cdn_list {
-                if cdn.url.ends_with('/') && check_host_url(&cdn.url).is_ok() && !state.cdns.iter().any(|e| &*e.url == cdn.url) {
+            for url in cdns {
+                if !state.cdns.iter().any(|e| &*e.url == url) {
                     let priority = state.cdns.len();
-                    state.cdns.push(CdnEntry { url: Arc::from(cdn.url.as_str()), priority, fails: 0, ewma_bps: 0.0, samples: 0 });
+                    state.cdns.push(CdnEntry { url: Arc::from(url.as_str()), priority, fails: 0, ewma_bps: 0.0, samples: 0 });
                     added = true;
                 }
             }
@@ -1852,6 +2296,18 @@ impl Guard {
         Guard { allow: data.originals.clone(), managed, steam }
     }
 
+    /// Version upgrades must replace older retail binaries (`PGR.exe`, `GameAssembly.dll`, `PGRBase.dll`, etc.)
+    /// even when `supported-client.json` still allowlists older hashes or `.ascnet-launcher/state.json` tracked
+    /// an AscNet startup-patched `PGRBase.dll` from the previous client version (e.g. CN 4.9.1 -> 7.0.0); Setup
+    /// re-applies the startup patch to the upgraded stock `PGRBase.dll` afterwards. Version-independent AscNet
+    /// proxy files (`KRSDK.dll`) remain preserved.
+    fn for_upgrade(_data: &SourceData, dir: &Path) -> Guard {
+        let mut managed = crate::install::managed_files(dir).map(|(files, _)| files).unwrap_or_default();
+        managed.remove("PGRBase.dll");
+        let steam = detect(dir).is_ok_and(|d| d.steam);
+        Guard { allow: BTreeMap::new(), managed, steam }
+    }
+
     /// Could a file at `dest` legitimately differ from the index? (Used for size-only estimates.)
     fn may_differ(&self, dest: &str) -> bool {
         self.allow.contains_key(dest) || self.managed.contains_key(dest) || (self.steam && dest == KRSDK_BIN)
@@ -2135,14 +2591,24 @@ impl Runner<'_> {
         // Never delete something this same patch just wrote or replaced.
         let mut keep: HashSet<&str> = list.resource.iter().map(|e| e.dest.as_str()).collect();
         keep.extend(list.zip_infos.iter().flat_map(|z| z.entries.iter().map(|m| m.dest.as_str())));
-        self.ctx.begin(Phase::Deleting, list.delete_files.len(), 0);
+        let targets: Vec<String> = list
+            .delete_files
+            .iter()
+            .filter(|gone| !keep.contains(gone.as_str()))
+            .cloned()
+            .collect();
+        self.delete_paths(&targets)
+    }
+
+    fn delete_paths(&mut self, paths: &[String]) -> Result<()> {
+        self.ctx.begin(Phase::Deleting, paths.len(), 0);
         let mut pruned_any = false;
-        for gone in &list.delete_files {
+        for gone in paths {
             if self.ctx.cancel.load(SeqCst) {
                 return Err(cancelled());
             }
             self.ctx.files_done.fetch_add(1, SeqCst);
-            if keep.contains(gone.as_str()) || self.guard.managed.contains_key(gone) {
+            if self.guard.managed.contains_key(gone) {
                 continue;
             }
             let (path, meta) = safe_path_cached(self.dir, gone, Some(self.dir_cache))?;
@@ -3064,10 +3530,18 @@ mod tests {
         let found = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("supported-client.json")).unwrap();
         assert_eq!(found.iter().map(|s| s.region()).collect::<Vec<_>>(), Region::ALL);
         for s in &found {
-            assert_eq!(s.version(), "4.9.1");
-            assert!(s.full_size() > 60_000_000_000, "{:?}", s.region());
-            assert!(s.data.patches.len() >= 13 && s.data.cdns.len() >= 3);
+            assert_eq!(s.version(), "7.0.0", "{:?}", s.region());
+            assert!(s.full_size() > 70_000_000_000, "{:?}", s.region());
+            assert!(s.data.cdns.len() >= 3 && s.data.discovery.len() >= 2, "{:?}", s.region());
+            let expected_discovery = if s.region() == Region::Cn { "10003_" } else { "50004_" };
+            assert!(
+                s.data.discovery.iter().all(|u| u.contains(expected_discovery)),
+                "{:?}: {:?}",
+                s.region(),
+                s.data.discovery
+            );
             assert!(s.data.originals.contains_key("PGR.exe"));
+            assert!(s.data.document.is_some(), "{:?}: missing documentPatch pin", s.region());
         }
         let cn = found.iter().find(|s| s.region() == Region::Cn).unwrap();
         assert!(cn.data.discovery.len() == 2 && cn.data.originals.contains_key("PGR_Data/Plugins/KRSDKEx.dll"));
@@ -3595,14 +4069,520 @@ mod tests {
     }
 
     #[test]
-    fn update_without_a_patch_for_the_installed_version_repairs_instead() {
-        let (world, tmp, _) = old_install_and_world();
+    fn update_without_a_patch_for_the_installed_version_syncs_full_index_instead() {
+        let (world, tmp, files) = old_install_and_world();
         tmp.write("version.json", b"{package_version:4.5.0}\n");
         let p = plan(&world.source(), Job::Update { dir: tmp.0.clone() }).unwrap();
-        assert!(matches!(p.job, Job::Repair { .. }));
-        assert!(p.note.as_deref().unwrap().contains("no patch"), "{:?}", p.note);
+        assert!(matches!(p.job, Job::Update { .. }), "expected Job::Update, got {:?}", p.job);
+        assert!(p.note.as_deref().unwrap().contains("syncing changed files"), "{:?}", p.note);
+        assert_eq!(p.delete, 1); // old.uab under PGR_Data/StreamingAssets/resource/
+        let outcome = run(p, &no_cancel(), &mut |_| {}).unwrap();
+        assert_release(&tmp, &files);
+        assert!(!tmp.path(&format!("{PREFIX}/matrix/old.uab")).exists());
+        assert_eq!(tmp.read("keep.txt"), b"user file");
+        assert_eq!(outcome.deleted, 1);
+    }
+
+    #[test]
+    fn unified_50004_manifest_resolves_predownload_and_post_launch_default() {
+        // Real 50004 pre-launch shape: default is 4.9.0, predownload holds 7.0.0.
+        let pre_json = serde_json::to_vec(&json!({
+            "cdnList": [
+                {"P": 13416, "K1": 1, "K2": 1, "url": "https://zspms-txcdn-gamestarter.kurogame.net/"},
+                {"P": 0, "K1": 1, "K2": 1, "url": "https://zspms-volcdn-gamestarter.kurogame.net/"},
+                {"P": 2177, "K1": 1, "K2": 1, "url": "https://zspms-akcdn-gamestarter.pgr-game.com/"},
+                {"P": 1, "url": "http://evil.example/"}
+            ],
+            "bundles": {"default": {"resourcePacks": ["default"]}},
+            "resourcePacks": {
+                "default": {
+                    "version": "4.9.0",
+                    "indexFile": "launcher/game/G143/50015/4.9.0/AAA/resource/50015/4.9.0/indexFile.json",
+                    "indexFileMd5": "b823c24ef71fc4825416f3b103c02956",
+                    "baseUrl": "launcher/game/G143/50015/4.9.1/AAA/zip/",
+                    "size": 68417752404u64
+                }
+            },
+            "predownload": {
+                "bundles": {"default": {"resourcePacks": ["default"]}},
+                "resourcePacks": {
+                    "default": {
+                        "version": "7.0.0",
+                        "indexFile": "launcher/game/G143/50004/7.0.0/aedb1c69a793448297f4d547719412a9/default/indexFile.json",
+                        "indexFileMd5": "00f188748b5f4aa641e236fbe5bd1158",
+                        "baseUrl": "launcher/game/G143/50004/7.0.0/fe16131268ac4c91a419eaeba50c536f/zip/",
+                        "size": 73039152231u64,
+                        "patchConfig": [{
+                            "version": "4.9.0",
+                            "indexFile": "launcher/game/G143/50004/7.0.0/aedb1c69a793448297f4d547719412a9/default/4.9.0/indexFile.json",
+                            "indexFileMd5": "755171efea98b3853f8f796fca110ac9",
+                            "baseUrl": "launcher/game/G143/50004/7.0.0/aedb1c69a793448297f4d547719412a9/default/4.9.0/resources",
+                            "size": 7167165025u64
+                        }]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let manifest = parse_launcher_manifest(&pre_json).unwrap();
+        assert_eq!(
+            manifest.cdns,
+            [
+                "https://zspms-volcdn-gamestarter.kurogame.net/",
+                "https://zspms-akcdn-gamestarter.pgr-game.com/",
+                "https://zspms-txcdn-gamestarter.kurogame.net/",
+            ]
+        );
+        // Target 7.0.0 resolves from predownload while live is still 4.9.0.
+        let pack = manifest.resolve_pack(Some("7.0.0")).unwrap();
+        assert_eq!(pack.channel, ManifestChannel::Predownload);
+        assert_eq!(pack.version, "7.0.0");
+        assert_eq!(pack.index_file_md5, "00f188748b5f4aa641e236fbe5bd1158");
+        assert_eq!(pack.patches.len(), 1);
+        assert!(pack.patches[0].base_url.ends_with('/'), "normalized trailing slash: {}", pack.patches[0].base_url);
+        // Auto-resolving newest version (None) also picks 7.0.0 predownload over 4.9.0 live.
+        assert_eq!(manifest.resolve_pack(None).unwrap().channel, ManifestChannel::Predownload);
+        // Target 4.9.0 still resolves from live.
+        assert_eq!(manifest.resolve_pack(Some("4.9.0")).unwrap().channel, ManifestChannel::Live);
+
+        // Post-launch shape: Kuro promotes 7.0.0 to resourcePacks.default and clears predownload.
+        let live_json = serde_json::to_vec(&json!({
+            "cdnList": [
+                {"P": 1677, "url": "https://zspms-volcdn-gamestarter.kurogame.com/"},
+                {"P": 8714, "url": "https://zspms-alicdn-gamestarter.kurogame.com/"}
+            ],
+            "bundles": {"default": {"resourcePacks": ["default"]}},
+            "resourcePacks": {
+                "default": {
+                    "version": "7.0.0",
+                    "indexFile": "launcher/game/G148/10003/7.0.0/33bc2e1e277e4bba919cc94f1dd4d2c7/default/indexFile.json",
+                    "indexFileMd5": "3269597034a754b82a90e1d758d6032c",
+                    "baseUrl": "launcher/game/G148/10003/7.0.0/d691df15a16c443eb3d870db007a0f50/zip/",
+                    "size": 73014448112u64
+                }
+            },
+            "predownload": null
+        }))
+        .unwrap();
+        let live_manifest = parse_launcher_manifest(&live_json).unwrap();
+        let live_pack = live_manifest.resolve_pack(Some("7.0.0")).unwrap();
+        assert_eq!(live_pack.channel, ManifestChannel::Live);
+        assert_eq!(live_pack.index_file_md5, "3269597034a754b82a90e1d758d6032c");
+        assert_eq!(live_manifest.resolve_pack(None).unwrap().channel, ManifestChannel::Live);
+
+        // Legacy 50015/10012 schema remains supported (default + predownload).
+        let legacy_json = serde_json::to_vec(&json!({
+            "default": {
+                "version": "4.9.0",
+                "cdnList": [{"P": 0, "url": "https://zspms-alicdn-gamestarter.kurogame.com/"}],
+                "config": {
+                    "baseUrl": "launcher/game/G148/10012/4.9.1/AAA/zip/",
+                    "indexFile": "launcher/game/G148/10012/4.9.0/AAA/indexFile.json",
+                    "indexFileMd5": "06b9f70449183a73bd87a4c06cf7d434",
+                    "size": 68754938042u64
+                }
+            },
+            "predownload": {
+                "version": "7.0.0",
+                "config": {
+                    "baseUrl": "launcher/game/G148/10012/7.0.0/BBB/zip/",
+                    "indexFile": "launcher/game/G148/10012/7.0.0/BBB/indexFile.json",
+                    "indexFileMd5": "3269597034a754b82a90e1d758d6032c",
+                    "size": 73014448112u64
+                }
+            }
+        }))
+        .unwrap();
+        let legacy = parse_launcher_manifest(&legacy_json).unwrap();
+        assert_eq!(legacy.cdns, ["https://zspms-alicdn-gamestarter.kurogame.com/"]);
+        assert_eq!(legacy.resolve_pack(Some("7.0.0")).unwrap().channel, ManifestChannel::Predownload);
+        assert_eq!(legacy.resolve_pack(Some("4.9.0")).unwrap().channel, ManifestChannel::Live);
+    }
+
+    #[test]
+    fn unified_50004_top_level_cdn_list_discovery_works_on_pinned_cdn_failure() {
+        let files = release();
+        let world = World::new(&files);
+        let dead = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/", l.local_addr().unwrap())
+        };
+        let index = json!({
+            "cdnList": [
+                {"url": "http://evil.example/", "P": 0},
+                {"url": world.base, "P": 10}
+            ],
+            "bundles": {"default": {"resourcePacks": ["default"]}},
+            "resourcePacks": {}
+        })
+        .to_string();
+        let discovery = serve(move |_| ok(200, index.as_bytes().to_vec()));
+        let tmp = Tmp::new();
+        let source = world.source_with(vec![dead], vec![discovery], &[]);
+        let p = plan(&source, Job::Install { dir: tmp.0.clone() }).unwrap();
         run(p, &no_cancel(), &mut |_| {}).unwrap();
-        assert_eq!(tmp.read("PGR.exe"), release()[0].1);
+        assert_release(&tmp, &files);
+    }
+
+    #[test]
+    fn discover_extracts_cdn_list_even_when_resource_packs_schema_is_invalid() {
+        let files = release();
+        let world = World::new(&files);
+        let dead = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/", l.local_addr().unwrap())
+        };
+        let index = json!({
+            "cdnList": [
+                {"url": "http://evil.example/", "P": 0},
+                {"url": world.base, "P": 10}
+            ],
+            "resourcePacks": "unexpected-schema",
+            "predownload": 42
+        })
+        .to_string();
+        assert!(parse_launcher_manifest(index.as_bytes()).is_err());
+        let discovery = serve(move |_| ok(200, index.as_bytes().to_vec()));
+        let tmp = Tmp::new();
+        let source = world.source_with(vec![dead], vec![discovery], &[]);
+        let p = plan(&source, Job::Install { dir: tmp.0.clone() }).unwrap();
+        run(p, &no_cancel(), &mut |_| {}).unwrap();
+        assert_release(&tmp, &files);
+    }
+
+    #[test]
+    fn full_index_upgrade_4_9_to_7_0_replaces_old_allowlisted_bins_syncs_resources_and_cleans_obsolete_and_document() {
+        // Target 7.0.0 release hosted under a 50004 predownload manifest pack.
+        let unchanged_uab = blob(77, 1500);
+        let new_uab = blob(78, 1700);
+        let v70_exe = blob(81, 4096);
+        let v70_ga = blob(82, 8192);
+        let v70_sdk = blob(83, 1024);
+        let unchanged_path = format!("{PREFIX}/matrix/unchanged.uab");
+        let updated_path = format!("{PREFIX}/matrix/updated.uab");
+        let inpkg_path = format!("{PREFIX}/matrix/InPkgIndex");
+        let v70_refs: Vec<(&str, Vec<u8>, Option<usize>)> = vec![
+            ("PGR.exe", v70_exe.clone(), None),
+            ("GameAssembly.dll", v70_ga.clone(), None),
+            (SDK_DLL, v70_sdk.clone(), None),
+            (KRSDK_BIN, sdk_bin("G143", "A1728"), None),
+            ("version.json", b"{package_version:7.0.0}".to_vec(), None),
+            (unchanged_path.as_str(), unchanged_uab.clone(), None),
+            (updated_path.as_str(), new_uab.clone(), None),
+            (inpkg_path.as_str(), blob(84, 512), None),
+        ];
+        let world = World::new(&v70_refs);
+        let v49_exe = blob(41, 4000);
+        let v49_ga = blob(42, 8000);
+
+        // Simulate a 50004 manifest where 7.0.0 is in predownload and default is 4.9.0.
+        let idx_md5 = world.source().data.index_md5.clone();
+        let idx_file = world.source().data.index_file.clone();
+        let base_url = world.source().data.base_url.clone();
+        let manifest_json = serde_json::to_vec(&json!({
+            "cdnList": [{"P": 0, "url": world.base}],
+            "bundles": {"default": {"resourcePacks": ["default"]}},
+            "resourcePacks": {
+                "default": {
+                    "version": "4.9.0",
+                    "indexFile": "old/indexFile.json",
+                    "indexFileMd5": "00".repeat(16),
+                    "baseUrl": "old/zip/",
+                    "size": 1000
+                }
+            },
+            "predownload": {
+                "bundles": {"default": {"resourcePacks": ["default"]}},
+                "resourcePacks": {
+                    "default": {
+                        "version": "7.0.0",
+                        "indexFile": idx_file,
+                        "indexFileMd5": idx_md5,
+                        "baseUrl": base_url,
+                        "size": 20000
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let manifest = parse_launcher_manifest(&manifest_json).unwrap();
+        let pre_pack = manifest.resolve_pack(Some("7.0.0")).unwrap();
+        assert_eq!(pre_pack.channel, ManifestChannel::Predownload);
+
+        // Build source with BOTH 4.9.0 and 7.0.0 hashes in `originals` (just like real supported-client.json!).
+        let v49_exe_list = [v49_exe.clone()];
+        let v49_ga_list = [v49_ga.clone()];
+        let base_source = world.source_with(
+            vec![world.base.clone()],
+            vec![],
+            &[
+                ("PGR.exe", &v49_exe_list[..]),
+                ("GameAssembly.dll", &v49_ga_list[..]),
+            ],
+        );
+        let v70_source = base_source.with_manifest_pack(&manifest, pre_pack).unwrap();
+
+        // Populate an existing 4.9.0 install with AscNet's proxy KRSDK.dll, stale 4.9 document/, and obsolete 4.9 bundles.
+        let tmp = Tmp::new();
+        let ascnet_proxy_sdk = blob(99, 900);
+        tmp.write("PGR.exe", &v49_exe);
+        tmp.write("GameAssembly.dll", &v49_ga);
+        tmp.write(SDK_DLL, &ascnet_proxy_sdk);
+        tmp.write(
+            ".ascnet-launcher/state.json",
+            format!(
+                r#"{{"schemaVersion":1,"releaseVersion":"0.6.0","originals":{{}},"files":{{"{SDK_DLL}":{{"original":"{}","installed":"{}","backup":null}}}}}}"#,
+                sha(&v70_sdk),
+                sha(&ascnet_proxy_sdk)
+            )
+            .as_bytes(),
+        );
+        tmp.write(KRSDK_BIN, &sdk_bin("G143", "A1728"));
+        tmp.write("version.json", b"{package_version:4.9.0}");
+        tmp.write(&unchanged_path, &unchanged_uab);
+        tmp.write(&updated_path, b"old 4.9 bundle bytes");
+        tmp.write(&format!("{PREFIX}/matrix/obsolete_4_9.uab"), b"remove me");
+        tmp.write(&format!("{DOC}/matrix/index"), b"stale 4.9 doc index");
+        tmp.write(&format!("{DOC}/matrix/old_patch.uab"), b"stale 4.9 doc bundle");
+        tmp.write("version.dll", b"ascnet loader");
+        tmp.write("keep.txt", b"player screenshot");
+
+        let p = plan(&v70_source, Job::Update { dir: tmp.0.clone() }).unwrap();
+        assert!(matches!(p.job, Job::Update { .. }));
+        // 1 obsolete resource + 2 stale document files
+        assert_eq!(p.delete, 3);
+        let outcome = run(p, &no_cancel(), &mut |_| {}).unwrap();
+
+        // Old 4.9.0 allowlisted binaries were upgraded to 7.0.0.
+        assert_eq!(tmp.read("PGR.exe"), v70_exe);
+        assert_eq!(tmp.read("GameAssembly.dll"), v70_ga);
+        assert_eq!(tmp.read("version.json"), b"{package_version:7.0.0}");
+        // Resource bundles synced: updated replaced, unchanged NOT re-downloaded, obsolete removed.
+        assert_eq!(tmp.read(&updated_path), new_uab);
+        assert_eq!(tmp.read(&unchanged_path), unchanged_uab);
+        assert!(world.requests_for(&unchanged_path).is_empty(), "unchanged 7.0 bundle must not be re-downloaded");
+        assert!(!tmp.path(&format!("{PREFIX}/matrix/obsolete_4_9.uab")).exists());
+        // Stale 4.9 document/ directory completely cleared.
+        assert!(!tmp.path(DOC).exists());
+        assert_eq!(outcome.deleted, 3);
+        // AscNet proxy DLL, loader, and user files preserved.
+        assert_eq!(tmp.read(SDK_DLL), ascnet_proxy_sdk);
+        assert_eq!(tmp.read("version.dll"), b"ascnet loader");
+        assert_eq!(tmp.read("keep.txt"), b"player screenshot");
+        assert_eq!(outcome.skipped_variants, [format!("{SDK_DLL} (AscNet patch)")]);
+        // Detection now reports 7.0.0.
+        assert_eq!(detect(&tmp.0).unwrap().version.as_deref(), Some("7.0.0"));
+
+        // Post-launch fresh install from live `default` pack also works cleanly.
+        let post_json = serde_json::to_vec(&json!({
+            "cdnList": [{"P": 0, "url": world.base}],
+            "bundles": {"default": {"resourcePacks": ["default"]}},
+            "resourcePacks": {
+                "default": {
+                    "version": "7.0.0",
+                    "indexFile": idx_file,
+                    "indexFileMd5": idx_md5,
+                    "baseUrl": base_url,
+                    "size": 20000
+                }
+            }
+        }))
+        .unwrap();
+        let post_manifest = parse_launcher_manifest(&post_json).unwrap();
+        let live_pack = post_manifest.resolve_pack(Some("7.0.0")).unwrap();
+        assert_eq!(live_pack.channel, ManifestChannel::Live);
+        let fresh_source = base_source.with_manifest_pack(&post_manifest, live_pack).unwrap();
+        let fresh = Tmp::new();
+        let fp = plan(&fresh_source, Job::Install { dir: fresh.path("game") }).unwrap();
+        run(fp, &no_cancel(), &mut |_| {}).unwrap();
+        assert_eq!(fresh.read("game/version.json"), b"{package_version:7.0.0}");
+        assert_eq!(fresh.read("game/PGR.exe"), v70_exe);
+    }
+
+    #[test]
+    fn full_index_upgrade_wipes_stale_4_9_document_and_restores_pinned_7_0_document_patch() {
+        let d = docs(None);
+        let tmp = Tmp::new();
+        let dir = tmp.path("g");
+        // Seed an older 4.9.0 install with stale 4.9 document/ files (including a stale ver/client2cdn
+        // pointing at a bogus 4.9 CDN key that would 404 if not ignored during Upgrade).
+        tmp.write("g/PGR.exe", b"old 4.9 exe");
+        tmp.write("g/GameAssembly.dll", b"old 4.9 asm");
+        tmp.write(&format!("g/{KRSDK_BIN}"), &sdk_bin("G143", "A1728"));
+        tmp.write("g/version.json", b"{package_version:4.7.0}");
+        tmp.write(&format!("g/{DOC}/ver"), br#"{"LeastVersionFile":"1807562","VersionPath":{"1739029":{"version":"4.9.0","key":"STALE49KEY"}}}"#);
+        tmp.write(&format!("g/{DOC}/client2cdn"), br#"{"1739029":{"KuroGameIdentifier":"com.stale.49"}}"#);
+        tmp.write(&format!("g/{DOC}/matrix/index"), b"stale 4.9 matrix index");
+        tmp.write(&format!("g/{DOC}/matrix/stale_49_only.uab"), b"remove me");
+        tmp.write(&format!("g/{PREFIX}/matrix/obsolete_49.uab"), b"remove old bundle");
+
+        // Upgrade via Route::Upgrade (d.source has no whole-file patches).
+        let p = plan(&d.source, Job::Update { dir: dir.clone() }).unwrap();
+        assert!(matches!(p.job, Job::Update { .. }));
+        // 4 stale document files + 1 obsolete resource bundle = 5 deleted.
+        assert_eq!(p.delete, 5);
+        let outcome = run(p, &no_cancel(), &mut |_| {}).unwrap();
+        assert!(outcome.document_notes.is_empty(), "{:?}", outcome.document_notes);
+        assert_eq!(outcome.deleted, 5);
+        assert_eq!(outcome.document_files, 4);
+        // Stale 4.9 document files and obsolete resource bundle are gone.
+        assert!(!tmp.path(&format!("g/{DOC}/ver")).exists());
+        assert!(!tmp.path(&format!("g/{DOC}/client2cdn")).exists());
+        assert!(!tmp.path(&format!("g/{DOC}/matrix/stale_49_only.uab")).exists());
+        assert!(!tmp.path(&format!("g/{PREFIX}/matrix/obsolete_49.uab")).exists());
+        // Pinned document patch files and indexes are restored cleanly!
+        for (rel, bytes) in &d.needed {
+            assert_eq!(&tmp.read(&format!("g/{rel}")), bytes, "{rel}");
+        }
+        assert_eq!(tmp.read(&format!("g/{DOC}/matrix/index")), d.matrix_index);
+        assert_eq!(tmp.read(&format!("g/{DOC}/launch/index")), d.launch_index);
+        assert!(check_document(&d.source, &dir, &no_cancel()).unwrap().is_none());
+
+        // Subsequent Verify & Repair also restores a missing document file cleanly.
+        fs::remove_file(tmp.path(&format!("g/{DOC}/matrix/bbbbbbbbbbbbbbbb.uab"))).unwrap();
+        let rp = plan(&d.source, Job::Repair { dir: dir.clone() }).unwrap();
+        let r_outcome = run(rp, &no_cancel(), &mut |_| {}).unwrap();
+        assert_eq!(r_outcome.document_files, 1);
+        assert!(check_document(&d.source, &dir, &no_cancel()).unwrap().is_none());
+    }
+
+    #[test]
+    fn full_index_upgrade_defers_version_json_so_cancel_resumes_as_upgrade() {
+        let big = blob(91, 16 * 1024);
+        let v70_refs: Vec<(&str, Vec<u8>, Option<usize>)> = vec![
+            ("PGR.exe", blob(92, 2048), None),
+            ("GameAssembly.dll", blob(93, 4096), None),
+            ("PGR_Data/big.bin", big.clone(), Some(4096)),
+            (KRSDK_BIN, sdk_bin("G143", "A1728"), None),
+            ("version.json", b"{package_version:7.0.0}".to_vec(), None),
+        ];
+        let world = World::new(&v70_refs);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let fired = AtomicBool::new(false);
+        world.set_hook(move |req, resp| {
+            if req.path.ends_with("big.bin") && req.range.is_some_and(|r| r.0 == 4096) && !fired.swap(true, SeqCst) {
+                flag.store(true, SeqCst);
+            }
+            resp
+        });
+        let tmp = Tmp::new();
+        tmp.write("PGR.exe", b"old");
+        tmp.write(KRSDK_BIN, &sdk_bin("G143", "A1728"));
+        tmp.write("version.json", b"{package_version:4.7.0}");
+        let p = plan(&world.source(), Job::Update { dir: tmp.0.clone() }).unwrap();
+        assert!(is_cancelled(&run(p, &cancel, &mut |_| {}).unwrap_err()));
+        // Interrupted before big.bin completed -> version.json MUST still be 4.7.0.
+        assert_eq!(tmp.read("version.json"), b"{package_version:4.7.0}");
+        cancel.store(false, SeqCst);
+        let p2 = plan(&world.source(), Job::Update { dir: tmp.0.clone() }).unwrap();
+        assert!(matches!(p2.job, Job::Update { .. }));
+        run(p2, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(tmp.read("version.json"), b"{package_version:7.0.0}");
+        assert_eq!(tmp.read("PGR_Data/big.bin"), big);
+    }
+
+    #[test]
+    fn full_index_upgrade_replaces_managed_pgrbase_while_keeping_ascnet_krsdk() {
+        let stock_pgrbase = blob(95, 2048);
+        let stock_krsdk = blob(96, 1024);
+        let refs: Vec<(&str, Vec<u8>, Option<usize>)> = vec![
+            ("PGR.exe", blob(94, 2048), None),
+            ("GameAssembly.dll", blob(97, 4096), None),
+            ("PGRBase.dll", stock_pgrbase.clone(), None),
+            (SDK_DLL, stock_krsdk.clone(), None),
+            (KRSDK_BIN, sdk_bin("G143", "A1728"), None),
+            ("version.json", b"{package_version:4.8.0}".to_vec(), None),
+        ];
+        let world = World::new(&refs);
+        let old_patched_pgrbase = blob(45, 2048);
+        let ascnet_krsdk = blob(46, 900);
+        let tmp = Tmp::new();
+        tmp.write("PGR.exe", b"old exe");
+        tmp.write("GameAssembly.dll", b"old ga");
+        tmp.write("PGRBase.dll", &old_patched_pgrbase);
+        tmp.write(SDK_DLL, &ascnet_krsdk);
+        tmp.write(
+            ".ascnet-launcher/state.json",
+            format!(
+                r#"{{"schemaVersion":1,"releaseVersion":"0.6.0","originals":{{}},"files":{{"PGRBase.dll":{{"original":"{}","installed":"{}","backup":null}},"{SDK_DLL}":{{"original":"{}","installed":"{}","backup":null}}}}}}"#,
+                sha(&blob(44, 2048)),
+                sha(&old_patched_pgrbase),
+                sha(&stock_krsdk),
+                sha(&ascnet_krsdk)
+            )
+            .as_bytes(),
+        );
+        tmp.write(KRSDK_BIN, &sdk_bin("G143", "A1728"));
+        tmp.write("version.json", b"{package_version:4.7.0}");
+
+        let p = plan(&world.source(), Job::Update { dir: tmp.0.clone() }).unwrap();
+        assert!(matches!(p.job, Job::Update { .. }));
+        let outcome = run(p, &no_cancel(), &mut |_| {}).unwrap();
+        assert_eq!(tmp.read("PGRBase.dll"), stock_pgrbase);
+        assert_eq!(tmp.read(SDK_DLL), ascnet_krsdk);
+        assert_eq!(outcome.skipped_variants, [format!("{SDK_DLL} (AscNet patch)")]);
+        assert_eq!(tmp.read("version.json"), b"{package_version:4.8.0}");
+    }
+
+    #[test]
+    fn full_index_upgrade_without_version_json_defers_krsdk_bin_and_resumes_via_upgrade_marker() {
+        let big = blob(91, 16 * 1024);
+        let target_krsdk_bin = sdk_bin("G143", "A1728");
+        let old_krsdk_bin = b"KR_GameName=x\r\nKR_GameVersion=4.7.0\r\nKR_ProductId=A1728\r\nKR_ProjectId=G143\r\n".to_vec();
+        let kept_uab = format!("{PREFIX}/matrix/kept.uab");
+        let refs: Vec<(&str, Vec<u8>, Option<usize>)> = vec![
+            ("PGR.exe", blob(92, 2048), None),
+            ("GameAssembly.dll", blob(93, 4096), None),
+            ("PGR_Data/big.bin", big.clone(), Some(4096)),
+            (KRSDK_BIN, target_krsdk_bin.clone(), None),
+            ("version.json", b"{package_version:4.8.0}".to_vec(), None),
+            (kept_uab.as_str(), blob(98, 512), None),
+        ];
+        let world = World::new(&refs);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let fired = AtomicBool::new(false);
+        world.set_hook(move |req, resp| {
+            if req.path.ends_with("big.bin") && req.range.is_some_and(|r| r.0 == 4096) && !fired.swap(true, SeqCst) {
+                flag.store(true, SeqCst);
+            }
+            resp
+        });
+
+        let tmp = Tmp::new();
+        tmp.write("PGR.exe", b"old");
+        tmp.write(KRSDK_BIN, &old_krsdk_bin);
+        // No version.json (e.g. Steam layout); obsolete 4.7 resource + stale document files present.
+        tmp.write(&format!("{PREFIX}/matrix/obsolete_4_7.uab"), b"remove me");
+        tmp.write(&format!("{DOC}/matrix/stale_4_7.uab"), b"stale doc");
+
+        let p = plan(&world.source(), Job::Update { dir: tmp.0.clone() }).unwrap();
+        assert!(matches!(p.job, Job::Update { .. }));
+        assert_eq!(p.delete, 2);
+        assert!(is_cancelled(&run(p, &cancel, &mut |_| {}).unwrap_err()));
+
+        // Interrupted mid-download: KRSDK.bin is still 4.7.0, version.json is still unwritten,
+        // and .ascnet-download/job.json records an in-progress Upgrade marker.
+        assert_eq!(tmp.read(KRSDK_BIN), old_krsdk_bin);
+        assert!(!tmp.path("version.json").exists());
+        let marker: Marker = serde_json::from_slice(&tmp.read(".ascnet-download/job.json")).unwrap();
+        assert_eq!(marker.kind, MarkerKind::Upgrade);
+
+        // Even if the installed version already reads 4.8.0 (e.g. Steam KRSDK.bin unchanged or version.json written),
+        // the pending Upgrade marker forces resume via Route::Upgrade so cleanup still completes.
+        tmp.write("version.json", b"{package_version:4.8.0}");
+        cancel.store(false, SeqCst);
+        let p2 = plan(&world.source(), Job::Repair { dir: tmp.0.clone() }).unwrap();
+        assert!(matches!(p2.job, Job::Update { .. }));
+        assert_eq!(p2.delete, 2);
+        let outcome = run(p2, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(outcome.deleted, 2);
+        assert_eq!(tmp.read(KRSDK_BIN), target_krsdk_bin);
+        assert_eq!(tmp.read("PGR_Data/big.bin"), big);
+        assert!(!tmp.path(&format!("{PREFIX}/matrix/obsolete_4_7.uab")).exists());
+        assert!(!tmp.path(DOC).exists());
+        assert!(!tmp.path(STATE_DIR).exists());
     }
 
     #[test]
@@ -4118,14 +5098,19 @@ mod tests {
     fn marker_kind_preserves_lowercase_json() {
         let install = Marker { kind: MarkerKind::Install, region: Region::En, version: "4.9.1".into() };
         let repair = Marker { kind: MarkerKind::Repair, region: Region::Cn, version: "4.9.1".into() };
+        let upgrade = Marker { kind: MarkerKind::Upgrade, region: Region::Jp, version: "7.0.0".into() };
         let install_json = serde_json::to_string(&install).unwrap();
         let repair_json = serde_json::to_string(&repair).unwrap();
+        let upgrade_json = serde_json::to_string(&upgrade).unwrap();
         assert!(install_json.contains("\"kind\":\"install\""), "{install_json}");
         assert!(repair_json.contains("\"kind\":\"repair\""), "{repair_json}");
+        assert!(upgrade_json.contains("\"kind\":\"upgrade\""), "{upgrade_json}");
         let parsed: Marker = serde_json::from_str(&install_json).unwrap();
         assert_eq!(parsed.kind, MarkerKind::Install);
         let parsed: Marker = serde_json::from_str(&repair_json).unwrap();
         assert_eq!(parsed.kind, MarkerKind::Repair);
+        let parsed: Marker = serde_json::from_str(&upgrade_json).unwrap();
+        assert_eq!(parsed.kind, MarkerKind::Upgrade);
         assert!(serde_json::from_str::<Marker>(r#"{"kind":"unknown","region":"en","version":"4.9.1"}"#).is_err());
     }
 }

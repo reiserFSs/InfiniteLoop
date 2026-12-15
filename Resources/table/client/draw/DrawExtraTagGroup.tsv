@@ -5,3 +5,9 @@ Id	Tag	Name	TimeId	Priority
 4	7	Phylotree Nexus CUB	47912	8001
 5	8	Inverse Crown Event Construct	47912	6
 6	8	Fate Inverse Crown Event Construct	47912	5
+7	8	Phylotree Nexus Rerun	52104	4
+8	8	Fate Phylotree Nexus Rerun	52104	3
+9	1	Phylotree Nexus Weapon Target	52103	501
+10	7	Phylotree Nexus CUB	52103	8001
+11	8	Chaos Event Construct	52103	6
+12	8	Fate Chaos Event Construct	52103	5

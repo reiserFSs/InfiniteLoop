@@ -427,7 +427,14 @@ namespace AscNet.GameServer
             if (TryDisconnect(out SessionState previousState))
             {
                 if (previousState is SessionState.Authenticated { Context: var auth })
-                    GuildDormRoomService.Revoke(auth.Player.PlayerData.Id);
+                {
+                    long playerId = auth.Player.PlayerData.Id;
+                    GuildDormRoomService.Revoke(playerId);
+                    Handlers.ChatModule.ClearChannelSelection(playerId);
+                    Handlers.DlcRoomModule.OnSessionDisconnect(playerId);
+                    Handlers.RaceModule.ClearLiveSession(playerId);
+                    Handlers.ActivityChatModule.ClearSessionSubscriptions(playerId);
+                }
                 Server.Instance.Sessions.TryRemove(KeyValuePair.Create(id, this));
                 ReleaseConnectionSlotIfHeld();
                 writer.Close();
@@ -2041,8 +2048,12 @@ namespace AscNet.GameServer
             {
                 if (previousState is SessionState.Authenticated { Context: var auth })
                 {
-                    GuildDormRoomService.Revoke(auth.Player.PlayerData.Id);
-                    Handlers.ChatModule.ClearChannelSelection(auth.Player.PlayerData.Id);
+                    long playerId = auth.Player.PlayerData.Id;
+                    GuildDormRoomService.Revoke(playerId);
+                    Handlers.ChatModule.ClearChannelSelection(playerId);
+                    Handlers.DlcRoomModule.OnSessionDisconnect(playerId);
+                    Handlers.RaceModule.ClearLiveSession(playerId);
+                    Handlers.ActivityChatModule.ClearSessionSubscriptions(playerId);
                     if (persistState)
                         SaveContext(auth);
                 }

@@ -286,15 +286,8 @@ internal static partial class Theatre5Module
         && report.NpcSettleInfos is { Count: 0 } && report.StartFightTime == 0 && report.SettleTime == 0
         && report.FinishTime == 0 && report.ChapterId == 0 && report.RoomData is { Length: 0 };
 
-    // Native authority: the shipped 4.7 client's XDlcNpcAttribType (decoded from
-    // resources/.../assets/temp/lua/matrix.ab) has 148 entries, ids 0..147, and the
-    // shipped Share/dlcworld/DlcWorldAttrib binary header declares exactly those 148
-    // columns plus Id. _CalNpcAttribsAfterEnterFightRequest writes all of them, so the
-    // projection must seed the same key set: seeding the older 0..104 subset let
-    // the exact-count actor map equality reject every genuine native report.
-    // The extra 43 columns are zero in all 146 shipped rows, so seeding them 0 is exact;
-    // BattleAttributeColumns only needs getters for columns the repo table imports.
-    private const int NativeAttributeTypeCount = 148;
+    // Native authority: 7.0 XDlcNpcAttribType has 156 entries (0..155), matching DlcWorldAttrib's 156 columns.
+    private const int NativeAttributeTypeCount = 156;
 
     // Only imported nonzero columns need getters; BinaryTable defaults omitted numerics to zero.
     private static readonly (string Name, int Id)[] BattleAttributeColumns =
@@ -306,7 +299,8 @@ internal static partial class Theatre5Module
         ("Speed", 52), ("RunSpeedCOE", 55), ("JumpSpeedCOE", 56), ("IdleJumpSpeedCOE", 57),
         ("WalkJumpSpeedCOE", 58), ("SprintJumpSpeedCOE", 59), ("RunStartJumpSpeedCOE", 60),
         ("SprintStartJumpSpeedCOE", 61), ("RotationSpeed", 62), ("WalkSpeedCOE", 64), ("SprintSpeedCOE", 66),
-        ("CauseDamageThreatCoe", 96), ("RebootValue", 97)
+        ("CauseDamageThreatCoe", 96), ("ReviveValue", 97),
+        ("TransformSkillEnergy1", 148), ("TransformSkillEnergy2", 149)
     ];
 
     // The shipped 4.7 client stores every projected value into the native

@@ -47,6 +47,8 @@ namespace AscNet.Common.MsgPack
         public int Id;
         public int CheckSalt;
         public bool IsTaskHidePhoto;
+        public int PhotoRefId;
+        // Retained for 4.9 compatibility; 7.0 reads PhotoRefId.
         public int MessageRefId;
         public string? Remark;
         public long CreateTime;
@@ -60,11 +62,23 @@ namespace AscNet.Common.MsgPack
         public Dictionary<int, BigWorldPhotoData> TaskHidePhotoData = new();
     }
 
-    [MessagePackObject(true)] public class NotifyBigWorldAlbumUpdate { public BigWorldAlbumData AlbumData = new(); }
+    [MessagePackObject(true)] public class NotifyBigWorldAlbumUpdate { public int UniverseType; public BigWorldAlbumData AlbumData = new(); }
+    [MessagePackObject(true)] public class NotifyBigWorldAlbumPhotoDataUpdate { public int UniverseType; public BigWorldPhotoData PhotoData = new(); }
     [MessagePackObject(true)] public class NotifyBigWorldPhotographDataUpdate { public BigWorldPhotographData BigWorldPhotographData = new(); }
 
+    // 7.0 SkyGarden album RPCs (xbigworldalbumagency.lua:6-12, xbigworldalbumcontrol.lua:76-120).
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumDataRequest { }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumDataResponse { public int Code; public List<BigWorldPhotoData> PhotoDatas = new(); public Dictionary<int, BigWorldPhotoData> TaskPhotoData = new(); }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumAddPhotoRequest { public bool IsTaskHidePhoto; public int PhotoRefId; }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumAddPhotoResponse { public int Code; public BigWorldPhotoData? PhotoData; }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumDeletePhotoRequest { public List<int>? PhotoIds; }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumDeletePhotoResponse { public int Code; }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumUpdatePhotoRequest { public int PhotoId; public string? Remark; }
+    [MessagePackObject(true)] public class BigWorldSkyGardenAlbumUpdatePhotoResponse { public int Code; }
+
+    // Legacy 4.9 album RPCs retained as compatibility aliases.
     [MessagePackObject(true)] public class BigWorldAlbumDataResponse { public int Code; public List<BigWorldPhotoData> PhotoDatas = new(); public Dictionary<int, BigWorldPhotoData> TaskPhotoData = new(); }
-    [MessagePackObject(true)] public class BigWorldAlbumAddPhotoRequest { public bool IsTaskHidePhoto; public int TaskHideUniqueId; }
+    [MessagePackObject(true)] public class BigWorldAlbumAddPhotoRequest { public bool IsTaskHidePhoto; public int TaskHideUniqueId; public int PhotoRefId; }
     [MessagePackObject(true)] public class BigWorldAlbumAddPhotoResponse { public int Code; public BigWorldPhotoData? PhotoData; }
     [MessagePackObject(true)] public class BigWorldAlbumDeletePhotoRequest { public List<int>? PhotoIds; }
     [MessagePackObject(true)] public class BigWorldAlbumDeletePhotoResponse { public int Code; }

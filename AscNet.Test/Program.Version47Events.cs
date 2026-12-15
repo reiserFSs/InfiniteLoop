@@ -199,7 +199,16 @@ internal static partial class Program
             out RecordingMongoCollectionProxy<Player> playerSaves, out _,
             out RecordingMongoCollectionProxy<Inventory> inventorySaves);
         EnvelopeActivityTable activity = TableReaderV2.Parse<EnvelopeActivityTable>().Single();
-        ActivityScheduleService.TryGet(activity.TimeId, out ActivityScheduleEntry window);
+        int testTimeId = activity.TimeId > 0 ? activity.TimeId : 999_49302;
+        using RetailTimeIdScope envelopeTimeScope = new("TimeId", testTimeId, [activity]);
+        IReadOnlyList<ActivityScheduleEntry> savedScheduleOverrides = ActivityScheduleService.TestEntries;
+        if (!ActivityScheduleService.TryGet(testTimeId, out ActivityScheduleEntry window) || window.StartTime <= 0)
+        {
+            window = new ActivityScheduleEntry(testTimeId, 1_790_000_000, 1_791_209_600, "test:envelope-catchup");
+            ActivityScheduleService.TestEntries = [window];
+        }
+        try
+        {
         DateTimeOffset open = DateTimeOffset.FromUnixTimeSeconds(window.StartTime);
         TaskTable loginTask = TableReaderV2.Parse<TaskTable>().Single(row => row.GroupId == activity.TaskDailyGroup
             && TableReaderV2.Parse<ConditionTable>().Single(condition => condition.Id == row.Condition).Type == 10202);
@@ -410,6 +419,11 @@ internal static partial class Program
         {
             HashSet<int> subIds = TableReaderV2.Parse<AscNet.Table.V2.share.reward.RewardTable>().Single(row => row.Id == rewardId).SubIds.ToHashSet();
             return TableReaderV2.Parse<AscNet.Table.V2.share.reward.RewardGoodsTable>().Where(row => subIds.Contains(row.Id)).ToList();
+        }
+        }
+        finally
+        {
+            ActivityScheduleService.TestEntries = savedScheduleOverrides;
         }
     }
 

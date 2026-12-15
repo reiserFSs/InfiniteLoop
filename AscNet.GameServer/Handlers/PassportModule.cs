@@ -6,6 +6,7 @@ using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.item;
 using AscNet.Table.V2.share.fashion;
 using AscNet.Table.V2.share.passport;
+using AscNet.Table.V2.share.photomode;
 using AscNet.Table.V2.share.reward;
 using AscNet.Table.V2.share.task;
 using MessagePack;
@@ -765,7 +766,10 @@ internal static class PassportModule
                     || (type == RewardType.FashionColor
                         && !TableReaderV2.Parse<FashionColorTable>()
                             .Any(color => color.Id == good.TemplateId))
-                    || (type != RewardType.Item && type != RewardType.FashionColor))
+                    || (type == RewardType.MainUiSkin
+                        && !TableReaderV2.Parse<MainUiSkinTable>()
+                            .Any(skin => skin.Id == good.TemplateId))
+                    || (type != RewardType.Item && type != RewardType.FashionColor && type != RewardType.MainUiSkin))
                 {
                     return false;
                 }

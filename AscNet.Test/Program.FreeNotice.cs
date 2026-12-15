@@ -43,6 +43,13 @@ internal partial class Program
 
     private static string ExpectedScrollPicNoticeBody(string fixtureText, DateTimeOffset now)
     {
+        bool selfChoiceLottoOpen = TableReaderV2.Parse<AscNet.Table.V2.share.lotto.LottoPrimaryTable>()
+            .Any(row => row.LottoIdList.Count >= 2
+                && row.TimeId is int timeId and > 0
+                && ActivityScheduleService.IsOpen(timeId, now));
+        if (!selfChoiceLottoOpen)
+            return fixtureText;
+
         JObject notice = JObject.Parse(fixtureText);
         JArray content = notice.Value<JArray>("Content")!;
         JObject official47 = JObject.Parse(File.ReadAllText(ResourcePath("Configs", "Notices", "4.7.0", "ScrollPicNotice.json")));

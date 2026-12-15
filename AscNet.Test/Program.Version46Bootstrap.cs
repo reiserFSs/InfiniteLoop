@@ -704,8 +704,12 @@ internal partial class Program
         if (!harness.Session.character.Characters.Any(character => character.Id == 1071005))
             throw new InvalidDataException("4.6 group 11 forced pity draw did not create character 1071005.");
 
-        // Group 12 needs an active DrawPredict rotation, none of which overlaps the 4.6 window: use the 10/29 rotation.
-        PinDrawClock(1793343600);
+        // Group 12 needs an active DrawPredict rotation, none of which overlaps the 4.6 window: pick a resolved group 12 window.
+        long activeRotationTime = Version47CatalogTemplates()
+            .Where(draw => draw.GroupId == 12 && draw.StartTime > 0 && draw.EndTime > draw.StartTime)
+            .OrderByDescending(draw => draw.StartTime)
+            .First().StartTime + 3600;
+        PinDrawClock(activeRotationTime);
         _ = getDrawGroupInfos.Invoke(null, [player]); // creates group 12's pity round, as the group list did at the original clock
         // Pity belongs to the group, not to an individual optional banner.
         player.DrawState.PityRounds[12].Misses = 59;

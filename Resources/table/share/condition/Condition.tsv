@@ -1602,14 +1602,14 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 14000005	11117	14000005																																Own the scene [Lost in Whitebloom]	
 14000006	11117	14000006																																Own the scene [Homeland]	
 14000007	11117	14000007																																Own the scene [Sinking Mermaid]	
-776001	11121	14000001																																Scene owned	
-776002	11121	14000002																																Scene owned	
-776003	11121	14000003																																Scene owned	
-776004	11121	14000004																																Scene owned	
-776005	11121	14000005																																Scene owned	
-776006	11121	14000006																																Scene owned	
-776007	11121	14000007																																Scene owned	
-776008	11121	14000008																																Scene owned	
+776001	11121	14000001																																Owned	
+776002	11121	14000002																																Owned	
+776003	11121	14000003																																Owned	
+776004	11121	14000004																																Owned	
+776005	11121	14000005																																Owned	
+776006	11121	14000006																																Owned	
+776007	11121	14000007																																Owned	
+776008	11121	14000008																																Owned	
 850000	10101	1																																Unlocked when Commandant reaches Lv.1	
 850101	10105	10010102																																Complete Normal Story 1-2 to unlock	
 850102	10105	10010102																																Complete Normal Story 1-2 to unlock	
@@ -7924,7 +7924,7 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 1007122	10105	15021423																																Clear [Floating Record ER12-24]	
 1007123	10105	15021424																																Clear [Floating Record ER12-25]	
 1007124	15204	15010314	150103141	1																														Unlocks after using Dante's midair taunt move in DMC-14 to trigger Vergil's response gesture	
-1007125	20112	905																																下载活动视频资源包	
+1007125	20112	904																																Download story video resources pack	
 1007126	10105	10350117																																After clearing prerequisite Main Story [Normal Story 35-17]	
 1007127	10105	10350136																																After clearing prerequisite Main Story [Normal Story 36-14]	
 1007128	15204	10350130	10350230	1																															
@@ -7941,7 +7941,7 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 1007139	10105	10360123																																Clear prerequisite Main Story [Normal Story 37-23]	
 1007140	15204	10360121	1036223	1																														Clear prerequisite Main Story [Normal Story 37-21]	
 1007141																																			1007139|1007140
-1007142	10108	10010304																																The full asset download prompt will no longer appear after clearing Stage 1–12.	
+1007142	10101	200																																Hide the link to the resource download guide.	
 1007143	10105	10370121																																Clear prerequisite Main Story [Normal Story 38-21]	
 1007144	10105	10370101																																主线彩蛋奖励测试条件	
 1007145	15204	10370107	10370207	1																														Clear prerequisite Main Story [Normal Story 38-7]	
@@ -8076,9 +8076,9 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 1008149	20114	5035																																Download story video resources pack	
 1008150	20114	202																																Complete the download of Main Story Pack 2	
 1008151	20114	9999																																Complete the download of required resource packs	
-1008152	20114	1089																																Download story video resources pack	
-1008153	20114	1091																																Download story video resources pack	
-1008154	20114	1093																																Download story video resources pack	
+1008152	10210	30165521	6000																															Clear Stage 12 to unlock	
+1008153	10210	30165522	120																															Clear Stage 13 within 120s to unlock	
+1008154	10210	30165523	6000																															Clear Stage 14 to unlock	
 1008155	20114	5039																																Download story video resources pack	
 1008156	20114	5040																																Download story video resources pack	
 1008157	20114	5515																																Download story video resources pack	
@@ -8611,9 +8611,9 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 862416	10153	1764864000	1																															Register before 12/5 to unlock	
 862417																																			862415&862416
 862418	20112	201																																Download data pack 201	
-862419	20112	202																																Download data pack 202	
-862420	20112	203																																Download data pack 203	
-862421	20112	204																																Download data pack 204	
+862419	20112	9999																																下载全包	
+862420	20112	9999																																下载全包	
+862421	20112	9999																																下载全包	
 862422	10401	31																																Clear ST-05 to unlock	
 862423	10401	36																																Clear ST-10 to unlock	
 862424	10401	40																																Clear EX-04 to unlock	
@@ -9845,18 +9845,18 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 1050384	11105	6002907																																Tsubaki not owned	
 1050385	10334	4	5																															4.8未选择自选卡池	
 1050386	0																																	Link the five above	100001&774800&(1050381|1050382|1050383|1050384|1050385)
-1060001	10159	1	1968	1	2	2																												买了6元礼包，过了2秒	
+1060001	10159	1	2203	1	2	2																												买了6元礼包，过了2秒	
 1060002	10159	1	10004	1	2	2																												买了12元礼包，过了2秒	
 1060003	10159	1	10004	0	1																													没买12元礼包	
 1060004	10159	1	1969	0	1																													没买48元礼包	
 1060005																																		12元礼包打脸逻辑	1060001&1060003
 1060006																																		48元礼包打脸逻辑	1060002&1060004&3000034
-1060007	10159	1	1968	0	1																													Didn't buy $6 pack	
+1060007	10159	1	2203	0	1																													Didn't buy $6 pack	
 1060008																																		Cleared 1-4 and have not obtained 1st Recharge Coating	850301&6002909
 1060009																																		Cleared 1-4 and have not obtained $6 pack	100002&1060007
 1060010																																		Didn't buy $12 or $48 pack OR bought $12 pack, 3 days passed OR bought $48 pack, 3 seconds passed	1060003|1060004|1060013|1060014
 1060011																																		Didn't buy $6 pack OR bought $6 pack within 3s	1060007|1060012
-1060012	10159	1	1968	1	3	3																												Bought $6 pack within 3s	
+1060012	10159	1	2203	1	3	3																												Bought $6 pack within 3s	
 1060013	10159	1	10004	1	3	259200																												买了12元礼包，小于3天	
 1060014	10159	1	1969	1	3	3																												Bought $48 pack within 3s	
 1060015																																		Coating owned	6005704|12610001
@@ -9866,7 +9866,7 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 1060019	10159	1	1968	1	2	3																												买了6元礼包，且大于3秒	
 1060020	10159	1	10004	1	2	259200																												买了12元礼包，且大于3天	
 1060021	10159	1	1969	1	2	3																												买了48元礼包，且大于3秒	
-1060022																																		新手礼包页签关闭条件	1060019&1060020&1060021
+1060022																																		新手礼包页签关闭条件	1060020&1060021&1060042&1060043&1060044&1060045
 1060023	10159	1	90842	1	2	3	1																											Purchase Lv.20 Meritorious Pack	
 1060024	10159	1	90843	1	2	3	1																											Purchase Lv.40 Meritorious Pack	
 1060025	10159	1	90844	1	2	3	1																											Purchase Lv.60 Meritorious Pack	
@@ -10243,8 +10243,8 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 990421	23001	912																																Not yet available	
 386	10102	1431003																																Own Omniframe Leia: Fortunaster	
 60485	11102	1431003	4																															Awaken Fortunaster's Ultima Rank	
-770308	17438	1																																Thunderbolt Manual completed	
-770309	0																																	Conditions to unlock the entry displayed in the top left corner of the Thunderbolt Manual main interface.	770303&770304&770308
+770308	17438																																	Free portion of the Thunderbolt Manual not complete.	
+770309	0																																	Conditions to unlock the entry displayed in the top left corner of the Thunderbolt Manual main interface.	770310&770308
 853028	10105	10430101																																Placeholder_通关主线普通剧情44-1后解锁	
 853029	10102	1431003																																Placeholder_解锁成员莱亚·祈星	
 853030	0																																	Placeholder_生命树档案解锁莱亚·祈星使用	853028|853029
@@ -10496,3 +10496,188 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]	Params[7]	Pa
 863277	10187	1	65122																															引导通天塔-已完成引导65122	
 863278	10187	1	65123																															引导通天塔-已完成引导65123	
 863279	23501	11																																引导通天塔-已解锁第11层	
+387	10102	1441003																																拥有角色卡俄斯	
+7342	13103	80																																Ishmael: Parhelion reaches Lv.80	
+60486	11102	1441003	4																															Awaken Chaos' Ultima Rank	
+770310	10105	10010003																																Complete Normal Story 0-3 to unlock	
+770432	17439	1																																疾雷手册全完成	
+775910	11117	14000018																																Requires unlocking the scene [The Sword Within]	
+853031	10105	10450101																																Placeholder_通关主线普通剧情后解锁	
+853032	10102	1441003																																Placeholder_解锁成员卡俄斯	
+853033	0																																	Placeholder_生命树档案解锁卡俄斯使用	853031|853032
+6006106	11105	6006106																																Coating owned	
+6006206	11105	6006206																																Coating owned	
+6006704	11105	6006704																																Coating owned	
+7004517	0																																	You do not own this Coating and have cleared 1-12.	770400&6006704
+7004518	0																																	You do not own this Coating and have cleared 1-12.	770400&6006206
+7004519	0																																	You do not own this Coating, have reached Lv.40, and have cleared 1-8.	770401&770402&6006106
+812111	13119	6006106																																Requires using Coating <color=#C14F38>The Sword's Reflection</color> and downloading the corresponding Coating resources	
+812112	11101	1207	1																															Unlocks from owning <color=#C14F38>Fortune's Cast</color>	
+812113	13120	6006106	14000018																															Requires using Coating <color=#C14F38>The Sword's Reflection</color> and the scene <color=#C14F38>The Sword Within</color> at the same time and downloading the corresponding Coating resources	
+812114	11104	6006106																																Unlocks from owning "The Sword's Reflection"	
+990434	15103	13019746	2																															Obtain 2	
+990435	15103	13019746	3																															Obtain 3	
+990436	15103	13019746	4																															Obtain 4	
+990440	15103	13019748	2																															Obtain 2	
+990441	15103	13019748	3																															Obtain 3	
+990442	15103	13019748	4																															Obtain 4	
+990443	15103	13019749	2																															Obtain 2	
+990444	15103	13019749	3																															Obtain 3	
+990445	15103	13019749	5																															Obtain 5	
+84103535	10105	10450101																																Unlocks after clearing Main Story (Normal) 45-1	
+84103536	10105	10450102																																Unlocks after clearing Main Story (Normal) 45-2	
+84103537	10105	10450103																																Unlocks after clearing Main Story (Normal) 45-3	
+84103538	10105	10450104																																Unlocks after clearing Main Story (Normal) 45-4	
+84103539	10105	10450105																																Unlocks after clearing Main Story (Normal) 45-5	
+84103540	10105	10450106																																Unlocks after clearing Main Story (Normal) 45-6	
+84103541	10105	10450107																																Unlocks after clearing Main Story (Normal) 45-7	
+84103542	10105	10450108																																Unlocks after clearing Main Story (Normal) 45-8	
+84103543	10105	10450109																																Unlocks after clearing Main Story (Normal) 45-9	
+84103544	10105	10450110																																Unlocks after clearing Main Story (Normal) 45-10	
+84103545	10105	10450111																																Unlocks after clearing Main Story (Normal) 45-11	
+84103546	10105	10450112																																Unlocks after clearing Main Story (Normal) 45-12	
+84103547	10105	10450113																																Unlocks after clearing Main Story (Normal) 45-13	
+84103548	10105	10450114																																Unlocks after clearing Main Story (Normal) 45-14	
+84103549	10105	10450115																																Unlocks after clearing Main Story (Normal) 45-15	
+84103550	10105	10450116																																Unlocks after clearing Main Story (Normal) 45-16	
+84103551	10105	10450117																																Unlocks after clearing Main Story (Normal) 45-17	
+84103552	10105	10450118																																Unlocks after clearing Main Story (Normal) 45-18	
+84103553	10105	10450119																																Unlocks after clearing Main Story (Normal) 45-19	
+84103554	10105	10450120																																Unlocks after clearing Main Story (Normal) 45-20	
+84103555	10105	10450121																																Unlocks after clearing Main Story (Normal) 45-21	
+84103556	10105	10450122																																Unlocks after clearing Main Story (Normal) 45-22	
+84103557	10105	10450123																																Unlocks after clearing Main Story (Normal) 45-23	
+84103558	10105	10450124																																Unlocks after clearing Main Story (Normal) 45-24	
+84103559	10105	10450125																																Unlocks after clearing Main Story (Normal) 45-25	
+84103560	10105	10450126																																Unlocks after clearing Main Story (Normal) 45-26	
+84103561	10105	10450127																																Unlocks after clearing Main Story (Normal) 45-27	
+84103562	10105	10450128																																Unlocks after clearing Main Story (Normal) 45-28	
+84103563	10105	10450129																																Unlocks after clearing Main Story (Normal) 45-29	
+84103564	10105	10450130																																Unlocks after clearing Main Story (Normal) 45-30	
+84103565	10105	10450131																																Unlocks after clearing Main Story (Normal) 45-31	
+84330042	11104	6006106																																Unlocks from owning "The Sword's Reflection"	
+84330043	11104	6006704																																Unlocks from owning "Odyssey of All Beings"	
+84330044	11104	6006206																																Unlocks from owning "Hardcore Service"	
+84602907	10105	30127001																																Unlocks after clearing [The Sword Within - Origin]	
+84602908	10105	30127002																																Unlocks after clearing [The Sword Within - Changwu]	
+84602909	10105	30127003																																Unlocks after clearing [The Sword Within - Choice]	
+84602910	10105	30127004																																Unlocks after clearing [The Sword Within - Inwardness]	
+84602911	10105	30127005																																Unlocks after clearing [The Sword Within - Sharpness]	
+84602912	10105	30127006																																Unlocks after clearing [The Sword Within - Closure]	
+84602913	10105	13021706																																Unlocks after clearing [Dream Ferrier's Wish - Wish]	
+12710001	11113	12710001																																Coating owned	
+1000131	10136	16450000	0	10																														Have any Tyammat reach Lv.10 (no Overclock)	
+1000132	10137	16450000	4																															Have any Tyammat reach SS-Rank	
+1000133	10138	16450000	10																															Total skill level of any Tyammat reaches Lv.10	
+1001043	10142	16450000																																Unlock Tyammat	
+1002154	10142	16450000																																Combine CUB "Tyammat" to unlock	
+1006976	10210	30165495	6000																															Clear Stage 1 to unlock	
+1006977	10210	30165496	6000																															Clear Stage 2 to unlock	
+1006978	10210	30165497	6000																															Clear Stage 3 to unlock	
+1006979	10210	30165498	6000																															Clear Stage 4 to unlock	
+1006980	10210	30165499	6000																															Clear Stage 5 to unlock	
+1006981	10210	30165500	6000																															Clear Stage 6 to unlock	
+1006982	10210	30165501	6000																															Clear Stage 7 to unlock	
+1006983	10210	30165502	6000																															Clear Stage 8 to unlock	
+1006984	10210	30165503	6000																															Clear Stage 9 to unlock	
+1006985	10210	30165504	6000																															Clear Stage 10 to unlock	
+1006986	10210	30165505	6000																															Clear Stage 11 to unlock	
+1006987	10210	30165506	6000																															Clear Stage 12 to unlock	
+1006988	10210	30165507	120																															Clear Stage 13 within 120s to unlock	
+1006989	10210	30165508	6000																															Clear Stage 14 to unlock	
+1006990	10210	30165510	6000																															Clear Stage 1 to unlock	
+1006991	10210	30165511	6000																															Clear Stage 2 to unlock	
+1006992	10210	30165512	6000																															Clear Stage 3 to unlock	
+1006993	10210	30165513	6000																															Clear Stage 4 to unlock	
+1006994	10210	30165514	6000																															Clear Stage 5 to unlock	
+1006995	10210	30165515	6000																															Clear Stage 6 to unlock	
+1006996	10210	30165516	6000																															Clear Stage 7 to unlock	
+1006997	10210	30165517	6000																															Clear Stage 8 to unlock	
+1006998	10210	30165518	6000																															Clear Stage 9 to unlock	
+1006999	10210	30165519	6000																															Clear Stage 10 to unlock	
+1007000	10210	30165520	6000																															Clear Stage 11 to unlock	
+1007157	10105	10430130																																Clear prerequisite Main Story [Normal Story 43-30]	
+1007274	10105	10450111																																Clear Main Stage 45-11	
+1007275	10105	10450206																																通关挑战关卡【45-EX-6】	
+861138	23103	10450127																																Unlocked after entering the [Phylotree].	
+861139	23801	15																																Unlocked at max Combat Level.	
+861141	10101003	700101	19																															Complete the corresponding Skill Tutorial.	
+1061001	10161	53	1																															Event Complete: Login S-Rank Choice Pack	
+1061002	10161	42	1																															Event Complete: Novice Arsenal	
+1061003	10161	2	1																															Event Complete: New Player Sign-in	
+1061004	10342	1																																Event Complete: Insatiable Research	
+1061006	10195	796																																Event Complete: Wrought in Crimson	
+1061007	10195	801	1																															Event Complete - Rapid Pursuit	
+1061008	10161	122	1																															Event Complete - Let There Be Tomorrow - Sign-in	
+1061009	10161	123	1																															Event Complete - Dawn of New Tidings	
+1061010	10161	124	1																															Event Complete - Chorale Through Time	
+1061011	10161	125	1																															Event Complete - Dream's Rebirth	
+1061012	10344																																	Event Complete - Permanent Welcome Back 4	
+1061013	10161	121	1																															活动完成：五日馈赠	
+1018104	23220	2018																																Unlock after completing the previous chapter	
+1018105	23220	2028																																Unlock after completing the previous chapter	
+1018106	23220	2038																																Unlock after completing the previous chapter	
+863280	10108	30163492																																Guide - Firestorm Manual - Pyroath Tutorial incomplete	
+863281	10105	30163492																																Guide - Firestorm Manual - Pyroath Tutorial completed	
+863282	10108	30163493																																Guide - Firestorm Manual - Geiravor Tutorial incomplete	
+863283	10105	30163493																																Guide - Firestorm Manual - Geiravor Tutorial completed	
+863284	10164	8013																																Guide - Mission 8013 incomplete (Manual Tutorial Stage 1)	
+863285	10164	8016																																Guide - Mission 8016 incomplete	
+863286	10187	1	50613																															Guide - Guide 50613 completed	
+863287	10153	1797368400	1																															Register before 2026/12/16 at 05:00 (UTC)	
+863288	23001	50962																																引导-跑马2.0赛程进行中	
+863289	10187	1	65222																															引导-跑马已完成引导65222	
+863290	10187	1	65223																															引导-跑马已完成引导65223	
+863291	23011	1																																引导-relink判断玩家是否为房主	
+863292	23221	2012																																引导-大染色2.0当前关卡1-2	
+863293	23221	2013																																引导-大染色2.0当前关卡1-3	
+863294	23221	2016																																引导-大染色2.0当前关卡1-6	
+863295	23221	2021																																引导-大染色2.0当前关卡2-1	
+863296	23221	2031																																引导-大染色2.0当前关卡3-1	
+863297	23221	2041																																引导-大染色2.0当前关卡4-1	
+863298	23221	2044																																引导-大染色2.0当前关卡4-4	
+864014	23002	2	0	1																														Unlocks after clearing any Hard difficulty stage	
+864015	23002	3	0	1																														Unlocks after clearing any Nightmare difficulty stage	
+864016	23002	0	9002	1																														Clear all Hard stages to unlock	
+864017	23002	0	9013	1																														Clear all Hard stages to unlock	
+864018	0																																	Clear all Hard stages to unlock	864016&864017
+864019	23002	0	9004	1																														Unlocks after clearing all Hard difficulty stages	
+864020	23002	0	9015	1																														Unlocks after clearing all Hard difficulty stages	
+864021	23002	0	9023	1																														Unlocks after clearing all Hard difficulty stages	
+864022	0																																	Unlocks after clearing all Hard difficulty stages	864019&864020&864021
+864023	23002	0	9006	1																														Unlocks after clearing Nightmare - Radiant Dragon	
+864024	0																																	完成所有任务	864028&864029&864030&864031&864032&864033&864034&864035
+864025	23010	1	1																															Clear a stage on any difficulty for the first time	
+864026	23003	0	20																															Level up any character to Lv.20	
+864027	23002	0	9021	1																														Unlocks after clearing the tutorial stage	
+1008300	20116																																	Download story video resources pack	
+1061005	10343	3																																Anniversary select reward claimed	
+862427	10101	20																																Requires Commandant Lv.20	
+862428	10153	1797454740	1																															Register before 12/17 at 04:59 to unlock	
+862429	0																																		862428&862427
+862430	23009	2																																Achieve an all-time high of Grade 2 in Deepcode Battle	
+862431	23009	3																																Achieve an all-time high of Grade 3 in Deepcode Battle	
+1061014	10159	1	10004	1	2																													Beginner 3-Day Supply Purchased (Beginner 3-Day Sign-in)	
+1061015	10346	10004	3																															已购买新手三日补给三天	
+1061016	0																																	日常签到开启：通关普通剧情1-11且新手签到已全部领取完毕	770416&1061003
+1060042	10159	1	2203	1	2	3																												买了6元慈悲者礼包，且大于3秒	
+1060043	10159	1	2204	1	2	3																												买了2204新手礼包，且大于3秒	
+1060044	10159	1	2205	1	2	3																												买了2205新手礼包，且大于3秒	
+1060045	10159	1	2206	1	2	3																												买了2206新手礼包，且大于3秒	
+1060046	10159	1	2203	0	1																													Didn't buy $6 pack	
+1060047	0																																	Didn't buy $6 pack OR bought $6 pack within 3s	1060042|1060007
+863299	23801	15																																引导-7.0新主线指挥官基础等级15级	
+863300	23001	52922																																引导-relink2.0深数作战开放时间	
+864028	10111	140611																																Attempt Deepcode Battle 8 times with any character	
+864029	10111	140615																																Complete any objective outside Deepcode Battle once with Nanami: Startrail	
+864030	10111	140616																																Complete any objective outside Deepcode Battle once with Liv: Empyrea	
+864031	10111	140617																																Complete any objective outside Deepcode Battle once with Lucia: Crimson Weave	
+864032	10111	140618																																Complete any objective outside Deepcode Battle once with Bianca: Crepuscule	
+864033	10111	140619																																Complete any objective outside Deepcode Battle once with Liv: Limpidity	
+864034	10111	140622																																Reach a Rating of 4000 with any character in battle	
+864035	10111	140649																																Achieve an all-time high of Grade 5 in Deepcode Battle	
+862432	23001	52903																																版本活跃入口	
+862433	10159	1	10010	1	2	1																												购买周卡礼包，过了1秒	
+862434	10345	10	1																															周年预热完成条件	
+862435	10345	8	4																															7.0骰子预热完成条件	
+862436	10346	10010	5																															购买周卡礼包，过了5天	

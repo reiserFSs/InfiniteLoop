@@ -31,6 +31,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // CodeText 20292004 BigWorldGuildNotInWorld "Player not in World Mode during World Mode guidance".
         internal const int CodeNotInWorld = 20292004;
 
+        // XEnumConst.DlcWorld.UniverseType: 0 None, 1 SkyGarden, 2 Mainline.
+        internal const int UniverseTypeNone = 0;
+        internal const int UniverseTypeSkyGarden = 1;
+        internal const int UniverseTypeMainline = 2;
+
         // DlcWorld.WorldType of BigWorld worlds (XBigWorldGamePlayAgency _InitBigWorldType).
         private const int BigWorldWorldType = 4;
         // Level.LevelType 2 = instance level (跳跳乐副本 / story mission copies); 1 = open-world level.
@@ -131,6 +136,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
             : state.SubLevelId != 0 ? state.SubLevelId
             : state.LastLevelId;
 
+        internal static int ActiveLevelId(Session session) =>
+            BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId)
+                ? BigWorldMainlineModule.CurrentLevelId(session.player)
+                : CurrentLevelId(session.player.BigWorldState);
+
         // Collected collectable scene objects (CollectableComponent.RewardId > 0) in a level.
         internal static int CountCollected(Player player, int levelId)
         {
@@ -169,6 +179,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
         public static void BigWorldEnterWorldRequestHandler(Session session, Packet.Request packet)
         {
             BigWorldEnterWorldRequest request = packet.Deserialize<BigWorldEnterWorldRequest>();
+            // 7.0 sends UniverseType (1=SkyGarden, 2=Mainline); 0/omitted defaults to SkyGarden for 4.9 compatibility.
+            int universeType = request.UniverseType == UniverseTypeNone ? UniverseTypeSkyGarden : request.UniverseType;
+            if (universeType == UniverseTypeMainline)
+            {
+                BigWorldMainlineModule.HandleEnterWorld(session, request, packet.Id);
+                return;
+            }
+            if (universeType != UniverseTypeSkyGarden)
+            {
+                session.SendResponse(new BigWorldEnterWorldResponse { Code = CodeInvalidRequest }, packet.Id);
+                return;
+            }
             BigWorldPlayerState state = session.player.BigWorldState;
 
             // Retail sends {WorldId 0, LevelId 0} from the entrance: resume the last world, else BigWorldConfig.FirstEnterDefaultWorldId.
@@ -241,10 +263,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
             session.BigWorldWorldId = worldId;
             session.player.Save();
 
+            BigWorldPlayerData playerData = BuildPlayerData(session.player);
             BigWorldEnterWorldResponse response = new()
             {
+                UniverseType = universeType,
                 EnterResultData = BuildEnterResultData(session, worldId, levelId),
-                PlayerData = BuildPlayerData(session.player),
+                SkyGardenPlayerData = playerData,
+                PlayerData = playerData,
                 DlcQuestBag = BigWorldQuestModule.BuildQuestBag(session.player)
             };
             session.SendResponse(response, packet.Id);
@@ -269,10 +294,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 session.SendResponse(new BigWorldGetEnterWorldDataResponse { Code = CodeNotInWorld }, packet.Id);
                 return;
             }
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            {
+                BigWorldMainlineModule.HandleGetEnterWorldData(session, packet.Id);
+                return;
+            }
+            BigWorldPlayerData playerData = BuildPlayerData(session.player);
             session.SendResponse(new BigWorldGetEnterWorldDataResponse
             {
+                UniverseType = UniverseTypeSkyGarden,
                 EnterResultData = BuildEnterResultData(session, session.BigWorldWorldId, CurrentLevelId(state)),
-                PlayerData = BuildPlayerData(session.player),
+                SkyGardenPlayerData = playerData,
+                PlayerData = playerData,
                 DlcQuestBag = BigWorldQuestModule.BuildQuestBag(session.player)
             }, packet.Id);
         }
@@ -288,8 +321,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static void OnLeaveWorld(Session session)
         {
             BigWorldLevelActions.Reset(session);
+            BigWorldBtRuntime.Reset(session);
             if (session.BigWorldWorldId == 0)
                 return;
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                BigWorldMainlineModule.OnLeaveWorld(session);
             BigWorldQuestRuntime.OnPlayerLeaveLevel(session);
             session.player.BigWorldState.SubLevelId = 0;
             session.BigWorldWorldId = 0;
@@ -527,12 +563,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
             }
 
             BigWorldWorldSaveData saveData = new();
-            int currentLevelId = CurrentLevelId(state);
-            foreach (int levelId in state.SceneObjectStates.Keys.Where(levelId => IsWorldLevel(request.WorldId, levelId))
-                .Append(currentLevelId).Distinct().OrderBy(id => id))
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(request.WorldId);
+            int currentLevelId = isMainline
+                ? BigWorldMainlineModule.CurrentLevelId(session.player)
+                : CurrentLevelId(state);
+            IEnumerable<int> saveLevels = isMainline
+                ? [currentLevelId]
+                : state.SceneObjectStates.Keys.Where(levelId => IsWorldLevel(request.WorldId, levelId))
+                    .Append(currentLevelId).Distinct().OrderBy(id => id);
+            foreach (int levelId in saveLevels)
             {
                 bool current = levelId == currentLevelId;
-                bool openWorldPose = current && state.InstLevelId == 0 && state.LastPosition is not null;
+                bool openWorldPose = !isMainline && current && state.InstLevelId == 0 && state.LastPosition is not null;
                 saveData.LevelDataDict[levelId] = new BigWorldLevelSaveData
                 {
                     WorldId = request.WorldId,
@@ -540,7 +582,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     ReliablePos = openWorldPose ? ToDlcVector(state.LastPosition) : null,
                     ReliableRotationY = openWorldPose ? (float)(GetRotationY(state) ?? 0D) : 0F,
                     LastEnterLevelTimestamp = current ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() : 0,
-                    ActorSaveData = new BigWorldLevelActorSaveData { SoSaveDatas = RawStates(state, levelId) }
+                    ActorSaveData = new BigWorldLevelActorSaveData { SoSaveDatas = isMainline ? [] : RawStates(state, levelId) }
                 };
             }
             session.SendResponse(new DlcWorldSaveDataResponse { WorldSaveData = saveData }, packet.Id);
@@ -632,15 +674,25 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             BigWorldCurNpcPosUpdateRequest request = packet.Deserialize<BigWorldCurNpcPosUpdateRequest>();
             BigWorldPlayerState state = session.player.BigWorldState;
-            int teamSize = BigWorldCharacterModule.BuildWorldNpcList(session.player).Count;
-            if (session.BigWorldWorldId == 0 || request.WorldId != session.BigWorldWorldId || request.LevelId != CurrentLevelId(state)
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            int teamSize = isMainline
+                ? BigWorldTrialTeam.BuildEffectiveMainlineTeam(session).Count
+                : BigWorldCharacterModule.BuildWorldNpcList(session.player).Count;
+            if (session.BigWorldWorldId == 0 || request.WorldId != session.BigWorldWorldId || request.LevelId != ActiveLevelId(session)
                 || request.CurNpcPos < 0 || request.CurNpcPos >= teamSize)
             {
                 session.SendResponse(new BigWorldCurNpcPosUpdateResponse { Code = CodeInvalidRequest }, packet.Id);
                 return;
             }
-            state.CurNpcPos = request.CurNpcPos;
-            session.player.Save();
+            if (isMainline)
+            {
+                BigWorldBtRuntime.SetMainlineCurNpcPos(session, request.CurNpcPos);
+            }
+            else
+            {
+                state.CurNpcPos = request.CurNpcPos;
+                session.player.Save();
+            }
             session.SendResponse(new BigWorldCurNpcPosUpdateResponse(), packet.Id);
         }
 
@@ -707,12 +759,24 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 session.SendResponse(new BigWorldSaveFovDataResponse { Code = CodeInvalidRequest }, packet.Id);
                 return;
             }
-            BigWorldPlayerState state = session.player.BigWorldState;
-            if (request.FovGroupId == 0)
-                state.FovType = request.FovType;
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            {
+                BigWorldMainlineData data = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
+                if (request.FovGroupId == 0)
+                    data.FovType = request.FovType;
+                else
+                    data.LevelFovDatas[request.FovGroupId] = request.FovType;
+                data.Save();
+            }
             else
-                state.LevelFovDatas[request.FovGroupId] = request.FovType;
-            session.player.Save();
+            {
+                BigWorldPlayerState state = session.player.BigWorldState;
+                if (request.FovGroupId == 0)
+                    state.FovType = request.FovType;
+                else
+                    state.LevelFovDatas[request.FovGroupId] = request.FovType;
+                session.player.Save();
+            }
             session.SendResponse(new BigWorldSaveFovDataResponse(), packet.Id);
         }
 
@@ -721,16 +785,34 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             BigWorldGuideOpenRequest request = packet.Deserialize<BigWorldGuideOpenRequest>();
             BigWorldOpenGuideTable? guide = TableReaderV2.Parse<BigWorldOpenGuideTable>().FirstOrDefault(row => row.Id == request.GuideId);
-            BigWorldPlayerState state = session.player.BigWorldState;
             int code = guide is null ? CodeGuideIdError
                 : session.BigWorldWorldId == 0 ? CodeNotInWorld
-                : !TableReaderV2.Parse<BigWorldSysModuleTable>().Any(row => row.SysModuleId == guide.SysModuleId && row.WorldId == session.BigWorldWorldId) ? CodeSysModuleIdError
-                : state.GuideData.Contains(request.GuideId) ? CodeGuideAlreadyCompleted
+                : !TableReaderV2.Parse<BigWorldUniverseTypeTable>().Any(row => row.UniverseType == guide.SysModuleId && row.WorldId == session.BigWorldWorldId) ? CodeSysModuleIdError
                 : 0;
             if (code == 0)
             {
-                state.GuideData.Add(request.GuideId);
-                session.player.Save();
+                if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                {
+                    BigWorldMainlineData data = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
+                    if (data.GuideData.Contains(request.GuideId))
+                        code = CodeGuideAlreadyCompleted;
+                    else
+                    {
+                        data.GuideData.Add(request.GuideId);
+                        data.Save();
+                    }
+                }
+                else
+                {
+                    BigWorldPlayerState state = session.player.BigWorldState;
+                    if (state.GuideData.Contains(request.GuideId))
+                        code = CodeGuideAlreadyCompleted;
+                    else
+                    {
+                        state.GuideData.Add(request.GuideId);
+                        session.player.Save();
+                    }
+                }
             }
             session.SendResponse(new BigWorldGuideOpenResponse { Code = code }, packet.Id);
         }
@@ -744,23 +826,82 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 session.SendResponse(new BigWorldMarkCustomParamResponse { Code = CodeInvalidRequest }, packet.Id);
                 return;
             }
-            List<int> marks = session.player.BigWorldState.CustomParamMarkData;
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            BigWorldMainlineData? mainlineData = isMainline
+                ? BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id)
+                : null;
+            List<int> marks = mainlineData is not null
+                ? mainlineData.CustomParamMarkData
+                : session.player.BigWorldState.CustomParamMarkData;
             bool changed = request.IsUnmark ? marks.Remove(request.Id) : !marks.Contains(request.Id);
             if (!request.IsUnmark && changed)
                 marks.Add(request.Id);
             if (changed)
             {
-                session.player.Save();
+                if (mainlineData is not null)
+                    mainlineData.Save();
+                else
+                    session.player.Save();
                 BigWorldTaskModule.OnProgressChanged(session);
             }
             session.SendResponse(new BigWorldMarkCustomParamResponse(), packet.Id);
+        }
+
+        [RequestPacketHandler("BigWorldMultiMarkCustomParamRequest")]
+        public static void BigWorldMultiMarkCustomParamRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldMultiMarkCustomParamRequest request = packet.Deserialize<BigWorldMultiMarkCustomParamRequest>();
+            if (request.ChangedCustomParamMarks is null || request.ChangedCustomParamMarks.Count == 0)
+            {
+                session.SendResponse(new BigWorldMultiMarkCustomParamResponse { Code = CodeInvalidRequest }, packet.Id);
+                return;
+            }
+            HashSet<int> validParams = TableReaderV2.Parse<BigWorldCustomParamTable>().Select(row => row.Param).ToHashSet();
+            if (request.ChangedCustomParamMarks.Keys.Any(paramId => !validParams.Contains(paramId)))
+            {
+                session.SendResponse(new BigWorldMultiMarkCustomParamResponse { Code = CodeInvalidRequest }, packet.Id);
+                return;
+            }
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            BigWorldMainlineData? mainlineData = isMainline
+                ? BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id)
+                : null;
+            List<int> marks = mainlineData is not null
+                ? mainlineData.CustomParamMarkData
+                : session.player.BigWorldState.CustomParamMarkData;
+            bool changed = false;
+            foreach ((int paramId, bool isMark) in request.ChangedCustomParamMarks)
+            {
+                if (isMark)
+                {
+                    if (!marks.Contains(paramId))
+                    {
+                        marks.Add(paramId);
+                        changed = true;
+                    }
+                }
+                else if (marks.Remove(paramId))
+                {
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                if (mainlineData is not null)
+                    mainlineData.Save();
+                else
+                    session.player.Save();
+                BigWorldTaskModule.OnProgressChanged(session);
+            }
+            session.SendResponse(new BigWorldMultiMarkCustomParamResponse(), packet.Id);
         }
 
         [RequestPacketHandler("BigWorldCheckIsShowMainRedPointRequest")]
         public static void BigWorldCheckIsShowMainRedPointRequestHandler(Session session, Packet.Request packet)
         {
             BigWorldCheckIsShowMainRedPointRequest request = packet.Deserialize<BigWorldCheckIsShowMainRedPointRequest>();
-            if (!TableReaderV2.Parse<BigWorldSysModuleTable>().Any(row => row.SysModuleId == request.SysModuleId))
+            int universeType = request.UniverseType > 0 ? request.UniverseType : request.SysModuleId;
+            if (!TableReaderV2.Parse<BigWorldUniverseTypeTable>().Any(row => row.UniverseType == universeType))
             {
                 session.SendResponse(new BigWorldCheckIsShowMainRedPointResponse { Code = CodeSysModuleIdError }, packet.Id);
                 return;
@@ -838,17 +979,25 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // red point until the player has entered it (XBigWorldGamePlayModel.CheckSkyGardenEntranceRedPoint).
         internal static NotifyBigWorldMainRedPoint BuildMainRedPoint(Player player) => new()
         {
-            RedPoints = TableReaderV2.Parse<BigWorldSysModuleTable>()
-                .GroupBy(row => row.SysModuleId)
+            RedPoints = TableReaderV2.Parse<BigWorldUniverseTypeTable>()
+                .GroupBy(row => row.UniverseType)
                 .ToDictionary(group => group.Key, group => group.Any(row => !player.BigWorldState.EnteredWorldIds.Contains(row.WorldId)))
         };
 
-        internal static NotifyExternalRequiredBigWorldPlayerData BuildExternalRequiredPlayerData(Player player) => new()
+        internal static BigWorldEnterResultData BuildMainlineEnterResultData(Session session, int worldId, int levelId) =>
+            BuildEnterResultData(session, worldId, levelId, isMainline: true);
+
+        internal static int DefaultLevelOf(int worldId) => WorldDefaultLevels.Value.GetValueOrDefault(worldId);
+
+        internal static NotifyExternalRequiredBigWorldPlayerData BuildExternalRequiredPlayerData(Player player)
         {
-            EnteredBigWorldIds = player.BigWorldState.EnteredWorldIds.ToList(),
-            Gender = BigWorldCharacterModule.GetGender(player),
-            CommanderFashionBags = BigWorldCharacterModule.GetCommanderFashionBags(player)
-        };
+            NotifyExternalRequiredBigWorldPlayerData data = new()
+            {
+                EnteredBigWorldIds = player.BigWorldState.EnteredWorldIds.ToList()
+            };
+            BigWorldCharacterModule.FillExternalRequiredPlayerData(player, data);
+            return data;
+        }
 
         private static BigWorldVector3? ToVector(Theatre5DlcVector3? value) =>
             value is null ? null : new BigWorldVector3 { X = value.X, Y = value.Y, Z = value.Z };

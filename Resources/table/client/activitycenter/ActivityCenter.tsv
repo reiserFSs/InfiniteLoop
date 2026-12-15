@@ -1,0 +1,36 @@
+Id	Name	Sort	Title	TimeType	TemporaryShowTime	OpenCondition	CompleteCondition	CompleteShowType	SubTablePath	SubTableKey	SkipTo	EntryClassName
+1001	Firestorm Manual	4	Beginner	3	0	770302	770432	1			89078	XUiActivityEntryWheelchairManual
+1002	Insatiable Research	4	Research	3	0	1050098	1061004	2			20239	XUiActivityEntryGachaCanLiver
+1003	<size=23>Login Bonus: S-Rank Choice Pack</size>	5	Beginner Research	3	0	100000	1061001	2	Client/SignIn/Welfare.tab	54	0	XUiActivityEntryWelfareSignIn
+1004	Novice Arsenal	5		3	0	10105	1061002	2	Client/SignIn/Welfare.tab	42	0	XUiActivityEntryWelfareSignIn
+1005	Beginner Login	5		3	0	10105	1061003	2	Client/SignIn/Welfare.tab	2	0	XUiActivityEntryWelfareSignIn
+1006	Hunt of Retribution	3		3	0	0	610001	2	Client/SignIn/SignFirstRecharge.tab	2	0	XUiActivityEntrySignFirstRecharge
+3001	Raven's Return	5	Welcome Back	1	14103	845031	1061012	1			89115	XUiActivityEntryRegression4
+3002	Homeward-Bound Voyage	5	Welcome Back	1	51021	601000	0	2			189074	XUiActivityEntryHoldRegressionH5
+4001	Purchase Monthly Pass A	2		3	0	0	0	1	Client/SignIn/SignCard.tab	1	0	XUiActivityEntrySignCard
+4002	Shrouded Requiem	1	Battle	3	0	774800	0	1			89102	XUiActivityEntryTheatre6
+5001	War Zone	2	Battle	2	0	862848	0	1			40758	XUiActivityEntryArenaNew
+5002	Phantom Pain Cage	2	Battle	2	0	862846	0	1			40760	XUiActivityEntryBossSingle
+5003	Simulated Battlefield	1	Material	2	52105	770422	0	0	Share/Task/TaskTimeLimit.tab	803	20017	XUiActivityEntryRepeatChallenge
+5004	Let There Be Tomorrow - Sign-in	3	Sign-in	2	52905	0	1061008	2	Client/SignIn/Welfare.tab	122	0	XUiActivityEntryWelfareSignIn
+5005	Current Version Activity	3	Version Activity	2	52903	862432	0	1	Share/Task/TaskTimeLimit.tab	811	0	XUiActivityEntryVersionActive
+5006	Coating Trial	4	Coating Trial	1	0	0	0	1	Share/Fuben/Experiment/ExperimentActivity.tab	1	0	XUiActivityEntryExperimentLevel
+5007	Purchase Monthly Pass C	2		3	0	0	0	1	Client/SignIn/SignCard.tab	3	0	XUiActivityEntrySignCard
+5008	Daily Log-in	5		3	0	1061016	0	1	Client/SignIn/Welfare.tab	1	0	XUiActivityEntryWelfareSignIn
+70402	The Ordained Dream	1		5	52112	0	0	1			0	XUiActivityEntryAnniversary7th
+70101	The Sword's Reflection	3	Research	1	52000	1050115	0	1			80341	XUiActivityEntryGachaAlpha700
+70103	Fledged Perfection	4	Event	1	52702	774800	0	1			0	XUiActivityEntryAccumulateDraw
+70201	Let There Be Tomorrow	1	Main	3	52904	770400	1007275	1	Share/BigWorld/Fuben/BigWorldMainline/Stage/BigWorldMainlineChapter.tab	1045	539	XUiActivityEntryMainLine
+70202	Dream Ferrier's Wish	4	Trial Stage & Journal of Promise	3	905	774501	0	1	Share/Character/Character.tab	1441003	0	XUiActivityEntryCharacterStory
+70304	Rapid Pursuit	5	Battle	1	52811	774800	1061007	1	Share/Fuben/BountyChallenge/BountyChallengeActivity.tab	6	89093	XUiActivityEntryBountyChallenge
+70206	Placeholder_占位	5	Preview	1	52110	0	862435	0	Client/MiniActivity/ActivityPreHeating/PreHeatingActivityTask.tab	1	20107	XUiActivityEntryPreHeating
+70207	Temporal Traces	5	Event	1	51503	0	862434	0	Client/MiniActivity/ActivityPreHeating/AnniversaryPreHeatingPreview.tab	1	20421	XUiActivityEntryAnniversaryPreHeating
+70301	Hyperlink Array	2	Co-op Combat	1	52921	30406	864024	1	Share/DlcWorld/DlcRelink/DlcRelinkActivity.tab	2	90047	XUiActivityEntryDlcRelink
+70302	Stellar Rush	2	Event	1	50950	774800	0	1	Share/Race/RaceActivity.tab	2	80272	XUiActivityEntryRace
+70303	Wrought in Crimson	5	Event	1	52301	774800	1061006	1	Share/MiniActivity/DyeMerge/DyeMergeActivity.tab	2	89105	XUiActivityEntryDyeMerge
+70305	Tactical Analysis Compilation	5	Battle	1	52500	774800	1061005	1			90010	XUiActivityEntryStageMemory
+70306	Dawn of New Tidings	6	Sign-in	1	52906	0	1061009	2	Client/SignIn/Welfare.tab	123	0	XUiActivityEntryWelfareSignIn
+70307	Chorale Through Time	6	Sign-in	1	52907	0	1061010	2	Client/SignIn/Welfare.tab	124	0	XUiActivityEntryWelfareSignIn
+70308	Dream's Rebirth	6	Sign-in	1	52935	0	1061011	2	Client/SignIn/Welfare.tab	125	0	XUiActivityEntryWelfareSignIn
+999	5-Day Bounty	6	Weekly Pass	1	0	862433	862436	2	Client/SignIn/Welfare.tab	121	0	XUiActivityEntryWeekCard
+998	Beginner 3-Day Supply	6	Sign-in	1	0	1061014	1061015	2	Client/SignIn/Welfare.tab	98	0	XUiActivityEntryWelfareSignIn

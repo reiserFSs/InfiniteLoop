@@ -1,0 +1,5 @@
+Id	MaxValue	MinValue	ShowText	Icon
+1	100	80	S	Assets/Product/Texture/Atlas/UiRace/UiRaceImgS.png
+2	79	60	A	Assets/Product/Texture/Atlas/UiRace/UiRaceImgA.png
+3	59	40	B	Assets/Product/Texture/Atlas/UiRace/UiRaceImgB.png
+4	39	0	C	Assets/Product/Texture/Atlas/UiRace/UiRaceImgC.png

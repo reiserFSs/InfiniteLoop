@@ -1,0 +1,344 @@
+Id	Name	Icon	Type	CharacterUid	EquipOccupationType	Quality	MainFactorId	MainFactorLevel[1]	MainFactorLevel[2]	MainFactorLevel[3]	MainFactorLevel[4]	MainFactorLevel[5]	LevelWeights[1]	LevelWeights[2]	LevelWeights[3]	LevelWeights[4]	LevelWeights[5]	FactorAbility[1]	FactorAbility[2]	FactorAbility[3]	FactorAbility[4]	FactorAbility[5]	Ability	BreakId	EffectId
+11077101	Max DMG I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink019.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11077102	Max DMG II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink019.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11077103	Max DMG III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink019.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11077104	Max DMG IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink019.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11072101	ATK Up I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink020.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11072102	ATK Up II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink020.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11072103	ATK Up III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink020.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11072104	ATK Up IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink020.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11005101	CRIT I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink021.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11005102	CRIT II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink021.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11005103	CRIT III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink021.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11005104	CRIT IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink021.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11007101	CRIT DMG I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink022.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11007102	CRIT DMG II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink022.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11007103	CRIT DMG III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink022.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11007104	CRIT DMG IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink022.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+12001101	HP Buff I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink023.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+12001102	HP Buff II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink023.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+12001103	HP Buff III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink023.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+12001104	HP Buff IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink023.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11067101	DMG Reduction I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink024.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11067102	DMG Reduction II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink024.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11067103	DMG Reduction III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink024.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11067104	DMG Reduction IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink024.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11001201	ATK I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink025.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11001202	ATK II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink025.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11001203	ATK III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink025.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11001204	ATK IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink025.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11000201	HP I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink026.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11000202	HP II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink026.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11000203	HP III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink026.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11000204	HP IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink026.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11014201	DMG Bonus I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink027.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11014202	DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink027.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11014203	DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink027.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11014204	DMG Bonus IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink027.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11084201	Imbalance Buff I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink028.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11084202	Imbalance Buff II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink028.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11084203	Imbalance Buff III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink028.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11084204	Imbalance Buff IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink028.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11010201	Shield Bonus I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink029.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11010202	Shield Bonus II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink029.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11010203	Shield Bonus III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink029.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11010204	Shield Bonus IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink029.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11083201	Healing Efficiency Buff I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink030.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11083202	Healing Efficiency Buff II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink030.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11083203	Healing Efficiency Buff III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink030.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11083204	Healing Efficiency Buff IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink030.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11096201	Aggro Focus I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink046.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11096202	Aggro Focus II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink046.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11096203	Aggro Focus III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink046.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11096204	Aggro Focus IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink046.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+13096201	Aggro Concealment I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink054.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+13096202	Aggro Concealment II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink054.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+13096203	Aggro Concealment III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink054.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+13096204	Aggro Concealment IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink054.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21001201	Starting Energy I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink031.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21001202	Starting Energy II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink031.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21001203	Starting Energy III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink031.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21001204	Starting Energy IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink031.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11031201	Basic Attack DMG Increase I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink032.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11031202	Basic Attack DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink032.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11031203	Basic Attack DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink032.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11031204	Basic Attack DMG Increase IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink032.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11030201	Core DMG Bonus I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink033.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11030202	Core DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink033.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11030203	Core DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink033.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11030204	Core DMG Bonus IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink033.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11029201	Skill DMG Increase I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink034.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11029202	Skill DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink034.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11029203	Skill DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink034.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11029204	Skill DMG Increase IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink034.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11032201	Signature DMG Increase I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink035.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11032202	Signature DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink035.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11032203	Signature DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink035.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+11032204	Signature DMG Increase IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink035.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21006201	Follow-Up Skill DMG Increase I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink036.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21006202	Follow-Up Skill DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink036.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21006203	Follow-Up Skill DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink036.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21006204	Follow-Up Skill DMG Increase IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink036.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21007201	Chain DMG Increase I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink040.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21007202	Chain DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink040.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21007203	Chain DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink040.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21007204	Chain DMG Increase IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink040.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21008201	Bloodburn Bonus I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink037.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21008202	Bloodburn Bonus II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink037.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21008203	Bloodburn Bonus III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink037.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21008204	Bloodburn Bonus IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink037.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21009201	Healing Assault I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink038.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21009202	Healing Assault II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink038.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21009203	Healing Assault III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink038.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21009204	Healing Assault IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink038.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21010201	Shield Slam Boost I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink039.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21010202	Shield Slam Boost II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink039.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21010203	Shield Slam Boost III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink039.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21010204	Shield Slam Boost IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink039.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21011201	Support DMG Reduction I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink041.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21011202	Support DMG Reduction II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink041.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21011203	Support DMG Reduction III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink041.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21011204	Support DMG Reduction IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink041.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21012201	CRIT DMG Buff I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink042.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21012202	CRIT DMG Buff II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink042.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21012203	CRIT DMG Buff III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink042.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21012204	CRIT DMG Buff IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink042.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21013201	Absolute Advantage I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink043.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21013202	Absolute Advantage II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink043.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21013203	Absolute Advantage III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink043.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21013204	Absolute Advantage IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink043.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21014201	Wrath Strike I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink044.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21014202	Wrath Strike II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink044.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21014203	Wrath Strike III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink044.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21014204	Wrath Strike IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink044.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21015201	Imbalance Specialist I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink045.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21015202	Imbalance Specialist II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink045.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21015203	Imbalance Specialist III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink045.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21015204	Imbalance Specialist IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink045.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21016201	Miraculous Survival I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink051.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21016202	Miraculous Survival II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink051.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21016203	Miraculous Survival III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink051.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21016204	Miraculous Survival IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink051.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21017201	Bloodburn Assault I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink052.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21017202	Bloodburn Assault II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink052.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21017203	Bloodburn Assault III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink052.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21017204	Bloodburn Assault IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink052.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21018201	Victory Pursuit I	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink053.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21018202	Victory Pursuit II	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink053.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21018203	Victory Pursuit III	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink053.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+21018204	Victory Pursuit IV	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink053.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31001103	Thunder Brand	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink001.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31001104	Thunder Brand	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink001.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31002103	Ashen Memory	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink004.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31002104	Ashen Memory	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink004.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31003104	Chain Blaze	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink007.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31004104	Void Sheath	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink008.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31005104	Void Silence	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink009.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31006104	Arc Scar	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink010.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31007103	Radiant Guard	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink003.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31007104	Radiant Guard	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink003.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31008103	Stellar Focus	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink006.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31008104	Stellar Focus	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink006.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31009104	Jet Boost	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink015.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31010104	Cosmic Edge	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink016.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31011104	Guided Focus	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink017.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31012104	Unfurled Stars	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink018.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31013103	Sacred Hymn	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink002.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31013104	Sacred Hymn	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink002.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31014103	Divine Decree	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink005.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31014104	Divine Decree	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink005.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31015104	Final Verdict	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink011.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31016104	Sacred Dawn	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink012.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31017104	Absolution Turn	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink013.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+31018104	Devout Chant	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink014.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000311	ATK I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII235.png	1	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000312	ATK II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII284.png	1	0	0	2	10003	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000313	ATK III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII304.png	1	0	0	3	10003	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000411	CRIT I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII240.png	1	0	0	1	10004	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000412	CRIT II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII289.png	1	0	0	2	10004	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000413	CRIT III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII309.png	1	0	0	3	10004	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000511	CRIT DMG I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII256.png	1	0	0	1	10005	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000512	CRIT DMG II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII268.png	1	0	0	2	10005	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000513	CRIT DMG III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII325.png	1	0	0	3	10005	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001412	Max DMG II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII261.png	1	0	0	2	10014	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001413	Max DMG III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII318.png	1	0	0	3	10014	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001012	Basic Attack DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII266.png	1	0	0	2	10010	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001013	Basic Attack DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII323.png	1	0	0	3	10010	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000912	Core DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII285.png	1	0	0	2	10009	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000913	Core DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII305.png	1	0	0	3	10009	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000812	Skill DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII286.png	1	0	0	2	10008	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000813	Skill DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII306.png	1	0	0	3	10008	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001112	Signature DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII269.png	1	0	0	2	10011	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001113	Signature DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII326.png	1	0	0	3	10011	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002012	Bloodburn Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII277.png	1	0	0	2	10020	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002013	Bloodburn Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII297.png	1	0	0	3	10020	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002912	Victory Pursuit II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII296.png	1	0	0	2	10029	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002913	Victory Pursuit III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII316.png	1	0	0	3	10029	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003312	Weakpoint Break II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII279.png	1	0	0	2	10033	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003313	Weakpoint Break III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII299.png	1	0	0	3	10033	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002612	Wrath Strike II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII281.png	1	0	0	2	10026	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002613	Wrath Strike III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII301.png	1	0	0	3	10026	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003412	Domain Resonance II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII263.png	1	0	0	2	10034	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003413	Domain Resonance III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII320.png	1	0	0	3	10034	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003512	Long Range II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII278.png	1	0	0	2	10035	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003513	Long Range III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII298.png	1	0	0	3	10035	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003612	Close Quarters II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII294.png	1	0	0	2	10036	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003613	Close Quarters III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII314.png	1	0	0	3	10036	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003812	Signature Charge II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII287.png	1	0	0	2	10038	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003813	Signature Charge III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII307.png	1	0	0	3	10038	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000321	ATK I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII023.png	2	0	0	1	10003	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1000322	ATK II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII060.png	2	0	0	2	10003	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000323	ATK III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII097.png	2	0	0	3	10003	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000421	CRIT I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII028.png	2	0	0	1	10004	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1000422	CRIT II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII065.png	2	0	0	2	10004	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000423	CRIT III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII102.png	2	0	0	3	10004	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000521	CRIT DMG I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII007.png	2	0	0	1	10005	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1000522	CRIT DMG II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII044.png	2	0	0	2	10005	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000523	CRIT DMG III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII081.png	2	0	0	3	10005	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000721	DMG Bonus I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII029.png	2	0	0	1	10007	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000722	DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII066.png	2	0	0	2	10007	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000723	DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII103.png	2	0	0	3	10007	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000221	HP Buff I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII022.png	2	0	0	1	10002	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000222	HP Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII059.png	2	0	0	2	10002	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000223	HP Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII096.png	2	0	0	3	10002	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000622	Shield Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII068.png	2	0	0	2	10006	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000623	Shield Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII105.png	2	0	0	3	10006	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001622	Imbalance Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII056.png	2	0	0	2	10016	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001623	Imbalance Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII093.png	2	0	0	3	10016	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001022	Basic Attack DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII042.png	2	0	0	2	10010	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001023	Basic Attack DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII079.png	2	0	0	3	10010	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000922	Core DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII061.png	2	0	0	2	10009	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000923	Core DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII098.png	2	0	0	3	10009	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000822	Skill DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII062.png	2	0	0	2	10008	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000823	Skill DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII099.png	2	0	0	3	10008	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001122	Signature DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII045.png	2	0	0	2	10011	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001123	Signature DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII082.png	2	0	0	3	10011	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002022	Bloodburn Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII053.png	2	0	0	2	10020	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1002023	Bloodburn Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII090.png	2	0	0	3	10020	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1002922	Victory Pursuit II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII072.png	2	0	0	2	10029	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1002923	Victory Pursuit III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII109.png	2	0	0	3	10029	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1002822	Bloodburn Assault II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII050.png	2	0	0	2	10028	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1002823	Bloodburn Assault III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII087.png	2	0	0	3	10028	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1002122	Healing Assault II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII041.png	2	0	0	2	10021	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002123	Healing Assault III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII078.png	2	0	0	3	10021	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002222	Shield Slam Boost II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII071.png	2	0	0	2	10022	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002223	Shield Slam Boost III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII108.png	2	0	0	3	10022	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003322	Weakpoint Break II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII055.png	2	0	0	2	10033	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003323	Weakpoint Break III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII092.png	2	0	0	3	10033	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003522	Long Range II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII054.png	2	0	0	2	10035	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003523	Long Range III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII091.png	2	0	0	3	10035	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003622	Close Quarters II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII070.png	2	0	0	2	10036	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003623	Close Quarters III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII107.png	2	0	0	3	10036	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000131	HP I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII139.png	3	0	0	1	10001	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1000132	HP II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII171.png	3	0	0	2	10001	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000133	HP III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII203.png	3	0	0	3	10001	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001232	DMG Reduction II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII165.png	3	0	0	2	10012	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001233	DMG Reduction III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII197.png	3	0	0	3	10012	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000231	HP Buff I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII123.png	3	0	0	1	10002	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1000232	HP Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII155.png	3	0	0	2	10002	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000233	HP Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII187.png	3	0	0	3	10002	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000632	Shield Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII164.png	3	0	0	2	10006	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000633	Shield Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII196.png	3	0	0	3	10006	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001732	Aggro Focus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII160.png	3	0	0	2	10017	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001733	Aggro Focus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII192.png	3	0	0	3	10017	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001832	Aggro Concealment II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII184.png	3	0	0	2	10018	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001833	Aggro Concealment III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII216.png	3	0	0	3	10018	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002731	Miraculous Survival I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII116.png	3	0	0	1	10027	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1002732	Miraculous Survival II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII185.png	3	0	0	2	10027	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1002733	Miraculous Survival III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII217.png	3	0	0	3	10027	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1002331	Support DMG Reduction I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII148.png	3	0	0	1	10023	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1002332	Support DMG Reduction II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII180.png	3	0	0	2	10023	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002333	Support DMG Reduction III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII212.png	3	0	0	3	10023	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001531	Healing Efficiency Buff I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII137.png	3	0	0	1	10015	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1001532	Healing Efficiency Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII169.png	3	0	0	2	10015	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001533	Healing Efficiency Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII201.png	3	0	0	3	10015	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1002132	Healing Assault II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII174.png	3	0	0	2	10021	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002133	Healing Assault III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII206.png	3	0	0	3	10021	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002232	Shield Slam Boost II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII167.png	3	0	0	2	10022	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002233	Shield Slam Boost III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII199.png	3	0	0	3	10022	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003032	Emergency Handling II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII181.png	3	0	0	2	10030	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003033	Emergency Handling III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII213.png	3	0	0	3	10030	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003731	Dodge Recharge I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII131.png	3	0	0	1	10037	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1003732	Dodge Recharge II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII163.png	3	0	0	2	10037	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003733	Dodge Recharge III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII195.png	3	0	0	3	10037	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000141	HP I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII467.png	4	0	0	1	10001	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000142	HP II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII499.png	4	0	0	2	10001	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000143	HP III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII546.png	4	0	0	3	10001	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001942	Starting Energy II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII501.png	4	0	0	2	10019	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001943	Starting Energy III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII548.png	4	0	0	3	10019	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000241	HP Buff I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII451.png	4	0	0	1	10002	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000242	HP Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII483.png	4	0	0	2	10002	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000243	HP Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII530.png	4	0	0	3	10002	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000642	Shield Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII492.png	4	0	0	2	10006	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000643	Shield Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII539.png	4	0	0	3	10006	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001642	Imbalance Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII517.png	4	0	0	2	10016	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001643	Imbalance Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII527.png	4	0	0	3	10016	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001042	Basic Attack DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII503.png	4	0	0	2	10010	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001043	Basic Attack DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII550.png	4	0	0	3	10010	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000942	Core DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII485.png	4	0	0	2	10009	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000943	Core DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII532.png	4	0	0	3	10009	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1000842	Skill DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII486.png	4	0	0	2	10008	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1000843	Skill DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII533.png	4	0	0	3	10008	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001142	Signature DMG Increase II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII506.png	4	0	0	2	10011	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1001143	Signature DMG Increase III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII553.png	4	0	0	3	10011	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001742	Aggro Focus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII488.png	4	0	0	2	10017	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001743	Aggro Focus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII535.png	4	0	0	3	10017	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001842	Aggro Concealment II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII512.png	4	0	0	2	10018	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001843	Aggro Concealment III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII522.png	4	0	0	3	10018	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002741	Miraculous Survival I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII481.png	4	0	0	1	10027	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1002742	Miraculous Survival II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII513.png	4	0	0	2	10027	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002743	Miraculous Survival III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII523.png	4	0	0	3	10027	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002341	Support DMG Reduction I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII476.png	4	0	0	1	10023	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1002342	Support DMG Reduction II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII508.png	4	0	0	2	10023	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1002343	Support DMG Reduction III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII555.png	4	0	0	3	10023	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1001541	Healing Efficiency Buff I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII465.png	4	0	0	1	10015	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1001542	Healing Efficiency Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII497.png	4	0	0	2	10015	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001543	Healing Efficiency Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII544.png	4	0	0	3	10015	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003042	Emergency Handling II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII509.png	4	0	0	2	10030	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003043	Emergency Handling III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII519.png	4	0	0	3	10030	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1003741	Dodge Recharge I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII459.png	4	0	0	1	10037	3	4	5	6	7	5	25	25	25	20	30	40	50	60	70	0	1	2
+1003742	Dodge Recharge II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII491.png	4	0	0	2	10037	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003743	Dodge Recharge III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII538.png	4	0	0	3	10037	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1003842	Signature Charge II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII487.png	4	0	0	2	10038	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1003843	Signature Charge III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII534.png	4	0	0	3	10038	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000351	ATK I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII346.png	5	0	0	1	10003	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000352	ATK II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII383.png	5	0	0	2	10003	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000353	ATK III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII420.png	5	0	0	3	10003	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000151	HP I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII361.png	5	0	0	1	10001	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000152	HP II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII398.png	5	0	0	2	10001	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000153	HP III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII435.png	5	0	0	3	10001	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000451	CRIT I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII351.png	5	0	0	1	10004	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000452	CRIT II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII388.png	5	0	0	2	10004	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000453	CRIT III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII425.png	5	0	0	3	10004	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000551	CRIT DMG I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII367.png	5	0	0	1	10005	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000552	CRIT DMG II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII404.png	5	0	0	2	10005	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000553	CRIT DMG III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII441.png	5	0	0	3	10005	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1000751	DMG Bonus I	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII352.png	5	0	0	1	10007	3	4	5	6	7	32	28	20	12	8	30	40	50	60	70	0	1	2
+1000752	DMG Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII389.png	5	0	0	2	10007	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1000753	DMG Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII426.png	5	0	0	3	10007	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001652	Imbalance Buff II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII379.png	5	0	0	2	10016	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001653	Imbalance Buff III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII416.png	5	0	0	3	10016	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001752	Aggro Focus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII387.png	5	0	0	2	10017	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001753	Aggro Focus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII424.png	5	0	0	3	10017	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1001852	Aggro Concealment II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII374.png	5	0	0	2	10018	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1001853	Aggro Concealment III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII411.png	5	0	0	3	10018	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002052	Bloodburn Bonus II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII376.png	5	0	0	2	10020	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002053	Bloodburn Bonus III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII413.png	5	0	0	3	10020	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002952	Victory Pursuit II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII395.png	5	0	0	2	10029	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002953	Victory Pursuit III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII432.png	5	0	0	3	10029	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002152	Healing Assault II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII401.png	5	0	0	2	10021	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002153	Healing Assault III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII438.png	5	0	0	3	10021	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1002252	Shield Slam Boost II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII394.png	5	0	0	2	10022	9	10	11	12	13	32	28	20	12	8	90	100	110	120	130	0	2	3
+1002253	Shield Slam Boost III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII431.png	5	0	0	3	10022	11	12	13	14	15	32	28	20	12	8	110	120	130	140	150	0	3	4
+1003152	Reinforced Armor II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII372.png	5	0	0	2	10031	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003153	Reinforced Armor III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII409.png	5	0	0	3	10031	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1003352	Weakpoint Break II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII378.png	5	0	0	2	10033	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003353	Weakpoint Break III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII415.png	5	0	0	3	10033	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1002652	Wrath Strike II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII380.png	5	0	0	2	10026	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1002653	Wrath Strike III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII417.png	5	0	0	3	10026	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1003452	Domain Resonance II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII399.png	5	0	0	2	10034	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003453	Domain Resonance III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII436.png	5	0	0	3	10034	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1003552	Long Range II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII377.png	5	0	0	2	10035	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003553	Long Range III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII414.png	5	0	0	3	10035	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4
+1003652	Close Quarters II	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII393.png	5	0	0	2	10036	9	10	11	12	13	5	25	25	25	20	90	100	110	120	130	0	2	3
+1003653	Close Quarters III	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII430.png	5	0	0	3	10036	11	12	13	14	15	5	25	25	25	20	110	120	130	140	150	0	3	4

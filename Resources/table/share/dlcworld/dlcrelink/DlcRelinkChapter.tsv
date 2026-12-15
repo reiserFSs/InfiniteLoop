@@ -1,0 +1,5 @@
+ChapterId	TimeId	Condition[1]	LevelIds[1]	LevelIds[2]	LevelIds[3]	Name	IsTutorial
+1	52921		9002	9013		Normal	0
+2	52921	864018	9004	9023	9015	Hard	0
+3	52921	864022	9006			Nightmare	0
+4	0		9021	9045	9012	Basic Training	1

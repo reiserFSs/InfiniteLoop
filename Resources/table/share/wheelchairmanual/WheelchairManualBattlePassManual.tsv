@@ -1,3 +1,4 @@
-Id	Type	IsFree	ConsumeItemId	ConsumeItemCount	BpRewardConfig[1]	BpRewardConfig[2]
-1001	1	1			1001	1070
-1002	2		5	68	1071	1140
+Id	Type	IsFree	ConsumeItemId	ConsumeItemCount	BpRewardConfig[1]	BpRewardConfig[2]	IsPastBp	Priority
+1001	1	1			1001	1070	0	80
+1002	2		5	68	1071	1140	1	90
+1003	2	0	5	68	1141	1210	0	100

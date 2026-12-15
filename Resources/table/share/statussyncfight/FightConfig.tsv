@@ -75,8 +75,8 @@ QuestVarKeyMaxLength	int	20
 QuestVarMaxCount	int	100
 SceneObjectAutoActiveDistance	float	8
 QuestStartRunDelay	int	1500
-DefaultSearchTargetModeEnum	int	1
-DefaultSearchTargetModeConfigId	int	1
+DefaultSearchTargetModeEnum	int	2
+DefaultSearchTargetModeConfigId	int	2
 DefaultSoftLockTargetConfigId	int	1
 ThreatAttenuationCoefficient	float	0.995
 ThreatFirstOrderChangedAddProportion	float	0.15
@@ -94,4 +94,8 @@ ChangeMasterControllerMaxScoreDifference	float	10
 ChangeMasterControllerLowestScore	float	90
 TickOptimizationEnable	bool	1
 BigWorldCombatStateChangeProcessDelayTime	float	1
-DamageV3DefenseFactor	int	3000
+DamageV3DefenseFactor	int	2500
+StrafeCameraRotationMultiplier	float	0.2
+NavMeshFindPointExtendDefaultXZ	float	25
+NavMeshFindPointExtendDefaultY	float	500
+BigWorldFightAchievementTipDuration	float	3

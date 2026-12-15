@@ -17,4 +17,15 @@ Id	GroupId	Priority	Name	IsPause	IsForce	IsHide
 2014	3	99	Guided Cannon	1	1	1
 3025	3	99	Scan Vision	1	1	1
 3020	3	99	Battle Tutorial	1	1	1
-2005	3	99	Supply Search	1	1	0
+2005	3	99	Supply Search	1	1	1
+7010201	3	99	Corrosion Cutoff	1	1	1
+7010202	3	99	卡俄斯战斗教学（占位）	1	1	1
+7010203	3	99	Interrealm Sync	1	1	1
+7010204	3	99	精英战特殊机制教学1（占位）	1	1	1
+7010205	3	99	精英战特殊机制教学2（占位）	1	1	1
+7010206	3	99	Corrosion Cutoff	1	1	1
+7010101	3	99	Commandant Battle Tutorial	1	1	1
+7010102	3	99	Commandant Battle Tutorial	1	1	1
+7010103	3	99	Commandant Battle Tutorial	1	1	1
+7010104	3	99	Commandant Battle Tutorial	1	1	1
+7010105	3	99	Commandant Battle Tutorial	1	1	1

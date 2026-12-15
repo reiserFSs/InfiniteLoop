@@ -59,7 +59,7 @@ namespace AscNet.GameServer.Handlers
     public class GetAccumulatePayResponse
     {
         public int Code { get; set; }
-        public int ExtraPayRewardId { get; set; }
+        public List<int> ExtraPayRewardIds { get; set; } = new();
         public List<RewardGoods> RewardGoodsList { get; set; } = new();
     }
 
@@ -117,6 +117,7 @@ namespace AscNet.GameServer.Handlers
                 PurchaseCatalog.Localize(data, player is null ? null : FreeNotice.RegionOf(player));
                 data["BuyTimes"] = player is null ? 0 : CurrentBuyTimes(player, data);
                 data["LastBuyTime"] = player?.PurchaseLastBuyTimes.GetValueOrDefault(id) ?? 0L;
+                data.TryAdd("BaseMapAssetKey", string.Empty);
                 if (player?.PurchaseBuyTimes.GetValueOrDefault(id) > 0)
                     data["FirstRewardGoods"] = null!;
                 int days = RemainingDays(player, id);

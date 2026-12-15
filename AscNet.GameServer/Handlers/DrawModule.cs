@@ -500,7 +500,9 @@ namespace AscNet.GameServer.Handlers
             PlayerDrawTicket? freeTicket = DrawTicketManager.Available(
                 session.player, request.UseDrawTicketId, groupId, drawCount, DrawManager.UtcNow());
             DrawInfo? initialDrawInfo = DrawManager.GetDrawInfoById(request.DrawId, session.player);
-            if (initialDrawInfo is null || !(DrawManager.HasRewardConfiguration(request.DrawId) || freeTicket is not null))
+            if (initialDrawInfo is null
+                || !DrawManager.HasValidDrawSelection(session.player, request.DrawId)
+                || !(DrawManager.HasRewardConfiguration(request.DrawId) || freeTicket is not null))
             {
                 session.log.Warn($"Draw rejected: reason=catalog, drawId={request.DrawId}, count={request.Count}, ticketId={request.UseDrawTicketId}, active={initialDrawInfo is not null}.");
                 session.SendResponse(new DrawDrawCardResponse { Code = 1 }, packet.Id);

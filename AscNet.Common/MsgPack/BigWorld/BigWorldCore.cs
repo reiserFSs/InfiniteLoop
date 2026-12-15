@@ -11,6 +11,7 @@ namespace AscNet.Common.MsgPack
     {
         public int WorldId;
         public int LevelId;
+        public int UniverseType;
     }
 
     [MessagePackObject(true)]
@@ -25,7 +26,11 @@ namespace AscNet.Common.MsgPack
     public class BigWorldEnterWorldResponse
     {
         public int Code;
+        public int UniverseType;
         public BigWorldEnterResultData? EnterResultData;
+        public BigWorldPlayerData? SkyGardenPlayerData;
+        public BigWorldMainlinePlayerData? MainlinePlayerData;
+        // Retained for 4.9 compatibility; 7.0 reads UniverseType + SkyGardenPlayerData / MainlinePlayerData.
         public BigWorldPlayerData? PlayerData;
         public Dictionary<int, DlcQuestItem>? DlcQuestBag;
     }
@@ -39,7 +44,11 @@ namespace AscNet.Common.MsgPack
     public class BigWorldGetEnterWorldDataResponse
     {
         public int Code;
+        public int UniverseType;
         public BigWorldEnterResultData? EnterResultData;
+        public BigWorldPlayerData? SkyGardenPlayerData;
+        public BigWorldMainlinePlayerData? MainlinePlayerData;
+        // Retained for 4.9 compatibility; 7.0 reads UniverseType + SkyGardenPlayerData / MainlinePlayerData.
         public BigWorldPlayerData? PlayerData;
         public Dictionary<int, DlcQuestItem>? DlcQuestBag;
     }
@@ -229,8 +238,23 @@ namespace AscNet.Common.MsgPack
     }
 
     [MessagePackObject(true)]
+    public class BigWorldMultiMarkCustomParamRequest
+    {
+        // Map of customParamId -> isMark (true marks, false unmarks; xbigworldagency.lua:741-764).
+        public Dictionary<int, bool>? ChangedCustomParamMarks;
+    }
+
+    [MessagePackObject(true)]
+    public class BigWorldMultiMarkCustomParamResponse
+    {
+        public int Code;
+    }
+
+    [MessagePackObject(true)]
     public class BigWorldCheckIsShowMainRedPointRequest
     {
+        public int UniverseType;
+        // Retained for 4.9 compatibility; 7.0 sends UniverseType.
         public int SysModuleId;
     }
 
@@ -274,6 +298,9 @@ namespace AscNet.Common.MsgPack
         public List<int> EnteredBigWorldIds = new();
         public int Gender;
         public List<int> CommanderFashionBags = new();
+        public bool CharacterInitialized;
+        public Dictionary<int, BigWorldCommanderOutfit> CommanderFashionOutfits = new();
+        public int CurCommanderOutfitType;
     }
 
     [MessagePackObject(true)]

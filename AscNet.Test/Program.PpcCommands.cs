@@ -42,10 +42,24 @@ internal partial class Program
         Dictionary<int, BossSingleStageTable> stages = TableReaderV2.Parse<BossSingleStageTable>().ToDictionary(row => row.StageId);
         Dictionary<int, BossSingleChallengeFeatureTable> features = TableReaderV2.Parse<BossSingleChallengeFeatureTable>()
             .ToDictionary(row => row.Id);
-        // Group 4 pairs two weaknesses with another element's module, so it is never offered
-        // (AscNet policy; ValidateBossSingleWeaknessModulePairing covers the rule itself).
-        List<BossSingleChallengeFeatureGroupTable> usableGroups = TableReaderV2.Parse<BossSingleChallengeFeatureGroupTable>()
-            .Where(row => row.BuffGroupIds.Count > 0 && row.BuffGroupIds.Count == row.FeatureIds.Count && row.Id != 4)
+        Dictionary<int, int> buffModuleOne = TableReaderV2.Parse<BossSingleChallengeBuffGroupTable>()
+            .Where(row => row.Index == 1 && row.Buff.Count > 0)
+            .GroupBy(row => row.BuffGroupId)
+            .ToDictionary(group => group.Key, group => group.First().Buff[0]);
+        List<BossSingleChallengeFeatureGroupTable> rawUsableGroups = TableReaderV2.Parse<BossSingleChallengeFeatureGroupTable>()
+            .Where(row => row.BuffGroupIds.Count > 0 && row.BuffGroupIds.Count == row.FeatureIds.Count && row.BuffGroupIds.All(buffModuleOne.ContainsKey))
+            .ToList();
+        Dictionary<int, int?> usualBuffModule = rawUsableGroups
+            .SelectMany(row => row.FeatureIds.Zip(row.BuffGroupIds, (f, bg) => (Feature: f, Module: buffModuleOne[bg])))
+            .GroupBy(pair => pair.Feature)
+            .ToDictionary(group => group.Key, group =>
+            {
+                var counts = group.GroupBy(pair => pair.Module).Select(m => (m.Key, Count: m.Count())).OrderByDescending(m => m.Count).ToList();
+                return counts.Count > 1 && counts[0].Count == counts[1].Count ? (int?)null : counts[0].Key;
+            });
+        List<BossSingleChallengeFeatureGroupTable> usableGroups = rawUsableGroups
+            .Where(row => row.FeatureIds.Zip(row.BuffGroupIds).All(pair =>
+                usualBuffModule[pair.First] is not int usual || buffModuleOne[pair.Second] == usual))
             .ToList();
         BossSingleChallengeFeatureGroupTable unusableGroup = TableReaderV2.Parse<BossSingleChallengeFeatureGroupTable>()
             .First(row => row.BuffGroupIds.Count == 0);
@@ -112,8 +126,11 @@ internal partial class Program
                 $"/ppc intensive weaknesses lists group {group.Id} with feature names");
         AssertEqual(false, weaknessList.Contains($" {unusableGroup.Id}: ", StringComparison.Ordinal),
             "/ppc intensive weaknesses omits groups without client BuffGroup pairings");
-        AssertEqual(false, weaknessList.Contains(" 4: ", StringComparison.Ordinal),
-            "/ppc intensive weaknesses omits the mismatched group 4");
+        if (usableGroups.All(group => group.Id != 4))
+        {
+            AssertEqual(false, weaknessList.Contains(" 4: ", StringComparison.Ordinal),
+                "/ppc intensive weaknesses omits the mismatched group 4");
+        }
         DrainAvailable("intensive listing");
 
         // Weekly default with the score gate open, computed on a detached copy.

@@ -29,9 +29,9 @@ internal partial class Program
         System.Reflection.MethodInfo selectOpen = inshotModule.GetMethod("SelectOpenActivity",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
         AssertEqual(true, selectOpen.Invoke(null, [DateTimeOffset.UtcNow]) is null, "BossInshot with TimeId 0 selects no open activity");
-        // Flow coverage: restore the last authored TimeIds in memory (test-only) and open the activity in the calendar.
-        using RetailTimeIdScope inshotScope = new("TimeId", 48501, [inshot]);
-        using RetailTimeIdScope towerScope = new("TimeId", 48502, TableReaderV2.Parse<BossInshotTowerTable>());
+        // Flow coverage: restore an unscheduled authored TimeId in memory (test-only), verify closed, then open in the calendar.
+        using RetailTimeIdScope inshotScope = new("TimeId", 999_48501, [inshot]);
+        using RetailTimeIdScope towerScope = new("TimeId", 999_48502, TableReaderV2.Parse<BossInshotTowerTable>());
         AssertEqual(true, selectOpen.Invoke(null, [DateTimeOffset.UtcNow]) is null,
             "BossInshot with an authored TimeId but no calendar window stays closed");
         ActivityScheduleEntry[] calendar = (ActivityScheduleEntry[])ActivityScheduleService.All;

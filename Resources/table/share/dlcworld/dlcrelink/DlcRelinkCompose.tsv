@@ -1,0 +1,4 @@
+Id	EquipPoolId	Condition	ConsumeIds[1]	ConsumeIds[2]	ConsumeCounts[1]	ConsumeCounts[2]	ConsumeScopes[1]	ConsumeScopes[2]	EquipTypeConsumeIds[1]	EquipTypeConsumeIds[2]	EquipTypeConsumeCounts[1]	EquipTypeConsumeCounts[2]	EquipTypeConsumeScopes[1]	EquipTypeConsumeScopes[2]	TargetingConsumeIds[1]	TargetingConsumeIds[2]	TargetingConsumeCounts[1]	TargetingConsumeCounts[2]	TargetingConsumeScopes[1]	TargetingConsumeScopes[2]
+1	1	0	97072	34000000	8	5	1	2	97072	34000000	6	5	1	2	97072	34000000	10	10	1	2
+2	2	0	97072	34000001	10	9	1	2	97072	34000001	8	9	1	2	97072	34000001	12	18	1	2
+3	3	0	97072	34000002	20	30	1	2	97072	34000002	16	30	1	2	97072	34000002	24	60	1	2

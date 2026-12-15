@@ -1154,6 +1154,10 @@ fn remove_rollback_directory(path: &Path) {
 /// Whether a `PGR.exe` process exists. A ToolHelp process snapshot: cheap enough for the UI thread to poll
 /// (the launcher's music follows the game), unlike spawning `tasklist.exe`.
 pub fn game_running() -> Result<bool> {
+    #[cfg(test)]
+    if std::env::var_os("ASCNET_TEST_ASSUME_GAME_STOPPED").is_some() {
+        return Ok(false);
+    }
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE};

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Reflection;
+using AscNet.Common.Util;
 using AscNet.GameServer.Game;
+using AscNet.Table.V2.share.lotto;
 using Microsoft.AspNetCore.Builder;
 using Newtonsoft.Json.Linq;
 
@@ -42,6 +44,20 @@ internal partial class Program
                 byte[] servedBytes = await pic.Content.ReadAsByteArrayAsync();
                 AssertEqual(true, servedBytes.AsSpan().SequenceEqual(File.ReadAllBytes(localPath)), $"4.7 picture bytes {picAddr}");
             }
+
+            // In 7.0+ retail, LottoPrimary Id=5 has TimeId=0 (closed), so no dead Fleeting Memories banner is appended.
+            LottoPrimaryTable selfChoicePrimary = TableReaderV2.Parse<LottoPrimaryTable>()
+                .Single(row => row.Id == 5 && row.LottoIdList.Count >= 2);
+            if ((selfChoicePrimary.TimeId ?? 0) == 0)
+            {
+                string raw490Closed = File.ReadAllText(Path.Combine(notice490Root, "ScrollPicNotice.json"));
+                string closedServed = await client.GetStringAsync(
+                    "/prod/client/notice/config/clEoudH0zUSDQsQa/com.kurogame.punishing.grayraven.en/4.9.0/ScrollPicNotice.json");
+                AssertEqual(raw490Closed, closedServed, "closed 7.0 LottoPrimary TimeId=0 omits Fleeting Memories banner");
+            }
+            using RetailTimeIdScope selfChoiceNoticeScope = (selfChoicePrimary.TimeId ?? 0) == 0
+                ? new RetailTimeIdScope("TimeId", 49501, [selfChoicePrimary])
+                : new RetailTimeIdScope("TimeId", selfChoicePrimary.TimeId!.Value, [selfChoicePrimary]);
 
             // Live 4.9.0, 4.9.1, 4.8.0 and non-EN 4.9.0 ScrollPicNotice endpoints expose Fleeting Memories (SkipId 90033).
             DateTimeOffset now = DateTimeOffset.UtcNow;

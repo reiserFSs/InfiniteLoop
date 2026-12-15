@@ -3,6 +3,7 @@ Id	Type	Condition	MainTitle
 2	2		Meritorious Reward
 3	3		Phase Mission
 4	4	770402	Thunderbolt Research
-5	5		Meritorious Supply
-6	6		Thunderbolt Tutorial
-7	7		Event Guide
+5	4	770402	Firestorm Research
+6	5		Meritorious Supply
+7	6		Firestorm Training
+8	7	0	Event Guide

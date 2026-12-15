@@ -745,7 +745,7 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 7702	7	9720	Karenina's Trial III	4 members reach Task Force II	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7702	4	77020	7702	Target													
 7801	71	10000	Beginner Guide Mission	Complete any <color=#009fe1>15</color> Main Story Normal stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7801	15	701221	7801	Target													
 7802	71	9990	Beginner Guide Mission	Complete any <color=#009fe1>18</color> Main Story Normal stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7802	18	701222	7802	Target													
-7803	71	9980	Beginner Guide Mission	Complete the <color=#009fe1>tutorial stage</color> of any <color=#009fe1>3</color> members\n(including Thunderbolt Manual tutorial stages)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7803	3	701223	7803	Target													
+7803	71	9980	Beginner Guide Mission	Complete the <color=#009fe1>tutorial stage</color> of any <color=#009fe1>3</color> members\n(including Firestorm Manual tutorial stages)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7803	3	701223	7803	Target													
 7804	71	9970	Beginner Guide Mission	Research Basic <color=#009fe1>A Member Target</color> <color=#009fe1>10</color> times in total	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7804	10	701224	7804	Target													
 7805	71	9960	Beginner Guide Mission	Clear Simulated Battlefield <color=#009fe1>twice</color> (Unlocks at Lv.16)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7805	2	701225	7805	Target													
 7806	71	9950	Beginner Guide Mission	Train <color=#009fe1>3</color> members (including Uniframes)\nto Lv.<color=#009fe1>15</color>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7806	3	701226	7806	Target													
@@ -800,9 +800,9 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 7866	71	9460	Beginner Guide Mission	Your members have a total of\n<color=#009fe1>40</color> skills of Lv.<color=#009fe1>11</color> or above	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7866	40	701275	7866	Target													
 7867	71	9450	Beginner Guide Mission	<color=#009fe1>Pass</color> F.O.S. Rating Center <color=#009fe1>TC-A</color> License Upgrade Exam	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7867	1	701276	7867	Target													
 7868	71	9440	Beginner Guide Mission	Clear Memory Rescue Stage 7\n[<color=#009fe1>Heisen</color>]	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	7868	1	701277	7868	Target													
-8001	91	1000	Tutorial Mission	Clear Lucia: Crimson Weave Training	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8001	1	702000		Target													
-8002	91	999	Tutorial Mission	Clear No. 21: Feral Training	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8002	1	702001		Target													
-8003	91	998	Tutorial Mission	Clear Nanami: Startrail Training	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8003	1	702002		Target													
+8001	91	1000	Tutorial Mission	Clear Skill Training I	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8001	1	702000		Target													
+8002	91	999	Tutorial Mission	Clear Skill Training II	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8002	1	702001		Target													
+8003	91	998	Tutorial Mission	Clear Skill Training III	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8003	1	702002		Target													
 8004	91	997	Tutorial Mission	Clear Switch Training	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8004	1	702003		Target													
 8005	91	1000	BP Mission	Any character reaches Lv.2	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8005	1	702004	8005	Target													
 8006	91	999	BP Mission	Any weapon reaches Lv.2	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8006	1	702005	8006	Target													
@@ -811,38 +811,38 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 8009	91	996	BP Mission	Complete 1 Basic Research	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8009	1	702008	8009	Target													
 8010	91	1001	BP Mission	Complete Main Story Chapter 1 - Graffiti Art	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8010	1	702009	8010	Target													
 8011	91	997	BP Mission	Commandant reaches Lv.20	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8011	20	702010	8011	Target													
-8012	91	999	BP Mission	Complete any 1 Main Story Normal stage (Chapter 9 recommended)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8012	1	702011	8012	Target													
-8013	91	1000	BP Mission	Clear the Crimson Weave Tutorial Stage in Thunderbolt Manual	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8013	1	702012	8013	Target													
-8014	91	996	BP Mission	Upgrade 3 members to Lv.15 (Recommended: Lucia: Crimson Weave)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8014	3	702013	8014	Target													
-8015	91	995	BP Mission	Pass F.O.S. Rating Committee - General Course C2 (Unlocked at Lv.30)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8015	1	702014	8015	Target													
-8016	91	998	BP Mission	Complete any 3 Main Story Normal stages (Chapter 9 recommended)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8016	3	702015	8016	Target													
-8017	91	1000	BP Mission	Crimson Weave - Signature Booster - Advanced gear reaches 50% completion	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8017	1	702016	8017	Target													
-8018	91	999	BP Mission	Crimson Weave's 6★ weapon Nightblaze reaches Lv.30	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8018	1	702017	8018	Target													
+8012	91	999	BP Mission	Complete any 1 Main Story Normal stage (Chapter 45 recommended)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8012	1	702011	539	Target													
+8013	91	1000	BP Mission	<size=28>Clear the Crimson Weave or Lucia: Pyroath Tutorial Stage in Firestorm Manual</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8013	1	702012	8013	Target													
+8014	91	996	BP Mission	Upgrade 3 members to Lv.15 (Recommended: Lucia: Pyroath)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8014	3	702013	8014	Target													
+8015	91	995	BP Mission	<size=28>Pass F.O.S. Rating Committee - General Course C2 (Unlocked at Lv.30)</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8015	1	702014	8015	Target													
+8016	91	998	BP Mission	Commandant reaches Lv.11	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8016	11	702015	539	Target													
+8017	91	1000	BP Mission	<size=27>Reach 50% of any character's equipment goal (Recommended: Lucia: Pyroath)</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8017	1	702016	8017	Target													
+8018	91	999	BP Mission	Reach Lv.30 with any weapon (Recommended: Flamewing of Dawn)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8018	1	702017	8018	Target													
 8019	91	998	BP Mission	Conduct Dormitory Chores once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8019	1	702018	8019	Target													
 8020	91	997	BP Mission	Join or create a guild	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8020	1	702019	8020	Target													
-8021	91	996	BP Mission	Clear War Zone twice with Crimson Weave	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8021	2	702020	8021	Target													
+8021	91	996	BP Mission	Clear War Zone 2 times (Recommended: Lucia: Pyroath)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8021	2	702020	8021	Target													
 8022	91	1001	BP Mission	Complete any 5 Main Story Normal chapters (including Prologue)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8022	5	702021	8022	Target													
-8023	91	1000	BP Mission	Complete Crimson Weave's Leap and raise a Leap skill to Lv.18	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8023	1	702022	8023	Target													
-8024	91	999	BP Mission	Clear the Switch Tutorial Stage in Thunderbolt Manual	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8024	1	702023	8024	Target													
-8025	91	998	BP Mission	Clear Memory Rescue - Rescue Mission|Before	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8025	1	702024	8025	Target													
-8026	91	997	BP Mission	Pass all assessment subjects of the F.O.S. Rating Committee - Battle License TC-A	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8026	1	702025	8026	Target													
-8027	91	996	BP Mission	Clear Phantom Pain Cage 3 times with Crimson Weave	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8027	3	702026	8027	Target													
+8023	91	1000	BP Mission	<size=29>Complete Crimson Weave's or Pyroath's Leap and raise a Leap skill to Lv.18</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8023	1	702022	8023	Target													
+8024	91	999	BP Mission	Clear the Switch Tutorial Stage in Firestorm Manual	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8024	1	702023	8024	Target													
+8025	91	998	BP Mission	Clear Memory Rescue - Rescue Mission|A	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8025	1	702024	8025	Target													
+8026	91	997	BP Mission	<size=25>Pass all assessment subjects of the F.O.S. Rating Committee - Battle License TC-A</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8026	1	702025	8026	Target													
+8027	91	996	BP Mission	Clear Phantom Pain Cage 3 times (Recommended: Lucia: Pyroath)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8027	3	702026	8027	Target													
 8028	91	1001	BP Mission	Complete any 7 Main Story Normal chapters (including Prologue)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8028	7	702027	8028	Target													
 8029	91	1000	BP Mission	Commandant reaches Lv.60	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8029	60	702028	8029	Target													
-8030	91	999	BP Mission	Login for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8030	2	702029	8030	Target													
-8031	91	998	BP Mission	Crimson Weave reaches 6000 BP	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8031	1	702030	8031	Target													
+8030	91	999	BP Mission	Log in for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8030	2	702029	8030	Target													
+8031	91	998	BP Mission	Reach 6000 BP with any character (Recommended: Lucia: Pyroath)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8031	1	702030	8031	Target													
 8032	91	997	BP Mission	Clear Stronghold 2 - City 015 Center	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8032	1	702031	8032	Target													
-8033	91	996	BP Mission	Clear Norman Revival Plan a total of 2 times	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8033	2	702032	8033	Target													
+8033	91	996	BP Mission	Clear any stage in Norman Revival Plan twice in total	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8033	2	702032	8033	Target													
 8034	91	1001	BP Mission	Complete any 8 Main Story Normal chapters (including Prologue)	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8034	8	702033	8034	Target													
 8035	91	970	BP Mission	Commandant reaches Lv.70	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8035	70	702034	8035	Target													
-8036	91	969	BP Mission	Awaken Crimson Weave's Ultima Rank	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8036	1	702035	8036	Target													
-8037	91	968	BP Mission	Clear Memory Rescue - Rescue Mission|After	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8037	1	702036	8037	Target													
-8038	91	967	BP Mission	Pass all assessment subjects of the F.O.S. Rating Committee - Battle License TC-S	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8038	1	702037	8038	Target													
+8036	91	969	BP Mission	<size=27>Awaken any character's Ultima Rank (Recommended: Lucia: Pyroath)</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8036	1	702035	8036	Target													
+8037	91	968	BP Mission	Clear Memory Rescue - Rescue Mission|B	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8037	1	702036	8037	Target													
+8038	91	967	BP Mission	<size=25>Pass all assessment subjects of the F.O.S. Rating Committee - Battle License TC-S</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8038	1	702037	8038	Target													
 8039	91	966	BP Mission	Clear Border Pact - Bayside Fort in Mindscape Pact	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8039	1	702038	8039	Target													
 8040	91	965	BP Mission	Commandant reaches Lv.80	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8040	80	702039	8040	Target													
-8041	91	964	BP Mission	Awaken Crimson Weave's Infinitas Rank	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8041	1	702040	8041	Target													
+8041	91	964	BP Mission	<size=25>Awaken any character's Infinitas Rank (Recommended: Lucia: Pyroath)</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8041	1	702040	8041	Target													
 8042	91	963	BP Mission	Achieve a 3-win streak in Clash Reflection	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8042	3	702041	8042	Target													
-8043	91	962	BP Mission	Pass all assessment subjects of the F.O.S. Rating Committee - Battle License TC-X	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8043	1	702042	8043	Target													
+8043	91	962	BP Mission	<size=25>Pass all assessment subjects of the F.O.S. Rating Committee - Battle License TC-X</size>	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8043	1	702042	8043	Target													
 8044	91	961	BP Mission	Clear Border Pact - Cape Nohama Air Base in Mindscape Pact	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	8044	1	702043	8044	Target													
 90201	6	1	Arctic Pursuit I	Complete Arctic Night Stage 1	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	100	1	100000	90201	Event													
 90202	6	1	Arctic Pursuit II	Complete Arctic Night Stage 2	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	100	1	100000	90202	Event													
@@ -1063,63 +1063,63 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 13138	12	1126	Home Sweet Home III	Have 3 rooms reach 12000 overall rating	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	13138	3	13138		Dormitory				13137									
 13139	12	1124	Home Sweet Home IV	Have 4 rooms reach 12000 overall rating	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	13139	4	13139		Dormitory				13138									
 13140	12	1122	Home Sweet Home V	Have 6 rooms reach 12000 overall rating	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	13140	6	13140		Dormitory				13139									
-30001	3	9910	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	3000100	30001	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30002	3	9900	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	3000200	30002	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30003	3	9890	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	3000300	30003	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30004	3	9880	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	3000400	30004	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30005	3	9870	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	3000500	30005	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30006	3	9860	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	3000600	30006	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30007	3	9850	Phantom Pain First Clear (Mon. resets)	1st time clearing 7 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30007	7	3000700	30007	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30008	3	9840	Phantom Pain First Clear (Mon. resets)	1st time clearing 8 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30008	8	3000800	30008	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30009	3	9830	Phantom Pain First Clear (Mon. resets)	1st time clearing 9 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30009	9	3000900	30009	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30010	3	9820	Phantom Pain First Clear (Mon. resets)	1st time clearing 10 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30010	10	3001000	30010	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
-30011	3	9810	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	3001100	30011	Target						1001	2025/1/13 7:00				2020/2/7 5:00		
-30012	3	9800	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	3001200	30012	Target						1001	2025/1/13 7:00				2020/2/7 5:00		
-30013	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	3001300	30013	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30014	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	3001400	30014	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30015	3	9690	War Zone First Clear (Mon. resets)	Clear 3 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30015	3	3001500	30015	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30016	3	9680	War Zone First Clear (Mon. resets)	Clear 4 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30016	4	3001600	30016	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30017	3	9670	War Zone First Clear (Mon. resets)	Clear 5 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30017	5	3001700	30017	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30018	3	9660	War Zone First Clear (Mon. resets)	Clear 6 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30018	6	3001800	30018	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30019	3	9650	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	3001900	30019	Target							2025/1/13 7:00				2020/2/7 5:00		
-30020	3	9640	War Zone First Clear (Mon. resets)	Clear 7 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30020	7	3002000	30020	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30021	3	9630	War Zone First Clear (Mon. resets)	Clear 8 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30021	8	3002100	30021	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30022	3	9620	War Zone First Clear (Mon. resets)	Clear 9 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30022	9	3002200	30022	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30023	3	9610	War Zone First Clear (Mon. resets)	Clear 10 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30023	10	3002300	30023	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30024	3	9600	War Zone First Clear (Mon. resets)	Clear 11 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30024	11	3002400	30024	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30025	3	9590	War Zone First Clear (Mon. resets)	Clear 12 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30025	12	3002500	30025	Clear							2025/1/13 7:00				2020/2/7 5:00		
-30026	3	9580	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	3002600	30026	Target							2025/1/13 7:00				2020/2/7 5:00		
-30027	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	3002700	30001	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
-30028	3	9780	Phantom Pain First Clear (Mon. resets)	Clear 2 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	3002800	30002	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
-30029	3	9770	Phantom Pain First Clear (Mon. resets)	Clear 3 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	3002900	30003	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
-30030	3	9760	Phantom Pain First Clear (Mon. resets)	Clear 4 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	3003000	30004	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
-30031	3	9750	Phantom Pain First Clear (Mon. resets)	Clear 5 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	3003100	30005	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
-30032	3	9740	Phantom Pain First Clear (Mon. resets)	Clear 6 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	3003200	30006	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
-30033	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	3003300	30011	Target						1001	2025/2/24 7:00				2025/1/13 7:00		
-30034	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	3003400	30012	Target						1001	2025/2/24 7:00				2025/1/13 7:00		
-30035	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	3003500	30013	Clear						1002	2025/2/24 7:00				2024/2/5 5:00		
-30036	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	3003600	30014	Clear						1002	2025/2/24 7:00				2024/2/5 5:00		
-30037	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	3003700	30019	Target						1002	2025/2/24 7:00				2024/2/5 5:00		
-30038	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	3003800	30026	Target						1002	2025/2/24 7:00				2024/2/5 5:00		
-30039	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	3003900	30001	Clear						1001					2026/3/23 5:00	1	
-30040	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	3004000	30002	Clear						1001					2026/3/23 5:00	1	
-30041	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	3004100	30003	Clear						1001					2026/3/23 5:00	1	
-30042	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	3004200	30004	Clear						1001					2026/3/23 5:00	1	
-30043	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	3004300	30005	Clear						1001					2026/3/23 5:00	1	
-30044	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	3004400	30006	Clear						1001					2026/3/23 5:00	1	
-30045	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	3004500	30011	Target						1001					2026/3/23 5:00	1	
-30046	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	3004600	30012	Target						1001					2026/3/23 5:00	1	
-30047	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	3004700	30013	Clear						1002					2026/3/23 5:00	1	
-30048	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	3004800	30014	Clear						1002					2026/3/23 5:00	1	
-30049	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	3004900	30019	Target						1002					2026/3/23 5:00	1	
-30050	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	3005000	30026	Target						1002					2026/3/23 5:00	1	
+30001	3	9910	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	3000100	30001	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30002	3	9900	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	3000200	30002	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30003	3	9890	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	3000300	30003	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30004	3	9880	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	3000400	30004	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30005	3	9870	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	3000500	30005	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30006	3	9860	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	3000600	30006	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30007	3	9850	Phantom Pain First Clear (Mon. resets)	1st time clearing 7 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30007	7	3000700	30007	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30008	3	9840	Phantom Pain First Clear (Mon. resets)	1st time clearing 8 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30008	8	3000800	30008	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30009	3	9830	Phantom Pain First Clear (Mon. resets)	1st time clearing 9 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30009	9	3000900	30009	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30010	3	9820	Phantom Pain First Clear (Mon. resets)	1st time clearing 10 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30010	10	3001000	30010	Clear						1001	2025/1/13 7:00				2020/2/7 5:00		
+30011	3	9810	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	3001100	30011	Target						1001	2025/1/13 7:00				2020/2/7 5:00		
+30012	3	9800	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	3001200	30012	Target						1001	2025/1/13 7:00				2020/2/7 5:00		
+30013	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	3001300	30013	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30014	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	3001400	30014	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30015	3	9690	War Zone First Clear (Mon. resets)	Clear 3 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30015	3	3001500	30015	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30016	3	9680	War Zone First Clear (Mon. resets)	Clear 4 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30016	4	3001600	30016	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30017	3	9670	War Zone First Clear (Mon. resets)	Clear 5 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30017	5	3001700	30017	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30018	3	9660	War Zone First Clear (Mon. resets)	Clear 6 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30018	6	3001800	30018	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30019	3	9650	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	3001900	30019	Target							2025/1/13 7:00				2020/2/7 5:00		
+30020	3	9640	War Zone First Clear (Mon. resets)	Clear 7 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30020	7	3002000	30020	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30021	3	9630	War Zone First Clear (Mon. resets)	Clear 8 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30021	8	3002100	30021	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30022	3	9620	War Zone First Clear (Mon. resets)	Clear 9 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30022	9	3002200	30022	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30023	3	9610	War Zone First Clear (Mon. resets)	Clear 10 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30023	10	3002300	30023	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30024	3	9600	War Zone First Clear (Mon. resets)	Clear 11 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30024	11	3002400	30024	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30025	3	9590	War Zone First Clear (Mon. resets)	Clear 12 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30025	12	3002500	30025	Clear							2025/1/13 7:00				2020/2/7 5:00		
+30026	3	9580	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	3002600	30026	Target							2025/1/13 7:00				2020/2/7 5:00		
+30027	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	3002700	30001	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
+30028	3	9780	Phantom Pain First Clear (Mon. resets)	Clear 2 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	3002800	30002	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
+30029	3	9770	Phantom Pain First Clear (Mon. resets)	Clear 3 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	3002900	30003	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
+30030	3	9760	Phantom Pain First Clear (Mon. resets)	Clear 4 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	3003000	30004	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
+30031	3	9750	Phantom Pain First Clear (Mon. resets)	Clear 5 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	3003100	30005	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
+30032	3	9740	Phantom Pain First Clear (Mon. resets)	Clear 6 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	3003200	30006	Clear						1001	2025/2/24 7:00				2025/1/13 7:00		
+30033	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	3003300	30011	Target						1001	2025/2/24 7:00				2025/1/13 7:00		
+30034	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	3003400	30012	Target						1001	2025/2/24 7:00				2025/1/13 7:00		
+30035	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	3003500	30013	Clear						1002	2025/2/24 7:00				2024/2/5 5:00		
+30036	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	3003600	30014	Clear						1002	2025/2/24 7:00				2024/2/5 5:00		
+30037	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	3003700	30019	Target						1002	2025/2/24 7:00				2024/2/5 5:00		
+30038	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	3003800	30026	Target						1002	2025/2/24 7:00				2024/2/5 5:00		
+30039	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	3003900	30001	Clear						1001					2026/3/23 5:00	1	
+30040	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	3004000	30002	Clear						1001					2026/3/23 5:00	1	
+30041	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	3004100	30003	Clear						1001					2026/3/23 5:00	1	
+30042	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	3004200	30004	Clear						1001					2026/3/23 5:00	1	
+30043	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	3004300	30005	Clear						1001					2026/3/23 5:00	1	
+30044	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	3004400	30006	Clear						1001					2026/3/23 5:00	1	
+30045	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	3004500	30011	Target						1001					2026/3/23 5:00	1	
+30046	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	3004600	30012	Target						1001					2026/3/23 5:00	1	
+30047	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	3004700	30013	Clear						1002					2026/3/23 5:00	1	
+30048	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	3004800	30014	Clear						1002					2026/3/23 5:00	1	
+30049	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	3004900	30019	Target						1002					2026/3/23 5:00	1	
+30050	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	3005000	30026	Target						1002					2026/3/23 5:00	1	
 50000	5	9970	Event Clear I	Normal Story 1-2	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50000	1	50000	500000	Clear													
 50001	5	9960	Event Clear II	Normal Story 1-4	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50001	1	50001	500010	Clear													
 50002	5	9950	Event Clear III	Normal Story 1-6	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50002	1	50002	500020	Clear													
 50003	5	9940	Event Clear IV	Normal Story 1-8	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50003	1	50003	500030	Clear													
 50004	5	9930	Event Clear V	Normal Story 1-10	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50004	1	50004	500040	Clear													
 50005	5	9920	Event Login I	Login for a total of 1 day	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50005	1	50005		Login													
-50006	5	9910	Event Login II	Login for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50006	2	50006		Login													
+50006	5	9910	Event Login II	Log in for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50006	2	50006		Login													
 50007	5	9900	Event Login III	Login for a total of 3 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50007	3	50007		Login													
 50008	5	9890	Event Login IV	Login for a total of 4 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50008	4	50008		Login													
 50009	5	9880	Event Login V	Login for a total of 5 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	50009	5	50009		Login													
@@ -2157,7 +2157,7 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 12202	11	8800	Mid-Autumn Return Event Mission 2	Use a total of 200 Serum today	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12140	200	12628	2016	Event													
 12203	11	8700	Mid-Autumn Return Event Mission 3	Daily activity reaches 100	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12141	100	12629	20038	Event													
 12204	54	10000	Night Breaks I	Login for a total of 1 day	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12186	1	12648		Event													
-12205	54	9900	Night Breaks II	Login for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12187	2	12648		Event													
+12205	54	9900	Night Breaks II	Log in for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12187	2	12648		Event													
 12206	54	9800	Night Breaks III	Login for a total of 3 days	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12188	3	12648		Event													
 12207	54	9700	Night Breaks IV	Login for a total of 4 days	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12189	4	12648		Event													
 12208	54	9600	Night Breaks V	Login for a total of 5 days	Assets/Product/Texture/Image/IconTask/TaskIconAcitive23.png	12190	5	12648		Event													
@@ -3111,7 +3111,7 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 20136	11	9994	Easy VII	Complete challenge Ascending (Normal)	Assets/Product/Texture/Image/UiTaikoMaster/UiTaikoMasterJobTitle.png	20136	1	77120		Clear													
 99999	6	10000	Returning Player One-off	Daily Login	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99999	1	199999		Collect													
 99998	6	9999	Returning Player One-off	Login for a total of 1 day	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99998	1	199998		Collect													
-99997	6	9998	Returning Player One-off	Login for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99997	2	199997		Collect													
+99997	6	9998	Returning Player One-off	Log in for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99997	2	199997		Collect													
 99996	6	9997	Returning Player One-off	Login for a total of 3 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99996	3	199996		Collect													
 99995	6	9996	Returning Player One-off	Team reaches Lv.10	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99995	10	199995		Collect													
 99994	6	9995	Returning Player Daily	Use Black Card to purchase Stamina once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	99994	1	199994		Collect													
@@ -3135,10 +3135,10 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 35008	6	9992	Guild has 10 members	Guild has 10 members	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35008	10	350080		Guild													
 35009	6	9991	Guild has 20 members	Guild has 20 members	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35009	20	350090		Guild				35008									
 35010	6	9600	Simulated Siege (Thur resets)	1st time clearing 6 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	6	350100		Guild													
-35011	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	350100	15001	師団						1003	2025/1/13 7:00				2020/8/20 5:00	1	
+35011	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge10.png	35010	3	350100	15001	師団						1003	2025/1/13 7:00				2020/8/20 5:00	1	
 20000	17	10000	Initial Login	Initial Login	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20000	1	20000		Journey													
 20001	17	9990	Total Login	Login for a total of 1 day	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20001	1	20001		Journey													
-20002	17	9980	Total Login	Login for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20002	2	20002		Journey													
+20002	17	9980	Total Login	Log in for a total of 2 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20002	2	20002		Journey													
 20003	17	9970	Total Login	Login for a total of 3 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20003	3	20003		Journey													
 20004	17	9960	Total Login	Login for a total of 5 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20004	5	20004		Journey													
 20005	17	9950	Total Login	Login for a total of 7 days	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	20005	7	20005		Journey													
@@ -5681,36 +5681,36 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 21056912	4	25662	The True Power of Daybreak II	Evolve Daybreak to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR2Jietawei.png	21056912	1	37169	3300	Train									3				
 21057011	4	25661	The True Power of Geiravor I	Evolve Geiravor to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Weila.png	21057011	1	37070	3300	Train									3				
 21057012	4	25660	The True Power of Geiravor II	Evolve Geiravor to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Weila.png	21057012	1	37170	3300	Train									3				
-21057111	4	25661	The True Power of Vergil I	Evolve Vergil to SS	Assets/Product/Texture/Image/IconTask/TaskIconR2Weijier.png	21057111	1	37071	3300	Train									3				
-21057112	4	25660	The True Power of Vergil II	Evolve Vergil to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR2Weijier.png	21057112	1	37171	3300	Train									3				
-21057211	4	25661	The True Power of Dante I	Evolve Dante to SS	Assets/Product/Texture/Image/IconTask/TaskIconR2Danding.png	21057211	1	37072	3300	Train									3				
-21057212	4	25660	The True Power of Dante II	Evolve Dante to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR2Danding.png	21057212	1	37172	3300	Train									3				
-21057311	4	25661	The True Power of Crepuscule I	Evolve Crepuscule to SS	Assets/Product/Texture/Image/IconTask/TaskIconR5Bianka.png	21057311	1	37073	3300	Train									3				
-21057312	4	25660	The True Power of Crepuscule II	Evolve Crepuscule to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR5Bianka.png	21057312	1	37173	3300	Train									3				
-21057411	4	25661	The True Power of Secator I	Evolve Secator to SS	Assets/Product/Texture/Image/IconTask/TaskIconR2Xiezou.png	21057411	1	37074	3300	Train									3				
-21057412	4	25660	The True Power of Secator II	Evolve Secator to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR2Xiezou.png	21057412	1	37174	3300	Train									3				
-21057511	4	25661	The True Power of Aegis I	Evolve Aegis to SS	Assets/Product/Texture/Image/IconTask/TaskIconR3Weiluonika.png	21057511	1	37075	3300	Train									3				
-21057512	4	25660	The True Power of Aegis II	Evolve Aegis to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Weiluonika.png	21057512	1	37175	3300	Train									3				
-21057611	4	25661	The True Power of Limpidity  I	Evolve Limpidity to SS	Assets/Product/Texture/Image/IconTask/TaskIconR5Lifu.png	21057611	1	37076	3300	Train									3				
-21057612	4	25660	The True Power of Limpidity  II	Evolve Limpidity to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR5Lifu.png	21057612	1	37176	3300	Train									3				
-21057711	4	25661	The True Power of Spectre I	Evolve Spectre to SS	Assets/Product/Texture/Image/IconTask/TaskIconR3Buouxiong.png	21057711	1	37077	3300	Train									3				
-21057712	4	25660	The True Power of Spectre II	Evolve Spectre to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Buouxiong.png	21057712	1	37177	3300	Train									3				
-21057811	4	25661	The True Power of Arete I	Evolve Arete to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Luosaita.png	21057811	1	37078	3300	Train									3				
-21057812	4	25660	The True Power of Arete II	Evolve Arete to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Luosaita.png	21057812	1	37178	3300	Train									3				
-21057911	4	25661	The True Power of Dirge I	Evolve Dirge to SS	Assets/Product/Texture/Image/IconTask/TaskIconR3Nietiya.png	21057911	1	37079	3300	Train									3				
-21057912	4	25660	The True Power of Dirge II	Evolve Dirge to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Nietiya.png	21057912	1	37179	3300	Train									3				
-21058011	4	25661	The True Power of Aeternion I	Evolve Aeternion to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Shenwei.png	21057921	1	37080	3300	Train									3				
-21058012	4	25660	The True Power of Aeternion II	Evolve Aeternion to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Shenwei.png	21057922	1	37180	3300	Train									3				
-21058111	4	25661	The True Power of Inverse Crown I	Evolve Inverse Crown to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR7Luxiya.png	21058111	1	37081	3300	Train									3				
-21058112	4	25660	The True Power of Inverse Crown II	Evolve Inverse Crown to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR7Luxiya.png	21058112	1	37181	3300	Train									3				
-21058211	4	25661	The True Power of Lacrimosa I	Evolve Lacrimosa to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Helentine.png	21058211	1	37082	3300	Train									3				
-21058212	4	25660	The True Power of Lacrimosa II	Evolve Lacrimosa to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Helentine.png	21058212	1	37182	3300	Train									3				
-21058311	4	25661	The True Power of Effulgence I	Evolve Effulgence to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR5Kalienina.png	21058311	1	37083	3300	Train									3				
-21058312	4	25660	The True Power of Effulgence II	Evolve Effulgence to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR5Kalienina.png	21058312	1	37183	3300	Train									3				
-21058411	4	25661	The True Power of Kurumi Tokisaki I	Evolve Kurumi Tokisaki to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Kurumi.png	21058411	1	37084	3300	Train	0	0	0	0	0	0		0	3			0	0
-21058412	4	25660	The True Power of Kurumi Tokisaki II	Evolve Kurumi Tokisaki to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Kurumi.png	21058412	1	37184	3300	Train	0	0	0	0	0	0		0	3			0	0
-21058511	4	25661	The True Power of Anabasis I	Evolve Anabasis to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Adelaide.png	21058511	1	37085	3300	Train	0	0	0	0	0	0		0	3			0	0
-21058512	4	25660	The True Power of Anabasis II	Evolve Anabasis to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Adelaide.png	21058512	1	37185	3300	Train	0	0	0	0	0	0		0	3			0	0
+21057111	4	25659	The True Power of Vergil I	Evolve Vergil to SS	Assets/Product/Texture/Image/IconTask/TaskIconR2Weijier.png	21057111	1	37071	3300	Train									3				
+21057112	4	25658	The True Power of Vergil II	Evolve Vergil to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR2Weijier.png	21057112	1	37171	3300	Train									3				
+21057211	4	25657	The True Power of Dante I	Evolve Dante to SS	Assets/Product/Texture/Image/IconTask/TaskIconR2Danding.png	21057211	1	37072	3300	Train									3				
+21057212	4	25656	The True Power of Dante II	Evolve Dante to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR2Danding.png	21057212	1	37172	3300	Train									3				
+21057311	4	25655	The True Power of Crepuscule I	Evolve Crepuscule to SS	Assets/Product/Texture/Image/IconTask/TaskIconR5Bianka.png	21057311	1	37073	3300	Train									3				
+21057312	4	25654	The True Power of Crepuscule II	Evolve Crepuscule to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR5Bianka.png	21057312	1	37173	3300	Train									3				
+21057411	4	25653	The True Power of Secator I	Evolve Secator to SS	Assets/Product/Texture/Image/IconTask/TaskIconR2Xiezou.png	21057411	1	37074	3300	Train									3				
+21057412	4	25652	The True Power of Secator II	Evolve Secator to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR2Xiezou.png	21057412	1	37174	3300	Train									3				
+21057511	4	25651	The True Power of Aegis I	Evolve Aegis to SS	Assets/Product/Texture/Image/IconTask/TaskIconR3Weiluonika.png	21057511	1	37075	3300	Train									3				
+21057512	4	25650	The True Power of Aegis II	Evolve Aegis to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Weiluonika.png	21057512	1	37175	3300	Train									3				
+21057611	4	25649	The True Power of Limpidity  I	Evolve Limpidity to SS	Assets/Product/Texture/Image/IconTask/TaskIconR5Lifu.png	21057611	1	37076	3300	Train									3				
+21057612	4	25648	The True Power of Limpidity  II	Evolve Limpidity to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR5Lifu.png	21057612	1	37176	3300	Train									3				
+21057711	4	25647	The True Power of Spectre I	Evolve Spectre to SS	Assets/Product/Texture/Image/IconTask/TaskIconR3Buouxiong.png	21057711	1	37077	3300	Train									3				
+21057712	4	25646	The True Power of Spectre II	Evolve Spectre to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Buouxiong.png	21057712	1	37177	3300	Train									3				
+21057811	4	25645	The True Power of Arete I	Evolve Arete to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Luosaita.png	21057811	1	37078	3300	Train									3				
+21057812	4	25644	The True Power of Arete II	Evolve Arete to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Luosaita.png	21057812	1	37178	3300	Train									3				
+21057911	4	25643	The True Power of Dirge I	Evolve Dirge to SS	Assets/Product/Texture/Image/IconTask/TaskIconR3Nietiya.png	21057911	1	37079	3300	Train									3				
+21057912	4	25642	The True Power of Dirge II	Evolve Dirge to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Nietiya.png	21057912	1	37179	3300	Train									3				
+21058011	4	25641	The True Power of Aeternion I	Evolve Aeternion to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Shenwei.png	21057921	1	37080	3300	Train									3				
+21058012	4	25640	The True Power of Aeternion II	Evolve Aeternion to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR4Shenwei.png	21057922	1	37180	3300	Train									3				
+21058111	4	25639	The True Power of Inverse Crown I	Evolve Inverse Crown to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR7Luxiya.png	21058111	1	37081	3300	Train									3				
+21058112	4	25638	The True Power of Inverse Crown II	Evolve Inverse Crown to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR7Luxiya.png	21058112	1	37181	3300	Train									3				
+21058211	4	25637	The True Power of Lacrimosa I	Evolve Lacrimosa to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Helentine.png	21058211	1	37082	3300	Train									3				
+21058212	4	25636	The True Power of Lacrimosa II	Evolve Lacrimosa to SSS	Assets/Product/Texture/Image/IconTask/TaskIconR3Helentine.png	21058212	1	37182	3300	Train									3				
+21058311	4	25635	The True Power of Effulgence I	Evolve Effulgence to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR5Kalienina.png	21058311	1	37083	3300	Train									3				
+21058312	4	25634	The True Power of Effulgence II	Evolve Effulgence to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR5Kalienina.png	21058312	1	37183	3300	Train									3				
+21058411	4	25633	The True Power of Kurumi Tokisaki I	Evolve Kurumi Tokisaki to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Kurumi.png	21058411	1	37084	3300	Train	0	0	0	0	0	0		0	3			0	0
+21058412	4	25632	The True Power of Kurumi Tokisaki II	Evolve Kurumi Tokisaki to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Kurumi.png	21058412	1	37184	3300	Train	0	0	0	0	0	0		0	3			0	0
+21058511	4	25631	The True Power of Anabasis I	Evolve Anabasis to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Adelaide.png	21058511	1	37085	3300	Train	0	0	0	0	0	0		0	3			0	0
+21058512	4	25630	The True Power of Anabasis II	Evolve Anabasis to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Adelaide.png	21058512	1	37185	3300	Train	0	0	0	0	0	0		0	3			0	0
 3500	4	25599	Medal of Honor I	Promote members a total of 5 times	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	3500	5	35000	3500	Train									3				
 3501	4	25598	Medal of Honor II	Promote members a total of 10 times	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	3501	10	35010	3501	Train				3500					3				
 3502	4	25597	Medal of Honor III	Promote members a total of 20 times	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	3502	20	35020	3502	Train				3501					3				
@@ -11656,20 +11656,20 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3000321	11	6700	War Zone	Clear 6 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000321	6	5001169	30013	Event													
 3000322	11	6600	War Zone	Clear 12 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000322	12	5001170	30013	Event													
 3000323	11	6500	War Zone	Clear 18 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000323	18	5001171	30013	Event													
-3000330	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5001200	30013	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000331	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5001201	30014	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000332	3	9690	War Zone First Clear (Mon. resets)	Clear 3 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30015	3	5001202	30015	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000333	3	9680	War Zone First Clear (Mon. resets)	Clear 4 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30016	4	5001203	30016	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000334	3	9670	War Zone First Clear (Mon. resets)	Clear 5 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30017	5	5001204	30017	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000335	3	9660	War Zone First Clear (Mon. resets)	Clear 6 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30018	6	5001205	30018	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000336	3	9650	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5001206	30019	Target						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000337	3	9640	War Zone First Clear (Mon. resets)	Clear 7 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30020	7	5001207	30020	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000338	3	9630	War Zone First Clear (Mon. resets)	Clear 8 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30021	8	5001208	30021	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000339	3	9620	War Zone First Clear (Mon. resets)	Clear 9 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30022	9	5001209	30022	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000340	3	9610	War Zone First Clear (Mon. resets)	Clear 10 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30023	10	5001210	30023	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000341	3	9600	War Zone First Clear (Mon. resets)	Clear 11 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30024	11	5001211	30024	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000342	3	9590	War Zone First Clear (Mon. resets)	Clear 12 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30025	12	5001212	30025	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
-3000343	3	9580	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5001213	30026	Target						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000330	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5001200	30013	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000331	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5001201	30014	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000332	3	9690	War Zone First Clear (Mon. resets)	Clear 3 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30015	3	5001202	30015	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000333	3	9680	War Zone First Clear (Mon. resets)	Clear 4 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30016	4	5001203	30016	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000334	3	9670	War Zone First Clear (Mon. resets)	Clear 5 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30017	5	5001204	30017	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000335	3	9660	War Zone First Clear (Mon. resets)	Clear 6 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30018	6	5001205	30018	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000336	3	9650	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5001206	30019	Target						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000337	3	9640	War Zone First Clear (Mon. resets)	Clear 7 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30020	7	5001207	30020	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000338	3	9630	War Zone First Clear (Mon. resets)	Clear 8 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30021	8	5001208	30021	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000339	3	9620	War Zone First Clear (Mon. resets)	Clear 9 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30022	9	5001209	30022	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000340	3	9610	War Zone First Clear (Mon. resets)	Clear 10 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30023	10	5001210	30023	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000341	3	9600	War Zone First Clear (Mon. resets)	Clear 11 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30024	11	5001211	30024	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000342	3	9590	War Zone First Clear (Mon. resets)	Clear 12 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30025	12	5001212	30025	Clear						1002	2025/2/20 7:00				2025/1/13 7:00		
+3000343	3	9580	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5001213	30026	Target						1002	2025/2/20 7:00				2025/1/13 7:00		
 3000344	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5001214	15001	師団						1003	2025/2/24 7:00				2025/1/13 7:00		
 3000345	2	10000	Daily Login	Daily 1st Login	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2000	1	5001215		Login							2025/2/20 7:00				2025/1/10 7:00		
 3000346	2	9635	Daily Battle 4	Clear any 5 stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2003	5	5001216	2003	Clear							2025/2/20 7:00				2025/1/10 7:00		
@@ -11841,7 +11841,7 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3000543	11	10000	Daily Activity Extra Rewards	Total Activity reaches 100 points today	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	11926	100	5001276	20033	Event													
 3000544	11	7250	Phantom Pain Cage	Clear 1 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000351	1	5001277	30001	Event													
 3000545	11	7050	Phantom Pain Cage	Clear 8 Phantom Pain Cage stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000352	8	5001278	30001	Event													
-3000546	11	6850	War Zone	Clear 1 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000353	1	5001279	30013	Event													
+3000546	11	6850	War Zone	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000353	1	5001279	30013	Event													
 3000547	11	6650	War Zone	Clear 8 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV211.png	3000354	8	5001280	30013	Event													
 3000548	66	9700	Void Tides	Clear [Void Tides - 03]	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3000355	1		1300562	Event													
 3000549	66	9600	Nexus Trek	Clear [Nexus Trek] CRA-III	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3000356	1		89058	Event													
@@ -11925,18 +11925,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3000627	1000	9600	Spend 1000 Rainbow Cards during the event	Spend 1000 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	3000370	1000	5001743		Event	2												
 3000628	1000	9500	Spend 1500 Rainbow Cards during the event	Spend 1500 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	3000371	1500	5001744		Event	2												
 3000629	1000	9400	Spend 2000 Rainbow Cards during the event	Spend 2000 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	3000372	2000	5001745		Event	2												
-3000630	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5001786	30001	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000631	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5001787	30002	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000632	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5001788	30003	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000633	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5001789	30004	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000634	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5001790	30005	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000635	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5001791	30006	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000636	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5001792	30011	Target						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000637	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5001793	30012	Target						1001	2025/4/7 7:00				2025/2/24 7:00		
-3000638	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5001794	30013	Clear						1002	2025/4/7 7:00				2025/2/24 7:00		
-3000639	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5001795	30014	Clear						1002	2025/4/7 7:00				2025/2/24 7:00		
-3000640	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5001796	30019	Target						1002	2025/4/7 7:00				2025/2/24 7:00		
-3000641	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5001797	30026	Target						1002	2025/4/7 7:00				2025/2/24 7:00		
+3000630	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5001786	30001	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000631	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5001787	30002	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000632	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5001788	30003	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000633	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5001789	30004	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000634	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5001790	30005	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000635	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5001791	30006	Clear						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000636	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5001792	30011	Target						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000637	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5001793	30012	Target						1001	2025/4/7 7:00				2025/2/24 7:00		
+3000638	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5001794	30013	Clear						1002	2025/4/7 7:00				2025/2/24 7:00		
+3000639	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5001795	30014	Clear						1002	2025/4/7 7:00				2025/2/24 7:00		
+3000640	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5001796	30019	Target						1002	2025/4/7 7:00				2025/2/24 7:00		
+3000641	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5001797	30026	Target						1002	2025/4/7 7:00				2025/2/24 7:00		
 3000653	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5001808	15001	師団						1003	2025/4/7 7:00				2025/2/24 7:00		
 3000654	2	10000	Daily Login	Daily 1st Login	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2000	1	5001809		Login							2025/4/2 7:00				2025/2/20 7:00		
 3000655	2	9635	Daily Battle 4	Clear any 5 stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2003	5	5001810	2003	Clear							2025/4/2 7:00				2025/2/20 7:00		
@@ -12208,18 +12208,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3000940	2	9790	Phantom Pain Cage	First time clearing 3 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2020	3	5002143	30001	Challenge							2025/5/14 7:00	10			2025/4/2 7:00		
 3000941	2	9890	Command Bureau: Fortune Machine	Use the Fortune Machine in the Command Bureau once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2021	1	5002140	85016	Command Bureau							2025/5/14 7:00				2025/4/2 7:00		
 3000942	2	9800	Dormitory Dispatch	Perform one commission dispatch	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2022	1	5002144	10043	Dormitory							2025/5/14 7:00				2025/4/2 7:00		
-3000913	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5002115	30001	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000914	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5002116	30002	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000915	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5002117	30003	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000916	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5002118	30004	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000917	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5002119	30005	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000918	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5002120	30006	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000919	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5002121	30011	Target						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000920	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5002122	30012	Target						1001	2025/5/19 7:00				2025/4/7 7:00		
-3000921	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5002123	30013	Clear						1002	2025/5/19 7:00				2025/4/7 7:00		
-3000922	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5002124	30014	Clear						1002	2025/5/19 7:00				2025/4/7 7:00		
-3000923	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5002125	30019	Target						1002	2025/5/19 7:00				2025/4/7 7:00		
-3000924	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5002126	30026	Target						1002	2025/5/19 7:00				2025/4/7 7:00		
+3000913	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5002115	30001	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000914	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5002116	30002	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000915	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5002117	30003	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000916	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5002118	30004	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000917	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5002119	30005	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000918	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5002120	30006	Clear						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000919	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5002121	30011	Target						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000920	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5002122	30012	Target						1001	2025/5/19 7:00				2025/4/7 7:00		
+3000921	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5002123	30013	Clear						1002	2025/5/19 7:00				2025/4/7 7:00		
+3000922	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5002124	30014	Clear						1002	2025/5/19 7:00				2025/4/7 7:00		
+3000923	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5002125	30019	Target						1002	2025/5/19 7:00				2025/4/7 7:00		
+3000924	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5002126	30026	Target						1002	2025/5/19 7:00				2025/4/7 7:00		
 3000925	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5002127	15001	師団						1003	2025/5/19 7:00				2025/4/7 7:00		
 3000943	1001	7800	Awakening Tundra	Clear Awakening Tundra once	Assets/Product/Texture/Image/IconTask/TaskIconLifu1.png	80127	1	5001783	89070	Event													
 3000944	1001	7700	Event - Trial of Simulacrums	Clear Veronica in Trial of Simulacrums on any difficulty	Assets/Product/Texture/Image/IconTask/TaskIconLifu1.png	80128	1	5001784	89061	Event													
@@ -12397,18 +12397,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3001116	2	9790	Phantom Pain Cage	First time clearing 3 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2020	3	5002498	30001	Challenge							2025/6/25 7:00	10			2025/5/14 7:00		
 3001117	2	9890	Command Bureau: Fortune Machine	Use the Fortune Machine in the Command Bureau once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2021	1	5002495	85016	Command Bureau							2025/6/25 7:00				2025/5/14 7:00		
 3001118	2	9800	Dormitory Dispatch	Perform one commission dispatch	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2022	1	5002499	10043	Dormitory							2025/6/25 7:00				2025/5/14 7:00		
-3001119	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5002470	30001	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001120	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5002471	30002	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001121	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5002472	30003	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001122	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5002473	30004	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001123	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5002474	30005	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001124	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5002475	30006	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001125	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5002476	30011	Target						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001126	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5002477	30012	Target						1001	2025/6/30 7:00				2025/5/19 7:00		
-3001127	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5002478	30013	Clear						1002	2025/6/30 7:00				2025/5/19 7:00		
-3001128	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5002479	30014	Clear						1002	2025/6/30 7:00				2025/5/19 7:00		
-3001129	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5002480	30019	Target						1002	2025/6/30 7:00				2025/5/19 7:00		
-3001130	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5002481	30026	Target						1002	2025/6/30 7:00				2025/5/19 7:00		
+3001119	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5002470	30001	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001120	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5002471	30002	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001121	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5002472	30003	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001122	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5002473	30004	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001123	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5002474	30005	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001124	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5002475	30006	Clear						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001125	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5002476	30011	Target						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001126	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5002477	30012	Target						1001	2025/6/30 7:00				2025/5/19 7:00		
+3001127	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5002478	30013	Clear						1002	2025/6/30 7:00				2025/5/19 7:00		
+3001128	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5002479	30014	Clear						1002	2025/6/30 7:00				2025/5/19 7:00		
+3001129	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5002480	30019	Target						1002	2025/6/30 7:00				2025/5/19 7:00		
+3001130	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5002481	30026	Target						1002	2025/6/30 7:00				2025/5/19 7:00		
 3001131	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5002482	15001	師団						1003	2025/6/30 7:00				2025/5/19 7:00		
 3001132	11	9800	Alternate World: Spice and Salt	Sell 200 Oil in a single game	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV300.png	120306	200	5002514	89044	Event													
 3001133	11	9700	Operation SimTerra	Clear [Regular Challenge III]	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV300.png	120307	1	5002515	89079	Event													
@@ -12627,18 +12627,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3001346	2	9790	Phantom Pain Cage	First time clearing 3 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2020	3	5003030	30001	Challenge							2025/8/6 7:00	10			2025/6/25 7:00		
 3001347	2	9890	Command Bureau: Fortune Machine	Use the Fortune Machine in the Command Bureau once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2021	1	5003028	85016	Command Bureau							2025/8/6 7:00				2025/6/25 7:00		
 3001348	2	9800	Dormitory Dispatch	Perform one commission dispatch	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2022	1	5003032	10043	Dormitory							2025/8/6 7:00				2025/6/25 7:00		
-3001349	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5003003	30001	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001350	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5003004	30002	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001351	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5003005	30003	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001352	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5003006	30004	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001353	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5003007	30005	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001354	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5003008	30006	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001355	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5003009	30011	Target						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001356	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5003010	30012	Target						1001	2025/8/11 7:00				2025/6/30 7:00		
-3001357	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5003011	30013	Clear						1002	2025/8/11 7:00				2025/6/30 7:00		
-3001358	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5003012	30014	Clear						1002	2025/8/11 7:00				2025/6/30 7:00		
-3001359	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5003013	30019	Target						1002	2025/8/11 7:00				2025/6/30 7:00		
-3001360	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5003014	30026	Target						1002	2025/8/11 7:00				2025/6/30 7:00		
+3001349	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5003003	30001	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001350	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5003004	30002	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001351	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5003005	30003	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001352	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5003006	30004	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001353	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5003007	30005	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001354	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5003008	30006	Clear						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001355	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5003009	30011	Target						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001356	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5003010	30012	Target						1001	2025/8/11 7:00				2025/6/30 7:00		
+3001357	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5003011	30013	Clear						1002	2025/8/11 7:00				2025/6/30 7:00		
+3001358	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5003012	30014	Clear						1002	2025/8/11 7:00				2025/6/30 7:00		
+3001359	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5003013	30019	Target						1002	2025/8/11 7:00				2025/6/30 7:00		
+3001360	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5003014	30026	Target						1002	2025/8/11 7:00				2025/6/30 7:00		
 3001361	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5003015	15001	師団						1003	2025/8/11 7:00				2025/6/30 7:00		
 3001362	66	9600	国际象棋相关任务	国际象棋相关任务	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	82143	5		85016	Event													
 3001363	66	9900	Simulated Battlefield II	Clear Simulated Battlefield 50 times	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	82152	50		20017	Event													
@@ -12759,18 +12759,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3001478	2	9790	Phantom Pain Cage	First time clearing 3 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2020	3	10021	30001	Challenge							2025/9/19 5:00	10			2025/8/6 7:00		
 3001479	2	9890	Command Bureau: Fortune Machine	Use the Fortune Machine in the Command Bureau once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2021	1	10022	85016	Command Bureau							2025/9/19 5:00				2025/8/6 7:00		
 3001480	2	9800	Dormitory Dispatch	Perform one commission dispatch	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2022	1	10023	10043	Dormitory							2025/9/19 5:00				2025/8/6 7:00		
-3001481	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5003312	30001	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001482	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5003313	30002	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001483	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5003314	30003	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001484	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5003315	30004	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001485	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5003316	30005	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001486	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5003317	30006	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001487	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5003318	30011	Target						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001488	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5003319	30012	Target						1001	2025/9/22 5:00				2025/8/11 7:00		
-3001489	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5003320	30013	Clear						1002	2025/9/22 5:00				2025/8/11 7:00		
-3001490	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5003321	30014	Clear						1002	2025/9/22 5:00				2025/8/11 7:00		
-3001491	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5003322	30019	Target						1002	2025/9/22 5:00				2025/8/11 7:00		
-3001492	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5003323	30026	Target						1002	2025/9/22 5:00				2025/8/11 7:00		
+3001481	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5003312	30001	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001482	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5003313	30002	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001483	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5003314	30003	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001484	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5003315	30004	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001485	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5003316	30005	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001486	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5003317	30006	Clear						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001487	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5003318	30011	Target						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001488	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5003319	30012	Target						1001	2025/9/22 5:00				2025/8/11 7:00		
+3001489	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5003320	30013	Clear						1002	2025/9/22 5:00				2025/8/11 7:00		
+3001490	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5003321	30014	Clear						1002	2025/9/22 5:00				2025/8/11 7:00		
+3001491	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5003322	30019	Target						1002	2025/9/22 5:00				2025/8/11 7:00		
+3001492	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5003323	30026	Target						1002	2025/9/22 5:00				2025/8/11 7:00		
 3001493	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5003324	15001	師団						1003	2025/9/22 5:00				2025/8/11 7:00		
 3001494	11	10000	Serum Consumption Ⅰ	Use 500 of Serum in total	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3001066	500		20017	Event													
 3001495	11	9900	Serum Consumption Ⅱ	Use 1000 of Serum in total	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3001067	1000		20017	Event													
@@ -12790,18 +12790,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3001509	11	9800	Trial of Simulacrums	Clear [Mirrored Vergil] on any difficulty	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3001081	1		89061	Event													
 3001510	11	9700	Bytebite Invasion	Clear Stage 2 with any number of stars	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3001082	2		90025	Event													
 3001511	11	9600	Limit Break	Obtain 5 points in total	Assets/Product/Texture/Image/IconTask/TaskIconDubian2.png	3001083	5		81104	Event													
-3001512	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5003312	30001	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001513	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5003313	30002	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001514	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5003314	30003	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001515	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5003315	30004	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001516	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5003316	30005	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001517	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5003317	30006	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001518	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5003318	30011	Target						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001519	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5003319	30012	Target						1001	2024/8/11 7:00				2024/8/6 7:00		
-3001520	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5003320	30013	Clear						1002	2024/8/11 7:00				2024/8/6 7:00		
-3001521	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5003321	30014	Clear						1002	2024/8/11 7:00				2024/8/6 7:00		
-3001522	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5003322	30019	Target						1002	2024/8/11 7:00				2024/8/6 7:00		
-3001523	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5003323	30026	Target						1002	2024/8/11 7:00				2024/8/6 7:00		
+3001512	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5003312	30001	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001513	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5003313	30002	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001514	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5003314	30003	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001515	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5003315	30004	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001516	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5003316	30005	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001517	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5003317	30006	Clear						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001518	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5003318	30011	Target						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001519	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5003319	30012	Target						1001	2024/8/11 7:00				2024/8/6 7:00		
+3001520	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5003320	30013	Clear						1002	2024/8/11 7:00				2024/8/6 7:00		
+3001521	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5003321	30014	Clear						1002	2024/8/11 7:00				2024/8/6 7:00		
+3001522	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5003322	30019	Target						1002	2024/8/11 7:00				2024/8/6 7:00		
+3001523	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5003323	30026	Target						1002	2024/8/11 7:00				2024/8/6 7:00		
 3001524	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5003324	15001	師団						1003	2024/8/11 7:00				2024/8/6 7:00		
 3001525	2	10000	Daily Login	Daily 1st Login	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2000	1	5003344		Login							2025/11/13 5:00				2025/9/19 5:00		
 3001526	2	9635	Daily Battle 4	Clear any 5 stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2003	5	5003348	2003	Clear							2025/11/13 5:00				2025/9/19 5:00		
@@ -12820,18 +12820,18 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3001539	2	9790	Phantom Pain Cage	First time clearing 3 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2020	3	5003359	30001	Challenge							2025/11/13 5:00	10			2025/9/19 5:00		
 3001540	2	9890	Command Bureau: Fortune Machine	Use the Fortune Machine in the Command Bureau once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2021	1	5003356	85016	Command Bureau							2025/11/13 5:00				2025/9/19 5:00		
 3001541	2	9800	Dormitory Dispatch	Perform one commission dispatch	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2022	1	5003360	10043	Dormitory							2025/11/13 5:00				2025/9/19 5:00		
-3001542	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5003331	30001	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001543	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5003332	30002	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001544	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5003333	30003	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001545	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5003334	30004	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001546	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5003335	30005	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001547	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5003336	30006	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001548	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5003337	30011	Target						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001549	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5003338	30012	Target						1001	2025/11/17 5:00				2025/9/22 5:00		
-3001550	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5003339	30013	Clear						1002	2025/11/17 5:00				2025/9/22 5:00		
-3001551	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5003340	30014	Clear						1002	2025/11/17 5:00				2025/9/22 5:00		
-3001552	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5003341	30019	Target						1002	2025/11/17 5:00				2025/9/22 5:00		
-3001553	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5003342	30026	Target						1002	2025/11/17 5:00				2025/9/22 5:00		
+3001542	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5003331	30001	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001543	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5003332	30002	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001544	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5003333	30003	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001545	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5003334	30004	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001546	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5003335	30005	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001547	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5003336	30006	Clear						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001548	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5003337	30011	Target						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001549	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5003338	30012	Target						1001	2025/11/17 5:00				2025/9/22 5:00		
+3001550	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5003339	30013	Clear						1002	2025/11/17 5:00				2025/9/22 5:00		
+3001551	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5003340	30014	Clear						1002	2025/11/17 5:00				2025/9/22 5:00		
+3001552	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5003341	30019	Target						1002	2025/11/17 5:00				2025/9/22 5:00		
+3001553	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5003342	30026	Target						1002	2025/11/17 5:00				2025/9/22 5:00		
 3001554	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5003343	15001	師団						1003	2025/11/17 5:00				2025/9/22 5:00		
 3001555	11	9990	Weekly Battle 1	Clear any 15 stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	3000361	15	5003366		Weekly													
 3001556	11	9980	Weekly Battle 2	Clear any 30 stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	3000362	30	5003367		Weekly													
@@ -12994,23 +12994,23 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 3001709	2	9540	Serum Use 3	Use 300ml of Serum	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2016	300	10017	2016	Serum											2025/11/13 5:00		
 3001710	2	9830	Construct	Interact with your Construct Aide	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2017	1	10018	2017	Clear											2025/11/13 5:00		
 3001711	2	9810	Daily Dormitory	Enter the Dormitory	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2018	1	10019	2018	Dormitory											2025/11/13 5:00		
-3001712	2	9770	War Zone	Clear 3 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2019	3	10020	30013	Challenge								9			2025/11/13 5:00		
+3001712	2	9770	War Zone	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2019	1	10020	30013	Challenge								9			2025/11/13 5:00		
 3001713	2	9790	Phantom Pain Cage	First time clearing 3 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2020	3	10021	30001	Challenge								10			2025/11/13 5:00		
 3001714	2	9890	Command Bureau: Fortune Machine	Use the Fortune Machine in the Command Bureau once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2021	1	10022	85016	Command Bureau											2025/11/13 5:00		
 3001715	2	9800	Dormitory Dispatch	Perform one commission dispatch	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	2022	1	10023	10043	Dormitory											2025/11/13 5:00		
-3001716	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30001	1	5003312	30001	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001717	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30002	2	5003313	30002	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001718	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30003	3	5003314	30003	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001719	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30004	4	5003315	30004	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001720	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30005	5	5003316	30005	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001721	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30006	6	5003317	30006	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001722	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30011	200000	5003318	30011	Target						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001723	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge02.png	30012	400000	5003319	30012	Target						1001	2026/3/23 5:00				2025/11/17 5:00		
-3001724	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30013	1	5003320	30013	Clear						1002	2026/3/23 5:00				2025/11/17 5:00		
-3001725	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30014	2	5003321	30014	Clear						1002	2026/3/23 5:00				2025/11/17 5:00		
-3001726	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30019	100000	5003322	30019	Target						1002	2026/3/23 5:00				2025/11/17 5:00		
-3001727	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge01.png	30026	200000	5003323	30026	Target						1002	2026/3/23 5:00				2025/11/17 5:00		
-3001728	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	35010	3	5003324	15001	師団						1003					2025/11/17 5:00	1	
+3001716	3	9790	Phantom Pain First Clear (Mon. resets)	Clear Phantom Pain Cage for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30001	1	5003312	30001	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001717	3	9780	Phantom Pain First Clear (Mon. resets)	1st time clearing 2 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30002	2	5003313	30002	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001718	3	9770	Phantom Pain First Clear (Mon. resets)	1st time clearing 3 Phantom Pain Cage stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30003	3	5003314	30003	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001719	3	9760	Phantom Pain First Clear (Mon. resets)	1st time clearing 4 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30004	4	5003315	30004	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001720	3	9750	Phantom Pain First Clear (Mon. resets)	1st time clearing 5 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30005	5	5003316	30005	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001721	3	9740	Phantom Pain First Clear (Mon. resets)	1st time clearing 6 Phantom Pain stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30006	6	5003317	30006	Clear						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001722	3	9730	Phantom Pain Progress (Mon. resets)	Reach 200000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30011	200000	5003318	30011	Target						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001723	3	9720	Phantom Pain Progress (Mon. resets)	Reach 400000 Progress	Assets/Product/Texture/Image/IconTask/TaskIconChallenge09.png	30012	400000	5003319	30012	Target						1001	2026/3/23 5:00				2025/11/17 5:00		
+3001724	3	9710	War Zone First Clear (Mon. resets)	Clear War Zone for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30013	1	5003320	30013	Clear						1002	2026/3/23 5:00				2025/11/17 5:00		
+3001725	3	9700	War Zone First Clear (Mon. resets)	Clear 2 War Zone stages for the first time	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30014	2	5003321	30014	Clear						1002	2026/3/23 5:00				2025/11/17 5:00		
+3001726	3	9690	War Zone Points (Mon. resets)	Collect total 100000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30019	100000	5003322	30019	Target						1002	2026/3/23 5:00				2025/11/17 5:00		
+3001727	3	9680	War Zone Points (Mon. resets)	Collect total 200000 Personal Pts	Assets/Product/Texture/Image/IconTask/TaskIconChallenge08.png	30026	200000	5003323	30026	Target						1002	2026/3/23 5:00				2025/11/17 5:00		
+3001728	23	9610	Simulated Siege (Mon. resets)	1st time clearing 3 Simulated Siege stages	Assets/Product/Texture/Image/IconTask/TaskIconChallenge10.png	35010	3	5003324	15001	師団						1003					2025/11/17 5:00	1	
 95200	65	10000	1st Round Challenge I - Flat	Challenge Guild Expedition 5 times in total	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	95200	5	67487		Event													
 95201	65	9990	1st Round Challenge II - Flat	Challenge Guild Expedition 10 times in total	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	95201	10	67488		Event													
 95202	65	9980	1st Round Challenge III - Flat	Challenge Guild Expedition 15 times in total	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	95202	15	67489		Event													
@@ -13415,14 +13415,14 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 95606	65	8300	Expedition Ranking II	Enters the top 20% in the Command Bureau at the end of the event	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	95606	1	68299		Event													
 95607	65	8200	Expedition Ranking III	Enters the top 10% in the Command Bureau at the end of the event	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	95607	1	68300		Event													
 95608	65	8100	Expedition Ranking IV	Enters the top 5% in the Command Bureau at the end of the event	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	95608	1	68301		Event													
-140001	11	10000	Hyperlink Array I	Clear [Radiant Dragon] on any difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140001	1	67800		Event													
-140002	11	9900	Hyperlink Array II	Clear [Nocturne Stalker] on any difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140002	1	67801		Event													
-140003	11	9800	Hyperlink Array III	Reach Research Lv.9	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140003	9	67802		Event													
-140004	11	9700	Hyperlink Array IV	Deploy Crimson Weave (Form 2) once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140004	1	67803		Event													
-140005	11	9600	Hyperlink Array V	Deploy Startrail (any form) once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140005	1	67804		Event													
-140006	11	9500	Hyperlink Array VI	Deploy Empyrea (any form) once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140006	1	67805		Event													
-140007	11	9400	Hyperlink Array VII	Clear once using any character with Equipment Level 300 or above	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140007	1	67806		Event													
-140008	11	9300	Hyperlink Array VIII	Clear any stage on [Challenge] difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140008	1	67807		Event													
+140001	11	10000	Hyperlink Array（1）	Clear [Radiant Dragon] on any difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140001	1	67800		Event													
+140002	11	9900	Hyperlink Array（2）	Clear [Nocturne Stalker] on any difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140002	1	67801		Event													
+140003	11	9800	Hyperlink Array（3）	Reach Research Lv.9	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140003	9	67802		Event													
+140004	11	9700	Hyperlink Array（4）	Deploy Crimson Weave (Form 2) once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140004	1	67803		Event													
+140005	11	9600	Hyperlink Array（5）	Deploy Startrail (any form) once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140005	1	67804		Event													
+140006	11	9500	Hyperlink Array（6）	Deploy Empyrea (any form) once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140006	1	67805		Event													
+140007	11	9400	Hyperlink Array （7）	Clear once using any character with Equipment Level 300 or above	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140007	1	67806		Event													
+140008	11	9300	Hyperlink Array （8）	Clear any stage on [Challenge] difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140008	1	67807		Event													
 140009	11	10000	Frostland Pioneer I	Reach [Port] for the first time	Assets/Product/Texture/Image/UiBiancaTheatre/UiBiancaTheatreTaskTiao8.png	240423	1	64206															
 140010	11	9900	Frostland Pioneer II	Reach [Snowland] for the first time	Assets/Product/Texture/Image/UiBiancaTheatre/UiBiancaTheatreTaskTiao8.png	240424	1	64207															
 140011	11	9800	Frostland Pioneer III	Reach [Snowforest] for the first time	Assets/Product/Texture/Image/UiBiancaTheatre/UiBiancaTheatreTaskTiao8.png	240425	1	64208															
@@ -13872,3 +13872,233 @@ Id	Type	Priority	Title	Desc	Icon	Condition[1]	Result	RewardId	SkipId	Suffix	Grou
 140524	118	0		Order <Icon=IconIngredientP|35|35|0.5/>Private Audio Box x1		140524	1	0	0		0	0	0	0	0	0	2026/12/16 5:00	0	0			0	0
 140525	118	0		Craft <Icon=IconFoodQ|35|35|0.5/>Neon Night Finale x1		140525	1	0	0		0	0	0	0	0	0	2026/12/16 5:00	0	0			0	0
 140526	118	0		Challenge - Reach 1700K/h Zone Income		140526	1700000	0	0		0	0	0	0	0	0	2026/12/16 5:00	0	0			0	0
+80259	51	10000	Hyperlink Array	Clear any stage on [Nightmare] difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconLifu1.png	80259	1	800037	90047	Event	0	0	0	0	0	0		0	0			0	0
+80260	51	9900	Stellar Rush	Complete 9 single match predictions in total	Assets/Product/Texture/Image/IconTask/TaskIconLifu1.png	80260	9	800038	89100	Event	0	0	0	0	0	0		0	0			0	0
+80261	51	9800	Wrought in Crimson	Complete Shifting Faces Stage 1	Assets/Product/Texture/Image/IconTask/TaskIconLifu1.png	80261	1	800039	89105	Event	0	0	0	0	0	0		0	0			0	0
+11073001	4	19414	Ultimate - Margaret Challenge (1)	Ultimate Zone Progress reaches	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskBattle.png	11073001	48000	30480	3043	Battle	0	0	0	0	0	0		0	1			0	0
+11073002	4	19413	Ultimate - Margaret Challenge (2)	Ultimate Zone Progress reaches	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskBattle.png	11073002	128000	30481	3043	Battle	0	0	0	0	0	0		0	1			0	0
+11073003	4	19412	Ultimate - Margaret Challenge (3)	Ultimate Zone Progress reaches	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskBattle.png	11073003	240000	30482	3043	Battle	0	0	0	0	0	0		0	1			0	0
+11073004	4	19411	Ultimate - Margaret Challenge (4)	Ultimate Zone Progress reaches	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskBattle.png	11073004	480000	30483	3043	Battle	0	0	0	0	0	0		0	1			0	0
+11073005	4	19410	Ultimate - Margaret Challenge (5)	Ultimate Zone Progress reaches	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskBattle.png	11073005	580000	30484	3043	Battle	0	0	0	0	0	0		0	1			0	0
+4544	4	25131	Hymn of Wishes I	Upgrade Chaos to Lv.10	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4544	1	34300	3430	Train	0	0	0	0	0	0		0	3			0	0
+4545	4	25130	Hymn of Wishes II	Upgrade Chaos to Lv.20	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4545	1	34310	3431	Train	0	0	0	4544	0	0		0	3			0	0
+4546	4	25129	Hymn of Wishes III	Upgrade Chaos to Lv.30	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4546	1	34320	3432	Train	0	0	0	4545	0	0		0	3			0	0
+4547	4	25128	Hymn of Wishes IV	Upgrade Chaos to Lv.40	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4547	1	34330	3433	Train	0	0	0	4546	0	0		0	3			0	0
+4548	4	25127	Hymn of Wishes V	Upgrade Chaos to Lv.50	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4548	1	34340	3434	Train	0	0	0	4547	0	0		0	3			0	0
+4549	4	25126	Hymn of Wishes VI	Upgrade Chaos to Lv.60	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4549	1	34350	3435	Train	0	0	0	4548	0	0		0	3			0	0
+4550	4	25125	Hymn of Wishes VII	Upgrade Chaos to Lv.70	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4550	1	34360	3436	Train	0	0	0	4549	0	0		0	3			0	0
+4551	4	25124	Hymn of Wishes VIII	Upgrade Chaos to Lv.80	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	4551	1	34370	3437	Train	0	0	0	4550	0	0		0	3			0	0
+21058711	4	25627	The True Power of Chaos I	Evolve Chaos to SS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	21058711	1	37087	3300	Train	0	0	0	0	0	0		0	3			0	0
+21058712	4	25626	The True Power of Chaos II	Evolve Chaos to SSS-Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	21058712	1	37187	3300	Train	0	0	0	0	0	0		0	3			0	0
+21078701	4	25413	Chaos: Ultima Awaken	Awaken Chaos' Ultima Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	21078701	1	37287	19086	Train	0	0	0	0	0	0		0	3			0	0
+21088701	4	24915	Chaos: Infinitas Awaken	Awaken Chaos' Infinitas Rank	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	21088701	1	37500	19086	Train	0	0	0	0	0	0		0	3			0	0
+23014501	4	24727	Tyammat Deployed I	Upgrade Tyammat to Lv.10	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskPet46.png	23014501	1	374211	20110	Train	0	0	0	0	0	0		0	3			0	0
+23014502	4	24726	Tyammat Deployed II	Upgrade Tyammat to Lv.15	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskPet46.png	23014502	1	374212	20110	Train	0	0	0	23014501	0	0		0	3			0	0
+23014503	4	24725	Tyammat Deployed III	Upgrade Tyammat to Lv.25	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskPet46.png	23014503	1	374213	20110	Train	0	0	0	23014502	0	0		0	3			0	0
+23014504	4	24724	Tyammat Deployed IV	Upgrade Tyammat to Lv.30	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskPet46.png	23014504	1	374214	20110	Train	0	0	0	23014503	0	0		0	3			0	0
+23044501	4	24413	Leave That Tyammat to Me I	Evolve Tyammat to SS-Rank	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskPet46.png	23044501	1	37419	20110	Train	0	0	0	0	0	0		0	3			0	0
+23044502	4	24412	Leave That Tyammat to Me II	Evolve Tyammat to SSS-Rank	Assets/Product/Texture/Image/UIAchievemen/UIAchievementTaskPet46.png	23044502	1	37545	20110	Train	0	0	0	0	0	0		0	3			0	0
+31098701	4	19515	Chaos' Gift	Chaos' Affection reaches Lv.8	Assets/Product/Texture/Image/IconTask/TaskIconR3Chaos.png	31098701	1	37387	3653	Challenge	0	0	0	0	0	0		0	2			0	0
+99054	94	10000	Chaos Major Affection Story 1	Clear Story 3		99075	1	64880	0	Event	0	0	0	0	0	0		0	0			0	0
+99055	94	9900	Chaos Major Affection Story 2	Clear Story 6		99076	1	64881	0	Event	0	0	0	0	0	0		0	0			0	0
+100162	11	10000	Primal Genesis (1)	Complete Primal Genesis Stage 1		140555	1	69954	0	Event	0	0	0	0	0	0		0	0			0	0
+100163	11	9900	Primal Genesis (2)	Complete Primal Genesis Stage 4		140556	1	69955	0	Event	0	0	0	0	0	0		0	0			0	0
+100164	11	9800	Primal Genesis (3)	Complete Primal Genesis Stage 7		140557	1	69956	0	Event	0	0	0	0	0	0		0	0			0	0
+100165	11	9700	Shifting Faces (1)	Complete Shifting Faces Stage 1		140558	1	69957	0	Event	0	0	0	0	0	0		0	0			0	0
+100166	11	9600	Shifting Faces (2)	Complete Shifting Faces Stage 4		140559	1	69958	0	Event	0	0	0	0	0	0		0	0			0	0
+100167	11	9500	Shifting Faces (3)	Complete Shifting Faces Stage 7		140560	1	69959	0	Event	0	0	0	0	0	0		0	0			0	0
+100168	11	9400	Stellar Branches (1)	<size=28>Complete Stellar Branches Stage 1</size>		140561	1	69960	0	Event	0	0	0	0	0	0		0	0			0	0
+100169	11	9300	Stellar Branches (2)	<size=28>Complete Stellar Branches Stage 4</size>		140562	1	69961	0	Event	0	0	0	0	0	0		0	0			0	0
+100170	11	9200	Stellar Branches (3)	<size=28>Complete Stellar Branches Stage 7</size>		140563	1	69962	0	Event	0	0	0	0	0	0		0	0			0	0
+100171	11	9100	Spiral Echo (1)	Complete Spiral Echo Stage 1		140564	1	69963	0	Event	0	0	0	0	0	0		0	0			0	0
+100172	11	9000	Spiral Echo (2)	Complete Spiral Echo Stage 4		140565	1	69964	0	Event	0	0	0	0	0	0		0	0			0	0
+100173	11	8900	Spiral Echo (3)	Complete Spiral Echo Stage 7		140566	1	69965	0	Event	0	0	0	0	0	0		0	0			0	0
+131012	111	9989	Phylotree Dossier	Unlock Dossier - Chaos	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	131012	1	69081	20423	Phylotree	0	0	0	0	0	0		0	0			0	0
+91197	11	9000	Cost	Use a total of 240 Serum in material stages	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV212.png	91197	240	67001	20017	Event	0	0	0	0	0	0		0	0			0	0
+91198	11	8900	Cost	Use a total of 840 Serum in material stages	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV212.png	91198	840	67002	20017	Event	0	0	0	0	0	0		0	0			0	0
+91199	11	8800	Cost	Use a total of 1710 Serum in material stages	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV212.png	91199	1710	67003	20017	Event	0	0	0	0	0	0		0	0			0	0
+91200	11	8700	Cost	Use a total of 2820 Serum in material stages	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV212.png	91200	2820	67004	20017	Event	0	0	0	0	0	0		0	0			0	0
+91201	11	8600	Cost	Use a total of 4050 Serum in material stages	Assets/Product/Texture/Image/IconTask/TaskIconActiveMainLineV212.png	91201	4050	67005	20017	Event	0	0	0	0	0	0		0	0			0	0
+120778	11	10000	7.0预热关占位(1)	Log in to the game for the 1st time today	Assets/Product/Texture/Image/IconTask/TaskIconActiveYureguanV306.png	12139	1	70415	0	Event	0	0	0	0	0	0		0	0			0	0
+120779	11	9900	7.0预热关占位(2)	Use a total of 200 Serum today	Assets/Product/Texture/Image/IconTask/TaskIconActiveYureguanV306.png	12140	200	70416	2016	Event	0	0	0	0	0	0		0	0			0	0
+120780	11	9800	7.0预热关占位(3)	Total Activity has reached 100 points today	Assets/Product/Texture/Image/IconTask/TaskIconActiveYureguanV306.png	12141	100	70417	20038	Event	0	0	0	0	0	0		0	0			0	0
+120781	11	10000	Simulated Battlefield	Clear [Simulated Battlefield] once	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120781	1	15215	20017	Event	0	0	0	0	0	0		0	0			0	0
+120782	11	9900	Simulated Battlefield	Clear [Simulated Battlefield] 5 times	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120782	5	15215	20017	Event	0	0	0	0	0	0		0	0			0	0
+120783	11	9800	Hyperlink Array	Clear [Radiant Dragon] on any difficulty for the first time	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120783	1	15216	90047	Event	0	0	0	0	0	0		0	0			0	0
+120784	11	9700	Wrought in Crimson	Complete Primal Genesis Stage 1	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120784	1	15216	89105	Event	0	0	0	0	0	0	2027/1/27 5:00	0	0		2026/12/31 10:00	0	0
+120785	11	9600	Rapid Pursuit	Clear [Chaos] on Hard difficulty or higher once	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120785	1	15219	89093	Event	0	0	0	0	0	0		0	0			0	0
+120786	11	9500	Tactical Analysis Compilation	Clear [Frostbound Return]	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120786	1	15216	90010	Event	0	0	0	0	0	0	2027/1/27 5:00	0	0		2027/1/7 10:00	0	0
+120787	11	9400	Dream Ferrier's Wish I	Complete Character Challenge Stage [Flutter Against Time] Stage 1	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120787	1	15217	20235	Event	0	0	0	0	0	0		0	0			0	0
+120788	11	9300	Dream Ferrier's Wish II	Complete Character Challenge Stage [Flutter Against Time] Stage 2	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120788	1	15217	20235	Event	0	0	0	0	0	0		0	0			0	0
+120789	11	9200	Dream Ferrier's Wish III	Complete Character Challenge Stage [Flutter Against Time] Stage 3	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120789	1	15217	20235	Event	0	0	0	0	0	0		0	0			0	0
+120790	11	9100	Adaptation Fitting: Tyammat	Complete [Adaptation Fitting: Tyammat]	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120790	1	15218	7107	Event	0	0	0	0	0	0		0	0			0	0
+120791	11	9000	Odyssey of All Beings	Clear the trial stage of Coating: [Odyssey of All Beings]	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120791	1	15216	10035	Event	0	0	0	0	0	0		0	0			0	0
+120792	11	8900	Hardcore Service	Clear the trial stage of Coating: [Hardcore Service]	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120792	1	15216	10035	Event	0	0	0	0	0	0		0	0			0	0
+120793	11	8800	Leap Class	Complete [Celica's Class] The Merciful One - A-4	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120793	1	15215	20236	Event	0	0	0	0	0	0		0	0			0	0
+120794	11	8700	Nightshroud Coronet	Clear the trial stage of Coating: [Nightshroud Coronet]	Assets/Product/Texture/Atlas/UiActivityCenter/UiActivityVersionActive/UiActivityVersionActiveImg04.png	120794	1	15215	10035	Event	0	0	0	0	0	0		0	0			0	0
+41001	11	10000	Stellar Pick History	Make 3 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99960	3	70016	0	Event	0	0	0	0	0	41001		0	0			0	0
+41002	11	9900	Stellar Pick History	Make 6 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99961	6	70017	0	Event	0	0	0	0	0	41001		0	0			0	0
+41003	11	9800	Stellar Pick History	Make 9 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99962	9	70018	0	Event	0	0	0	0	0	41001		0	0			0	0
+41004	11	9700	Stellar Pick History	Make 12 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99963	12	70019	0	Event	0	0	0	0	0	41001		0	0			0	0
+41005	11	9600	Stellar Pick History	Make 15 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99964	15	70020	0	Event	0	0	0	0	0	41001		0	0			0	0
+41006	11	9500	Stellar Pick History	Make 18 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99965	18	70021	0	Event	0	0	0	0	0	41001		0	0			0	0
+41007	11	9400	Stellar Pick History	Make 21 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99966	21	70022	0	Event	0	0	0	0	0	41001		0	0			0	0
+41008	11	9300	Stellar Pick History	Make 24 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99967	24	70023	0	Event	0	0	0	0	0	41001		0	0			0	0
+41009	11	9200	Stellar Pick History	Make 27 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99968	27	70024	0	Event	0	0	0	0	0	41001		0	0			0	0
+41010	11	9100	Stellar Pick History	Make 30 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99969	30	70025	0	Event	0	0	0	0	0	41001		0	0			0	0
+41011	11	9000	Stellar Pick History	Make 33 single match predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99970	33	70026	0	Event	0	0	0	0	0	41001		0	0			0	0
+41012	11	8900	Stellar Pick History	Watch 1 match in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99971	1	70027	0	Event	0	0	0	0	0	41001		0	0			0	0
+41013	11	8800	Stellar Pick History	Watch 2 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99972	2	70028	0	Event	0	0	0	0	0	41001		0	0			0	0
+41014	11	8700	Stellar Pick History	Watch 3 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99973	3	70029	0	Event	0	0	0	0	0	41001		0	0			0	0
+41015	11	8600	Stellar Pick History	Watch 4 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99974	4	70030	0	Event	0	0	0	0	0	41001		0	0			0	0
+41016	11	8500	Stellar Pick History	Watch 5 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99975	5	70031	0	Event	0	0	0	0	0	41001		0	0			0	0
+41017	11	8400	Stellar Pick History	Watch 6 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99976	6	70032	0	Event	0	0	0	0	0	41001		0	0			0	0
+41018	11	8300	Stellar Pick History	Watch 7 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99977	7	70033	0	Event	0	0	0	0	0	41001		0	0			0	0
+41019	11	8200	Stellar Pick History	Watch 8 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99978	8	70034	0	Event	0	0	0	0	0	41001		0	0			0	0
+41020	11	8100	Stellar Pick History	Watch 9 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99979	9	70035	0	Event	0	0	0	0	0	41001		0	0			0	0
+41021	11	8000	Stellar Pick History	Watch 10 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99980	10	70036	0	Event	0	0	0	0	0	41001		0	0			0	0
+41022	11	7900	Stellar Pick History	Watch 11 different matches in total (including replays)	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99981	11	70037	0	Event	0	0	0	0	0	41001		0	0			0	0
+41023	11	7800	Stellar Pick History	Make 3 knockout round predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99982	3	70038	0	Event	0	0	0	0	0	41001		0	0			0	0
+41024	11	7700	Stellar Pick History	Make 6 knockout round predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99983	6	70039	0	Event	0	0	0	0	0	41001		0	0			0	0
+41025	11	7600	Stellar Pick History	Make 9 knockout round predictions in total	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	99984	9	70040	0	Event	0	0	0	0	0	41001		0	0			0	0
+41101	11	9500	Stellar Prediction	The racer you support places in the top 5 in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41006	1	70493	0	Event	0	0	0	0	0	41002		0	0			0	0
+41102	11	9400	Stellar Prediction	The racer you support places in the top 3 in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41007	1	70494	0	Event	0	0	0	0	0	41002		0	0			0	0
+41103	11	9300	Stellar Prediction	The racer you support places in the top 2 in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41008	1	70495	0	Event	0	0	0	0	0	41002		0	0			0	0
+41104	11	9200	Stellar Prediction	The racer you support places 1st in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41009	1	70496	0	Event	0	0	0	0	0	41002		0	0			0	0
+41105	11	9100	Stellar Prediction	The racer you support affects opponents 6 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41010	1	70497	0	Event	0	0	0	0	0	41002		0	0			0	0
+41106	11	9000	Stellar Prediction	The racer you support affects opponents 15 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41011	1	70498	0	Event	0	0	0	0	0	41002		0	0			0	0
+41107	11	8900	Stellar Prediction	The racer you support affects opponents 20 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41012	1	70499	0	Event	0	0	0	0	0	41002		0	0			0	0
+41108	11	8800	Stellar Prediction	The racer you support affects teammates 2 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41013	1	70500	0	Event	0	0	0	0	0	41002		0	0			0	0
+41109	11	8700	Stellar Prediction	The racer you support affects teammates 4 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41014	1	70501	0	Event	0	0	0	0	0	41002		0	0			0	0
+41110	11	8600	Stellar Prediction	The racer you support affects teammates 6 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41015	1	70502	0	Event	0	0	0	0	0	41002		0	0			0	0
+41111	11	8500	Stellar Prediction	The racer you support is affected by opponents 10 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41016	1	70503	0	Event	0	0	0	0	0	41002		0	0			0	0
+41112	11	8400	Stellar Prediction	The racer you support is affected by opponents 15 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41017	1	70504	0	Event	0	0	0	0	0	41002		0	0			0	0
+41113	11	8300	Stellar Prediction	The racer you support is affected by opponents 20 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41018	1	70505	0	Event	0	0	0	0	0	41002		0	0			0	0
+41114	11	8200	Stellar Prediction	The racer you support is affected by teammates 2 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41019	1	70506	0	Event	0	0	0	0	0	41002		0	0			0	0
+41115	11	8100	Stellar Prediction	The racer you support is affected by teammates 6 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41020	1	70507	0	Event	0	0	0	0	0	41002		0	0			0	0
+41116	11	8000	Stellar Prediction	The racer you support is affected by teammates 10 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41021	1	70508	0	Event	0	0	0	0	0	41002		0	0			0	0
+41117	11	7900	Stellar Prediction	The racer you support overtakes opponents 6 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41022	1	70509	0	Event	0	0	0	0	0	41002		0	0			0	0
+41118	11	7800	Stellar Prediction	The racer you support overtakes opponents 12 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41023	1	70510	0	Event	0	0	0	0	0	41002		0	0			0	0
+41119	11	7700	Stellar Prediction	The racer you support overtakes opponents 16 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41024	1	70511	0	Event	0	0	0	0	0	41002		0	0			0	0
+41120	11	7600	Stellar Prediction	The racer you support overtakes teammates 4 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41025	1	70512	0	Event	0	0	0	0	0	41002		0	0			0	0
+41121	11	7500	Stellar Prediction	The racer you support overtakes teammates 8 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41026	1	70513	0	Event	0	0	0	0	0	41002		0	0			0	0
+41122	11	7400	Stellar Prediction	The racer you support overtakes teammates 10 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41027	1	70514	0	Event	0	0	0	0	0	41002		0	0			0	0
+41123	11	7300	Stellar Prediction	The racer you support spends 5 seconds in the lead during a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41028	1	70515	0	Event	0	0	0	0	0	41002		0	0			0	0
+41124	11	7200	Stellar Prediction	The racer you support spends 10 seconds in the lead during a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41029	1	70516	0	Event	0	0	0	0	0	41002		0	0			0	0
+41125	11	7100	Stellar Prediction	The racer you support spends 20 seconds in the lead during a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41030	1	70517	0	Event	0	0	0	0	0	41002		0	0			0	0
+41126	11	7000	Stellar Prediction	The racer you support trails behind for 30 seconds in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41031	1	70518	0	Event	0	0	0	0	0	41002		0	0			0	0
+41127	11	6900	Stellar Prediction	The racer you support trails behind for 60 seconds in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41032	1	70519	0	Event	0	0	0	0	0	41002		0	0			0	0
+41128	11	6800	Stellar Prediction	The racer you support trails behind for 90 seconds in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41033	1	70520	0	Event	0	0	0	0	0	41002		0	0			0	0
+41129	11	6700	Stellar Prediction	The racer you support is in the lead during the starting phase in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41034	1	70521	0	Event	0	0	0	0	0	41002		0	0			0	0
+41130	11	6600	Stellar Prediction	The team you support casts skills 40 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41035	1	70522	0	Event	0	0	0	0	0	41002		0	0			0	0
+41131	11	6500	Stellar Prediction	The team you support casts skills 60 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41036	1	70523	0	Event	0	0	0	0	0	41002		0	0			0	0
+41132	11	6400	Stellar Prediction	The team you support casts skills 80 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41037	1	70524	0	Event	0	0	0	0	0	41002		0	0			0	0
+41133	11	6300	Stellar Prediction	The team you support uses items 65 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41038	1	70525	0	Event	0	0	0	0	0	41002		0	0			0	0
+41134	11	6200	Stellar Prediction	The team you support uses items 80 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41039	1	70526	0	Event	0	0	0	0	0	41002		0	0			0	0
+41135	11	6100	Stellar Prediction	The team you support uses items 100 times in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41040	1	70527	0	Event	0	0	0	0	0	41002		0	0			0	0
+41136	11	6000	Stellar Prediction	The team you support spends 30 seconds in the lead during a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41041	1	70528	0	Event	0	0	0	0	0	41002		0	0			0	0
+41137	11	5900	Stellar Prediction	The team you support spends 60 seconds in the lead during a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41042	1	70529	0	Event	0	0	0	0	0	41002		0	0			0	0
+41138	11	5800	Stellar Prediction	The team you support spends 90 seconds in the lead during a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41043	1	70530	0	Event	0	0	0	0	0	41002		0	0			0	0
+41139	11	5700	Stellar Prediction	At least 3 team members finish in consecutive ranks when a single race ends	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41044	1	70531	0	Event	0	0	0	0	0	41002		0	0			0	0
+41140	11	5600	Stellar Prediction	Every racer on the team you support places ahead of the opposing team in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41045	1	70532	0	Event	0	0	0	0	0	41002		0	0			0	0
+41141	11	5500	Stellar Prediction	Team members finish 1st and last in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41046	1	70533	0	Event	0	0	0	0	0	41002		0	0			0	0
+41142	11	5400	Stellar Prediction	A team member places 4th in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41047	1	70534	0	Event	0	0	0	0	0	41002		0	0			0	0
+41143	11	5300	Stellar Prediction	A team member places 3rd in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41048	1	70535	0	Event	0	0	0	0	0	41002		0	0			0	0
+41144	11	5200	Stellar Prediction	A team member places 2nd in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41049	1	70536	0	Event	0	0	0	0	0	41002		0	0			0	0
+41145	11	5100	Stellar Prediction	A team member places 1st in a single race	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	41050	1	70537	0	Event	0	0	0	0	0	41002		0	0			0	0
+140527	11	10000	Wanted: Chaos	Use a designated character to clear Hard difficulty or above once		140527	1	69976	0	Event	0	0	0	0	0	47007		0	0			0	0
+140528	11	9900	Wanted: Chaos	Break the boss's shield once on Hard difficulty or above		140528	1	69977	0	Event	0	0	0	0	0	47007		0	0			0	0
+140529	11	9800	Wanted: Chaos	Use a designated character to clear Nightmare difficulty or above once		140529	1	69978	0	Event	0	0	0	0	0	47007		0	0			0	0
+140530	11	9700	Wanted: Chaos	Get hit no more than 7 times on Nightmare difficulty or above		140530	1	69979	0	Event	0	0	0	0	0	47007		0	0			0	0
+140531	11	9600	Wanted: Chaos	Use a designated character to clear Inferno difficulty or above once		140531	1	69980	0	Event	0	0	0	0	0	47007		0	0			0	0
+140532	11	9500	Wanted: Chaos	Successfully parry twice on Inferno difficulty or above		140532	1	69981	0	Event	0	0	0	0	0	47007		0	0			0	0
+140533	11	9400	Wanted: Chaos	Clear Chaos on Oblivion difficulty		140533	1	69982	0	Event	0	0	0	0	0	47007		0	0			0	0
+140534	11	9300	Wanted: Trailblazer	Use a designated character to clear Hard difficulty or above once		140534	1	69983	0	Event	0	0	0	0	0	47007		0	0			0	0
+140535	11	9200	Wanted: Trailblazer	Successfully parry twice on Hard difficulty or above		140535	1	69984	0	Event	0	0	0	0	0	47007		0	0			0	0
+140536	11	9100	Wanted: Trailblazer	Use a designated character to clear Nightmare difficulty or above once		140536	1	69985	0	Event	0	0	0	0	0	47007		0	0			0	0
+140537	11	9000	Wanted: Trailblazer	Get hit no more than 7 times on Nightmare difficulty or above		140537	1	69986	0	Event	0	0	0	0	0	47007		0	0			0	0
+140538	11	8900	Wanted: Trailblazer	Use a designated character to clear Inferno difficulty or above once		140538	1	69987	0	Event	0	0	0	0	0	47007		0	0			0	0
+140539	11	8800	Wanted: Trailblazer	Successfully parry twice on Inferno difficulty or above		140539	1	69988	0	Event	0	0	0	0	0	47007		0	0			0	0
+140540	11	8700	Wanted: Trailblazer	Clear Trailblazer on Oblivion difficulty		140540	1	69989	0	Event	0	0	0	0	0	47007		0	0			0	0
+140541	11	8600	Wanted: Mannan M-1A	Use a designated character to clear Hard difficulty or above once		140541	1	69990	0	Event	0	0	0	0	0	47007		0	0			0	0
+140542	11	8500	Wanted: Mannan M-1A	Get hit by [Grip Lock: Impalement] no more than once on Hard difficulty or above		140542	1	69991	0	Event	0	0	0	0	0	47007		0	0			0	0
+140543	11	8400	Wanted: Mannan M-1A	Use a designated character to clear Nightmare difficulty or above once		140543	1	69992	0	Event	0	0	0	0	0	47007		0	0			0	0
+140544	11	8300	Wanted: Mannan M-1A	Get hit no more than 7 times on Nightmare difficulty or above		140544	1	69993	0	Event	0	0	0	0	0	47007		0	0			0	0
+140545	11	8200	Wanted: Mannan M-1A	Use a designated character to clear Inferno difficulty or above once		140545	1	69994	0	Event	0	0	0	0	0	47007		0	0			0	0
+140546	11	8100	Wanted: Mannan M-1A	Successfully parry twice on Inferno difficulty or above		140546	1	69995	0	Event	0	0	0	0	0	47007		0	0			0	0
+140547	11	8000	Wanted: Mannan M-1A	Clear Mannan M-1A on Oblivion difficulty		140547	1	69996	0	Event	0	0	0	0	0	47007		0	0			0	0
+140548	11	7900	Wanted: Tavis	Use a designated character to clear Hard difficulty or above once		140548	1	69997	0	Event	0	0	0	0	0	47007		0	0			0	0
+140549	11	7800	Wanted: Tavis	Get hit no more than 7 times on Hard difficulty or above		140549	1	69998	0	Event	0	0	0	0	0	47007		0	0			0	0
+140550	11	7700	Wanted: Tavis	Use a designated character to clear Nightmare difficulty or above once		140550	1	69999	0	Event	0	0	0	0	0	47007		0	0			0	0
+140551	11	7600	Wanted: Tavis	Get hit no more than 10 times on Nightmare difficulty or above		140551	1	70000	0	Event	0	0	0	0	0	47007		0	0			0	0
+140552	11	7500	Wanted: Tavis	Use a designated character to clear Inferno difficulty or above once		140552	1	70001	0	Event	0	0	0	0	0	47007		0	0			0	0
+140553	11	7400	Wanted: Tavis	Successfully parry twice on Inferno difficulty or above		140553	1	70002	0	Event	0	0	0	0	0	47007		0	0			0	0
+140554	11	7300	Wanted: Tavis	Clear Tavis Spelmin on Oblivion difficulty		140554	1	70003	0	Event	0	0	0	0	0	47007		0	0			0	0
+140567	80	10801	Easy Achievement 1-1	1-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140567	1	61138	0		0	0	0	0	0	1004		0	0			0	0
+140568	80	10802	Easy Achievement 1-2	2-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140568	1	61139	0		0	0	0	0	0	1004		0	0			0	0
+140569	80	10803	Easy Achievement 1-3	3-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140569	1	61140	0		0	0	0	0	0	1004		0	0			0	0
+140570	80	10804	Easy Achievement 1-4	4-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140570	1	61141	0		0	0	0	0	0	1004		0	0			0	0
+140571	80	10805	Easy Achievement 1-5	5-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140571	1	61142	0		0	0	0	0	0	1004		0	0			0	0
+140572	80	10806	Easy Achievement 1-6	6-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140572	1	61143	0		0	0	0	0	0	1004		0	0			0	0
+140573	80	10807	Easy Achievement 1-7	7-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140573	1	61144	0		0	0	0	0	0	1004		0	0			0	0
+140574	80	10808	Easy Achievement 1-8	8-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140574	1	61145	0		0	0	0	0	0	1004		0	0			0	0
+140575	80	10809	Easy Achievement 1-9	9-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140575	1	61146	0		0	0	0	0	0	1004		0	0			0	0
+140576	80	10810	Easy Achievement 1-10	10-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140576	1	61147	0		0	0	0	0	0	1004		0	0			0	0
+140577	80	10811	Easy Achievement 1-11	11-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140577	1	61148	0		0	0	0	0	0	1004		0	0			0	0
+140578	80	10812	Easy Achievement 1-12	12-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140578	1	61149	0		0	0	0	0	0	1004		0	0			0	0
+140579	80	10813	Easy Achievement 1-13	13-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140579	1	61150	0		0	0	0	0	0	1004		0	0			0	0
+140580	80	10814	Easy Achievement 1-14	14-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140580	1	61151	0		0	0	0	0	0	1004		0	0			0	0
+140581	80	10814	Easy Achievement 1-15	15-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140581	1	69277	0		0	0	0	0	0	1004		0	0			0	0
+140582	80	10901	Hard Achievement 1-1	1-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140582	1	61152	0		0	0	0	0	0	1004		0	0			0	0
+140583	80	10902	Hard Achievement 1-2	2-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140583	1	61153	0		0	0	0	0	0	1004		0	0			0	0
+140584	80	10903	Hard Achievement 1-3	3-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140584	1	61154	0		0	0	0	0	0	1004		0	0			0	0
+140585	80	10904	Hard Achievement 1-4	4-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140585	1	61155	0		0	0	0	0	0	1004		0	0			0	0
+140586	80	10905	Hard Achievement 1-5	5-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140586	1	61156	0		0	0	0	0	0	1004		0	0			0	0
+140587	80	10906	Hard Achievement 1-6	6-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140587	1	61157	0		0	0	0	0	0	1004		0	0			0	0
+140588	80	10907	Hard Achievement 1-7	7-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140588	1	61158	0		0	0	0	0	0	1004		0	0			0	0
+140589	80	10908	Hard Achievement 1-8	8-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140589	1	61159	0		0	0	0	0	0	1004		0	0			0	0
+140590	80	10909	Hard Achievement 1-9	9-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140590	1	61160	0		0	0	0	0	0	1004		0	0			0	0
+140591	80	10910	Hard Achievement 1-10	10-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140591	1	61161	0		0	0	0	0	0	1004		0	0			0	0
+140592	80	10911	Hard Achievement 1-11	11-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140592	1	61162	0		0	0	0	0	0	1004		0	0			0	0
+140593	80	10912	Hard Achievement 1-12	12-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140593	1	61163	0		0	0	0	0	0	1004		0	0			0	0
+140594	80	10913	Hard Achievement 1-13	13-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140594	1	61164	0		0	0	0	0	0	1004		0	0			0	0
+140595	80	10914	Hard Achievement 1-14	14-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140595	1	61165	0		0	0	0	0	0	1004		0	0			0	0
+140596	80	10914	Hard Achievement 1-15	15-Win Streak	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140596	1	69280	0		0	0	0	0	0	1004		0	0			0	0
+140597	84	10000	Spend 6 Rainbow Cards during the event	Spend 6 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	140597	6	70008	0	Event	0	0	0	0	0	0		0	0			0	0
+140598	84	9900	Spend 30 Rainbow Cards during the event	Spend 30 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	140598	30	70009	0	Event	0	0	0	0	0	0		0	0			0	0
+140599	84	9800	Spend 128 Rainbow Cards during the event	Spend 128 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	140599	128	70010	0	Event	0	0	0	0	0	0		0	0			0	0
+140600	84	9700	Spend 328 Rainbow Cards during the event	Spend 328 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	140600	328	70011	0	Event	0	0	0	0	0	0		0	0			0	0
+140601	84	9600	Spend 648 Rainbow Cards during the event	Spend 648 Rainbow Cards during the event	Assets/Product/Texture/Image/UiKotodama/UiKotodamaTiao.png	140601	648	70012	0	Event	0	0	0	0	0	0		0	0			0	0
+140602	11	10000	Hyperlink Array（1）	Complete [Radiant Dragon] on Normal difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140602	1	70055	0	Event	0	0	0	0	0	0		0	0			0	0
+140603	11	9900	Hyperlink Array（2）	Complete [Radiant Dragon] on Hard difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140603	1	70056	0	Event	0	0	0	0	0	0		0	0			0	0
+140604	11	9800	Hyperlink Array（3）	Complete [Radiant Dragon] on Nightmare difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140604	1	70057	0	Event	0	0	0	0	0	0		0	0			0	0
+140605	11	9700	Hyperlink Array（4）	Complete [Chiko] on Normal difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140605	1	70058	0	Event	0	0	0	0	0	0		0	0			0	0
+140606	11	9600	Hyperlink Array（5）	Complete [Chiko] on Hard difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140606	1	70059	0	Event	0	0	0	0	0	0		0	0			0	0
+140607	11	9500	Hyperlink Array（6）	Complete [Ballard] on Hard difficulty for the first time	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140607	1	70060	0	Event	0	0	0	0	0	0		0	0			0	0
+140608	11	9400	Hyperlink Array（7）	Attempt Deepcode Battle 2 times with any character	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140608	2	70061	0	Event	0	0	0	0	0	0		0	0			0	0
+140609	11	9300	Hyperlink Array （8）	Attempt Deepcode Battle 4 times with any character	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140609	4	70062	0	Event	0	0	0	0	0	0		0	0			0	0
+140610	11	9200	Hyperlink Array (9)	Attempt Deepcode Battle 6 times with any character	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140610	6	70063	0	Event	0	0	0	0	0	0		0	0			0	0
+140611	11	9100	Hyperlink Array (10)	Attempt Deepcode Battle 8 times with any character	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140611	8	70064	0	Event	0	0	0	0	0	0		0	0			0	0
+140612	11	9000	Hyperlink Array (11)	Achieve an all-time high of Grade 2 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140612	1	70065	0	Event	0	0	0	0	0	0		0	0			0	0
+140613	11	8900	Hyperlink Array (12)	Achieve an all-time high of Grade 3 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140613	1	70066	0	Event	0	0	0	0	0	0		0	0			0	0
+140614	11	8800	Hyperlink Array (13)	Achieve an all-time high of Grade 4 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140614	1	70067	0	Event	0	0	0	0	0	0		0	0			0	0
+140615	11	8700	Hyperlink Array (14)	Complete any objective outside Deepcode Battle once with Nanami: Startrail	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140615	1	70068	0	Event	0	0	0	0	0	0		0	0			0	0
+140616	11	8600	Hyperlink Array (15)	Complete any objective outside Deepcode Battle once with Liv: Empyrea	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140616	1	70069	0	Event	0	0	0	0	0	0		0	0			0	0
+140617	11	8500	Hyperlink Array (16)	Complete any objective outside Deepcode Battle once with Lucia: Crimson Weave	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140617	1	70070	0	Event	0	0	0	0	0	0		0	0			0	0
+140618	11	8400	Hyperlink Array (17)	Complete any objective outside Deepcode Battle once with Bianca: Crepuscule	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140618	1	70071	0	Event	0	0	0	0	0	0		0	0			0	0
+140619	11	8300	Hyperlink Array (18)	Complete any objective outside Deepcode Battle once with Liv: Limpidity	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140619	1	70072	0	Event	0	0	0	0	0	0		0	0			0	0
+140620	11	8200	Hyperlink Array (19)	Reach a Rating of 2000 with any character in battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140620	1	70073	0	Event	0	0	0	0	0	0		0	0			0	0
+140621	11	8100	Hyperlink Array (20)	Reach a Rating of 3000 with any character in battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140621	1	70074	0	Event	0	0	0	0	0	0		0	0			0	0
+140622	11	8000	Hyperlink Array (21)	Reach a Rating of 4000 with any character in battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140622	1	70075	0	Event	0	0	0	0	0	0		0	0			0	0
+140623	1	10000	Let There Be Tomorrow I	Clear Main Story 45-1	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140623	1	70439	0	Story	1045	0	0	0	0	0		0	0			0	0
+140624	1	9900	Let There Be Tomorrow II	Clear Main Story 45-4	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140624	1	70440	0	Story	1045	0	0	0	0	0		0	0			0	0
+140625	1	9800	Let There Be Tomorrow III	Clear Main Story 45-13	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140625	1	70441	0	Story	1045	0	0	0	0	0		0	0			0	0
+140626	1	9700	Let There Be Tomorrow IV	Clear Main Story 45-18	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140626	1	70442	0	Story	1045	0	0	0	0	0		0	0			0	0
+140627	1	9600	Let There Be Tomorrow V	Clear Main Story 45-27	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140627	1	70443	0	Story	1045	0	0	0	0	0		0	0			0	0
+140628	1	9500	Let There Be Tomorrow VI	Clear Main Story 45-28	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140628	1	70444	0	Story	1045	0	0	0	0	0		0	0			0	0
+140629	1	9400	Let There Be Tomorrow VII	Complete all Chapter missions	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140629	6	70445	0	Story	1045	0	0	0	0	0		0	0			0	0
+140645	11	7900	Hyperlink Array (22)	Clear [Radiant Dragon] on Nightmare difficulty once	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140645	1	70538	0	Event	0	0	0	0	0	0		0	0			0	0
+140646	11	7800	Hyperlink Array (23)	Achieve an all-time high of Grade 2 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140646	1	70539	0	Event	0	0	0	0	0	0		0	0			0	0
+140647	11	7700	Hyperlink Array (24)	Achieve an all-time high of Grade 3 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140647	1	70540	0	Event	0	0	0	0	0	0		0	0			0	0
+140648	11	7600	Hyperlink Array (25)	Achieve an all-time high of Grade 4 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140648	1	70541	0	Event	0	0	0	0	0	0		0	0			0	0
+140649	11	7500	Hyperlink Array (26)	Achieve an all-time high of Grade 5 in Deepcode Battle	Assets/Product/Texture/Image/IconTask/TaskIconCommon.png	140649	1	70542	0	Event	0	0	0	0	0	0		0	0			0	0

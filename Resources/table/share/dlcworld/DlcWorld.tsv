@@ -32,3 +32,4 @@ WorldId	WorldType	Name	BgmId	LoadingType	FinishRewardShow	FinishDropId	TeamPlaye
 107	3	Sleepless Marketplace	37	10101	0	0	3	9	21	0	15	0	0	1	300
 900	5	空花战斗测试	37	10101	591003	173004	3	3	13	1	15	5000	115	1	300
 902	6	Hyperlink Array	37	10101	591003	173004	3	3	13	1	50	5000	115	1	300
+500	4	7.0主线关	37	10101	591003	173004	3	3	13	1	15	5000	115	1	300

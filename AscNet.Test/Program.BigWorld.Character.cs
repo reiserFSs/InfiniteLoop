@@ -227,16 +227,26 @@ namespace AscNet.Test
                 AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcSyncTeamData"), "non-current team change pushes nothing");
                 // Switching the current team index syncs the other team.
                 var third = Sync(nameof(BigWorldTeamIndexChangeRequest), new BigWorldTeamIndexChangeRequest { CurrentTeamId = 2 });
-                AssertEqual(("2011001,1021006", $"XNpc:15:{lastSequence + 3}:33:XNpcFightInfoRecorderComponent:hide2", 0L), (third.Chars, third.Replicated, BwInt(third.Args[1])), "index change syncs team 2, replicating only the (controlled, backstage) commandant");
+                AssertEqual(("2011001,1021006", $"XNpc:15:{lastSequence + 3}:36:XNpcFightInfoRecorderComponent:hide2", 0L), (third.Chars, third.Replicated, BwInt(third.Args[1])), "index change syncs team 2, replicating only the (controlled, backstage) commandant");
                 client.Call<object?>(nameof(BigWorldTeamIndexChangeRequest), new BigWorldTeamIndexChangeRequest { CurrentTeamId = 2 });
                 AssertEqual(false, client.HasPush("XRpcCommon"), "re-selecting the current team pushes nothing");
 
-                // Member switch: RpcSwitchPlayerNpcRequest [LevelId, CharacterId, NpcId, IsTrial] -> RpcSwitchPlayerNpc [LevelId, Pos].
-                byte[] switchArgs = MessagePack.MessagePackSerializer.Serialize(new object[] { 4001, 1021006, 1060, false });
-                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcSwitchPlayerNpcRequest", switchArgs, (byte)15, (byte)1, 4001 }).Code, "switch member");
+                // Member switch: 7.0 RpcSwitchPlayerNpcRequest [LevelId, CharacterId, NpcId, IsTrial, Vector3 Position (3 bare inline floats),
+                // CamBlendTime, KeyId, OutState] -> RpcSwitchPlayerNpc [LevelId, Pos, Position, CamBlendTime, KeyId, OutState].
+                byte[] switchArgs = BigWorldModule.Pack((ref MessagePack.MessagePackWriter w) =>
+                {
+                    w.WriteArrayHeader(8);
+                    w.Write(4001); w.Write(1021006); w.Write(1060); w.Write(false);
+                    w.Write(12.5f); w.Write(1.0f); w.Write(-3.5f);
+                    w.Write(0.25f); w.Write(4); w.Write(2);
+                });
+                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcSwitchPlayerNpcRequest", switchArgs, (byte)1, 4001, (byte)15 }).Code, "switch member");
                 AssertEqual(1, ws.CurNpcPos, "switch persisted CurNpcPos");
                 object?[] switched = client.XRpcPushes("XRpcCommon").Single(e => (string)e[0]! == "RpcSwitchPlayerNpc");
-                AssertEqual((4001L, 1L), (BwInt(MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])switched[1]!)[0]), BwInt(MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])switched[1]!)[1])), "switch push [LevelId, Pos]");
+                MessagePack.MessagePackReader swReader = new((byte[])switched[1]!);
+                AssertEqual((6, 4001, 1, 12.5f, 1.0f, -3.5f, 0.25f, 4, 2, true),
+                    (swReader.ReadArrayHeader(), swReader.ReadInt32(), swReader.ReadInt32(), swReader.ReadSingle(), swReader.ReadSingle(), swReader.ReadSingle(), swReader.ReadSingle(), swReader.ReadInt32(), swReader.ReadInt32(), swReader.End),
+                    "7.0 switch push forwards [LevelId, Pos, inline Vector3 Position, CamBlendTime, KeyId, OutState]");
                 // The controlled member survives the next team change at its new pos.
                 var fourth = Sync(nameof(BigWorldTeamChangeRequest), new BigWorldTeamChangeRequest { ChangeTeam = Team(2, (0, 1021007), (1, 2011001), (2, 1021006)) });
                 AssertEqual(("1021007,2011001,1021006", 2L), (fourth.Chars, BwInt(fourth.Args[1])), "controlled 1021006 keeps control at pos 2");
@@ -246,7 +256,7 @@ namespace AscNet.Test
                 // NeedFightLogicType 1 (commandant 3004) keeps the full layout, an ordinary member (3033) the 16-component one.
                 static string Backstage(Player p, int npcId) => Layout(BigWorldModule.BuildNpcComponents(p, new Theatre5WorldNpcData { Id = npcId }, 0, isBackstage: true));
                 static string Layout(byte[] comps) { object?[] list = MessagePack.MessagePackSerializer.Deserialize<object?[]>(comps); return $"{list.Length}:{((object?[])list[^1]!)[1]}"; }
-                AssertEqual(("33:XNpcFightInfoRecorderComponent", "16:XNpcAudioComponent"), (Backstage(worldPlayer, 3004), Backstage(worldPlayer, 3033)), "backstage layout: commandant full, member 16 components");
+                AssertEqual(("36:XNpcFightInfoRecorderComponent", "16:XNpcAudioComponent"), (Backstage(worldPlayer, 3004), Backstage(worldPlayer, 3033)), "backstage layout: commandant full (36), member 16 components");
                 // XNpcModelComponent snapshot = hidden-joint counts derived from Npc.BornMagic (AddBuff -> Buff -> HideJoint), not a
                 // constant. Retail 979/1276: 1021006 {Engine01,Engine02}, 1021007 {SGHide}, commandant 2011001 [nil].
                 var characterNpcs = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.character.BigWorldCharacterTable>().ToDictionary(r => r.Id, r => r.NpcId);

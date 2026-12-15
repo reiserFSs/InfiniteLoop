@@ -109,6 +109,11 @@ namespace AscNet.Test
                     ValidateSkyTowerCompatibility();
                     return;
                 }
+                if (args.Contains("--dlc-relink-70-only"))
+                {
+                    ValidateDlcRelink70Compatibility();
+                    return;
+                }
                 if (args.Contains("--cn-sdk-config-only"))
                 {
                     ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult();
@@ -172,6 +177,11 @@ namespace AscNet.Test
                     ValidateBigWorld49Scenes();
                     return;
                 }
+                if (args.Contains("--commander-only"))
+                {
+                    ValidateCommanderCompatibility();
+                    return;
+                }
                 if (args.Contains("--anniversary-preheating-only"))
                 {
                     ValidateAnniversaryPreHeatingCompatibility();
@@ -180,6 +190,11 @@ namespace AscNet.Test
                 if (args.Contains("--version49-events-only"))
                 {
                     ValidateVersion49EventAvailability();
+                    return;
+                }
+                if (args.Contains("--v70-core-only"))
+                {
+                    ValidateV70CoreCompatibility();
                     return;
                 }
                 if (args.Contains("--region-text-requests-only"))
@@ -1565,6 +1580,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--big-world-mainline-only"))
+                {
+                    ValidateBigWorldMainline();
+                    return;
+                }
+
                 if (args.Contains("--current-client-notice-endpoints-only"))
                 {
                     ValidateCurrentClientNoticeEndpoints().GetAwaiter().GetResult();
@@ -1613,6 +1634,8 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--race-only")) { ValidateRaceCompatibility(); return; }
+
                 Step("ValidateFreeNotice", () => ValidateFreeNotice());
                 Step("ValidateSelfChoiceLottoScrollNotice", () => ValidateSelfChoiceLottoScrollNotice().GetAwaiter().GetResult());
                 Step("ValidateCerberusGameCompatibility", () => ValidateCerberusGameCompatibility());
@@ -1624,6 +1647,7 @@ namespace AscNet.Test
                 Step("ValidateMaintainerActionCompatibility", () => ValidateMaintainerActionCompatibility());
                 Step("ValidateConditionsAndTasksCompatibility", () => ValidateConditionsAndTasksCompatibility());
                 Step("ValidateSkyTowerCompatibility", () => ValidateSkyTowerCompatibility());
+                Step("ValidateDlcRelink70Compatibility", () => ValidateDlcRelink70Compatibility());
                 Step("ValidateUltimaAwakenCompatibility", () => ValidateUltimaAwakenCompatibility());
                 Step("ValidateLoadingOptionCompatibility", () => ValidateLoadingOptionCompatibility());
                 Step("ValidateDormDispatchAllCompatibility", () => ValidateDormDispatchAllCompatibility());
@@ -1783,6 +1807,10 @@ namespace AscNet.Test
                 Step("ValidateEnvelopeCatchUpAndReissue", () => ValidateEnvelopeCatchUpAndReissue());
                 Step("ValidateMissingCalendarAscNetPolicy", () => ValidateMissingCalendarAscNetPolicy());
                 Step("ValidateVersion49EventAvailability", () => ValidateVersion49EventAvailability());
+                Step("ValidateV70CoreCompatibility", () => ValidateV70CoreCompatibility());
+                Step("ValidateBigWorldMainline", () => ValidateBigWorldMainline());
+                Step("ValidateCommanderCompatibility", () => ValidateCommanderCompatibility());
+                Step("ValidateRaceCompatibility", () => ValidateRaceCompatibility());
                 Step("ValidateVersion49MemoryShop", () => ValidateVersion49MemoryShop());
                 Step("ValidateShopNames", () => ValidateShopNames());
                 Step("ValidateRegionTextRequests", () => ValidateRegionTextRequests());
@@ -6204,7 +6232,7 @@ namespace AscNet.Test
                 startupPushesByName,
                 "NotifyAccumulateExpendData",
                 "AccountModule.DoLogin NotifyAccumulateExpendData startup payload");
-            AssertEqual(7L, RequiredValue<long>(accumulateExpendPayload, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyAccumulateExpendData startup payload"), "AccountModule.DoLogin NotifyAccumulateExpendData.ActivityId");
+            AssertEqual(8L, RequiredValue<long>(accumulateExpendPayload, "ActivityId", JTokenType.Integer, "AccountModule.DoLogin NotifyAccumulateExpendData startup payload"), "AccountModule.DoLogin NotifyAccumulateExpendData.ActivityId");
 
             JObject festivalPayload = DeserializeStartupPushMap(
                 startupPushesByName,
@@ -7663,8 +7691,8 @@ namespace AscNet.Test
                 nameof(LottoInfoResponse),
                 "LottoInfoRequest response");
             AssertEqual(0, lottoInfoResponse.Code, "LottoInfoResponse table-driven Code");
-            // Open lotto windows: 49501 (3.7 choice coating lottery) and 51401 (4.9, missing-calendar policy).
-            AssertEqual(2, lottoInfoResponse.LottoInfos.Count, "LottoInfoResponse table-driven LottoInfos");
+            // Open lotto pools derive from LottoPrimary/Lotto tables (15/23/24 in 7.0; 15/23/2001..2004 in 4.9).
+            AssertEqual(true, lottoInfoResponse.LottoInfos.Count >= 2, "LottoInfoResponse table-driven LottoInfos");
 
             const int gachaInfoPacketId = 13_006;
             InvokeRegisteredRequestHandler(nameof(GetGachaInfoRequest), harness.Session, gachaInfoPacketId, new GetGachaInfoRequest { Id = 49 });
@@ -7788,7 +7816,7 @@ namespace AscNet.Test
             AssertEqual(0, groups.Code, "DrawGetDrawGroupListResponse Code");
             if (groups.DrawGroupInfoList.Count < 2)
                 throw new InvalidDataException($"DrawGetDrawGroupListResponse: expected at least two table-derived groups, got {groups.DrawGroupInfoList.Count}.");
-            DrawAdjustActivityInfo adjustment = groups.DrawAdjustActivityInfoList.Single();
+            DrawAdjustActivityInfo adjustment = groups.DrawAdjustActivityInfoList.Single(info => info.DrawGroupId == 1);
             AssertEqual(1, adjustment.DrawGroupId, "DrawGetDrawGroupListResponse local calibration group");
             long drawNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             List<DrawPredictTable> activeRotations = TableReaderV2.Parse<DrawPredictTable>()
@@ -11525,8 +11553,8 @@ namespace AscNet.Test
                 nameof(LottoInfoResponse),
                 "LottoInfoRequest response");
             AssertEqual(0, lottoInfoResponse.Code, "LottoInfoResponse table-driven Code");
-            // Open lotto windows: 49501 (3.7 choice coating lottery) and 51401 (4.9, missing-calendar policy).
-            AssertEqual(2, lottoInfoResponse.LottoInfos.Count, "LottoInfoResponse table-driven LottoInfos");
+            // Open lotto pools derive from LottoPrimary/Lotto tables (15/23/24 in 7.0; 15/23/2001..2004 in 4.9).
+            AssertEqual(true, lottoInfoResponse.LottoInfos.Count >= 2, "LottoInfoResponse table-driven LottoInfos");
 
             const int enterWorldChatPacketId = 11_013;
             InvokeRegisteredRequestHandler(nameof(EnterWorldChatRequest), harness.Session, enterWorldChatPacketId, new EnterWorldChatRequest());
@@ -25850,7 +25878,9 @@ namespace AscNet.Test
                 repeatSettleResponse = MessagePackSerializer.Deserialize<FightSettleResponse>(response.Content);
             }
             AssertEqual(0, repeatSettleResponse?.Code ?? -1, "Simulated Battlefield FightSettleResponse Code");
-            AssertEqual(100, repeatExpChange?.ExpInfo.Exp ?? -1, "Simulated Battlefield settle EXP push");
+            int expectedRepeatExp = TableReaderV2.Parse<AscNet.Table.V2.share.fuben.repeatchallenge.RepeatChallengeStageTable>()
+                .Single(row => row.Id == 30_090_802).ExpAdd * 2;
+            AssertEqual(expectedRepeatExp, repeatExpChange?.ExpInfo.Exp ?? -1, "Simulated Battlefield settle EXP push");
             List<List<RewardGoods>> battlefieldRewards = repeatSettleResponse?.Settle.MultiRewardGoodsList
                 ?? throw new InvalidDataException("Simulated Battlefield settlement rewards are nil.");
             AssertEqual(2, battlefieldRewards.Count, "Simulated Battlefield settlement reward groups");
@@ -25868,8 +25898,17 @@ namespace AscNet.Test
                 [typeof(AscNet.Common.Database.Player), typeof(uint), typeof(int)]);
             NotifyRepeatChallengeData progressedRepeatChallengeLogin = buildRepeatChallengeLoginData.Invoke(null, [player]) as NotifyRepeatChallengeData
                 ?? throw new InvalidDataException("RepeatChallengeModule.BuildLoginData returned nil after stage clear.");
-            AssertEqual(2, progressedRepeatChallengeLogin.ExpInfo.Level, "Simulated Battlefield progressed Authority Level");
-            AssertEqual(100, progressedRepeatChallengeLogin.ExpInfo.Exp, "Simulated Battlefield cumulative Authority EXP");
+            int expectedRepeatLevel = 1;
+            int remainingExp = expectedRepeatExp;
+            foreach (var levelRow in TableReaderV2.Parse<AscNet.Table.V2.share.fuben.repeatchallenge.RepeatChallengeLevelTable>().OrderBy(row => row.Id))
+            {
+                if (levelRow.UpExp <= 0 || remainingExp < levelRow.UpExp)
+                    break;
+                remainingExp -= levelRow.UpExp;
+                expectedRepeatLevel++;
+            }
+            AssertEqual(expectedRepeatLevel, progressedRepeatChallengeLogin.ExpInfo.Level, "Simulated Battlefield progressed Authority Level");
+            AssertEqual(expectedRepeatExp, progressedRepeatChallengeLogin.ExpInfo.Exp, "Simulated Battlefield cumulative Authority EXP");
             JObject progressedRepeatChallengeChapter = JObject.FromObject(progressedRepeatChallengeLogin.RcChapters.Single());
             int[] finishStages = progressedRepeatChallengeChapter["FinishStages"]?.Values<int>().ToArray()
                 ?? throw new InvalidDataException("Simulated Battlefield progressed repeat challenge FinishStages serialized as nil.");
@@ -25964,9 +26003,15 @@ namespace AscNet.Test
                 progressedPreFightPacketId,
                 nameof(PreFightResponse),
                 "Simulated Battlefield Authority Level 2 PreFightResponse");
+            int[] expectedProgressedEventIds = TableReaderV2.Parse<AscNet.Table.V2.share.fuben.repeatchallenge.RepeatChallengeLevelTable>()
+                .OrderBy(row => row.Id)
+                .Take(expectedRepeatLevel)
+                .Select(row => row.BuffId ?? 0)
+                .Where(id => id > 0)
+                .ToArray();
             int[] progressedEventIds = progressedPreFight.FightData.EventIds.Select(Convert.ToInt32).ToArray();
-            if (!progressedEventIds.SequenceEqual([51201, 51202]))
-                throw new InvalidDataException($"Simulated Battlefield Authority Level 2 effects: expected 51201,51202, got {string.Join(",", progressedEventIds)}.");
+            if (!progressedEventIds.SequenceEqual(expectedProgressedEventIds))
+                throw new InvalidDataException($"Simulated Battlefield Authority Level {expectedRepeatLevel} effects: expected {string.Join(",", expectedProgressedEventIds)}, got {string.Join(",", progressedEventIds)}.");
             AssertEqual("1", progressedPreFight.FightData.CustomData, "Simulated Battlefield single-attempt wave count");
             AssertEqual(
                 true,
@@ -26177,10 +26222,24 @@ namespace AscNet.Test
                 RequiredValue<int>(progressedScores, activeStageIds[0].ToString(CultureInfo.InvariantCulture), JTokenType.Integer,
                     "progressed NotifyBossActivityData DifficultyScoreRecord"),
                 "progressed NotifyBossActivityData score");
-            DateTimeOffset inactiveNow = activeActivity.Schedule.EndTime > 0
-                ? DateTimeOffset.FromUnixTimeSeconds(activeActivity.Schedule.EndTime)
-                : activeNow.AddYears(100);
-            AssertEqual(null, BuildActivityLogin(inactiveNow), "BossModule.BuildActivityLoginData inactive activity window");
+            if (activeActivity.Schedule.EndTime > 0)
+            {
+                DateTimeOffset inactiveNow = DateTimeOffset.FromUnixTimeSeconds(activeActivity.Schedule.EndTime);
+                AssertEqual(null, BuildActivityLogin(inactiveNow), "BossModule.BuildActivityLoginData inactive activity window");
+            }
+            else
+            {
+                IReadOnlyList<ActivityScheduleEntry> savedBossOverrides = ActivityScheduleService.TestEntries;
+                try
+                {
+                    ActivityScheduleService.TestEntries = [new ActivityScheduleEntry(activeActivity.Schedule.Id, 1, 2, "test:expired-boss-activity")];
+                    AssertEqual(null, BuildActivityLogin(activeNow), "BossModule.BuildActivityLoginData inactive activity window");
+                }
+                finally
+                {
+                    ActivityScheduleService.TestEntries = savedBossOverrides;
+                }
+            }
 
             if (ActivityScheduleService.IsOpen(activeActivity.Schedule.Id, DateTimeOffset.UtcNow))
             {

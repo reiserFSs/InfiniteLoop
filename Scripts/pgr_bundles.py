@@ -708,36 +708,42 @@ def find_asset(asset_path: str, install: Path | None = None) -> tuple[Path, str]
 
 # --- validation against the real index (4.8 proof) -------------------------------------------------------------------
 
-def _manifest(resolver: Resolver) -> tuple[str, dict[str, list[str]]]:
-    """The client's own asset -> bundle table (`matrixmanifest`) as (layout, {bundle key: [lowercase assets]}).
+def parse_manifest(data: bytes) -> tuple[str, dict[str, list[str]]]:
+    """Parse a decoded `matrixmanifest` bundle payload into (layout, {bundle key: [lowercase assets]}).
 
     4.8: [assets, bundles, groups, deps, ?] keyed by logical bundle name.
-    4.9: [bundle files, assets, per-uab hash, lists, asset -> [bundle index], bundle -> deps] keyed by physical file name
-    (every asset has exactly one bundle; the logical name is not in the manifest, only in the bundle's own AssetBundle).
+    4.9: [bundle files, assets, per-uab hash, lists, asset -> [bundle index], bundle -> deps] keyed by physical file name.
+    7.0: same 6 fields plus a trailing bool flag.
     """
-    data = payload(resolver.resolve("matrixmanifest"))
+    def v49_or_70(value):
+        return (isinstance(value, list) and len(value) in (6, 7)
+                and all(isinstance(x, list) for x in (value[0], value[1], value[4], value[5]))
+                and len(value[4]) == len(value[1]) and len(value[5]) == len(value[0])
+                and (len(value) == 6 or isinstance(value[6], bool)))
 
-    def v49(value):
-        return (isinstance(value, list) and len(value) == 6 and all(isinstance(x, list) for x in (value[0], value[1], value[4], value[5]))
-                and len(value[4]) == len(value[1]) and len(value[5]) == len(value[0]))
-
-    value = _find_msgpack(data, (b"\x96\xdd",), v49)
+    value = _find_msgpack(data, (b"\x96\xdd", b"\x97\xdd"), v49_or_70)
     if value is not None:
-        files, assets, _, _, asset_bundle, _ = value
+        files, assets, _, _, asset_bundle, _ = value[:6]
         out = {name: [] for name in files}
         for asset, owners in zip(assets, asset_bundle):
             out[files[owners[0]]].append(asset.lower())
-        return "4.9", out
+        return ("7.0" if len(value) == 7 else "4.9"), out
 
     def v48(value):
         return (isinstance(value, list) and len(value) == 5 and value[0] and isinstance(value[0][0], str)
-                and isinstance(value[1], list) and len(value[1]) == len(value[2]))
+                and isinstance(value[1], list) and isinstance(value[2], list) and len(value[1]) == len(value[2])
+                and all(isinstance(g, list) for g in value[2][:50]))
 
     value = _find_msgpack(data, (b"\x95",), v48)
     if value is None:
         raise ValueError("matrixmanifest table not found")
     assets = value[0]
     return "4.8", {name: [assets[i].lower() for i in group] for name, group in zip(value[1], value[2])}
+
+
+def _manifest(resolver: Resolver) -> tuple[str, dict[str, list[str]]]:
+    """The client's own asset -> bundle table (`matrixmanifest`) as (layout, {bundle key: [lowercase assets]})."""
+    return parse_manifest(payload(resolver.resolve("matrixmanifest")))
 
 
 def _sha1_file(path: str) -> tuple[str, str]:

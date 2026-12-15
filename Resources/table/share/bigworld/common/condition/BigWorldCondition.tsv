@@ -17,9 +17,9 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Formula	Desc
 50000216	10202003	1	111	113				Shopping District - Food Store & Dessert House already constructed - For General mission
 50000217	10202003	1	112	113				Shopping District - General Store & Dessert House already constructed - For Food mission
 50000218	10202012	3	10					Shopping District - Round Less or Equal to 10
-50000219	10101003	20010112						Shopping District - Complete mission Part 1, unlock mode and Stage 1 of mode
-50000220	10101003	20010135						Shopping District - Complete mission Part 2, unlock Stage 3 of mode
-50000221	10101003	20010158						Shopping District - Complete mission Part 3, unlock Stage 5 of mode
+50000219	10101003	2001	20010112					Shopping District - Complete mission Part 1, unlock mode and Stage 1 of mode
+50000220	10101003	2001	20010135					Shopping District - Complete mission Part 2, unlock Stage 3 of mode
+50000221	10101003	2001	20010158					Shopping District - Complete mission Part 3, unlock Stage 5 of mode
 50000222	10202003	0	111					Shopping District - Food Store not constructed yet
 50000223	10202003	0	112					Shopping District - General Store not constructed yet
 50000224	10202003	0	113					Shopping District - Dessert House not constructed yet
@@ -36,18 +36,18 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Formula	Desc
 50000104	10203001	1004	1					Cafe - Complete Stage 4
 50000105	10203001	1005	1					Cafe - Complete Stage 5
 50000106	10203001	1006	1					Cafe - Complete Stage 6
-50000107	10101003	20030112						Advance the Caffeine Conundrum mission to unlock
-50000108	10101003	200301302						Advance the Caffeine Conundrum mission to unlock
-50000109	10101003	200301381						Advance the Caffeine Conundrum mission to unlock
-50001001	10101003	20030112						Advance the Chronicles Mission to unlock
-50001002	10101003	20010112						Advance the Chronicles Mission to unlock
-50001003	10101003	2002045						Advance the Pilotage mission to unlock
-50001004	10101003	2002040						Advance the Pilotage mission to unlock
-50001005	10101003	2002015						Advance the Pilotage mission to unlock
-50001006	10101003	2002044						Advance the Pilotage mission to unlock
-50001007	10101003	2002017						Journey Mandatory Guide - Map
-50001011	10101003	2002042						Advance Pilotage mission [Leisure Time Invitation] to unlock the prerequisite mission
-50001012	10101003	20030143						Complete Chronicles Mission "Caffeine Conundrum" to unlock the prerequisite mission "Commercial Square Development Plan"
+50000107	10101003	2003	20030112					Advance the Caffeine Conundrum mission to unlock
+50000108	10101003	2003	200301302					Advance the Caffeine Conundrum mission to unlock
+50000109	10101003	2003	200301381					Advance the Caffeine Conundrum mission to unlock
+50001001	10101003	2003	20030112					Advance the Chronicles Mission to unlock
+50001002	10101003	2001	20010112					Advance the Chronicles Mission to unlock
+50001003	10101003	2002	2002045					Advance the Pilotage mission to unlock
+50001004	10101003	2002	2002040					Advance the Pilotage mission to unlock
+50001005	10101003	2002	2002015					Advance the Pilotage mission to unlock
+50001006	10101003	2002	2002044					Advance the Pilotage mission to unlock
+50001007	10101003	2002	2002017					Journey Mandatory Guide - Map
+50001011	10101003	2002	2002042					Advance Pilotage mission [Leisure Time Invitation] to unlock the prerequisite mission
+50001012	10101003	2003	20030143					Complete Chronicles Mission "Caffeine Conundrum" to unlock the prerequisite mission "Commercial Square Development Plan"
 50001013	10101001	2001						Advance Chronicles Mission "Commercial Square Development Plan" to unlock
 50001014	10101001	2001						Advance Chronicles Mission "Commercial Square Development Plan" to unlock
 50001015	10101001	2004						Advance Chronicles Mission "Celebration Invitation: Lucia" to unlock
@@ -60,76 +60,76 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Formula	Desc
 50001022	10101006	3005						Advance Chronicles Mission "Celebration Invitation: Lucia" to unlock
 50001023	10101001	2002						Complete [Leisure Time Invitation] to unlock
 50001024	10101001	2003						Complete Chronicles Mission "Caffeine Conundrum" to unlock
-50001025	10101003	2002044						Advance Pilotage mission [Leisure Time Invitation] to unlock the prerequisite mission
+50001025	10101003	2002	2002044					Advance Pilotage mission [Leisure Time Invitation] to unlock the prerequisite mission
 50001026	10101001	2005						Advance Chronicles Mission "Celebration Invitation: Vera" to unlock
-50001027	10101003	30040101						Complete Chronicles Mission "Celebration Invitation - Vera" to unlock this mission.
-50001028	10101003	30050101						Complete Chronicles Mission "Celebration Invitation - Lucia" to unlock this mission.
-50001029	10101003	30060101						露西亚选项1
-50001030	10101003	30060102						露西亚选项2
-50001031	10101003	30060103						露西亚选项3
-50001032	10101003	30070101						布偶熊选项1
-50001033	10101003	30070102						布偶熊选项2
-50001034	10101003	30070103						布偶熊选项3
-50001035	10101003	30080101						薇拉选项1
-50001036	10101003	30080102						薇拉选项2
-50001037	10101003	30080103						薇拉选项3
-50001038	10101003	30090101						比安卡选项1
-50001039	10101003	30090102						比安卡选项2
-50001040	10101003	30090103						比安卡选项3
-50001041	10101003	30100101						罗塞塔选项1
-50001042	10101003	30100102						罗塞塔选项2
-50001043	10101003	30100103						罗塞塔选项3
-50001044	10101003	30110101						Wanshi Option 1
-50001045	10101003	30110102						Wanshi Option 2
-50001046	10101003	30110103						万事选项3
-50001047	10101003	30120101						里选项1
-50001048	10101003	30120102						里选项2
-50001049	10101003	30120103						里选项3
-50001050	10101003	30130101						阿西莫夫选项1
-50001051	10101003	30130102						阿西莫夫选项2
-50001052	10101003	30130103						阿西莫夫选项3
-50001053	10101003	30140101						丽芙选项1
-50001054	10101003	30140102						丽芙选项2
-50001055	10101003	30140104						丽芙选项3
-50001056	10101003	30140103						丽芙选项4
-50001057	10101003	30150101						库洛姆选项1
-50001058	10101003	30150102						库洛姆选项2
-50001059	10101003	30150103						库洛姆选项3
-50001060	10101003	30150104						库洛姆选项4
-50001061	10101003	30150105						库洛姆选项5
-50001062	10101003	30160101						神威选项1
-50001063	10101003	30160102						神威选项2
-50001064	10101003	30160103						神威选项3
-50001065	10101003	30160104						神威选项4
-50001066	10101003	30160105						神威选项5
-50001067	10101003	30170102						凡妮莎选项1
-50001068	10101003	30170101						凡妮莎选项2
-50001069	10101003	30170104						凡妮莎选项3
-50001070	10101003	30170103						凡妮莎选项4
-50001072	10101003	30180101						涅缇娅选项1
-50001073	10101003	30180102						涅缇娅选项2
-50001074	10101003	30180104						涅缇娅选项3
-50001075	10101003	30180103						涅缇娅选项4
-50001076	10101003	30190101						阿尔法选项1
-50001077	10101003	30160106						神威选项7
+50001027	10101003	3004	30040101					Complete Chronicles Mission "Celebration Invitation - Vera" to unlock this mission.
+50001028	10101003	3005	30050101					Complete Chronicles Mission "Celebration Invitation - Lucia" to unlock this mission.
+50001029	10101003	3006	30060101					露西亚选项1
+50001030	10101003	3006	30060102					露西亚选项2
+50001031	10101003	3006	30060103					露西亚选项3
+50001032	10101003	3007	30070101					布偶熊选项1
+50001033	10101003	3007	30070102					布偶熊选项2
+50001034	10101003	3007	30070103					布偶熊选项3
+50001035	10101003	3008	30080101					薇拉选项1
+50001036	10101003	3008	30080102					薇拉选项2
+50001037	10101003	3008	30080103					薇拉选项3
+50001038	10101003	3009	30090101					比安卡选项1
+50001039	10101003	3009	30090102					比安卡选项2
+50001040	10101003	3009	30090103					比安卡选项3
+50001041	10101003	3010	30100101					罗塞塔选项1
+50001042	10101003	3010	30100102					罗塞塔选项2
+50001043	10101003	3010	30100103					罗塞塔选项3
+50001044	10101003	3011	30110101					Wanshi Option 1
+50001045	10101003	3011	30110102					Wanshi Option 2
+50001046	10101003	3011	30110103					万事选项3
+50001047	10101003	3012	30120101					里选项1
+50001048	10101003	3012	30120102					里选项2
+50001049	10101003	3012	30120103					里选项3
+50001050	10101003	3013	30130101					阿西莫夫选项1
+50001051	10101003	3013	30130102					阿西莫夫选项2
+50001052	10101003	3013	30130103					阿西莫夫选项3
+50001053	10101003	3014	30140101					丽芙选项1
+50001054	10101003	3014	30140102					丽芙选项2
+50001055	10101003	3014	30140104					丽芙选项3
+50001056	10101003	3014	30140103					丽芙选项4
+50001057	10101003	3015	30150101					库洛姆选项1
+50001058	10101003	3015	30150102					库洛姆选项2
+50001059	10101003	3015	30150103					库洛姆选项3
+50001060	10101003	3015	30150104					库洛姆选项4
+50001061	10101003	3015	30150105					库洛姆选项5
+50001062	10101003	3016	30160101					神威选项1
+50001063	10101003	3016	30160102					神威选项2
+50001064	10101003	3016	30160103					神威选项3
+50001065	10101003	3016	30160104					神威选项4
+50001066	10101003	3016	30160105					神威选项5
+50001067	10101003	3017	30170102					凡妮莎选项1
+50001068	10101003	3017	30170101					凡妮莎选项2
+50001069	10101003	3017	30170104					凡妮莎选项3
+50001070	10101003	3017	30170103					凡妮莎选项4
+50001072	10101003	3018	30180101					涅缇娅选项1
+50001073	10101003	3018	30180102					涅缇娅选项2
+50001074	10101003	3018	30180104					涅缇娅选项3
+50001075	10101003	3018	30180103					涅缇娅选项4
+50001076	10101003	3019	30190101					阿尔法选项1
+50001077	10101003	3016	30160106					神威选项7
 50001078	0						50001065|50001077	神威选项4或7
 50001500	10101001	2002						Complete [Leisure Time Invitation] to unlock
-50001501	10101003	10010125						Complete Phase 1 to unlock
-50001502	10101003	10010144						Complete Phase 2 to unlock
-50001503	10101003	10010155						Complete Phase 3 to unlock
-50001504	10101003	10010163						Complete Phase 4 to unlock
-50001505	10101003	20030112						Advance Chronicles Mission "Caffeine Conundrum" to unlock
-50001506	10101003	20010112						Advance Chronicles Mission "Commercial Square Development Plan" to unlock
-50001511	10101003	2002014						Advance Pilotage mission [Leisure Time Invitation] to unlock
+50001501	10101003	1001	10010125					Complete Phase 1 to unlock
+50001502	10101003	1001	10010144					Complete Phase 2 to unlock
+50001503	10101003	1001	10010155					Complete Phase 3 to unlock
+50001504	10101003	1001	10010163					Complete Phase 4 to unlock
+50001505	10101003	2003	20030112					Advance Chronicles Mission "Caffeine Conundrum" to unlock
+50001506	10101003	2001	20010112					Advance Chronicles Mission "Commercial Square Development Plan" to unlock
+50001511	10101003	2002	2002014					Advance Pilotage mission [Leisure Time Invitation] to unlock
 50001551	10101	40						Reach Commandant Level 40
 50002001	0						50002002|50002003	Achieve any ending of Operation Guide II [Invitation Mission] to unlock the prerequisite mission [Wishes Adrift in the Starry Sea]
 50002002	10101007	1	1	2	3	4		【对玩家不可见】完成任意邀约任务可解锁
-50002003	10101008	1001	1					【对玩家不可见】bool值1001设置为true
-50002004	10101003	20120107						Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
+50002003	10101008	400	1001	1				【对玩家不可见】bool值1001设置为true
+50002004	10101003	2012	20120107					Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
 50002005	10101001	2002						【空花1.5测试占位】完成漫纪任务「逸时邀约」可解锁
 50002006	0						50002007|50002008	Achieve any ending of Operation Guide II [Invitation Mission]
 50002007	10101007	1	1	2	3	4		【对玩家不可见】完成任意邀约任务可解锁
-50002008	10101008	1002	1					【对玩家不可见】bool值1002设置为true
+50002008	10101008	400	1002	1				【对玩家不可见】bool值1002设置为true
 50002009	10101001	2002						【空花1.5测试占位】完成漫纪任务「逸时邀约」可解锁
 50002010	10101001	2002						【空花1.5测试占位】完成漫纪任务「逸时邀约」可解锁
 50002011	10101007	1	1	2	3	4		[Not visible to players] [Drone event early unlock FinishCondition] Complete any Invitation Mission
@@ -175,16 +175,16 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Formula	Desc
 50002051	10101001	7001						Complete Pilotage mission [Toward Undiscovered Beauty] to unlock
 50002052	10101001	7001						Complete Pilotage mission [Toward Undiscovered Beauty] to unlock
 50002053	10101001	2002						Complete [Leisure Time Invitation] to unlock
-50003001	10101003	20130108						Advance [Will Under the Lens] to unlock
-50003002	10101003	20130304						Advance [Will Under the Lens] to unlock
-50003003	10101003	20110106						Advance [Will Under the Lens] to unlock
-50003101	10101003	20140504						Advance [Will Under the Lens] to unlock
-50003102	10101003	70010108						【对玩家不可见】【解锁空花1.5Pin点】完成StepObj70010102
+50003001	10101003	2013	20130108					Advance [Will Under the Lens] to unlock
+50003002	10101003	2013	20130304					Advance [Will Under the Lens] to unlock
+50003003	10101003	2011	20110106					Advance [Will Under the Lens] to unlock
+50003101	10101003	2014	20140504					Advance [Will Under the Lens] to unlock
+50003102	10101003	7001	70010108					【对玩家不可见】【解锁空花1.5Pin点】完成StepObj70010102
 50003201	10101001	7001						【对玩家不可见】【空花新闻——历程2.0Quest提前解锁功能开放】完成Quest7001
 50003202	23102	1	29990002					【对玩家不可见】【空花新闻——玩家是否已拥有指定diy道具（指挥官涂装）】获取diyID29990002
 50003203	10101001	2002						Complete mission [Leisure Time Invitation] to unlock Early Access
 50003206	0						50003207|50003208	【对玩家不可见】【空花新闻——判断新闻是否可以解锁跳转（跳转到历程2.0 Quest）】
-50003207	10101008	2001	1					【对玩家不可见】【空花新闻——判断新闻是否可以解锁跳转（跳转到历程2.0 Quest）】设置bool值2001为true
+50003207	10101008	400	2001	1				【对玩家不可见】【空花新闻——判断新闻是否可以解锁跳转（跳转到历程2.0 Quest）】设置bool值2001为true
 50003208	10101001	7001						【对玩家不可见】【空花新闻——判断新闻是否可以解锁跳转（跳转到历程2.0 Quest）】完成历程Quest7001
 50003211	0						50003212|50003213	Unlocks after completing prerequisite missions
 50003212	10101001	7001						【对玩家不可见】【邀约系统解锁——判断玩家是否完成了1.5历程Quest】完成Quest7001
@@ -194,17 +194,17 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Formula	Desc
 50003223	10101001	7003						[Babylonia 2.0 Test Placeholder]
 50003224	10101001	7003						[Babylonia 2.0 Test Placeholder]
 50003225	10101001	7003						[Babylonia 2.0 Test Placeholder]
-50003231	10101003	20030112						【对玩家不可见】【历程任务Tag消失条件】TaskID_990011
-50003232	10101003	20010112						【对玩家不可见】【历程任务Tag消失条件】TaskID_990029
-50003233	10101003	2002045						【对玩家不可见】【历程任务Tag消失条件】TaskID_990037
-50003234	10101003	20120107						【对玩家不可见】【历程任务Tag消失条件】TaskID_990050
+50003231	10101003	2003	20030112					【对玩家不可见】【历程任务Tag消失条件】TaskID_990011
+50003232	10101003	2001	20010112					【对玩家不可见】【历程任务Tag消失条件】TaskID_990029
+50003233	10101003	2002	2002045					【对玩家不可见】【历程任务Tag消失条件】TaskID_990037
+50003234	10101003	2012	20120107					【对玩家不可见】【历程任务Tag消失条件】TaskID_990050
 50003235	10101001	7001						[Babylonia 2.0 Test Placeholder]
-50003236	10101003	70030102						【对玩家不可见】【历程Quest7003，修改露西亚短信签名】StepObjID_70030102
-50003237	10101003	70030103						【对玩家不可见】【历程Quest7003，修改露西亚短信签名】StepObjID_70030103
+50003236	10101003	7003	70030102					【对玩家不可见】【历程Quest7003，修改露西亚短信签名】StepObjID_70030102
+50003237	10101003	7003	70030103					【对玩家不可见】【历程Quest7003，修改露西亚短信签名】StepObjID_70030103
 50010000	10187	1	200100					[Guide] Journal Progression Guide 200100 Completed
-50010001	10101002	200201						[Guide] Complete the first story dialogue
-50010002	10101003	2002038						[Guide] Complete Journey Log Guide prerequisite process
-50010003	10101003	2002044						[Guide] Complete Photo Guide prerequisite process
+50010001	10101002	2002	200201					[Guide] Complete the first story dialogue
+50010002	10101003	2002	2002038					[Guide] Complete Journey Log Guide prerequisite process
+50010003	10101003	2002	2002044					[Guide] Complete Photo Guide prerequisite process
 50010004	10187	1	200002					[Guide] Guide 200002 Completed
 50010005	10187	1	200003					[Guide] Guide 200003 Completed
 50010006	10203002	1001	1					[Guide] Cafe currently at Stage 1001 Time Period 1
@@ -252,24 +252,37 @@ Id	Type	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Formula	Desc
 50010048	10101001	7001						[Guide] Complete Pilotage mission "Toward Undiscovered Beauty"
 50010101	10187	1	200255					【空花1.5测试占位】【完成强引导】完成空花新闻强引导
 50010102	10187	1	200256					【空花1.5测试占位】【完成强引导】完成1.5期历程日志+邀约强引导
-50010201	10101003	20120107						【空花1.5测试占位】【强引导触发】无人机强引导触发（完成前置剧情StepObj）
-50010202	10101003	20110105						【空花1.5测试占位】【强引导触发】拍照玩法强引导触发（完成前置剧情StepObj）
-50010301	10101003	20110106						【拍照引导1】
-50010302	10101003	20130104						【拍照引导2】
-50010303	10101003	20130108						【拍照引导3】
-50010304	10101003	20130304						【拍照引导4】
+50010201	10101003	2012	20120107					【空花1.5测试占位】【强引导触发】无人机强引导触发（完成前置剧情StepObj）
+50010202	10101003	2011	20110105					【空花1.5测试占位】【强引导触发】拍照玩法强引导触发（完成前置剧情StepObj）
+50010301	10101003	2011	20110106					【拍照引导1】
+50010302	10101003	2013	20130104					【拍照引导2】
+50010303	10101003	2013	20130108					【拍照引导3】
+50010304	10101003	2013	20130304					【拍照引导4】
 50010401	10204001	104	1041					【无人机玩法】完成第一章的最后一关
 50010402	10204001	204	2041					【无人机玩法】完成第二章的最后一关
 50010403	10204001	303	3031					【无人机玩法】完成第三章的最后一关
 50010404	10204001	403	4031					【无人机玩法】完成第四章的最后一关
-50010405	10101003	20120107						Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
-50010406	10101003	20120109						Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
-50010407	10101003	20120113						Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
-50010408	10101003	20120115						Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
+50010405	10101003	2012	20120107					Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
+50010406	10101003	2012	20120109					Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
+50010407	10101003	2012	20120113					Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
+50010408	10101003	2012	20120115					Advance Chronicles Mission [Wishes Adrift in the Starry Sea] to unlock
 50010409	10101009	5001	1					[Unlock Commercial District B Map] and advance Pilotage Mission [Toward Undiscovered Beauty] to unlock
 50010410	10101001	7001						[Invitation Feature] Unlocks after completing 1.5 Journey Mission
 50010411	10187	0	200261					[Tutorial] First drone tutorial incomplete (used to block tutorial within drone stages)
-50010412	10101003	30270203						[Guide] Open related missions via F.O.S. terminal
+50010412	10101003	3027	30270203					[Guide] Open related missions via F.O.S. terminal
 50010413	10101001	7003						Complete Pilotage mission [Homecoming and A New Journey] to unlock
 50010414	10101009	6001	1					[Unlock F.O.S. College Map] and advance Pilotage Mission [Homecoming and A New Journey] to unlock
 50010415	0						50010409|50010414	Map Overview unlocks after unlocking other maps
+50020001	23104	10450201	20700101	10				7.0挑战模式第1关挑战任务
+50020002	23104	10450202	20700201	14				7.0挑战模式第2关挑战任务
+50020003	23104	10450203	20700301	20				7.0挑战模式第3关挑战任务
+50020004	23104	10450204	20700401	10				7.0挑战模式第4关挑战任务
+50020005	23104	10450205	20700501	7				7.0挑战模式第5关挑战任务
+50020006	23104	10450206	20700601	7				7.0挑战模式第6关挑战任务
+50020007	10105	10450127						7.0主线新手教学触发判断-通关10450127生命之树关卡
+50020008	23801	10						7.0挑战模式第1关推荐等级
+50020009	23801	11						7.0挑战模式第2关推荐等级
+50020010	23801	13						7.0挑战模式第3关推荐等级
+50020011	23801	15						7.0挑战模式第4关推荐等级
+50020012	23801	15						7.0挑战模式第5关推荐等级
+50020013	23801	15						7.0挑战模式第6关推荐等级

@@ -322,7 +322,7 @@ internal static partial class Program
         Dictionary<int, long> before = expected.GroupBy(good => good.TemplateId).ToDictionary(group => group.Key, group => Balance(group.Key));
         GetAccumulatePayResponse claimed = Claim(pay.Id, first.Id);
         AssertEqual(0, claimed.Code, "five-card tier can be claimed");
-        AssertEqual(firstExtra.Id, claimed.ExtraPayRewardId, "claim reports the extra reward id");
+        AssertEqual(firstExtra.Id, claimed.ExtraPayRewardIds.Single(), "claim reports the extra reward id");
         AssertEqual(TableSignature(expected), ResponseSignature(claimed.RewardGoodsList), "claim pays the published reward rows");
         foreach (IGrouping<int, RewardGoodsTable> group in expected.GroupBy(good => good.TemplateId))
             AssertEqual(before[group.Key] + group.Sum(good => (long)good.Count), Balance(group.Key), $"claimed item {group.Key}");
@@ -335,6 +335,87 @@ internal static partial class Program
         AssertEqual(0, Recharge("PayWin28").Code, "28-card recharge succeeds");
         AssertEqual((long)first.Money + 28, player.AccumulatedPayMoney, "later recharges add to the same total");
         AssertEqual(0, Claim(pay.Id, second.Id).Code, "28-card tier unlocks after that recharge");
+
+        // Returning 4.9 player who already claimed tier 10 (extra 10) and tier 14 (extra 14)
+        // must be able to claim newly added 7.0 ExtraPayRewardIds (15 on tier 10; 16 & 17 on tier 14)
+        // without re-granting already-claimed base or 4.9 extra rewards.
+        const long legacyUid = 468605;
+        Player legacyPlayer = CreateDrawCompatibilityPlayer(legacyUid);
+        legacyPlayer.AccumulatedPayMoney = 30000;
+        legacyPlayer.AccumulatedPayRewardIds = [10, 14];
+        legacyPlayer.AccumulatedExtraPayRewardIds = [10, 14];
+        Inventory legacyInventory = CreateDrawCompatibilityInventory(legacyUid, []);
+        legacyInventory.AppliedRewardClaims.Add($"accumulated-pay:{legacyUid}:10");
+        legacyInventory.AppliedRewardClaims.Add($"accumulated-pay:{legacyUid}:14");
+        Character legacyCharacter = CreateDrawCompatibilityCharacter(legacyUid);
+        legacyCharacter.AppliedRewardClaims.Add($"accumulated-pay:{legacyUid}:10");
+        legacyCharacter.AppliedRewardClaims.Add($"accumulated-pay:{legacyUid}:14");
+        using LoopbackSessionHarness legacyHarness = new(legacyCharacter, legacyPlayer, legacyInventory, "accumulated-recharge-legacy");
+        legacyHarness.Session.stage = CreateLoginAccountCompatibilityStage(legacyUid);
+        int legacySeq = 1;
+        GetAccumulatePayResponse LegacyClaim(int payId, int rewardId)
+        {
+            int sequence = legacySeq++;
+            InvokeRegisteredRequestHandler(nameof(GetAccumulatePayRequest), legacyHarness.Session, sequence,
+                new GetAccumulatePayRequest { PayId = payId, RewardId = rewardId });
+            return ReadResponsePayload<GetAccumulatePayResponse>(legacyHarness, sequence, nameof(GetAccumulatePayResponse), "legacy accumulated claim", maxPacketsToRead: 32);
+        }
+        long LegacyBalance(int id) => legacyInventory.Items.FirstOrDefault(item => item.Id == id)?.Count ?? 0;
+
+        Dictionary<int, AccumulatedExtraPayRewardTable> extrasById = TableReaderV2.Parse<AccumulatedExtraPayRewardTable>()
+            .ToDictionary(row => row.Id);
+        List<RewardGoodsTable> ExtraGoods(params int[] extraIds)
+        {
+            List<RewardGoodsTable> rows = [];
+            foreach (int extraId in extraIds)
+            {
+                AccumulatedExtraPayRewardTable extra = extrasById[extraId];
+                foreach (int rewardId in new[] { extra.ExtraBigRewardId, extra.ExtraSmallRewardId })
+                    if (rewardId > 0)
+                        rows.AddRange(RewardHandler.GetRewardGoods(rewardId));
+            }
+            return rows;
+        }
+
+        List<RewardGoodsTable> expectedExtra15 = ExtraGoods(15);
+        GetAccumulatePayResponse claim10 = LegacyClaim(pay.Id, 10);
+        AssertEqual(0, claim10.Code, "returning 4.9 player can claim new 7.0 extra 15 on tier 10");
+        AssertEqual("15", string.Join(",", claim10.ExtraPayRewardIds), "tier 10 returning claim reports only newly claimed extra 15");
+        AssertEqual(TableSignature(expectedExtra15), ResponseSignature(claim10.RewardGoodsList), "tier 10 returning claim pays only extra 15 goods");
+        foreach (RewardGoodsTable good in expectedExtra15)
+        {
+            if (RewardHandler.GetRewardType(good) == RewardType.HeadPortrait)
+                AssertEqual(true, legacyPlayer.HeadPortraits.Any(h => h.Id == good.TemplateId), $"tier 10 extra 15 head portrait {good.TemplateId}");
+            else
+                AssertEqual((long)good.Count, LegacyBalance(good.TemplateId), $"tier 10 extra 15 item {good.TemplateId}");
+        }
+        AssertEqual(0, legacyInventory.Items.Count, "tier 10 returning claim does not re-grant already-claimed base or 4.9 extra items");
+        AssertEqual(1, legacyPlayer.AccumulatedPayRewardIds.Count(id => id == 10), "tier 10 base id not duplicated");
+        AssertEqual(true, legacyPlayer.AccumulatedExtraPayRewardIds.Contains(10) && legacyPlayer.AccumulatedExtraPayRewardIds.Contains(15),
+            "tier 10 retains extra 10 and records extra 15");
+        AssertEqual(40001022, LegacyClaim(pay.Id, 10).Code, "tier 10 repeat claim rejected once extra 15 is claimed");
+
+        List<RewardGoodsTable> expectedExtras1617 = ExtraGoods(16, 17);
+        GetAccumulatePayResponse claim14 = LegacyClaim(pay.Id, 14);
+        AssertEqual(0, claim14.Code, "returning 4.9 player can claim new 7.0 extras 16 and 17 on tier 14");
+        AssertEqual("16,17", string.Join(",", claim14.ExtraPayRewardIds), "tier 14 returning claim reports only newly claimed extras 16 and 17");
+        AssertEqual(TableSignature(expectedExtras1617), ResponseSignature(claim14.RewardGoodsList), "tier 14 returning claim pays only extras 16 and 17 goods");
+        foreach (RewardGoodsTable good in expectedExtras1617)
+        {
+            if (RewardHandler.GetRewardType(good) == RewardType.HeadPortrait)
+                AssertEqual(true, legacyPlayer.HeadPortraits.Any(h => h.Id == good.TemplateId), $"tier 14 extra 16/17 head portrait {good.TemplateId}");
+            else
+                AssertEqual((long)good.Count, LegacyBalance(good.TemplateId), $"tier 14 extra 16/17 item {good.TemplateId}");
+        }
+        AssertEqual(0, legacyInventory.Items.Count, "tier 14 returning claim does not re-grant already-claimed base or 4.9 extra items");
+        AssertEqual(1, legacyPlayer.AccumulatedPayRewardIds.Count(id => id == 14), "tier 14 base id not duplicated");
+        AssertEqual(true, new[] { 14, 16, 17 }.All(id => legacyPlayer.AccumulatedExtraPayRewardIds.Contains(id)),
+            "tier 14 retains extra 14 and records extras 16 and 17");
+        AssertEqual(40001022, LegacyClaim(pay.Id, 14).Code, "tier 14 repeat claim rejected once extras 16 and 17 are claimed");
+
+        Player reloadedLegacy = BsonSerializer.Deserialize<Player>(legacyPlayer.ToBson());
+        AssertEqual(true, new[] { 10, 14, 15, 16, 17 }.All(id => reloadedLegacy.AccumulatedExtraPayRewardIds.Contains(id)),
+            "returning 4.9 player extra claims survive BSON reload");
     }
 
     private static void ValidateRechargeCapacity()

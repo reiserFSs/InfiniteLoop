@@ -62,6 +62,7 @@ Guild contribution (38), Command Bureau EXP (40), Beacon Amplifier Points (46), 
 | 50019 | Date A Live Armament R&D Ticket | Shares a balance with 50023. 50023 is spent first. |
 | 50023 | Date A Live Armament R&D Ticket | Earned stack of the same banner. |
 | 50179 | Expedition R&D Ticket | Timed event ticket (item rows: starts 2026/11/12 10:00, lasts 2,984,400 s, then recycles by mail into Reward 826). Not part of a banner the server serves yet |
+| 50180 | Fleeting Leaf | Timed coating-research currency for Gacha 54 ("[The Sword's Reflection]", `TimeId` 52000; `TimelinessType = 1`, cap 99,999). New in 7.0 |
 
 ## Simulation Score and mode currencies
 
@@ -87,6 +88,7 @@ Guild contribution (38), Command Bureau EXP (40), Beacon Amplifier Points (46), 
 | 97074 | Service Certificate | Service Certificate | 999 | Service Shop 1460 |
 | 97084 | Sealed Writs | Sealed Writs | 999,999 | Shrouded Requiem story rooms |
 | 97086 | Retro Module | Retro Module | 999,999 | Retro Prize Counter 1468 |
+| 97068 | Stellar Crankshaft | Stellar Crankshaft | 999,999 | Stellar Rush (Race) reward exchange (new in 7.0.0 build 1822881) |
 | 50135 | Insatiable Chips | Insatiable Chips | 999,999 | Permanent shop 1436 |
 
 62738 pays Simulated Battlefield shops 1421 Version Limited, 1422 Material Shop, and 1423 Memory Shop. It is not 105. Material Shop 1422 also sells four-item bundles of the Overclock alloys, weapon cores and Memory circuits (40100, 40103, 40104, 40110, 40113, 40114) for it: AscNet simulator policy, not retail prices.
@@ -135,7 +137,7 @@ Shrouded Requiem Discernment (97085) can sit in the bag. Talent level moves only
 | 32000 | Leap Wafer Chip | 999,999 | Leap Shop |
 | 33000 | Uniframe Single Crystal | 999,999 | Uniframe Shop |
 
-Named Leap Wafers (32002–32021) and named Uniframe Crystals (33002–33008) are not read by a handler. The shops spend 32000 and 33000.
+Named Leap Wafers (32002–32022) and named Uniframe Crystals (33002–33008) are not read by a handler. The shops spend 32000 and 33000.
 
 ## Resonance
 
@@ -221,7 +223,7 @@ The server opens fixed gifts (subtype 1 or 5) and choice packs (subtype 3). A ch
 | 60002 | Overclock Material Box (β) | Random high-grade overclock material |
 | 400076, 400078–400082 | Tactical Assessment Manual Weapon Coating Choice I–VI | One weapon coating from that pack's reward. Unlocks the fashion. A coating item already at its bag cap of 1 does not block the unlock |
 | 40913 | Accumulated Top-up Weapon Coating Choice | One weapon coating from reward 1306. Same unlock rule as the assessment manuals |
-| 40905–40908, 40914–40916, 40918–40925 | Assessment Manual Shard Choice | One inver-shard from that pack's reward. Refuses with 20012005 when that shard is already at its cap |
+| 40905–40908, 40914–40916, 40918–40926 | Assessment Manual Shard Choice | One inver-shard from that pack's reward. Refuses with 20012005 when that shard is already at its cap |
 | 400026 | S-Rank Inver-Shard Pack | Six of one S-rank inver-shard from reward 5000232. Same cap refusal as the assessment manuals |
 | 94033 | Construct Research Surprise Fortune Bag | Event Construct R&D Tickets (50005). 10%×250, 15%×225, 20%×200, 25%×175, 30%×150, from `ConstructResearchFortuneBagPolicy.tsv` keyed on this item. Not Reward 1011 |
 | 400031, 400060 | Flaming Egg | 30,000 Cogs (1) plus equal chance of 5, 10, or 15 Event Construct R&D Tickets (50005), from `EasterEggPolicy.tsv`. Not Rewards 370000011/370000030 |
@@ -229,13 +231,20 @@ The server opens fixed gifts (subtype 1 or 5) and choice packs (subtype 3). A ch
 | 400033, 400062 | Green Egg | 30,000 Cogs (1) plus equal chance of 10 Target Weapon R&D Tickets (50003) or 10 Event Construct R&D Tickets (50005), from `EasterEggPolicy.tsv`. Not Rewards 370000013/370000032 |
 | 40691 | Normal Gift Box | One random normal affection gift, equal chance: 40681 Best-Seller or 40682 Vinyl Record. Not Reward 1003 |
 | 40692 | Fine Gift Box | One random fine affection gift, equal chance: 40683 Ration Chocolate or 40684 1 Day Tour Tickets x2. Not Reward 1004 |
-| 40693 | Precious Gift Box | One random precious affection gift, equal chance among the character favorites below (40601–40646 on this patch). Each new construct adds their own gift; update this row and the Gifts table. Not Reward 1005. Quality 6 gifts 40800–40811 are not in this box |
+| 40693 | Precious Gift Box | One random precious affection gift, equal chance among the character favorites below (40601–40647 on this patch). Each new construct adds their own gift; update this row and the Gifts table. Not Reward 1005. Quality 6 gifts 40800–40811 are not in this box |
 | 40904 | Character Upgrade Material Pack | 6★ shards, overclock mats, enhancers, EXP Pod (XL), Skill Points, Cogs |
 | 40909 | Memory Upgrade Material Pack | Memory upgrade set |
 | 40910 | Weapon Upgrade Material Pack | Weapon upgrade set |
 | 94008 | S-Rank Omniframe Choice | One of Luminance, Entropy, Ember, Tenebrion, Pulse |
 | 94076 | S-Rank Omniframe Choice Pack | Choose 1 of 33 S-rank omniframes from reward 1485 (subtype `3 1485 1`). New in 4.9 |
 | 94077 | S-Rank CUB Choice | Choose 1 of 23 S-rank CUBs from reward 1488 (subtype `3 1488 1`). New in 4.9 |
+| 94078 | S-Rank Omniframe Choice Pack | Choose 1 of 6 S-rank omniframes from reward 92000 (subtype `3 92000 1`). New in 7.0 |
+| 94079 | 6★ Weapon Choice Pack | Choose 1 of 6 6★ weapons from reward 92001 (subtype `3 92001 1`). New in 7.0 |
+| 95007 | Pyroath Memory Pack | Full set of Heraclitus Memory from reward 70014 (subtype `1 70014`). New in 7.0 |
+| 95008 | Geiravor Memory Pack | Full set of Hervor Memory from reward 70015 (subtype `1 70015`). New in 7.0 |
+| 95501–95519 | `[Scene] Bundle` theme packs | Fixed subtype-5 packs granting the matching main scene (`Background` 14000001–14000019) and main interface coating (`MainUiSkin` 35000001–35000019). New in 7.0; opening requires `RewardType.MainUiSkin = 36` support |
+| 97097 | S-Rank Omniframe Choice Pack | Choose 1 of 41 S-rank omniframes from reward 1496 (subtype `3 1496 1`). New in 7.0 |
+| 97098 | Fledged Perfection Coating Choice | Choose 1 coating from reward 70013 (subtype `3 70013 1`). New in 7.0 |
 | 94030 | S-Rank Omniframe Pick | One of nine S-rank omniframes |
 | 40901 | S-Rank Character Inver-Shard Pick | One S-rank inver-shard from the pack's list |
 
@@ -256,7 +265,7 @@ These packs stay closed. Subtype 2 names a drop group, and those drop tables are
 
 ## Gifts
 
-Everyone accepts 40681 Best-Seller, 40682 Vinyl Record, 40683 Ration Chocolate, and 40684 1 Day Tour Tickets x2. Each construct has their own favorite in `CharacterTrustItem`. A client patch that adds a construct adds a row here and to Precious Gift Box 40693. The current ids are 40601–40646:
+Everyone accepts 40681 Best-Seller, 40682 Vinyl Record, 40683 Ration Chocolate, and 40684 1 Day Tour Tickets x2. Each construct has their own favorite in `CharacterTrustItem`. A client patch that adds a construct adds a row here and to Precious Gift Box 40693. The current ids are 40601–40647:
 
 | ID | Gift | For |
 | --- | --- | --- |
@@ -306,6 +315,7 @@ Everyone accepts 40681 Best-Seller, 40682 Vinyl Record, 40683 Ration Chocolate, 
 | 40644 | Black Forest Cake | Kurumi Tokisaki |
 | 40645 | A Testament to Triumph | Adelyde |
 | 40646 | Pearl Hairpin | Leia |
+| 40647 | "Fruit" | Chaos |
 
 ## Construct shards
 
@@ -355,7 +365,8 @@ Inver-Shards cap at 999. A-rank recycle into item 34, which shop 601 spends. S-r
 | 590 | Dirge | 591 | Aeternion |
 | 592 | Inverse Crown | 593 | Lacrimosa |
 | 594 | Effulgence | 595 | Kurumi Tokisaki |
-| 596 | Anabasis | | |
+| 596 | Anabasis | 597 | Fortunaster |
+| 598 | Chaos | | |
 
 ## CUB parts
 
@@ -384,7 +395,8 @@ Booster Structural Parts cap at 9,999.
 | 219 | Shadow Wing | 241 | Patrick |
 | 220 | Huiyu | 242 | Zafkiel |
 | 221 | Guardrake | 243 | Kelpie |
-| 222 | Dreamwing | | |
+| 222 | Dreamwing | 244 | Vulpecula |
+| 245 | Tyammat | | |
 
 ## Dreamhouse Tycoon items (38000001-38000003)
 

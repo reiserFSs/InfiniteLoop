@@ -74,7 +74,7 @@ namespace AscNet.Test
             int playerNpcUuid = ((BigWorldModule.ManagerSequenceCount + player.BigWorldState.CurNpcPos + 1) << 4) | 15;
             var fix = Pushes(6001, """{"Position":[10,2,3],"Rotation":[0,90,0]}""");
             AssertEqual(1, fix.Count, "6001 pushes");
-            AssertEqual(("XRpcActorAction", "RpcLevelSetNpcPoseRequest", 1L, (long)levelId, 1L), (fix[0].Envelope, (string)fix[0].Rpc[0]!, BwInt(fix[0].Rpc[2]), BwInt(fix[0].Rpc[4]), BwInt(fix[0].Rpc[5])), "pose RPC envelope: target 1, level, XLevelProcess");
+            AssertEqual(("XRpcActorAction", "RpcLevelSetNpcPoseRequest", 1L, (long)levelId, 1L), (fix[0].Envelope, (string)fix[0].Rpc[0]!, BwInt(fix[0].Rpc[4]), BwInt(fix[0].Rpc[3]), BwInt(fix[0].Rpc[5])), "pose RPC envelope: target 1, level, XLevelProcess");
             object?[] pose = Args(fix[0]);
             AssertEqual(((long)playerNpcUuid, 3L, false), (BwInt(pose[0]), BwInt(pose[3]), (bool)pose[4]!), "pose RPC npc / PosAndRot / no state reset");
             AssertNear([10, 2, 3], Floats(pose[1]), "pose position");
@@ -115,7 +115,7 @@ namespace AscNet.Test
 
             // ---- 19007 SetSystemFuncEntryEnableBatch: counted per quest + RpcSetSystemFuncEntryEnableBatchRequest.
             var batchA = Pushes(19007, """{"EnableList":[],"DisableList":[5]}""");
-            AssertEqual(("XRpcCommon", "RpcSetSystemFuncEntryEnableBatchRequest", 1L), (batchA[0].Envelope, (string)batchA[0].Rpc[0]!, BwInt(batchA[0].Rpc[2])), "batch envelope");
+            AssertEqual(("XRpcCommon", "RpcSetSystemFuncEntryEnableBatchRequest", 1L), (batchA[0].Envelope, (string)batchA[0].Rpc[0]!, BwInt(batchA[0].Rpc[4])), "batch envelope");
             object?[] batchArgs = Args(batchA[0]);
             AssertEqual(("", "5"), (string.Join(",", ((object?[])batchArgs[0]!).Select(BwInt)), string.Join(",", ((object?[])batchArgs[1]!).Select(BwInt))), "batch A args [Enable, Disable]");
             Pushes(19007, """{"EnableList":[],"DisableList":[5,9]}""");
@@ -142,11 +142,11 @@ namespace AscNet.Test
             var row = BigWorldModule.LevelNpcOf(levelId, place)!;
             object?[] Replicate() => MessagePackSerializer.Deserialize<object?[]>(BigWorldModule.BuildLevelNpcReplicate(player, levelId, row, 0x1234F, 1, 0));
             long TipIcon() => BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])Replicate()[1]!)[18]);
-            AssertEqual((true, 0L), ((bool)Replicate()[3]!, TipIcon()), "default: AI on, no tip icon");
+            AssertEqual(((long)levelId, true, 0L), (BwInt(Replicate()[3]), (bool)Replicate()[4]!, TipIcon()), "default: 7.0 LevelId/IsAI order, AI on, no tip icon");
             Run(19013, $$"""{"PlaceID":{{place}},"ActorType":1,"Enabled":false}""");
-            AssertEqual(false, (bool)Replicate()[3]!, "AI disabled in the replicate");
+            AssertEqual(false, (bool)Replicate()[4]!, "AI disabled in the replicate");
             Run(19013, $$"""{"PlaceID":{{place}},"ActorType":1,"Enabled":true}""");
-            AssertEqual(true, (bool)Replicate()[3]!, "AI re-enabled");
+            AssertEqual(true, (bool)Replicate()[4]!, "AI re-enabled");
             Run(19000, $$"""{"PlaceId":{{place}},"Active":true}""");
             AssertEqual((long)questId, TipIcon(), "tip icon = launching quest");
             Run(19000, $$"""{"PlaceId":{{place}},"Active":false}""");

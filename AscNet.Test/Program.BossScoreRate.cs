@@ -120,42 +120,56 @@ internal partial class Program
             .GroupBy(row => row.BuffGroupId).ToDictionary(group => group.Key, group => group.First().Buff[0]);
         Dictionary<int, BossSingleChallengeFeatureGroupTable> groups = TableReaderV2.Parse<BossSingleChallengeFeatureGroupTable>()
             .ToDictionary(row => row.Id);
-        // Flare Burst I (57) and Brutal Crash III (67): the module each has everywhere except group 4.
-        int UsualModule(int feature) => groups.Values.Where(row => row.Id != 4)
-            .SelectMany(row => row.FeatureIds.Zip(row.BuffGroupIds))
-            .Where(pair => pair.First == feature && moduleOne.ContainsKey(pair.Second))
-            .Select(pair => moduleOne[pair.Second]).Distinct().Single();
-        foreach ((int feature, int buffGroup) in groups[4].FeatureIds.Zip(groups[4].BuffGroupIds).Where(pair => pair.First is 57 or 67))
-            AssertEqual(false, moduleOne[buffGroup] == UsualModule(feature), $"fixture: group 4 gives weakness {feature} a foreign module");
+        // Compute each feature's majority BuffGroup module across usable groups (mirrors BossModule.ChallengeFeatureGroups).
+        List<BossSingleChallengeFeatureGroupTable> usableRows = groups.Values
+            .Where(row => row.BuffGroupIds.Count > 0 && row.BuffGroupIds.All(moduleOne.ContainsKey))
+            .OrderBy(row => row.Id).ToList();
+        Dictionary<int, int?> usualModule = usableRows
+            .SelectMany(row => row.FeatureIds.Zip(row.BuffGroupIds, (f, bg) => (Feature: f, Module: moduleOne[bg])))
+            .GroupBy(pair => pair.Feature)
+            .ToDictionary(group => group.Key, group =>
+            {
+                var counts = group.GroupBy(pair => pair.Module)
+                    .Select(m => (m.Key, Count: m.Count()))
+                    .OrderByDescending(m => m.Count)
+                    .ToList();
+                return counts.Count > 1 && counts[0].Count == counts[1].Count ? (int?)null : counts[0].Key;
+            });
 
         bool Consistent(int groupId) => groups[groupId].FeatureIds.Zip(groups[groupId].BuffGroupIds)
-            .All(pair => pair.First is not (57 or 67) || moduleOne[pair.Second] == UsualModule(pair.First));
+            .All(pair => usualModule[pair.First] is not int usual || moduleOne[pair.Second] == usual);
 
-        // A player whose saved weakness set is group 4 is moved to a consistent group at login.
+        List<int> mismatchedGroups = usableRows.Where(row => !Consistent(row.Id)).Select(row => row.Id).ToList();
         var state = player.SimulatedBattlefield;
-        state.BossChallengeSelectedFeatureGroup = 4;
-        var login = (NotifyFubenBossSingleData)buildLoginData.Invoke(null, [player, null])!;
-        int sent = login.FubenBossSingleData.ChallengeFeatureGroupId;
-        AssertEqual(true, sent > 0 && sent != 4 && Consistent(sent), $"saved group 4 is replaced at login (sent {sent})");
-        AssertEqual(sent, state.BossChallengeSelectedFeatureGroup, "the replacement is stored");
+        if (mismatchedGroups.Count > 0)
+        {
+            int badGroup = mismatchedGroups[0];
+            state.BossChallengeSelectedFeatureGroup = badGroup;
+            var login = (NotifyFubenBossSingleData)buildLoginData.Invoke(null, [player, null])!;
+            int sent = login.FubenBossSingleData.ChallengeFeatureGroupId;
+            AssertEqual(true, sent > 0 && sent != badGroup && Consistent(sent), $"saved mismatched group {badGroup} is replaced at login (sent {sent})");
+            AssertEqual(sent, state.BossChallengeSelectedFeatureGroup, "the replacement is stored");
+        }
 
-        // The weekly default never lands on group 4, and weeks that did not land on it keep their pick.
+        // The weekly default always lands on a consistent group, and never on any mismatched group.
         MethodInfo weekly = RequiredMethod(module, "WeeklyIntensiveFeatureGroup", BindingFlags.Static | BindingFlags.NonPublic,
             [typeof(AscNet.Common.Database.SimulatedBattlefieldState), typeof(BossSingleChallengeGradeTable)]);
         MethodInfo hash = RequiredMethod(module, "StableHash", BindingFlags.Static | BindingFlags.NonPublic, [typeof(string)]);
         BossSingleChallengeGradeTable grade = TableReaderV2.Parse<BossSingleChallengeGradeTable>().Single();
-        List<int> usable = groups.Values.Where(row => row.BuffGroupIds.Count > 0 && row.BuffGroupIds.All(moduleOne.ContainsKey))
-            .Select(row => row.Id).OrderBy(id => id).ToList();
+        List<int> usable = usableRows.Select(row => row.Id).ToList();
         int moved = 0, kept = 0;
         for (int activity = 1; activity <= 400; activity++)
         {
             var probe = new AscNet.Common.Database.SimulatedBattlefieldState { BossActivityNo = activity };
             int picked = (int)weekly.Invoke(null, [probe, grade])!;
             int old = usable[(int)((uint)hash.Invoke(null, [$"{activity}:{grade.LevelType}:feature"])! % (uint)usable.Count)];
-            AssertEqual(true, picked != 4 && Consistent(picked), $"week {activity} offers a consistent group (got {picked})");
-            if (old == 4) moved++;
+            AssertEqual(true, Consistent(picked), $"week {activity} offers a consistent group (got {picked})");
+            if (mismatchedGroups.Contains(old)) moved++;
             else { kept++; AssertEqual(old, picked, $"week {activity} keeps its pick"); }
         }
-        AssertEqual(true, moved > 0 && kept > 0, $"both week kinds exercised (moved {moved}, kept {kept})");
+        if (mismatchedGroups.Count > 0)
+            AssertEqual(true, moved > 0 && kept > 0, $"both week kinds exercised (moved {moved}, kept {kept})");
+        else
+            AssertEqual(400, kept, "all 400 weeks keep consistent picks when table has no mismatched groups");
     }
 }

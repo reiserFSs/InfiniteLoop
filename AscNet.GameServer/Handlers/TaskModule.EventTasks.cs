@@ -9,13 +9,14 @@ internal static partial class TaskModule
 {
     // Event-page tasks: Type-11 TaskTimeLimit tasks that no dedicated mode owns, counted while their calendar window is open.
     // 15201 [N, stageIds...] stage clears and 15223 [N, stageId] Simulated Battlefield serum accumulate in ConditionCounters
-    // (RecordStageClear / AddEventConditionProgress); 123002 [N, minStar, activityId] is derived from the persisted PacMan2 records.
+    // (RecordStageClear / AddEventConditionProgress); 123002 [N, minStar, activityId] is derived from persisted PacMan2
+    // records; 139000 [stageId] is derived from persisted DyeMerge completed stages (and ConditionCounters).
     private sealed record EventTask(TaskTable Task, ConditionTable Condition, int[] TimeIds, TaskTimeWindow TimeWindow);
 
     private static readonly Lazy<IReadOnlyDictionary<int, EventTask>> EventTasks = new(() =>
     {
         Dictionary<int, ConditionTable> conditions = TableReaderV2.Parse<ConditionTable>()
-            .Where(row => row.Type is 15201 or 15223 or 123002).ToDictionary(row => row.Id);
+            .Where(row => row.Type is 15201 or 15223 or 123002 or 139000).ToDictionary(row => row.Id);
         return TableReaderV2.Parse<TaskTimeLimitTable>().Where(limit => limit.TimeId is > 0)
             .SelectMany(limit => limit.TaskId.Select(id => (id, TimeId: limit.TimeId!.Value)))
             .GroupBy(entry => entry.id)
@@ -62,6 +63,8 @@ internal static partial class TaskModule
     private static int EventTaskValue(Session session, ConditionTable condition) => condition switch
     {
         { Type: 123002, Params.Count: >= 3 } => PacMan2Module.PassedStageCount(session.player, condition.Params[2], condition.Params[1]),
+        { Type: 139000, Params.Count: >= 1 } => session.player.DyeMerge?.CompletedStageIds?.Contains(condition.Params[0]) == true ? 1
+            : session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id),
         _ => session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id)
     };
 

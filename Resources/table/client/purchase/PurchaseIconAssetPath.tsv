@@ -1211,11 +1211,11 @@ Jp_JiajuLibao2	Assets/Product/Texture/Image/UiPurchase/IconZhongguochuan007.png
 UiPurchaseIconDh5	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh2.png	
 CardC	Assets/Product/Texture/Image/UiPurchase/IconLibaoEnMonthcardC.png	
 UiCardMonthC	Assets/Product/Texture/Image/UiPurchase/UiSignRechargeBannerBgEnYuekaC.png	
-Pay34	Assets/Product/Texture/Image/UiPurchase/IconPay34.png	
-Pay71	Assets/Product/Texture/Image/UiPurchase/IconPay71.png	
-UiPurchaseIconDh28	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh2_2.png	
+Pay34	Assets/Product/Texture/Image/UiPurchase/IconPay30.png	
+Pay71	Assets/Product/Texture/Image/UiPurchase/IconPay68.png	
+UiPurchaseIconDh28	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh3.png	
 UiPurchaseIconDh34	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh3.png	
-UiPurchaseIconDh59	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh3_2.png	
+UiPurchaseIconDh59	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh4.png	
 UiPurchaseIconDh71	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh4.png	
 UiPurchaseIconDh119	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh5.png	
 UiPurchaseIconDh299	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconDh6.png	
@@ -1791,3 +1791,35 @@ En_Libao597	Assets/Product/Texture/Image/UiPurchase/En_Libao597.png
 En_Libao598	Assets/Product/Texture/Image/UiPurchase/En_Libao598.png	
 En_Libao599	Assets/Product/Texture/Image/UiPurchase/En_Libao599.png	
 CardMini	Assets/Product/Texture/Image/UiPurchase/UiPurchaseIconMonthCardMini.png	
+UIv700_1	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay007.png	
+UIv700_2	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay008.png	
+UIv700_3	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay009.png	
+UIv700_4	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay010.png	
+UIv700_5	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay005.png	
+UIv700_6	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay006.png	
+UIv700_7	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay011.png	
+UIv700_8	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay012.png	
+UIv700_9	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay013.png	
+UIv700_10	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay014.png	
+UIv700_11	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay001.png	
+UIv700_12	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay002.png	
+UIv700_13	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay003.png	
+UIv700_14	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay004.png	
+UIv700_15	Assets/Product/Texture/Image/IconToolsSp/Clo14410039011Sp.png	Assets/Product/Texture/Image/IconCoating/R3ChaosMd019011.png
+UIv700_16	Assets/Product/Texture/Image/IconTools/E3ChaosneedleMd020011.png	Assets/Product/Texture/Image/IconCoating/IconCoating12710001.png
+UIv700_17	Assets/Product/Texture/Image/IconToolsSp/Clo14010039101Sp.png	Assets/Product/Texture/Image/IconCoating/R3HelentineMd019101.png
+UIv700_18	Assets/Product/Texture/Image/IconTools/E3ChainsawMd030011.png	Assets/Product/Texture/Image/IconCoating/IconCoating12660002.png
+UIv700_100	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay015.png	
+UIv700_101	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay025.png	
+UIv700_102	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay026.png	
+UIv700_103	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay027.png	
+UIv700_200	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay017.png	
+UIv700_201	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay018.png	
+UIv700_202	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay019Big.png	
+UIv700_300	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay020.png	
+UIv700_301	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay021.png	
+UIv700_302	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay022.png	
+UIv700_303	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay023Big.png	
+UIv700_400	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay016.png	
+UIv700_500	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay024.png	
+UIv700_501	Assets/Product/Texture/Image/UiPurchase/UiPurchaseV700/IconEv63Pay024EN.png	

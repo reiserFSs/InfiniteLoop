@@ -64,7 +64,7 @@ CharacterId	SkillGroupId[1]	Pos[1]	SkillGroupId[2]	Pos[2]	SkillGroupId[3]	Pos[3]
 1021006	1026280	1	1026290	2	1026300	3																										
 1311002																																
 1051005	1055280	1	1055290	2	1055300	3																										
-1321003																																
+1321003	1323280	1	1323290	2	1323300	3																										
 1331003																																
 1531005																																
 1341002																																
@@ -85,3 +85,4 @@ CharacterId	SkillGroupId[1]	Pos[1]	SkillGroupId[2]	Pos[2]	SkillGroupId[3]	Pos[3]
 1071005																																
 1421003																																
 1431003																																
+1441003																																

@@ -97,6 +97,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldPlayerState state = State(session);
             session.SendPush(new NotifyBigWorldAlbumUpdate
             {
+                UniverseType = BigWorldModule.UniverseTypeSkyGarden,
                 AlbumData = new BigWorldAlbumData
                 {
                     PhotoIdSequence = state.AlbumPhotoIdSequence,
@@ -109,6 +110,39 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         #region Album / photograph
 
+        [RequestPacketHandler("BigWorldSkyGardenAlbumDataRequest")]
+        public static void BigWorldSkyGardenAlbumDataRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldPlayerState state = State(session);
+            session.SendResponse(new BigWorldSkyGardenAlbumDataResponse
+            {
+                PhotoDatas = VisiblePhotos(state),
+                TaskPhotoData = TaskPhotos(state)
+            }, packet.Id);
+        }
+
+        [RequestPacketHandler("BigWorldSkyGardenAlbumAddPhotoRequest")]
+        public static void BigWorldSkyGardenAlbumAddPhotoRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldSkyGardenAlbumAddPhotoRequest request = packet.Deserialize<BigWorldSkyGardenAlbumAddPhotoRequest>();
+            (int code, BigWorldPhotoData? photoData) = AddAlbumPhoto(session, request.IsTaskHidePhoto, request.PhotoRefId);
+            session.SendResponse(new BigWorldSkyGardenAlbumAddPhotoResponse { Code = code, PhotoData = photoData }, packet.Id);
+        }
+
+        [RequestPacketHandler("BigWorldSkyGardenAlbumDeletePhotoRequest")]
+        public static void BigWorldSkyGardenAlbumDeletePhotoRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldSkyGardenAlbumDeletePhotoRequest request = packet.Deserialize<BigWorldSkyGardenAlbumDeletePhotoRequest>();
+            session.SendResponse(new BigWorldSkyGardenAlbumDeletePhotoResponse { Code = DeleteAlbumPhotos(session, request.PhotoIds) }, packet.Id);
+        }
+
+        [RequestPacketHandler("BigWorldSkyGardenAlbumUpdatePhotoRequest")]
+        public static void BigWorldSkyGardenAlbumUpdatePhotoRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldSkyGardenAlbumUpdatePhotoRequest request = packet.Deserialize<BigWorldSkyGardenAlbumUpdatePhotoRequest>();
+            session.SendResponse(new BigWorldSkyGardenAlbumUpdatePhotoResponse { Code = UpdateAlbumPhoto(session, request.PhotoId, request.Remark) }, packet.Id);
+        }
+
         [RequestPacketHandler("BigWorldAlbumDataRequest")]
         public static void BigWorldAlbumDataRequestHandler(Session session, Packet.Request packet)
         {
@@ -120,23 +154,42 @@ namespace AscNet.GameServer.Handlers.BigWorld
         public static void BigWorldAlbumAddPhotoRequestHandler(Session session, Packet.Request packet)
         {
             BigWorldAlbumAddPhotoRequest request = packet.Deserialize<BigWorldAlbumAddPhotoRequest>();
+            int photoRefId = request.PhotoRefId > 0 ? request.PhotoRefId : request.TaskHideUniqueId;
+            (int code, BigWorldPhotoData? photoData) = AddAlbumPhoto(session, request.IsTaskHidePhoto, photoRefId);
+            session.SendResponse(new BigWorldAlbumAddPhotoResponse { Code = code, PhotoData = photoData }, packet.Id);
+        }
+
+        [RequestPacketHandler("BigWorldAlbumDeletePhotoRequest")]
+        public static void BigWorldAlbumDeletePhotoRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldAlbumDeletePhotoRequest request = packet.Deserialize<BigWorldAlbumDeletePhotoRequest>();
+            session.SendResponse(new BigWorldAlbumDeletePhotoResponse { Code = DeleteAlbumPhotos(session, request.PhotoIds) }, packet.Id);
+        }
+
+        [RequestPacketHandler("BigWorldAlbumUpdatePhotoRequest")]
+        public static void BigWorldAlbumUpdatePhotoRequestHandler(Session session, Packet.Request packet)
+        {
+            BigWorldAlbumUpdatePhotoRequest request = packet.Deserialize<BigWorldAlbumUpdatePhotoRequest>();
+            session.SendResponse(new BigWorldAlbumUpdatePhotoResponse { Code = UpdateAlbumPhoto(session, request.PhotoId, request.Remark) }, packet.Id);
+        }
+
+        private static (int Code, BigWorldPhotoData? PhotoData) AddAlbumPhoto(Session session, bool isTaskHidePhoto, int photoRefId)
+        {
             BigWorldPlayerState state = State(session);
             // AscNet policy: hidden task photos are not counted against AlbumCapacity (the client never lists them).
-            if (!request.IsTaskHidePhoto && state.AlbumPhotos.Count(photo => !photo.IsTaskHidePhoto) >= ConfigInt("AlbumCapacity"))
-            {
-                session.SendResponse(new BigWorldAlbumAddPhotoResponse { Code = BigWorldAlbumFull }, packet.Id);
-                return;
-            }
+            if (!isTaskHidePhoto && state.AlbumPhotos.Count(photo => !photo.IsTaskHidePhoto) >= ConfigInt("AlbumCapacity"))
+                return (BigWorldAlbumFull, null);
 
+            int refId = Math.Max(0, photoRefId);
             BigWorldAlbumPhoto photo = new()
             {
                 Id = ++state.AlbumPhotoIdSequence,
                 // AscNet policy: CheckSalt is a random positive int; with Id it keys the client-side image file.
                 CheckSalt = RandomNumberGenerator.GetInt32(1, int.MaxValue),
-                IsTaskHidePhoto = request.IsTaskHidePhoto,
-                TaskHideUniqueId = Math.Max(0, request.TaskHideUniqueId),
+                IsTaskHidePhoto = isTaskHidePhoto,
+                TaskHideUniqueId = refId,
                 // AscNet policy [INFERENCE]: message steps look photos up by PhotoRefId; the task shot id is the ref.
-                MessageRefId = Math.Max(0, request.TaskHideUniqueId),
+                MessageRefId = refId,
                 CreateTime = Now
             };
             // AscNet policy: a re-shot of the same hidden task target replaces the older record.
@@ -144,41 +197,35 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 state.AlbumPhotos.RemoveAll(old => old.IsTaskHidePhoto && old.TaskHideUniqueId == photo.TaskHideUniqueId);
             state.AlbumPhotos.Add(photo);
             session.player.Save();
-            session.SendResponse(new BigWorldAlbumAddPhotoResponse { PhotoData = ToPhotoData(photo) }, packet.Id);
+            return (0, ToPhotoData(photo));
         }
 
-        [RequestPacketHandler("BigWorldAlbumDeletePhotoRequest")]
-        public static void BigWorldAlbumDeletePhotoRequestHandler(Session session, Packet.Request packet)
+        private static int DeleteAlbumPhotos(Session session, List<int>? photoIds)
         {
-            List<int> ids = packet.Deserialize<BigWorldAlbumDeletePhotoRequest>().PhotoIds ?? [];
+            List<int> ids = photoIds ?? [];
             BigWorldPlayerState state = State(session);
             if (ids.Count == 0 || ids.Any(id => !state.AlbumPhotos.Any(photo => photo.Id == id)))
-            {
-                session.SendResponse(new BigWorldAlbumDeletePhotoResponse { Code = BigWorldAlbumInvalidDeleteIds }, packet.Id);
-                return;
-            }
+                return BigWorldAlbumInvalidDeleteIds;
             state.AlbumPhotos.RemoveAll(photo => ids.Contains(photo.Id));
             session.player.Save();
-            session.SendResponse(new BigWorldAlbumDeletePhotoResponse(), packet.Id);
+            return 0;
         }
 
-        [RequestPacketHandler("BigWorldAlbumUpdatePhotoRequest")]
-        public static void BigWorldAlbumUpdatePhotoRequestHandler(Session session, Packet.Request packet)
+        private static int UpdateAlbumPhoto(Session session, int photoId, string? remark)
         {
-            BigWorldAlbumUpdatePhotoRequest request = packet.Deserialize<BigWorldAlbumUpdatePhotoRequest>();
-            BigWorldAlbumPhoto? photo = State(session).AlbumPhotos.FirstOrDefault(row => row.Id == request.PhotoId);
+            BigWorldAlbumPhoto? photo = State(session).AlbumPhotos.FirstOrDefault(row => row.Id == photoId);
             int code = photo is null ? BigWorldAlbumPhotoNotFound
-                : string.IsNullOrWhiteSpace(request.Remark) ? BigWorldAlbumPhotoRemarkIsNullOrEmpty
-                : request.Remark.Length > ConfigInt("AlbumMaxRemarkLength") ? BigWorldAlbumPhotoRemarkTooLong
+                : string.IsNullOrWhiteSpace(remark) ? BigWorldAlbumPhotoRemarkIsNullOrEmpty
+                : remark.Length > ConfigInt("AlbumMaxRemarkLength") ? BigWorldAlbumPhotoRemarkTooLong
                 // ponytail: AscNet has no sensitive-word table; only control characters are rejected. Add a word filter when one is imported.
-                : request.Remark.Any(char.IsControl) ? BigWorldAlbumPhotoRemarkInvalid
+                : remark.Any(char.IsControl) ? BigWorldAlbumPhotoRemarkInvalid
                 : 0;
             if (code == 0)
             {
-                photo!.Remark = request.Remark;
+                photo!.Remark = remark;
                 session.player.Save();
             }
-            session.SendResponse(new BigWorldAlbumUpdatePhotoResponse { Code = code }, packet.Id);
+            return code;
         }
 
         // Every BigWorldRewardService.Grant result goes through here: photo filter/action goods are unlocked
@@ -233,6 +280,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Id = photo.Id,
             CheckSalt = photo.CheckSalt,
             IsTaskHidePhoto = photo.IsTaskHidePhoto,
+            PhotoRefId = photo.MessageRefId,
             MessageRefId = photo.MessageRefId,
             Remark = photo.Remark,
             CreateTime = photo.CreateTime

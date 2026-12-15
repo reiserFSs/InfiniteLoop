@@ -1,0 +1,12 @@
+Id	ActId	Name	SubTitle	MapId	EndShowType
+1	1	Group A Points Race	Scene 1	2	0
+2	1	Group A Points Race	Match 2	2	1
+3	1	Group B Points Race	Scene 1	2	0
+4	1	Group B Points Race	Match 2	2	1
+5	1	Group C Points Race	Match 1	2	0
+6	1	Group C Points Race	Scene 2	2	1
+7	1	Group D Points Race	Match 1	2	0
+8	1	Group D Points Race	Scene 2	2	1
+9	1	Group A & B Knockouts		2	1
+10	1	Group C & D Knockouts		2	1
+11	1	Grand Final		2	2

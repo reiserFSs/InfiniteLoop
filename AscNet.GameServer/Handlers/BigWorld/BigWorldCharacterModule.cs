@@ -140,6 +140,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static readonly Lazy<Dictionary<int, BigWorldCharacterTable>> Characters = new(() =>
             TableReaderV2.Parse<BigWorldCharacterTable>().ToDictionary(r => r.Id));
+        private static readonly Lazy<Dictionary<(int UniverseType, int CharacterId), int>> UniverseTypeNpcs = new(() =>
+            TableReaderV2.Parse<BigWorldUniverseTypeNpcTable>().ToDictionary(r => (r.UniverseType, r.CharacterId), r => r.NpcId));
         private static readonly Lazy<Dictionary<int, BigWorldFashionTable>> BwFashions = new(() =>
             TableReaderV2.Parse<BigWorldFashionTable>().ToDictionary(r => r.Id));
         private static readonly Lazy<Dictionary<int, int>> MainFashionCharacter = new(() =>
@@ -181,10 +183,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldPlayerState s = player.BigWorldState;
             data.Gender = s.CommanderGender;
             data.CurCommanderOutfitType = s.CurCommanderOutfitType;
-            data.CommanderFashionOutfits = s.CommanderFashionOutfits.ToDictionary(o => o.Key, o => new BigWorldCommanderOutfit
-            {
-                WearFashionDict = o.Value.ToDictionary(p => p.TypeId, p => new Theatre5BigWorldCommanderFashion { PartId = p.PartId, ColourId = p.ColourId })
-            });
+            data.CommanderFashionOutfits = BuildCommanderOutfits(s);
             data.CommanderFashionBags = s.CommanderFashionBags.ToList();
             data.CharacterInitialized = s.CharacterInitialized;
             data.CurrentTeamId = s.CurrentTeamId;
@@ -199,6 +198,23 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     : null
             });
         }
+
+        internal static void FillExternalRequiredPlayerData(Player player, NotifyExternalRequiredBigWorldPlayerData data)
+        {
+            Ensure(player);
+            BigWorldPlayerState s = player.BigWorldState;
+            data.Gender = s.CommanderGender;
+            data.CommanderFashionBags = s.CommanderFashionBags.ToList();
+            data.CharacterInitialized = s.CharacterInitialized;
+            data.CurCommanderOutfitType = s.CurCommanderOutfitType;
+            data.CommanderFashionOutfits = BuildCommanderOutfits(s);
+        }
+
+        private static Dictionary<int, BigWorldCommanderOutfit> BuildCommanderOutfits(BigWorldPlayerState s) =>
+            s.CommanderFashionOutfits.ToDictionary(o => o.Key, o => new BigWorldCommanderOutfit
+            {
+                WearFashionDict = o.Value.ToDictionary(p => p.TypeId, p => new Theatre5BigWorldCommanderFashion { PartId = p.PartId, ColourId = p.ColourId })
+            });
 
         internal static int GetGender(Player player)
         {
@@ -221,26 +237,32 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return team.OrderBy(m => m.Pos).Where(m => Characters.Value.ContainsKey(m.CharacterId)).Select(m => WorldNpc(s, m.CharacterId, m.Pos)).ToList();
         }
 
+        // WorldData.Players[0].NpcList for UniverseType = 2 (Mainline): combat commandant from BigWorldUniverseTypeNpc
+        // (7000 male / 7101 female) without SkyGarden's open-world teammates.
+        internal static List<Theatre5WorldNpcData> BuildMainlineNpcList(Player player) =>
+            [BuildCommandantNpc(player, pos: 0, universeType: BigWorldModule.UniverseTypeMainline)];
+
         // The commandant (IsPlayerSelf) outside the team. A team of constructs only has none, but the client's drama system clones
         // XController.PlayerSelfNpc (XDrama.ClonePlayerNpc, "找不到玩家Npc" otherwise) and XController.SyncTeamDataInternal maps a later
         // IsPlayerSelf entry onto the existing PlayerSelfNpc, so the self NPC is a standing actor (installed client 4.8).
-        internal static Theatre5WorldNpcData BuildCommandantNpc(Player player, int pos)
+        internal static Theatre5WorldNpcData BuildCommandantNpc(Player player, int pos, int universeType = BigWorldModule.UniverseTypeSkyGarden)
         {
             Ensure(player);
             int characterId = BigWorldModule.ConfigInt(player.BigWorldState.CommanderGender == 2 ? "PlayerFemaleCharacterId" : "PlayerMaleCharacterId");
-            Theatre5WorldNpcData npc = WorldNpc(player.BigWorldState, characterId, pos);
+            Theatre5WorldNpcData npc = WorldNpc(player.BigWorldState, characterId, pos, universeType);
             npc.IsPlayerSelf = true;
             return npc;
         }
 
-        private static Theatre5WorldNpcData WorldNpc(BigWorldPlayerState s, int characterId, int pos)
+        private static Theatre5WorldNpcData WorldNpc(BigWorldPlayerState s, int characterId, int pos, int universeType = BigWorldModule.UniverseTypeSkyGarden)
         {
             BigWorldCharacterTable row = Characters.Value[characterId];
             BigWorldCharacterFashionState? wear = s.CharacterFashions.GetValueOrDefault(characterId);
             bool commandant = row.IsCommandant == 1;
+            int npcId = UniverseTypeNpcs.Value.TryGetValue((universeType, characterId), out int mappedNpcId) ? mappedNpcId : row.NpcId;
             return new Theatre5WorldNpcData
             {
-                Id = row.NpcId,
+                Id = npcId,
                 // AscNet policy: BigWorld stats come from BigWorldCharacter.AttribId, not main-game growth; level fixed at 1.
                 Level = 1,
                 Pos = pos,

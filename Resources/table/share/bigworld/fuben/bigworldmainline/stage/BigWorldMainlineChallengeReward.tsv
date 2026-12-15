@@ -1,0 +1,7 @@
+StageId	FirstPassRewardId	NormalPassRewardId	ChallengeQuestDesc	ChallengeQuestIds[1]	ChallengeQuestObjectiveIds[1]	ChallengeRewardIds[1]
+10450201	70446	0	释放5次红球技能-连锋协议	20700101	10	70452
+10450202	70447	0	完成3次处决-终结协议	20700201	14	70453
+10450203	70448	0	释放2次闪避反击-掠影突击	20700301	20	70454
+10450204	70449	0	释放1次长按普攻-信标爆发	20700401	10	70455
+10450205	70450	0	受击次数小于6次	20700501	7	70456
+10450206	70451	0	Take less than 3 hits	20700601	7	70457

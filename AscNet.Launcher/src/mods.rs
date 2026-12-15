@@ -240,7 +240,9 @@ fn range(value: &str) -> Result<(usize, usize)> {
     ensure!(parts.next().is_none(), "invalid hunk range");
     Ok((start, count))
 }
-/// Strict unified diff: no offset search, fuzz, implicit newline conversion or multiple files.
+/// Exact-context unified diff: tries the hunk's stated line first, then falls back to a unique exact
+/// byte-for-byte context search in the remaining lines (so diffs stay valid across minor line shifts
+/// between client versions without fuzz, implicit newline conversion, or ambiguous matches).
 fn apply_diff(original: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     let source: Vec<&[u8]> = original.split_inclusive(|b| *b == b'\n').collect();
     let mut lines: Vec<&[u8]> = Vec::new();
@@ -257,34 +259,64 @@ fn apply_diff(original: &[u8], patch: &[u8]) -> Result<Vec<u8>> {
     }
     ensure!(lines.len() >= 3 && lines[0].starts_with(b"--- ") && lines[1].starts_with(b"+++ "), "expected unified diff headers");
     let mut output = Vec::with_capacity(original.len());
-    let (mut cursor, mut out_lines, mut pos, mut hunks) = (0usize, 0usize, 2usize, 0usize);
+    let (mut cursor, mut pos, mut hunks) = (0usize, 2usize, 0usize);
+    let mut expected_delta = 0isize;
     while pos < lines.len() {
         let header = std::str::from_utf8(lines[pos])?;
         let fields: Vec<_> = header.split_whitespace().collect();
         ensure!(fields.len() >= 4 && fields[0] == "@@" && fields[3] == "@@", "invalid hunk header");
         let (old, old_count) = range(fields[1].strip_prefix('-').context("missing old range")?)?;
         let (new, new_count) = range(fields[2].strip_prefix('+').context("missing new range")?)?;
-        let at = if old_count == 0 { old } else { old.checked_sub(1).context("invalid old line zero")? };
-        ensure!(at >= cursor && at <= source.len(), "overlapping or out-of-range hunk");
-        for line in &source[cursor..at] { output.extend_from_slice(line); out_lines += 1; }
-        cursor = at;
+        let header_at = if old_count == 0 { old } else { old.checked_sub(1).context("invalid old line zero")? };
         let new_at = if new_count == 0 { new } else { new.checked_sub(1).context("invalid new line zero")? };
-        ensure!(new_at == out_lines, "new hunk position mismatch");
+        ensure!(
+            (header_at as isize).checked_add(expected_delta) == Some(new_at as isize),
+            "new hunk position mismatch"
+        );
         pos += 1;
-        let (mut removed, mut added) = (0,0);
+        let mut old_lines: Vec<&[u8]> = Vec::with_capacity(old_count);
+        let mut new_lines: Vec<&[u8]> = Vec::with_capacity(new_count);
         while pos < lines.len() && !lines[pos].starts_with(b"@@") {
             let line = lines[pos];
             let kind = *line.first().context("empty patch line")?;
             let body = &line[1..];
             ensure!(matches!(kind, b' '|b'-'|b'+'), "invalid patch line or multiple-file diff");
             if kind != b'+' {
-                ensure!(source.get(cursor).copied() == Some(body), "diff does not match shipped module at line {}", cursor + 1);
-                cursor += 1; removed += 1;
+                old_lines.push(body);
             }
-            if kind != b'-' { output.extend_from_slice(body); added += 1; out_lines += 1; }
+            if kind != b'-' {
+                new_lines.push(body);
+            }
             pos += 1;
         }
-        ensure!(removed == old_count && added == new_count, "hunk line counts differ");
+        ensure!(old_lines.len() == old_count && new_lines.len() == new_count, "hunk line counts differ");
+        let at = if header_at >= cursor
+            && header_at + old_count <= source.len()
+            && source[header_at..header_at + old_count] == old_lines[..]
+        {
+            header_at
+        } else if old_count > 0 {
+            let mut found = None;
+            if let Some(limit) = source.len().checked_sub(old_count) {
+                for cand in cursor..=limit {
+                    if source[cand..cand + old_count] == old_lines[..] {
+                        ensure!(found.is_none(), "ambiguous shifted diff hunk (matches multiple sites)");
+                        found = Some(cand);
+                    }
+                }
+            }
+            found.with_context(|| format!("diff does not match shipped module at line {}", header_at + 1))?
+        } else {
+            bail!("overlapping or out-of-range hunk");
+        };
+        for line in &source[cursor..at] {
+            output.extend_from_slice(line);
+        }
+        for line in &new_lines {
+            output.extend_from_slice(line);
+        }
+        cursor = at + old_count;
+        expected_delta += new_count as isize - old_count as isize;
         hunks += 1;
     }
     ensure!(hunks > 0, "diff has no hunks");
@@ -658,7 +690,13 @@ mod tests {
     #[test]
     fn strict_diff_and_paths() -> Result<()> {
         assert_eq!(apply_diff(b"one\ntwo\n", b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n")?, b"one\nthree\n");
-        assert!(apply_diff(b"extra\none\ntwo\n", b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n").is_err());
+        // Unique shifted context applies cleanly (supports minor line-number shifts across client versions).
+        assert_eq!(apply_diff(b"extra\none\ntwo\n", b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n")?, b"extra\none\nthree\n");
+        // Ambiguous shifted context is rejected.
+        assert!(apply_diff(b"extra\none\ntwo\none\ntwo\n", b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n").is_err());
+        // Source shorter than old_count returns Err instead of panicking.
+        assert!(apply_diff(b"one\n", b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n").is_err());
+        assert!(apply_diff(b"", b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n").is_err());
         assert_eq!(apply_diff(b"a", b"--- a\n+++ b\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n")?, b"b");
         assert!(apply_diff(b"a\n", b"--- a\n+++ b\n@@ -1,2 +1 @@\n-a\n+b\n").is_err());
         assert_eq!(apply_diff(b"a\nkeep\nc\n", b"--- a\n+++ b\n@@ -1 +1 @@\n-a\n+A\n@@ -3 +3 @@\n-c\n+C\n")?, b"A\nkeep\nC\n");

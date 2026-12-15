@@ -1,0 +1,36 @@
+Id	TitleId	Level	Type	GroupId	CharacterId	Icon	Name	Desc
+1	1	1	1	1	0	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlate1.png	Stellar Wander	Supporting: Team Stellar Wander
+2	1	2	1	1	0	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlate4.png	Stellar Wander Champion	Win the second Stellar Rush championship
+3	2	1	1	2	0	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlate2.png	Space Rush	Supporting: Team Space Rush
+4	2	2	1	2	0	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlate5.png	Space Rush Champion	Win the second Stellar Rush championship
+5	3	1	2	3	0	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlate3.png	Prediction Master	Kuroro vouches for your predictions.
+6	101	1	3	4	1	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter1.png	Supporting: Lee	Support the designated racer
+7	102	1	3	5	2	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter2.png	Supporting: Lucia	Support the designated racer
+8	103	1	3	6	3	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter3.png	Supporting: Liv	Support the designated racer
+9	104	1	3	7	4	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter4.png	Supporting: Bianca	Support the designated racer
+10	105	1	3	8	5	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter5.png	Supporting: Nanami	Support the designated racer
+11	106	1	3	9	6	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter6.png	Supporting: Kamui	Support the designated racer
+12	107	1	3	10	7	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter7.png	Supporting: Karenina	Support the designated racer
+13	108	1	3	11	8	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter8.png	Supporting: Lamia	Support the designated racer
+14	109	1	3	12	9	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter9.png	Supporting: Alpha	Support the designated racer
+15	110	1	3	13	10	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter10.png	Supporting: Ayla	Support the designated racer
+16	111	1	3	14	11	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter11.png	Supporting: Chrome	Support the designated racer
+17	112	1	3	15	12	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter12.png	Supporting: Vera	Support the designated racer
+18	113	1	3	16	13	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter13.png	Supporting: Luna	Support the designated racer
+19	114	1	3	17	14	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter14.png	Supporting: Rosetta	Support the designated racer
+20	115	1	3	18	15	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter15.png	Supporting: Qu	Support the designated racer
+21	116	1	3	19	16	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter16.png	Supporting: Wanshi	Support the designated racer
+22	117	1	3	20	17	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter17.png	Supporting: Selena	Support the designated racer
+23	118	1	3	21	18	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter18.png	Supporting: No. 21	Support the designated racer
+24	119	1	3	22	19	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter19.png	Supporting: Hanying	Support the designated racer
+25	120	1	3	23	20	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter20.png	Supporting: Alisa	Support the designated racer
+26	121	1	3	24	21	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter21.png	Supporting: Watanabe	Support the designated racer
+27	122	1	3	25	22	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter22.png	Supporting: Ishmael	Support the designated racer
+28	123	1	3	26	23	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter23.png	Supporting: Lilith	Support the designated racer
+29	124	1	3	27	24	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter24.png	Supporting: Veronica	Support the designated racer
+30	125	1	3	28	31	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter31.png	Supporting: Nirvatia	Support the designated racer
+31	126	1	3	29	32	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter32.png	Supporting: Helentine	Support the designated racer
+32	127	1	3	30	33	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter33.png	Supporting: Adelyde	Support the designated racer
+33	128	1	3	31	34	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter34.png	Supporting: Leia	Support the designated racer
+34	129	1	3	32	35	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter35.png	Supporting: Chaos	Support the designated racer
+35	130	1	3	33	36	Assets/Product/Texture/Image/UiRace/NamePlate/UiRaceNamePlateCharacter36.png	Supporting: Teddy	Support the designated racer

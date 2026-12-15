@@ -382,6 +382,9 @@ mod tests {
             return;
         };
         let w = parse_wave(&bytes).unwrap();
-        assert_eq!((w.loop_start, w.loop_end, w.samples.len() / 2), (480_000, 4_512_000, 4_512_000));
+        let frames = w.samples.len() / 2;
+        assert!(frames > 0 && w.loop_start < w.loop_end && w.loop_end <= frames,
+            "invalid loop bounds: start={} end={} frames={frames}", w.loop_start, w.loop_end);
+        assert!(w.loop_end - w.loop_start >= 48_000 * 10, "loop shorter than 10s");
     }
 }

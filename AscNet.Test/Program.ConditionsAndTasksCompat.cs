@@ -259,10 +259,10 @@ namespace AscNet.Test
             AssertEqual(1L, player.TeamGroups[1].TeamType, "TeamSetTeamRequest does not overwrite CurrTeamId slot 1");
 
             // Speedrun FightSettleRequest: SpeedrunStageId != fought StageId credits SpeedrunStageId in TaskModule.
-            // Pick a stage-specific CurrentCondition (type 15101 with explicit stageId in Params[0]) whose stage is a generic stage.
+            // Pick a stage-specific CurrentCondition (type 15101/15220/15225 with explicit stageId in Params[0]) whose stage is a generic stage.
             HashSet<int> stageIds = TableReaderV2.Parse<StageTable>().Select(s => s.StageId).ToHashSet();
             CurrentConditionTable targetCond = TableReaderV2.Parse<CurrentConditionTable>()
-                .First(c => c.Type == 15101 && c.Params.Count >= 1 && stageIds.Contains(c.Params[0]));
+                .First(c => c.Type is 15101 or 15220 or 15225 && c.Params.Count >= 1 && stageIds.Contains(c.Params[0]));
             uint speedrunStageId = (uint)targetCond.Params[0];
             uint foughtStageId = (uint)TableReaderV2.Parse<StageTable>()
                 .First(s => s.StageId != speedrunStageId && s.StageId == 10010101).StageId;

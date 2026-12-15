@@ -30,7 +30,7 @@ internal partial class Program
         // The installed client writes these additional zero-valued keys independently
         // of our projection; retaining them catches a regression to the old 105-key schema.
         foreach (var actor in new[] { actors.SelfData!, actors.EnemyData! })
-            for (int id = 105; id < 148; id++)
+            for (int id = 105; id < 156; id++)
                 actor.AutoChessData!.Attribs.TryAdd(id, 0);
         return new()
         {

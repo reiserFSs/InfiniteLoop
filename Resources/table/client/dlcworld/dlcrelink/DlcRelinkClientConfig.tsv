@@ -1,0 +1,223 @@
+Key	Params[1]	Params[2]	Params[3]	Params[4]	Params[5]	Params[6]
+HelpKey	DlcRelink					
+TeachingLevelId	9021					
+TrainingLevelId	9012					
+LevelPassProgressTip	Progress: %s					
+MainCountDownDesc	Ends in %s					
+MainTipsSwitchInterval	5000					
+MainBtnEnterDesc	Start Connection	Connecting				
+ChapterCountDownDesc	Unlocks in %s					
+ChapterNotOpenDesc	%s not available					
+LevelUnlockDesc	Clear %s to unlock	Unlocks in %s				
+RoomBossLevelLimit	Lv.%s					
+CharacterOccupationName	Attacker	Tank	Amplifier			
+CharacterOccupationIcon	Assets/Product/Texture/Image/UiDlcRelink/UiDlcRelinkCharacterIconCha01.png	Assets/Product/Texture/Image/UiDlcRelink/UiDlcRelinkCharacterIconCha02.png	Assets/Product/Texture/Image/UiDlcRelink/UiDlcRelinkCharacterIconCha03.png			
+CharacterOccupationIconTwo	Assets/Product/Texture/Image/IconType/IconCharacter3.png	Assets/Product/Texture/Image/IconType/IconCharacter1.png	Assets/Product/Texture/Image/IconType/IconCharacter2.png			
+EquipFilterBtnName	Filter	Filtering...				
+MatchSuccessTips	Pairing successful					
+PlayerEnterRoomTips	%s joined the room					
+RoomNotSelectRoleTips	Select Character					
+RoomNotSelectLevelTips	Select Boss					
+CharacterBtnBattleDesc	Deploy	Deployed				
+EquipBagBtnReplaceDesc	Equip	Swap				
+EquipReformDeleteSuccessTips	Trait Removed					
+EquipReformAbsorbNoEquipTips	Select materials for gear imprinting					
+EquipReformAbsorbLockTips	Gear is locked. Please unlock it first.					
+EquipReformAbsorbFullTips	Current gear cannot be imprinted further					
+EquipCapacityDesc	%s/%s	<color=#FF0000>%s/%s</color>				
+EquipDecomposeSelectedCountDesc	Not selected	Selected %s				
+EquipDecomposeLockTips	Gear locked					
+EquipDecomposeWearTips	Currently equipped by a character					
+EquipDecomposePresetTips	Gear in preset					
+EquipDecomposeNoSelectTips	Choose gear first					
+EquipPresetNameEmpty	Enter preset name					
+EquipPresetNameTooLong	Name exceeds %s characters					
+EquipPresetRenameSuccess	Preset renamed					
+EquipPresetNameLengthFormat	%s/%s	<color=#FF0000>%s</color>/%s				
+EquipComposeCountLimitTips	Already at minimum	Already at maximum				
+EquipComposeCountZero	Please select synthesis quantity					
+EquipComposeItemNotEnough	Not enough materials					
+TipTitle	System Notice					
+EquipReplaceWearTipContent	This gear is already equipped by %s. Equip it anyway?	Equip	Cancel			
+EquipReformAbsorbWearTipContent	This gear is already equipped by %s. Continue imprinting?	Imprinting	Cancel			
+EquipReformAbsorbPresetTipContent	This gear is in a preset. Continue imprinting?	Imprinting	Cancel			
+WearEquipDecomposeTipContent	This gear is already equipped by %s. Continue scrapping?	Recycle	Cancel			
+PresetEquipDecomposeTipContent	This gear is in a preset. Continue scrapping?	Recycle	Cancel			
+EquipPresetSetCoverTipContent	Overwrite this preset with current character's gear?	Overwrite	Cancel			
+EquipPresetSetUseTipContent	Some gear in this preset is used by other characters. Unequip it from them and equip it to the current character?	Equip	Cancel			
+EquipReformDeleteConfirmTipContent	Spend %s%s to delete the Trait [%s]?	Delete	Cancel			
+ChangeLeaderConfirmTipContent	Set this teammate as the room host?	Confirm	Cancel			
+EquipBagFullMatchTipContent	Gear inventory full. Continue matchmaking?	Continue	Scrap Gear			
+RoomTeamOccupationNotRationalTipContent	Your team's class composition is unbalanced and the stage is tough. Proceed anyway?	Continue	Cancel			
+RoomTeamEquipAbilityNotRationalTipContent	Some teammates' Character Rating is below the recommended value. Continue?	Continue	Cancel			
+EquipOneClickWearTipContent	Better gear available for current character. Auto-equip?	Confirm	Cancel			
+AutoSettingUnsavedTipContent	You have unsaved changes. Exit anyway?	Confirm	Cancel			
+EquipFactorOverflowWearTipContent	The following Traits exceed your current Level Limit. Any Traits beyond the cap will not take effect. Continue?\n{0}	Equip	Cancel			
+EquipFactorOverflowAbsorbTipContent	The following Traits exceed your current Level Limit. Any Traits beyond the cap will not take effect. Continue?\n{0}	Imprinting	Cancel			
+EquipFactorOverflowDesc	%s（<color=#fa7d81>%s</color>/%s）					
+LikeSuccessDesc	%s gives you a like					
+SwitchStyleSuccessDesc	Form switched to %s					
+EquipPresetSetDefaultName	Preset %s					
+EquipPresetSetUseEmpty	Current preset empty					
+EquipPresetSetUseSuccess	Preset equipped					
+EquipPresetSetUseSameEquip	Identical to preset gear					
+NoWearEquip	No gear equipped					
+PlayerNextLevelDesc	At max					
+PlayerLevelUpConditionDesc	Clear any stage on %s difficulty					
+SettlementFailTips	Improve your Character Rating by upgrading gear or talents.	Build a balanced team with the right class combination.	Smart gear combinations can boost your character's power.	Use Ultimate skills and Signature synergies strategically to turn the tide of battle.		
+SkillDetailSecondTitle	Skill Effect					
+SkillDamageSliderColor	AEBDFC	ffc85f				
+ShopTaskTagName	Shop	Mission				
+ShopItemTextColor	FFFFFFFF	Fa7d81				
+ShopCanBuyColor	FFFFFFFF	Fa7d81				
+SettlementResultBg	Assets/Product/Texture/Image/UiDlcRelink/UiDlcRelinkSettlementBg.png	Assets/Product/Texture/Image/UiDlcRelink/UiDlcRelinkSettlementBgFailure.png				
+SettlementResultEffect	Assets/Product/Effect/DlcPrefab/FxRelink/Prefeb/FxUi/FxUiDlcRelinkSettlementWinNew/FxUiDlcRelinkSettlementWin01.prefab	Assets/Product/Effect/DlcPrefab/FxRelink/Prefeb/FxUi/FxUiDlcRelinkSettlementWinNew/FxUiDlcRelinkSettlementFailure01.prefab				
+DefaultRankText	N/A					
+SkillDetailCdFormat	%ss					
+EquipBagEmpty	No gear obtained yet					
+RoomWaitAllReadyTips	Waiting for teammates					
+InvitedUnlockedLevel	40					
+InvitedUnlockLevelTips	Unlocks at Commandant Lv.%s					
+InviteButtonText	Invite	Invited (%ss)				
+InviteCdTips	You can invite again in %ss					
+WikiTypeTabNormalIcon	Assets/Product/Texture/Atlas/UiDlcRelink/UiDlcRelinkEncyclopediaIcon05.png	Assets/Product/Texture/Atlas/UiDlcRelink/UiDlcRelinkEncyclopediaIcon06.png	Assets/Product/Texture/Atlas/UiDlcRelink/UiDlcRelinkEncyclopediaIcon07.png			
+WikiTypeTabSelectIcon	Assets/Product/Texture/Atlas/UiDlcRelink/UiDlcRelinkEncyclopediaIcon02.png	Assets/Product/Texture/Atlas/UiDlcRelink/UiDlcRelinkEncyclopediaIcon03.png	Assets/Product/Texture/Atlas/UiDlcRelink/UiDlcRelinkEncyclopediaIcon08.png			
+LoadingReturnRoomTips	A team member has disconnected. Please restart the operation.					
+SelectTrainingTip	Other players in the room. Unable to enter.					
+TrainingCreateRoomTip	The current stage does not support Co-op. Create the room anyway?					
+FirstPlayTeachingLevelTip	Please tap Start Battle to complete the tutorial first.					
+CharacterNoEquipCannotRecordPreset	Current character has no gear. Cannot overwrite preset.					
+RoomEquipAbilityNotRationalTips	Character rating is below the requirement. Cannot join matchmaking.					
+RoomLeaderEquipAbilityNotRationalTips	The total level of character gear is below the requirement. Cannot open the room.					
+RoomBossLevelBgColor	FFFFFF	A5E0F8	E0A2DF	FFD170	FF8981	
+EquipSlotExpandTip	Special Module Gear Slot Unlocked					
+TipsInBlessing	Trait Level +1 (Class Gear Enhancement Active)					
+TipsNotEffective	Extra enhancement not applied					
+EquipSlotNotEffectiveDesc	Current gear class type does not match. Bonus effect requirements not met.					
+WifiSwitchTips	Mobile network detected. Wi-Fi is recommended. Continue anyway?					
+BecomeLeaderTips	You have become the room host.					
+ForbidSelectRoleTip	Cannot change characters in tutorial stages.					
+TeachingNotPassedTips	Tutorial stage incomplete					
+EquipComposeInputTip	Please enter a positive integer					
+RankDefaultTimeText	N/A					
+EquipReformSelectSameEquipTip	Cannot equip identical gear					
+TeachingLevelGuideId	0					
+BattleSettleShowTitleMaxCount	4					
+GlobalMatchRewardDesc	Extra Gear Rewards (<color=#a1b9ff>%s</color><color=#a1b9ff>/%s</color>)	Extra Gear Rewards (<color=#fa7d81>%s</color><color=#fa7d81>/%s</color>)				
+GlobalMatchDetailTipContent	1. After enabling Global Matchmaking, you will quickly join a room for any available stage.\n2. Complete challenges through Global Matchmaking to obtain additional gear rewards.\n3. The number of extra gear rewards available refreshes daily at 5:00.					
+GlobalMatchDisableChooseBossTip	Cannot select stages during Global Matchmaking.					
+ChooseBossBtnName	Stage not selected	Random Stage				
+CustomRichTextDesc	<b><u><color=#34aff8ff><link={0}>{1}</link></color></u></b>					
+LongPressProgressBarPath	Assets/Product/Ui/ComponentPrefab/UiDlcRelink/PanelTimer.prefab					
+LongPressProgressBarShowTime	0.3					
+EquipOneClickWearNoChangeTip	No Swap Needed					
+AutoSettingEquipTypeName	Core	Reactor Core	Composite Armor	Loop Nexus	Synchroscale	
+AutoSettingQualityTypeName	4★	Gold	Red			
+AutoSettingDesc	Once settings are saved, the obtained gear will be automatically locked.	Once settings are saved, the obtained gear will be automatically discarded.				
+AutoSettingSavedTip	Settings saved					
+EquipDiscardTipContent	Gear set for discard	Gear discard canceled				
+EquipLockTipContent	Gear locked	Gear unlocked				
+WearEquipEmpty	No gear equipped					
+AbilityRollingDuration	0.5					
+EquipSlotTypeIcon	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipTabAIcon01.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipTabAIcon02.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipTabAIcon03.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipTabAIcon04.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipTabAIcon05.png	
+EquipSlotTypeName	Core	Reactor Core	Composite Armor	Loop Nexus	Synchroscale	
+EquipSlotTypeAllIcon	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipTabAIcon06.png					
+EquipSlotTypeAllIName	All					
+EquipNoneEffectiveDesc	Insufficient slots					
+EquipCapacityWarnCount	800					
+EquipReformPreviewTitleColor	95979A	6E8BFF	FF0000			
+EquipComposeEquipIcon	Assets/Product/Texture/Image/IconType/IconTypeYsWeizhiWhiteC.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png
+EquipComposeCountColor	FFFFFF	FF0000				
+EquipEnhanceInheritRandomTip	Randomly imprint 1 Trait	Imprint 1 Trait.	Randomly imprint 1-2 Traits.			
+EquipEnhanceInheritSelfChooseTip	Select %s Traits to imprint					
+EquipEnhanceInheritHelpDesc	Consolidated Trait: When imprinting, two Traits may merge into a single Consolidated Trait. Consolidated Traits cannot merge further.					
+CharacterLevelDesc	Lv.%s					
+CharacterLevelUpTalentPointName	Activation Points Gained					
+CharacterLevelUpNeedFillTips	Insert materials first					
+CharacterLevelUpMoreBtn	Auto-insert Materials	Remove All Materials				
+CharacterTalentPointName	Activation Points					
+CharacterTalentPointIcon	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Character/UiDlcRelinkTalentCostIcon.png					
+CharacterTalentPointDesc	Earn Activation Points by leveling up characters, then spend them in the Potential Network to unlock Potentials.					
+CharacterTalentGroupColumnWidth	200	392				
+CharacterTalentSectionLockTips	Unlocks after allocating %s Activation Points total					
+CharacterTalentPreLockTips	Prerequisite Potential must be activated first					
+CharacterTalentPointColor	FFFFFF	FF0000				
+CharacterTalentCostNotEnough	Insufficient materials	Insufficient Activation Points				
+CharacterTalentResetReturnedTips	Activation Points refunded					
+CharacterCostCountColor	FFFFFF	FF0000				
+EquipReformNeedSameTypeTips	You need gear for the same slot					
+EquipEnhanceInheritEmptyTips	Select equipment trait.					
+EquipEnhanceInheritSlotNotEnoughTips	Insufficient imprinting slots					
+EquipDeputyFactorSlotDotOnIcon1	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot03.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot06.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot05.png			
+EquipDeputyFactorSlotDotOnIcon2	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot06.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot02.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot04.png			
+EquipDeputyFactorSlotDotOnIcon3	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot05.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot04.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot01.png			
+EquipEnhanceAbsorbCoinNotEnoughTips	%s insufficient					
+ChooseModeLevelEmptyTip	Please select at least one stage					
+ChooseModeProfitUpgradeDetail	Reward Boosts	1. Increases reward quantities and drop rates.\n2. Uses are shared across different difficulties.\n3. Uses reset every Monday at 05:00 (UTC)				
+FinalRankingDropUpDesc	Reward boosts: %s/%s					
+FinalRankingProtectDesc	Demotion Protections Left: %s					
+RoomBossRandomLevelName	Multi-Selection Matching (%s)					
+RoomBossRandomLevelIcon	Assets/Product/Texture/Image/UiDlcRelink/V70/Room/UiDlcRelinkRoomV70BossNone.png					
+RoomBossFightModeLevelName	Deepcode Battle					
+RoomBossFightModeLevelIcon	Assets/Product/Texture/Image/UiDlcRelink/V70/Room/UiDlcRelinkRoomV70BossShenyuan.png					
+PrepCountDownTitle	Battle Preparations	To Battle				
+PrepCountDownColor	FFFFFF	FF0000				
+AccurateMatchNeedMatchTeamTip	Select Find Teammates first					
+AccurateMatchDiffRankTip	Your team includes players of different Grades.					
+RoomCharacterInPrepInReady	Cannot perform this action after completing preparations.					
+CharacterTalentScrollDuration	0.2					
+CharacterTalentScrollTargetX	500					
+CharacterTalentScrollMaxX	600					
+CharacterTalentScrollMinX	400					
+ChooseModeFightScrollDuration	0.2					
+ChooseModeFightScrollTargetX	400					
+ChooseModeFightScrollMaxX	600					
+ChooseModeFightScrollMinX	200					
+LevelBossHiddenNodeIcon	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeBossRD.png					
+LevelBossDifficultyIcon	Assets/Product/Texture/Image/UiDlcRelink/V70/Room/UiDlcRelinkRoomV7XiaoZi.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Room/UiDlcRelinkRoomV7XiaoLan.png	Assets/Product/Texture/Image/UiDlcRelink/V70/Room/UiDlcRelinkRoomV7XiaoHong.png			
+CharacterLevelMaxDesc	Max					
+ChooseModeBossLayoutBg	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg4.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg5.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg6.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg4.png		
+ChooseModeBossLayoutBgTitle	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg2.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg3.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeNanDuBg.png		
+ChooseModeBossLayoutTitleColor	F1F1FF	c9b6eb	fa6479	F1F1FF		
+ChooseModeBossBg	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeBossE.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeBossD.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeBossM.png	Assets/Product/Texture/Image/UiDlcRelink/V70/ChooseMode/UiDlcRelinkChooseModeBossE.png		
+RoomMemberInGameText	In-Game					
+RoomMemberPreparingText	Battle Prep					
+RoomWaitingForFightTips	This action is unavailable while your teammates are still in-game.					
+RoomLeaderNotOperableTips	You don't have host permissions.					
+RoomBossOnlyHomeownerTip	Host Only					
+EquipEnhanceNoRemovableFactorTips	No Traits available to delete					
+RankLoadingText	Loading					
+RankLoadingWaitPlayersText	Waiting for other players (%s/%s)					
+CharacterLevelUpConditionTips	EXP limit reached					
+CasualDropUpTimesDesc	Reward boosts: %s/%s					
+EquipDetailBubbleMaxHeight	940					
+MatchTeamTxtColor	DDDDDD	939393				
+MainTipsStartPauseMs	1000					
+MainTipsEndPauseMs	2000					
+MainTipsMoveSpeed	100					
+ChooseModeConfirmBtnName	Confirm Selection ({0})					
+RecruitmentTextLengthColor	C4C4C5	FF0C00				
+RecruitmentRankName	Deepcode Battle					
+RecruitmentPresetTexts	Up for a challenge? Come join us!	Looking for teammates—let's fight side by side!	Hyperlink Array—come join us!			
+RecruitmentRelease	Publisher：					
+RecruitmentReleaseCooldown	Post (%ss)					
+RecruitmentSelectChannel	Select at least one channel					
+RecruitmentSelectLevel	Select a stage first					
+RecruitmentTextTooLong	Recruitment character limit exceeded					
+RecruitmentLeaderOnly	Only the room host can post recruitment					
+RecruitmentCooldown	You may post another recruitment in %ss					
+RecruitmentPublishSuccess	Posted.					
+RecruitmentTeamTitle	Hyperlink Array					
+RecruitmentTeamCount	（%s/%s）					
+RecruitmentScore	Score Requirement: %s					
+RecruitmentChannelUnavailable	No recruitment channels available. Please try again later.					
+RecruitmentModeNameFormat	[%s] %s					
+RecruitmentScoreStep	100					
+RecruitmentLevelChanged	Stage Modified					
+PlayerInfoInPreparing	Cannot view during the preparation phase					
+RecruitmentRankSelectIcon	Assets/Product/Texture/Image/UiDlcRelink/V70/PlayerInvite/UiDlcRelinkPlayerInviteBossShenyuan.png					
+RecruitmentRankChatIcon	Assets/Product/Texture/Image/UiChatServeMain/UiDlcRelinkPlayerInviteBossShenyuan.png					
+RecruitmentScoreMaxTips	Limit reached					
+RecruitmentScoreMinTips	Minimum reached					
+RecruitmentRankTagColor	496ffe					
+RecruitmentChapterTagColor	848484	725edb	eb4a63			

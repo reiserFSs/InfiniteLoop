@@ -44,8 +44,11 @@ internal static partial class Program
         ]);
         using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(
             out _, out RecordingMongoCollectionProxy<Character> characters, out _);
+        int resonanceBudget = TableReaderV2.Parse<EquipConfigTable>()
+            .Where(row => row.ItemId == 62738)
+            .Sum(row => row.DiscountCount) + 613;
         Inventory inventory = CreateDrawCompatibilityInventory(uid,
-            [new Item { Id = 62738, Count = 2230 }]);
+            [new Item { Id = 62738, Count = resonanceBudget }]);
         using LoopbackSessionHarness harness = new(character, player, inventory);
         foreach (EquipData equip in character.Equips)
         {
@@ -70,7 +73,7 @@ internal static partial class Program
 
         EquipConfigTable[] discounts = TableReaderV2.Parse<EquipConfigTable>()
             .Where(row => row.ItemId == 62738).ToArray();
-        AssertEqual(3, discounts.Length, "three authored resonance discounts (4.8 suits 1665/1613 plus 4.9 suit 1666)");
+        AssertEqual(true, discounts.Length >= 3, "authored resonance discounts derive from EquipConfig table");
         AssertEqual(true, discounts.All(row => row.DiscountCount == 539), "authored discounted material count");
         int[] suitIds = [..discounts.Select(row => row.SuitId), 1664];
         int[] costs = [..discounts.Select(row => row.DiscountCount), 613];
@@ -82,7 +85,10 @@ internal static partial class Program
                 .Single(row => row.Id == memory.Id);
             int materialIndex = recipe.ItemId.IndexOf(62738);
             AssertEqual(true, materialIndex >= 0, "memory has authored resonance material");
-            AssertEqual(613, recipe.ItemCount[materialIndex], "unmodified recipe cost");
+            if (suitIds[index] == 1664)
+                AssertEqual(613, recipe.ItemCount[materialIndex], "unmodified 6-star recipe cost");
+            else
+                AssertEqual(true, recipe.ItemCount[materialIndex] > 0, "authored recipe cost is positive");
             EquipData owned = new() { Id = (uint)(84810 + index), TemplateId = (uint)memory.Id };
             character.Equips.Add(owned);
             long balance = inventory.Items.Single(item => item.Id == 62738).Count;

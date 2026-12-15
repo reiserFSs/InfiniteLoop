@@ -137,3 +137,7 @@ Id	PartnerId	ModelType	EffectType	EffectRootName	EffectPath
 139	16440000	StandbyModel	Disappear	QiuBone01	Assets/Product/Effect/Prefab/FxPet3GemfoxPrefab/Off/FxPet3GemfoxoffChange01.prefab
 140	16440000	CombatModel	Appear	TailBoneM01	Assets/Product/Effect/Prefab/FxPet3GemfoxPrefab/On/FxPet3GemfoxonEfChange01.prefab
 141	16440000	CombatModel	Disappear	TailBoneM01	Assets/Product/Effect/Prefab/FxPet3GemfoxPrefab/On/FxPet3GemfoxonEfChange02.prefab
+142	16450000	CombatModel	Disappear	WingBoneBL07	Assets/Product/Effect/Prefab/FxPet3ChaoshudiePrefab/ON/FxPet3ChaoshudieonEfChange02.prefab
+143	16450000	StandbyModel	Disappear		Assets/Product/Effect/Prefab/FxPet3ChaoshudiePrefab/Off/FxPet3ChaoshudieonChange01.prefab
+144	16450000	CombatModel	Disappear	WingBoneBR07	Assets/Product/Effect/Prefab/FxPet3ChaoshudiePrefab/ON/FxPet3ChaoshudieonEfChange02a.prefab
+145	16450000	CombatModel	Disappear	BodyBone00	Assets/Product/Effect/Prefab/FxPet3ChaoshudiePrefab/ON/FxPet3ChaoshudieonEfChange02b.prefab

@@ -49,7 +49,12 @@ internal static partial class Program
         Select(other.Id);
         Equip(other);
         CheckTask(50080, 1, "Qualifying current guide satisfies general task before finish");
-        CheckTask(8017, 0, "Other character never satisfies specific guide task");
+        bool task8017CharacterSpecific = TableReaderV2.Parse<AscNet.Table.V2.share.task.CurrentConditionTable>()
+            .FirstOrDefault(row => row.Id == 8017)?.Type == 12211;
+        CheckTask(8017, task8017CharacterSpecific ? 0 : 1,
+            task8017CharacterSpecific
+                ? "Other character never satisfies specific guide task"
+                : "7.0 task 8017 (Type 12209) accepts any character completing equip guide");
 
         foreach (EquipData equip in harness.Session.character.Equips)
         {
@@ -81,7 +86,10 @@ internal static partial class Program
         AssertEqual(0, failed.EquipGuideData.FinishedTargets.Count, "Failed guide save reports no finished target");
 
         Complete(other, [other.Id]);
-        CheckTask(8017, 0, "Finishing another target does not complete specific guide task");
+        CheckTask(8017, task8017CharacterSpecific ? 0 : 1,
+            task8017CharacterSpecific
+                ? "Finishing another target does not complete specific guide task"
+                : "7.0 task 8017 (Type 12209) stays complete after finishing another target");
         Reload();
         Reject(other.CharacterId, 20021096, "Finish retry after BSON reload has no active target");
         CheckFinished(harness.Session.player.EquipGuideData, [other.Id], "Reloaded completion");

@@ -43,3 +43,4 @@ Id	NpcId	Name	Desc	RecommendElement[1]	Icon	LiHuiPath	Priority	InitQuality	Carry
 16420000	4242	Zafkiel	DMG	5	Assets/Product/Texture/Image/RolePartner/Pet3Kekedi1.png	Assets/Product/Texture/Image/Pets/Pet3KekediMd010011.png	420	3	0	242	30	0			62	150	1411003	1	2	910
 16430000	4243	Kelpie	Pull, Damage	5	Assets/Product/Texture/Image/RolePartner/Pet3Sailfish1.png	Assets/Product/Texture/Image/Pets/Pet3SailfishonMd010011.png	430	3	0	243	30	0			62	150	1421003	0	1	0
 16440000	4244	Vulpecula	Pull, Damage	3	Assets/Product/Texture/Image/RolePartner/Pet3Gemfox1.png	Assets/Product/Texture/Image/Pets/Pet3GemfoxonMd010011.png	440	3	0	244	30	0			62	150	1431003	0	1	0
+16450000	4245	Tyammat	Pull, Damage	6	Assets/Product/Texture/Image/RolePartner/Pet3Chaoshudie1.png	Assets/Product/Texture/Image/Pets/Pet3ChaoshudieonMd010011.png	450	3	0	245	30	0			62	150	1441003	0	1	0

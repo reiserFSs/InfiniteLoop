@@ -42,6 +42,7 @@ public sealed class WheelchairManualGetManualRewardResponse
 {
     public int Code { get; set; }
     public List<RewardGoods> RewardList { get; set; } = [];
+    public Dictionary<int, List<RewardGoods>> PastRewardList { get; set; } = new();
 }
 
 [MessagePackObject(true)]
@@ -131,6 +132,44 @@ internal static class WheelchairManualModule
     public static bool IsActive(DateTimeOffset now) => Activity(out _, now) == 0;
 
 
+    private static List<int> ReadIntList(object? raw)
+    {
+        if (raw is null)
+            return [];
+        if (raw is int single)
+            return [single];
+        if (raw is IEnumerable<int> list)
+            return list.ToList();
+        return [];
+    }
+
+    private static List<int> SeniorManualIds(WheelchairManualActivityTable activity)
+    {
+        List<int> ids = [];
+        if (activity.SeniorBattlePassManualId > 0)
+            ids.Add(activity.SeniorBattlePassManualId);
+        foreach (int id in ReadIntList(activity.SeniorBattlePassManualIds))
+        {
+            if (id > 0 && !ids.Contains(id))
+                ids.Add(id);
+        }
+        return ids;
+    }
+
+    private static bool IsManualUnlocked(WheelchairManualActivityTable activity, WheelchairManualState state, int manualId)
+    {
+        if (manualId <= 0)
+            return false;
+        if (manualId == activity.CommonBattlePassManualId)
+            return true;
+        if (manualId == activity.SeniorBattlePassManualId)
+            return state.IsSeniorManualUnlock;
+        return state.UnlockSeniorManualIds.Contains(manualId);
+    }
+
+    private static bool IsRewardTimeOpen(int timeId, DateTimeOffset now) =>
+        timeId <= 0 || ActivityScheduleService.IsOpen(timeId, now);
+
     public static NotifyWheelchairManualActivity BuildPayload(Session session, DateTimeOffset now)
     {
         if (Activity(out WheelchairManualActivityTable? activity, now) != 0 || activity is null)
@@ -145,11 +184,15 @@ internal static class WheelchairManualModule
             GetRewardPlanIds = claimedPlans.ToList(),
             BpLevel = Convert.ToInt32(levels[LevelIndex(session, activity, levels)].Level),
             IsSeniorManualUnlock = state.IsSeniorManualUnlock,
+            UnlockSeniorManualIds = state.UnlockSeniorManualIds.ToList(),
             GetRewardManualRewardIds = state.ClaimedRewardIds.ToList(),
+            GetAdditionRewardInfos = state.ClaimedPlanAdditionRewardIds.ToDictionary(kv => kv.Key, kv => kv.Value.ToList()),
+            ReissueExtRewardPlanIds = state.ReissueExtRewardPlanIds.ToList(),
+            GetManualAdditionRewardIds = state.ClaimedManualAdditionRewardIds.ToDictionary(kv => kv.Key, kv => kv.Value.ToList()),
             FinishStageIds = activity.TeachCommonStageIds.Prepend(activity.TeachConnectivityStageId)
                 .Where(id => session.stage is not null
                     && session.stage.Stages.TryGetValue(id, out StageDatum? data) && data.Passed).ToList(),
-            BluePointSet = EligibleBluePointTypes(session)
+            BluePointSet = EligibleBluePointTypes(session).Distinct()
                 .Where(id => !state.AcknowledgedBluePoints.Contains(id)).ToList(),
             RedPointSet = EligibleRedPointIds(session, activity, now)
                 .Where(id => !state.AcknowledgedRedPoints.Contains(id)).Distinct().ToList(),
@@ -205,14 +248,14 @@ internal static class WheelchairManualModule
         if (response.Code == 0)
         {
             WheelchairManualPurchaseRequest? request = Request<WheelchairManualPurchaseRequest>(packet);
-            if (request?.ManualId != activity!.SeniorBattlePassManualId)
+            if (request?.ManualId is not int manualId || !SeniorManualIds(activity!).Contains(manualId))
                 response.Code = 20236013;
-            else if (State(session, activity.Id).IsSeniorManualUnlock)
+            else if (IsManualUnlocked(activity!, State(session, activity!.Id), manualId))
                 response.Code = 20236011;
             else
             {
                 WheelchairManualBattlePassManualTable? manual = TableReaderV2.Parse<WheelchairManualBattlePassManualTable>()
-                    .SingleOrDefault(row => row.Id == request.ManualId);
+                    .SingleOrDefault(row => row.Id == manualId);
                 if (manual is null)
                     response.Code = 20236006;
                 else
@@ -229,7 +272,13 @@ internal static class WheelchairManualModule
                     {
                         RewardApplicationResult application = RewardHandler.ApplyRewardsOnceAndPersist(
                             [new RewardGrant(receipt, [], new Dictionary<int, int> { [itemId] = cost })], session);
-                        SaveState(session, activity.Id, state => state.IsSeniorManualUnlock = true);
+                        SaveState(session, activity.Id, state =>
+                        {
+                            if (manual.Id == activity.SeniorBattlePassManualId)
+                                state.IsSeniorManualUnlock = true;
+                            else if (!state.UnlockSeniorManualIds.Contains(manual.Id))
+                                state.UnlockSeniorManualIds.Add(manual.Id);
+                        });
                         application.SendPushes(session);
                         session.SendPush(BuildPayload(session, DateTimeOffset.UtcNow));
                     }
@@ -249,40 +298,150 @@ internal static class WheelchairManualModule
             session.SendResponse(response, packet.Id);
             return;
         }
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         List<int>? claimedPlans = session.player.WheelchairManualClaimedPlanIds.GetValueOrDefault(activity!.Id);
-        int planId = activity.PlanIds.FirstOrDefault(id => claimedPlans?.Contains(id) != true, activity.PlanIds.Last());
-        WheelchairManualBattlePassPlanTable? plan = TableReaderV2.Parse<WheelchairManualBattlePassPlanTable>()
-            .SingleOrDefault(row => row.Id == planId);
-        if (claimedPlans?.Contains(planId) == true)
-            response.Code = 20236009;
-        else if (plan is null)
-            response.Code = 20236005;
-        // Client GetTaskProgressByTaskList counts Finish, not Achieved.
-        else if (plan.TaskIds.Count == 0 || !plan.TaskIds.All(session.player.MissionProgress.ClaimedTaskIds.Contains))
-            response.Code = 20236010;
+        WheelchairManualState state = State(session, activity.Id);
+        Dictionary<int, WheelchairManualBattlePassPlanTable> plansById = TableReaderV2.Parse<WheelchairManualBattlePassPlanTable>()
+            .ToDictionary(row => row.Id);
+
+        List<RewardGrant> grants = [];
+        List<int> newlyClaimedPlanIds = [];
+        List<(int PlanId, int RewardId)> newlyClaimedAdditionRewards = [];
+        List<int> newlyClaimedExtPlanIds = [];
+        bool anyPlanMissingConfig = false;
+        bool anyPlanAlreadyFullyClaimed = false;
+        bool anyPlanFinished = false;
+
+        foreach (int planId in activity.PlanIds)
+        {
+            if (!plansById.TryGetValue(planId, out WheelchairManualBattlePassPlanTable? plan))
+            {
+                anyPlanMissingConfig = true;
+                continue;
+            }
+            if (plan.TaskIds.Count == 0 || !plan.TaskIds.All(session.player.MissionProgress.ClaimedTaskIds.Contains))
+                continue;
+
+            anyPlanFinished = true;
+            bool claimedNormal = claimedPlans?.Contains(plan.Id) == true;
+            bool planHadEligible = false;
+
+            if (plan.RewardId > 0 && IsRewardTimeOpen(plan.RewardTimeId, now) && !claimedNormal)
+            {
+                List<RewardGoodsTable> goods = RewardHandler.GetRewardGoods(plan.RewardId);
+                if (goods.Count == 0)
+                {
+                    response.Code = 20236007;
+                    session.SendResponse(response, packet.Id);
+                    return;
+                }
+                grants.Add(new RewardGrant($"wheelchair-plan:{session.player.PlayerData.Id}:{activity.Id}:{plan.Id}", goods));
+                newlyClaimedPlanIds.Add(plan.Id);
+                planHadEligible = true;
+            }
+
+            List<int> claimedAdditions = state.ClaimedPlanAdditionRewardIds.GetValueOrDefault(plan.Id) ?? [];
+            List<int> planAddIds = ReadIntList(plan.AdditionRewardIds);
+            List<int> planAddTimeIds = ReadIntList(plan.AdditionRewardTimeIds);
+            for (int index = 0; index < planAddIds.Count; index++)
+            {
+                int addRewardId = planAddIds[index];
+                int addTimeId = index < planAddTimeIds.Count ? planAddTimeIds[index] : 0;
+                if (addRewardId <= 0 || !IsRewardTimeOpen(addTimeId, now) || claimedAdditions.Contains(addRewardId))
+                    continue;
+                List<RewardGoodsTable> addGoods = RewardHandler.GetRewardGoods(addRewardId);
+                if (addGoods.Count == 0)
+                {
+                    response.Code = 20236007;
+                    session.SendResponse(response, packet.Id);
+                    return;
+                }
+                grants.Add(new RewardGrant(
+                    $"wheelchair-plan-add:{session.player.PlayerData.Id}:{activity.Id}:{plan.Id}:{addRewardId}",
+                    addGoods));
+                newlyClaimedAdditionRewards.Add((plan.Id, addRewardId));
+                planHadEligible = true;
+            }
+
+            if (plan.ExtRewardId > 0 && !state.ReissueExtRewardPlanIds.Contains(plan.Id))
+            {
+                List<RewardGoodsTable> extGoods = RewardHandler.GetRewardGoods(plan.ExtRewardId);
+                if (extGoods.Count == 0)
+                {
+                    response.Code = 20236007;
+                    session.SendResponse(response, packet.Id);
+                    return;
+                }
+                grants.Add(new RewardGrant(
+                    $"wheelchair-plan-ext:{session.player.PlayerData.Id}:{activity.Id}:{plan.Id}",
+                    extGoods));
+                newlyClaimedExtPlanIds.Add(plan.Id);
+                planHadEligible = true;
+            }
+
+            if (!planHadEligible && claimedNormal)
+                anyPlanAlreadyFullyClaimed = true;
+        }
+
+        if (grants.Count == 0)
+        {
+            if (!anyPlanFinished)
+                response.Code = anyPlanMissingConfig ? 20236005 : 20236010;
+            else
+                response.Code = anyPlanAlreadyFullyClaimed ? 20236009 : 20236010;
+        }
         else
         {
-            List<RewardGoodsTable> goods = RewardHandler.GetRewardGoods(plan.RewardId);
-            if (goods.Count == 0)
-                response.Code = 20236007;
-            else
+            RewardApplicationResult application = RewardHandler.ApplyRewardsOnceAndPersist(grants, session);
+            List<int>? oldClaimedPlans = claimedPlans;
+            WheelchairManualState? oldState = session.player.WheelchairManualStates.GetValueOrDefault(activity.Id);
+            WheelchairManualState staged = oldState is null
+                ? new()
+                : BsonSerializer.Deserialize<WheelchairManualState>(oldState.ToBson());
+
+            if (newlyClaimedPlanIds.Count > 0)
+                session.player.WheelchairManualClaimedPlanIds[activity.Id] = [.. oldClaimedPlans ?? [], .. newlyClaimedPlanIds];
+            foreach ((int planId, int addRewardId) in newlyClaimedAdditionRewards)
             {
-                RewardApplicationResult application = RewardHandler.ApplyRewardsOnceAndPersist(
-                    [new RewardGrant($"wheelchair-plan:{session.player.PlayerData.Id}:{activity.Id}:{plan.Id}", goods)], session);
-                session.player.WheelchairManualClaimedPlanIds[activity.Id] = [.. claimedPlans ?? [], plan.Id];
-                try { session.player.SaveChecked(); }
-                catch
+                if (!staged.ClaimedPlanAdditionRewardIds.TryGetValue(planId, out List<int>? list))
                 {
-                    if (claimedPlans is null)
+                    list = [];
+                    staged.ClaimedPlanAdditionRewardIds[planId] = list;
+                }
+                if (!list.Contains(addRewardId))
+                    list.Add(addRewardId);
+            }
+            foreach (int extPlanId in newlyClaimedExtPlanIds)
+            {
+                if (!staged.ReissueExtRewardPlanIds.Contains(extPlanId))
+                    staged.ReissueExtRewardPlanIds.Add(extPlanId);
+            }
+            bool stateMutated = newlyClaimedAdditionRewards.Count > 0 || newlyClaimedExtPlanIds.Count > 0;
+            if (stateMutated)
+                session.player.WheelchairManualStates[activity.Id] = staged;
+
+            try { session.player.SaveChecked(); }
+            catch
+            {
+                if (newlyClaimedPlanIds.Count > 0)
+                {
+                    if (oldClaimedPlans is null)
                         session.player.WheelchairManualClaimedPlanIds.Remove(activity.Id);
                     else
-                        session.player.WheelchairManualClaimedPlanIds[activity.Id] = claimedPlans;
-                    throw;
+                        session.player.WheelchairManualClaimedPlanIds[activity.Id] = oldClaimedPlans;
                 }
-                application.SendPushes(session);
-                session.SendPush(BuildPayload(session, DateTimeOffset.UtcNow));
-                response.RewardList = application.RewardGoods;
+                if (stateMutated)
+                {
+                    if (oldState is null)
+                        session.player.WheelchairManualStates.Remove(activity.Id);
+                    else
+                        session.player.WheelchairManualStates[activity.Id] = oldState;
+                }
+                throw;
             }
+            application.SendPushes(session);
+            session.SendPush(BuildPayload(session, now));
+            response.RewardList = application.RewardGoods;
         }
         session.SendResponse(response, packet.Id);
     }
@@ -299,43 +458,124 @@ internal static class WheelchairManualModule
         }
         WheelchairManualGetManualRewardRequest? request = Request<WheelchairManualGetManualRewardRequest>(packet);
         WheelchairManualState state = State(session, activity!.Id);
+        List<int> seniorIds = SeniorManualIds(activity);
         if (request?.ManualId is not int manualId || (manualId != 0
-            && manualId != activity.CommonBattlePassManualId && manualId != activity.SeniorBattlePassManualId))
+            && manualId != activity.CommonBattlePassManualId && !seniorIds.Contains(manualId)))
             response.Code = 20236006;
-        else if (manualId == activity.SeniorBattlePassManualId && !state.IsSeniorManualUnlock)
+        else if (manualId != 0 && !IsManualUnlocked(activity, state, manualId))
             response.Code = 20236012;
         else
         {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
             RefreshProgress(session);
-            int level = BuildPayload(session, DateTimeOffset.UtcNow).BpLevel;
+            int level = BuildPayload(session, now).BpLevel;
             // Even a single grid click sends its MANUAL id; the client does not send a reward id.
-            // ManualId=0 selects both unlocked tiers, otherwise claim every eligible reward in that tier.
+            // ManualId=0 selects all unlocked tiers, otherwise claim every eligible reward in that tier.
             List<WheelchairManualBattlePassManualTable> manuals = TableReaderV2.Parse<WheelchairManualBattlePassManualTable>()
-                .Where(row => (row.Id == activity.CommonBattlePassManualId
-                        || (state.IsSeniorManualUnlock && row.Id == activity.SeniorBattlePassManualId))
-                    && (manualId == 0 || row.Id == manualId)).OrderBy(row => row.Id).ToList();
-            List<WheelchairManualBattlePassRewardTable> rewards = manuals.SelectMany(manual =>
-                TableReaderV2.Parse<WheelchairManualBattlePassRewardTable>().Where(row =>
-                    row.Id >= manual.BpRewardConfig[0] && row.Id <= manual.BpRewardConfig[1]
-                    && row.Level <= level && !state.ClaimedRewardIds.Contains(row.Id)).OrderBy(row => row.Id)).ToList();
+                .Where(row => IsManualUnlocked(activity, state, row.Id)
+                    && (row.Id == activity.CommonBattlePassManualId || seniorIds.Contains(row.Id))
+                    && (manualId == 0 || row.Id == manualId))
+                .OrderBy(row => row.Id).ToList();
+
+            List<WheelchairManualBattlePassRewardTable> allRewardRows = TableReaderV2.Parse<WheelchairManualBattlePassRewardTable>();
+            List<(WheelchairManualBattlePassManualTable Manual, int RewardConfigId, int? AdditionRewardId, RewardGrant Grant)> planned = [];
+
+            foreach (WheelchairManualBattlePassManualTable manual in manuals)
+            {
+                foreach (WheelchairManualBattlePassRewardTable row in allRewardRows
+                    .Where(r => r.Id >= manual.BpRewardConfig[0] && r.Id <= manual.BpRewardConfig[1] && r.Level <= level)
+                    .OrderBy(r => r.Id))
+                {
+                    if (row.RewardId > 0 && IsRewardTimeOpen(row.RewardTimeId, now) && !state.ClaimedRewardIds.Contains(row.Id))
+                    {
+                        List<RewardGoodsTable> normalGoods = RewardHandler.GetRewardGoods(row.RewardId);
+                        if (normalGoods.Count == 0)
+                        {
+                            response.Code = 20236007;
+                            session.SendResponse(response, packet.Id);
+                            return;
+                        }
+                        planned.Add((manual, row.Id, null, new RewardGrant(
+                            $"wheelchair-reward:{session.player.PlayerData.Id}:{activity.Id}:{row.Id}",
+                            normalGoods)));
+                    }
+
+                    List<int> claimedAdditions = state.ClaimedManualAdditionRewardIds.GetValueOrDefault(row.Id) ?? [];
+                    List<int> rowAddIds = ReadIntList(row.AdditionRewardIds);
+                    List<int> rowAddTimeIds = ReadIntList(row.AdditionRewardTimeIds);
+                    for (int index = 0; index < rowAddIds.Count; index++)
+                    {
+                        int addRewardId = rowAddIds[index];
+                        int addTimeId = index < rowAddTimeIds.Count ? rowAddTimeIds[index] : 0;
+                        if (addRewardId <= 0 || !IsRewardTimeOpen(addTimeId, now) || claimedAdditions.Contains(addRewardId))
+                            continue;
+                        List<RewardGoodsTable> addGoods = RewardHandler.GetRewardGoods(addRewardId);
+                        if (addGoods.Count == 0)
+                        {
+                            response.Code = 20236007;
+                            session.SendResponse(response, packet.Id);
+                            return;
+                        }
+                        planned.Add((manual, row.Id, addRewardId, new RewardGrant(
+                            $"wheelchair-reward-add:{session.player.PlayerData.Id}:{activity.Id}:{row.Id}:{addRewardId}",
+                            addGoods)));
+                    }
+                }
+            }
+
             if (manuals.Count == 0)
                 response.Code = 20236006;
-            else if (rewards.Count == 0)
+            else if (planned.Count == 0)
                 response.Code = 20236015;
             else
             {
-                List<RewardGrant> grants = rewards.Select(reward => new RewardGrant(
-                    $"wheelchair-reward:{session.player.PlayerData.Id}:{activity.Id}:{reward.Id}",
-                    RewardHandler.GetRewardGoods(reward.RewardId))).ToList();
-                if (grants.Any(grant => grant.Goods.Count == 0))
-                    response.Code = 20236007;
-                else
+                RewardApplicationResult application = RewardHandler.ApplyRewardsOnceAndPersist(
+                    planned.Select(entry => entry.Grant).ToList(), session);
+
+                SaveState(session, activity.Id, updated =>
                 {
-                    RewardApplicationResult application = RewardHandler.ApplyRewardsOnceAndPersist(grants, session);
-                    SaveState(session, activity.Id, updated => updated.ClaimedRewardIds.AddRange(rewards.Select(row => row.Id)));
-                    application.SendPushes(session);
-                    session.SendPush(BuildPayload(session, DateTimeOffset.UtcNow));
-                    response.RewardList = application.RewardGoods;
+                    foreach (var entry in planned)
+                    {
+                        if (entry.AdditionRewardId is int addRewardId)
+                        {
+                            if (!updated.ClaimedManualAdditionRewardIds.TryGetValue(entry.RewardConfigId, out List<int>? list))
+                            {
+                                list = [];
+                                updated.ClaimedManualAdditionRewardIds[entry.RewardConfigId] = list;
+                            }
+                            if (!list.Contains(addRewardId))
+                                list.Add(addRewardId);
+                        }
+                        else if (!updated.ClaimedRewardIds.Contains(entry.RewardConfigId))
+                        {
+                            updated.ClaimedRewardIds.Add(entry.RewardConfigId);
+                        }
+                    }
+                });
+
+                application.SendPushes(session);
+                session.SendPush(BuildPayload(session, now));
+
+                int offset = 0;
+                foreach (var entry in planned)
+                {
+                    int sliceCount = entry.Grant.Goods.Count;
+                    List<RewardGoods> slice = application.RewardGoods.Skip(offset).Take(sliceCount).ToList();
+                    offset += sliceCount;
+
+                    if (entry.Manual.IsPastBp == 1)
+                    {
+                        if (!response.PastRewardList.TryGetValue(entry.Manual.Id, out List<RewardGoods>? pastList))
+                        {
+                            pastList = [];
+                            response.PastRewardList[entry.Manual.Id] = pastList;
+                        }
+                        pastList.AddRange(slice);
+                    }
+                    else
+                    {
+                        response.RewardList.AddRange(slice);
+                    }
                 }
             }
         }

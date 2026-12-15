@@ -1,0 +1,6 @@
+Id	EffectType	Params[1]	Params[2]	Desc
+1	1	10000		Consolidated Trait chance: 100%
+2	2	10000	-1	Raises the Trait to its maximum level.
+3	3	3		Select up to 3 Traits to imprint.
+4	4	3		Reroll the levels of Traits of red quality or lower.
+5	3	1		Select a trait to imprint.

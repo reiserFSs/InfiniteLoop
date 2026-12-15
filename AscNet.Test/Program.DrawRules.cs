@@ -255,13 +255,25 @@ internal partial class Program
 
         // All currently advertised pools can produce both rare and non-rare outcomes.
         var groups = (List<DrawGroupInfo>)Call("GetDrawGroupInfos", new Player())!;
+        var adjustments = (List<DrawAdjustActivityInfo>)Call("GetDrawAdjustActivityInfos", new Player())!;
         foreach (var group in groups.Where(x => x.Id != 1))
         {
             var draws = (List<DrawInfo>)Call("GetDrawInfosByGroup", group.Id, new Player())!;
+            DrawAdjustActivityInfo? groupAdjust = adjustments.FirstOrDefault(x => x.DrawGroupId == group.Id);
             foreach (var d in draws)
             {
-                Roll(new Player(), d, new DrawFixedRandom(0));
-                for (int i = 0; i < 20; i++) Roll(new Player(), d, new DrawFixedRandom((i + .5) / 20));
+                Player makePlayer()
+                {
+                    Player sample = new();
+                    if (groupAdjust is not null && d.ResourceIds.GetValueOrDefault(1) == 0 && groupAdjust.EffectTargetTemplateIds.Count > 0)
+                        sample.DrawState.ActivityTargetByGroup[group.Id] = groupAdjust.EffectTargetTemplateIds[0];
+                    return sample;
+                }
+                if (groupAdjust is not null && d.ResourceIds.GetValueOrDefault(1) == 0)
+                    AssertEqual(true, ThrowsInvalidData(() => Roll(new Player(), d, new DrawFixedRandom(0))),
+                        $"selectable-target draw {d.Id} fails closed before target selection");
+                Roll(makePlayer(), d, new DrawFixedRandom(0));
+                for (int i = 0; i < 20; i++) Roll(makePlayer(), d, new DrawFixedRandom((i + .5) / 20));
             }
         }
         Console.WriteLine("Draw rules passed; Fate pools fail closed without an authoritative threshold law.");

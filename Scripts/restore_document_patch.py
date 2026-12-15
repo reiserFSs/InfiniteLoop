@@ -30,12 +30,59 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pgr_bundles as pb  # noqa: E402
 
-CDNS = ["http://prod-encdn-ak.pgr-game.com/prod", "http://prod-encdn-aliyun.kurogame.net/prod"]  # en49.tab Primary/SecondaryCdns
-KEY = "clEoudH0zUSDQsQa"  # EN
-IDENTIFIER, GAME_VERSION = "com.kurogame.punishing.grayraven.en", "4.9.0"  # fallbacks when document/{ver,client2cdn} are absent
-# build -> sha1 of the CDN's matrix/launch index == IndexSha1/LaunchIndexSha1 the server must serve (en49.tab)
-KNOWN = {"1807562": {"matrix": "9994dfca8c7fabd14bceccee626cd9af4cc61d3c", "launch": "7d860d793c0a03cd8388bfd2df717063e457d03a"}}
-DEFAULT_BUILD = "1807562"  # what AscNet serves; a player on an older build (document/ver LeastVersionFile) gets the delta to this one
+REGIONS = {
+    "en": {
+        "cdns": ["https://prod-encdn-ak.pgr-game.com/prod", "https://prod-encdn-aliyun.kurogame.net/prod"],
+        "key": "O7flkAzXnuVnBmYk",
+        "identifier": "com.kurogame.punishing.grayraven.en",
+        "version": "7.0.0",
+        "build": "1822881",
+    },
+    "tw": {
+        "cdns": ["https://prod-twcdn-ak.pgr-game.com/prod", "https://prod-twcdn-aliyun.kurogame.net/prod"],
+        "key": "03uQL9cxI4DIJHTn",
+        "identifier": "com.kurogame.punishing.grayraven.tw",
+        "version": "7.0.0",
+        "build": "1822896",
+    },
+    "kr": {
+        "cdns": ["https://prod-krcdn-ak.pgr-game.com/prod", "https://prod-krcdn-aliyun.kurogame.net/prod"],
+        "key": "52z50zHrAOOW8xqo",
+        "identifier": "com.kurogame.punishing.grayraven.kr",
+        "version": "7.0.0",
+        "build": "1823029",
+    },
+    "jp": {
+        "cdns": ["https://prod-jpcdn-ak.pgr-game.com/prod", "https://prod-jpcdn-aliyun.kurogame.net/prod"],
+        "key": "PmbFdeo7JRE4Z47K",
+        "identifier": "com.kurogame.punishing.grayraven.jp",
+        "version": "7.0.0",
+        "build": "1822914",
+    },
+    "cn": {
+        "cdns": ["https://prod-zspns-txcdn.kurogame.com/prod", "https://prod-zspnsalicdn.kurogame.com/prod"],
+        "key": "5gzSUOFaooIZ6Qmd",
+        "identifier": "com.kurogame.haru.kuro",
+        "version": "7.0.0",
+        "build": "1831740",
+    },
+}
+CDNS = REGIONS["en"]["cdns"]
+KEY = REGIONS["en"]["key"]
+IDENTIFIER, GAME_VERSION = REGIONS["en"]["identifier"], REGIONS["en"]["version"]
+# build -> sha1 of the CDN's matrix/launch index == IndexSha1/LaunchIndexSha1 the server must serve
+KNOWN = {
+    # 7.0.0 launch-day builds
+    "1822881": {"matrix": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb", "launch": "992ad8fc4823ba80417fa3da905229adfe0c8369"},
+    "1822896": {"matrix": "ed6b06028977ccb360b7a939ee68025e6e26f447", "launch": "14714d1c3234350da25549cea2ed7b4e89a204d0"},
+    "1823029": {"matrix": "87f513c61dc3e213fb823aaea49ba90a1387cdad", "launch": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5"},
+    "1822914": {"matrix": "aee630a5351a29f0d4385c353a7b01963b5cd01c", "launch": "896183a62240131d6abad9fddee927c4c014c6b2"},
+    "1831740": {"matrix": "07f01bbc4a9daf5e38978318b5068a6f42514f63", "launch": "2a3eaa80578dbad04ed61bcb811f11891d143b24"},
+    # 4.9 builds
+    "1807562": {"matrix": "9994dfca8c7fabd14bceccee626cd9af4cc61d3c", "launch": "7d860d793c0a03cd8388bfd2df717063e457d03a"},
+    "1790102": {"matrix": "00f822c13bf8b1b1ca8eca2da36c4de6ddb819c9", "launch": "9b8c2e1b3a2cf8fcc0653d3978b0212f0cf15c88"},
+}
+DEFAULT_BUILD = REGIONS["en"]["build"]
 PKG_INDEX = {"matrix": "InPkgIndex", "launch": "index"}  # package-side index per tree (XModuleUpdateInfo.ApplicationIndex)
 TIMEOUT, RETRIES, WORKERS = 60, 4, 16
 
@@ -79,9 +126,14 @@ class Restorer:
         self.install = Path(args.install) if args.install else pb.default_install()
         sa = self.install / "PGR_Data" / "StreamingAssets"
         self.doc, self.res = sa / "document", sa / "resource"
-        self.dry, self.backup, self.cdns, self.key = args.dry_run, args.backup, args.cdn or CDNS, args.key
+        reg = REGIONS[args.region]
+        self.dry, self.backup = args.dry_run, args.backup
+        self.cdns = args.cdn or reg["cdns"]
+        self.key = args.key or reg["key"]
+        self.identifier = args.identifier or reg["identifier"]
+        self.version = args.version or reg["version"]
         ver = json.loads((self.doc / "ver").read_text()) if (self.doc / "ver").is_file() else {}
-        self.build = str(args.build or DEFAULT_BUILD)  # not document/ver: the installed build is what we are moving off
+        self.build = str(args.build or reg["build"])  # not document/ver: the installed build is what we are moving off
         self.version_path = ver.get("VersionPath", {})
         c2c = self.doc / "client2cdn"
         self.client2cdn = json.loads(c2c.read_text()) if c2c.is_file() else {}
@@ -93,8 +145,8 @@ class Restorer:
     def base(self, svn: str) -> str:
         """xmoduleupdateinfo.lua GetUrlByVersion: per-file-version path, from document/ver + client2cdn."""
         info, c2c = self.version_path.get(svn, {}), self.client2cdn.get(svn, {})
-        return (f"client/patch/{info.get('key') or self.key}/{c2c.get('KuroGameIdentifier', IDENTIFIER)}/"
-                f"{info.get('version', GAME_VERSION)}/standalone/Release")
+        return (f"client/patch/{info.get('key') or self.key}/{c2c.get('KuroGameIdentifier', self.identifier)}/"
+                f"{info.get('version', self.version)}/standalone/Release")
 
     def urls(self, svn: str, tree: str, name: str) -> list[str]:
         return [f"{cdn}/{self.base(svn)}/{svn}/{tree}/{name}" for cdn in self.cdns]
@@ -183,9 +235,12 @@ class Restorer:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--install", help="game dir (default: pgr_bundles default install)")
-    ap.add_argument("--build", help="SVN build id (default: %(default)s)", default=DEFAULT_BUILD)
-    ap.add_argument("--key", default=KEY, help="CDN key (default: EN %(default)s)")
-    ap.add_argument("--cdn", action="append", help="CDN base incl. /prod, repeatable (default: EN primary + secondary)")
+    ap.add_argument("--region", choices=sorted(REGIONS), default="en", help="client region preset (default: %(default)s)")
+    ap.add_argument("--build", help="SVN build id (default: region preset)")
+    ap.add_argument("--key", help="CDN key (default: region preset)")
+    ap.add_argument("--identifier", help="KuroGameIdentifier (default: region preset)")
+    ap.add_argument("--version", help="game version path segment (default: region preset)")
+    ap.add_argument("--cdn", action="append", help="CDN base incl. /prod, repeatable (default: region preset)")
     ap.add_argument("--index-sha1", help="expected sha1 of matrix/index (= served IndexSha1)")
     ap.add_argument("--launch-index-sha1", help="expected sha1 of launch/index (= served LaunchIndexSha1)")
     ap.add_argument("--backup", help="move files this run overwrites here instead of losing them")

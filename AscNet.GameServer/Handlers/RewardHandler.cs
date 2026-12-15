@@ -45,7 +45,17 @@ namespace AscNet.GameServer.Handlers
         IReadOnlyList<RewardGoodsTable> Goods,
         IReadOnlyDictionary<int, int>? Costs = null,
         int? EventCause = null,
-        IReadOnlyDictionary<int, long>? CostRecycleTimes = null);
+        IReadOnlyDictionary<int, long>? CostRecycleTimes = null)
+    {
+        public RewardGrant(
+            string claimKey,
+            IReadOnlyList<RewardGoodsTable> goods,
+            IReadOnlyDictionary<int, int>? costs,
+            int? eventCause)
+            : this(claimKey, goods, costs, eventCause, null)
+        {
+        }
+    }
 
     internal sealed class RewardApplicationResult
     {
@@ -69,6 +79,9 @@ namespace AscNet.GameServer.Handlers
         internal bool SkyTowerChanged { get; set; }
         internal List<NameplateData> Nameplates { get; } = [];
         internal List<int> BackgroundIds { get; } = [];
+        internal List<int> MainUiSkinIds { get; } = [];
+        internal Dictionary<int, int> RelinkItems { get; } = [];
+        internal List<NotifyCommanderLevelUpdate> CommanderLevelUpdates { get; } = [];
         internal List<NotifyChatBoardInfo.NotifyChatBoardInfoChatBoard> ChatBoards { get; } = [];
 
 
@@ -110,6 +123,12 @@ namespace AscNet.GameServer.Handlers
                 session.SendPush(new NotifyNameplateInfo { Nameplate = nameplate });
             foreach (int backgroundId in BackgroundIds)
                 session.SendPush(new NotifyAddBackground { BackgroundId = backgroundId });
+            foreach (int mainUiSkinId in MainUiSkinIds)
+                session.SendPush(new NotifyAddMainUiSkin { MainUiSkinId = mainUiSkinId });
+            if (RelinkItems.Count > 0)
+                DlcRelinkModule.PushRelinkItems(session, session.player, RelinkItems.Keys);
+            foreach (NotifyCommanderLevelUpdate commanderUpdate in CommanderLevelUpdates)
+                session.SendPush(commanderUpdate);
             foreach (var chatBoard in ChatBoards)
                 session.SendPush(new NotifyChatBoardInfo { ChatBoard = chatBoard });
             // TRPG exploration exp is the cumulative count of item 61002: level/exp changes reach the client as NotifyTRPGBaseInfo.
@@ -159,6 +178,14 @@ namespace AscNet.GameServer.Handlers
                 if (!BackgroundIds.Contains(id))
                     BackgroundIds.Add(id);
             }
+            foreach (int id in source.MainUiSkinIds)
+            {
+                if (!MainUiSkinIds.Contains(id))
+                    MainUiSkinIds.Add(id);
+            }
+            foreach ((int relinkItemId, int relinkCount) in source.RelinkItems)
+                RelinkItems[relinkItemId] = relinkCount;
+            CommanderLevelUpdates.AddRange(source.CommanderLevelUpdates);
             foreach (var chatBoard in source.ChatBoards)
             {
                 if (ChatBoards.All(entry => entry.Id != chatBoard.Id))
@@ -309,10 +336,14 @@ namespace AscNet.GameServer.Handlers
             bool hasNameplates = false;
             bool hasHeadPortraits = false;
             bool hasBackgrounds = false;
+            bool hasMainUiSkins = false;
             bool hasFurniture = false;
             bool hasDrawTickets = false;
             bool hasSkyTower = false;
             bool hasChatBoards = false;
+            bool hasRelinkItems = false;
+            bool hasBigWorldMainlineItems = false;
+            bool hasCommanderItems = false;
             bool hasDropHandler = false;
             bool allInventoryClaimed = true;
             bool allCharacterClaimed = true;
@@ -374,6 +405,10 @@ namespace AscNet.GameServer.Handlers
                         case RewardType.Background:
                             hasBackgrounds = true;
                             break;
+                        case RewardType.MainUiSkin:
+                            hasMainUiSkins = true;
+                            hasItems = true;
+                            break;
                         case RewardType.Furniture:
                             hasFurniture = true;
                             break;
@@ -386,6 +421,15 @@ namespace AscNet.GameServer.Handlers
                         case RewardType.ChatBoard:
                             hasChatBoards = true;
                             break;
+                        case RewardType.RelinkItem:
+                            hasRelinkItems = true;
+                            break;
+                        case RewardType.BigWorldMainlineItem:
+                            hasBigWorldMainlineItems = true;
+                            break;
+                        case RewardType.CommanderItem:
+                            hasCommanderItems = true;
+                            break;
                     }
                 }
             }
@@ -394,7 +438,8 @@ namespace AscNet.GameServer.Handlers
             {
                 hasCharacters = hasEquips = hasFashions = hasWeaponFashions = hasFashionColors =
                     hasPartners = hasScoreTitles = hasChatEmojis = hasNameplates = hasHeadPortraits =
-                    hasBackgrounds = hasFurniture = hasDrawTickets = hasSkyTower = hasChatBoards = true;
+                    hasBackgrounds = hasMainUiSkins = hasFurniture = hasDrawTickets = hasSkyTower = hasChatBoards =
+                    hasRelinkItems = hasBigWorldMainlineItems = hasCommanderItems = true;
             }
 
             List<HeadPortraitList>? originalHeadPortraits = hasHeadPortraits
@@ -409,6 +454,7 @@ namespace AscNet.GameServer.Handlers
                 : null;
             List<int>? originalGatherRewards = hasCharacters ? session.player.GatherRewards.ToList() : null;
             List<int>? originalBackgrounds = hasBackgrounds ? session.player.OwnedBackgroundIds?.ToList() : null;
+            List<int>? originalMainUiSkins = hasMainUiSkins ? session.player.OwnedMainUiSkinIds?.ToList() : null;
             List<WheelchairManualGuideRewardReceipt> originalGuideReceipts = session.player.WheelchairManualGuideRewardReceipts;
             PlayerDormState? originalDorm = hasFurniture
                 ? BsonSerializer.Deserialize<PlayerDormState>(session.player.Dorm.ToBson())
@@ -432,6 +478,12 @@ namespace AscNet.GameServer.Handlers
             List<string>? originalChatBoardClaims = originalChatBoards is null
                 ? null
                 : (session.player.ChatBoardRewardClaims ?? []).ToList();
+            Dictionary<int, int>? originalRelinkItems = hasRelinkItems
+                ? DlcRelinkModule.SnapshotRelinkItems(session.player)
+                : null;
+            TransactionalV70State v70Tx = new();
+            _ = hasBigWorldMainlineItems;
+            _ = hasCommanderItems;
 
             bool mayMutateItems = (!allInventoryClaimed || hasDropHandler) && (hasCosts || hasItems);
             bool mayMutateEmojiPlans = hasChatEmojis || originalInventory.ChatEmojiRewardPlans is { Count: > 0 };
@@ -569,7 +621,10 @@ namespace AscNet.GameServer.Handlers
                         reward.Type != RewardType.ChatEmoji || !inventoryClaimed || !characterClaimed), session);
                     result.ResolvedRewards.AddRange(resolved);
                     foreach (Reward reward in resolved.Where(reward =>
-                                 (inventoryClaimed && IsInventoryDocumentReward(reward))
+                                 (inventoryClaimed && (IsInventoryDocumentReward(reward)
+                                     || reward.Type is RewardType.RelinkItem
+                                         or RewardType.BigWorldMainlineItem
+                                         or RewardType.CommanderItem))
                                  || (characterClaimed && IsCharacterDocumentReward(reward))))
                     {
                         AddCurrentStatePush(reward, session, grantResult);
@@ -614,12 +669,19 @@ namespace AscNet.GameServer.Handlers
                             // Background ownership lives on Player; re-grant until that save is proven.
                             || (reward.Type == RewardType.Background
                                 && session.player.OwnedBackgroundIds?.Contains(reward.Id) != true)
+                            // Main UI skin ownership lives on Player; re-grant until that save is proven.
+                            || (reward.Type == RewardType.MainUiSkin
+                                && session.player.OwnedMainUiSkinIds?.Contains(reward.Id) != true)
                             // Chat board ownership lives on Player; re-grant until that claim save is proven.
                             || (chatBoardNotClaimed && reward.Type == RewardType.ChatBoard)
                             || (ticketNotClaimed && reward.Type == RewardType.DrawTicket)
-                            || (skyTowerNotClaimed && reward.Type == RewardType.SkyTower)),
+                            || (skyTowerNotClaimed && reward.Type == RewardType.SkyTower)
+                            || (!inventoryClaimed && reward.Type is RewardType.RelinkItem
+                                or RewardType.BigWorldMainlineItem
+                                or RewardType.CommanderItem)),
                         session,
-                        grantResult);
+                        grantResult,
+                        v70Tx);
                     if (ticketNotClaimed)
                     {
                         (session.player.DrawState ??= new PlayerDrawState()).FreeTicketRewardClaims.Add(grant.ClaimKey);
@@ -669,14 +731,20 @@ namespace AscNet.GameServer.Handlers
                     || result.GatherRewardIds.Count > 0
                     || result.DrawTicketChanged
                     || result.SkyTowerChanged
+                    || v70Tx.RelinkDirty
                     || (originalHeadPortraits is not null && session.player.HeadPortraits.Count != originalHeadPortraits.Count)
                     || (hasBackgrounds && (session.player.OwnedBackgroundIds?.Count ?? 0) != (originalBackgrounds?.Count ?? 0))
+                    || (hasMainUiSkins && (session.player.OwnedMainUiSkinIds?.Count ?? 0) != (originalMainUiSkins?.Count ?? 0))
                     || !ReferenceEquals(session.player.WheelchairManualGuideRewardReceipts, originalGuideReceipts);
                 if (playerDirty)
                 {
                     session.player.SaveChecked();
                     playerPersisted = true;
                 }
+                if (v70Tx.MainlineDirty && v70Tx.StagedMainline is not null)
+                    v70Tx.StagedMainline.Save();
+                if (v70Tx.CommanderDirty && v70Tx.StagedCommander is not null)
+                    v70Tx.StagedCommander.Save();
 
 
                 CopyInventory(originalInventory, stagedInventory);
@@ -705,6 +773,8 @@ namespace AscNet.GameServer.Handlers
                         session.player.HeadPortraits = originalHeadPortraits;
                     if (hasBackgrounds)
                         session.player.OwnedBackgroundIds = originalBackgrounds ?? [];
+                    if (hasMainUiSkins)
+                        session.player.OwnedMainUiSkinIds = originalMainUiSkins ?? [];
                     if (originalChatBoards is not null)
                     {
                         if (committed is not null)
@@ -738,6 +808,8 @@ namespace AscNet.GameServer.Handlers
                     session.player.WheelchairManualGuideRewardReceipts = originalGuideReceipts;
                     if (originalDorm is not null)
                         session.player.Dorm = originalDorm;
+                    if (originalRelinkItems is not null)
+                        DlcRelinkModule.RestoreRelinkItems(session.player, originalRelinkItems);
                 }
                 throw;
             }
@@ -953,6 +1025,24 @@ namespace AscNet.GameServer.Handlers
                     if (title is not null && result.ScoreTitleData.Titles.All(entry => entry.Id != title.Id))
                         result.ScoreTitleData.Titles.Add(title);
                     break;
+                case RewardType.MainUiSkin:
+                    if (session.player.OwnedMainUiSkinIds?.Contains(reward.Id) == true
+                        && !result.MainUiSkinIds.Contains(reward.Id))
+                        result.MainUiSkinIds.Add(reward.Id);
+                    break;
+                case RewardType.RelinkItem:
+                    if (session.player.DlcRelink is { } relinkState
+                        && relinkState.RelinkItems.TryGetValue(reward.Id, out int relinkCount))
+                        result.RelinkItems[reward.Id] = relinkCount;
+                    break;
+                case RewardType.BigWorldMainlineItem:
+                    // Mainline bag items have no standalone push; balances sync via NotifyLogin / Mainline RPCs.
+                    break;
+                case RewardType.CommanderItem:
+                    if (result.CommanderLevelUpdates.Count == 0
+                        && AscNet.Common.Database.Models.CommanderData.TryFromPlayerId(session.player.PlayerData.Id) is { } commanderData)
+                        result.CommanderLevelUpdates.Add(CommanderModule.BuildCurrentLevelUpdate(commanderData));
+                    break;
             }
         }
         private static void AddCurrentHeadPortraitPush(
@@ -1142,10 +1232,22 @@ namespace AscNet.GameServer.Handlers
             ApplyResolvedRewards(ResolveRewards(rewards, session), session, result);
         }
 
+        private sealed class TransactionalV70State
+        {
+            public bool RelinkDirty;
+            public BigWorldMainlineData? StagedMainline;
+            public BigWorldMainlineData? MainlineSnapshot;
+            public bool MainlineDirty;
+            public AscNet.Common.Database.Models.CommanderData? StagedCommander;
+            public AscNet.Common.Database.Models.CommanderData? CommanderSnapshot;
+            public bool CommanderDirty;
+        }
+
         private static void ApplyResolvedRewards(
             IEnumerable<Reward> rewards,
             Session session,
-            RewardApplicationResult result)
+            RewardApplicationResult result,
+            TransactionalV70State? v70Tx = null)
         {
             List<Reward> resolved = rewards.ToList();
             PlayerDormState? dorm = resolved.Any(reward => reward.Type == RewardType.Furniture)
@@ -1164,7 +1266,8 @@ namespace AscNet.GameServer.Handlers
                         result.FashionData,
                         result.EquipData.EquipDataList,
                         result.WeaponFashionData.WeaponFashionDataList,
-                        result.HeadPortraitData.Heads);
+                        result.HeadPortraitData.Heads,
+                        v70Tx);
                 }
             }
             catch
@@ -1179,6 +1282,7 @@ namespace AscNet.GameServer.Handlers
         {
             List<Reward> resolvedRewards = [];
             HashSet<int> ownedCharacterIds = session.character.Characters.Select(x => (int)x.Id).ToHashSet();
+            HashSet<int>? ownedMainUiSkinIds = null;
             Dictionary<int, long>? plannedEmojiOwnership = null;
             foreach (Reward reward in rewards)
             {
@@ -1188,7 +1292,7 @@ namespace AscNet.GameServer.Handlers
                     reward.EmojiOutcome = PlanChatEmojiRewards([reward], session.character,
                         DateTimeOffset.UtcNow.ToUnixTimeSeconds(), plannedEmojiOwnership)[0];
                 }
-                List<Reward> resolved = ResolveReward(reward, session, ownedCharacterIds).ToList();
+                List<Reward> resolved = ResolveReward(reward, session, ownedCharacterIds, ref ownedMainUiSkinIds).ToList();
                 resolvedRewards.AddRange(resolved);
                 if (resolved.Count == 1 && resolved[0].Type == RewardType.Character)
                     ownedCharacterIds.Add(resolved[0].Id);
@@ -1197,7 +1301,11 @@ namespace AscNet.GameServer.Handlers
             return resolvedRewards;
         }
 
-        private static IEnumerable<Reward> ResolveReward(Reward reward, Session session, HashSet<int> ownedCharacterIds)
+        private static IEnumerable<Reward> ResolveReward(
+            Reward reward,
+            Session session,
+            HashSet<int> ownedCharacterIds,
+            ref HashSet<int>? ownedMainUiSkinIds)
         {
             switch (reward.Type)
             {
@@ -1208,6 +1316,36 @@ namespace AscNet.GameServer.Handlers
                         return [reward, new Reward { Id = outcome.ConvertItemId, Count = outcome.ConvertItemCount,
                             Type = RewardType.Item, ConvertFrom = reward.Id }];
                     break;
+                case RewardType.MainUiSkin:
+                    if (!TableReaderV2.GetOrBuildIndex<MainUiSkinTable, int>("Id", static x => x.Id)
+                            .TryGetValue(reward.Id, out MainUiSkinTable? mainUiSkin))
+                        break;
+                    ownedMainUiSkinIds ??= MainUiSkinModule.BuildHaveMainUiSkinIds(session.player).ToHashSet();
+                    int skinCount = Math.Max(1, reward.Count);
+                    bool skinAlreadyOwned = ownedMainUiSkinIds.Contains(reward.Id);
+                    int duplicateSkinCount = skinAlreadyOwned ? skinCount : skinCount - 1;
+                    List<Reward> skinResolved = [];
+                    if (!skinAlreadyOwned)
+                    {
+                        ownedMainUiSkinIds.Add(reward.Id);
+                        skinResolved.Add(skinCount == 1
+                            ? reward
+                            : new Reward { Id = reward.Id, Count = 1, Type = RewardType.MainUiSkin });
+                    }
+                    if (duplicateSkinCount > 0
+                        && mainUiSkin.ConvertItemId > 0
+                        && mainUiSkin.ConvertItemCount > 0
+                        && Inventory.IsValidClientItemId(mainUiSkin.ConvertItemId))
+                    {
+                        skinResolved.Add(new Reward
+                        {
+                            Id = mainUiSkin.ConvertItemId,
+                            Count = checked(mainUiSkin.ConvertItemCount * duplicateSkinCount),
+                            Type = RewardType.Item,
+                            ConvertFrom = reward.Id
+                        });
+                    }
+                    return skinResolved;
                 case RewardType.Item:
                     TableReaderV2.GetOrBuildIndex<ItemTable, int>("Id", static x => x.Id).TryGetValue(reward.Id, out ItemTable? itemData);
                     if (itemData is not null)
@@ -1508,7 +1646,8 @@ namespace AscNet.GameServer.Handlers
             FashionSyncNotify fashionData,
             List<EquipData> equipDataList,
             List<WeaponFashionData> weaponFashionDataList,
-            List<HeadPortraitList> headPortraits
+            List<HeadPortraitList> headPortraits,
+            TransactionalV70State? v70Tx = null
         ) {
             switch (reward.Type)
             {
@@ -1590,6 +1729,67 @@ namespace AscNet.GameServer.Handlers
                             result.BackgroundIds.Add(reward.Id);
                     }
                     break;
+                case RewardType.MainUiSkin:
+                    if (reward.Id <= 0 || !TableReaderV2.Parse<MainUiSkinTable>().Any(row => row.Id == reward.Id))
+                        throw new InvalidDataException($"Invalid main UI skin reward {reward.Id}.");
+                    session.player.OwnedMainUiSkinIds ??= [];
+                    if (!session.player.OwnedMainUiSkinIds.Contains(reward.Id))
+                    {
+                        session.player.OwnedMainUiSkinIds.Add(reward.Id);
+                        if (!result.MainUiSkinIds.Contains(reward.Id))
+                            result.MainUiSkinIds.Add(reward.Id);
+                    }
+                    break;
+                case RewardType.RelinkItem:
+                {
+                    int granted = v70Tx is not null
+                        ? DlcRelinkModule.GrantRelinkItem(session.player, reward.Id, reward.Count, session: null, save: false)
+                        : DlcRelinkModule.GrantRelinkItem(session.player, reward.Id, reward.Count, session: null, save: true);
+                    if (granted > 0
+                        && session.player.DlcRelink is { } relinkState
+                        && relinkState.RelinkItems.TryGetValue(reward.Id, out int relinkTotal))
+                    {
+                        if (v70Tx is not null)
+                            v70Tx.RelinkDirty = true;
+                        result.RelinkItems[reward.Id] = relinkTotal;
+                    }
+                    break;
+                }
+                case RewardType.BigWorldMainlineItem:
+                    if (v70Tx is not null)
+                    {
+                        v70Tx.StagedMainline ??= BigWorld.BigWorldMainlineModule.LoadOrCreateForTransaction(session.player.PlayerData.Id);
+                        v70Tx.MainlineSnapshot ??= BigWorld.BigWorldMainlineModule.Snapshot(v70Tx.StagedMainline);
+                        if (!BigWorld.BigWorldMainlineModule.GrantMainlineItem(v70Tx.StagedMainline, reward.Id, reward.Count))
+                            throw new InvalidDataException($"Invalid BigWorld Mainline item reward {reward.Id}.");
+                        v70Tx.MainlineDirty = true;
+                    }
+                    else if (!BigWorld.BigWorldMainlineModule.GrantMainlineItem(session.player, reward.Id, reward.Count))
+                    {
+                        throw new InvalidDataException($"Invalid BigWorld Mainline item reward {reward.Id}.");
+                    }
+                    break;
+                case RewardType.CommanderItem:
+                {
+                    NotifyCommanderLevelUpdate? commanderNotify;
+                    if (v70Tx is not null)
+                    {
+                        v70Tx.StagedCommander ??= CommanderModule.LoadOrCreateDataForTransaction(session.player);
+                        v70Tx.CommanderSnapshot ??= CommanderModule.Snapshot(v70Tx.StagedCommander);
+                        commanderNotify = CommanderModule.GrantCommanderItem(session.player, v70Tx.StagedCommander, reward.Id, reward.Count);
+                        if (commanderNotify is null)
+                            throw new InvalidDataException($"Invalid commander item reward {reward.Id}.");
+                        v70Tx.CommanderDirty = true;
+                    }
+                    else
+                    {
+                        commanderNotify = CommanderModule.GrantCommanderItem(session.player, reward.Id, reward.Count);
+                        if (commanderNotify is null)
+                            throw new InvalidDataException($"Invalid commander item reward {reward.Id}.");
+                    }
+                    result.CommanderLevelUpdates.Add(commanderNotify);
+                    break;
+                }
                 case RewardType.Pokemon:
                     break;
                 case RewardType.Partner:

@@ -7,4 +7,10 @@ namespace AscNet.Common.MsgPack
     public partial class BigWorldPlayerData
     {
     }
+
+    // EnterWorld/GetEnterWorldData MainlinePlayerData (UniverseType 2); Mainline slice extends in its own partial file.
+    [MessagePackObject(true)]
+    public partial class BigWorldMainlinePlayerData
+    {
+    }
 }

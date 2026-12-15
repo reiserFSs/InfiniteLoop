@@ -151,8 +151,15 @@ namespace AscNet.Test
             foreach ((long placeId, object?[] want) in retailNpcs)
             {
                 object?[] got = ourNpcs[placeId];
-                AssertEqual(Convert.ToHexString((byte[])want[1]!), Convert.ToHexString((byte[])got[1]!), $"level NPC {placeId} content");
-                AssertEqual(((byte)want[2]!, (bool)want[3]!), ((byte)got[2]!, (bool)got[3]!), $"level NPC {placeId} controller/IsAI");
+                // Retail fixture is 4.5 (92 ENpcFlag counters, EGravityType.FreeFall = 1); 7.0 has ENpcFlag.End = 103 and FreeFall = 2.
+                object?[] wantNpc = MessagePackSerializer.Deserialize<object?[]>((byte[])want[1]!);
+                object?[] gotNpc = MessagePackSerializer.Deserialize<object?[]>((byte[])got[1]!);
+                AssertEqual((wantNpc.Length, 103, true, 2L), (gotNpc.Length, ((object?[])gotNpc[7]!).Length, ((object?[])gotNpc[7]!).All(f => BwInt(f) == 0), BwInt(gotNpc[14])), $"level NPC {placeId} 7.0 flags/gravity");
+                gotNpc[7] = wantNpc[7];
+                gotNpc[14] = wantNpc[14];
+                AssertEqual(Convert.ToHexString(MessagePackSerializer.Serialize(wantNpc)), Convert.ToHexString(MessagePackSerializer.Serialize(gotNpc)), $"level NPC {placeId} content");
+                // Retail fixture is 4.5 (key 3 = IsAI); 7.0 XRpcActorReplicate has key 3 = LevelId, key 4 = IsAI.
+                AssertEqual(((byte)want[2]!, 4001L, (bool)want[3]!), ((byte)got[2]!, BwInt(got[3]), (bool)got[4]!), $"level NPC {placeId} controller/level/IsAI");
                 var wantComponents = MessagePackSerializer.Deserialize<object?[]>((byte[])want[7]!).Cast<object?[]>().ToList();
                 var gotComponents = MessagePackSerializer.Deserialize<object?[]>((byte[])got[7]!).Cast<object?[]>().ToList();
                 AssertEqual(string.Join(",", wantComponents.Select(c => c[1])), string.Join(",", gotComponents.Select(c => c[1])), $"level NPC {placeId} components");
@@ -160,7 +167,7 @@ namespace AscNet.Test
                 {
                     byte[] wb = (byte[]?)w[0] ?? [], gb = (byte[]?)g[0] ?? [];
                     if ((string)w[1]! == "XAttribComponent")
-                        AssertEqual((true, true), (wb.AsSpan(0, 105 * 21).SequenceEqual(gb.AsSpan(0, 105 * 21)), wb.AsSpan(105 * 21).SequenceEqual(gb.AsSpan(148 * 21, 12 * 4))), $"level NPC {placeId} attrib");
+                        AssertEqual((true, true), (wb.AsSpan(0, 105 * 21).SequenceEqual(gb.AsSpan(0, 105 * 21)), wb.AsSpan(105 * 21).SequenceEqual(gb.AsSpan(156 * 21, 12 * 4))), $"level NPC {placeId} attrib");
                     else if ((string)w[1]! == "XNpcMoveComponent")
                     {
                         // Retail captured wandering ecological NPCs mid-route; a fresh level spawns them at the config placement.
@@ -183,7 +190,7 @@ namespace AscNet.Test
                 .ToDictionary(r => BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])r[1]!)[3]), r => BwInt(r[5]));
             foreach ((long placeId, float x, float z) in new[] { (100002L, 561.25F, 1360.5F), (800002L, 600.5F, 1250.75F) })
                 AssertEqual(0, mover.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] { "XRpcNpcPositionAndRotation",
-                    MessagePackSerializer.Serialize(new object[] { x, 145F, z, 0F, 0F, 0F, 1F }), (byte)15, (byte)1, 4001, (int)uuids[placeId] }).Code, $"NPC {placeId} pose ack");
+                    MessagePackSerializer.Serialize(new object[] { x, 145F, z, 0F, 0F, 0F, 1F }), (byte)1, 4001, (byte)15, (int)uuids[placeId] }).Code, $"NPC {placeId} pose ack");
             var moved = LevelNpcs(MessagePackSerializer.Deserialize<object?[]>(mover.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest()).EnterResultData!.LevelData!));
             static (float, float) XZ(object?[] npc) => MessagePackSerializer.Deserialize<object?[]>((byte[])MessagePackSerializer.Deserialize<object?[]>((byte[])npc[7]!)
                 .Cast<object?[]>().Single(c => (string)c[1]! == "XNpcMoveComponent")[0]!) is { } m ? (Convert.ToSingle(((object?[])m[0]!)[0]), Convert.ToSingle(((object?[])m[0]!)[2])) : default;
@@ -203,7 +210,7 @@ namespace AscNet.Test
             var enteredObjects = ((object?[])((object?[])level[2]!)[0]!).Cast<object?[]>().Where(r => (string)r[0]! == "XSceneObject").ToList();
             object?[] chest = enteredObjects.First(r => Scans(r).Count == 1);
             object?[] noScan = enteredObjects.First(r => Scans(r).Count == 0);
-            object[] Scan(object?[] actor, bool value) => ["RpcChangeActorScannedStateNotify", MessagePackSerializer.Serialize(new object[] { value }), (byte)15, (byte)1, 4001, (int)BwInt(actor[5])];
+            object[] Scan(object?[] actor, bool value) => ["RpcChangeActorScannedStateNotify", MessagePackSerializer.Serialize(new object[] { value }), (byte)1, 4001, (byte)15, (int)BwInt(actor[5])];
             AssertEqual(0, mover.Call<XRpcComponentActionResponse>("XRpcComponentAction", Scan(chest, true)).Code, "scan notify ack");
             AssertEqual(0, mover.Call<XRpcComponentActionResponse>("XRpcComponentAction", Scan(noScan, true)).Code, "scan notify on a non-scannable object ack");
             var rescanned = ((object?[])((object?[])MessagePackSerializer.Deserialize<object?[]>(mover.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest()).EnterResultData!.LevelData!)[2]!)[0]!)
@@ -251,7 +258,11 @@ namespace AscNet.Test
 
                 // XBigWorldOpenGuide:Finish (DIY ran) -> RequestGetEnterBigWorldData; OnOpenGuideFinished -> DlcWorldSaveData -> LoadComplete.
                 BigWorldGetEnterWorldDataResponse again = client.Call<BigWorldGetEnterWorldDataResponse>("BigWorldGetEnterWorldDataRequest", null);
+                AssertEqual((1, true), (again.UniverseType, again.MainlinePlayerData is null), "refetched enter data 7.0 universe envelope");
+                AssertEqual(("101,102,103", true), (string.Join(",", again.SkyGardenPlayerData!.BigWorldGuideData), again.SkyGardenPlayerData.CharacterInitialized), "refetched SkyGardenPlayerData after the guide");
                 AssertEqual(("101,102,103", true), (string.Join(",", again.PlayerData!.BigWorldGuideData), again.PlayerData.CharacterInitialized), "refetched enter data after the guide");
+                NotifyExternalRequiredBigWorldPlayerData externalAfterDiy = (NotifyExternalRequiredBigWorldPlayerData)BigWorldModuleCall("BuildExternalRequiredPlayerData", player)!;
+                AssertEqual((true, true, true), (externalAfterDiy.CharacterInitialized, externalAfterDiy.CurCommanderOutfitType > 0, externalAfterDiy.CommanderFashionOutfits.Count > 0), "external required data carries DIY state after init");
                 AssertEqual(0, client.Call<DlcWorldSaveDataResponse>("DlcWorldSaveDataRequest", new DlcWorldSaveDataRequest { WorldId = 400 }).Code, "save data after the guide");
                 harness.Session.BigWorldFightStartedAt = DateTime.UtcNow.AddSeconds(-5);
                 InvokeRegisteredRequestHandler("LoadCompleteRequest", harness.Session, 41_000, new Dictionary<string, object>());
@@ -272,17 +283,24 @@ namespace AscNet.Test
             NotifyBigWorldMainRedPoint redBefore = (NotifyBigWorldMainRedPoint)BigWorldModuleCall("BuildMainRedPoint", player)!;
             AssertEqual(true, redBefore.RedPoints[1], "red point before first entry");
             NotifyExternalRequiredBigWorldPlayerData external = (NotifyExternalRequiredBigWorldPlayerData)BigWorldModuleCall("BuildExternalRequiredPlayerData", player)!;
-            AssertEqual(0, external.EnteredBigWorldIds.Count, "external entered ids before entry");
+            AssertEqual((0, false, true, true), (external.EnteredBigWorldIds.Count, external.CharacterInitialized, external.CurCommanderOutfitType > 0, external.CommanderFashionOutfits.Count > 0), "external required data before entry");
 
             // ---- Not in world yet.
             AssertEqual(20292004, client.Call<BigWorldOnModuleLoadCompleteResponse>("BigWorldOnModuleLoadCompleteRequest", null).Code, "module load complete outside world");
             AssertEqual(25000001, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 201 }).Code, "non-BigWorld world rejected");
+            // 7.0 UniverseType validation: unsupported Mainline (2) and unknown universe types are rejected cleanly without pushes or state mutation.
+            client.Pushes.Clear();
+            AssertEqual(4, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, UniverseType = 2 }).Code, "Mainline UniverseType=2 rejected cleanly");
+            AssertEqual(4, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, UniverseType = 99 }).Code, "unknown UniverseType rejected cleanly");
+            AssertEqual((0, 0, 0), (client.Pushes.Count, harness.Session.BigWorldWorldId, player.BigWorldState.EnteredWorldIds.Count), "rejected UniverseType sends no pushes or state changes");
             AssertEqual(20290019, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, LevelId = 4008 }).Code, "instance level rejected as world level");
             AssertEqual(20290019, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, LevelId = 9999 }).Code, "other world's level rejected");
 
-            // ---- Enter {0,0}: BigWorldConfig.FirstEnterDefaultWorldId 400 -> World.DefaultLevel 4001.
+            // ---- Enter {0,0} (omitted UniverseType=0 defaults to SkyGarden=1): BigWorldConfig.FirstEnterDefaultWorldId 400 -> World.DefaultLevel 4001.
             BigWorldEnterWorldResponse enter = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest());
-            AssertEqual(0, enter.Code, "enter code");
+            AssertEqual((0, 1, true), (enter.Code, enter.UniverseType, enter.MainlinePlayerData is null), "enter code & 7.0 UniverseType");
+            AssertEqual((2, "4001"), (enter.SkyGardenPlayerData!.FovData.FovType, string.Join(",", enter.SkyGardenPlayerData.EnteredLevelIds)), "SkyGardenPlayerData populated on enter");
+            AssertEqual(1, client.Pushed<NotifyBigWorldAlbumUpdate>(nameof(NotifyBigWorldAlbumUpdate)).UniverseType, "enter album notify carries SkyGarden UniverseType=1");
             Theatre5WorldData world = enter.EnterResultData!.WorldData;
             AssertEqual((400, 4001, true, true, 4), (world.WorldId, world.LevelId, world.Online, world.IsSingleOnline, world.WorldType), "enter world data");
             AssertEqual((int)playerId, world.Players[0].Id, "world player id");
@@ -323,27 +341,39 @@ namespace AscNet.Test
                     .Concat(Enumerable.Repeat("XNpc", world.Players[0].NpcList.Count))),
                 string.Join(",", replicates.Cast<object?[]>().Select(r => (string)r[0]!)), "scene object manager, scene objects, level NPCs, other managers, team NPCs");
             object?[] firstReplicate = replicates.Cast<object?[]>().First(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId);
-            AssertEqual(("XNpc", 10, playerId), ((string)firstReplicate[0]!, firstReplicate.Length, BwInt(firstReplicate[9])), "XRpcActorReplicate shape");
+            AssertEqual(("XNpc", 10, 4001L, false, playerId), ((string)firstReplicate[0]!, firstReplicate.Length, BwInt(firstReplicate[3]), (bool)firstReplicate[4]!, BwInt(firstReplicate[9])), "XRpcActorReplicate 7.0 shape");
             object?[] repNpc = MessagePackSerializer.Deserialize<object?[]>((byte[])firstReplicate[1]!);
-            AssertEqual((23, 92, 2), (repNpc.Length, ((object?[])repNpc[7]!).Length, ((object?[])repNpc[10]!).Length), "XRepNpc keys / ENpcFlag counters / camera collision flags");
+            AssertEqual((23, 103, 2, 2L), (repNpc.Length, ((object?[])repNpc[7]!).Length, ((object?[])repNpc[10]!).Length, BwInt(repNpc[14])), "XRepNpc keys / ENpcFlag counters / camera collision flags / 7.0 EGravityType.FreeFall");
             // Retail sends NpcData.AttribsData = nil; an empty blob breaks dramas that clone the player NPC.
             AssertEqual(true, ((IDictionary<object, object>)repNpc[0]!)["AttribsData"] is null, "player NpcData.AttribsData is nil");
             int playerNpcUuid = (int)BwInt(firstReplicate[5]);
             AssertEqual((15L, 1L), (BwInt(((object?[])level[3]!)[2]), BwInt(level[4])), "ServerController id / MasterControllerId");
 
             // XNpc components vs the retail 4.5 commandant replicate (same Npc 3004 / DlcWorldAttrib 1002): snapshots are
-            // byte-identical except Move (no saved pose yet), Part UUIDs (actor-UUID derived) and the 43 attribute records
-            // the 4.8 client added after the capture.
+            // byte-identical except Move (no saved pose yet), Part UUIDs (actor-UUID derived), 7.0 attribute records,
+            // 7.0 RepParalysisComponent, and 7.0 added/renamed components (XSkillExtendBuffComponent,
+            // XThrowComponent, XNpcReviveComponent replacing XNpcRebootComponent, XCapabilityComponent).
             object?[] oracleLevel = ExtractEnterBytes(Convert.FromBase64String(File.ReadAllText(
                 Path.Combine(AppContext.BaseDirectory, "Fixtures", "BigWorld", "big_world_enter_world_response.msgpack.b64")).Trim()), "LevelData");
             object?[] retailSelf = ((object?[])((object?[])oracleLevel[2]!)[0]!).Cast<object?[]>().Single(r => (string)r[0]! == "XNpc" && BwInt(r[5]) == 991);
             static List<(string Name, byte[]? Snapshot)> Components(object?[] replicate) =>
                 MessagePackSerializer.Deserialize<object?[]>((byte[])replicate[7]!).Cast<object?[]>()
                     .Select(c => ((string)c[1]!, (byte[]?)c[0])).ToList();
-            var expected = Components(retailSelf);
+            var retailByComp = Components(retailSelf).ToDictionary(c => c.Name, c => c.Snapshot);
             var actual = Components(firstReplicate);
-            AssertEqual(string.Join(",", expected.Select(c => c.Name)), string.Join(",", actual.Select(c => c.Name)), "XNpc component order");
-            foreach (((string name, byte[]? want), (_, byte[]? got)) in expected.Zip(actual))
+            string[] expected70Order =
+            [
+                "XNpcFSMComponent", "XNpcTimeComponent", "XAttribComponent", "XNpcMoveComponent",
+                "XNpcModelComponent", "XEffectComponent", "XBehaviorComponent", "XBuffComponent", "XOnAirComponent",
+                "XFightScriptComponent", "XNpcAnimatorComponent", "XNpcColliderComponent", "XNpcNodeComponent", "XNpcTriggerComponent",
+                "XNpcDeathComponent", "XNpcAudioComponent", "XVarComponent", "XPartComponent", "XThreatComponent",
+                "XParalysisComponent", "XFocusComponent", "XSkillActionComponent", "XSkillExtendBuffComponent", "XSkillComponent",
+                "XNpcSkillComponent", "XHitComponent", "XThrowComponent", "XProtectorComponent", "XNpcResilienceComponent",
+                "XNpcReviveComponent", "XCapabilityComponent", "XNpcInputControlComponent", "XNpcSearchTargetComponent",
+                "XNpcLockTargetComponent", "XInputHandleComponent", "XNpcFightInfoRecorderComponent",
+            ];
+            AssertEqual(string.Join(",", expected70Order), string.Join(",", actual.Select(c => c.Name)), "7.0 XNpc component order");
+            foreach ((string name, byte[]? got) in actual)
             {
                 if (name == "XNpcMoveComponent")
                 {
@@ -355,9 +385,39 @@ namespace AscNet.Test
                 else if (name == "XPartComponent")
                     AssertEqual("0,100201", string.Join(",", ((object?[])MessagePackSerializer.Deserialize<object?[]>(got!)[0]!).Select(p => BwInt(((object?[])p!)[0]))), "part ids from Part rows");
                 else if (name == "XAttribComponent")
-                    AssertEqual((148 * 21 + 13 * 4, true, true), (got!.Length, want!.AsSpan(0, 105 * 21).SequenceEqual(got.AsSpan(0, 105 * 21)), want.AsSpan(105 * 21).SequenceEqual(got.AsSpan(148 * 21, 12 * 4))), "attrib block from DlcWorldAttrib 1002");
+                {
+                    byte[] want = retailByComp[name]!;
+                    AssertEqual((156 * 21 + 15 * 4, true, true), (got!.Length, want.AsSpan(0, 105 * 21).SequenceEqual(got.AsSpan(0, 105 * 21)), want.AsSpan(105 * 21).SequenceEqual(got.AsSpan(156 * 21, 12 * 4))), "attrib block from DlcWorldAttrib 1002");
+                }
+                else if (name == "XParalysisComponent")
+                    AssertEqual("9600C0C2C2C2C2", Convert.ToHexString(got ?? []), "7.0 RepParalysisComponent default");
+                else if (name == "XThrowComponent")
+                {
+                    // 7.0 RepThrowComponent uses XBinaryTool (XMsgPackCustomResolver): UnityEngine.Vector3/Quaternion are bare inline floats.
+                    MessagePackReader tr = new(got!);
+                    AssertEqual(12, tr.ReadArrayHeader(), "7.0 RepThrowComponent key count");
+                    AssertEqual((true, true, 0), (tr.TryReadNil(), tr.TryReadNil(), tr.ReadInt32()), "RepThrowComponent Identity/EndedIdentity/Sequence");
+                    AssertEqual((false, false, false, false, 0, 0), (tr.ReadBoolean(), tr.ReadBoolean(), tr.ReadBoolean(), tr.ReadBoolean(), tr.ReadInt32(), tr.ReadInt32()), "RepThrowComponent flags/gravity/hit");
+                    AssertEqual(23, tr.ReadArrayHeader(), "7.0 XThrowMotion key count");
+                    AssertEqual((false, false), (tr.ReadBoolean(), tr.ReadBoolean()), "XThrowMotion Moving/Rotating");
+                    for (int i = 0; i < 6; i++) AssertEqual(0f, tr.ReadSingle(), $"XThrowMotion From/To[{i}]");
+                    AssertEqual((0f, 0f), (tr.ReadSingle(), tr.ReadSingle()), "XThrowMotion MoveTime/MoveDuration");
+                    for (int i = 0; i < 8; i++) AssertEqual(0f, tr.ReadSingle(), $"XThrowMotion RotFrom/RotTo[{i}]");
+                    AssertEqual((0f, 0f), (tr.ReadSingle(), tr.ReadSingle()), "XThrowMotion RotTime/RotDuration");
+                    for (int i = 0; i < 3; i++) AssertEqual(0f, tr.ReadSingle(), $"XThrowMotion HeldPosition[{i}]");
+                    AssertEqual((false, false, true, true), (tr.ReadBoolean(), tr.ReadBoolean(), tr.TryReadNil(), tr.TryReadNil()), "XThrowMotion flags/joints");
+                    for (int i = 0; i < 6; i++) AssertEqual(0f, tr.ReadSingle(), $"XThrowMotion RefPos/WorldOffset[{i}]");
+                    AssertEqual((0f, 0f, false, true, true, 0f), (tr.ReadSingle(), tr.ReadSingle(), tr.ReadBoolean(), tr.TryReadNil(), tr.TryReadNil(), tr.ReadSingle()), "XThrowMotion transitions/rotJoints/angle");
+                    AssertEqual((true, 0, true), (tr.TryReadNil(), tr.ReadArrayHeader(), tr.End), "RepThrowComponent Animation/IK/EOF");
+                }
+                else if (name == "XNpcReviveComponent")
+                    AssertEqual(Convert.ToHexString(retailByComp["XNpcRebootComponent"]!), Convert.ToHexString(got ?? []), "7.0 RepNpcReviveComponent default");
+                else if (name == "XCapabilityComponent")
+                    AssertEqual("9190", Convert.ToHexString(got ?? []), "7.0 XRepCapabilityComponent default");
+                else if (name == "XSkillExtendBuffComponent")
+                    AssertEqual(true, got is null, $"7.0 {name} nil snapshot");
                 else
-                    AssertEqual(Convert.ToHexString(want ?? []), Convert.ToHexString(got ?? []), $"{name} snapshot");
+                    AssertEqual(Convert.ToHexString(retailByComp[name] ?? []), Convert.ToHexString(got ?? []), $"{name} snapshot");
             }
 
             // Level managers vs retail: same shape once UUIDs are mapped (retail references its own UUIDs).
@@ -367,8 +427,8 @@ namespace AscNet.Test
                 AssertEqual(Convert.ToHexString((byte[])retailByName[name][7]!), Convert.ToHexString((byte[])oursByName[name][7]!), $"{name} components");
             AssertEqual(Convert.ToHexString((byte[])retailByName["XLevelPlayTimer"][1]!), Convert.ToHexString((byte[])oursByName["XLevelPlayTimer"][1]!), "XLevelPlayTimer content");
             object?[] process = MessagePackSerializer.Deserialize<object?[]>((byte[])oursByName["XLevelProcess"][1]!);
-            AssertEqual((4001L, BwInt(oursByName["XSceneObjectManager"][5]), BwInt(oursByName["XGameplayManager"][5]), BwInt(oursByName["XLevelPlayTimer"][5]), 13),
-                (BwInt(process[0]), BwInt(process[1]), BwInt(process[11]), BwInt(process[12]), process.Length), "XLevelProcess links its managers");
+            AssertEqual((9, 0L, true, true),
+                (process.Length, BwInt(process[7]), process[0] is IDictionary<object, object>, process[4] is object?[]), "7.0 XLevelProcess 9-key shape");
             AssertEqual(BwInt(oursByName["XGameplayBigWorldMain"][5]), BwInt(((object?[])MessagePackSerializer.Deserialize<object?[]>((byte[])oursByName["XGameplayManager"][1]!)[0]!)[0]), "XGameplayManager lists XGameplayBigWorldMain");
             AssertEqual((1L, BwInt(((object?[])level[3]!)[4])), (BwInt(oursByName["XLevelProcess"][5]), BwInt(oursByName["XLevelProcess"][8])), "XLevelProcess UUID 1; manager incId = server controller incId");
 
@@ -422,7 +482,7 @@ namespace AscNet.Test
 
             // ---- Online interact: second chest via XRpc, then a teleporter.
             object[] Interact(int uuid, int placeId) => new object[] { "RpcPlayerInteractRequest",
-                MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, playerNpcUuid, uuid, placeId, 2, 4001, 1 }), (byte)15, (byte)1, 4001 };
+                MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, playerNpcUuid, uuid, placeId, 2, 4001, 1 }), (byte)1, 4001, (byte)15 };
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Interact(95, 100017)).Code, "interact chest");
             AssertEqual(2, client.Pushed<NotifyBigWorldBoxData>(nameof(NotifyBigWorldBoxData)).BoxRewardedCnt, "box count 2 via interact");
             AssertEqual("RpcSceneObjectCollectNotify", (string)client.XRpcPushes("XRpcComponentAction").Single()[0]!, "collect component action");
@@ -435,17 +495,17 @@ namespace AscNet.Test
             client.Send("DlcWorldEnterSucceedRequest", new DlcWorldEnterSucceedRequest { WorldId = 400, LevelId = 4001, LastPosition = new Theatre5DlcVector3 { X = 1, Y = 2, Z = 3 }, LastEulerAngles = new Theatre5DlcVector3 { Y = 450 } });
             AssertEqual((1D, 90D), (player.BigWorldState.LastPosition!.X, player.BigWorldState.LastRotationY!.Value), "EnterSucceed pose persisted");
             object[] position = new object[] { "XRpcNpcPositionAndRotation",
-                MessagePackSerializer.Serialize(new object[] { 10.5F, 20F, 30F, 0F, 0.7071068F, 0F, 0.7071068F }), (byte)15, (byte)1, 4001, playerNpcUuid };
+                MessagePackSerializer.Serialize(new object[] { 10.5F, 20F, 30F, 0F, 0.7071068F, 0F, 0.7071068F }), (byte)1, 4001, (byte)15, playerNpcUuid };
             AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", position).Code, "position ack");
             AssertEqual((10.5D, 90), (player.BigWorldState.LastPosition!.X, (int)Math.Round(player.BigWorldState.LastRotationY!.Value)), "XRpc pose persisted for the player NPC uuid");
             // Client actor XRpcs (live client: XRpcNpcSetActiveNotify [true] on the player NPC) get XRpcActorActionResponse.
-            object[] setActive = new object[] { "XRpcNpcSetActiveNotify", MessagePackSerializer.Serialize(new object[] { true }), (byte)0, (byte)1, 4001, playerNpcUuid };
+            object[] setActive = new object[] { "XRpcNpcSetActiveNotify", MessagePackSerializer.Serialize(new object[] { true }), (byte)1, 4001, (byte)0, playerNpcUuid };
             AssertEqual(0, client.Call<XRpcActorActionResponse>("XRpcActorAction", setActive).Code, "actor action ack");
             AssertEqual(4, client.Call<XRpcActorActionResponse>("XRpcActorAction", new object[] { "XRpcNpcSetActiveNotify" }).Code, "malformed actor action rejected");
             // Client-created actors (live 4033: XMissile Fangs shells) arrive as XRpcActorReplicate requests and get
             // XRpcActorReplicateResponse; a wrong level or a foreign controller is rejected.
             object[] Replicate(string type, int controller, int level, int uuid) => new object[] { type, MessagePackSerializer.Serialize(new object[] { 3 }),
-                (byte)controller, true, level, uuid, 0, MessagePackSerializer.Serialize(Array.Empty<object>()), 2, 0 };
+                (byte)controller, level, true, uuid, 0, MessagePackSerializer.Serialize(Array.Empty<object>()), 2, 0 };
             AssertEqual((0, 0, 4, 4), (client.Call<XRpcActorReplicateResponse>("XRpcActorReplicate", Replicate("XMissile", 1, 4001, 33)).Code,
                 client.Call<XRpcActorReplicateResponse>("XRpcActorReplicate", Replicate("XNpc", 1, 4001, 49)).Code,
                 client.Call<XRpcActorReplicateResponse>("XRpcActorReplicate", Replicate("XMissile", 1, 4033, 65)).Code,
@@ -464,9 +524,25 @@ namespace AscNet.Test
             AssertEqual(0, client.Call<BigWorldMarkCustomParamResponse>("BigWorldMarkCustomParamRequest", new BigWorldMarkCustomParamRequest { Id = 1001 }).Code, "mark 1001");
             AssertEqual(0, client.Call<BigWorldMarkCustomParamResponse>("BigWorldMarkCustomParamRequest", new BigWorldMarkCustomParamRequest { Id = 1002 }).Code, "mark 1002");
             AssertEqual(0, client.Call<BigWorldMarkCustomParamResponse>("BigWorldMarkCustomParamRequest", new BigWorldMarkCustomParamRequest { Id = 1001, IsUnmark = true }).Code, "unmark 1001");
+            // 7.0 batch custom param marks: null/empty/unknown rejected atomically; distinct valid batches persist across BSON reload.
+            AssertEqual(4, client.Call<BigWorldMultiMarkCustomParamResponse>("BigWorldMultiMarkCustomParamRequest", new BigWorldMultiMarkCustomParamRequest { ChangedCustomParamMarks = null }).Code, "multi mark null rejected");
+            AssertEqual(4, client.Call<BigWorldMultiMarkCustomParamResponse>("BigWorldMultiMarkCustomParamRequest", new BigWorldMultiMarkCustomParamRequest { ChangedCustomParamMarks = new() }).Code, "multi mark empty rejected");
+            AssertEqual(4, client.Call<BigWorldMultiMarkCustomParamResponse>("BigWorldMultiMarkCustomParamRequest", new BigWorldMultiMarkCustomParamRequest { ChangedCustomParamMarks = new() { [1003] = true, [7] = true } }).Code, "multi mark unknown param rejected atomically");
+            AssertEqual("1002", string.Join(",", player.BigWorldState.CustomParamMarkData), "failed multi mark leaves marks unchanged");
+            AssertEqual(0, client.Call<BigWorldMultiMarkCustomParamResponse>("BigWorldMultiMarkCustomParamRequest", new BigWorldMultiMarkCustomParamRequest { ChangedCustomParamMarks = new() { [1003] = true, [1004] = true, [1002] = false } }).Code, "multi mark batch 1");
+            AssertEqual("1003,1004", string.Join(",", BsonSerializer.Deserialize<Player>(playerSaves.LastSuccessfulReplacementBson!).BigWorldState.CustomParamMarkData.Order()), "multi mark batch 1 persisted");
+            AssertEqual(0, client.Call<BigWorldMultiMarkCustomParamResponse>("BigWorldMultiMarkCustomParamRequest", new BigWorldMultiMarkCustomParamRequest { ChangedCustomParamMarks = new() { [1003] = false, [1004] = false, [1002] = true } }).Code, "multi mark batch 2");
+            AssertEqual(0, client.Call<BigWorldMultiMarkCustomParamResponse>("BigWorldMultiMarkCustomParamRequest", new BigWorldMultiMarkCustomParamRequest { ChangedCustomParamMarks = new() { [1002] = true } }).Code, "multi mark idempotent repeat");
+            AssertEqual("1002", string.Join(",", BsonSerializer.Deserialize<Player>(playerSaves.LastSuccessfulReplacementBson!).BigWorldState.CustomParamMarkData.Order()), "multi mark batch 2 persisted");
             AssertEqual(20292002, client.Call<BigWorldCheckIsShowMainRedPointResponse>("BigWorldCheckIsShowMainRedPointRequest", new BigWorldCheckIsShowMainRedPointRequest { SysModuleId = 9 }).Code, "unknown sys module");
+            AssertEqual(0, client.Call<BigWorldCheckIsShowMainRedPointResponse>("BigWorldCheckIsShowMainRedPointRequest", new BigWorldCheckIsShowMainRedPointRequest { UniverseType = 2 }).Code, "Mainline red point universe");
+            AssertEqual(true, client.Pushed<NotifyBigWorldMainRedPoint>(nameof(NotifyBigWorldMainRedPoint)).RedPoints[2], "Mainline red point push before response");
+            client.Pushes.Clear();
             AssertEqual(0, client.Call<BigWorldCheckIsShowMainRedPointResponse>("BigWorldCheckIsShowMainRedPointRequest", new BigWorldCheckIsShowMainRedPointRequest { SysModuleId = 1 }).Code, "red point check");
             AssertEqual(false, client.Pushed<NotifyBigWorldMainRedPoint>(nameof(NotifyBigWorldMainRedPoint)).RedPoints[1], "red point push before response");
+            client.Pushes.Clear();
+            AssertEqual(0, client.Call<BigWorldCheckIsShowMainRedPointResponse>("BigWorldCheckIsShowMainRedPointRequest", new BigWorldCheckIsShowMainRedPointRequest { UniverseType = 1 }).Code, "7.0 UniverseType red point check");
+            AssertEqual(false, client.Pushed<NotifyBigWorldMainRedPoint>(nameof(NotifyBigWorldMainRedPoint)).RedPoints[1], "7.0 UniverseType red point push");
             AssertEqual(4, client.Call<BigWorldSetTrackMapPinIdResponse>("BigWorldSetTrackMapPinIdRequest", new BigWorldSetTrackMapPinIdRequest { Opt = 1, MapTrackPinData = new() { WorldId = 400, LevelId = 4001 } }).Code, "begin track needs a pin");
             AssertEqual(0, client.Call<BigWorldSetTrackMapPinIdResponse>("BigWorldSetTrackMapPinIdRequest", new BigWorldSetTrackMapPinIdRequest { Opt = 1, MapTrackPinData = new() { WorldId = 400, LevelId = 4001, TrackPinId = 12 } }).Code, "track pin");
             AssertEqual(4, client.Call<BigWorldCurNpcPosUpdateResponse>("BigWorldCurNpcPosUpdateRequest", new BigWorldCurNpcPosUpdateRequest { WorldId = 400, LevelId = 4001, CurNpcPos = 9 }).Code, "cur npc pos out of team");
@@ -521,7 +597,7 @@ namespace AscNet.Test
             AssertEqual(0, client.Call<EnterInstLevelResponse>("EnterInstLevelRequest", new EnterInstLevelRequest { WorldId = 400, InstLevelId = 4001, TargetPos = Vec3(50, 60, 70) }).Code, "open-world pose set");
             AssertEqual(0, client.Call<EnterInstLevelResponse>("EnterInstLevelRequest", new EnterInstLevelRequest { WorldId = 400, InstLevelId = 4008, TargetPos = Vec3(1, 2, 3) }).Code, "enter 4008 for relog");
             AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] { "XRpcNpcPositionAndRotation",
-                MessagePackSerializer.Serialize(new object[] { 11.5F, 12F, 13F, 0F, 0.7071068F, 0F, 0.7071068F }), (byte)15, (byte)1, 4008, playerNpcUuid }).Code, "instance position ack");
+                MessagePackSerializer.Serialize(new object[] { 11.5F, 12F, 13F, 0F, 0.7071068F, 0F, 0.7071068F }), (byte)1, 4008, (byte)15, playerNpcUuid }).Code, "instance position ack");
             AssertEqual((11.5, 50.0), (bws.InstPosition!.X, bws.LastPosition!.X), "instance pose saved apart from the open-world pose");
             // The team's move snapshot uses the instance pose (live: a resumed 4008 put the team at District A coordinates).
             object?[] comps = MessagePackSerializer.Deserialize<object?[]>(AscNet.GameServer.Handlers.BigWorld.BigWorldModule.BuildNpcComponents(player,
@@ -565,7 +641,7 @@ namespace AscNet.Test
             AssertEqual((0L, 1L), (BwInt(trialFight[6]), BwInt(trialFight[7])), "RepFight TrialCurNpcPos stays inside the 1-member trial team");
             int trialUuid = AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TeamNpcUuid(harness.Session, 4033, 0);
             object[] Pose(float y, int onAir) => ["XRpcNpcPositionAndRotation",
-                MessagePackSerializer.Serialize(new object[] { 90F, y, 66F, 0F, 0.7071068F, 0F, 0.7071068F, 2, 3, 1, onAir, false, 0, 0, 1 }), (byte)15, (byte)1, 4033, trialUuid];
+                MessagePackSerializer.Serialize(new object[] { 90F, y, 66F, 0F, 0.7071068F, 0F, 0.7071068F, 2, 3, 1, onAir, false, 0, 0, 1 }), (byte)1, 4033, (byte)15, trialUuid];
             AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", Pose(3.3F, 0)).Code, "grounded trial pose ack");
             AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", Pose(-62F, 1)).Code, "airborne pose ack");
             AssertEqual((90D, 3.3F), (bws.InstPosition!.X, (float)bws.InstPosition.Y), "the controlled trial NPC's grounded pose is saved, a fall is not");
@@ -632,9 +708,10 @@ namespace AscNet.Test
             BigWorldEnterWorldResponse second = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 999 });
             AssertEqual((0, 999, 9999), (second.Code, second.EnterResultData!.WorldData.WorldId, second.EnterResultData.WorldData.LevelId), "second world default level");
             AssertEqual(999, client.Pushed<NotifyNewEnteredBigWorldId>(nameof(NotifyNewEnteredBigWorldId)).WorldId, "second world new push");
-            BigWorldEnterWorldResponse back = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, LevelId = 5001 });
-            AssertEqual((0, 5001), (back.Code, back.EnterResultData!.WorldData.LevelId), "explicit level enter");
+            BigWorldEnterWorldResponse back = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, LevelId = 5001, UniverseType = 1 });
+            AssertEqual((0, 1, 5001), (back.Code, back.UniverseType, back.EnterResultData!.WorldData.LevelId), "explicit level + SkyGarden UniverseType enter");
             AssertEqual(false, client.HasPush(nameof(NotifyNewEnteredBigWorldId)) || client.HasPush(nameof(NotifyNewEnteredBigWorldLevelId)), "no new-entry pushes on re-entry");
+            AssertEqual(2, back.SkyGardenPlayerData!.CustomParamMarkData.Count + back.SkyGardenPlayerData.BigWorldGuideData.Count, "SkyGardenPlayerData from persisted settings");
             AssertEqual(2, back.PlayerData!.CustomParamMarkData.Count + back.PlayerData.BigWorldGuideData.Count, "PlayerData from persisted settings");
             AssertEqual((1, 2), (back.PlayerData.FovData.FovType, back.PlayerData.FovData.LevelFovDatas[1]), "PlayerData.FovData");
             AssertEqual(2, client.Pushed<NotifyBigWorldMapData>(nameof(NotifyBigWorldMapData)).BoxRewardedCntData[4001], "map data box count after reload");

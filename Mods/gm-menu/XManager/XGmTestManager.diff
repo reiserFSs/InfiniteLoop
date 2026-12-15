@@ -24,7 +24,7 @@
 +        Panel:AddSubMenu("SVN操作\n(beta)", AddSvnFunction)
 +    end
      --Panel:AddSubMenu("萌战相关", AddMoeWar)
-@@ -1016,8 +1025,7 @@
+@@ -1067,8 +1076,7 @@
          end
      , true)
  
@@ -34,7 +34,7 @@
          "播放音频",
          function()
              if not cueId then
-@@ -1030,13 +1038,9 @@
+@@ -1081,13 +1089,9 @@
              XLuaAudioManager.PlayAudioByType(typeId, cueId)
          end
      )
@@ -49,7 +49,7 @@
          "播放3D音频",
          function()
              if not cueId then
-@@ -1055,9 +1059,6 @@
+@@ -1106,9 +1110,6 @@
              XLuaAudioManager.PlayAudioByType(typeId, cueId, force3dSource.gameObject)
          end
      )
@@ -59,7 +59,7 @@
  
      Panel:AddButton(
          "关闭音频",
-@@ -1845,7 +1846,6 @@
+@@ -1959,7 +1960,6 @@
  end
  
  function XGmTestManager.Init()
@@ -67,7 +67,7 @@
      Panel:AddSubMenu("本地测试", XGmTestManager.TestFunc)
      Panel:AddSubMenu("当前信息", AddInfo, true)
      Panel:AddSubMenu("服务器", AddServerFunction, true)
-@@ -2030,3 +2030,8 @@
+@@ -2144,3 +2144,8 @@
      return dataList
  end
  --endregion

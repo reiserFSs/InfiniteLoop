@@ -1,0 +1,102 @@
+Id	Values[1]	Values[2]	Values[3]	Values[4]	Values[5]	Values[6]	Values[7]	Values[8]	Values[9]
+TaskBubbleCloseTime	10								
+SkinIcon									
+MainBroadcastWordShowTime	80								
+ToastKeepTime	1000								
+SkinPopupRoleIcon									
+SkinPopupRoleDesc	<color=#ffffff><size=38><b>Graffiti Code</b></size></color>	Luna: Oblivion							
+StartGameCountDown	5								
+TagTitle	Mission	Shop							
+TagTitle_1	Stellar Prediction								
+TagTitle_2	Speed Party								
+ShopColor	FFFFFFFF	E53E3EFF							
+TimeToMatchCountDown	99								
+RaceMainRoleStateName	Stand01	Greet01							
+RaceMainRoleRandomTime	1000	6000							
+HUDOffsetY	0.8								
+GuessOptionModel	Assets/Product/Scene/GamePlay/DirectFile/Prefab/Race/Prefabs/Racing_RaceCarAni.prefab								
+ZeroBallIcon	Assets/Product/Texture/Image/UiRace/UiRaceFightMainBallShow05.png								
+TipMoveSpeed	10								
+WaitCloseTipTime	0.2								
+LoopTipTime	2								
+RankNumIcon	Assets/Product/Texture/Atlas/UiRace/UiRaceNum1.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum2.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum3.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum4.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum5.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum6.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum7.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum8.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum9.png
+RankWhiteNumIcon	Assets/Product/Texture/Atlas/UiRace/UiRaceNum10.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum11.png	Assets/Product/Texture/Atlas/UiRace/UiRaceNum12.png						
+RankWhiteZeroIcon	Assets/Product/Texture/Atlas/UiRace/UiRaceNum0.png								
+MainRightMidShowTime	5								
+RankNumIcon1	Assets/Product/Texture/Atlas/UiRace/UiRaceNum1.png								
+RankNumIcon2	Assets/Product/Texture/Atlas/UiRace/UiRaceNum2.png								
+RankNumIcon3	Assets/Product/Texture/Atlas/UiRace/UiRaceNum3.png								
+RankNumIcon4	Assets/Product/Texture/Atlas/UiRace/UiRaceNum4.png								
+RankNumIcon5	Assets/Product/Texture/Atlas/UiRace/UiRaceNum5.png								
+RankNumIcon6	Assets/Product/Texture/Atlas/UiRace/UiRaceNum6.png								
+RankNumIcon7	Assets/Product/Texture/Atlas/UiRace/UiRaceNum7.png								
+RankNumIcon8	Assets/Product/Texture/Atlas/UiRace/UiRaceNum8.png								
+NormalSkillShowTime	1500								
+UtlraSkillShowTime	3000								
+SignalBallRollTime	3000								
+SignalBallShowTime	3000								
+RaceStartTime	20000								
+FinishLineEffect	17								
+SingalBallExplosion	22								
+VertigoCameraStopTime	0.3								
+CountdownUI	Assets/Product/Texture/Image/UiRace/UiRaceFightMainTxt01.png	Assets/Product/Texture/Image/UiRace/UiRaceFightMainTxt02.png	Assets/Product/Texture/Image/UiRace/UiRaceFightMainTxt03.png						
+HitEmoji	Assets/Product/Texture/Image/UiPokerGuessing2/UiPokerGuessingEmote01.png								
+HitEmojiTime	1500								
+BGMStart	6255								
+BGMMiddle	6256								
+BGMEnd	6257								
+GameStartCheckGuide	64211	64212							
+PopupSkinCheckGuide	64211	64212							
+AudioStart	6270	6271							
+AudioDrift	6256								
+ErrorTime	5000								
+FxHuangguan	Assets/Product/Effect/Prefab/FxSushe/FxHuangguan01.prefab								
+FxHuangguanOffsetY	0								
+RaceFinishWaitTime	3000								
+PredictRankNumber	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber1.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber2.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber3.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber4.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber5.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber6.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber7.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber8.png	Assets/Product/Texture/Atlas/UiRace/UiRaceImgNumber9.png
+PredictSettlementTitle	Match Rewards	Race Recap							
+EventRecordTodayTitle	Event Bulletin	Event Bulletin							
+PredictSettlementRewardFormat	+%s								
+PredictSettlementAchievementFormat	X%s								
+ChatNameplateRankDescFormat	%s	%s	Rank %d						
+ChatNameplateDetailLimit	5	15							
+RaceTaskGroupTitle	Stellar Pick History	Stellar Prediction							
+RaceTaskGroupTaskId	41001	41002							
+RaceTaskFilterTitle	All	Racer	Team						
+MissionShopTaskProgressFormat	%s<color=#000000>/%s</color>								
+EventRecordChatTips	Trending now! Join the conversation								
+EventRecordChatFormat	%s:%s								
+MainViewFinishLosserAnims	Greet01	Refuse01	Talk01						
+MainViewFinishWinnererAnims	StandReward01	Victory01	Hug01	Kiss01					
+MainViewFinishLosserAnimTime	1000	6000							
+MainViewFinishWinnererTime	1000	6000							
+MainViewFinishShowNode	GroupBase/banjiangtai								
+RacePredictAnims	Greet01	Stand01	Kiss01						
+RacePredictAnimsRandomTime	1000	6000							
+PredictSettlementEmptyBg	Assets/Product/Texture/Image/UiRace/UiRaceBgNornal.png								
+MainStandPos_4-4	1#2#3#4	5#6#7#8							
+MainStandPos_3-3	1#2#3	5#6#7							
+MainStandPos_6-2	1#2#3#4#9#10	5#6							
+MainStandPos_2-6	1#2	5#6#7#8#11#12							
+MainStandPos_5-3	1#2#3#4#9	5#6#7							
+MainStandPos_3-5	1#2#3	5#6#7#8#11							
+MainWinnerPos	13								
+PredictRoleRankCellRoundDesc	{0}{1}								
+PredictRewardCorrectTip	Obtained from correct predictions								
+PredictRewardParticipateTip	Obtained from predictions								
+PredictVoteEnded	Voting is over.								
+PredictVoted	Predicted								
+PredictSupported	Supported								
+PredictVoteCharacter	Predict								
+PredictSupportCharacter	Support								
+PredictRoleRankCellRankDesc	No. {0}								
+MainFinishTeamShowCount	3	3							
+RankStyle1	Assets/Product/Texture/Atlas/UiRace/UiRaceFightRankBg01.png								
+RankStyle2	Assets/Product/Texture/Atlas/UiRace/UiRaceFightRankBg02.png								
+RankStyle3	Assets/Product/Texture/Atlas/UiRace/UiRaceFightRankBg03.png								
+RankStyle4	Assets/Product/Texture/Atlas/UiRace/UiRaceFightRankBg04.png								
+EventRecordRequestCD	1.5								
+ScheduleRankEnterTime	0	25							
+RaceGuideIds	65221	65222	65223	65224					
+MainViewCharPreDelay	500								
+MainViewCharLoadDelay	50								

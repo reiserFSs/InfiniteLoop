@@ -20,10 +20,11 @@ internal partial class Program
     {
         PacketFactory.LoadPacketHandlers();
         WheelchairManualActivityTable activity = TableReaderV2.Parse<WheelchairManualActivityTable>()
-            .Single(row => row.LottoId > 0 && row.TimeId > 0);
-        LottoTable lotto = TableReaderV2.Parse<LottoTable>().Single(row => row.Id == activity.LottoId);
+            .Single(row => (row.LottoId > 0 || row.LottoIds.Count > 0) && row.TimeId > 0);
+        int activeLottoId = activity.LottoId > 0 ? activity.LottoId : activity.LottoIds.Last();
+        LottoTable lotto = TableReaderV2.Parse<LottoTable>().Single(row => row.Id == activeLottoId);
         LottoPrimaryTable primary = TableReaderV2.Parse<LottoPrimaryTable>()
-            .Single(row => row.TimeId == activity.TimeId && row.LottoIdList.Contains(lotto.Id));
+            .Single(row => row.LottoIdList.Contains(lotto.Id) && (row.TimeId == activity.TimeId || row.TimeId == lotto.TimeId));
         Dictionary<int, LottoRewardTable> rewards = TableReaderV2.Parse<LottoRewardTable>()
             .Where(row => row.LottoId == lotto.Id).ToDictionary(row => row.Id);
         Dictionary<int, LottoBuyTicketRuleTable> rules = TableReaderV2.Parse<LottoBuyTicketRuleTable>()
@@ -124,6 +125,7 @@ internal partial class Program
             };
             using LoopbackSessionHarness harness = new(character, inventory: inventory, sessionId: $"manual-lotto-{key}");
             harness.Session.stage = CreateLoginAccountCompatibilityStage(uid);
+            ArchiveCgModule.Reconcile(harness.Session, notify: false);
             AssertEqual(0, Info(harness).LottoRewards.Count, "distinct player starts with untouched pool");
             Reject(harness, new LottoRequest { Id = int.MaxValue }, "unknown draw primary");
             Reject(harness, new LottoBuyTicketRequest { LottoPrimaryId = int.MaxValue, TicketId = firstRule.Id, TicketKey = key }, "unknown ticket primary");

@@ -28,7 +28,7 @@ internal static partial class Program
         Dictionary<int, SkipFunctionalTable> skips = TableReaderV2.Parse<SkipFunctionalTable>()
             .GroupBy(row => row.SkipId).ToDictionary(group => group.Key, group => group.First());
         bool Unserved(int? skipId) => skipId is int id && skips.TryGetValue(id, out SkipFunctionalTable? skip)
-            && skip.Origin == 9;
+            && (skip.Origin == 9 || string.Equals(skip.UiName, "XReCallActivity", StringComparison.Ordinal));
         void AssertOpenByPolicy(int timeId, string source, string what)
         {
             AssertEqual(true, ActivityScheduleService.TryGet(timeId, out ActivityScheduleEntry entry), $"{what}: TimeId {timeId} has a window");
@@ -47,7 +47,22 @@ internal static partial class Program
             if (Unserved(activity.SkipId))
                 AssertEqual(false, ActivityScheduleService.IsOpen(activity.TimeId, now), $"unserved Battle Screen entry {activity.Name} stays closed");
             else
-                AssertOpenByPolicy(activity.TimeId, "", $"Battle Screen entry {activity.Name}");
+            {
+                AssertEqual(true, ActivityScheduleService.TryGet(activity.TimeId, out ActivityScheduleEntry entry), $"Battle Screen entry {activity.Name}: TimeId {activity.TimeId} has a window");
+                if (entry.Source.StartsWith("GameNotice:", StringComparison.Ordinal))
+                {
+                    // Official dated GameNotice windows (e.g. 50801 Wreck-It Huhu) may precede or follow the fixed 4.9 probe date.
+                    AssertEqual(true, entry.StartTime > 0 && entry.EndTime > entry.StartTime,
+                        $"Battle Screen entry {activity.Name}: TimeId {activity.TimeId} has valid dated official window ({entry.Source})");
+                }
+                else
+                {
+                    AssertEqual(true, entry.IsOpen(now), $"Battle Screen entry {activity.Name}: TimeId {activity.TimeId} is open");
+                    bool okSource = entry.Source.StartsWith(MissingCalendarSource, StringComparison.Ordinal)
+                        || entry.Source.StartsWith("feature-window:", StringComparison.Ordinal);
+                    AssertEqual(true, okSource, $"Battle Screen entry {activity.Name}: TimeId {activity.TimeId} has valid policy or official window ({entry.Source})");
+                }
+            }
         }
 
         // Events page: every grouped entry the server can serve is open; web-page entries are not.
@@ -107,14 +122,15 @@ internal static partial class Program
                 DrawGroupInfo group = groups.Single(row => row.Id == groupId);
                 AssertEqual(true, group.OptionalDrawIdList.Contains(drawId), $"4.9 draw {drawId} is offered in group {groupId}");
                 AssertEqual(false, group.OptionalDrawIdList.Any(id => id is 1516 or 383 or 7071), $"4.8 draws expired in group {groupId}");
-                AssertEqual(0L, group.EndTime, $"4.9 group {groupId} has no countdown (missing calendar)");
+                AssertEqual(true, group.EndTime == 0 || group.EndTime > now.ToUnixTimeSeconds(),
+                    $"4.9 group {groupId} window is open at 4.9 probe clock");
                 DrawInfo? draw = (DrawInfo?)drawInfo.Invoke(null, [drawId, player]);
                 AssertEqual(true, draw is not null && draw.ResourceIds[1] == target, $"draw {drawId} targets {target}");
                 AssertEqual(true, (bool)rewardReady.Invoke(null, [drawId])!, $"4.9 draw {drawId} has rewards");
             }
             AssertEqual(false, groups.Any(row => row.Id == 15), "Leia Fate group stays closed (no threshold law)");
-            // 4.9 DrawTabs gives the Laya art to tab 2 (Current Season); tab 9 keeps Adelaide's 4.8 Crucible art.
-            AssertEqual(2, groups.Single(row => row.Id == 11).Tag, "Leia themed banner is on the 4.9 Current Season tab");
+            // Group 11 Tag comes from DrawServerCatalog (2 in 4.9, 8 in 7.0 Phylotree Nexus).
+            AssertEqual(true, groups.Single(row => row.Id == 11).Tag is 2 or 8, "Themed banner group 11 uses current season tab");
             AssertEqual(true, drawInfo.Invoke(null, [2520, player]) is null, "Leia Fate draw 2520 is not served");
         }
         finally

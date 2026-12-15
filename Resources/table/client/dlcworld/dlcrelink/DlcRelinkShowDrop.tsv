@@ -1,0 +1,84 @@
+Id	GroupId	Icon	Name	Desc	Quality
+101	1	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII561.png	Basic Gear Shard	Guaranteed to obtain basic gear shards on first clear.	1
+102	1	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on first clear.	1
+103	1	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on first clear.	1
+104	1	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on first clear.	1
+105	1	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on first clear.	1
+106	1	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on first clear.	1
+107	1	Assets/Product/Texture/Image/IconTools/UiNonogramItem05.png	Gold Substrate: Consolidation	Guaranteed to obtain Gold Substrate: Consolidation on first clear.	3
+201	2	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII561.png	Basic Gear Shard	Guaranteed to obtain basic gear shards on clear.	1
+202	2	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on clear.	1
+203	2	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on clear.	1
+204	2	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on clear.	1
+205	2	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on clear.	1
+206	2	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Basic Gear	Guaranteed to obtain basic gear for a random slot on clear.	1
+301	3	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink057.png	Intermediate Gear	Guaranteed to obtain intermediate gear on first clear.	2
+401	4	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink057.png	Intermediate Gear	Guaranteed to obtain intermediate gear on clear.	2
+501	5	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on first clear.	1
+502	5	Assets/Product/Texture/Image/IconTools/ItExpI010020.png	Dataset (M)	Guaranteed to obtain Dataset (M) on first clear.	1
+503	5	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+504	5	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+505	5	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+506	5	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+507	5	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+601	6	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Chance to obtain Gold Substrate: Hypertune on clear.	3
+602	6	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on clear.	1
+603	6	Assets/Product/Texture/Image/IconTools/ItExpI010010.png	Dataset (S)	Guaranteed to obtain Dataset (S) on clear.	1
+604	6	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Intermediate Gear	Chance to obtain intermediate gear while Reward Boosts are active.	2
+605	6	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Intermediate Gear	Chance to obtain intermediate gear while Reward Boosts are active.	2
+701	7	Assets/Product/Texture/Image/UiDlcRelink/Equip/IconDlcRelink056.png	Advanced Gear	Guaranteed to obtain advanced gear on first clear.	3
+801	8	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Guaranteed to obtain Gold Substrate: Hypertune on clear.	3
+802	8	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII563.png	Advanced Gear Shard	Guaranteed to obtain advanced gear shards on clear.	1
+803	8	Assets/Product/Texture/Image/IconTools/UiNonogramItem03.png	Gold Substrate: Imprinting	Chance to obtain Gold Substrate: Imprinting on clear.	3
+804	8	Assets/Product/Texture/Image/IconTools/ItExpI010030.png	Dataset (L)	Guaranteed to obtain Dataset (L) on clear.	1
+805	8	Assets/Product/Texture/Image/IconTools/UiNonogramItem05.png	Gold Substrate: Consolidation	Chance to obtain Gold Substrate: Consolidation while Reward Boosts are active.	3
+806	8	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+807	8	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+808	8	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+809	8	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+810	8	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+901	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII563.png	Advanced Gear Shard	Guaranteed to obtain advanced gear shards on first clear.	1
+902	9	Assets/Product/Texture/Image/IconTools/ItExpI010010.png	Dataset (S)	Guaranteed to obtain Dataset (S) on first clear.	1
+903	9	Assets/Product/Texture/Image/IconTools/ItExpI010020.png	Dataset (M)	Guaranteed to obtain Dataset (M) on first clear.	1
+904	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Advanced Gear	Guaranteed to obtain advanced gear (Core) on first clear.	3
+905	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Advanced Gear	Guaranteed to obtain advanced gear for a random slot on first clear.	3
+906	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Advanced Gear	Guaranteed to obtain advanced gear for a random slot on first clear.	3
+907	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Advanced Gear	Guaranteed to obtain advanced gear for a random slot on first clear.	3
+908	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Advanced Gear	Guaranteed to obtain advanced gear for a random slot on first clear.	3
+909	9	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Advanced Gear	Guaranteed to obtain advanced gear for a random slot on first clear.	3
+1001	10	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Chance to obtain Gold Substrate: Hypertune on clear.	3
+1002	10	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII563.png	Advanced Gear Shard	Guaranteed to obtain advanced gear shards on clear.	1
+1003	10	Assets/Product/Texture/Image/IconTools/ItExpI010010.png	Dataset (S)	Guaranteed to obtain Dataset (S) on clear.	1
+1004	10	Assets/Product/Texture/Image/IconTools/ItExpI010020.png	Dataset (M)	Guaranteed to obtain Dataset (M) on clear.	1
+1005	10	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+1006	10	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+1007	10	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+1008	10	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+1009	10	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Advanced Gear	Chance to obtain advanced gear while Reward Boosts are active.	3
+1101	11	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on first clear.	1
+1102	11	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+1103	11	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+1104	11	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+1105	11	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+1106	11	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Intermediate Gear	Guaranteed to obtain intermediate gear for a random slot on first clear.	2
+1201	12	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Chance to obtain Gold Substrate: Hypertune on clear.	3
+1202	12	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on clear.	1
+1301	13	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Guaranteed to obtain Gold Substrate: Hypertune on clear.	3
+1302	13	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII563.png	Advanced Gear Shard	Guaranteed to obtain advanced gear shards on clear.	1
+1303	13	Assets/Product/Texture/Image/IconTools/UiNonogramItem03.png	Gold Substrate: Imprinting	Chance to obtain Gold Substrate: Imprinting on clear.	3
+1304	13	Assets/Product/Texture/Image/IconTools/ItExpI010030.png	Dataset (L)	Guaranteed to obtain Dataset (L) on clear.	1
+1401	14	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII558.png	Basic Gear	Guaranteed to obtain basic gear (Reactor Core) on first clear.	1
+1501	15	Assets/Product/Texture/Image/IconTools/ItExpI010030.png	Dataset (L)	Guaranteed to obtain Dataset (L) on clear.	1
+1601	16	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Chance to obtain Gold Substrate: Hypertune on clear.	3
+1602	16	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on clear.	1
+1701	17	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Basic Gear	Guaranteed to obtain basic gear (Reactor Core) on first clear.	1
+1801	18	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Chance to obtain Gold Substrate: Hypertune on clear.	3
+1802	18	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on clear.	1
+1803	18	Assets/Product/Texture/Image/IconTools/ItExpI010010.png	Dataset (S)	Guaranteed to obtain Dataset (S) on clear.	1
+1804	18	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII556.png	Intermediate Gear	Chance to obtain intermediate gear while Reward Boosts are active.	2
+1805	18	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII559.png	Intermediate Gear	Chance to obtain intermediate gear while Reward Boosts are active.	2
+1901	19	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Gold Substrate: Hypertune	Chance to obtain Gold Substrate: Hypertune on clear.	3
+1902	19	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Intermediate Gear Shard	Guaranteed to obtain intermediate gear shards on clear.	1
+1903	19	Assets/Product/Texture/Image/IconTools/ItExpI010010.png	Dataset (S)	Guaranteed to obtain Dataset (S) on clear.	1
+1904	19	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII557.png	Intermediate Gear	Chance to obtain intermediate gear while Reward Boosts are active.	2
+1905	19	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII560.png	Intermediate Gear	Chance to obtain intermediate gear while Reward Boosts are active.	2

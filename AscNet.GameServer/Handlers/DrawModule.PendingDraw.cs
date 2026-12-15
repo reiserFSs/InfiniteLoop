@@ -61,7 +61,7 @@ internal partial class DrawModule
             }
             DrawManager.RecordDrawHistory(session.player, drawId, goods);
             DrawAdjustActivityInfo? adjust = info.GroupId == 1
-                ? DrawManager.GetDrawAdjustActivityInfos(session.player).FirstOrDefault() : null;
+                ? DrawManager.GetDrawAdjustActivityInfos(session.player).FirstOrDefault(x => x.DrawGroupId == 1) : null;
             long uid = session.player.PlayerData.Id;
             string claim = ticket is not null
                 ? $"free-draw:{uid}:{ticket.Id}:{ticket.Count}"

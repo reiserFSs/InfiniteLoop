@@ -63,8 +63,18 @@ internal static partial class Program
         AssertEqual(20026007, Claim(active), "closed Cosmic activeness daily rejects reward");
         Spend(spend.Result ?? 1);
         AssertEqual(false, Visible(spend), "Serum spend does not unlock closed Cosmic daily");
-        AssertEqual(false, player.MissionProgress.DayTaskConditionCounters.ContainsKey(spend.Condition),
-            "closed Cosmic spend does not accumulate a daily counter");
+        // In 7.0+, another open TaskTimeLimit (e.g. DiceGame 804 / TimeId 52110) may legitimately share spend.Condition.
+        bool sharedWithOpenLimit = TableReaderV2.Parse<TaskTimeLimitTable>()
+            .Any(row => row.Id != 764
+                && row.TimeId is int openTimeId and > 0
+                && GameServer.Game.ActivityScheduleService.IsOpen(openTimeId, DateTimeOffset.UtcNow)
+                && row.DayTaskId.Any(id => TableReaderV2.Parse<TaskTable>().FirstOrDefault(t => t.Id == id)?.Condition == spend.Condition));
+        if (!sharedWithOpenLimit)
+        {
+            AssertEqual(false, player.MissionProgress.DayTaskConditionCounters.ContainsKey(spend.Condition),
+                "closed Cosmic spend does not accumulate a daily counter");
+        }
+        AssertEqual(20026007, Claim(spend), "closed Cosmic spend daily still rejects reward after Serum spend");
         AssertEqual(inventoryBefore, harness.Session.inventory.ToJson(), "closed Cosmic claims grant no inventory rewards");
     }
 }

@@ -235,9 +235,17 @@ fn stub(rva: u32, iat: u32, unity_main: u32, game_base: u64) -> Result<[u8; STUB
     Ok(code)
 }
 
-const ROSETTA_PATCHED: [u8; 20] = [
-    0x21, 0xca, 0x21, 0xca, 0x81, 0xf2, 0xb3, 0xa5, 0xd6, 0x7a,
-    0x90, 0x90, 0x90, 0x41, 0x8b, 0x0a, 0x50, 0x48, 0x8d, 0x05,
+const ROSETTA_PATCHED_PATTERNS: [[u8; 20]; 2] = [
+    // Global 4.8–7.0 PGRBase.dll
+    [
+        0x21, 0xca, 0x21, 0xca, 0x81, 0xf2, 0xb3, 0xa5, 0xd6, 0x7a,
+        0x90, 0x90, 0x90, 0x41, 0x8b, 0x0a, 0x50, 0x48, 0x8d, 0x05,
+    ],
+    // CN 7.0.0 PGRBase.dll
+    [
+        0xd2, 0x44, 0x21, 0xd2, 0x81, 0xf2, 0xfc, 0xd5, 0xa4, 0xb1,
+        0x90, 0x90, 0x90, 0x8b, 0x10, 0x49, 0x89, 0xc2, 0x49, 0x83,
+    ],
 ];
 
 pub(crate) struct Startup<'a> {
@@ -296,22 +304,24 @@ impl<'a> Startup<'a> {
         };
         let mut found = None;
         for section in &self.pe.sections {
-            if !section.executable || section.raw_size < ROSETTA_PATCHED.len() {
+            if !section.executable || section.raw_size < 20 {
                 continue;
             }
             let slice = &output[section.raw..section.raw + section.raw_size];
-            let limit = slice.len() - ROSETTA_PATCHED.len();
-            let mut i = 0;
-            while i <= limit {
-                let Some(rel) = slice[i..=limit].iter().position(|&b| b == ROSETTA_PATCHED[0]) else {
-                    break;
-                };
-                i += rel;
-                if slice[i..i + ROSETTA_PATCHED.len()] == ROSETTA_PATCHED {
-                    ensure!(found.is_none(), "Ambiguous Rosetta recovery signature");
-                    found = Some(section.raw + i);
+            let limit = slice.len() - 20;
+            for pattern in ROSETTA_PATCHED_PATTERNS {
+                let mut i = 0;
+                while i <= limit {
+                    let Some(rel) = slice[i..=limit].iter().position(|&b| b == pattern[0]) else {
+                        break;
+                    };
+                    i += rel;
+                    if slice[i..i + 20] == pattern {
+                        ensure!(found.is_none(), "Ambiguous Rosetta recovery signature");
+                        found = Some(section.raw + i);
+                    }
+                    i += 1;
                 }
-                i += 1;
             }
         }
         if let Some(offset) = found {
@@ -572,6 +582,28 @@ mod tests {
         assert_eq!(recovered, expected);
         wine[0x820..0x834].copy_from_slice(&signature);
         assert!(original(&wine, &stock, &stock, &stock[0x500..0x505]).is_err());
+    }
+
+    #[test]
+    fn cn_7_0_rosetta_patched_pgrbase_recovers_to_exact_stock() {
+        let mut stock = image();
+        let cn_rosetta = ROSETTA_PATCHED_PATTERNS[1];
+        stock[0x800..0x814].copy_from_slice(&cn_rosetta);
+        stock[0x80a..0x80d].copy_from_slice(&[0x0f, 0x1f, 0xc2]);
+
+        // Rosetta-patched only (no startup stub yet).
+        let mut rosetta_only = stock.clone();
+        rosetta_only[0x80a..0x80d].fill(0x90);
+        assert_eq!(original(&rosetta_only, &stock, &stock, &stock[0x500..0x505]).unwrap(), stock);
+
+        // Rosetta-patched + AscNet startup stub.
+        let both = patch(&rosetta_only, &stock, &stock).unwrap();
+        assert_eq!(original(&both, &stock, &stock, &stock[0x500..0x505]).unwrap(), stock);
+
+        // Ambiguous duplicate signature is rejected.
+        let mut dup = both.clone();
+        dup[0x820..0x834].copy_from_slice(&cn_rosetta);
+        assert!(original(&dup, &stock, &stock, &stock[0x500..0x505]).is_err());
     }
 
     /// Needs a local copy of the CN 4.8.0 client (`ASCNET_CN_CLIENT`, default /tmp/cndl); run with `--ignored`.

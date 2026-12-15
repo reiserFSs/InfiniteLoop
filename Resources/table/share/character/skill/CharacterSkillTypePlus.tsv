@@ -1,9 +1,9 @@
-Id	CharacterType[1]	CharacterType[2]	CharacterType[3]	CharacterType[4]	CharacterType[5]	CharacterType[6]	CharacterType[7]	CharacterType[8]	CharacterType[9]	SkillType[1]	SkillType[2]
-1	1	2	3	4	5	6	7	8	9	1	
-2	1	2	3	4	5	6	7	8	9	6	
-3	1	2	3	4	5	6	7	8	9	4	
-4	1	2	3	4	5	6	7	8	9	9	
-5	1	2	3	4	5	6	7	8	9	3	
-6	1	2	3	4	5	6	7	8	9	5	
-7	1	2	3	4	5	6	7	8	9	2	
-8	1	2	3	4	5	6	7	8	9	7	
+Id	CharacterType[1]	CharacterType[2]	CharacterType[3]	CharacterType[4]	CharacterType[5]	CharacterType[6]	CharacterType[7]	CharacterType[8]	CharacterType[9]	CharacterType[10]	SkillType[1]	SkillType[2]
+1	1	2	3	4	5	6	7	8	9	10	1	
+2	1	2	3	4	5	6	7	8	9	10	6	
+3	1	2	3	4	5	6	7	8	9	10	4	
+4	1	2	3	4	5	6	7	8	9	10	9	
+5	1	2	3	4	5	6	7	8	9	10	3	
+6	1	2	3	4	5	6	7	8	9	10	5	
+7	1	2	3	4	5	6	7	8	9	10	2	
+8	1	2	3	4	5	6	7	8	9	10	7	

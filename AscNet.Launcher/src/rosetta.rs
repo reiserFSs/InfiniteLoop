@@ -22,17 +22,28 @@ const STATE_DIR: &str = ".ascnet-rosetta";
 const GAME_ASSEMBLY: &str = "GameAssembly.dll";
 const PGR_BASE: &str = "PGRBase.dll";
 const SECTION: &[u8] = b".tvm0";
-/// `PGRBase.dll`: bytes before and after the `0F 1F C2` NOP (offset 10), stable across builds.
+/// `PGRBase.dll`: bytes before and after the `0F 1F C2` NOP (global 4.8–7.0 and CN 7.0 builds).
 const PGR_BASE_HEAD: [u8; 10] = [0x21, 0xca, 0x21, 0xca, 0x81, 0xf2, 0xb3, 0xa5, 0xd6, 0x7a];
 const PGR_BASE_TAIL: [u8; 7] = [0x41, 0x8b, 0x0a, 0x50, 0x48, 0x8d, 0x05];
+const PGR_BASE_CN70_HEAD: [u8; 10] = [0xd2, 0x44, 0x21, 0xd2, 0x81, 0xf2, 0xfc, 0xd5, 0xa4, 0xb1];
+const PGR_BASE_CN70_TAIL: [u8; 7] = [0x8b, 0x10, 0x49, 0x89, 0xc2, 0x49, 0x83];
+const PGR_BASE_PATTERNS: [([u8; 10], [u8; 7]); 2] = [
+    (PGR_BASE_HEAD, PGR_BASE_TAIL),
+    (PGR_BASE_CN70_HEAD, PGR_BASE_CN70_TAIL),
+];
 const NOP3: [u8; 3] = [0x0f, 0x1f, 0xc2];
-/// Patched 4.9.1 GameAssembly.dll (EN, TW, KR, JP, CN). Only EN is verified in game.
-const KNOWN_PATCHED: [&str; 5] = [
-    "3e9e3d54aa67e5014dcdaa8af36910deceebeb182539dd1f5d07992e2449a39e",
-    "c45344a7f74c133eaa42720f21c308e40668e7620516ba953588b5aff448079d",
-    "a18db6b966de19c039d9d1d812efe547b2ef98adc2537e92115b87716c88dc68",
-    "e4fe4f09435b63d403ceacdd96ded5cf44b597330df361959f4df29ddf2bbfc1",
-    "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41",
+/// Patched 4.9.1 & 7.0.0 GameAssembly.dll (EN, TW, KR, JP, CN). Only EN is verified in game.
+const KNOWN_PATCHED: [&str; 10] = [
+    "3e9e3d54aa67e5014dcdaa8af36910deceebeb182539dd1f5d07992e2449a39e", // 4.9.1 EN
+    "c45344a7f74c133eaa42720f21c308e40668e7620516ba953588b5aff448079d", // 4.9.1 TW
+    "a18db6b966de19c039d9d1d812efe547b2ef98adc2537e92115b87716c88dc68", // 4.9.1 KR
+    "e4fe4f09435b63d403ceacdd96ded5cf44b597330df361959f4df29ddf2bbfc1", // 4.9.1 JP
+    "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41", // 4.9.1 CN
+    "b7c9c228442ea59d3f34bcaffd8b9df423fcd14b41e2563002d15a70dc5c4871", // 7.0.0 EN
+    "39f246f255eb689d85f79aee340c8a6b9e1c3e947e03544c691436c97d221afe", // 7.0.0 TW
+    "c574ea0401d76f651af662d991f7de6a45aeb88cc8a482b45eb8fcb61fce9a11", // 7.0.0 KR
+    "f5012ded1a602e32fb1c076eac9b14925258ed6a0664565464f29d8ea0d2e8a9", // 7.0.0 JP
+    "dc523cd05189cd9869ca30483b1e27b27aba13bb7365be890972421084e46d66", // 7.0.0 CN
 ];
 
 /// What happened to one file.
@@ -101,7 +112,7 @@ fn section_range(data: &[u8], name: &[u8]) -> Result<(usize, usize)> {
             return Ok((offset, offset + size));
         }
     }
-    bail!("section {} not found (not a protected 4.9 GameAssembly.dll?)", String::from_utf8_lossy(name))
+    bail!("section {} not found (not a protected GameAssembly.dll?)", String::from_utf8_lossy(name))
 }
 
 /// `[REX] 0F 1F C0-C7` directly followed by a load (`[REX] 8B`); the load is not part of the match.
@@ -181,21 +192,23 @@ fn pgr_base_sites(data: &[u8]) -> PgrBaseSites {
         return sites;
     }
     let limit = data.len() - len;
-    let mut i = 0;
-    while i <= limit {
-        let Some(rel) = data[i..=limit].iter().position(|&b| b == PGR_BASE_HEAD[0]) else {
-            break;
-        };
-        i += rel;
-        if data[i..i + 10] == PGR_BASE_HEAD && data[i + 13..i + len] == PGR_BASE_TAIL {
-            let mid = &data[i + 10..i + 13];
-            if mid == NOP3 {
-                sites.stock.push(i + 10);
-            } else if mid == [0x90; 3] {
-                sites.patched.push(i + 10);
+    for (head, tail) in PGR_BASE_PATTERNS {
+        let mut i = 0;
+        while i <= limit {
+            let Some(rel) = data[i..=limit].iter().position(|&b| b == head[0]) else {
+                break;
+            };
+            i += rel;
+            if data[i..i + 10] == head && data[i + 13..i + len] == tail {
+                let mid = &data[i + 10..i + 13];
+                if mid == NOP3 {
+                    sites.stock.push(i + 10);
+                } else if mid == [0x90; 3] {
+                    sites.patched.push(i + 10);
+                }
             }
+            i += 1;
         }
-        i += 1;
     }
     sites
 }
@@ -460,10 +473,24 @@ mod tests {
         // Synthetic stock file is not a supported hash.
         assert!(patch_pgr_base(&pgr_base(NOP3), &m).unwrap_err().to_string().contains("not a supported stock"));
         assert!(matches!(patch_pgr_base(&pgr_base([0x90; 3]), &m).unwrap(), Patch::Already));
+        // CN 7.0.0 PGRBase signature is also recognized.
+        let mut cn = vec![0xcc; 5];
+        cn.extend_from_slice(&PGR_BASE_CN70_HEAD);
+        cn.extend_from_slice(&[0x90; 3]);
+        cn.extend_from_slice(&PGR_BASE_CN70_TAIL);
+        assert!(matches!(patch_pgr_base(&cn, &m).unwrap(), Patch::Already));
         assert!(patch_pgr_base(&[0xcc; 64], &m).is_err());
         let mut twice = pgr_base(NOP3);
         twice.extend(pgr_base(NOP3));
         assert!(patch_pgr_base(&twice, &m).unwrap_err().to_string().contains("2 times"));
+    }
+
+    #[test]
+    fn all_known_patched_hashes_are_in_supported_client() {
+        let m = manifest();
+        for hash in KNOWN_PATCHED {
+            assert!(m.accepts_original(GAME_ASSEMBLY, Some(hash)), "missing {hash} in supported-client.json");
+        }
     }
 
     /// Real EN 4.9.1 original, copied out of the game folder (`/tmp/rosetta-test/GameAssembly-en-4.9.1.dll`, or

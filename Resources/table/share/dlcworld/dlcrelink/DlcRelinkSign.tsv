@@ -1,0 +1,5 @@
+Id	MaxGainLimitCount	RewardIds[1]	RewardGroupId	ExtractNum	Condition[1]
+1	999		1	1	
+2	999		24	5	864007
+3	999		20	5	864010
+4	999		21	5	864013

@@ -28,7 +28,7 @@ These surfaces are open. `GetWeeklyActivenessRewardRequest` takes the client's e
 
 ## Affection gift boxes
 
-Normal, Fine, and Precious Gift Boxes (40691, 40692, 40693) are open. Each gives one favor gift of the box's quality. The members are the `CharacterTrustItem` rows of that quality: 40681 and 40682, 40683 and 40684, and the per-construct favorites 40601–40646. Each construct has their own precious gift, so a client patch that adds a construct adds an id. Account for that id here, in `Docs/items.md`, and in the expected pool in `AscNet.Test/Program.AutoUseGift.cs`. The client ships no `DropGroup` weights for ids 1003, 1004, and 1005, and the descriptions give no rates, so `AffectionGiftBoxPolicy.tsv` gives every member of a tier an equal chance. That is the same kind of labeled policy as the overclock boxes, not a recovered retail table.
+Normal, Fine, and Precious Gift Boxes (40691, 40692, 40693) are open. Each gives one favor gift of the box's quality. The members are the `CharacterTrustItem` rows of that quality: 40681 and 40682, 40683 and 40684, and the per-construct favorites 40601–40647. Each construct has their own precious gift, so a client patch that adds a construct adds an id. Account for that id here, in `Docs/items.md`, and in the expected pool in `AscNet.Test/Program.AutoUseGift.cs`. The client ships no `DropGroup` weights for ids 1003, 1004, and 1005, and the descriptions give no rates, so `AffectionGiftBoxPolicy.tsv` gives every member of a tier an equal chance. That is the same kind of labeled policy as the overclock boxes, not a recovered retail table.
 
 Rewards 1003, 1004, and 1005 pay Black Cards, Cogs, and Skill Points. Those rows are not the gift pool. Quality 6 affection items 40800–40811 are a separate tier and are not in these boxes.
 
@@ -277,3 +277,14 @@ Material Shop 1422 serves offers 147066–147071 (the Memory/Weapon Overclock ex
 ## Pain Cage Intensive Battle weakness sets
 
 No table says which `BossSingleChallengeFeatureGroup` rows retail rotates through, so the weekly weakness set is an AscNet pick. `BossSingleChallengeFeatureGroup` 4 gives Brutal Crash III (Physical) the Ignition module and Flare Burst I (Raydiance) the Fire module, while every other group gives those weaknesses their own element's "except" module, and players report retail has never shown such a pairing. As AscNet policy, a group is offered only when each weakness gets the Module I it has in most usable groups; today that excludes group 4 only. The weekly hash still runs over every usable group, so weeks that did not land on group 4 keep their pick, and a saved group 4 is replaced at the next login or Pain Cage request.
+
+## 7.0 client tables and closed surfaces
+`Scripts/import_tables_7_0.py` refreshed every runtime TSV that has a 4.9 source, added additive 7.0 columns (`Background.LinkMainUiSkin`, `AccumulatedPayReward.ExtraPayRewardIds`, and `WheelchairManual*` multi-lotto/senior/addition-reward columns), and imported `share/photomode/MainUiSkin.tsv`, `share/headportrait/EvolutionHeadPortraitLink.tsv`, `client/activitycenter/ActivityCenter.tsv`, plus the full table sets for BigWorld Mainline, Commander Progression, DlcRelink 7.0, Race / Stellar Rush, and Activity Chat (`ChatActivityChannel.tsv`).
+
+### 7.0 Fate banners (closed)
+Per `AGENTS.md`, Fate draws remain unavailable because their pity threshold weights are unpublished: Chaos Fate `2530` and 7th Anniversary Rerun Fate `2531–2540` stay absent from `DrawServerCatalog` and closed.
+
+### 7.0 retail schema changes deferred pending runtime updates
+- `share/bigworld/common/helpcourse/BigWorldHelpCourseUnlockTrigger`: `TargetId` (int) widened to `TargetParams` (list of ints; row 3 carries `[2002, 2002050]`); local TSV keeps `TargetId` until the handler consumes `TargetParams`.
+- `share/dlcworld/DlcWorldAttrib`: `RebootValue` renamed to `ReviveValue` and 8 new attribute columns added (`DamageConversionP`, `ExSkillPointRecoveryP`, `ExtraDmgP`, `HealTakenAmpP`, `PartDestructionAmpP`, `PartPierceP`, `TransformSkillEnergy1`, `TransformSkillEnergy2`); `DlcWorld` renamed `RebootId` → `ReviveId` and `statussyncfight/npc/Npc` renamed `RebootId/RebootType` → `ReviveId/ReviveType`. `import_tables_7_0.py` maps `Revive*` back onto the existing `Reboot*` TSV columns until `BigWorldModule.Engine` adopts the 7.0 attribute table order.
+- `share/equip/equipguide/EquipRecommend` and `EquipTarget`: removed in 7.0 retail; existing local TSVs are retained.

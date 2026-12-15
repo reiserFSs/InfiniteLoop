@@ -1,8 +1,11 @@
 CharacterId	Order	TagText	IsRecommend
-1021006	999	Fire Carry	1
+1021006	994	Fire DPS	1
 1521004	998	Ice Carry	1
-1041005	997	Dark Carry	1
+1041005	996	Dark DPS	1
 1021005	996	Lightning Carry	1
-1531005	995	Physical Carry	1
+1531005	998	Physical DPS	1
 1171004	994	Nihil Carry	1
 1321003	993	All-Round Support	1
+1061004	995	Fire Breaker	1
+1141004	997	Dark Breaker	1
+1071005	999	Physical Breaker	1

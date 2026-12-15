@@ -941,3 +941,18 @@ Id	Type	Site	Quality	Star	WeaponSkillId	Priority	DefaultLock	CharacterId	SuitId	
 3046066	0	4	6	6	0	1666003	0	0	1666	1	Mousme	Leia: Fortunaster - 6★ Memory Grid 1	Memory Chip of a human being known to have achieved great deeds - for good or evil. Equip to increase an Omniframe's combat abilities.	0
 3056066	0	5	6	6	0	1666002	0	0	1666	1	Mousme	Leia: Fortunaster - 6★ Memory Grid 1	Memory Chip of a human being known to have achieved great deeds - for good or evil. Equip to increase an Omniframe's combat abilities.	0
 3066066	0	6	6	6	0	1666001	0	0	1666	1	Mousme	Leia: Fortunaster - 6★ Memory Grid 1	Memory Chip of a human being known to have achieved great deeds - for good or evil. Equip to increase an Omniframe's combat abilities.	0
+2714001	71	0	4	4	2714001	2714001	0	0	0	0	Creta Weave	4★ Chrono Spindle - Creta Weave	No one has seen the original weapon. All they know is that this blade is long and straight, light and cleanly wrought, yet hard as a stone pillar. Some say it was carved from the same chalk as the columns of a distant temple, and that its victims can still feel the grit of stone dust as it pierces their flesh. With its cold, sculpted surface, it looks less like a weapon than a relic from an ancient myth.	0
+2715001	71	0	5	5	2715001	2715001	0	0	0	0	Scarlet Shuttle	5★ Chrono Spindle - Scarlet Shuttle	Heavier, sharper, and deadlier than the original, the reforged blade shimmers as it swings. Light traces the patterns in the metal, like molten fire coursing along its spine, rushing toward the blood-soaked road ahead.	0
+2716001	71	0	6	6	2716001	2716001	0	0	0	0	Atropos' Verdict	6★ Chrono Spindle - Atropos' Verdict	At last, fate opens its eye. It hangs in the air, crimson light seeping through its cracks, like a sword forever poised overhead. No one knows when it will fall. They can only wait in silence for the inevitable judgment.	0
+3016067	0	1	6	6	0	1667006	0	0	1667	1	Chaos	Chaos - 6★ Memory Grid 1		0
+3026067	0	2	6	6	0	1667005	0	0	1667	1	Chaos	Chaos - 6★ Memory Grid 2		0
+3036067	0	3	6	6	0	1667004	0	0	1667	1	Chaos	Chaos - 6★ Memory Grid 3		0
+3046067	0	4	6	6	0	1667003	0	0	1667	1	Chaos	Chaos - 6★ Memory Grid 4		0
+3056067	0	5	6	6	0	1667002	0	0	1667	1	Chaos	Chaos - 6★ Memory Grid 5		0
+3066067	0	6	6	6	0	1667001	0	0	1667	1	Chaos	Chaos - 6★ Memory Grid 6		0
+3015073	0	1	5	5	0	1573006	1	0	1573	1	Gray Raven	7th Anniversary Memory Grid 1		0
+3025073	0	2	5	5	0	1573005	1	0	1573	1	Gray Raven	7th Anniversary Memory Grid 2		0
+3035073	0	3	5	5	0	1573004	1	0	1573	1	Gray Raven	7th Anniversary Memory Grid 3		0
+3045073	0	4	5	5	0	1573003	1	0	1573	1	Gray Raven	7th Anniversary Memory Grid 4		0
+3055073	0	5	5	5	0	1573002	1	0	1573	1	Gray Raven	7th Anniversary Memory Grid 5		0
+3065073	0	6	5	5	0	1573001	1	0	1573	1	Gray Raven	7th Anniversary Memory Grid 6		0

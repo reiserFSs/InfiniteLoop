@@ -1,0 +1,19 @@
+Id	TargetPath	RuleType	NodeIndex	BeginNodeIndex	EndNodeIndex	Direction	ProgressWan	AnimationName	SoundKey
+104501	Timeline/Animation	1	5	0	0	0	1028		
+104502	Timeline/Animation	1	12	0	0	0	2400		
+104503	Timeline/Animation	1	13	0	0	0	3200		
+104504	Timeline/Animation	1	19	0	0	0	5542		
+104505	Timeline/Animation	1	20	0	0	0	7200		
+104506	Timeline/Animation	1	22	0	0	0	7260		
+104507	Timeline/Animation	1	23	0	0	0	7485		
+104508	Timeline/Animation	1	24	0	0	0	9200		
+104509	Spine/V70UiMianLine	1	5	0	0	0	1028		
+104510	Spine/V70UiMianLine	1	12	0	0	0	2400		
+104511	Spine/V70UiMianLine	1	13	0	0	0	3200		
+104512	Spine/V70UiMianLine	1	19	0	0	0	5542		
+104513	Spine/V70UiMianLine	1	20	0	0	0	7200		
+104514	Spine/V70UiMianLine	1	22	0	0	0	7260		
+104515	Spine/V70UiMianLine	1	23	0	0	0	7485		
+104516	Spine/V70UiMianLine	1	24	0	0	0	9200		
+104517	Timeline/Animation	1	10	0	0	0	2057		
+104518	Spine/V70UiMianLine	1	10	0	0	0	2057		

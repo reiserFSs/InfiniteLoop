@@ -11,7 +11,14 @@ Id	GroupId	Category	TargetId	StartTime	EndTime	MaxBottomTimes	Tag	Type	Priority	
 5613	38	CollabFate	1411003	1790226000	1793750400	100	5	2	22000	4001	
 381	39	CollabWeapon	2686001	1790226000	1793750400	30	5	0	510	2	
 7068	40	Otherworld	16420000	1790226000	1793750400	20	5	8	8100	1	
-1526	11	Themed	1431003	1793833200	0	60	2	2	21000	4002	local-policy:missing-calendar:unbounded-calendar:4.9:user-approved; StartTime = 4.8 official EndTime (4.9 patch start); client DrawAimProbability/DrawPreview/DrawCombinations row Id=1526
-2520	15	Fate	1431003	1793833200	0	100	2	2	20000	4001	local-policy:missing-calendar:unbounded-calendar:4.9:user-approved; StartTime = 4.8 official EndTime (4.9 patch start); client DrawAimProbability/DrawPreview/DrawCombinations row Id=2520
-384	4	Weapon	2706001	1793833200	0	30	1	0	500	1	local-policy:missing-calendar:unbounded-calendar:4.9:user-approved; StartTime = 4.8 official EndTime (4.9 patch start); client DrawAimProbability/DrawPreview/DrawCombinations row Id=384
-7073	22	Cub	16440000	1793833200	0	20	7	8	8000	1	local-policy:missing-calendar:unbounded-calendar:4.9:user-approved; StartTime = 4.8 official EndTime (4.9 patch start); client DrawAimProbability/DrawPreview/DrawCombinations row Id=7073
+1526	11	Themed	1431003	1793833200	1796857200	60	2	2	21000	4002	local-policy:missing-calendar:4.9:user-approved; StartTime = 4.8 official EndTime, bounded at 7.0 policy start; client DrawAimProbability/DrawPreview/DrawCombinations row Id=1526
+2520	15	Fate	1431003	1793833200	1796857200	100	2	2	20000	4001	local-policy:missing-calendar:4.9:user-approved; StartTime = 4.8 official EndTime, bounded at 7.0 policy start; client DrawAimProbability/DrawPreview/DrawCombinations row Id=2520
+384	4	Weapon	2706001	1793833200	1796857200	30	1	0	500	1	local-policy:missing-calendar:4.9:user-approved; StartTime = 4.8 official EndTime, bounded at 7.0 policy start; client DrawAimProbability/DrawPreview/DrawCombinations row Id=384
+7073	22	Cub	16440000	1793833200	1796857200	20	7	8	8000	1	local-policy:missing-calendar:4.9:user-approved; StartTime = 4.8 official EndTime, bounded at 7.0 policy start; client DrawAimProbability/DrawPreview/DrawCombinations row Id=7073
+1536	11	Themed	1441003	1796857200	0	60	8	2	21000	4002	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; Chaos Phylotree Nexus banner (DrawTabs Tag=8, DrawExtraTagGroup Id=11, DrawCombinations Id=1536)
+385	4	Weapon	2716001	1796857200	0	30	1	0	500	1	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; Chaos 6-star weapon Atropos Verdict (DrawExtraTagGroup Id=9, DrawCombinations Id=385)
+7075	22	Cub	16450000	1796857200	0	20	7	8	8000	1	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; Chaos CUB Tyammat (DrawExtraTagGroup Id=10, DrawCombinations Id=7075)
+1546	11	Themed	1021007	1796857200	0	60	8	2	21000	4002	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; Lucia Inverse Crown Phylotree Nexus rerun (DrawTabs Tag=8, DrawExtraTagGroup Id=7, DrawCombinations Id=1546)
+386	4	Weapon	2656001	1796857200	0	30	1	0	500	1	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; Lucia 6-star weapon Lightless Dusk rerun (DrawCombinations Id=386)
+7076	22	Cub	16390000	1796857200	0	20	7	8	8000	1	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; Lucia CUB Allos rerun (DrawCombinations Id=7076)
+5125	17	Anniversary	0	1796857200	0	60	3	2	16000	3002	local-policy:missing-calendar:unbounded-calendar:7.0:user-approved; 7th Anniversary Limited 100% Up selectable S-rank banner (DrawTabs Tag=3 Rerun, DrawGroupRule Id=17, DrawCombinations/DrawPreview Id=5125, DrawActivityTargetShow Id=4)

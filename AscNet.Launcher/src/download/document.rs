@@ -139,23 +139,25 @@ fn read_json(dir: &Path, name: &str) -> Option<serde_json::Value> {
 /// (build, locator) for this install. The build is always the pinned default (the newest): the game (skip-update
 /// mode) only loads the document index whose sha1 equals the one the server serves, so a player whose `document/ver`
 /// `LeastVersionFile` names an older build gets the delta to the newest, never a restore of the old build.
-fn locate(doc: &Document, dir: &Path) -> (String, Locator) {
+fn locate(doc: &Document, dir: &Path, ignore_local: bool) -> (String, Locator) {
     let segment = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).filter(|s| is_segment(s)).map(str::to_owned);
-    let ver = read_json(dir, "ver");
     let build = doc.default_build.clone();
     let mut paths = BTreeMap::new();
-    if let Some(map) = ver.as_ref().and_then(|v| v.get("VersionPath")).and_then(|v| v.as_object()) {
-        for (svn, info) in map {
-            if is_segment(svn) {
-                paths.insert(svn.clone(), (segment(info.get("key")), segment(info.get("version"))));
+    let mut identifiers = BTreeMap::new();
+    if !ignore_local {
+        let ver = read_json(dir, "ver");
+        if let Some(map) = ver.as_ref().and_then(|v| v.get("VersionPath")).and_then(|v| v.as_object()) {
+            for (svn, info) in map {
+                if is_segment(svn) {
+                    paths.insert(svn.clone(), (segment(info.get("key")), segment(info.get("version"))));
+                }
             }
         }
-    }
-    let mut identifiers = BTreeMap::new();
-    if let Some(map) = read_json(dir, "client2cdn").as_ref().and_then(|v| v.as_object()) {
-        for (svn, info) in map {
-            if let (true, Some(id)) = (is_segment(svn), segment(info.get("KuroGameIdentifier"))) {
-                identifiers.insert(svn.clone(), id);
+        if let Some(map) = read_json(dir, "client2cdn").as_ref().and_then(|v| v.as_object()) {
+            for (svn, info) in map {
+                if let (true, Some(id)) = (is_segment(svn), segment(info.get("KuroGameIdentifier"))) {
+                    identifiers.insert(svn.clone(), id);
+                }
             }
         }
     }
@@ -229,7 +231,13 @@ fn package_index(
 /// What `document/` still needs, from the CDN indexes and the package indexes. `net` is the launcher's main CDN
 /// (package indexes); the patch CDN gets its own `Net`. Pin drift or a missing pin is a note, not an error.
 pub(super) fn inspect(source: &ClientSource, net: &Net, dir: &Path, full: &FileList, cancel: &AtomicBool) -> Result<DocPlan> {
-    inspect_with(source, net, dir, full, false, cancel)
+    inspect_with(source, net, dir, full, false, false, cancel)
+}
+
+/// Like [`inspect`], but ignores stale local `document/ver` and `document/client2cdn` (used during version
+/// upgrades where the previous version's `document/` folder is wiped before the new version's patch is restored).
+pub(super) fn inspect_fresh(source: &ClientSource, net: &Net, dir: &Path, full: &FileList, cancel: &AtomicBool) -> Result<DocPlan> {
+    inspect_with(source, net, dir, full, false, true, cancel)
 }
 
 pub(super) fn inspect_with(
@@ -238,12 +246,13 @@ pub(super) fn inspect_with(
     dir: &Path,
     full: &FileList,
     pkg_verified: bool,
+    ignore_local: bool,
     cancel: &AtomicBool,
 ) -> Result<DocPlan> {
     let data = &source.data;
     let mut plan = DocPlan { net: None, locator: None, trees: Vec::new(), notes: Vec::new() };
     let Some(doc) = &data.document else { return Ok(plan) };
-    let (build, locator) = locate(doc, dir);
+    let (build, locator) = locate(doc, dir, ignore_local);
     let pin = &doc.builds[&build];
     let patch_net = Net::with_hosts(&[], &doc.cdns)?;
 
@@ -350,6 +359,18 @@ pub(super) fn inspect_with(
     Ok(plan)
 }
 
+/// Bytes and files needed when `document/` will be restored from scratch (e.g. version upgrade wipes old `document/`).
+pub(super) fn estimate_fresh(plan: &DocPlan) -> (u64, usize) {
+    let mut total = (0, 0);
+    for t in &plan.trees {
+        for row in &t.need {
+            total.0 += row.size;
+            total.1 += 1;
+        }
+    }
+    total
+}
+
 /// Bytes and files still missing by size (the planning convention: no hashing).
 pub(super) fn estimate(plan: &DocPlan, dir: &Path) -> (u64, usize) {
     let mut total = (0, 0);
@@ -432,7 +453,7 @@ impl Runner<'_> {
         }
         self.ctx.begin(Phase::FetchingIndex, 0, 0);
         self.tick();
-        let plan = inspect_with(source, self.net, self.dir, full, true, self.ctx.cancel)?;
+        let plan = inspect_with(source, self.net, self.dir, full, true, false, self.ctx.cancel)?;
         self.outcome.document_notes.extend(plan.notes.iter().cloned());
         self.restore_plan(&plan)
     }

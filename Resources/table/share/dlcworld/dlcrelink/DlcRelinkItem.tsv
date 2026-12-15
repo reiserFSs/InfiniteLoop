@@ -1,0 +1,13 @@
+Id	Name	Icon	Desc	Type	Quality	MaxCount	Params[1]	Params[2]	EffectId	EffectNumRatio
+34000000	Basic Gear Shard	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII561.png	Shards used to craft basic gear.	0	1	9999			12	0.1
+34000001	Intermediate Gear Shard	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII562.png	Shards used to craft intermediate gear.	0	1	9999			12	0.1
+34000002	Advanced Gear Shard	Assets/Product/Texture/Image/UiDlcRelink/V70/Icon/IconDlcRelinkII563.png	Shards used to craft advanced gear.	0	1	9999			12	0.1
+34000003	Dataset (L)	Assets/Product/Texture/Image/IconTools/ItExpI010030.png	使用后获得5000经验	1	1	9999	5000		12	1.0
+34000004	Dataset (M)	Assets/Product/Texture/Image/IconTools/ItExpI010020.png	使用后获得1000经验	1	1	9999	1000		12	1.0
+34000005	Dataset (S)	Assets/Product/Texture/Image/IconTools/ItExpI010010.png	使用后获得100经验	1	1	9999	100		12	1.0
+34000006	Gold Substrate: Consolidation	Assets/Product/Texture/Image/IconTools/UiNonogramItem05.png	Consolidated Trait chance: 100%	2	3	9999	1		14	1.0
+34000007	Gold Substrate: High Frequency	Assets/Product/Texture/Image/IconTools/UiNonogramItem01.png	Raises the Trait to its maximum level.	2	3	9999	2		14	1.0
+34000008	Gold Substrate: Imprinting	Assets/Product/Texture/Image/IconTools/UiNonogramItem03.png	Select up to 3 Traits to imprint.	2	3	9999	3		14	1.0
+34000009	Gold Substrate: Restructure	Assets/Product/Texture/Image/IconTools/UiNonogramItem04.png	Reroll the levels of Traits of red quality or lower.	2	3	9999	4		14	1.0
+34000010	Gold Substrate: Specialized Consolidation	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Consolidated Trait chance: 100%. Raises the Trait to its maximum level.	2	3	9999	1	2	14	1.0
+34000011	Gold Substrate: Hypertune	Assets/Product/Texture/Image/IconTools/UiNonogramItem02.png	Select a trait to imprint. Raises the Trait to its maximum level.	2	3	9999	5	2	14	1.0

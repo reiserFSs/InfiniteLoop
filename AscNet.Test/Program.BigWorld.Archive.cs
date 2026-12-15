@@ -41,16 +41,44 @@ namespace AscNet.Test
             static string J(IEnumerable<int> ids) => string.Join(",", ids);
             Player Reload() => BsonSerializer.Deserialize<Player>(playerSaves.LastSuccessfulReplacementBson!);
 
-            // ---- Album ----
+            // ---- Album (legacy 4.9 aliases + 7.0 SkyGarden split RPCs) ----
             AssertEqual(0, Req<BigWorldAlbumDataResponse>("BigWorldAlbumDataRequest", null).PhotoDatas.Count, "album empty");
+            AssertEqual(0, Req<BigWorldSkyGardenAlbumDataResponse>("BigWorldSkyGardenAlbumDataRequest", null).PhotoDatas.Count, "7.0 skygarden album empty");
             BigWorldAlbumAddPhotoResponse free = Req<BigWorldAlbumAddPhotoResponse>("BigWorldAlbumAddPhotoRequest", new BigWorldAlbumAddPhotoRequest());
-            AssertEqual((0, 1, false, 0), (free.Code, free.PhotoData!.Id, free.PhotoData.IsTaskHidePhoto, free.PhotoData.MessageRefId), "album add free");
+            AssertEqual((0, 1, false, 0, 0), (free.Code, free.PhotoData!.Id, free.PhotoData.IsTaskHidePhoto, free.PhotoData.PhotoRefId, free.PhotoData.MessageRefId), "album add free");
             BigWorldAlbumAddPhotoResponse task = Req<BigWorldAlbumAddPhotoResponse>("BigWorldAlbumAddPhotoRequest", new BigWorldAlbumAddPhotoRequest { IsTaskHidePhoto = true, TaskHideUniqueId = 5 });
-            AssertEqual((2, true, 5), (task.PhotoData!.Id, task.PhotoData.IsTaskHidePhoto, task.PhotoData.MessageRefId), "album add task photo");
+            AssertEqual((2, true, 5, 5), (task.PhotoData!.Id, task.PhotoData.IsTaskHidePhoto, task.PhotoData.PhotoRefId, task.PhotoData.MessageRefId), "album add task photo");
             BigWorldAlbumAddPhotoResponse reshot = Req<BigWorldAlbumAddPhotoResponse>("BigWorldAlbumAddPhotoRequest", new BigWorldAlbumAddPhotoRequest { IsTaskHidePhoto = true, TaskHideUniqueId = 5 });
             BigWorldAlbumDataResponse album = Req<BigWorldAlbumDataResponse>("BigWorldAlbumDataRequest", null);
             AssertEqual((1, 1, reshot.PhotoData!.Id), (album.PhotoDatas.Count, album.TaskPhotoData.Count, album.TaskPhotoData.Keys.Single()), "album task reshot replaces");
             AssertEqual(free.PhotoData.CheckSalt, album.PhotoDatas[0].CheckSalt, "album salt stable");
+
+            // 7.0 SkyGarden album RPCs: distinct free & task photos with PhotoRefId, update, delete, failure boundaries, and persistence.
+            BigWorldSkyGardenAlbumAddPhotoResponse sgFree = Req<BigWorldSkyGardenAlbumAddPhotoResponse>("BigWorldSkyGardenAlbumAddPhotoRequest", new BigWorldSkyGardenAlbumAddPhotoRequest { IsTaskHidePhoto = false, PhotoRefId = 19 });
+            AssertEqual((0, false, 19, 19), (sgFree.Code, sgFree.PhotoData!.IsTaskHidePhoto, sgFree.PhotoData.PhotoRefId, sgFree.PhotoData.MessageRefId), "7.0 skygarden add free photo with PhotoRefId");
+            BigWorldSkyGardenAlbumAddPhotoResponse sgTask1 = Req<BigWorldSkyGardenAlbumAddPhotoResponse>("BigWorldSkyGardenAlbumAddPhotoRequest", new BigWorldSkyGardenAlbumAddPhotoRequest { IsTaskHidePhoto = true, PhotoRefId = 11 });
+            BigWorldSkyGardenAlbumAddPhotoResponse sgTask2 = Req<BigWorldSkyGardenAlbumAddPhotoResponse>("BigWorldSkyGardenAlbumAddPhotoRequest", new BigWorldSkyGardenAlbumAddPhotoRequest { IsTaskHidePhoto = true, PhotoRefId = 11 });
+            AssertEqual((0, true, 11, true), (sgTask2.Code, sgTask2.PhotoData!.IsTaskHidePhoto, sgTask2.PhotoData.PhotoRefId, sgTask2.PhotoData.Id > sgTask1.PhotoData!.Id), "7.0 skygarden task reshot replaces");
+            BigWorldSkyGardenAlbumDataResponse sgAlbum = Req<BigWorldSkyGardenAlbumDataResponse>("BigWorldSkyGardenAlbumDataRequest", null);
+            AssertEqual((2, 2, 11), (sgAlbum.PhotoDatas.Count, sgAlbum.TaskPhotoData.Count, sgAlbum.TaskPhotoData[sgTask2.PhotoData.Id].PhotoRefId), "7.0 skygarden album data");
+            AssertEqual(25200099, Req<BigWorldSkyGardenAlbumUpdatePhotoResponse>("BigWorldSkyGardenAlbumUpdatePhotoRequest", new BigWorldSkyGardenAlbumUpdatePhotoRequest { PhotoId = 999, Remark = "x" }).Code, "7.0 skygarden update missing photo");
+            AssertEqual(25200096, Req<BigWorldSkyGardenAlbumUpdatePhotoResponse>("BigWorldSkyGardenAlbumUpdatePhotoRequest", new BigWorldSkyGardenAlbumUpdatePhotoRequest { PhotoId = sgFree.PhotoData.Id, Remark = " " }).Code, "7.0 skygarden update empty remark");
+            AssertEqual(0, Req<BigWorldSkyGardenAlbumUpdatePhotoResponse>("BigWorldSkyGardenAlbumUpdatePhotoRequest", new BigWorldSkyGardenAlbumUpdatePhotoRequest { PhotoId = sgFree.PhotoData.Id, Remark = "skygarden" }).Code, "7.0 skygarden update remark");
+            AssertEqual("skygarden", Reload().BigWorldState.AlbumPhotos.Single(p => p.Id == sgFree.PhotoData.Id).Remark, "7.0 skygarden remark persisted");
+            AssertEqual(25200095, Req<BigWorldSkyGardenAlbumDeletePhotoResponse>("BigWorldSkyGardenAlbumDeletePhotoRequest", new BigWorldSkyGardenAlbumDeletePhotoRequest { PhotoIds = [] }).Code, "7.0 skygarden delete empty");
+            AssertEqual(0, Req<BigWorldSkyGardenAlbumDeletePhotoResponse>("BigWorldSkyGardenAlbumDeletePhotoRequest", new BigWorldSkyGardenAlbumDeletePhotoRequest { PhotoIds = [sgFree.PhotoData.Id] }).Code, "7.0 skygarden delete ok");
+            AssertEqual(false, Reload().BigWorldState.AlbumPhotos.Any(p => p.Id == sgFree.PhotoData.Id), "7.0 skygarden delete persisted");
+            // Remove the extra 7.0 task photo so subsequent legacy count assertions stay exact.
+            AssertEqual(0, Req<BigWorldSkyGardenAlbumDeletePhotoResponse>("BigWorldSkyGardenAlbumDeletePhotoRequest", new BigWorldSkyGardenAlbumDeletePhotoRequest { PhotoIds = [sgTask2.PhotoData.Id] }).Code, "7.0 skygarden delete task photo");
+
+            // NotifyBigWorldAlbumPhotoDataUpdate 7.0 DTO wire shape round-trip.
+            NotifyBigWorldAlbumPhotoDataUpdate photoNotify = MessagePackSerializer.Deserialize<NotifyBigWorldAlbumPhotoDataUpdate>(
+                MessagePackSerializer.Serialize(new NotifyBigWorldAlbumPhotoDataUpdate
+                {
+                    UniverseType = 1,
+                    PhotoData = new BigWorldPhotoData { Id = sgTask2.PhotoData.Id, CheckSalt = 42, IsTaskHidePhoto = true, PhotoRefId = 11, MessageRefId = 11 }
+                }));
+            AssertEqual((1, sgTask2.PhotoData.Id, 11), (photoNotify.UniverseType, photoNotify.PhotoData.Id, photoNotify.PhotoData.PhotoRefId), "NotifyBigWorldAlbumPhotoDataUpdate wire shape");
 
             AssertEqual(0, Req<BigWorldAlbumUpdatePhotoResponse>("BigWorldAlbumUpdatePhotoRequest", new BigWorldAlbumUpdatePhotoRequest { PhotoId = 1, Remark = "beach" }).Code, "remark ok");
             AssertEqual(25200099, Req<BigWorldAlbumUpdatePhotoResponse>("BigWorldAlbumUpdatePhotoRequest", new BigWorldAlbumUpdatePhotoRequest { PhotoId = 77, Remark = "x" }).Code, "remark photo missing");
@@ -128,7 +156,8 @@ namespace AscNet.Test
 
             Call("SendEnterPushes", harness.Session);
             NotifyBigWorldAlbumUpdate enterAlbum = ReadPushPayload<NotifyBigWorldAlbumUpdate>(harness, nameof(NotifyBigWorldAlbumUpdate), "enter album");
-            AssertEqual((player.BigWorldState.AlbumPhotoIdSequence, 0, 2), (enterAlbum.AlbumData.PhotoIdSequence, enterAlbum.AlbumData.PhotoDatas.Count, enterAlbum.AlbumData.TaskHidePhotoData.Count), "enter album from state");
+            AssertEqual((1, player.BigWorldState.AlbumPhotoIdSequence, 0, 2), (enterAlbum.UniverseType, enterAlbum.AlbumData.PhotoIdSequence, enterAlbum.AlbumData.PhotoDatas.Count, enterAlbum.AlbumData.TaskHidePhotoData.Count), "enter album from state with SkyGarden UniverseType");
+            AssertEqual(true, enterAlbum.AlbumData.TaskHidePhotoData.Values.All(p => p.PhotoRefId > 0 && p.PhotoRefId == p.MessageRefId), "enter album task photos carry PhotoRefId");
             NotifyBigWorldCourseData enterCourse = ReadPushPayload<NotifyBigWorldCourseData>(harness, nameof(NotifyBigWorldCourseData), "enter course");
             BigWorldCourseVersionData v1 = enterCourse.Data.Datas[1];
             AssertEqual((101, 102, 103, true, true, 6), (v1.TaskCntData.ContentId, v1.ExploreCntData.ContentId, v1.CoreCntData.ContentId, v1.ExploreCntData.IsGotCompleteReward, v1.ExploreCntData.ExploreDatas[1].IsGotReward, v1.ExploreCntData.ExploreDatas[1].PoiCounts[101]), "enter course v1");

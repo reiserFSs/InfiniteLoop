@@ -89,11 +89,21 @@ internal static partial class Program
             Rejected("Grade must be", "set", id.ToString(), "grade", (grades.Max() + 1).ToString());
 
             List<int> qualities = TableReaderV2.Parse<CharacterQualityTable>().Where(row => row.CharacterId == id).Select(row => row.Quality).Order().ToList();
+            var evoLinks = TableReaderV2.Parse<AscNet.Table.V2.share.headportrait.EvolutionHeadPortraitLinkTable>().ToDictionary(row => row.CharacterId);
             foreach (int quality in new[] { qualities.Min(), qualities.Max() })
             {
+                bool expectEvo = quality >= 6 && evoLinks.ContainsKey(id) && !player.EvolutionHeadPortraitReceivedCharacterIds.Contains(id);
                 AssertEqual("", Run("set", id.ToString(), "quality", quality.ToString()), $"set quality {quality}");
                 AssertEqual((quality, 0), (Owned(id).Quality, Owned(id).Star), $"{id} quality {quality} resets star");
-                ReadPushNames(1);
+                List<string> qPushes = ReadPushNames(expectEvo ? 3 : 1);
+                AssertEqual("NotifyCharacterDataList", qPushes[^1], $"{id} quality {quality} pushes character last");
+                if (expectEvo)
+                {
+                    AssertEqual(true, qPushes.Contains("NotifyHeadPortraitInfos") && qPushes.Contains("NotifyEvolutionHeadPortraitData"),
+                        $"{id} quality {quality} pushes animated SSS+ portrait unlock");
+                    AssertEqual(true, player.HeadPortraits.Any(h => h.Id == evoLinks[id].HeadPortraitId),
+                        $"{id} quality {quality} unlocks EvolutionHeadPortraitLink portrait");
+                }
             }
             Rejected("Quality must be", "set", id.ToString(), "quality", (qualities.Max() + 1).ToString());
             AssertEqual("", Run("set", id.ToString(), "quality", qualities.Min().ToString()), "back to the lowest quality");

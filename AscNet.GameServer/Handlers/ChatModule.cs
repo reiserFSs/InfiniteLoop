@@ -270,6 +270,9 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("SendChatRequest")]
         public static void SendChatRequestHandler(Session session, Packet.Request packet)
         {
+            if (ActivityChatModule.TryHandleActivitySendChat(session, packet))
+                return;
+
             SendChatRequest request = packet.Deserialize<SendChatRequest>();
             if (request.ChatData is null)
             {

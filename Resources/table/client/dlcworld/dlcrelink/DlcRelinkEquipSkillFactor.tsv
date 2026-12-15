@@ -1,0 +1,39 @@
+Id	Name	Description
+10001	HP	Increases Base HP
+10002	HP Buff	HP Bonus
+10003	ATK	Increases Base ATK
+10004	CRIT	CRIT chance when dealing damage
+10005	CRIT DMG	CRIT DMG multiplier when dealing damage
+10006	Shield Bonus	Shield Bonus
+10007	DMG Bonus	DMG Bonus
+10008	Skill DMG Increase	Regular Skill DMG Bonus
+10009	Core DMG Bonus	Core Skill DMG Bonus
+10010	Basic Attack DMG Increase	Basic Attack DMG Bonus
+10011	Signature DMG Increase	Signature Move DMG Bonus
+10012	DMG Reduction	Reduces DMG taken
+10013	ATK Up	Increases DMG dealt.
+10014	Max DMG	Increases character's max DMG.
+10015	Healing Efficiency Buff	Healing Boost
+10016	Imbalance Buff	Increases balance damage against bosses
+10017	Aggro Focus	<color=#ffdd93>Increases</color> <color=#ffdd93>Aggro Multiplier</color> when dealing DMG.
+10018	Aggro Concealment	<color=#ffdd93>Decreases</color> <color=#ffdd93>Aggro Multiplier</color> when dealing DMG.
+10019	Starting Energy	Gains <color=#ffdd93>Signature Energy</color> upon entering battle.
+10020	Bloodburn Bonus	Lower <color=#ffdd93>remaining HP</color> grants a greater <color=#ffdd93>total DMG Bonus</color>.
+10021	Healing Assault	<color=#ffdd93>Extra DMG Bonus</color> increases for 20s after <color=#ffdd93>healing</color> other players.
+10022	Shield Slam Boost	Increases <color=#ffdd93>Extra DMG Bonus</color> while <color=#ffdd93>shielded</color> and for 3 seconds after <color=#ffdd93>the shield disappears</color>.
+10023	Support DMG Reduction	<color=#ffdd93>DMG Reduction</color> increases while <color=#ffdd93>reviving other players</color>.
+10024	CRIT DMG Buff	When ATK Amplification ≥50%, <color=#ffdd93>CRIT DMG</color> increases.
+10025	Absolute Advantage	When HP ≥16000, <color=#ffdd93>CRIT DMG</color> increases.
+10026	Wrath Strike	Deals more <color=#ffdd93>Extra DMG</color> against enemies in <color=#ffdd93>Wrath</color> state.
+10027	Miraculous Survival	Triggers <color=#ffdd93>Auto Revival</color> when dying. Can trigger again after <color=#ffdd93>cooldown</color> ends.
+10028	Bloodburn Assault	Increases <color=#ffdd93>ATK Amplification</color> but reduces Max HP by 20%.
+10029	Victory Pursuit	Higher <color=#ffdd93>remaining HP</color> grants a greater <color=#ffdd93>total DMG Bonus</color>.
+10030	Emergency Handling	<color=#ffdd93>Survives a lethal hit</color>. Can trigger again after the <color=#ffdd93>cooldown</color> ends.
+10031	Reinforced Armor	Taking DMG temporarily <color=#ffdd93>increases Tenacity</color>.
+10032	Cooldown Reduction	Reduces skill cooldowns.
+10033	Weakpoint Break	Increases Part Break Efficiency against enemies.
+10034	Domain Resonance	Max DMG greatly increases when activating Hyperlink Protocol.
+10035	Long Range	Long-range DMG increases.
+10036	Close Quarters	Close quarter DMG increases.
+10037	Dodge Recharge	Dodge Energy recovers faster.
+10038	Signature Charge	Signature Energy acquisition efficiency increases.

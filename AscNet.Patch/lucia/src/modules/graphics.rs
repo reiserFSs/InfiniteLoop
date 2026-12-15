@@ -57,7 +57,8 @@ use graphics_lua::{LuaBridge, UiFit, UiFov, UiScale, Ultrawide};
 use graphics_tweaks::{Overrides, RenderScale, QUITTING};
 
 const URP_NAMESPACE: &str = "UnityEngine.Rendering.Universal";
-const URP_MANAGER: &str = "RenderPIplineQualityManger";
+// 7.0+ fixed Kuro's double typo ("RenderPIplineQualityManger"); keep the old name as fallback for 4.9.
+const URP_MANAGERS: [&str; 2] = ["RenderPipelineQualityManager", "RenderPIplineQualityManger"];
 const URP_FLAGS: [&str; 5] = ["IsAntiAliasingEnable", "IsPvsEnable", "IsSocEnable", "IsMotionVectorOnGBuffer", "IsCharacterGBufferWithLighting"];
 const UNITY_QUALITY_GETTERS: [&str; 7] = [
     "get_vSyncCount", "get_antiAliasing", "get_streamingMipmapsActive", "get_streamingMipmapsMemoryBudget",
@@ -359,8 +360,8 @@ impl Walker<'_> {
 }
 
 struct Roots {
-    urp: Option<*mut c_void>,
-    /// Static field `RenderPIplineQualityManger._DefaultPipelineAssets` (read as memory, see `runtime_data`).
+    urp: Option<(*mut c_void, &'static str)>,
+    /// Static field `<URP manager>._DefaultPipelineAssets` (read as memory, see `runtime_data`).
     urp_assets: Option<*mut c_void>,
     urp_flags: Vec<(&'static str, *mut c_void)>,
     quality_manager: Option<*mut c_void>,
@@ -390,14 +391,29 @@ unsafe fn class(il: &Il2cpp, assemblies: &[*mut c_void], namespace: &str, name: 
     }
 }
 
+unsafe fn class_any(il: &Il2cpp, assemblies: &[*mut c_void], namespace: &str, names: &[&'static str]) -> Option<(*mut c_void, &'static str)> {
+    for &name in names {
+        if let Some((class, image)) = il.find_class(assemblies, namespace, name) {
+            let full = if namespace.is_empty() { name.to_string() } else { format!("{namespace}.{name}") };
+            ok(&format!("lookup {full}"), &format!("assembly={image}"));
+            (il.class_init)(class);
+            return Some((class, name));
+        }
+    }
+    let joined = names.join(" / ");
+    let full = if namespace.is_empty() { joined } else { format!("{namespace}.({joined})") };
+    failed(&format!("lookup {full}"), &format!("class not found in any of {} loaded assemblies; it is skipped", assemblies.len()));
+    None
+}
+
 unsafe fn roots(il: &Il2cpp, assemblies: &[*mut c_void]) -> Roots {
-    let urp = class(il, assemblies, URP_NAMESPACE, URP_MANAGER);
-    let urp_assets = urp.and_then(|c| {
+    let urp = class_any(il, assemblies, URP_NAMESPACE, &URP_MANAGERS);
+    let urp_assets = urp.and_then(|(c, _)| {
         let name = CString::new("_DefaultPipelineAssets").ok()?;
         let field = (il.class_field)(c, name.as_ptr());
         (!field.is_null() && (il.field_flags)(field) & FLAG_STATIC != 0).then_some(field)
     });
-    let urp_flags = urp.map_or_else(Vec::new, |c| URP_FLAGS.iter().filter_map(|&n| Some((n, method(il, c, n, 0)?))).collect());
+    let urp_flags = urp.map_or_else(Vec::new, |(c, _)| URP_FLAGS.iter().filter_map(|&n| Some((n, method(il, c, n, 0)?))).collect());
     let unity_quality = class(il, assemblies, "UnityEngine", "QualitySettings")
         .map_or_else(Vec::new, |c| UNITY_QUALITY_GETTERS.iter().filter_map(|&n| Some((n, method(il, c, n, 0)?))).collect());
     let active_scene = class(il, assemblies, "UnityEngine.SceneManagement", "SceneManager")
@@ -412,12 +428,20 @@ unsafe fn roots(il: &Il2cpp, assemblies: &[*mut c_void]) -> Roots {
         unity_quality,
         active_scene,
     };
-    let missing: Vec<&str> = [
-        (roots.urp.is_some() && roots.urp_assets.is_none(), "RenderPIplineQualityManger._DefaultPipelineAssets (the runtime quality data is skipped)"),
-        (roots.urp.is_some() && roots.urp_flags.len() != URP_FLAGS.len(), "some RenderPIplineQualityManger.Is*() flags"),
-        (roots.unity_quality.len() != UNITY_QUALITY_GETTERS.len(), "some UnityEngine.QualitySettings getters"),
-        (roots.active_scene.is_none(), "SceneManager.GetActiveScene()/Scene.GetNameInternal(Int32)"),
-    ].into_iter().filter_map(|(gone, name)| gone.then_some(name)).collect();
+    let urp_name = roots.urp.map_or(URP_MANAGERS[0], |(_, name)| name);
+    let mut missing: Vec<String> = Vec::new();
+    if roots.urp.is_some() && roots.urp_assets.is_none() {
+        missing.push(format!("{urp_name}._DefaultPipelineAssets (the runtime quality data is skipped)"));
+    }
+    if roots.urp.is_some() && roots.urp_flags.len() != URP_FLAGS.len() {
+        missing.push(format!("some {urp_name}.Is*() flags"));
+    }
+    if roots.unity_quality.len() != UNITY_QUALITY_GETTERS.len() {
+        missing.push("some UnityEngine.QualitySettings getters".into());
+    }
+    if roots.active_scene.is_none() {
+        missing.push("SceneManager.GetActiveScene()/Scene.GetNameInternal(Int32)".into());
+    }
     if !missing.is_empty() {
         failed("graphics dump roots", &format!("not found in this build: {}; the rest is dumped", missing.join(", ")));
     }
@@ -606,7 +630,7 @@ unsafe fn run() -> Result<()> {
 
 unsafe fn dump_pass(walker: &mut Walker, roots: &Roots, runtime_data: *mut c_void, previous: &mut Option<BTreeMap<String, String>>, pass: u64, started: Instant, scene: &str) {
     walker.values.clear();
-    if let Some(urp) = roots.urp {
+    if let Some((urp, _)) = roots.urp {
         walker.fields("URP", urp, std::ptr::null(), 1);
         walker.object("URP.GetRuntimeData()".into(), runtime_data, 2);
         for &(name, get) in &roots.urp_flags {

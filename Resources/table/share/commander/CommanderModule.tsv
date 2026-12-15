@@ -1,0 +1,19 @@
+Id	VersionId	ModuleId	ModuleName	Level	CostPoints	AddAttrIds[1]	AddSkillIds[1]	AddSkillIds[2]	ShowSkill	BonusDisplayIds[1]	BonusDisplayIds[2]	BonusDisplayIds[3]	BonusValues[1]	BonusValues[2]	BonusValues[3]	Icon	AssignIcon
+1	700	7001	Blade Enhancement	0	0				0	1	2	3	10000	0	0	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip2.png	
+2	700	7001	Blade Enhancement	1	1		70011		0	1			2500			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip2.png	
+3	700	7001	Blade Enhancement	2	1		70012		0	1			2500			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip2.png	
+4	700	7001	Blade Enhancement	3	1		70013		0	1	2		3000	1		Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip2.png	
+5	700	7001	Blade Enhancement	4	1		70015	70014	1	2			3			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip2.png	
+6	700	7001	Blade Enhancement	5	1		70016		0	3			5000			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip2.png	
+12	700	7002	Firearm enhancement	0	0				0	4	5	3	10000	10000	0	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip3.png	
+13	700	7002	Firearm enhancement	1	1		70021		0	4			2500			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip3.png	
+14	700	7002	Firearm enhancement	2	1		70022		0	4			2500			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip3.png	
+15	700	7002	Firearm enhancement	3	1		70023		0	4	5		3000	2000		Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip3.png	
+16	700	7002	Firearm enhancement	4	1		70025	70024	1	5			6000			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip3.png	
+17	700	7002	Firearm enhancement	5	1		70026		0	3			5000			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip3.png	
+23	700	7003	Fortified Armor	0	0				0	6	7	8	10000	0	10000	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1L.png	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1.png
+24	700	7003	Fortified Armor	1	1		70031		0	6			3000			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1L.png	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1.png
+25	700	7003	Fortified Armor	2	1		70032		0	6			3000			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1L.png	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1.png
+26	700	7003	Fortified Armor	3	1		70033		0	6	7		4000	150		Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1L.png	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1.png
+27	700	7003	Fortified Armor	4	1		70035	70034	1	7			150			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1L.png	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1.png
+28	700	7003	Fortified Armor	5	1		70036		0	8			10000			Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1L.png	Assets/Product/Texture/Image/Haru2/UiHaru2Commander/UiHaru2CommanderIconEquip1.png

@@ -47,6 +47,15 @@ TABLES = {
 INDEXED = re.compile(r'(.+)\[(\d+)\]')
 
 
+def normalize_lists(rows):
+    """Convert digit-keyed dicts from BinaryTable ({"0": ..., "1": ...}) into dense lists."""
+    def cell(v):
+        if isinstance(v, dict) and v and all(k.isdigit() for k in v):
+            return [v.get(str(i)) for i in range(max(map(int, v)) + 1)]
+        return v
+    return [{k: cell(v) for k, v in r.items()} for r in rows]
+
+
 def header_for(table, rows, wanted):
     """The server table's header, widened when a source row carries more list items than the server table has columns."""
     if wanted is not None:
@@ -70,14 +79,16 @@ def header_for(table, rows, wanted):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--region', required=True)
+    parser.add_argument('--version', default='4.9', help='client version tag for default source path and manifest provenance (e.g. 7.0)')
+    parser.add_argument('--source', type=Path, help='decoded bytes dir (default: ../PGR_DATA/<region>-<version>/bytes)')
     args = parser.parse_args()
-    source = Path(f'../PGR_DATA/{args.region}-4.9/bytes')
+    source = args.source or Path(f'../PGR_DATA/{args.region}-{args.version}/bytes')
     index = json.loads((source / 'index-delta.json').read_text())['index_sha1']
     entries = []
     for table, (wanted, natural_key, regions) in TABLES.items():
         if regions is not None and args.region not in regions:
             continue
-        rows = json.loads((source / f'{table}.json').read_text())
+        rows = normalize_lists(json.loads((source / f'{table}.json').read_text()))
         header = header_for(table, rows, wanted)
         transformation = 'import_region_tables: retail rows projected onto the server table columns' + (
             f' (columns {",".join(wanted)} only)' if wanted else '; list columns widened to the longest row')
@@ -95,7 +106,7 @@ def main():
         entries.append({
             'path': f'regions/{args.region}/table/{table}.tsv', 'naturalKey': natural_key, 'filter': 'all',
             'rows': len(rows), 'columns': len(header), 'contentSha256': hashlib.sha256(text.encode()).hexdigest(),
-            'source': [f'PGR_DATA/{args.region}-4.9/bytes/{table}.json (json sha256:'
+            'source': [f'PGR_DATA/{args.region}-{args.version}/bytes/{table}.json (json sha256:'
                        f'{hashlib.sha256((source / f"{table}.json").read_bytes()).hexdigest()})'],
             'transformation': transformation,
         })
@@ -103,7 +114,7 @@ def main():
     manifest = json.loads(MANIFEST.read_text())
     manifest.setdefault('regionTables', {})[args.region] = {
         'source': 'SHA-verified effective installed-package + document-patch table bundles from the region\'s own Kuro CDN, '
-                  'Scripts/fetch_region_tables.py + scan_client_upgrade.py --extract into PGR_DATA/<region>-4.9/bytes',
+                  f'Scripts/fetch_region_tables.py + decode into PGR_DATA/<region>-{args.version}/bytes',
         'indexSha1': index, 'capturesUsed': False, 'tables': entries,
     }
     MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + '\n')

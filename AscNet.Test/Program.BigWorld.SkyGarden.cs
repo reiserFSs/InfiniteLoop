@@ -353,12 +353,12 @@ internal static partial class Program
                 { QuestStepObjectiveList = step.Select(row => new Theatre5DlcQuestStepObjective { Id = row.Id, ObjectiveState = 6 }).ToList() }).Code, $"client reports 2002 step {step.Key}");
         var progress = player.BigWorldState.QuestData.ActiveQuests[2002].DynamicData!.Steps[200202].Objectives[2002054];
         AssertEqual(3, progress.ObjectiveState, "2002054 in progress");
-        AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4003 }).Code, "enter level complete");
+        AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4003, (byte)15 }).Code, "enter level complete");
         object?[] nav = client.XRpcPushes("XRpcCommon").Select(env => new object?[] { env[0], DecodeRpcArgs((byte[])env[1]!) }).Single(env => (string)env[0]! == "RpcAddQuestNavPointForLevelSceneObject");
         AssertEqual((4003L, 1L), (BwInt(((object?[])nav[1]!)[1]), BwInt(((object?[])nav[1]!)[^1])), "2002054 marker targets lounge scene object 1");
         int playerNpcUuid = (int)BwInt(replicates.First(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId)[5]);
         AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerInteractRequest",
-            MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, playerNpcUuid, (int)BwInt(anchor[5]), 1, 2, 4003, 1 }), (byte)15, (byte)1, 4003 }).Code, "interact photo wall anchor");
+            MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, playerNpcUuid, (int)BwInt(anchor[5]), 1, 2, 4003, 1 }), (byte)1, 4003, (byte)15 }).Code, "interact photo wall anchor");
         AssertEqual(6, progress.ObjectiveState, "2002054 completed by the interaction");
         AssertEqual(true, player.BigWorldState.QuestData.ActiveQuests[2002].DynamicData!.FinishedObjectiveIds.Contains(2002054), "2002054 persisted as finished");
 

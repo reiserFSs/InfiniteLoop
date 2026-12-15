@@ -69,10 +69,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 return CodeInvalidRequest;
             }
-            if (playerId != session.player.PlayerData.Id || levelId != CurrentLevelId(session.player.BigWorldState))
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            if (playerId != session.player.PlayerData.Id || levelId != ActiveLevelId(session))
                 return CodeInvalidRequest;
+            int teamCount = isMainline
+                ? BigWorldTrialTeam.BuildEffectiveMainlineTeam(session).Count
+                : BuildNpcList(session.player).Count;
             // The launcher is one of the player's own NPC actors.
-            if (!Enumerable.Range(0, BuildNpcList(session.player).Count).Any(index => BigWorldActors.TeamNpcUuid(session, levelId, index) == launcherUuid))
+            if (!Enumerable.Range(0, teamCount).Any(index => BigWorldActors.TeamNpcUuid(session, levelId, index) == launcherUuid))
                 return CodeInvalidRequest;
 
             LevelSceneObjectTable? sceneObject = null;
@@ -99,7 +103,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction("RpcSceneObjectCollectNotify",
                         BigWorldXRpc.Args(rewards), levelId, targetUuid));
                 // CollectSceneObject objectives count the interaction itself: a reward claimed in an earlier visit still completes them.
-                BigWorldQuestRuntime.OnSceneObjectCollected(session, levelId, placeId);
+                if (!isMainline)
+                    BigWorldQuestRuntime.OnSceneObjectCollected(session, levelId, placeId);
                 if (sceneObject.IsTeleporter == 1 && ActivateTeleporter(session, levelId, placeId))
                     session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction("RpcActiveTeleporterNotify",
                         BigWorldXRpc.Args(), levelId, targetUuid));
@@ -111,7 +116,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
             void Finish()
             {
                 session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcNpcInteractFinishNotify", BigWorldXRpc.Args(), 0));
-                BigWorldQuestRuntime.OnInteract(session, targetType, placeId, optionId);
+                if (isMainline)
+                    BigWorldBtRuntime.OnInteract(session, targetType, placeId, optionId);
+                else
+                    BigWorldQuestRuntime.OnInteract(session, targetType, placeId, optionId);
             }
 
             JArray actions = option is null ? [] : CompleteActionList(option);
@@ -143,9 +151,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
             object?[] args;
             try { args = MessagePackSerializer.Deserialize<object?[]>(argsPayload, Packet.InboundOptions); }
             catch (MessagePackSerializationException) { return; }
-            BigWorldPlayerState state = session.player.BigWorldState;
-            if (args.Length < 5 || BigWorldXRpc.ToInt(args[3]) != TriggerStateEnter || levelId != CurrentLevelId(state)
-                || BigWorldXRpc.ToInt(args[1]) != BigWorldActors.TeamNpcUuid(session, levelId, state.CurNpcPos)
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            int activeCurPos = isMainline ? BigWorldBtRuntime.GetMainlineCurNpcPos(session) : session.player.BigWorldState.CurNpcPos;
+            if (args.Length < 5 || BigWorldXRpc.ToInt(args[3]) != TriggerStateEnter || levelId != ActiveLevelId(session)
+                || BigWorldXRpc.ToInt(args[1]) != BigWorldActors.TeamNpcUuid(session, levelId, activeCurPos)
                 || !BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.SceneObjectType, actorUuid, out int placeId)
                 || !SceneObjectsOf(levelId).TryGetValue(placeId, out LevelSceneObjectTable? sceneObject))
                 return;
@@ -154,10 +163,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 BigWorldActors.Collected(session, levelId, placeId);
                 session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction("RpcSceneObjectCollectNotify",
                     BigWorldXRpc.Args(new List<RewardGoods>()), levelId, actorUuid));
-                BigWorldQuestRuntime.OnSceneObjectBeCollected(session, levelId, sceneObject.CollectableType);
-                BigWorldQuestRuntime.OnSceneObjectCollected(session, levelId, placeId);
+                if (!isMainline)
+                {
+                    BigWorldQuestRuntime.OnSceneObjectBeCollected(session, levelId, sceneObject.CollectableType);
+                    BigWorldQuestRuntime.OnSceneObjectCollected(session, levelId, placeId);
+                }
             }
-            BigWorldQuestRuntime.OnPlayerEnterTrigger(session, levelId, placeId, BigWorldXRpc.ToInt(args[2]));
+            if (!isMainline)
+                BigWorldQuestRuntime.OnPlayerEnterTrigger(session, levelId, placeId, BigWorldXRpc.ToInt(args[2]));
         }
     }
 }

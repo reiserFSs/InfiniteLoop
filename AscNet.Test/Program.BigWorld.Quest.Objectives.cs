@@ -47,7 +47,7 @@ namespace AscNet.Test
                         if (p.Type == Packet.ContentType.Push && MessagePackSerializer.Deserialize<Packet.Push>(p.Content) is { Name: "XRpcCommon" or "XRpcActorAction" } push)
                         {
                             object[] envelope = MessagePackSerializer.Deserialize<object[]>(push.Content);
-                            into.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[4])));
+                            into.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[3])));
                         }
                 }
                 // Pushes that are not XRpc (NotifyDlcQuestItemUpdate) are counted separately.
@@ -62,7 +62,7 @@ namespace AscNet.Test
                     if (push.Name is "XRpcCommon" or "XRpcActorAction")
                     {
                         object[] envelope = MessagePackSerializer.Deserialize<object[]>(push.Content);
-                        rpcs.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[4])));
+                        rpcs.Add(((string)envelope[0], DecodeRpcArgs((byte[])envelope[1]), Convert.ToInt32(envelope[3])));
                         if ((string)envelope[0] == "RpcLevelActionClientExecute") executes.Add((byte[])envelope[1]);
                     }
                     else
@@ -190,7 +190,7 @@ namespace AscNet.Test
                 S.QuestData.ActiveQuests.Remove(5001);
                 Install(2013, 20130106);
                 void Deliver(params (int Item, int Count)[] items) => Request("XRpcCommon", new object[]
-                    { "RpcQuestDeliverItemsRequest", Args(20130106, items.ToDictionary(i => i.Item, i => i.Count)), 15, 1, 5001 });
+                    { "RpcQuestDeliverItemsRequest", Args(20130106, items.ToDictionary(i => i.Item, i => i.Count)), 1, 5001, 15 });
                 int Failed() => rpcs.Where(r => r.Rpc == "RpcQuestDeliverItemsFailedNotify").Select(r => Convert.ToInt32(r.Args[0])).LastOrDefault();
                 Deliver((28000035, 1));
                 AssertEqual((25100038, 3), (Failed(), Obj(2013, 201301, 20130106).ObjectiveState), "wrong item type rejected");
@@ -233,7 +233,7 @@ namespace AscNet.Test
                 Rt("OnPlayerEnterLevelComplete", harness.Session);
                 AssertEqual(1, S.DlcQuestBag[28000035], "healing does not stack");
                 rpcs.Clear();
-                Request("XRpcCommon", new object[] { "RpcQuestDeliverItemsRequest", Args(40320315, new Dictionary<int, int> { [28000035] = 1 }), 15, 1, 4032 });
+                Request("XRpcCommon", new object[] { "RpcQuestDeliverItemsRequest", Args(40320315, new Dictionary<int, int> { [28000035] = 1 }), 1, 4032, 15 });
                 AssertEqual((0, true, 0), (Count("RpcQuestDeliverItemsFailedNotify"), Obj(4032, 403203, 40320315).ObjectiveState >= 4, S.DlcQuestBag[28000035]), "Frostheart Shadow delivery consumes the granted item");
 
                 // ---- no IsEndStep row (4012, 4034-4036): a save holding every step finished ends the quest when the level loads ----
@@ -248,7 +248,7 @@ namespace AscNet.Test
                 Install(2018, 20180101);
                 actors.GetMethod("OnLevelSnapshot", any)!.Invoke(null, [harness.Session, 6002, 0, new List<(int, int)>(),
                     new List<(int, int)> { (1, 101), (2, 102), (3, 103), (8, 108), (9, 109) }]);
-                void Die(int uuid, string rpc = "XRpcNpcDie") => Request("XRpcActorAction", new object[] { rpc, rpc == "XRpcNpcDieRequest" ? Args(uuid, 0, 0) : Args(0, 0), 15, 1, 6002, rpc == "XRpcNpcDieRequest" ? 0 : uuid });
+                void Die(int uuid, string rpc = "XRpcNpcDie") => Request("XRpcActorAction", new object[] { rpc, rpc == "XRpcNpcDieRequest" ? Args(uuid, 0, 0) : Args(0, 0), 1, 6002, 15, rpc == "XRpcNpcDieRequest" ? 0 : uuid });
                 int Kills() => rpcs.Count(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101);
                 string Killed() => string.Join(",", MessagePackSerializer.Deserialize<Dictionary<string, int[]>>((byte[])rpcs.Last(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101).Args[2]!)["KilledEnemies"]);
                 rpcs.Clear();
@@ -271,12 +271,12 @@ namespace AscNet.Test
                 {
                     Install(questId, objectiveId);
                     S.LastLevelId = 4001;
-                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId, ["ObjectiveId"] = objectiveId }), 15, 1, 4001 });
+                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId, ["ObjectiveId"] = objectiveId }), 1, 4001, 15 });
                     AssertEqual(3, Obj(questId, stepId, objectiveId).ObjectiveState, $"{what} report from another level rejected");
-                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId + 1, ["ObjectiveId"] = objectiveId }), 15, 1, levelId });
+                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId + 1, ["ObjectiveId"] = objectiveId }), 1, levelId, 15 });
                     S.LastLevelId = levelId;
                     AssertEqual(3, Obj(questId, stepId, objectiveId).ObjectiveState, $"{what} report with a foreign quest id rejected");
-                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId, ["ObjectiveId"] = objectiveId }), 15, 1, levelId });
+                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId, ["ObjectiveId"] = objectiveId }), 1, levelId, 15 });
                     AssertEqual(true, Obj(questId, stepId, objectiveId).ObjectiveState >= 4, $"{what} report in the objective's level completes it");
                 }
 
@@ -294,11 +294,11 @@ namespace AscNet.Test
                         object?[] move = MessagePackSerializer.Deserialize<object?[]>((byte[])components.Cast<object?[]>().Single(c => (string)c[1]! == "XNpcMoveComponent")[0]!);
                         object?[] position = (object?[])move[0]!;
                         members.Add(((int)BwInt(rep[1]), (int)BwInt(rep[2]), components.Cast<object?[]>().Select(c => (string)c[1]!).ToArray(), Convert.ToDouble(position[0]), Convert.ToDouble(position[2]),
-                            (bool)replicate[3]!, BwInt(replicate[2]), BwInt(rep[4])));
+                            (bool)replicate[4]!, BwInt(replicate[2]), BwInt(rep[4])));
                     }
                     return members;
                 }
-                void Kill(int uuid) => Request("XRpcActorAction", new object[] { "XRpcNpcDie", Args(0, 0), 15, 1, 4033, uuid });
+                void Kill(int uuid) => Request("XRpcActorAction", new object[] { "XRpcNpcDie", Args(0, 0), 1, 4033, 15, uuid });
                 List<(int Template, int Base)> waves = [];
                 foreach (int objectiveId in new[] { 40330201, 40330301 })
                 {
@@ -331,7 +331,7 @@ namespace AscNet.Test
                         layout.Contains("XNpcInputControlComponent"), layout.Contains("XNpcSearchTargetComponent")), $"{objectiveId} members carry the fight layout of a non-player NPC");
                     waves.Add((spawned[0].Template, baseId));
 
-                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = 4033, ["ObjectiveId"] = objectiveId }), 15, 1, 4033 });
+                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = 4033, ["ObjectiveId"] = objectiveId }), 1, 4033, 15 });
                     AssertEqual(3, open.ObjectiveState, $"{objectiveId}: the client cannot complete a server-counted group");
                     List<int> uuids = rpcs.Where(r => r.Rpc == "RpcActorChangeController").Select(r => Convert.ToInt32(r.Args[1])).ToList();
                     Kill(uuids[0]);
@@ -409,7 +409,7 @@ namespace AscNet.Test
                         writer.Write("EndIndex"); writer.Write(to);
                         writer.Write("Context"); writer.WriteRaw(context);
                         writer.Flush();
-                        Request("XRpcCommon", new object[] { "RpcLevelActionClientExecuteFinish", buffer.WrittenMemory.ToArray(), 15, 1, levelId });
+                        Request("XRpcCommon", new object[] { "RpcLevelActionClientExecuteFinish", buffer.WrittenMemory.ToArray(), 1, levelId, 15 });
                     }
                     executes.Clear();
                     AssertEqual(3, Obj(questId, stepId, objectiveId).ObjectiveState, $"{objectiveId} opens: InProgress after the client run finished");
@@ -423,7 +423,7 @@ namespace AscNet.Test
                         object?[] target = (object?[])guide[0]!;
                         AssertEqual((targetX, targetZ, true, reachRange), (Convert.ToSingle(target[0]), Convert.ToSingle(target[2]), (bool)guide[1]!, Convert.ToSingle(guide[4])), $"{objectiveId} {tag}: NPC {npcPlace} replicates its guide move");
                     }
-                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId, ["ObjectiveId"] = objectiveId }), 15, 1, levelId });
+                    Request("XRpcCommon", new object[] { "RpcQuestObjectiveCompleteRequest", MessagePackSerializer.Serialize(new Dictionary<string, int> { ["QuestId"] = questId, ["ObjectiveId"] = objectiveId }), 1, levelId, 15 });
                     AssertEqual(true, Obj(questId, stepId, objectiveId).ObjectiveState >= 4, $"{objectiveId} client reach report completes it");
                 }
             }

@@ -1,0 +1,6 @@
+RankId	RankScore	ProtectNum	BaseWinScore	BaseLoseScore	ReduceScoreRatio	NodeGroup[1]	Icon	DropGroupIds[1]	DropGroupIds[2]	DropGroupIds[3]	DropGroupIds[4]	DropGroupIds[5]	DropGroupIds[6]	DropGroupIds[7]	DropGroupIds[8]	ShowGroupIds[1]
+1	0	0	100	25	20	1001	Assets/Product/Texture/Atlas/UiDlcRelink/V70/RankPopup/UiDlcRelinkRankPopupRank01.png	2011	2030	2031	2012	2032	2033	2034	2037	8
+2	300	3	120	30	20	1002	Assets/Product/Texture/Atlas/UiDlcRelink/V70/RankPopup/UiDlcRelinkRankPopupRank02.png	2011	2030	2031	2012	2032	2033	2034	2037	8
+3	750	2	150	75	20	1003	Assets/Product/Texture/Atlas/UiDlcRelink/V70/RankPopup/UiDlcRelinkRankPopupRank03.png	2011	2030	2031	2012	2032	2033	2034	2037	8
+4	1500	2	145	130	20	1004	Assets/Product/Texture/Atlas/UiDlcRelink/V70/RankPopup/UiDlcRelinkRankPopupRank04.png	2011	2030	2031	2012	2032	2033	2034	2037	8
+5	2400	1	220	200	20	1005	Assets/Product/Texture/Atlas/UiDlcRelink/V70/RankPopup/UiDlcRelinkRankPopupRank05.png	2011	2030	2031	2012	2032	2033	2034	2037	8

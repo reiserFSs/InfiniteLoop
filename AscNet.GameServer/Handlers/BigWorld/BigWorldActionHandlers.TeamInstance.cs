@@ -54,6 +54,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static void EnterLevel(ActionEnv e, int levelId)
         {
             Session session = e.Session;
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            {
+                int fromMainline = BigWorldModule.ActiveLevelId(session);
+                if (levelId == fromMainline)
+                    return;
+                Theatre5DlcVector3? mPos = Vec(e.Params["Position"]), mRot = Vec(e.Params["Rotation"]);
+                BigWorldMainlineModule.TransferMainlineLevel(session, levelId);
+                BigWorldLevelSwitch.Send(session, fromMainline, levelId, mPos, mRot);
+                return;
+            }
             // Already there (list replayed after a relog): nothing to transfer.
             if (levelId == BigWorldModule.CurrentLevelId(session.player.BigWorldState))
                 return;
@@ -257,6 +267,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static readonly Lazy<Dictionary<int, TrialPlayerNpcTable>> Npcs = new(() => TableReaderV2.Parse<TrialPlayerNpcTable>().ToDictionary(r => r.Id));
         private static readonly Lazy<Dictionary<int, TrialPlayerSelfNpcTable>> SelfNpcs = new(() => TableReaderV2.Parse<TrialPlayerSelfNpcTable>().ToDictionary(r => r.Id));
 
+        // Effective team for UniverseType = 2 (Mainline): base combat commandant + session-scoped BT trial team.
+        internal static List<Theatre5WorldNpcData> BuildEffectiveMainlineTeam(Session session)
+        {
+            Player player = session.player;
+            List<Theatre5WorldNpcData> baseTeam = BigWorldCharacterModule.BuildMainlineNpcList(player);
+            List<int> trialIds = BigWorldBtRuntime.GetMainlineTrialNpcIds(session);
+            if (trialIds.Count == 0)
+                return baseTeam;
+            int mode = BigWorldBtRuntime.GetMainlineTrialAddMode(session);
+            List<Theatre5WorldNpcData> team = mode == Cover ? [] : [.. baseTeam];
+            foreach (int trialId in trialIds)
+                team.Add(Build(player, trialId, team.Count));
+            return team;
+        }
+
         // Real team with the trial members merged in (Cover replaces the real team, Append follows it).
         internal static List<Theatre5WorldNpcData> Apply(Player player, List<Theatre5WorldNpcData> real)
         {
@@ -310,6 +335,22 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static void Add(Session session, int levelId, List<int> ids, int mode, int curNpcPos, int? questId)
         {
             Player player = session.player;
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            {
+                List<Theatre5WorldNpcData> baseTeam = BigWorldCharacterModule.BuildMainlineNpcList(player);
+                List<int> prevIds = BigWorldBtRuntime.GetMainlineTrialNpcIds(session);
+                int prevMode = BigWorldBtRuntime.GetMainlineTrialAddMode(session);
+                int beforeCount = prevIds.Count == 0 ? baseTeam.Count : (prevMode == Cover ? prevIds.Count : baseTeam.Count + prevIds.Count);
+                List<int> nextIds = mode == Cover ? [.. ids] : [.. prevIds, .. ids];
+                int nextMode = mode == Cover ? Cover : (prevMode == Cover ? Cover : Append);
+                List<Theatre5WorldNpcData> mainlineTeam = nextMode == Cover ? [] : [.. baseTeam];
+                foreach (int trialId in nextIds)
+                    mainlineTeam.Add(Build(player, trialId, mainlineTeam.Count));
+                int clampedCur = Math.Clamp(curNpcPos, 0, mainlineTeam.Count - 1);
+                BigWorldBtRuntime.SetMainlineTrialTeam(session, nextIds, nextMode, clampedCur);
+                Send(session, levelId, "RpcAddTrialNpcToTeam", mode, mainlineTeam, mode == Cover ? 0 : beforeCount, clampedCur, isMainline: true);
+                return;
+            }
             BigWorldPlayerState state = player.BigWorldState;
             int before = BigWorldModule.BuildNpcList(player).Count;
             if (state.TrialNpcIds.Count == 0)
@@ -335,18 +376,28 @@ namespace AscNet.GameServer.Handlers.BigWorld
             }
             player.Save();
             // The client replaces its whole team on Cover, otherwise only the appended members are new to it.
-            Send(session, levelId, "RpcAddTrialNpcToTeam", mode, team, mode == Cover ? 0 : before);
+            Send(session, levelId, "RpcAddTrialNpcToTeam", mode, team, mode == Cover ? 0 : before, state.CurNpcPos, isMainline: false);
         }
 
         internal static void Remove(Session session, int levelId)
         {
             Player player = session.player;
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            {
+                if (BigWorldBtRuntime.GetMainlineTrialNpcIds(session).Count == 0)
+                    return;
+                bool wasCovered = BigWorldBtRuntime.GetMainlineTrialAddMode(session) == Cover;
+                BigWorldBtRuntime.ClearMainlineTrialTeam(session);
+                List<Theatre5WorldNpcData> mainlineTeam = BigWorldCharacterModule.BuildMainlineNpcList(player);
+                Send(session, levelId, "RpcRemoveTrialNpcFromTeam", null, mainlineTeam, wasCovered ? 0 : mainlineTeam.Count, 0, isMainline: true);
+                return;
+            }
             if (player.BigWorldState.TrialNpcIds.Count == 0)
                 return; // no trial team (list replayed after it was removed)
             bool covered = Discard(player);
             List<Theatre5WorldNpcData> team = BigWorldModule.BuildNpcList(player);
             // A covered real team was removed from the client and comes back as new actors.
-            Send(session, levelId, "RpcRemoveTrialNpcFromTeam", null, team, covered ? 0 : team.Count);
+            Send(session, levelId, "RpcRemoveTrialNpcFromTeam", null, team, covered ? 0 : team.Count, player.BigWorldState.CurNpcPos, isMainline: false);
         }
 
         // Drops the trial team and brings the real team's CurNpcPos back; true when the trial team had covered the real one.
@@ -378,10 +429,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // non-backstage player NPC the PlayerNpc on arrival. A non-backstage controlled replicate therefore skipped the
         // switch: followers (4033 cannon: XNpcNodeLockFollowModeImpl) kept the destroyed old NPC (NRE every tick) and
         // gameplay listeners (XGameplayHeavyArtilleryFire.OnPlayerNpcChanged: aim input map) never ran.
-        private static void Send(Session session, int levelId, string rpc, int? mode, List<Theatre5WorldNpcData> team, int firstNew)
+        private static void Send(Session session, int levelId, string rpc, int? mode, List<Theatre5WorldNpcData> team, int firstNew, int cur, bool isMainline)
         {
             Player player = session.player;
-            int cur = player.BigWorldState.CurNpcPos;
+            (BigWorldVector3, double?)? pose = isMainline ? BigWorldModule.LevelPose(levelId) : null;
             // The client's uuid per team index: kept members keep theirs, the new replicates take the next server uuids.
             List<int> uuids = [.. Enumerable.Range(0, firstNew).Select(i => BigWorldActors.TeamNpcUuid(session, levelId, i))];
             List<byte[]> replicates = [];
@@ -390,7 +441,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 if (BigWorldActors.AllocateServerUuid(session, levelId) is not { } id)
                     break; // level not replicated yet: the enter snapshot carries the team
                 uuids.Add(id.Uuid);
-                replicates.Add(BuildReplicate(player, team[i], levelId, id));
+                replicates.Add(BuildReplicate(player, team[i], levelId, id, pose));
             }
             // The controlled member's pose reports are matched by these uuids (BigWorldModule.PersistNpcPosition).
             if (uuids.Count == team.Count)
@@ -406,18 +457,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
         }
 
         // One server-controlled backstage XNpc replicate of a team member new to the client.
-        internal static byte[] BuildReplicate(Player player, Theatre5WorldNpcData npc, int levelId, (int Uuid, int Sequence) id) =>
+        internal static byte[] BuildReplicate(Player player, Theatre5WorldNpcData npc, int levelId, (int Uuid, int Sequence) id, (BigWorldVector3, double?)? pose = null) =>
             BigWorldModule.Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(10);
                 w.Write("XNpc");
                 w.Write(BigWorldModule.BuildRepNpc(npc, isBackstage: true));
                 w.Write(BigWorldXRpc.ServerControllerId);
-                w.Write(false);
                 BigWorldXRpc.WriteInt(ref w, levelId);
+                w.Write(false);
                 BigWorldXRpc.WriteInt(ref w, id.Uuid);
                 w.Write(0);
-                w.Write(BigWorldModule.BuildNpcComponents(player, npc, id.Uuid, isBackstage: true));
+                w.Write(BigWorldModule.BuildNpcComponents(player, npc, id.Uuid, isBackstage: true, pose: pose));
                 BigWorldXRpc.WriteInt(ref w, id.Sequence);
                 w.Write(0);
             });
@@ -457,11 +508,15 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static void Send(Session session, int fromLevel, int toLevel, Theatre5DlcVector3? pos, Theatre5DlcVector3? rot)
         {
             Player player = session.player;
-            List<Theatre5WorldNpcData> team = BigWorldModule.BuildNpcList(player);
-            (BigWorldVector3, double?)? pose = pos is null ? null : (new BigWorldVector3 { X = pos.X, Y = pos.Y, Z = pos.Z }, (double?)rot?.Y);
-            byte[] levelData = BigWorldModule.BuildRepLevel(session, toLevel, team, pose);
+            bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            List<Theatre5WorldNpcData> team = isMainline ? BigWorldCharacterModule.BuildMainlineNpcList(player) : BigWorldModule.BuildNpcList(player);
+            (BigWorldVector3, double?)? pose = pos is not null
+                ? (new BigWorldVector3 { X = pos.X, Y = pos.Y, Z = pos.Z }, (double?)rot?.Y)
+                : (isMainline ? BigWorldModule.LevelPose(toLevel) : null);
+            byte[] levelData = BigWorldModule.BuildRepLevel(session, toLevel, team, pose, curNpcPos: isMainline ? 0 : null);
             // The client's system-function counters outlive the switch: hand back what the left level's quests applied first.
-            BigWorldQuestRuntime.OnLevelSwitching(session, fromLevel);
+            if (!isMainline)
+                BigWorldQuestRuntime.OnLevelSwitching(session, fromLevel);
             byte[] args = BigWorldModule.Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(6);

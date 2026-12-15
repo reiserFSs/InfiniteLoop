@@ -163,6 +163,8 @@ internal static partial class DrawManager
         {
             int[] pool = RarePool(draw);
             int target = draw.ResourceIds.GetValueOrDefault(1);
+            if (target == 0 && RequiresSelectedActivityTarget(draw))
+                target = GetActiveActivityTargetId(player, draw.GroupId);
             bool featured = DrawServerCatalog.Any(x => x.Id == draw.Id && x.TargetId == target);
             double targetProbability = BannerTargetProbabilities.GetValueOrDefault(draw.Id,
                 (featured ? rule.FeaturedTargetPercent : rule.TargetPercent) / 100d);
@@ -216,6 +218,18 @@ internal static partial class DrawManager
                 && (category.Contains('】') || category.Contains(']') || quality < 5 || Rule(draw).TargetPercent == 0 || PreviewIds(draw).Contains(x.Id)))
                 .Where(x => !category.Contains('】') && !category.Contains(']') || category.EndsWith(x.Name, StringComparison.Ordinal))
                 .Select(x => x.Id).ToArray();
+            if (pool.Length == 0 && quality == 5 && (category.Contains('】') || category.Contains(']')))
+            {
+                // EN 7.0 DrawProbShow Draw 385 mislabels its 5★ rate-up weapon with the 6★ name;
+                // fall back to the authoritative 5★ weapon in DrawPreview.UpGoodsId.
+                DrawPreviewTable? preview = DrawPreviews.FirstOrDefault(x => x.Id == draw.Id);
+                if (preview is not null)
+                {
+                    pool = preview.UpGoodsId
+                        .Where(id => Equips.Any(x => x.Id == id && x.Type > 0 && x.Quality == quality && Character.IsOwnableEquipTemplate(x)))
+                        .ToArray();
+                }
+            }
             if (pool.Length > 0) return Create(RewardType.Equip, pool[random.Next(pool.Length)], 1, 1);
         }
         if (RewardKind(draw) == 3 && category.Contains("A-Rank"))

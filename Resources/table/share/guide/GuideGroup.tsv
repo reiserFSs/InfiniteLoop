@@ -12,17 +12,17 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 50203	50203	0	Complete 1-4 Guide: Lucia Upgrade (Originally Lucia Skill Upgrade)	1	70102	863074			50203	UiBattleRoleRoom		0	50201
 50301	50301	0	Complete 1-4 Guide: Lucia Upgrade (Originally Lucia Skill Upgrade)	1	70103				50301	UiMain		0	50301
 50610	50610	0	Complete 1-4 Guide: Thunderbolt Manual	1	84100111	863057			50610	UiMain		0	50610
-50611	50611	0	Complete 1-4 Guide: Thunderbolt Manual	1	70103	863057			50611	UiMain	GridBtnActivity13	0	50611
+50611	50611	0	Complete 1-4 Guide: Firestorm Manual	1	70103	863057			50611	UiMain	GridBtnActivity13	0	50611
 50612	50612	0	Complete 1-6 Guide: Memory Equipment (Originally 1-8 Guide: Promotion)	1	863065	863066			50612	UiMain		0	50612
-50613	50613	0	Complete 1-8 Guide: Member Info (Originally 2-1 Return to Main Story Guide)	1	84100112	863060			50613	UiMain	GridBtnActivity13	0	50613
-50614	50614	0	Complete 1-8 Guide: Check Research	1	84100112	863067			50614	UiWheelchairManualMain		0	50614
-50615	50615	0	完成1-12 引导疾雷手册 关注21号	1	84100112	863096			50615	UiWheelchairManualMain		0	50615
-50616	50616	0	Lv11 从任务界面 领取21号	1	770417	863106			50616	UiFubenMainLineChapter|UiMain		0	50616
-50617	50617	0	Lv11 疾雷手册 21号进教学	1	863090	863093			50617	UiWheelchairManualMain		0	50617
-50618	50618	0	Lv11 疾雷手册 关注后续	1	863091				50618	UiWheelchairManualMain		0	50618
-50619	50619	0	Lv11 疾雷手册 关注剩余任务	1	770424	863092			50619	UiMain	GridBtnActivity13	0	50619
+50613	50613	0	Complete 1-12 Guide: Firestorm Manual Claim Lucia: Pyroath	1	84100112	863060			50613	UiMain	GridBtnActivity13	0	50613
+50614	50614	0	Complete 1-12 Guide: Firestorm Manual Lucia: Pyroath Tutorial	1	84100112	863280	863284	363	50614	UiWheelchairManualMain		0	50614
+50615	50615	0	Complete 1-12 Guide: Firestorm Manual Check Vera: Geiravor	1	84100112	863281	863285		50615	UiWheelchairManualMain		0	50615
+50616	50616	0	Lv.11 Guide: Claim Vera: Geiravor from the mission screen	1	770417	863106			50616	UiFubenMainLineChapter|UiMain		0	50616
+50617	50617	0	Lv.11 Firestorm Manual Guide: Start the Vera: Geiravor tutorial	1	863090	863282			50617	UiWheelchairManualMain		0	50617
+50618	50618	0	Lv.11 Firestorm Manual Guide: Check upcoming missions	1	863091				50618	UiWheelchairManualMain		0	50618
+50619	50619	0	Lv.22 Firestorm Manual Guide: Check remaining missions	1	770424	863092			50619	UiMain	GridBtnActivity13	0	50619
 50401	50401	0	Lv11 引导新手目标	1	770417				50401	UiTask		0	50401
-50501	51602	0	Lv24 引导意识装备	1	863061	863071	349		50501	UiMain		0	50501
+50501	51602	0	Lv24 引导意识装备	1	863061	863071	363		50501	UiMain		0	50501
 50701	50701	0	Complete 1-8 Unlock Research to get R&D Tickets	1	770402				50701	UiMain		1300	50701
 50800	50800	0	Complete 1-8 Draw Nanami	1	770402				50800	UiMain|UiDrawOptional		0	50800
 50801	50801	1	Complete 1-8 Guide: Weapon Research	1	770402				50801	UiNewDrawMain		0	50801
@@ -37,7 +37,7 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 50604	50604	0	Complete 2-4 Guide: License Stage Interface	1	863063	863064			50604	UiMain		0	50604
 50931	50931	0	Lv16 引导日常副本（原为单个日常副本）	1	84100112	770422			50931	UiMain		0	50931
 50932	50932	0	Complete 1-12 Guide: Memory Purchase	1	863070	863060	770422		50932	UiActivityBriefShop	BtnTong1422	0	50932
-53401	53401	0	Lv16 引导装备目标推荐	1	84100112	349	770422		53401	UiMain		0	53401
+53401	53401	0	Lv16 引导装备目标推荐	1	84100112	363	770422		53401	UiMain		0	53401
 53402	53402	0	Complete 1-12 Guide: Using Equipment Goal	1	84100112	770422			53402	UiTeamRecommendRoleTargetDetail		705032	53402
 53403	53403	1	引导根据玩法一键养成	1	862848	84100112			53403	UiCharacterSystemV2P6	BtnRecommend	0	53403
 53404	53404	0	引导角色一键养成	1	84100112				53404	UiCharacterSystemV2P6	BtnOneClick	0	53404
@@ -79,17 +79,17 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 60611	60611	0	Lv30 Guide Character Tower Entrance	1	862112	10436000			60611	UiMain		0	60611
 60612	60612	0	Lv30 Guide Character Tower Character Challenge	1	862112	10436000			60612	UiCharacterTowerBattle		0	60612
 60613	60613	0	Lv31 引导玩家编队	1	863107				60613	UiMain		0	60613
-52901	52901	0	Lv.40 or 5-7 Phantom Pain Cage Guide	1	862418	862846			52901	UiMain		0	52901
-52902	52700	0	Lv.40 or 5-7 Guide Phantom Pain Cage Outlier Point	1	862418	862846			52902	UiFubenBossSingleTrial		0	52902
-52701	52701	0	Lv.40 or 4-2 Learn about Dormitory and open illustrated guide	1	862418	862838			52701	UiMain		0	52701
-52707	52707	0	Lv.40 or 4-2 Guide Dormitory Commission	1	862418	862838			52707	UiDormMain		0	52707
-52708	52708	0	Lv.40 or 4-2 Guide Dormitory Commission Reward Claim	1	862418	862838			52708	UiDormTerminalCompleteDetail		0	52708
-52731	52731	0	Lv.40 or 4-5 Guild System Guide	1	862418	862840			52731	UiMain		0	52731
-52931	52931	1	Guide to Medals	1	862418	200000			52931	UiMain		0	52931
-52961	52961	0	Lv.52 Guide: Uniframe	1	862418	852961			52961	UiMain		0	52961
-52962	52962	0	Lv.52 Guide: SP Character Tutorial Stage	1	862418	852961			52962	UiMain		0	52961
-52991	52991	1	(Deprecated) Complete AE-5 Guide: Resource Shop	1	862418	852991			52991	UiMain|UiFubenDaily		0	52991
-52201	52201	1	(Abandoned) Join Co-op Boss	1	862418	200000			52201	UiMain		0	52201
+52901	52901	0	Lv.40 or 5-7 Phantom Pain Cage Guide	1	862846				52901	UiMain		0	52901
+52902	52700	0	Lv.40 or 5-7 Guide Phantom Pain Cage Outlier Point	1	862846				52902	UiFubenBossSingleTrial		0	52902
+52701	52701	0	Lv.40 or 4-2 Learn about Dormitory and open illustrated guide	1	862838				52701	UiMain		0	52701
+52707	52707	0	Lv.40 or 4-2 Guide Dormitory Commission	1	862838				52707	UiDormMain		0	52707
+52708	52708	0	Lv.40 or 4-2 Guide Dormitory Commission Reward Claim	1	862838				52708	UiDormTerminalCompleteDetail		0	52708
+52731	52731	0	Lv.40 or 4-5 Guild System Guide	1	862840				52731	UiMain		0	52731
+52931	52931	1	Guide to Medals	1	200000				52931	UiMain		0	52931
+52961	52961	0	Lv.52 Guide: Uniframe	1	852961				52961	UiMain		0	52961
+52962	52962	0	Lv.52 Guide: SP Character Tutorial Stage	1	852961				52962	UiMain		0	52961
+52991	52991	1	(Deprecated) Complete AE-5 Guide: Resource Shop	1	852991				52991	UiMain|UiFubenDaily		0	52991
+52201	52201	1	(Abandoned) Join Co-op Boss	1	200000				52201	UiMain		0	52201
 53101	53101	0	Lv.60 Guide: Stronghold	1	862419	771500			53101	UiMain		0	53101
 61545	53100	0	Lv.60 Guide New Mine 1	1	862419	772280			61545	UiMain|UiStrongholdMain		0	61545
 61546	61546	0	Lv.60 Guide New Mine 2	1	862419	772280			61546	UiStrongholdFightMain		0	61546
@@ -100,8 +100,8 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 54032	54032	0	Lv.61 Guide: Pet Celica Tutorial	1	862419	8006			54032	UiMain		0	54032
 60721	53000	0	Lv.65 Guide Character Ultima Awaken	1	860721	842074			60721	UiMain		0	60721
 53001	53001	0	Lv.65 Guide: Golden Vortex	1	862419	774300			53001	UiMain		0	53001
-53300	53300	0	Lv.70 Guide: Mindscape Pact	1	862418	774900	862741		53300	UiMain|UiAssignAwarenessSelect		0	53300
-53301	53301	0	Lv.70 Guide: Border Pact Stationing	1	862418	774900	8470100		53301	UiPanelAssignMain		0	53301
+53300	53300	0	Lv.70 Guide: Mindscape Pact	1	774900	862741			53300	UiMain|UiAssignAwarenessSelect		0	53300
+53301	53301	0	Lv.70 Guide: Border Pact Stationing	1	774900	8470100			53301	UiPanelAssignMain		0	53301
 60722	60722	0	Lv.80 Guide Character Infinitas Awaken	1	860722				60722	UiMain|UiExhibitionInfo		0	60722
 60711	60711	0	Lv.90 Guide Sequence Pact Main Interface	1	862421	841207			60711	UiMain		0	60711
 60712	60712	0	Lv.90 Guide Sequence Pact Room Interface	1	862421	841207			60712	UiAwarenessDeploy		0	60712
@@ -162,11 +162,11 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 57042	57042	1	Boundary Modification Interaction Phase 2 Guide	1	862112	84600391			57042	UiReform		0	57042
 58011	58011	0	Guide - Roguelike Main Interface	1	862112	1002036			58011	UiTheatreMain		0	58011
 58012	58012	1	(Scrapped) Guide - Roguelike Character Recruitment	1	862112	1002036			58012	UiTheatreRecruit		0	58012
-58013	58013	0	Guide - Roguelike Mission Selection	1	862418	1002036			58013	UiTheatrePlayMain		0	58013
-58014	58014	0	Guide - Roguelike Team Level Upgrade	1	862418	1002036			58014	UiTheatreTeamUp		0	58014
-58015	58015	0	Guide - Roguelike Faction Selection	1	862418	1002036			58015	UiTheatreChooseBuff		0	58015
-58016	58016	0	Guide - Roguelike Affection System	1	862418	1002036			58016	UiTheatreFavorability		0	58016
-58017	58017	0	Guide - Roguelike Curtain Stage	1	862418	1002036			58017	UiTheatreDecoration		0	58017
+58013	58013	0	Guide - Roguelike Mission Selection	1	1002036				58013	UiTheatrePlayMain		0	58013
+58014	58014	0	Guide - Roguelike Team Level Upgrade	1	1002036				58014	UiTheatreTeamUp		0	58014
+58015	58015	0	Guide - Roguelike Faction Selection	1	1002036				58015	UiTheatreChooseBuff		0	58015
+58016	58016	0	Guide - Roguelike Affection System	1	1002036				58016	UiTheatreFavorability		0	58016
+58017	58017	0	Guide - Roguelike Curtain Stage	1	1002036				58017	UiTheatreDecoration		0	58017
 58021	58021	1	Guide - Corrupted Battlefront Main Interface	1	862112	774800			58021	UiFubenMaverickMain		0	58021
 58031	58031	1	Guide - Doomsday Survival Main Interface	1	862112	30406			58031	UiDoomsdayChapter		0	58031
 58032	58032	1	Guide - Doomsday Survival Exercise Description	1	862112	30406			58032	UiDoomsdayFubenMain		0	58032
@@ -199,14 +199,14 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 60203	60203	1	Cultural Festival 2.0 Giveaway Guide	1	862112	84601216			60203	UiMoeWarMain		0	60203
 60204	60204	1	Cultural Festival 2.0 Parkour Guide	1	862112	84601200			60204	UiMoeWarParkourMain		0	60204
 60211	60211	1	Auto Chess 3.0 Main Interface Guide	1	862112	775100			60211	UiExpeditionMain		0	60211
-60221	60221	0	Guild Dormitory Hall Guide	1	862418	862840			60221	UiGuildDormMain		0	60221
+60221	60221	0	Guild Dormitory Hall Guide	1	862840				60221	UiGuildDormMain		0	60221
 60231	60231	1	Ultimate Brawl 2.0 Mode Guide	1	862112	84601800			60231	UiSuperSmashBrosMain		0	60231
 60232	60232	1	Ultimate Brawl 2.0 Scenario Guide	1	862112	84601800			60232	UiSuperSmashBrosSelectStage		0	60232
 60233	60233	1	Ultimate Brawl 2.0 Edit Team Guide	1	862112	84601800			60233	UiSuperSmashBrosPick		0	60233
 60234	60234	1	Ultimate Brawl 2.0 Member Preparation Guide	1	862112	84601800			60234	UiSuperSmashBrosCharacter		0	60234
-60301	60301	1	Guide - Guild Simulated Siege	1	862418	772310	1002234		60301	UiGuildBossStage		0	60301
-60302	60302	1	Guide - Guild Simulated Siege Difficulty Selection	1	862418	772310	1002234		60302	UiGuildBossDiff		0	60302
-60303	60303	1	Guide - Guild Simulated Siege School Selection	1	862418	772310	1002234		60303	UiGuildBossSelectStyle		0	60303
+60301	60301	1	Guide - Guild Simulated Siege	1	772310	1002234			60301	UiGuildBossStage		0	60301
+60302	60302	1	Guide - Guild Simulated Siege Difficulty Selection	1	772310	1002234			60302	UiGuildBossDiff		0	60302
+60303	60303	1	Guide - Guild Simulated Siege School Selection	1	772310	1002234			60303	UiGuildBossSelectStyle		0	60303
 60311	60311	1	Guide - Management Sim 2.0 Main Interface	1	862112	30406			60311	UiDoomsdayChapter		0	60311
 60312	60312	1	Guide - Management Sim 2.0 Stage	1	862112	30406			60312	UiDoomsdayFubenMain		0	60311
 60313	60313	1	Guide - Management Sim 2.0 Exploration	1	862112	30406			60313	UiDoomsdayExplore		0	60311
@@ -243,7 +243,7 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 60623	60623	1	Guide Deep Blue Warzone 2.0 Perception Amplification	1	862112	84601800	890010		60623	UiRiftFightLayerSelect		0	60623
 60624	60624	1	Guide Deep Blue Warzone 2.0 Serendipitous Snapshot	1	862112	84601800	890011		60624	UiRiftFightLayerSelect		0	60624
 60625	60625	1	Guide Deep Blue Warzone 2.0 Add-on Codex	1	862112	84601800	890012		60625	UiRiftFightLayerSelect		0	60625
-60700	60700	0	Guiade 3rd Anniversary Main Interface Adjustment	1	862112	860700	860701		60700	UiMain		0	60700
+60700	60700	1	Guiade 3rd Anniversary Main Interface Adjustment	1	862112	860700	860701		60700	UiMain		0	60700
 60701	60701	1	Guide Palette Clash Main Interface	1	862112	774800	771000		60701	UiColorTableMain		0	60701
 60702	60702	1	Guide Palette Clash Stage 1	1	862112	774800	771000	1009003	60702	UiColorTableStageMain		0	60702
 60703	60703	1	Guide Palette Clash Stage 2 Content	1	862112	774800	771000	1009004	60703	UiColorTableStageMain		0	60703
@@ -699,8 +699,8 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 64205	64205	1	v4.0 引导丽芙2048 3.0 第10关	1	862112	774800	863109		64205	UiGame2048Game		0	64205
 64206	64206	1	v4.0 引导丽芙2048 3.0 第11关	1	862112	774800	863100		64206	UiGame2048Game		0	64206
 64207	64207	1	v4.0 引导丽芙2048 3.0 第15关	1	862112	774800	863110		64207	UiGame2048Game		0	64207
-64211	64211	0	v4.0 引导跑马-赛程内	1	862112	774800	863112	863113	64211	UiRaceMain		0	64211
-64212	64212	0	v4.0 引导跑马-赛程结束	1	862112	774800	863115	863114	64212	UiRaceMain		0	64212
+64211	64211	1	v4.0 引导跑马-赛程内	1	862112	774800	863112	863113	64211	UiRaceMain		0	64211
+64212	64212	1	v4.0 引导跑马-赛程结束	1	862112	774800	863115	863114	64212	UiRaceMain		0	64212
 64301	64301	1	v4.1 引导吃豆人2.0	1	862112	774800			64301	UiPacMan2Main		0	64301
 64311	64311	0	v4.1 引导全服决战4期首次进入	1	862112	84601200			64311	UiAreaWarMain		0	64311
 64312	64312	0	v4.1 引导全服决战4期战斗关卡详情	1	862112	84601200			64312	UiAreaWarStageDetail	PanelDispatch	0	64312
@@ -717,13 +717,13 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 64331	64331	1	v4.1 疾速追缉	1	862112	774800			64331	UiBountyChallengeMain		0	64331
 64341	64341	0	v4.1 空花调频	1	862112	774800			64341	UiRadioSignMain		0	64341
 64400	64400	0	v4.2 引导主干进入空花	1	862112	774800	863127		64400	UiMain		0	64400
-64411	64411	0	v4.2 引导relink主界面	1	862112	774800			64411	UiDlcRelinkMain		0	64411
-64412	64412	0	v4.2 引导relink试玩关	1	862112	774800	863140		64412	UiDlcRelinkRoom		0	64412
-64413	64413	0	v4.2 引导relink房间界面	1	862112	774800	863139	863140	64413	UiDlcRelinkRoom	GridAdd	0	64413
-64414	64414	0	v4.2 引导relink角色选择	1	862112	774800			64414	UiDlcRelinkCharacter		0	64414
-64415	64415	0	v4.2 引导relink装备选择	1	862112	774800			64415	UiDlcRelinkEquipBag		0	64415
-64416	64416	0	v4.2 引导relink创建房间	1	862112	774800	863140		64416	UiDlcRelinkRoom	BtnOpen	0	64416
-64417	64417	0	v4.2 引导relink装备选择左右槽	1	862112	774800	863138		64417	UiDlcRelinkEquipBag		0	64417
+64411	64411	1	v4.2 引导relink主界面	1	862112	774800			64411	UiDlcRelinkMain		0	64411
+64412	64412	1	v4.2 引导relink试玩关	1	862112	774800	863140		64412	UiDlcRelinkRoom		0	64412
+64413	64413	1	v4.2 引导relink房间界面	1	862112	774800	863139	863140	64413	UiDlcRelinkRoom	GridAdd	0	64413
+64414	64414	1	v4.2 引导relink角色选择	1	862112	774800			64414	UiDlcRelinkCharacter		0	64414
+64415	64415	1	v4.2 引导relink装备选择	1	862112	774800			64415	UiDlcRelinkEquipBag		0	64415
+64416	64416	1	v4.2 引导relink创建房间	1	862112	774800	863140		64416	UiDlcRelinkRoom	BtnOpen	0	64416
+64417	64417	1	v4.2 引导relink装备选择左右槽	1	862112	774800	863138		64417	UiDlcRelinkEquipBag		0	64417
 64421	64421	0	v4.2 引导罗塞塔主线简介	1	862112				64421	UiMainLineLuosaitaMain	Pos10101	0	64421
 64422	64422	0	v4.2 引导罗塞塔主线介绍机制	1	862112	863142			64422	UiMainLineLuosaitaMain		0	64422
 64423	64423	0	v4.2 引导罗塞塔主线操作	1	862112	863142			64423	UiMainLineLuosaitaMain		0	64423
@@ -814,13 +814,13 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 64812	64812	0	v4.6 评分3.0角色界面	1	862112	774800			64812	UiBattleRoomRoleDetail	PanelBossInshotCharacterDetail(Clone)	0	64812
 64813	64813	0	v4.6 评分3.0爬塔	1	862112	774800	862893	863175	64813	UiBossInshotMain		0	64813
 64814	64814	0	v4.6 评分3.0爬塔进阶	1	862112	774800	862893	863175	64814	UiBossInshotMain	PanelChooseBoss	0	64814
-64821	64821	0	v4.6 大染色主界面	1	862112	774800			64821	UiDyeMergeMain		0	64821
-64822	64822	0	v4.6 大染色1-2	1	862112	774800	863168		64822	UiDyeMergeGame		0	64822
-64823	64823	0	v4.6 大染色1-3	1	862112	774800	863169		64823	UiDyeMergeGame		0	64823
-64824	64824	0	v4.6 大染色2-1	1	862112	774800	863170		64824	UiDyeMergeGame		0	64824
-64825	64825	0	v4.6 大染色3-1	1	862112	774800	863171		64825	UiDyeMergeGame		0	64825
-64826	64826	0	v4.6 大染色4-1	1	862112	774800	863172		64826	UiDyeMergeGame		0	64826
-64827	64827	0	v4.6 大染色4-5	1	862112	774800	863173		64827	UiDyeMergeGame		0	64827
+64821	64821	1	v4.6 大染色主界面	1	862112	774800			64821	UiDyeMergeMain		0	64821
+64822	64822	1	v4.6 大染色1-2	1	862112	774800	863168		64822	UiDyeMergeGame		0	64822
+64823	64823	1	v4.6 大染色1-3	1	862112	774800	863169		64823	UiDyeMergeGame		0	64823
+64824	64824	1	v4.6 大染色2-1	1	862112	774800	863170		64824	UiDyeMergeGame		0	64824
+64825	64825	1	v4.6 大染色3-1	1	862112	774800	863171		64825	UiDyeMergeGame		0	64825
+64826	64826	1	v4.6 大染色4-1	1	862112	774800	863172		64826	UiDyeMergeGame		0	64826
+64827	64827	1	v4.6 大染色4-5	1	862112	774800	863173		64827	UiDyeMergeGame		0	64827
 64831	64831	0	v4.6 引导玩家好感剧情领角色（海伦汀）	1	862112	863261			64831	UiMain		0	64831
 64841	64841	0	v4.6 引导mini改造-首次进入	1	862112	774800			64841	UiSoloReformMain		0	64841
 64842	64842	1	v4.6 引导超难关第五关	1	862112	774800			64842	UiActivityBossSingleRoot	goHardRoot	0	64842
@@ -889,3 +889,27 @@ Id	Priority	Ignore	Desc	GuideType	ConditionId[1]	ConditionId[2]	ConditionId[3]	C
 65127	65133	0	v4.9 通天塔八层	1	862112	774800	863274		65127	UiSkyTowerUnlockFood		0	65127
 65128	65134	0	v4.9 通天塔十一层指定工位	1	862112	774800	863279		65128	UiSkyTowerCommon		0	65128
 65129	65135	1	v4.9 通天塔建筑订单	1	862112	774800			65129	UiSkyTowerCommon		0	65129
+64612	64612	1	v7.0 疾速追缉-终焉难度	1	862112	774800			64612	UiBountyChallengeChapterDetail		0	64612
+65200	65200	0	v7.0 引导七周年主界面调整	1	862112	863287	860701		65200	UiMain		0	65200
+65211	65211	0	v7.0 relink教学关	1	862112	774800			65211	UiDlcRelinkRoom		0	65211
+65212	65212	0	v7.0 relink房间界面	1	862112	774800	864027	863291	65212	UiDlcRelinkRoom		0	65212
+65213	65213	0	v7.0 relink角色界面	1	862112	774800			65213	UiDlcRelinkCharacter		0	65213
+65214	65214	0	v7.0 relink装备	1	862112	774800	864025		65214	UiDlcRelinkRoom		0	65214
+65215	65215	0	v7.0 relink潜能	1	862112	774800	864026		65215	UiDlcRelinkRoom|UiDlcRelinkRoom		0	65215
+65216	65216	0	v7.0 relink深数作战	1	863300	774800	863291	864023	65216	UiDlcRelinkRoom		0	65216
+65221	65221	1	v7.0 跑马2.0主界面	1	774800	863112	863288		65221	UiRaceMain		0	65221
+65222	65222	1	v7.0 跑马2.0应援界面	1	774800	863112	863288		65222	UiRacePredict|UiRacePopupEventRecordToday		0	65222
+65223	65223	1	v7.0 跑马2.0赛程（主界面触发）	1	774800	863112	863288	863289	65223	UiRaceMain		0	65223
+65224	65224	1	v7.0 跑马2.0任务（主界面触发）	1	774800	863112	863288	863290	65224	UiRaceMain		0	65224
+65231	65231	0	v7.0 大染色2.0主界面	1	862112	774800			65231	UiDyeMergeMain		0	65231
+65232	65232	0	v7.0 大染色2.0 1-2	1	862112	774800	863292		65232	UiDyeMergeGame		0	65232
+65233	65233	0	v7.0 大染色2.0 1-3	1	862112	774800	863293		65233	UiDyeMergeGame		0	65233
+65234	65234	0	v7.0 大染色2.0 1-6	1	862112	774800	863294		65234	UiDyeMergeGame		0	65234
+65235	65235	0	v7.0 大染色2.0 2-1	1	862112	774800	863295		65235	UiDyeMergeGame		0	65235
+65236	65236	0	v7.0 大染色2.0 3-1	1	862112	774800	863296		65236	UiDyeMergeGame		0	65236
+65237	65237	0	v7.0 大染色2.0 4-1	1	862112	774800	863297		65237	UiDyeMergeGame		0	65237
+65238	65238	0	v7.0 大染色2.0 4-4	1	862112	774800	863298		65238	UiDyeMergeGame		0	65238
+65217	65217	0	v7.0 relink角色解锁	1	774800	864018			65217	UiDlcRelinkRoom		0	65217
+65241	65241	0	v7.0 新主线挑战模式	1	850000				65241	UiMainLineBWChapter	GuideCheckObject	0	65241
+65242	65242	0	v7.0 新主线挑战模式关卡机制	1	850000				65242	UiMainLineBWDetailBattleChallenge		0	65242
+65243	65243	0	v7.0 新主线战术特化	1	850000	863299			65243	UiMainLineBWChapter	BtnCharacterCulture	0	65243

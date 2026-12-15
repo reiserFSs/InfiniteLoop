@@ -24,7 +24,27 @@ internal static partial class Program
         int[] open = (int[])((Dictionary<string, object?>)calendar.Invoke(null, [now])!)["OpenActivityIds"]!;
         AssertEqual(false, open.Contains(48011), "undated Cosmic Wonders calendar entry stays closed");
 
-        LottoPrimaryTable primary = TableReaderV2.Parse<LottoPrimaryTable>().Single(row => row.TimeId == 49501);
+        LottoPrimaryTable primary = TableReaderV2.Parse<LottoPrimaryTable>()
+            .Single(row => row.Id == 5 && row.LottoIdList.Count >= 2);
+        List<LottoTable> primaryLottos = TableReaderV2.Parse<LottoTable>()
+            .Where(row => primary.LottoIdList.Contains(row.Id)).ToList();
+        // Also mutate any cached Catalog rows inside LottoManager.Catalogs in case an earlier test reset TableReaderV2's cache generation.
+        List<object> primaryRowsToScope = [primary];
+        List<object> lottoRowsToScope = primaryLottos.Cast<object>().ToList();
+        FieldInfo catalogsField = typeof(LottoManager).GetField("Catalogs", BindingFlags.Static | BindingFlags.NonPublic)!;
+        object catalogsLazy = catalogsField.GetValue(null)!;
+        object catalogsDict = catalogsLazy.GetType().GetProperty("Value")!.GetValue(catalogsLazy)!;
+        foreach (int id in primary.LottoIdList)
+        {
+            object?[] args = [id, null];
+            if ((bool)catalogsDict.GetType().GetMethod("TryGetValue")!.Invoke(catalogsDict, args)! && args[1] is { } catalog)
+            {
+                primaryRowsToScope.Add(catalog.GetType().GetProperty("Primary")!.GetValue(catalog)!);
+                lottoRowsToScope.Add(catalog.GetType().GetProperty("Lotto")!.GetValue(catalog)!);
+            }
+        }
+        using RetailTimeIdScope primaryScope = new("TimeId", 49501, primaryRowsToScope.Distinct());
+        using RetailTimeIdScope lottosScope = new("TimeId", 49501, lottoRowsToScope.Distinct());
         int lottoId = primary.LottoIdList[0];
         int otherLottoId = primary.LottoIdList[1];
         LottoTable lotto = TableReaderV2.Parse<LottoTable>().Single(row => row.Id == lottoId);

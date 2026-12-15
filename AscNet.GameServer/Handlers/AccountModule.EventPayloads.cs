@@ -6,6 +6,7 @@ using AscNet.Table.V2.share.newactivitycalendar;
 using AscNet.Table.V2.share.fuben.bosssingle;
 using AscNet.Table.V2.share.fuben.festival;
 using AscNet.Table.V2.share.fuben.experiment;
+using AscNet.Table.V2.share.miniactivity.accumulateexpend;
 using TaskTable = AscNet.Table.V2.share.task.TaskTable;
 
 namespace AscNet.GameServer.Handlers
@@ -259,7 +260,20 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
-        private static Dictionary<string, object?> BuildAccumulateExpendPayload() => PayloadFromJson("""{"ActivityId":7}""");
+        private static readonly Lazy<List<AccumulateExpendActivityTable>> AccumulateExpendActivities = new(() =>
+            TableReaderV2.Parse<AccumulateExpendActivityTable>());
+
+        private static Dictionary<string, object?> BuildAccumulateExpendPayload() =>
+            BuildAccumulateExpendPayload(DateTimeOffset.UtcNow);
+
+        internal static Dictionary<string, object?> BuildAccumulateExpendPayload(DateTimeOffset now)
+        {
+            AccumulateExpendActivityTable? active = AccumulateExpendActivities.Value
+                .Where(row => row.TimeId > 0 && ActivityScheduleService.IsOpen(row.TimeId, now))
+                .OrderByDescending(row => row.Id)
+                .FirstOrDefault();
+            return new() { ["ActivityId"] = active?.Id ?? 0 };
+        }
         private static Dictionary<string, object?> BuildTurntablePayload() => PayloadFromJson("""{"TurntableData":{"ActivityId":4,"AccumulateDrawNum":0,"GainRewardInfos":[],"GainRecords":[],"GainAccumulateRewardIndexs":[]}}""");
         private static readonly Lazy<List<FestivalActivityTable>> FestivalActivities = new(() => TableReaderV2.Parse<FestivalActivityTable>());
 

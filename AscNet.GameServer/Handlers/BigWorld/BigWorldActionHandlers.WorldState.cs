@@ -89,6 +89,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // The player's persisted pose: the open-world pose, or the instance pose while inside an instance.
         private static void PersistPlayerPose(ActionEnv e, float[] position, float[]? euler)
         {
+            if (BigWorldMainlineModule.IsMainlineWorld(e.Session.BigWorldWorldId))
+                return;
             BigWorldPlayerState state = e.Session.player.BigWorldState;
             if (state.InstLevelId != 0)
             {
@@ -162,6 +164,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static void SetSystemFuncEntryEnableBatch(ActionEnv e)
         {
             List<int> enable = e.Params["EnableList"]!.Values<int>().ToList(), disable = e.Params["DisableList"]!.Values<int>().ToList();
+            if (e.Context is BtActionContextBase)
+            {
+                BigWorldQuestRuntime.SendFuncEntry(e.Session, enable, disable);
+                return;
+            }
             Dictionary<int, int> counts = RequireDynamic(e).FuncEntryDisableDict;
             foreach (int type in enable)
                 if (counts.TryGetValue(type, out int count))
@@ -186,6 +193,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // retail-verified XLevelLogicLaunchContext union [DUMP48 XConfigLevelActionParamsFormatter : MessagePackBaseFormatterString].
         private static void ControlSystemFunction(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase)
+            {
+                Push(e, "RpcControlSystemFunctionRequest", ControlSystemFunctionArgs(e.Params));
+                return;
+            }
             int type = e.Params.Value<int>("SystemFunctionType");
             List<Theatre5DlcSystemFunctionControlSave> saves = RequireDynamic(e).SystemFuncControlSaveData;
             saves.RemoveAll(s => s.SystemFunctionType == type);

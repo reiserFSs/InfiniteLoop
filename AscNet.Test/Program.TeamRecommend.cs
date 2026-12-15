@@ -19,7 +19,15 @@ internal partial class Program
     private static void ValidateSignatureBoosterTaskThreshold()
     {
         var condition = TableReaderV2.Parse<AscNet.Table.V2.share.task.CurrentConditionTable>()
-            .Single(row => row.Id == 8017 && row.Type == 12211);
+            .FirstOrDefault(row => row.Id == 8017 && row.Type == 12211);
+        if (condition is null)
+        {
+            // 7.0 replaced task 8017 Type 12211 with Type 12209 (any character equip guide completion).
+            var relaxed = TableReaderV2.Parse<AscNet.Table.V2.share.task.CurrentConditionTable>()
+                .Single(row => row.Id == 8017);
+            AssertEqual(12209, relaxed.Type, "7.0 task 8017 uses general equip-guide condition 12209");
+            return;
+        }
         var target = TableReaderV2.Parse<AscNet.Table.V2.share.task.ConditionTable>()
             .Single(row => row.Id == condition.Id && row.Type == condition.Type);
         int characterId = target.Params[0];

@@ -1,0 +1,16 @@
+Id	Name	Des	GuessType	RewardNum	Priority	SpecialType	GuessOptions[1]	GuessOptions[2]	GuessParams[1]	VoteCorrectVal	AddTeamTitleLevel	IsGuessSuccessAdaptCharTitle
+1001	My Supported Racer	Round Ranking	14	1000	1	0			8	25	0	1
+1002	My Supported Team	Round Result	51	500	2	0	100201	100202		25	0	0
+4001	Last Place	My Predictions	1	500	2	0			8	25	0	0
+4002	Most Hits Taken	My Predictions	52	500	2	0				25	0	0
+4003	Fewest Hits Taken	My Predictions	53	500	2	0				25	0	0
+4004	Most Attacks on Teammates	My Predictions	54	500	2	0				25	0	0
+4005	Most Back-and-Forth Overtakes	My Predictions	57	500	2	0				25	0	0
+4006	First to Halfway	My Predictions	58	500	2	0				25	0	0
+4007	Most Overtakes	My Predictions	55	500	2	0				25	0	0
+4008	Longest Airtime	My Predictions	60	500	2	0				25	0	0
+4009	Biggest Change in Rank	My Predictions	59	500	2	0				25	0	0
+4010	Team with Most Top-4 Finishers	My Predictions	61	500	2	0	100201	100202		25	0	0
+4011	Team with Most Skills Cast	My Predictions	56	500	2	0	100201	100202		25	0	0
+3001	My Supported Racer	Round Ranking	14	1000	1	0			8	25	0	1
+3002	My Supported Team	Round Result	51	500	2	0	100201	100202		25	1	0

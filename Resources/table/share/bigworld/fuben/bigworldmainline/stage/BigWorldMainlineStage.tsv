@@ -1,0 +1,39 @@
+StageId	ChapterId	MainlineStageType	StageDetailType	Ignore	SkipStageSave	NextStageId	AutoEnterNextStage	IsLongStory	TipText	TargetDesc	OrderSuffix	EffectPath	AchievementIds[1]	AchievementIds[2]	AchievementIds[3]	VideoIds[1]	VideoConditionIds[1]	MonsterHeads[1]	MonsterHeads[2]	MonsterHeads[3]	MonsterReplaceOrders[1]	MonsterReplaceOrders[2]	MonsterReplaceOrders[3]	BattleFailTips[1]	BattleFailTips[2]	BattleFailTips[3]	BattleFailTips[4]	BattleFailTipConditionIds[1]	RatingGroupId	IsShowNpcSkillDisplay
+10450101	1045	1	4	0	0	0	0	0		Defeat all enemies			1045010101	1045010102															0	0
+10450102	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450103	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450104	1045	1	4	0	0	0	0	0		Defeat all enemies			1045010401	1045010402	1045010403			Assets/Product/Texture/Image/Role/RoleHeadR6Luxiya1.png	Assets/Product/Texture/Image/Role/RoleHeadR5Lifu1.png	Assets/Product/Texture/Image/Role/RoleHeadR4Li1.png	1	2	3						0	1
+10450105	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450106	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450107	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450108	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450109	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450110	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450111	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450112	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450113	1045	1	4	0	0	0	0	0		Defeat all enemies			1045011301																0	0
+10450114	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450115	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450116	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450117	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450118	1045	1	4	0	0	0	0	0		Defeat all enemies			1045011801																0	0
+10450119	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450120	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450121	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450122	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450123	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450124	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450125	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450126	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450127	1045	1	4	0	0	10450128	1	1	Estimated clear time: 30 minutes	Defeat all enemies			1045012701	1045012702	1045012703			Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png	Assets/Product/Texture/Image/Role/RoleHeadR3Chaos1.png		1	2							0	1
+10450128	1045	1	5	0	0	0	0	0		Defeat all enemies			1045012801	1045012802	1045012803			Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png	Assets/Product/Texture/Image/Role/RoleHeadR3Chaos1.png		1	2							0	1
+10450129	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450130	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450131	1045	1	1	0	0	0	0	0		Defeat all enemies																			0	0
+10450201	1145	2	6	0	0	0	0	0		Defeat all enemies								Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1			Raise the Commandant's combat level, then allocate the Tactical Rations you earn.	Use Red Orb Skill - Strike Protocol to break the enemy's red parry stance.			50020008	1	1
+10450202	1145	2	6	0	0	0	0	0		Defeat all enemies								Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1			Raise the Commandant's combat level, then allocate the Tactical Rations you earn.	Use Red Orb Skill - Strike Protocol to break the enemy's red parry stance.	Use Blue Orb Skill - Lock-On Protocol to break the enemy's blue dodge state.		50020009	2	1
+10450203	1145	2	6	0	0	0	0	0		Defeat all enemies								Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1			Raise the Commandant's combat level, then allocate the Tactical Rations you earn.	Use Red Orb Skill - Strike Protocol to break the enemy's red parry stance.	Use Blue Orb Skill - Lock-On Protocol to break the enemy's blue dodge state.		50020010	3	1
+10450204	1145	2	6	0	0	0	0	0		Defeat all enemies								Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1			Raise the Commandant's combat level, then allocate the Tactical Rations you earn.	Use Red Orb Skill - Strike Protocol to break the enemy's red parry stance.	Use Blue Orb Skill - Lock-On Protocol to break the enemy's blue dodge state.		50020011	4	1
+10450205	1145	2	6	0	0	0	0	0		Defeat all enemies								Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1			Raise the Commandant's combat level, then allocate the Tactical Rations you earn.	Use Red Orb Skill - Strike Protocol to break the enemy's red parry stance.	Use Blue Orb Skill - Lock-On Protocol to break the enemy's blue dodge state.		50020012	5	1
+10450206	1145	2	6	0	0	0	0	0		Defeat all enemies								Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1			Raise the Commandant's combat level, then allocate the Tactical Rations you earn.	Use Red Orb Skill - Strike Protocol to break the enemy's red parry stance.	Use Blue Orb Skill - Lock-On Protocol to break the enemy's blue dodge state.	When an enemy with yellow Super Armor attacks with a yellow flash, use Perfect Block, Dodge Counter, or Parry.	50020013	6	1
+10450301	1145	3	6	0	1	0	0	0										Assets/Product/Texture/Image/RoleCharacter/V230zhgNormal01.png			1								0	1

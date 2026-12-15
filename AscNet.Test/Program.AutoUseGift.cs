@@ -239,7 +239,7 @@ internal static partial class Program
         }
 
         int[] coatingChoices = [400076, 400078, 400079, 400080, 400081, 400082, 40913];
-        int[] shardChoices = [40905, 40906, 40907, 40908, 40914, 40915, 40916, 40918, 40919, 40920, 40921, 40922, 40923, 40924, 40925];
+        int[] shardChoices = [40905, 40906, 40907, 40908, 40914, 40915, 40916, 40918, 40919, 40920, 40921, 40922, 40923, 40924, 40925, 40926];
         foreach (int choiceId in coatingChoices.Concat(shardChoices))
         {
             ItemTable choice = items[choiceId];
@@ -478,7 +478,7 @@ internal static partial class Program
         [
             (40691, "40681,40682"),
             (40692, "40683,40684"),
-            (40693, string.Join(",", Enumerable.Range(40601, 46)))
+            (40693, string.Join(",", Enumerable.Range(40601, 47)))
         ];
         foreach ((int boxId, string poolText) in affectionBoxes)
         {

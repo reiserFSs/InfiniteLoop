@@ -1,0 +1,38 @@
+Key	Desc	Param[1]	Param[2]	Param[3]
+EquipMaxNum	Equipment Storage Limit	1000		
+EquipPresetMaxNum	Maximum number of equipment preset sets players can register	20		
+EquipPresetNameMaxLength	Equipment preset name length limit	10		
+EquipMaxNumForOverflow	Equipment Overflow Limit	1050		
+EquipPresetBeginId	Preset Set IDs start from this value	1		
+TargetingComposeConsumeConditionIds	Targeted Synthesis Trigger Condition	864002		
+TutorialLevelId	Tutorial Stage ID	9021		
+GlobalMatchEnableCondition	Global Matchmaking Requirements	864006		
+GlobalMatchDropGroupId	Global Matchmaking Reward Drops	1016		
+GlobalMatchRewardTimes	Global Matchmaking Daily Reward Drops	3		
+LoserRewardMaxPercent	Maximum reward multiplier upon failure	80		
+LoserEffectBossHpPercent	Boss HP threshold required to earn rewards upon failure	15		
+RemoveFactorConsumeCounts	不同品质装备移除词条需要消耗的物品数量	1	2	5
+RemoveFactorConsumeId	删除词条时消耗的物品ID	97072		
+AbsorbConsumeCounts	不同品质装备吸收时需要消耗的物品数量	0	0	0
+FinalRankingOpenTimeId	终盘 Rank 开放时间 TimeId	52922		
+FinalRankingOpenCondition	终盘 Rank开放通用条件 Id 列表	864023		
+FinalRankingScoreUpperLimit	终盘Rank账号积分上限	9999		
+FinalRankingCrossLowWinReduceRate	终盘Rank跨低段挑战：胜利减分 %/段差	10		
+FinalRankingCrossLowLoseAddRate	终盘Rank跨低段挑战：失败加扣 %/段差	10		
+FinalRankingCrossHighWinAddRate	终盘Rank跨高段挑战：胜利加分 %/段差	10		
+FinalRankingCrossHighLoseReduceRate	终盘Rank跨高段挑战：失败减扣 %/段差	10		
+FinalRankingMidwayQuitAddRate	终盘Rank逃跑（战斗中主动退出/掉线）加扣 %	20		
+FinalRankingTeammateLackReduceRate	终盘Rank缺队友少扣 %	20		
+FinalRankingPrepQuitReduceRate	终盘Rank备战/投票期离开少扣 %	10		
+FinalRankingVoteCountdownSeconds	终盘Rank投票阶段总倒计时（匹配成功开投票起算，到点强制结束投票）	10		
+FinalRankingVoteDurationSeconds	终盘Rank可投票时长	7		
+FinalRankingBandStartDelaySeconds	终盘Rank跨段放宽起始延迟	5		
+FinalRankingBandStepSeconds	终盘Rank跨段放宽后续延迟	10		
+FinalRankingBandMax	终盘Rank最大可跨段数	2		
+FinalRankingVoteEnabled	终盘Rank是否开启投票	0		
+CasualDropUpTimes	普通模式每周掉落Up次数	20		
+FinalRankDropUpTimes	终盘Rank模式每周掉落Up次数	15		
+RelinkPrepCountdownSeconds	备战倒计时	30		
+RelinkPrepLockSeconds	备战锁定倒计时(包含在备战时间内)	25		
+RelinkOfflineKickSeconds	Relink掉线踢出阈值（秒），<=0关闭	6		
+CoreEquipExtraFactorSlotNum	Additional weapon Trait slots	1	1	1

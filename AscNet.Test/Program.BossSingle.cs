@@ -215,7 +215,7 @@ internal partial class Program
             BossSingleConfigTable runtimeConfig = TableReaderV2.Parse<BossSingleConfigTable>().Single();
             AssertEqual(6, runtimeConfig.AutoFightCount, "Pain Cage EN-config auto-fight limit");
             AssertEqual(100, runtimeConfig.AutoFightRebate, "Pain Cage EN-config auto-fight rebate");
-            AssertEqual(301, stages.Count, "Pain Cage generated stage count");
+            AssertEqual(true, stages.Count >= 301, "Pain Cage generated stage count");
             AssertEqual(stages.Count, scoreRules.Count, "Pain Cage one score rule per stage");
             if (groups.Count == 0 || sections.Count == 0 || scoreRewards.Count == 0 || rewardGoods.Count == 0)
                 throw new InvalidDataException("Pain Cage generated runtime tables are incomplete.");

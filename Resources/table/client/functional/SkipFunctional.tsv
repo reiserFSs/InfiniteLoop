@@ -687,7 +687,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 445	7	OnOpenMainLineStage		Main Story - Chapter xx (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10150101												
 446	7	OnOpenMainLineStage		Main Story - Chapter xx (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10160101												
 447	7	OnOpenMainLineStage		Main Story - Chapter xx (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	11160101												
-448	7	OpenMainLine3DStage		Main Story - Chapter 17 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)		1	0	10170101				1050153							
+448	7	OpenMainLine3DStage		Main Story - Chapter 17 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)		1	0	10170101				0							
 449	7	OnOpenMainLineStage		Main Story - Chapter xx (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10180101												
 501	7	OnOpenMainLineStage		Main Story - Chapter xx (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10190101												
 502	7	OnOpenMainLineStage		Main Story - Chapter xx (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10200101												
@@ -717,15 +717,15 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 526	7	SkipToMainLine2		New Main Story Chapter 36	10308	1	1036												
 527	7	SkipToMainLine2		New Main Story Floating Record Chapter ER13	10308	1	2013												
 528	7	SkipToMainLine2		New Main Story Floating Record Chapter ER14	10308	1	2014												
-529	7	SkipToMainLine2		New Main Story Chapter 37	10308	1	1037					1050153							
-530	7	SkipToMainLine2		新主线第三十八章	10308	1	1038					1050153							
-531	7	SkipToMainLine2		New Main Story Chapter 39	10308	1	1039					1050153							
-532	7	SkipToMainLine2		新主线第四十章	10308	1	1040					1050153							
-533	7	SkipToMainLine2		New Main Story Floating Record Chapter ER15	10308	1	2015					1050153							
-534	7	SkipToMainLine2		New Main Story Chapter 41	10308	1	1041					1050153							
-535	7	SkipToMainLine2		New Main Story Floating Record Chapter ER16	10308	1	2016					1050153							
-536	7	SkipToMainLine2		New Main Story Chapter 42	10308	1	1042					1050153							
-537	7	SkipToMainLine2	0	New Main Story Chapter 43	10308	1	1043					1050153	0	0					
+529	7	SkipToMainLine2		New Main Story Chapter 37	10308	1	1037					0							
+530	7	SkipToMainLine2		新主线第三十八章	10308	1	1038					0							
+531	7	SkipToMainLine2		New Main Story Chapter 39	10308	1	1039					0							
+532	7	SkipToMainLine2		新主线第四十章	10308	1	1040					0							
+533	7	SkipToMainLine2		New Main Story Floating Record Chapter ER15	10308	1	2015					0							
+534	7	SkipToMainLine2		New Main Story Chapter 41	10308	1	1041					0							
+535	7	SkipToMainLine2		New Main Story Floating Record Chapter ER16	10308	1	2016					0							
+536	7	SkipToMainLine2		New Main Story Chapter 42	10308	1	1042					0							
+537	7	SkipToMainLine2	0	New Main Story Chapter 43	10308	1	1043					0	0	0					
 700	3	UiNewFuben	12010102	3	10103	1													
 701	3	UiNewFuben	12010202	Go to Stronghold mode	10103	1													
 702	3	UiNewFuben	12010402	Go to Stronghold mode	10103	1													
@@ -933,14 +933,14 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 3144	1	UiCharacterSystemV2P6		Go to Members	101	1	0												
 3145	1	UiCharacterSystemV2P6		Go to Members	101	1	0												
 3146	1	UiCharacterSystemV2P6		Go to Members	101	1	0												
-3150	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3151	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3152	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3153	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3160	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3161	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3162	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
-3163	6	UiShop		Go to Coating Shop	1001	1	1	0	501										
+3150	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3151	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3152	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3153	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3160	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3161	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3162	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
+3163	6	UiShop		Go to Coating Shop	1001	1	6	0	501										
 3170	6	UiBag		Go to Inventory	301	1	1	0	0										
 3171	6	UiBag		Go to Inventory	301	1	1	0	0										
 3172	6	UiBag		Go to Inventory	301	1	1	0	0										
@@ -1233,11 +1233,11 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 5010	7	OnOpenMainLineStage		Main Story - Chapter 10 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10100101												
 5011	7	OnOpenMainLineStage		Main Story - Chapter 11 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10110101												
 5012	7	OnOpenMainLineStage		Main Story - Chapter 12 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10120101												
-5013	7	SkipTRPGMain		Main Story - Chapter 13 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1						1050153							
+5013	7	SkipTRPGMain		Main Story - Chapter 13 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1						0							
 5014	7	OnOpenMainLineStage		Main Story - Chapter 14 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10140101												
 5015	7	OnOpenMainLineStage		Main Story - Chapter 15 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10150101												
 5016	7	OnOpenMainLineStage		Main Story - Chapter 16 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10160101												
-5017	7	OpenMainLine3DStage		Main Story - Chapter 17 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	0	10170101				1050153							
+5017	7	OpenMainLine3DStage		Main Story - Chapter 17 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	0	10170101				0							
 5018	7	OnOpenMainLineStage		Main Story - Chapter 18 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10180101												
 5019	7	OnOpenMainLineStage		Main Story - Chapter 19 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10190101												
 5020	7	OnOpenMainLineStage		Main Story - Chapter 20 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)	10308	1	10200101												
@@ -1303,7 +1303,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 7104	7	OnOpenRepeatChallengeActivity		Advance to Simulated Battlefield	10309	1	1						1						
 7105	6	UiFubenPractice		Complete Normal Chapter 5	1800	1	3	1	2				1						
 7106	1	UiCourseMain		Go to Exam	1802	1							1						
-7107	6	UiPartnerTeachingBanner		To CUB tutorial	1801	1													
+7107	6	UiPartnerTeachingBanner		To CUB tutorial	1801	1						1050153							
 7108	7	SkipToPartnerTeachingChapter		To CUB tutorial - Chapter 1	1801	1	1												
 7109	7	SkipToPartnerTeachingChapter		To CUB tutorial - Chapter 2	1801	1	2												
 7110	7	SkipToPartnerTeachingChapter		To CUB tutorial trial - Chapter 3	1801	1	3												
@@ -1446,39 +1446,39 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 8006	6	UiBag		Go to Inventory (Weapon)	301	1	1	0	0										
 8007	1	UiNewFuben		Main Story Chapter 3		1													
 8008	7	OnOpenMainLineStage		Main Story Chapter 5		1	10010101												
-8009	7	SkipToNewDrawMain		Main Story Chapter 7	401	1													
+8009	7	SkipToNewDrawMain		Main Story Chapter 7	401	1	101												
 8010	7	OnOpenMainLineStage		Main Story Chapter 1		1	10010101												
 8011	6	UiTask		Go to Mission (Guide)	10435	1	1	0	0										
 8012	7	OnOpenMainLineStage		Main Story Chapter 9		1	10090101												
-8013	7	SkipToWheelchairManualMainUi		Clear the Lucia: Crimson Weave Tutorial Stage in the manual		1	0	6											
-8014	7	SkipToCharacterV2P6		Advance to Members - Crimson Weave	101	1	1021005												
+8013	7	SkipToWheelchairManualMainUi		Clear the Lucia: Crimson Weave Tutorial Stage in the manual		1	0	7											
+8014	7	SkipToCharacterV2P6		Go to Members - Pyroath	101	1	1021006												
 8015	1	UiCourseMain		Go to Exam Course Screen	1802	1							1						
 8016	7	OnOpenMainLineStage		Main Story Chapter 9		1	10090101												
-8017	7	SkipToTeamRecommendView	0	Go to Team Upgrade Recommendations	0	1	1021005					0	0	0					
-8018	7	SkipToCharacterV2P6		Advance to Members - Crimson Weave	101	1	1021005												
+8017	7	SkipToTeamRecommendView	0	Go to Team Upgrade Recommendations	0	1	1021006					0	0	0					
+8018	7	SkipToCharacterV2P6		Go to Members - Pyroath	101	1	1021006												
 8019	8	SkipDormWork		Go to Chores	902	1													
 8020	7	OnOpenGuild		Go to Guild	1901	1							1						
 8021	7	OnOpenUiArena		War Zone	10204	1							1						
 8022	1	UiNewFuben		Go to Main Stage		1													
-8023	7	SkipToCharacterV2P6		Advance to Members - Crimson Weave	101	1	1021005												
-8024	7	SkipToWheelchairManualMainUi		Clear all Tutorial Stages in the manual		1	0	6											
+8023	7	SkipToCharacterV2P6		Go to Members - Pyroath	101	1	1021006												
+8024	7	SkipToWheelchairManualMainUi		Clear all Tutorial Stages in the manual		1	0	7											
 8025	1	UiTrial		Go to Memory Rescue	1601	1	22						1						
 8026	1	UiCourseCombatlicense		Go to Exam Screen	1802	1							1						
 8027	7	OnOpenUiFubenBossSingle		Phantom Pain Cage	10203	1							1						
 8028	1	UiNewFuben		Go to Main Stage		1													
 8029	1	UiNewFuben		Go to Commandant Level Up (new battle screen)		1													
 8030	4	UiMain		Go to Main Screen (login for 7 days)		1													
-8031	7	SkipToCharacterV2P6		Advance to Members - Crimson Weave	101	1	1021005												
+8031	7	SkipToCharacterV2P6		Go to Members - Pyroath	101	1	1021006												
 8032	7	SkipUiNewFubenChapterBfrt	1	Go to Stronghold Chapter List (Jump to the latest chapter)	10103	1													
 8033	7	SkipToStrongholdMain		Norman Revival Plan	10205	1													
 8034	1	UiNewFuben		Go to Main Stage		1													
 8035	1	UiNewFuben		Go to Commandant Level Up (new battle screen)		1													
-8036	7	SkipToCharacterV2P6		Advance to Members - Crimson Weave	101	1	1021005												
+8036	7	SkipToCharacterV2P6		Go to Members - Pyroath	101	1	1021006												
 8037	1	UiTrial		Go to Memory Rescue	1601	1	22						1						
 8038	1	UiCourseCombatlicense		Go to Exam Screen	1802	1							1						
 8039	7	SkipToFubenAssign		Advance to Border Pact	10311	1													
 8040	1	UiNewFuben		Go to Commandant Level Up (new battle screen)		1													
-8041	7	SkipToCharacterV2P6		Advance to Members - Crimson Weave	101	1	1021005												
+8041	7	SkipToCharacterV2P6		Go to Members - Pyroath	101	1	1021006												
 8042	7	SkipToTransfinite		Clash Reflection	10451														
 8043	1	UiCourseCombatlicense		Go to Exam Screen	1802	1							1						
 8044	7	SkipToFubenAssign		Advance to Border Pact	10311	1													
@@ -1650,7 +1650,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 10005	6	UiBag		Recycle 5★ Memory	301	1	2	0	0										
 10006	6	UiBag		Recycle 6★ Memory	301	1	2	0	0						UiTemple2Shop				
 10007	8	SkipDormMain		Dormitory Event	902	1													
-10008	6	UiPurchase		Obtain Pack	5	1	2	0	0										
+10008	6	UiPurchase		Supply Pack	5	1	2	0	0										
 10009	7	OnOpenUiFubenBossSingle		Phantom Pain Cage	10203	1							1						
 10010	4			Recycle HQ Facility	901	1													
 10011	7	OnOpenMainlineSubtab		Interlude	1701	1	2												
@@ -1658,7 +1658,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 10013	7	OnOpenRepeatChallengeActivity		Advance to Simulated Battlefield	10309	1	1						1						
 10014	7	OnOpenRepeatChallengeActivity		Advance to Simulated Battlefield	10309	1	1						1						
 10015	8	SkipDormShop		Dormitory Shop	902	1													
-10016	6	UiShop	3	Coating Shop	1001	1	1	0	501										
+10016	6	UiShop	3	Coating Shop	1001	1	6	0	501										
 10017	1	UiCharacterSystemV2P6		Go to Members	101	1	0												
 10018	1	UiSign		Login Pack	5	1	2	0	0										
 10019	6	UiPurchase		From 1st Recharge	3	1	1	0	0										
@@ -1672,7 +1672,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 10027	8	SkipDormTask		Dormitory Mission	902	1	2												
 10028	8	SkipDormMain		Dormitory Event	902	1													
 10029	6	UiBag		Use	301	1	3	0	0										
-10030	6	UiShop	3	Weapon Coating Shop	1001	1	1	0	503										
+10030	6	UiShop	3	Weapon Coating Shop	1001	1	6	0	503										
 10031	6	UiPurchase		Obtain Limited Pack	5	1	2	0	0										
 10032	6	UiBag		Sell Hypertune Crystals	301	1	3	0	0										
 10033	6	UiBag		Sell Extreme Hypertune Crystals	301	1	3	0	0										
@@ -1844,7 +1844,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20057	2	UiActivityBase	1	Complete New Year Event Mission		1	1	204											
 20058	2	UiNierTask		Abyssal Action	1305	1													
 20059	2	UiFubenNierRepeat		Reverb Archive	1305	1													
-20060	6	UiPurchase	0	Purchase other care package(s)	3	1	2	0	6			0	0	0					
+20060	6	UiPurchase	0	Purchase other care package(s)	3	1	2	0	9			0	0	0					
 20061	2	UiActivityBase	1	To Total Spending		1	1	213										2021/2/4 10:00	2021/2/18 10:00
 20062	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/2/4 10:00	2021/3/4 9:59
 20063	6	UiFubenNierEnter		Secret exchange counter of Untold Naraka	1305	1												2021/1/7 5:00	2021/2/4 5:00
@@ -1889,9 +1889,9 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20102	7	SkipToAreaWar		To Server Final Battle	10349	1													
 20103	7	OnOpenNewCharActivity		New Character Theme Trial - Coating Trial (CustomParams is the number of the current season)	10325	1	5	2											
 20104	7	SkipToSuperSmashBros		Ultimate Brawl	10350	1													
-20105	7	OpenMainLine3DStage		Main Story - Chapter 17 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)		1	0	10170101				1050153							
+20105	7	OpenMainLine3DStage		Main Story - Chapter 17 (check Share-Fuben-Mainline-Chapter.tab, fill in the 1st stage ID of the chapter)		1	0	10170101				0							
 20106	6	UiMemorySave		To Memory Wars Anniversary	10351	1													
-20107	7	SkipToDiceGame		Go to Dice Minigame	10415	1													
+20107	7	SkipToDiceGame		Go to Dice Minigame	10415	1						1050153							
 20108	7	OnOpenUiPrequel		Capriccio's Interlude	1701	1	1027	1018002											
 20109	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2021/11/12 5:00	2021/12/16 4:59
 20110	1	UiPartnerMain		CUB	5001	1													
@@ -2018,21 +2018,21 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20232	7	OnOpenGacha		V2.17 Pool Story [Lost in Whitebloom]	10306	1	19	1											
 20233	6	UiWelfare		Complete "Dusk's Shade" event missions	10476	1	1	104											
 20234	6	UiFubenPracticeCharacterDetail		Skip to Celica's tutorial	1800	1	1021005	30100099											
-20235	7	OnOpenCharacterFileFubenActivity	0	New Character Theme Trial (Edit event no. after the 33rd event)	10325	1	53					0	0	0					
+20235	7	OnOpenCharacterFileFubenActivity	0	New Character Theme Trial (Edit event no. after the 33rd event)	10325	1	54					0	0	0					
 20236	6	UiFubenPracticeStageListRoot		To Celica Crammer (New jump id after the 33rd event)	10325	1	33						1						
 20237	7	OpenLotto		Advance to event [Luna Pool Story].	10306	1	16	2											
 20238	6	UiWelfare		Complete "King's Gambit" event missions	1	1	1	105											
 20239	7	SkipToGachaCanLiverMainUi		[Insatiable Research] Lilith Research Event	403	1	1												
 20240	7	SkipToNewDrawGroup		[Ishmael: Parhelion] Advance to the themed pool	401	1	11											2024/11/7 7:00	2024/12/19 5:00
 20241	6	UiPurchase	0	[Ishmael: Parhelion] Advance to the Coating Supply Pack	3	1	2	0	5			0	0	0				2024/11/7 7:00	2024/12/19 5:00
-20242	6	UiFavorabilityStory		Advance to Lilith: Daemonissa Affection Story		1	1331003												
+20242	7	SkipToCharacterStory		Advance to Lilith: Daemonissa Affection Story	1402	1	1331003												
 20243	6	UiFubenPracticeStageListRoot			10325	1	34												
 20244	7	OnOpenGacha		To V3.2 Coating Pool	403	1	31												
 20245	7	OnOpenGacha		V3.2 Pool Story	10306	1	31	1											
 20246	7	SkipToGachaCanLiverMainUi		[Insatiable Research] Lilith Research Event	403	1	1											2024/12/19 7:00	2025/1/23 5:00
 20247	6	UiPurchase	0	[Lilith: Daemonissa] Advance to the Coating Supply Pack	3	1	2	0	5			0	0	0				2024/12/19 7:00	2025/1/23 5:00
 20248	6	UiWelfare		Complete "Dawning Luminescence" event missions	1	1	1	106											
-20249	6	UiFavorabilityStory		Advance to Selena Affection Story		1	1531005												
+20249	7	SkipToCharacterStory		Advance to Selena Affection Story	1402	1	1531005												
 20250	6	UiFubenPracticeStageListRoot		To Celica Crammer (New jump id after the 33rd event)	10325	1	35						1						
 20251	6	UiFubenPracticeCharacterDetail		To Celica Tutorial (Echo Leap)	1800	1	1261003	30100135											
 20252	6	UiPurchase	0	[Selena: Pianissimo] Advance to Coating Supply Pack	3	1	2	0	5			0	0	0				2025/1/23 7:00	2025/3/6 5:00
@@ -2050,7 +2050,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20264	6	UiPurchase	0	[Jetavie: Daybreak] Advance to Coating Supply Pack	3	1	2	0	5			0	0	0				2025/3/6 7:00	2025/4/10 7:00
 20265	7	SkipToNewDrawGroup		[Jetavie: Daybreak] Advance to themed pool	401	1	1											2025/3/6 7:00	2025/4/10 7:00
 20266	6	UiPuzzleActivity	0	Jump to Phantoms in the Mirror	10324	1	12	102				0	0	0					
-20267	6	UiFavorabilityStory		Advance to Vera Affection Story		1	1131004												
+20267	7	SkipToCharacterStory		Advance to Vera Affection Story	1402	1	1131004												
 20268	6	UiFubenPracticeStageListRoot		To Celica Crammer (New jump id after the 33rd event)	10325	1	39						1						
 20269	7	SkipToNewDrawGroup		[Vera: Geiravor] Advance to themed pool	401	1	11											2025/4/10 7:00	2025/5/22 5:00
 20270	6	UiPurchase	0	[Vera: Geiravor] Advance to Coating Supply Pack	3	1	2	0	5			0	0	0				2025/4/10 7:00	2025/5/22 5:00
@@ -2067,7 +2067,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20281	7	SkipToNewDrawGroup		[Bianca: Crepuscule] Proceed to themed pool	401	1	11											2025/9/19 2:00	2025/11/12 21:00
 20282	6	UiPurchase	0	[Bianca: Crepuscule] Proceed to Coating Supply Pack	3	1	2	0	5			0	0	0				2025/9/19 2:00	2025/11/12 21:00
 20283	6	UiWelfare		Complete "Piercing the Heavens" event missions	1	1	1	99											
-20284	6	UiFavorabilityStory		Proceed to Bianca Affection Story		1	1041005						1						
+20284	7	SkipToCharacterStory		Proceed to Bianca Affection Story	1402	1	1041005						1						
 20285	7	OnOpenGacha			403	1	36					774800							
 20286	7	OnOpenGacha			403	1	37					774800							
 20287	7	OnOpenGacha			403	1	38					774800							
@@ -2091,7 +2091,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20307	6	UiFubenPracticeCharacterDetail		To Celica Tutorial (Luna Leap)	1800	1	1171004	30100185											
 20308	7	OnOpenCharacterFileFubenActivity		【测试】涂装套装试玩跳转测试	10325	1	43												
 20309	6	UiFubenPracticeStageListRoot		神丽芙赛利卡补习班跳转（33期之后，新增跳转id）	10325	1	43						1						
-20310	6	UiFavorabilityStory		Go to Liv Affection Story		1	1031005						1						
+20310	7	SkipToCharacterStory		Go to Liv Affection Story	1402	1	1031005						1						
 20311	6	UiWelfare		Complete "Arctic Amalgamation" event missions	1	1	1	106											
 20312	7	SkipToNewDrawGroup		【布偶熊】前往主题卡池	401	1	11											2025/12/23 5:00	2026/2/2 5:00
 20313	6	UiPurchase	0	【布偶熊】前往涂装补给包	3	1	2	0	5			0	0	0				2025/12/23 5:00	2026/2/2 5:00
@@ -2100,7 +2100,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20316	1	UiFubenExperiment	18	Coating Set Trial_The Godfall Revelation_Vera_Hollow Crown		1	18											2025/12/23 5:00	2026/2/2 5:00
 20317	1	UiFubenExperiment	18	Coating Set Trial_The Godfall Revelation_Lilith_Roulette of Stolen Time		1	18											2025/12/23 5:00	2026/2/2 5:00
 20318	1	UiFubenExperiment	18	Coating Set Trial_The Godfall Revelation_Wanshi_Infernal Deliverance		1	18											2025/12/23 5:00	2026/2/2 5:00
-20319	6	UiFavorabilityStory		Go to Teddy Affection Story		1	1291003						1						
+20319	7	SkipToCharacterStory		Go to Teddy Affection Story	1402	1	1291003						1						
 20320	7	OnOpenGacha		v4.2比安卡皮肤卡池跳转	403	1	40												
 20321	7	OnOpenGacha		v4.2比安卡剧情跳转	1308	1	40	1											
 20322	6	UiWelfare		Complete "Dicey Mystery" event missions	1	1	1	106											
@@ -2110,11 +2110,11 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20326	6	UiFubenPracticeStageListRoot		【v4.3涅缇娅】赛利卡补习班跳转（33期之后，新增跳转id）	10325	1	46						1						
 20327	7	SkipToNewDrawGroup		【v4.2罗塞塔】前往主题卡池	401	1	11											2026/2/3 0:00	2026/3/16 23:00
 20328	6	UiPurchase	0	【v4.2罗塞塔】前往涂装补给包	3	1	2	0	5			0	0	0				2026/2/3 0:00	2026/3/16 23:00
-20329	7	SkipToCharacterStory		【v4.3涅缇娅】限时通关好感剧情领取角色跳转		1	1391003												
-20330	6	UiFavorabilityStory		前往罗塞塔好感度剧情		1	1141004						1						
-20331	6	UiFavorabilityStory		前往涅缇娅好感度剧情		1	1391003						1						
+20329	7	SkipToCharacterStory		【v4.3涅缇娅】限时通关好感剧情领取角色跳转	1402	1	1391003												
+20330	7	SkipToCharacterStory		前往罗塞塔好感度剧情	1402	1	1141004						1						
+20331	7	SkipToCharacterStory		前往涅缇娅好感度剧情	1402	1	1391003						1						
 20332	6	UiWelfare		Complete "Promised Dawn" event missions	1	1	1	106											
-20333	6	UiFavorabilityStory		Go to Kamui Affection Story		1	1061004						1						
+20333	7	SkipToCharacterStory		Go to Kamui Affection Story	1402	1	1061004						1						
 20334	6	UiFubenPracticeCharacterDetail		To Celica Tutorial (Hanying Leap)	1800	1	1241003	30100213											
 20335	7	SkipToNewDrawGroup		【v4.4神威】前往主题卡池	401	1	11											2026/4/21 0:00	2026/6/1 23:00
 20336	6	UiPurchase	0	【v4.4神威】前往涂装补给包	3	1	2	0	5			0	0	0				2026/4/21 0:00	2026/6/1 23:00
@@ -2143,35 +2143,35 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20359	7	SkipToCharacterV2P6			101	1	1061004												
 20360	7	SkipToCharacterV2P6			101	1	1021007												
 20361	7	SkipToNewDrawGroup		4.4前往心选研发	401	1	23											2026/4/28 10:00	2026/6/2 5:00
-20362	6	UiFavorabilityStory		Go to Alpha Affection Story		1	1021007						1						
+20362	7	SkipToCharacterStory		Go to Alpha Affection Story	1402	1	1021007						1						
 20363	7	OnOpenGacha			403	1	49					1050153							
 20364	7	OnOpenGacha			1308	1	49	1				1050153							
 20365	7	SkipToNewDrawMain		【v4.5冰毛】前往主题卡池	401	1	1488											2026/6/2 0:00	2026/7/16 23:00
 20366	6	UiPurchase	0	【v4.5冰毛】前往涂装补给包	3	1	2	0	5			0	0	0				2026/6/2 0:00	2026/7/16 23:00
 20367	6	UiFubenPracticeStageListRoot		To Lucia: Inverse Crown Celica Crammer (New jump id after the 33rd event)	10325	1	48						1						
-20368	6	UiFavorabilityStory		Go to Helentine's Affection Story		1	1401003						1						
-20369	7	SkipToMainLine2		New Main Story Chapter 37		1	1037					1050153							
-20370	7	SkipToMainLine2		新主线第三十八章		1	1038					1050153							
-20371	7	SkipToMainLine2		New Main Story Chapter 39		1	1039					1050153							
-20372	7	SkipToMainLine2		新主线第四十章		1	1040					1050153							
-20373	7	SkipToMainLine2		New Main Story Floating Record Chapter ER15		1	2015					1050153							
-20374	7	SkipToMainLine2		New Main Story Chapter 41		1	1041					1050153							
+20368	7	SkipToCharacterStory		Go to Helentine's Affection Story	1402	1	1401003						1						
+20369	7	SkipToMainLine2		New Main Story Chapter 37		1	1037					0							
+20370	7	SkipToMainLine2		新主线第三十八章		1	1038					0							
+20371	7	SkipToMainLine2		New Main Story Chapter 39		1	1039					0							
+20372	7	SkipToMainLine2		新主线第四十章		1	1040					0							
+20373	7	SkipToMainLine2		New Main Story Floating Record Chapter ER15		1	2015					0							
+20374	7	SkipToMainLine2		New Main Story Chapter 41		1	1041					0							
 20375	6	UiWelfare		Complete "Emerging Reflections" event missions	10476	1	1	104											
-20376	7	SkipToMainLine2				1	2016					1050153							
+20376	7	SkipToMainLine2				1	2016					0							
 20377	7	SkipToCharacterV2P6			101	1	1401003												
 20378	6	UiWelfare		Complete the "Summer's Rhythm" event missions	1	1	1	99											
-20379	7	SkipToCharacterStory				1	1401003					1050153							
+20379	7	SkipToCharacterStory			1402	1	1401003					1050153							
 20380	6	UiFubenPracticeStageListRoot		海伦汀赛利卡补习班跳转（33期之后，新增跳转id）	10325	1	49						1						
 20381	7	SkipToNewDrawMain		【v4.6海伦汀】前往主题卡池	401	1	1499											2026/7/17 0:00	2026/8/18 23:00
 20382	6	UiPurchase	0	【v4.6海伦汀】前往涂装补给包	3	1	2	0	5			0	0	0				2026/7/17 0:00	2026/8/18 23:00
 20383	7	SkipToUiWelfare	0	Complete the "Scarlet Arrival" event mission	1	1	9	47	424			0	0	0					
 20384	6	UiFubenPracticeCharacterDetail		跳转赛利卡教学（七实跃升）	1800	1	1051005	30100229											
-20385	6	UiFavorabilityStory		Advance to Karenina's Affection Story		1	1071005					1050153	1						
+20385	7	SkipToCharacterStory		Advance to Karenina's Affection Story	1402	1	1071005					1050153	1						
 20386	6	UiFubenPracticeStageListRoot		To Karenina: Celica's Class (New jump id after the 33rd event)	10325	1	50						1						
 20387	7	SkipToNewDrawGroup		【v4.7卡列】前往主题卡池	401	1	11											2026/8/19 0:00	2026/9/23 23:00
 20388	6	UiPurchase	0	【v4.7卡列】前往涂装补给包	3	1	2	0	5			0	0	0				2026/8/19 0:00	2026/9/23 23:00
 20389	7	SkipToUiWelfare	0	Complete "Ripples of the Past" event missions	1	1	9	47	429			0	0	0					
-20390	7	SkipToMainLine2				1	1042					1050153							
+20390	7	SkipToMainLine2				1	1042					0							
 20391	7	SkipToCharacterV2P6			101	1	1071005												
 20395	7	OnOpenCharacterFileFubenActivity	0	新角色主题试玩（狂三）	10325	1	51					0	0	0					
 20393	7	SkipToNewDrawMain	0	Research	401	1	5612					0	0	0				2026/9/29 10:00	2026/11/3 23:59
@@ -2186,10 +2186,10 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 20402	7	OnOpenGacha	0		403	1	51					774800	0	0					
 20403	7	OnOpenGacha	0		403	1	52					774800	0	0					
 20404	7	OnOpenGacha	0		403	1	53					774800	0	0					
-20405	6	UiFavorabilityStory	0	Go to Adelyde Affection Story	0	1	1421003					1050153	1	0					
-20406	7	SkipToMainLine2	0		0	1	1043					1050153	0	0					
+20405	7	SkipToCharacterStory	0	Go to Adelyde Affection Story	1402	1	1421003					1050153	1	0					
+20406	7	SkipToMainLine2	0		0	1	1043					0	0	0					
 20407	7	SkipToCharacterV2P6	0		101	1	1421003					0	0	0					
-20408	7	SkipToCharacterStory	0		0	1	1421003					1050153	0	0					
+20408	7	SkipToCharacterStory	0		1402	1	1421003					1050153	0	0					
 20409	7	SkipToUiWelfare	0	Complete "Cosmic Wonders" event missions	1	1	9	47	430			0	0	0					
 20410	7	SkipToNewDrawMain	0	【v4.8阿德莱德】前往主题卡池	401	1	1516					0	0	0				2026/9/24 0:00	2026/11/4 23:00
 20411	6	UiPurchase	0	【v4.8阿德莱德】前往涂装补给包	3	1	2	0	5			0	0	0				2026/9/24 0:00	2026/11/4 23:00
@@ -2515,7 +2515,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 11735	7	OnOpenWorldBoss		World Boss	10320	1													
 11736	7	RpgTower		To Mycenaean Protocol: Wargame	10321	1													
 11737	7	OnOpenMaintainerAction		Operation Guardians	1302	1							1		UiDlcMultiPlayerShop				
-11738	7	SkipTRPGMain		New Main Roleplay - Fake Ascension	1304	1						1050153							
+11738	7	SkipTRPGMain		New Main Roleplay - Fake Ascension	1304	1						0							
 15003	7	OnOpenMentorSystem		Advance to Mentorship System	1303	1							1						
 11739	1	UiGuardCampMain		Go to Faction War event screen		1													
 11740	7	OnNieREasterEgg		Nier's Surprise Interface	1305	1													
@@ -2584,36 +2584,36 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 70001	7	SkipToStrongholdMain		Norman Revival Plan	10205	1							1						
 70002	1	UiStrongholdPower		Norman Revival Plan Power Station	10206	1													
 80000	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0					
-80001	6	UiShop	3	Character—Rainbow Card Shop	1001	1	1	0	502										
+80001	6	UiShop	3	Character—Rainbow Card Shop	1001	1	6	0	502										
 80002	2	UiActivityBase	1	Total Spending Reward		1	1	213										2021/2/4 10:00	2021/2/18 10:00
 80003	7	OpenLotto		Secret Pact	401	1	1											2021/2/4 10:00	2021/2/25 10:00
 80004	7	SkipToSpecialShop	1150	Good Old Days	1001	1												2021/2/4 10:00	2021/2/24 9:59
 80005	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/2/4 10:00	2021/2/24 9:59
 80006	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/2/26 10:00	2021/3/25 9:59
-80007	6	UiShop	3	Coating Shop	1001	1	1	0	501									2021/3/25 9:59	
+80007	6	UiShop	3	Coating Shop	1001	1	6	0	501									2021/3/25 9:59	
 80008	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/3/11 10:00	2021/4/8 9:59
-80009	6	UiShop	3	Coating Shop	1001	1	1	0	501									2021/4/8 9:59	
+80009	6	UiShop	3	Coating Shop	1001	1	6	0	501									2021/4/8 9:59	
 80010	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/3/14 10:00	2021/4/11 9:59
 80011	7	JumpToWhiteValentineGame		White Day Dating Event		1													
 80012	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/4/9 10:00	2021/5/6 9:59
-80013	6	UiShop	3	Coating Shop	1001	1	1	0	501									2021/5/6 9:59	
+80013	6	UiShop	3	Coating Shop	1001	1	6	0	501									2021/5/6 9:59	
 80014	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/5/1 10:00	2021/5/29 10:00
 80015	7	SkipToMoeWar		Eden Festival	1310	1												2021/4/8 10:00	2021/5/6 9:59
 80016	1	UiMoeWarPreparation		Festival Preparation	1310	1												2021/4/8 10:00	2021/5/3 20:00
 80017	1	UiMoeWarVote		Festival Cheers	1310	1												2021/4/8 10:00	2021/5/6 9:59
 80018	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/5/21 10:00	2021/6/17 9:59
-80019	6	UiShop	3	Coating Shop	1001	1	1	0	501									2021/6/17 10:00	
+80019	6	UiShop	3	Coating Shop	1001	1	6	0	501									2021/6/17 10:00	
 80020	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/6/1 10:00	2021/6/29 10:00
 80021	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/6/10 10:00	2021/6/24 10:00
 80022	7	SkipToPokerGuessing		Poker Guessing Event	10333	1												2021/6/24 5:00	2021/7/8 5:00
 80023	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/8/13 10:00	2021/9/9 10:00
-80024	6	UiShop	3	Coating Shop	1001	1	1	0	501									2021/7/29 10:00	
+80024	6	UiShop	3	Coating Shop	1001	1	6	0	501									2021/7/29 10:00	
 80025	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/7/22 10:00	2021/8/19 10:00
 80026	7	OpenLotto		Endless Summer Blue	401	1	2											2021/7/15 10:00	2021/8/12 10:00
 80027	7	OnOpenGachaOrganize		Deep Blue Warzone	403	1	2											2021/7/1 5:00	2021/8/5 5:00
 80028	2	UiSignBanner	26	Summer Breeze		1												2021/7/15 10:00	2021/7/29 5:00
 80029	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/8/13 10:00	2021/9/9 9:59
-80030	6	UiShop	3	Coating Shop	1001	1	1	0	501									2021/9/9 10:00	
+80030	6	UiShop	3	Coating Shop	1001	1	6	0	501									2021/9/9 10:00	
 80031	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2021/8/13 5:00	2021/9/30 4:59
 80032	6	UiPurchase	0	Purchase coating care package	3	1	2	0	5			0	0	0				2021/10/29 10:00	2021/11/19 9:59
 80033	7	SkipToPickFlipRewardActivity		Afterglow of Fate		1	1											2021/10/1 10:00	2021/10/29 9:59
@@ -2621,53 +2621,53 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 80035	7	SkipToAreaWar		Special Dispatch - Sand Table Simulation	10349	1												2021/9/30 5:00	2021/11/1 4:59
 80036	6	UiShop		Special Dispatch - Sand Table Simulation	1001	1	2	0	4010										
 80037	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2021/10/1 5:00	2021/11/11 4:59
-80038	6	UiShop	3	Coating Shop	1001	1	1	0	502									2021/12/10 10:00	
+80038	6	UiShop	3	Coating Shop	1001	1	6	0	502									2021/12/10 10:00	
 80039	6	UiPurchase	0	Purchase coating care package	5	1	2	0	5			0	0	0				2021/11/12 10:00	2021/12/10 9:59
 80040	7	SkipToTheatre		Obtain from Recitativo di Fantasia - Shop									1					2021/11/11 5:00	2021/12/13 4:59
 80041	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2021/11/12 5:00	2021/12/16 4:59
 80042	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2021/12/17 5:00	2022/1/27 4:59
 80043	6	UiPurchase	0	Purchase coating care package	5	1	2	0	5			0	0	0				2021/12/17 10:00	2022/1/14 9:59
-80044	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/1/14 10:00	
+80044	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/1/14 10:00	
 80045	6	UiPurchase	0	Purchase coating care package	5	1	2	0	5			0	0	0				2021/12/31 10:00	2022/1/27 9:59
 80046	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/1/28 10:00	2022/2/25 9:59
-80047	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/2/25 10:00	
+80047	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/2/25 10:00	
 80048	6	UiConsumeActivityMain		Obtained from the Fortune's Favor event		1												2022/1/27 10:00	2022/2/25 10:00
 80049	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/1/27 10:00	2022/2/25 9:59
 80050	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/1/28 5:00	2022/3/10 4:59
 80051	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/3/11 10:00	2022/4/8 9:59
-80052	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/4/8 10:00	
+80052	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/4/8 10:00	
 80053	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/3/11 5:00	2022/4/21 4:59
 80054	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/4/22 10:00	2022/5/20 9:59
-80055	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/5/20 10:00	
+80055	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/5/20 10:00	
 80056	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/4/29 10:00	2022/5/27 9:59
-80057	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/5/27 10:00	
+80057	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/5/27 10:00	
 80058	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/4/21 5:00	2022/6/2 4:59
 80059	7	SkipToMoeWar		Eden Festival	1310	1												2022/4/21 10:00	2022/5/30 5:00
 80060	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/6/3 10:00	2022/7/1 9:59
-80061	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/7/1 10:00	
+80061	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/7/1 10:00	
 80062	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/6/3 5:00	2022/7/8 4:59
 80063	7	OpenLotto		Go to [Slumberland] Event		1	5											2022/7/14 10:00	2022/8/11 9:59
 80064	6	UiSign		Go to [Across the Ruined Sea] Sign-in		1	2	0	0									2022/7/8 10:00	2022/7/22 5:00
 80065	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/7/22 10:00	2022/8/12 9:59
 80066	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/7/8 10:00	2022/8/18 4:59
-80067	6	UiShop	3	Rainbow Card Shop - Character	1001	1	1	0	502									2022/8/12 10:00	
+80067	6	UiShop	3	Rainbow Card Shop - Character	1001	1	6	0	502									2022/8/12 10:00	
 80068	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/7/22 10:00	2022/8/12 9:59
 80069	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/8/19 10:00	2022/9/16 9:59
-80070	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/9/16 10:00	
+80070	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/9/16 10:00	
 80071	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/8/18 10:00	2022/9/29 4:59
 80072	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/8/19 10:00	2022/9/16 9:59
 80073	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/9/30 10:00	2022/10/28 9:59
 80074	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/9/30 10:00	2022/10/28 9:59
-80075	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/10/28 10:00	
+80075	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/10/28 10:00	
 80076	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/9/29 10:00	2022/11/17 4:59
 80077	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/11/18 10:00	2022/12/12 9:59
 80078	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/11/18 10:00	2022/12/12 9:59
 80079	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2022/11/17 10:00	2022/12/29 4:59
 80080	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/11/18 10:00	2022/12/16 9:59
-80081	6	UiShop	3	Coating Shop	1001	1	1	0	502									2022/12/16 10:00	
+80081	6	UiShop	3	Coating Shop	1001	1	6	0	502									2022/12/16 10:00	
 80082	6	UiWelfare		Advance to [Renaissance du Fantastique] Sign-in	7	1												2022/11/17 10:00	2022/12/19 5:00
 80083	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/12/30 10:00	2023/1/27 9:59
-80084	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/1/27 10:00	
+80084	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/1/27 10:00	
 80085	7	OnOpenGacha		Advance to event [Solitary Dream].			14											2023/1/6 10:00	2023/2/3 9:59
 80086	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/1/20 10:00	2023/2/9 9:59
 80087	7	SkipToDlcHuntMain		Advance to event [Anchor Realm].	10441													2023/1/12 5:00	2023/2/9 5:00
@@ -2675,7 +2675,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 80089	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/1/20 10:00	2023/2/9 9:59
 80090	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2022/12/30 10:00	2023/1/27 9:59
 80091	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/2/10 10:00	2023/3/10 9:59
-80092	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/3/10 10:00	
+80092	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/3/10 10:00	
 80093	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/2/10 10:00	2023/3/10 9:59
 80094	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/2/9 10:00	2023/3/23 4:59
 80095	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/2/10 10:00	2023/3/10 9:59
@@ -2683,20 +2683,20 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 80097	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/3/23 10:00	2023/4/27 4:59
 80098	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/3/24 10:00	2023/4/21 9:59
 80099	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/3/24 10:00	2023/4/21 9:59
-80100	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/4/21 10:00	
+80100	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/4/21 10:00	
 80101	7	SkipToPlanetRunning		Advance to [Space Odyssey]	10446													2023/3/23 10:00	2023/4/24 5:00
 80102	7	OnOpenCerberusGame		Advance to event The Meandering Three	10448													2023/4/27 10:00	2023/5/29 5:00
-80103	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/5/26 10:00	
+80103	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/5/26 10:00	
 80104	7	SkipToBiancaTheatre		Advance to event [Cursed Waves]	10433	1							1					2023/4/27 10:00	
 80105	7	OpenLotto		Advance to event [Azure Apocalypse]		1	8											2023/5/5 10:00	2023/6/2 9:59
 80106	7	SkipToSlotMachine		Advance to event [Operation Energy Recycling]			1											2023/4/28 10:00	2023/5/26 10:00
 80107	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/4/27 10:00	2023/6/8 4:59
 80108	7	SkipToAreaWar		To Event [Sand Table Simulation]	10349	1												2023/6/8 10:00	2023/7/10 5:00
-80109	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/7/10 5:00	
-80110	6	UiShop	3	Coating Shop	1001	1	1	0	504									2023/7/10 5:00	
+80109	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/7/10 5:00	
+80110	6	UiShop	3	Coating Shop	1001	1	6	0	504									2023/7/10 5:00	
 80111	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/6/8 4:59	2023/7/20 4:59
-80112	6	UiShop	3	Coating Shop	1001	1	1	0	504										
-80113	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/8/17 18:00	
+80112	6	UiShop	3	Coating Shop	1001	1	6	0	504										
+80113	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/8/17 18:00	
 80114	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/7/20 18:00	2023/8/17 17:59
 80115	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/7/20 18:00	2023/8/17 18:00
 80116	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/7/20 18:00	2023/8/17 18:00
@@ -2706,7 +2706,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 80120	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/7/20 18:00	2023/8/17 18:00
 80121	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/7/20 18:00	2023/8/17 18:00
 80122	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/7/20 10:00	2023/8/17 4:59
-80123	6	UiShop	3	Coating Shop	1001	1	1	0	504									2023/8/17 18:00	
+80123	6	UiShop	3	Coating Shop	1001	1	6	0	504									2023/8/17 18:00	
 80124	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/8/24 18:00	2023/9/22 9:59
 80125	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/8/31 10:00	2023/9/28 4:59
 80126	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/8/24 18:00	2023/9/22 9:59
@@ -2715,111 +2715,111 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 80129	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/8/24 10:00	2023/9/28 4:59
 80130	7	OnOpenGacha		Advance to event [Solitary Dream]	403	1	15											2023/8/31 10:00	2023/9/28 9:59
 80131	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/9/28 18:00	2023/10/27 9:59
-80132	6	UiShop	3	Coating Shop	1001	1	1	0	502									2023/10/27 10:00	
+80132	6	UiShop	3	Coating Shop	1001	1	6	0	502									2023/10/27 10:00	
 80133	7	SkipRift		Advance to event [Simulacrum Submersion: Unfathomable Shift]	10437	1												2023/9/28 10:00	2023/11/6 5:00
 80134	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/9/28 18:00	2023/10/27 9:59
 80135	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/9/28 10:00	2023/11/9 4:59
 80136	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/11/9 18:00	2023/12/8 9:59
-80137	6	UiShop	3	Coating Shop	1001	1	1	0	504									2023/12/8 10:00	
+80137	6	UiShop	3	Coating Shop	1001	1	6	0	504									2023/12/8 10:00	
 80138	7	OpenLotto		Advance to event [Grandiose Glamor]		1	10	1										2023/11/16 10:00	2023/12/14 9:59
 80139	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/11/16 10:00	2023/12/14 9:59
 80140	2	UiSignBanner	65	Advance to [Polaris Bond] Sign-in		1												2023/11/9 10:00	2023/12/11 5:00
 80141	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/11/9 10:00	2023/12/21 4:59
 80142	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2023/12/21 10:00	2024/2/1 4:59
 80143	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/12/21 18:00	2024/1/19 9:59
-80144	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/1/19 10:00	
+80144	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/1/19 10:00	
 80145	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2023/12/21 18:00	2024/1/19 9:59
 80146	7	OpenLotto		Advance to event [Dreamcatcher]		1	11											2023/12/21 10:00	2024/1/19 9:59
 80147	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/2/1 10:00	2024/3/14 4:59
 80148	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/2/1 18:00	2024/2/29 9:59
-80149	6	UiShop	3	Coating Shop	1001	1	1	0	504									2024/2/29 10:00	
+80149	6	UiShop	3	Coating Shop	1001	1	6	0	504									2024/2/29 10:00	
 80150	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/2/1 18:00	2024/2/29 9:59
-80151	6	UiShop	3	Coating Shop	1001	1	1	0	504									2024/2/29 10:00	
+80151	6	UiShop	3	Coating Shop	1001	1	6	0	504									2024/2/29 10:00	
 80152	7	OnOpenGacha		Advance to event [Sinking Mermaid]	403	1	16											2024/2/8 10:00	2024/3/7 9:59
-80153	6	UiShop	3	Scene Shop	1001	1	1	0	506										
+80153	6	UiShop	3	Scene Shop	1001	1	6	0	506										
 80154	2	UiSignBanner	69	Advance to [Stars Ensnared] Sign-in		1												2024/2/1 10:00	2024/3/4 5:00
 80155	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/2/1 18:00	2024/2/29 9:59
-80156	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/2/29 10:00	
+80156	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/2/29 10:00	
 80157	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/2/1 18:00	2024/2/29 9:59
 80158	7	OnOpenGacha		Advance to event [Solitary Longings]	403	1	16											2024/2/8 10:00	2024/3/7 9:59
 80159	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/3/14 10:00	2024/4/18 4:59
 80160	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/3/14 18:00	2024/4/12 9:59
 80161	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/3/14 18:00	2024/4/12 9:59
-80162	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/4/12 9:59	
+80162	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/4/12 9:59	
 80163	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/3/14 18:00	2024/4/12 9:59
-80164	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/4/12 9:59	
+80164	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/4/12 9:59	
 80165	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/3/14 18:00	2024/4/12 9:59
-80166	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/4/12 9:59	
+80166	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/4/12 9:59	
 80167	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/4/18 10:00	2024/5/17 9:59
 80168	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/4/18 10:00	2024/5/17 9:59
 80169	7	OpenLotto		Go to event [Neon Dynamite]		1	13	1										2024/4/25 10:00	2024/5/23 9:59
 80170	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/4/18 10:00	2024/5/30 4:59
 80171	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/4/18 10:00	2024/5/17 9:59
 80172	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/5/30 10:00	2024/6/28 9:59
-80173	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/6/28 9:59	
+80173	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/6/28 9:59	
 80174	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/5/30 10:00	2024/6/28 9:59
-80175	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/6/28 9:59	
+80175	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/6/28 9:59	
 80176	7	SkipToAreaWar		Go to event [Coordinated Simulation]	10349	1							1					2024/5/30 10:00	2024/7/1 5:00
-80177	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/7/1 5:00	
+80177	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/7/1 5:00	
 80178	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/5/30 10:00	2024/7/11 4:59
 80179	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/5/30 10:00	2024/6/28 9:59
 80180	7	OnOpenGacha		To Event [Tsubaki]	403	1	17											2024/7/18 10:00	2024/8/15 9:59
 80181	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/7/11 10:00	2024/8/9 9:59
-80182	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/8/9 9:59	
+80182	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/8/9 9:59	
 80183	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/7/11 10:00	2024/8/9 9:59
 80184	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/7/11 10:00	2024/8/9 9:59
 80185	2	UiSignBanner	75	Advance to [Shaper's Ripples] Sign-in		1												2024/7/11 10:00	2024/8/19 5:00
 80186	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/7/11 10:00	2024/8/9 9:59
-80187	6	UiShop	3	Coating Shop	1001	1	1	0	504									2024/8/9 9:59	
+80187	6	UiShop	3	Coating Shop	1001	1	6	0	504									2024/8/9 9:59	
 80188	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/7/11 10:00	2024/8/22 4:59
 80189	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/8/22 7:00	2024/9/20 9:59
-80190	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/9/20 9:59	
+80190	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/9/20 9:59	
 80191	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/8/22 7:00	2024/9/20 9:59
 80192	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/8/22 7:00	2024/9/26 4:59
 80193	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/8/22 7:00	2024/9/20 9:59
 80194	7	OnOpenGacha		Advance to event [Solitary Longings]	403	1	18											2024/8/22 7:00	2024/9/20 5:00
 80195	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/9/26 7:00	2024/11/7 5:00
-80196	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/11/7 5:00	
+80196	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/11/7 5:00	
 80197	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/9/26 7:00	2024/11/7 5:00
 80198	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/9/26 7:00	2024/11/7 5:00
-80199	6	UiShop	3	Coating Shop	1001	1	1	0	504									2024/11/7 5:00	
+80199	6	UiShop	3	Coating Shop	1001	1	6	0	504									2024/11/7 5:00	
 80200	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/9/26 7:00	2024/11/7 4:59
 80201	7	SkipRift		Go to event [Path of Buried Wishes]	10437	1							1					2025/9/25 7:00	2025/11/3 5:00
 80202	7	OnOpenGacha		Advance to event [Solitary Dream]	403	1	19											2024/10/3 10:00	2024/10/31 9:59
 80203	7	OpenLotto		Advance to event [Tainted Moonrise]	10306	1	16	1											
 80204	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/11/7 7:00	2024/12/19 5:00
-80205	6	UiShop	3	Coating Shop	1001	1	1	0	504									2024/12/19 5:00	
+80205	6	UiShop	3	Coating Shop	1001	1	6	0	504									2024/12/19 5:00	
 80206	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/11/7 7:00	2024/12/19 4:59
 80207	7	OnOpenGacha		Advance to event [Tainted Moonrise]	403	1	16											2024/11/14 10:00	2024/12/12 9:59
 80208	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/11/7 7:00	2024/12/19 5:00
 80209	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/11/7 7:00	2024/12/19 5:00
-80210	6	UiShop	3	Coating Shop	1001	1	1	0	502									2024/12/19 5:00	
+80210	6	UiShop	3	Coating Shop	1001	1	6	0	502									2024/12/19 5:00	
 80211	2	UiSignBanner	81	Advance to [Wither to Shine] Sign-in		1												2024/11/7 7:00	2024/12/9 5:00
 80212	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2024/12/19 7:00	2025/1/23 4:59
 80213	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/12/19 7:00	2025/1/23 5:00
 80214	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/12/19 7:00	2025/1/23 5:00
-80215	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/1/23 5:00	
+80215	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/1/23 5:00	
 80216	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2024/12/19 7:00	2025/1/23 5:00
 80217	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/1/23 7:00	2025/3/6 5:00
-80218	6	UiShop	3	Coating Shop	1001	1	1	0	504									2025/3/6 5:00	
+80218	6	UiShop	3	Coating Shop	1001	1	6	0	504									2025/3/6 5:00	
 80219	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2025/1/23 7:00	2025/3/6 4:59
 80220	7	OnOpenGacha		Advance to event [Love's Dawn]	403	1	31											2025/1/23 7:00	2025/3/6 5:00
 80221	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/1/23 7:00	2025/3/6 5:00
-80222	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/3/6 5:00	
+80222	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/3/6 5:00	
 80223	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/1/23 7:00	2025/3/6 5:00
 80224	2	UiSignBanner	85	Advance to [Dream till the Timeless End] Sign-in		1												2025/1/23 7:00	2025/2/24 5:00
 80225	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/3/6 7:00	2025/4/10 5:00
 80226	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/3/6 7:00	2025/4/10 5:00
-80227	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/4/10 5:00	
+80227	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/4/10 5:00	
 80228	2	UiSignBanner	88	Advance to [Dream till the Timeless End] Sign-in		1												2025/3/6 7:00	2025/4/7 5:00
 80229	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/3/6 7:00	2025/4/10 4:59
 80230	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2025/3/6 7:00	2025/4/10 4:59
 80231	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/4/10 7:00	2025/5/22 5:00
-80232	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/5/22 5:00	
+80232	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/5/22 5:00	
 80233	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/4/10 7:00	2025/5/22 5:00
 80234	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2025/4/10 7:00	2025/5/22 4:59
 80235	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/4/10 7:00	2025/5/22 5:00
-80236	6	UiShop	3	Coating Shop	1001	1	1	0	504									2025/5/22 5:00	
+80236	6	UiShop	3	Coating Shop	1001	1	6	0	504									2025/5/22 5:00	
 80237	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/4/10 7:00	2025/5/22 5:00
 80238	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/4/10 7:00	2025/5/22 5:00
 80239	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/8/6 2:00	2025/9/19 1:59
@@ -2829,89 +2829,89 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 80243	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2025/8/6 2:00	2025/9/19 1:59
 80244	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/5/22 7:00	2025/7/3 5:00
 80245	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/7/3 7:00	2025/8/21 5:00
-80246	6	UiShop	3	Coating Shop	1001	1	1	0	504									2025/8/21 5:00	
+80246	6	UiShop	3	Coating Shop	1001	1	6	0	504									2025/8/21 5:00	
 80247	7	OnOpenPassport		Tactical Assessment Manual	400000	1	1											2025/9/19 2:00	2025/11/12 21:00
 80248	7	OnOpenGacha		前往活动【缘纺祈糸】	403	1	35											2025/7/3 7:00	2025/8/21 5:00
 80249	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/7/3 7:00	2025/8/21 5:00
 80250	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/7/3 7:00	2025/8/21 5:00
-80251	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/8/21 5:00	
+80251	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/8/21 5:00	
 80252	2	UiSignBanner	1300610	Advance to [Through the Tide Home] Sign-in		1												2025/9/19 2:00	2025/11/12 21:00
 80253	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/8/21 7:00	2025/9/25 5:00
 80254	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/8/21 7:00	2025/9/25 5:00
 80255	7	OnOpenPassport		Tactical Assessment Manual	400000	1	1											2025/9/19 2:00	2025/11/12 21:00
 80256	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/8/21 7:00	2025/9/25 5:00
-80257	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/9/25 5:00	
+80257	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/9/25 5:00	
 80258	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/8/21 7:00	2025/9/25 5:00
 80259	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/8/21 7:00	2025/9/25 5:00
 80260	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/9/25 7:00	2025/11/13 5:00
 80261	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/9/25 7:00	2025/11/13 5:00
-80262	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/11/13 5:00	
+80262	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/11/13 5:00	
 80263	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/9/25 7:00	2025/11/13 5:00
-80264	6	UiShop	3	Coating Shop	1001	1	1	0	504									2025/11/13 5:00	
+80264	6	UiShop	3	Coating Shop	1001	1	6	0	504									2025/11/13 5:00	
 80265	7	OnOpenPassport		Tactical Assessment Manual	400000	1	1											2025/9/19 2:00	2025/11/12 21:00
 80266	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/11/13 5:00	2025/12/22 5:00
-80267	6	UiShop	3	Coating Shop	1001	1	1	0	504									2025/12/22 5:00	
+80267	6	UiShop	3	Coating Shop	1001	1	6	0	504									2025/12/22 5:00	
 80268	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2025/11/13 5:00	2025/12/22 4:59
 80269	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/11/13 5:00	2025/12/22 5:00
-80270	6	UiShop	3	Coating Shop	1001	1	1	0	502									2025/12/23 5:00	
+80270	6	UiShop	3	Coating Shop	1001	1	6	0	502									2025/12/23 5:00	
 80271	7	OpenLotto		Go to Event [Nightfall Finale]	403	1	22	1				774800						2025/11/13 5:00	2025/12/22 5:00
-80272	7	SkipToRace		Go to Event [Stellar Rush]	10354	1							1					2025/11/13 5:00	2025/12/22 5:00
+80272	7	SkipToRace		Go to Event [Stellar Rush]	10354	1						1050153	1					2025/11/13 5:00	2025/12/22 5:00
 80273	6	UiPurchase		From 1st Recharge	3	1	1	0	0										
 80274	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/12/23 0:00	2026/2/2 5:00
-80275	6	UiShop	3	Coating Shop	1001	1	1	0	504									2026/2/2 5:00	
+80275	6	UiShop	3	Coating Shop	1001	1	6	0	504									2026/2/2 5:00	
 80276	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2025/12/23 5:00	2026/2/2 4:59
 80277	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2025/12/23 0:00	2026/2/2 5:00
-80278	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/2/2 5:00	
+80278	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/2/2 5:00	
 80279	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2026/2/3 0:00	2026/3/16 22:59
 80280	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/2/3 0:00	2026/3/16 23:00
-80281	6	UiShop	3	Coating Shop	1001	1	1	0	504									2026/3/16 23:00	
+80281	6	UiShop	3	Coating Shop	1001	1	6	0	504									2026/3/16 23:00	
 80282	7	OnOpenGacha		Go to event [Night Sonata]	403	1	40											2026/2/3 0:00	2026/3/16 23:00
 80283	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/2/3 0:00	2026/3/16 23:00
 80284	2	UiSignBanner	104	Advance to [Withering Crown] Sign-in		1												2026/2/3 5:00	2026/3/9 5:00
 80285	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/2/3 0:00	2026/3/16 23:00
-80286	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/3/16 23:00	
+80286	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/3/16 23:00	
 80287	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/3/17 0:00	2026/4/20 23:00
 80288	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/3/17 0:00	2026/4/20 23:00
 80289	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/3/17 5:00	2026/4/20 5:00
 80290	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/3/17 0:00	2026/4/20 23:00
-80291	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/4/20 23:00	
+80291	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/4/20 23:00	
 80292	7	OnOpenPassport		Tactical Assessment Manual	10342	1												2026/3/17 5:00	2026/4/20 22:59
 80293	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/3/17 0:00	2026/4/20 23:00
 80294	7	OnOpenPassport		Tactical Assessment Manual	10342	1						866500						2026/4/21 5:00	2026/6/1 22:59
 80295	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/4/21 0:00	2026/6/1 23:00
-80296	6	UiShop	3	Coating Shop	1001	1	1	0	504									2026/6/1 23:00	
+80296	6	UiShop	3	Coating Shop	1001	1	6	0	504									2026/6/1 23:00	
 80297	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/4/21 0:00	2026/6/1 23:00
-80298	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/6/1 23:00	
+80298	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/6/1 23:00	
 80299	7	OnOpenGacha		Go to Event [Fluttering Ballet]	403	1	49					1050153						2026/6/5 10:00	2026/7/16 23:00
 80300	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/6/2 0:00	2026/7/16 23:00
 80301	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/6/2 0:00	2026/7/16 23:00
-80302	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/7/16 23:00	
+80302	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/7/16 23:00	
 80303	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/6/2 0:00	2026/7/16 23:00
 80304	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/6/2 0:00	2026/7/16 23:00
 80305	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/6/2 0:00	2026/7/16 23:00
-80306	6	UiShop	3	Coating Shop	1001	1	1	0	504									2026/7/16 23:00	
+80306	6	UiShop	3	Coating Shop	1001	1	6	0	504									2026/7/16 23:00	
 80307	7	OnOpenGacha		Go to Event [Fluttering Ballet]	403	1	49					1050153						2026/6/5 10:00	2026/7/16 23:00
 80308	6	UiPurchase	0	Purchase [Butter Hero Weapon Box]	0	0	2	0	1			0	0	0				2026/4/21 0:00	2026/6/1 23:00
 80309	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/7/17 0:00	2026/8/18 23:00
-80310	6	UiShop	3	Coating Shop	1001	1	1	0	504									2026/8/18 23:00	
+80310	6	UiShop	3	Coating Shop	1001	1	6	0	504									2026/8/18 23:00	
 80311	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/7/17 0:00	2026/8/18 23:00
-80312	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/8/18 23:00	
+80312	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/8/18 23:00	
 80313	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/7/17 0:00	2026/8/18 23:00
 80314	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/7/17 0:00	2026/8/18 23:00
 80315	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/8/19 0:00	2026/9/23 23:00
-80316	6	UiShop	3	Coating Shop	1001	1	1	0	504									2026/9/23 23:00	
+80316	6	UiShop	3	Coating Shop	1001	1	6	0	504									2026/9/23 23:00	
 80317	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/8/19 0:00	2026/9/23 23:00
-80318	6	UiShop	3	Coating Shop	1001	1	1	0	502									2026/9/23 23:00	
+80318	6	UiShop	3	Coating Shop	1001	1	6	0	502									2026/9/23 23:00	
 80319	10	XPBRGame		Go to the Blazing Rhapsody event.	10500	1						1050153			UiPBRTask	UiPBRMain		2025/8/19 5:00	2026/9/23 5:00
 80320	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/8/19 0:00	2026/9/23 23:00
 80321	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/9/24 0:00	2026/11/4 23:00
 80322	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/8/19 0:00	2026/9/23 23:00
 80323	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/8/19 0:00	2026/9/23 23:00
 80324	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/9/24 0:00	2026/11/4 23:00
-80325	6	UiShop	3	Coating Shop	1001	1	1	0	502			0	0	0				2026/11/4 23:00	
+80325	6	UiShop	3	Coating Shop	1001	1	6	0	502			0	0	0				2026/11/4 23:00	
 80326	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/9/29 10:00	2026/11/3 23:59
 80327	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/9/24 0:00	2026/11/4 23:00
-80328	6	UiShop	3	Coating Shop	1001	1	1	0	504			0	0	0				2026/11/4 23:00	
+80328	6	UiShop	3	Coating Shop	1001	1	6	0	504			0	0	0				2026/11/4 23:00	
 80329	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/9/29 10:00	2026/11/3 23:59
 81001	7	SkipToSpringFestivalActivity		Purchase Coating Supply Pack		1													
 81002	7	SkipToSpringFestivalCollectWord		Card Collection Event	1308	1													
@@ -3067,7 +3067,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 89090	6	UiTheatre4Main		Awakening Tundra	10470	1						1050153	1						
 89091	7	SkipToScoreTower		New Mine	10488	1													
 89092	10	XTheatre5		The Godfall Revelation	10491	1							1						
-89093	10	XBountyChallenge		Bounty Challenge	10492	1							1						
+89093	10	XBountyChallenge		Bounty Challenge	10492	1						1050153	1						
 89094	10	XSoloReform		Mini Modification	10353	1						1050153	1						
 89095	7	SkipToFashionStory		V3.6 Summer Story Stage	10341	1	5												
 89096	7	SkipToFashionStoryChapter	12	V3.6 Summer Story Stage - Warm Breezes		1													
@@ -3079,7 +3079,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 89102	10	XTheatre6		Shrouded Requiem	10501	1						1050153	1						
 89103	2	UiDownloadFashion		Coating Data Download Interface															
 89104	7	SkipToBigWorld		4.5空花，跳转2.0历程Quest 7003	20000	1	0	0	1	3	4	1050153							
-89105	10	XDyeMergeGame		Grand Dyeing	10504								1						
+89105	10	XDyeMergeGame		Grand Dyeing	10504							1050153	1						
 89106	7	SkipToFashionStory			10341	1	6					1050153							
 89107	7	SkipToFashionStoryChapter	14		10341	1						1050153							
 89108	7	SkipToFashionStoryChapter	16		10341	1						1050153							
@@ -3091,7 +3091,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 89114	10	XMusicPlayer				1	1	81											
 90000	6	UiShop		Exchange Shop 1	1001	1	1	0	108										
 90001	6	UiShop		Exchange Shop 2	1001	1	1	0	109										
-90002	6	UiShop		Coating Exchange Shop	1001	1	1	0	110										
+90002	6	UiShop		Coating Exchange Shop	1001	1	6	0	501										
 90003	6	UiShop		Weapon Resonance Exchange Shop	1001	1	1	0	111										
 90004	6	UiShop		5★Weapon Shop	1001	1	1	0	402										
 90005	6	UiShop		5★Memory Shop	1001	1	1	0	405										
@@ -3099,7 +3099,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 90007	6	UiShop		War Shop	1001	1	1	0	2001										
 90008	6	UiShop		Point Shop	1001	1	1	0	4001										
 90009	7	SkipToRepeatChallengeActivityShopByIndex	0	Simulation Shop Exchange	1001	1	2					0	0	0					
-90010	7	SkipToStageMemory		Designer's Pick Stage	10480								1						
+90010	7	SkipToStageMemory		Designer's Pick Stage	10480							1050153	1						
 90011	7	SkipToMaverick3		Lone Gunner	10483		1							34001					
 90012	6	UiAnniversaryReviewEntrance		Anniversary Recap	10462									42722					
 90013	7	SkipToMusicGameActivityMain		To Event [Chrono Echoes]	10482														
@@ -3136,19 +3136,19 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 90044	1	UiCourseMain		Go to Exam	1802	1							1						
 90045	7	SkipToBiancaTheatre		Advance to event [Cursed Waves]	10433	1							1						
 90046	7	OnOpenCerberusGame		Lightning and Thunder	10448								1						
-90047	7	SkipToDlcRelink		前往联机共斗	10493	1							1						
+90047	7	SkipToDlcRelink		前往联机共斗	10493	1						1050153	1						
 90048	7	SkipToCloudGame		Cloud Gaming															
 90049	7	SkipToTeamPrefab		Skip to Squad Presets			1												
 90050	1	UiLoginVideoV4P0		4.0 Opening CG		1													
 90051	7	SkipToNewDrawMain		Go to Phylotree Research	401	1	1438												
 90052	7	SkipToUiWelfare		To 1st Recharge Event Screen			3	3											
-90053	7	SkipToUiPurchase		跳转到采购6元礼包			0	206											
+90053	7	SkipToUiPurchase		跳转到采购6元礼包			0	291											
 90054	7	SkipToUiPurchase		跳转到采购12&48礼包			0	207											
 90055	6	UiShop		Service Shop		1	1	0	1460										
 90056	6	UiTask		Weekly Mission	505	1	5	0	0										
 90057	6	UiTask		Service Mission	501	1	7	0	0										
 90058	7	SkipToUiRadioSignPopupHall		4.1空花签到调频	10497	1								43920					
-90059	6	UiShop	3	4.2前往采购涂装商店	1001	1	1	0	501										
+90059	6	UiShop	3	4.2前往采购涂装商店	1001	1	6	0	501										
 90060	10	XTheatre5		The Godfall Revelation	10491	1							1	44901					
 90061	6	UiShop		Service Shop		1	1	0	1460										
 90062	7	SkipToSelfChoiceGacha		跳转到4.4Gacha自选卡池（有赛	10489	1	3												
@@ -3421,7 +3421,7 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 1300639	7	OpenUiPaintingExperiencePass		涂装试玩-4.4神威			120												
 1300640	1	UiMiniGamesCollectionMain		To Minigame Collection	10503							1050153	1	47501					
 1300641	6	UiPurchase	0	黄油小狗礼包界面	0	0	2	0	1			0	0	0					
-1300642	2	UiPassportAutoWindow	1300642	BP Face Close-Up	0	0	1796590800	1797195600				775500	0	0					
+1300642	2	UiPassportAutoWindow	1300642	BP Face Close-Up	0	0	1800219600	1800824400				775500	0	0					
 1300643	7	OpenUiPaintingExperiencePass		涂装试玩-4.5白毛			121												
 1300644	7	OpenUiPaintingExperiencePass		涂装试玩-4.5奶龙			122												
 1300645	7	OpenUiPaintingExperiencePass		涂装试玩-4.6海伦汀			124					1050153							
@@ -3438,28 +3438,81 @@ SkipId	Origin	UiName	ParamId	Explain	FunctionalId	IsHideFunc	CustomParams[1]	Cus
 40207	2	UiAutoWindow	208	4.9莱亚特效皮	0	1						1050153	0	0					
 40208	2	UiAutoWindow	209	4.9小梅特效皮	0	1						1050153	0	0					
 50128	2	UiSignBanner	120	Reserved String	0	1						0	0	51910					
-538	7	SkipToMainLine2	0	Reserved String	10308	1	1044					1050153	0	0					
+538	7	SkipToMainLine2	0	Reserved String	10308	1	1044					0	0	0					
 7146	7	SkipToPartnerTeachingChapter	0	To CUB Tutorial Trial - Chapter 39	1801	1	39					0	0	0					
 19085	7	SkipToCharacterV2P6	0	Go to Members	101	1	1431003					0	0	0					
 20414	7	OpenLotto	0	Reserved String	0	1	23					0	0	0					
-20415	6	UiFavorabilityStory	0	Go to Leia Affection Story	0	1	1431003					1050153	1	0					
+20415	7	SkipToCharacterStory	0	Go to Leia Affection Story	1402	1	1431003					1050153	1	0					
 20416	6	UiFubenPracticeStageListRoot	0	Reserved String	10325	1	53					0	1	0					
 20417	7	SkipToNewDrawGroup	0	Reserved String	401	1	11					0	0	0				2026/11/5 5:00	2026/12/16 23:00
 20418	6	UiPurchase	0	Reserved String	3	1	2	0	5			0	0	0				2026/11/5 5:00	2026/12/16 23:00
-20419	7	SkipToMainLine2	0		0	1	1044					1050153	0	0					
+20419	7	SkipToMainLine2	0		0	1	1044					0	0	0					
 20420	7	SkipToCharacterV2P6	0		101	1	1431003					0	0	0					
-20421	7	SkipToAnniversaryPreHeating	0		10522	1						0	0	0					
+20421	7	SkipToAnniversaryPreHeating	0		10522	1						1050153	0	0					
 80330	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/11/5 0:00	2026/12/16 23:00
-80331	6	UiShop	3	Coating Shop	1001	1	1	0	504			0	0	0				2026/12/16 23:00	
+80331	6	UiShop	3	Coating Shop	1001	1	6	0	504			0	0	0				2026/12/16 23:00	
 80332	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/11/5 0:00	2026/12/16 23:00
-80333	6	UiShop	3	Coating Shop	1001	1	1	0	502			0	0	0				2026/12/16 23:00	
+80333	6	UiShop	3	Coating Shop	1001	1	6	0	502			0	0	0				2026/12/16 23:00	
 80334	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/11/5 0:00	2026/12/16 23:00
 80335	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/11/5 0:00	2026/12/16 23:00
 80336	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/11/5 0:00	2026/12/16 23:00
-189074	9		19	Reserved String	0	0						0	0	0					
+189074	10	XReCallActivity	19	Reserved String	10479	0						601000	0	0					
 89115	7	SkipToRegression4	0	Reserved String	0	1						0	0	0					
 90082	7	SkipToSkyTowerMain	0	Reserved String	10514	1						774800	1	51011					
 1300718	6	UiActivityBriefBase	0	EN4.9活动主题面板deeplink	10303	1	0	0	0			0	0	2160723					
 1300719	7	SkipToNewDrawMain	0	EN4.9莱亚卡池deeplink	401	1	1526					0	0	2160724					
 1300654	7	OpenUiPaintingExperiencePass	0	涂装试玩-4.9莱亚	0	0	141					1050153	0	0					
 1300655	7	OpenUiPaintingExperiencePass	0	涂装试玩-4.9小梅	0	0	140					1050153	0	0					
+40209	2	UiAutoWindow	210	v4.9跨7.0预热打脸	0	1						1050153	0	0					
+40210	2	UiAutoWindow	211	7.0卡俄斯特效皮	0	1						1050153	0	0					
+40211	2	UiAutoWindow	212	7.0海伦汀特效皮	0	1						1050153	0	0					
+40212	2	UiAutoWindow	213	7.0冰毛国分500卡池皮	0	1						1050153	0	0					
+50129	2	UiSignBanner	121	[Each Create New] To v7.0 5-Day Boon Sign-in Prompt Window	0	1						0	0	0					
+50130	2	UiSignBanner	122	7.0 Version Sign-in	0	1						0	0	52905					
+50131	2	UiSignBanner	123	7.0 New Year's Day Sign-in	0	1						0	0	52906					
+50132	2	UiSignBanner	124	7.0 Anniversary Sign-in	0	1						0	0	52907					
+50133	2	UiSignBanner	125	7.0双周签到	0	1						0	0	52935					
+539	7	SkipToMainLineBW	0	New Main Story Chapter 45	10104	1	1045					0	0	0					
+7147	7	SkipToPartnerTeachingChapter	0	To CUB Tutorial Trial - Chapter 40	1801	1	40					0	0	0					
+8047	7	SkipToWheelchairManualMainUi	0	Thunderblaze Manual Phase Rewards	10478	1	0	1				0	1	0					
+8048	7	SkipToWheelchairManualMainUi	0	Thunderblaze Manual BP Reward	10478	1	0	2				0	1	0					
+8049	7	SkipToWheelchairManualMainUi	0	Thunderblaze Manual Thunderbolt Research	10478	1	0	4				0	1	0					
+8050	7	SkipToWheelchairManualMainUi	0	Thunderblaze Manual Thunderblaze Research	10478	1	0	5				0	1	0					
+8051	7	SkipToCharacterV2P6	0	Advance to Members - Vera	101	1	1131004					0	0	0					
+8052	6	UiEquipPreviewV2P6	0	Advance to Weapon Details - Vera Exclusive Weapon	101	1	2546001					0	0	0					
+19086	7	SkipToCharacterV2P6	0	Go to Members	101	1	1441003					0	0	0					
+20422	7	SkipToCharacterStory	0	Go to Chaos Affection Story	1402	1	1441003					1050153	1	0					
+20423	7	SkipToCharacterV2P6	0		101	1	1441003					0	0	0					
+20424	7	SkipToMainLineBW	0		10104	1	1045					0	0	0					
+20425	7	OnOpenGacha	0		1308	1	54	1				0	0	0					
+20426	6	UiFubenPracticeStageListRoot	0	To Chaos: Celica's Class (New jump ID after the 33rd event)	10325	1	54					0	1	0					
+20427	7	SkipToNewDrawGroup	0	【v7.0卡俄斯】前往主题卡池	401	1	11					0	0	0				2026/12/17 5:00	2027/1/27 5:00
+20428	6	UiPurchase	0	【v7.0卡俄斯】前往涂装补给包	3	1	2	0	5			0	0	0				2026/12/17 5:00	2027/1/27 5:00
+80337	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/12/17 0:00	2027/1/27 23:00
+80338	6	UiShop	3	Coating Shop	1001	1	6	0	502			0	0	0				2027/1/27 23:00	
+80339	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/12/17 0:00	2027/1/27 23:00
+80340	7	OnOpenGacha	0	Go to Event [The Sword's Reflection]	403	1	54					0	0	0				2026/12/17 0:00	2027/1/27 23:00
+80341	7	OnOpenGacha	0	Go to Event [The Sword's Reflection]	403	1	54	0				0	0	52000					
+80342	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/12/17 0:00	2027/1/27 23:00
+80343	6	UiShop	3	Coating Shop	1001	1	6	0	504			0	0	0				2027/1/27 23:00	
+80344	6	UiPurchase	0	Purchase Coating Supply Pack	5	1	2	0	5			0	0	0				2026/12/17 0:00	2027/1/27 23:00
+89116	10	XActivityCenter	0	跳转到7.0活动中心	0	1						0	0	0					
+90083	1	UiLoginVideoV7P0	0	7.0神卡登录视频	0	1						0	0	0					
+90084	7	SkipToNewDrawMain	0	Go to Phylotree Chaos Research	401	1	1536					0	0	0					
+90085	7	SkipToNewDrawMain	0	Go to Phylotree Alpha Research	401	1	1546					0	0	0					
+90089	10	XActivityCenter	0	跳转至首充活动界面	0	1	1006					0	0	0					
+90090	10	XActivityCenter	0	跳转至7.0周年面板	0	1	70402					0	0	0					
+1300720	10	XActivityCenter	0	EN7.0活动面板deeplink	0	1						0	0	2160725					
+1300721	7	SkipToNewDrawMain	0	EN7.0卡俄斯卡池deeplink	401	1	1536					0	0	2160726					
+1300657	7	OpenUiPaintingExperiencePass	0	涂装试玩-7.0卡俄斯	10305	0	142					1050153	0	0					
+1300658	7	OpenUiPaintingExperiencePass	0	涂装试玩-7.0海伦汀	10305	0	143					1050153	0	0					
+1300659	7	OpenUiPaintingExperiencePass	0	涂装试玩-7.0阿尔法	10305	0	122					1050153	0	0					
+89117	2	UiDownloadChapter	0	Chapter download manager	0	0						0	0	0					
+90086	6	UiAnniversaryReviewEntrance	0	七周年回顾入口	10516	0						862429	0	52001					
+189075	9		20	七周年回顾H5	10516	0						862429	0	52001					
+90087	7	SkipToNewDrawGroup	0	Anniversary Pool	401	1	17					0	0	52113					
+90088	9		21	Anniversary Animation Link	0	0						0	0	52111					
+40213	2	UiAutoWindow	214	v4.9跨7.0卡俄斯H5直播宣图	0	1						1050153	0	0					
+7221	7	SkipToNewDrawGroup	0	Go to Research	401	1	1	1				0	0	0					
+90091	9		22	卡俄斯H5	0	0						0	0	52937					
+1300722	7	OnOpenGacha	0	EN7.0冰毛涂装卡池deeplink	403	1	54	0				0	0	2160727					

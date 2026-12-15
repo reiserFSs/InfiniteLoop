@@ -11,9 +11,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal const byte PlayerControllerId = 1;
         internal const byte ServerControllerId = 15;
 
-        // XRpcCommon [Name, Content, TargetControllerId, ControllerId, LevelId]. Retail targets: player controller 1 for
-        // quest/nav/level-action pushes (envelope level 0), 0 (all controllers) for ProgressNotify, XRpcRemoveActor and
-        // RpcActorChangeController (level = the actor's level).
+        // XRpcCommon [Name, Content, ControllerId, LevelId, TargetControllerId] (7.0 XRpcBase places ControllerId, LevelId first).
+        // Retail targets: player controller 1 for quest/nav/level-action pushes (envelope level 0), 0 (all controllers) for
+        // ProgressNotify, XRpcRemoveActor and RpcActorChangeController (level = the actor's level).
         internal static byte[] Common(string rpcName, byte[] args, int levelId, byte target = PlayerControllerId)
         {
             ArrayBufferWriter<byte> buffer = new();
@@ -21,14 +21,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             writer.WriteArrayHeader(5);
             writer.Write(rpcName);
             writer.Write(args);
-            writer.Write(target);
             writer.Write(ServerControllerId);
             WriteInt(ref writer, levelId);
+            writer.Write(target);
             writer.Flush();
             return buffer.WrittenMemory.ToArray();
         }
 
-        // XRpcComponentAction [Name, Content, TargetControllerId, ControllerId, LevelId, ActorUUID].
+        // XRpcComponentAction [Name, Content, ControllerId, LevelId, TargetControllerId, ActorUUID].
         // Retail: RpcSceneObjectCollectNotify/RpcActiveTeleporterNotify target 0 (all controllers),
         // RpcSetInteractableCmpEnableRequest targets the player controller 1.
         internal static byte[] ComponentAction(string rpcName, byte[] args, int levelId, int actorUuid, byte target = 0) =>
@@ -45,9 +45,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
             writer.WriteArrayHeader(6);
             writer.Write(rpcName);
             writer.Write(args);
-            writer.Write(target);
             writer.Write(ServerControllerId);
             WriteInt(ref writer, levelId);
+            writer.Write(target);
             WriteInt(ref writer, actorUuid);
             writer.Flush();
             return buffer.WrittenMemory.ToArray();
@@ -129,7 +129,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 writer.Write(value);
         }
 
-        // Inbound envelope: [Name, Content, TargetControllerId, ControllerId, LevelId, (ActorUUID)].
+        // Inbound envelope (7.0 XRpcBase): [Name, Content, ControllerId, LevelId, TargetControllerId, (ActorUUID)].
         internal static bool TryRead(byte[] payload, out string rpcName, out byte[] args, out int levelId, out int actorUuid)
         {
             rpcName = string.Empty;
@@ -141,7 +141,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 object?[]? rpc = MessagePackSerializer.Deserialize<object?[]>(payload, Packet.InboundOptions);
                 if (rpc is null || rpc.Length < 5 || rpc[0] is not string name || rpc[1] is not byte[] content)
                     return false;
-                int parsedLevelId = ToInt(rpc[4]);
+                int parsedLevelId = ToInt(rpc[3]);
                 int parsedActorUuid = rpc.Length > 5 ? ToInt(rpc[5]) : 0;
                 rpcName = name;
                 args = content;

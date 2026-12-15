@@ -12,6 +12,11 @@ namespace AscNet.GameServer.Handlers
         public static void DlcSingleEnterFightRequestHandler(Session session, Packet.Request packet)
         {
             DlcSingleEnterFightRequest request = packet.Deserialize<DlcSingleEnterFightRequest>();
+            if (DlcRelinkModule.OwnsDlcWorld(request.WorldId))
+            {
+                DlcRelinkModule.EnterDlcFight(session, packet, request);
+                return;
+            }
             if (Theatre6Module.OwnsDlcWorld(request.WorldId))
             {
                 Theatre6Module.EnterDlcFight(session, packet, request);
@@ -24,6 +29,11 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("DlcSingleFightSettleRequest")]
         public static void DlcSingleFightSettleRequestHandler(Session session, Packet.Request packet)
         {
+            if (DlcRelinkModule.OwnsDlcSettleWorld(packet))
+            {
+                DlcRelinkModule.SettleDlcFight(session, packet);
+                return;
+            }
             if (Theatre6Module.OwnsDlcSettleWorld(packet))
             {
                 Theatre6Module.SettleDlcFight(session, packet);

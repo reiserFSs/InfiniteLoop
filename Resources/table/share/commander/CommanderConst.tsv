@@ -1,0 +1,9 @@
+Key	Type	Value
+MaxGrantPerSettle	int	100
+BonusSkillStageIcon0	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon0.png
+BonusSkillStageIcon1	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon1.png
+BonusSkillStageIcon2	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon2.png
+BonusSkillStageIcon3	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon3.png
+BonusSkillStageIcon4	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon4.png
+BonusSkillStageIcon5	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon5.png
+BonusSkillStageIcon6	string	Assets/Product/Texture/Atlas/Haru2/UiHaru2Commander/UiHaru2CommanderLvIcon6.png

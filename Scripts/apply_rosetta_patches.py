@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""In-repo port of the GameAssembly.dll Rosetta patch (the out-of-repo pgr_apply_patches.py patch_gameassembly), 4.9.1 EN/TW/KR/JP/CN.
+"""In-repo port of the GameAssembly.dll Rosetta patch (the out-of-repo pgr_apply_patches.py patch_gameassembly), 4.9.1 & 7.0.0 EN/TW/KR/JP/CN.
 
 The VM section .tvm0 holds exactly one hand-placed junk instruction, a register-form `nop` (`[REX] 0F 1F C0-C7`, modrm mod=11) that is
 immediately followed by a load into the same register (`mov r9d,[rdx]` in EN/TW/KR/JP: `41 0F 1F C1 | 44 8B 0A`; `mov edx,[r9]` in
@@ -25,12 +25,17 @@ from pathlib import Path
 # [REX] 0F 1F /0 mod=11 directly followed by a load (`[REX] 8B ..`); the lookahead keeps the load out of the match.
 SIGNATURE = re.compile(rb"[\x40-\x4f]?\x0f\x1f[\xc0-\xc7](?=[\x40-\x4f]?\x8b)", re.S)
 SECTION = b".tvm0"
-KNOWN_PATCHED = {  # sha256 of patched 4.9.1 files; UNTESTED in game except EN (3e9e3d54 is the long-running EN install)
-    "3e9e3d54aa67e5014dcdaa8af36910deceebeb182539dd1f5d07992e2449a39e",  # en
-    "c45344a7f74c133eaa42720f21c308e40668e7620516ba953588b5aff448079d",  # tw
-    "a18db6b966de19c039d9d1d812efe547b2ef98adc2537e92115b87716c88dc68",  # kr
-    "e4fe4f09435b63d403ceacdd96ded5cf44b597330df361959f4df29ddf2bbfc1",  # jp
-    "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41",  # cn (3-byte nop; the only non-4-byte site)
+KNOWN_PATCHED = {  # sha256 of patched 4.9.1 & 7.0.0 files; UNTESTED in game except EN
+    "3e9e3d54aa67e5014dcdaa8af36910deceebeb182539dd1f5d07992e2449a39e",  # 4.9.1 en
+    "c45344a7f74c133eaa42720f21c308e40668e7620516ba953588b5aff448079d",  # 4.9.1 tw
+    "a18db6b966de19c039d9d1d812efe547b2ef98adc2537e92115b87716c88dc68",  # 4.9.1 kr
+    "e4fe4f09435b63d403ceacdd96ded5cf44b597330df361959f4df29ddf2bbfc1",  # 4.9.1 jp
+    "641486e2ffaecf6c4a131fd36c66060e88af399cde9ce9f2bcb7d9af6c3c1a41",  # 4.9.1 cn (3-byte nop)
+    "b7c9c228442ea59d3f34bcaffd8b9df423fcd14b41e2563002d15a70dc5c4871",  # 7.0.0 en (file+0xc5f3f60)
+    "39f246f255eb689d85f79aee340c8a6b9e1c3e947e03544c691436c97d221afe",  # 7.0.0 tw (file+0xd53d43f)
+    "c574ea0401d76f651af662d991f7de6a45aeb88cc8a482b45eb8fcb61fce9a11",  # 7.0.0 kr (file+0xd530fb3)
+    "f5012ded1a602e32fb1c076eac9b14925258ed6a0664565464f29d8ea0d2e8a9",  # 7.0.0 jp (file+0xd53ac2f)
+    "dc523cd05189cd9869ca30483b1e27b27aba13bb7365be890972421084e46d66",  # 7.0.0 cn (file+0xc57e4b6)
 }
 
 
@@ -43,7 +48,7 @@ def section_range(data: bytes, name: bytes) -> tuple[int, int]:
         if data[off:off + 8].rstrip(b"\0") == name:
             raw_size, raw_off = struct.unpack_from("<II", data, off + 16)
             return raw_off, raw_off + raw_size
-    raise ValueError(f"section {name.decode()} not found (not a protected 4.9 GameAssembly.dll?)")
+    raise ValueError(f"section {name.decode()} not found (not a protected GameAssembly.dll?)")
 
 
 def patch(data: bytearray) -> str:

@@ -90,6 +90,10 @@ namespace AscNet.Common.Database
         [BsonElement("member_target_calibration_consumed")]
         public bool MemberTargetCalibrationConsumed { get; set; }
 
+        [BsonElement("activity_target_by_group")]
+        [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
+        public Dictionary<int, int> ActivityTargetByGroup { get; set; } = new();
+
         [BsonElement("member_target_pity")]
         public PlayerMemberTargetPity? MemberTargetPity { get; set; }
 

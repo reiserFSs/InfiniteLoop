@@ -1,0 +1,36 @@
+Id	AttributeName	AttributeType	LevelOverlyingType	DetailShowType	Name	Desc	Icon	IsPercent	MaxLevel	Order	Condition[1]	CharacterIcon
+10001	Life	1	1	1	HP	Increases Base HP		0	60	1		
+10002	Life	4	1	1	HP Buff	HP Bonus		1	60	2		
+10003	Attack	1	1	1	ATK	Increases Base ATK		0	60	3		
+10004	CritP	1	1	1	CRIT	CRIT chance when dealing damage		1	60	4		
+10005	CritDmgRateP	1	1	1	CRIT DMG	CRIT DMG multiplier when dealing damage		1	45	5		
+10006	ShieldAmpP	1	1	1	Shield Bonus	Shield Bonus		1	45	6		
+10007	Attack2AmpP	1	1	1	DMG Bonus	DMG Bonus		1	60	7		
+10008	SignalSkillDmgAmpP	1	1	1	Skill DMG Increase	Regular Skill DMG Bonus		1	45	8		
+10009	CoreSkillDmgAmpP	1	1	1	Core DMG Bonus	Core Skill DMG Bonus		1	45	9		
+10010	NormalAtkDmgAmpP	1	1	1	Basic Attack DMG Increase	Basic Attack DMG Bonus		1	45	10		
+10011	ExSkillDmgAmpP	1	1	1	Signature DMG Increase	Signature Move DMG Bonus		1	45	11		
+10012	DmgReduction	1	1	1	DMG Reduction	Reduces DMG taken		1	30	12		
+10014	DmgLimitP	1	1	1	Max DMG	Increases character's max DMG.		1	75	14		
+10015	HealAmpP	1	1	1	Healing Efficiency Buff	Healing Boost		1	30	15		
+10016	BreakDmgP	1	1	1	Imbalance Buff	Increases balance damage against bosses		1	30	16		
+10017	CauseDamageThreatCoe	1	1	1	Aggro Focus	<color=#ffdd93>Increases</color> <color=#ffdd93>Aggro Multiplier</color> when dealing DMG.		1	30	17		
+10018	CauseDamageThreatCoe	1	1	1	Aggro Concealment	<color=#ffdd93>Decreases</color> <color=#ffdd93>Aggro Multiplier</color> when dealing DMG.		1	30	18		
+10019		1	1	1	Starting Energy	Gains <color=#ffdd93>Signature Energy</color> upon entering battle.		0	30	19		
+10020		1	1	1	Bloodburn Bonus	<color=#ffdd93>DMG Bonus</color> increases while <color=#ffdd93>remaining HP</color> is below 40%.		0	45	20		
+10021		1	1	1	Healing Assault	<color=#ffdd93>DMG Bonus</color> increases for 20s after <color=#ffdd93>healing</color> other players.		0	45	21		
+10022		1	1	1	Shield Slam Boost	Increases <color=#ffdd93>DMG Bonus</color> while <color=#ffdd93>shielded</color> and for 3 seconds after <color=#ffdd93>the shield disappears</color>.		0	45	22		
+10023		1	1	1	Support DMG Reduction	<color=#ffdd93>DMG Reduction</color> increases while <color=#ffdd93>reviving other players</color>.		0	30	23		
+10026		1	1	1	Wrath Strike	Deals more <color=#ffdd93>Extra DMG</color> against enemies in <color=#ffdd93>Wrath</color> state.		0	30	26		
+10027		1	1	1	Miraculous Survival	Triggers <color=#ffdd93>Auto Revival</color> when dying. Can trigger again after <color=#ffdd93>cooldown</color> ends.		0	30	27		
+10028		1	1	1	Bloodburn Assault	Increases <color=#ffdd93>DMG Bonus</color> but reduces max HP by 30%.		0	30	28		
+10029		1	1	1	Victory Pursuit	<color=#ffdd93>DMG Bonus</color> increases while <color=#ffdd93>remaining HP</color> is above 80%.		0	45	29		
+10030		1	1	1	Emergency Handling	<color=#ffdd93>Survives a lethal hit</color>. Can trigger again after the <color=#ffdd93>cooldown</color> ends.		0	30	30		
+10031		1	1	1	Reinforced Armor	Taking DMG temporarily <color=#ffdd93>increases Tenacity</color>.		0	15	31		
+10032	CooldownReduction	1	1	1	Cooldown Reduction	Reduces skill cooldowns.		0	30	32		
+10033	PartDestructionAmpP	1	1	1	Weakpoint Break	Increases Part Break Efficiency against enemies.		1	30	33		
+10034		1	1	1	Domain Resonance	Max DMG greatly increases when activating Hyperlink Protocol.		0	30	34		
+10035		1	1	1	Long Range	Long-range DMG increases.		0	45	35		
+10036		1	1	1	Close Quarters	Close quarter DMG increases.		0	45	36		
+10037	DodgeEnergyRegen	1	1	1	Dodge Recharge	Dodge Energy recovers faster.		0	30	37		
+10038	ExSkillPointRecoveryP	1	1	1	Signature Charge	Signature Energy acquisition efficiency increases.		1	45	38		

@@ -42,7 +42,7 @@ Id	Name	Priority	Hint	Condition[1]	Condition[2]	Type	FunctionType
 601	Team	23				1	1
 602	Squad - Brand (Not found, likely discontinued)	24		862836		1	1
 603	Team - Achievement	25				1	1
-604	Team - Review	26				1	1
+604	Team - Review	26		862427		1	1
 701	Mail	27				1	1
 801	Friends	28		770409		1	1
 802	Chat Channel	29		770409		1	1
@@ -297,10 +297,17 @@ Id	Name	Priority	Hint	Condition[1]	Condition[2]	Type	FunctionType
 10506	Shrouded Requiem - Phantom Clash	70		1021100		1	1
 10507	Double Seventh Festival Card Pack	70		774800		1	1
 10508	CD Player	1				1	1
-10522	周年预热	70	0	774800		1	1
+10522	Anniversary Warm-up	70	0	774800		1	1
 10514	Dreamhouse Tycoon	1	0	774800		1	1
 10509	PGR Duel Mode	132	0	774800		1	1
 10510	4.8超限玩法	133	0	774800		1	1
 10513	4.8联动开启	135	0	100001		1	1
 10511	Member - Quick Upgrade	11	0	30404		1	1
 10515	Quick Upgrade Available for Memory Resonances	1360	0	10436071		1	1
+10520	Commandant System - Overall	70	0	774800		1	1
+10521	Commandant System - Appearance	70	0	774800		1	1
+210001	Main Story Photo Album	70	0			1	2
+210002	Main Story Message	70	0			1	2
+210003	Main Story Tutorial	70	0			1	2
+210004	Main Story Settings	70	0			1	2
+10516	7th Anniversary Recap	1	0	862429		1	1

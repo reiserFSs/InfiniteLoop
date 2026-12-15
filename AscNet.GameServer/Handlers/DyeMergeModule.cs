@@ -1,5 +1,6 @@
 using AscNet.Common.Database;
 using AscNet.Common.Util;
+using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.condition;
 using AscNet.Table.V2.share.miniactivity.dyemerge;
 using MessagePack;
@@ -37,8 +38,13 @@ internal static class DyeMergeModule
     private static readonly Lazy<Dictionary<int, DyeMergeStageTable>> Stages = new(() => TableReaderV2.Parse<DyeMergeStageTable>().ToDictionary(row => row.Id));
     private static readonly Lazy<Dictionary<int, ConditionTable>> Conditions = new(() => TableReaderV2.Parse<ConditionTable>().ToDictionary(row => row.Id));
 
-    // TimeLimit/ETCD is not available, so no configured activity or chapter is implicitly authorized.
-    private static DyeMergeActivityTable? ActiveActivity() => null;
+    private static DyeMergeActivityTable? ActiveActivity() => ActiveActivity(DateTimeOffset.UtcNow);
+
+    private static DyeMergeActivityTable? ActiveActivity(DateTimeOffset now) =>
+        Activities.Value
+            .Where(row => row.TimeId is int timeId && timeId > 0 && ActivityScheduleService.IsOpen(timeId, now))
+            .OrderByDescending(row => row.Id)
+            .FirstOrDefault();
 
     internal static DyeMergeStagesRecordNotify BuildNotify(Player player)
     {
@@ -118,18 +124,21 @@ internal static class DyeMergeModule
         if (matchingChapters.Count != 1) return StageNotInActivity;
         DyeMergeChapterTable chapter = matchingChapters[0];
 
-        // A nonzero chapter condition is the only currently available authorization boundary.
-        if (chapter.Condition is int conditionId && conditionId != 0 && !ChapterConditionSatisfied(player, conditionId)) return ChapterNotOpen;
-        if (stage.PreStage is int preStage && preStage > 0 && !Reconcile(player, activity.Id).CompletedStageIds.Contains(preStage))
+        DyeMergeState state = Reconcile(player, activity.Id);
+        if (chapter.TimeId is int chapterTimeId && chapterTimeId > 0
+            && !ActivityScheduleService.IsOpen(chapterTimeId, DateTimeOffset.UtcNow))
+            return ChapterNotOpen;
+        if (chapter.Condition is int conditionId && conditionId != 0 && !ChapterConditionSatisfied(state, conditionId)) return ChapterNotOpen;
+        if (stage.PreStage is int preStage && preStage > 0 && !state.CompletedStageIds.Contains(preStage))
             return PreviousStageNotComplete;
         return 0;
     }
 
-    private static bool ChapterConditionSatisfied(Player player, int conditionId)
+    private static bool ChapterConditionSatisfied(DyeMergeState state, int conditionId)
     {
         if (!Conditions.Value.TryGetValue(conditionId, out ConditionTable? condition) || condition.Type != 23220)
             return false;
-        return condition.Params.Count > 0 && condition.Params.All(player.DyeMerge.CompletedStageIds.Contains);
+        return condition.Params.Count > 0 && condition.Params.All(state.CompletedStageIds.Contains);
     }
 
     private static DyeMergeState Reconcile(Player player, int activityId)

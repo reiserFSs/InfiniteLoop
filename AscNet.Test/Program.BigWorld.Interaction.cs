@@ -26,7 +26,7 @@ namespace AscNet.Test
                 .First(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId)[5]);
 
             object[] Interact(int uuid, int placeId, int type, int optionId, int levelId = 4001, int launcher = -1) => new object[] { "RpcPlayerInteractRequest",
-                MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, launcher == -1 ? playerNpcUuid : launcher, uuid, placeId, type, levelId, optionId }), (byte)15, (byte)1, levelId };
+                MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, launcher == -1 ? playerNpcUuid : launcher, uuid, placeId, type, levelId, optionId }), (byte)1, levelId, (byte)15 };
             List<object?[]> Rpcs() => client.Pushes.Where(push => push.Name.StartsWith("XRpc")).Select(push => MessagePackSerializer.Deserialize<object?[]>(push.Content)).ToList();
             string[] Names() => Rpcs().Select(rpc => (string)rpc[0]!).ToArray();
             object?[] Push(string rpc) => Rpcs().Single(p => (string)p[0]! == rpc);
@@ -68,7 +68,7 @@ namespace AscNet.Test
                 writer.Write("EndIndex"); writer.Write(execute.End);
                 writer.Write("Context"); writer.WriteRaw(execute.ContextBytes);
                 writer.Flush();
-                return ["RpcLevelActionClientExecuteFinish", buffer.WrittenMemory.ToArray(), (byte)15, (byte)1, 0];
+                return ["RpcLevelActionClientExecuteFinish", buffer.WrittenMemory.ToArray(), (byte)1, 0, (byte)15];
             }
 
             // Quest 2002 (Ready on entry): objectives before 2002034 done, so 2002034 (InteractComplete on scene object 100066) is in progress.
@@ -88,7 +88,7 @@ namespace AscNet.Test
                 object?[] start = MessagePackSerializer.Deserialize<object?[]>((byte[])Push("RpcNpcInteractStartNotify")[1]!);
                 AssertEqual((uuid, placeId, 2, 1), ((int)BwInt(start[0]), (int)BwInt(start[1]), (int)BwInt(start[2]), (int)BwInt(start[3])), $"elevator {placeId} Start args");
                 object?[] reset = Push("XRpcTeleportResetOnGroundRequest");
-                AssertEqual((4001L, (long)playerNpcUuid, 1L), (BwInt(reset[4]), BwInt(reset[5]), BwInt(reset[2])), $"elevator {placeId} reset on ground: level, player uuid, target controller");
+                AssertEqual((4001L, (long)playerNpcUuid, 1L), (BwInt(reset[3]), BwInt(reset[5]), BwInt(reset[4])), $"elevator {placeId} reset on ground: level, player uuid, target controller");
                 var execute = ParseExecute((byte[])Push("RpcLevelActionClientExecute")[1]!);
                 AssertEqual(true, execute.ContextType.EndsWith("LaunchActorInteractContext"), $"elevator {placeId} launch context type");
                 AssertEqual((playerNpcUuid, 1, 2, placeId, 4001, 1), ((int)BwInt(execute.Context["LauncherUUID"]), (int)BwInt(execute.Context["LauncherControllerId"]), (int)BwInt(execute.Context["ActorType"]),
@@ -149,7 +149,7 @@ namespace AscNet.Test
             BigWorldPlayerState bw = harness.Session.player.BigWorldState;
             object[] Teleport(int level, int target, double[] pos, double yaw, int pinLevel, int pinId) => new object[] { "RpcPlayerSwitchLevelRequest",
                 MessagePackSerializer.Serialize(new object[] { 1, level, target, pos.Select(v => (float)v).ToArray(),
-                    new[] { 0f, (float)Math.Sin(yaw * Math.PI / 360), 0f, (float)Math.Cos(yaw * Math.PI / 360) }, pinLevel, pinId }), (byte)15, (byte)1, level };
+                    new[] { 0f, (float)Math.Sin(yaw * Math.PI / 360), 0f, (float)Math.Cos(yaw * Math.PI / 360) }, pinLevel, pinId }), (byte)1, level, (byte)15 };
             void Rejected(string what, object[] request)
             {
                 (int levelBefore, double? xBefore) = (bw.LastLevelId, bw.LastPosition?.X);
@@ -161,9 +161,9 @@ namespace AscNet.Test
             Rejected("target is not the pin's", Teleport(4001, 4005, [18.43, 1.144, 17.55], -95, 4001, 100008));
             Rejected("unknown pin", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 4001, 123_456));
             Rejected("NaN position", new object[] { "RpcPlayerSwitchLevelRequest",
-                MessagePackSerializer.Serialize(new object[] { 1, 4001, 4003, new[] { float.NaN, 0f, 0f }, new[] { 0f, 0f, 0f, 1f }, 4001, 100008 }), (byte)15, (byte)1, 4001 });
+                MessagePackSerializer.Serialize(new object[] { 1, 4001, 4003, new[] { float.NaN, 0f, 0f }, new[] { 0f, 0f, 0f, 1f }, 4001, 100008 }), (byte)1, 4001, (byte)15 });
             Rejected("Infinity quaternion", new object[] { "RpcPlayerSwitchLevelRequest",
-                MessagePackSerializer.Serialize(new object[] { 1, 4001, 4003, new[] { 18.43f, 1.144f, 17.55f }, new[] { 0f, float.PositiveInfinity, 0f, 1f }, 4001, 100008 }), (byte)15, (byte)1, 4001 });
+                MessagePackSerializer.Serialize(new object[] { 1, 4001, 4003, new[] { 18.43f, 1.144f, 17.55f }, new[] { 0f, float.PositiveInfinity, 0f, 1f }, 4001, 100008 }), (byte)1, 4001, (byte)15 });
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 4001, 100008)).Code, "teleport to the lounge");
             AssertEqual(true, client.Pushes.First().Name == "XRpcCommon" && (string)MessagePackSerializer.Deserialize<object?[]>(client.Pushes[0].Content)[0]! == "RpcPlayerSwitchLevelNotify", "lounge switch notify first");
             AssertEqual((4003, 18.43, 17.55, true), (bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2), Math.Abs(bw.LastRotationY!.Value - 265) < 0.1), "lounge pose persisted");
@@ -185,12 +185,12 @@ namespace AscNet.Test
             AssertEqual(("RpcPlayerSwitchLevelNotify", 4001L, 4004L), ((string)cafeSwitch[0]!, BwInt(((object?[])cafeSwitchArgs[4]!)[0]), BwInt(((object?[])cafeSwitchArgs[5]!)[0])), "cafe enter switches 4001 -> 4004");
             AssertEqual(true, MessagePackSerializer.ConvertToJson((byte[])cafeSwitchArgs[3]!).Contains("XGameplayCafe", StringComparison.Ordinal), "cafe 4004 LevelData replicates XGameplayCafe");
             AssertEqual((4004, 4001, 594.03, 1295.72), (bw.SubLevelId, bw.LastLevelId, Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2)), "cafe sub-level preserves open-world LastLevelId and LastPosition");
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4004 }).Code, "cafe 4004 loaded");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4004, (byte)15 }).Code, "cafe 4004 loaded");
             AssertEqual(true, Names().Contains("RpcBeginUpdateLevel"), "cafe 4004 load complete pushes RpcBeginUpdateLevel");
             // Movement inside sub-level 4004 must not clobber the preserved open-world LastPosition.
             int cafePlayerNpcUuid = AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TeamNpcUuid(harness.Session, 4004, bw.CurNpcPos);
             AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] { "XRpcNpcPositionAndRotation",
-                MessagePackSerializer.Serialize(new object[] { 10.0, 2.0, 30.0, 0.0, 0.0, 0.0, 1.0 }), (byte)0, (byte)1, 4004, cafePlayerNpcUuid }).Code, "cafe npc move acked");
+                MessagePackSerializer.Serialize(new object[] { 10.0, 2.0, 30.0, 0.0, 0.0, 0.0, 1.0 }), (byte)1, 4004, (byte)0, cafePlayerNpcUuid }).Code, "cafe npc move acked");
             AssertEqual((594.03, 1295.72), (Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2)), "cafe npc movement does not overwrite open-world pose");
             // Sub-level chaining (4004 -> 4005) and direct BigWorldEnterWorld into a sub-level must be rejected.
             Rejected("pinless sub-level chaining 4004 -> 4005", Teleport(4004, 4005, [0, 0, 0], 0, 0, 0));
@@ -199,12 +199,12 @@ namespace AscNet.Test
             BigWorldEnterWorldResponse relogFromCafe = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 0, LevelId = 0 });
             AssertEqual((0, 4001, 0, 594.03, 1295.72), (relogFromCafe.Code, relogFromCafe.EnterResultData!.WorldData.LevelId, bw.SubLevelId,
                 Math.Round(bw.LastPosition!.X, 2), Math.Round(bw.LastPosition.Z, 2)), "relog while in cafe 4004 spawns in 4001 at preserved open-world pose");
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4001 }).Code, "relog 4001 loaded");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4001, (byte)15 }).Code, "relog 4001 loaded");
 
             // Re-enter cafe 4004, set Quest 2003 at objective 200301391 (EnterLevel 4001 -> 200301392 Drama_2003151 + LoadNpc 500016..500030),
             // and verify exiting 4004 -> 4001 holds LoadNpc and Drama_2003151 until RpcPlayerEnterLevelComplete for 4001 arrives.
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4004, [575.52, 144.59, 1338.37], 0, 0, 0)).Code, "re-enter cafe 4004");
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4004 }).Code, "re-enter cafe 4004 loaded");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4004, (byte)15 }).Code, "re-enter cafe 4004 loaded");
             Rejected("pinless exit from cafe to wrong level 4003", Teleport(4004, 4003, [18.43, 1.144, 17.55], -95, 0, 0));
             Theatre5DlcQuest q2003 = bw.QuestData.ActiveQuests[2003] = new Theatre5DlcQuest
             {
@@ -237,7 +237,7 @@ namespace AscNet.Test
             AssertEqual((6, 2), (q2003.DynamicData!.Steps[200301].Objectives[200301391].ObjectiveState, q2003.DynamicData.Steps[200301].Objectives[200301392].ObjectiveState), "200301391 finished and 200301392 held in ScriptEnter before 4001 loads");
             AssertEqual(false, client.Pushes.Any(p => p.Name == "XRpcActorReplicate"), "200301392 LoadNpc not pushed before 4001 RpcPlayerEnterLevelComplete");
             AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(r => (string)r[0]! == "RpcPlayQuestDramaRequest"), "200301392 Drama_2003151 not pushed before 4001 RpcPlayerEnterLevelComplete");
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4001 }).Code, "post-cafe 4001 loaded");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4001, (byte)15 }).Code, "post-cafe 4001 loaded");
             AssertEqual(true, client.Pushes.Any(p => p.Name == "XRpcActorReplicate") && AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TryGetUuid(harness.Session, 4001, 1, 500016, out _), "200301392 LoadNpc delivered after 4001 loaded");
             object?[] drama2003151 = client.XRpcPushes("XRpcCommon").Single(r => (string)r[0]! == "RpcPlayQuestDramaRequest");
             AssertEqual((2003L, "Drama_2003151"), (BwInt(DecodeRpcArgs((byte[])drama2003151[1]!)[0]), (string)DecodeRpcArgs((byte[])drama2003151[1]!)[1]!), "200301392 Drama_2003151 delivered after 4001 loaded");
@@ -258,12 +258,12 @@ namespace AscNet.Test
             // the death zone trigger (host 300026) counts DeathCount; 50010201 (Score >= 300) completes and counts a Star.
             AssertEqual(0, client.Call<EnterInstLevelResponse>("EnterInstLevelRequest", new EnterInstLevelRequest { WorldId = 400, InstLevelId = 4008 }).Code, "enter Space Leap");
             Rejected("pinless sub-level entry rejected while inside instance 4008", Teleport(4008, 4004, [575.52, 144.59, 1338.37], 0, 0, 0));
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4008 }).Code, "Space Leap loaded");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4008, (byte)15 }).Code, "Space Leap loaded");
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", Interact(1, 300001, 1, 1, levelId: 4008)).Code, "start the run");
             var runtime = AscNet.GameServer.Handlers.BigWorld.BigWorldQuestRuntime.GetVar;
             int Var(string key) => (int)(runtime(harness.Session.player, 5001, 1, key) ?? -1);
             int CogUuid(int placeId) => AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TryGetUuid(harness.Session, 4008, 2, placeId, out int uuid) ? uuid : -1;
-            object[] Touch(int uuid, int state = 1) => new object[] { "RpcTriggerInteractNotify", MessagePackSerializer.Serialize(new object[] { 2, playerNpcUuid, 1, state, 1 }), (byte)0, (byte)1, 4008, uuid };
+            object[] Touch(int uuid, int state = 1) => new object[] { "RpcTriggerInteractNotify", MessagePackSerializer.Serialize(new object[] { 2, playerNpcUuid, 1, state, 1 }), (byte)1, 4008, (byte)0, uuid };
             AssertEqual((0, 0, 0, 0, true), (Var("Score"), Var("GoldCount"), Var("DeathCount"), Var("Star"), CogUuid(300012) > 0 && CogUuid(300037) > 0), "run started: vars zero, cogs loaded");
             int normal = CogUuid(300012), large = CogUuid(300037);
             AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", Touch(normal)).Code, "touch a cog");
@@ -317,7 +317,7 @@ namespace AscNet.Test
                 {
                     Thread.Sleep(25);
                     questRuntime(harness.Session);
-                    client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcRLObjectLoadCompleted", MessagePackSerializer.Serialize(new object[] { 1 }), (byte)15, (byte)1, 0 });
+                    client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcRLObjectLoadCompleted", MessagePackSerializer.Serialize(new object[] { 1 }), (byte)1, 0, (byte)15 });
                     foreach (object?[] execute in Rpcs().Where(p => (string)p[0]! == "RpcLevelActionClientExecute").ToList())
                         client.Call<XRpcCommonResponse>("XRpcCommon", FinishFor((byte[])execute[1]!));
                 }
@@ -327,7 +327,7 @@ namespace AscNet.Test
             {
                 client.Pushes.Clear();
                 AssertEqual(0, client.Call<EnterInstLevelResponse>("EnterInstLevelRequest", new EnterInstLevelRequest { WorldId = 400, InstLevelId = 4008, TargetPos = LuaStart }).Code, "enter Path I");
-                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4008 }).Code, "Path I loaded");
+                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4008, (byte)15 }).Code, "Path I loaded");
                 Thread.Sleep(50);
                 questRuntime(harness.Session);
             }
@@ -367,7 +367,7 @@ namespace AscNet.Test
             object?[] reenterArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])Rpcs().Single(p => (string)p[0]! == "RpcPlayerSwitchLevelNotify")[1]!);
             AssertEqual((4008L, 4008L, 4008L, false, 243.7, 36.6, 322.7), (BwInt(reenterArgs[1]), BwInt(((object?[])reenterArgs[4]!)[0]), BwInt(((object?[])reenterArgs[5]!)[0]), sl.InstLevelFinished,
                 Math.Round(sl.InstPosition!.X, 1), Math.Round(sl.InstPosition.Y, 1), Math.Round(sl.InstPosition.Z, 1)), "re-challenge reloads the level at its start pose");
-            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)15, (byte)1, 4008 }).Code, "re-challenge loaded");
+            AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4008, (byte)15 }).Code, "re-challenge loaded");
             Thread.Sleep(50);
             questRuntime(harness.Session);
             AssertFreshRun("after re-challenge", 36.6);

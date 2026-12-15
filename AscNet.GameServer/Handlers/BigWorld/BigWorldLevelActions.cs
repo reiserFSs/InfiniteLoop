@@ -15,6 +15,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
     internal sealed record ActorInteractActionContext(int LauncherUuid, int LauncherControllerId, int ActorType, int ActorPlaceId, int LevelId, int OptionId) : LevelActionContext;
 
+    internal abstract record BtActionContextBase(int BtId, int BtHostId, int BtType, int NodeId, int LevelId) : LevelActionContext;
+    internal sealed record BtObjectiveActionContext(int BtId, int BtHostId, int BtType, int NodeId, int ObjectiveState, int LevelId)
+        : BtActionContextBase(BtId, BtHostId, BtType, NodeId, LevelId);
+    internal sealed record BtActionNodeContext(int BtId, int BtHostId, int BtType, int NodeId, int LevelId)
+        : BtActionContextBase(BtId, BtHostId, BtType, NodeId, LevelId);
+    internal sealed record BtSucceedActionContext(int BtId, int BtHostId, int BtType, int NodeId, int LevelId)
+        : BtActionContextBase(BtId, BtHostId, BtType, NodeId, LevelId);
+    internal sealed record BtFailActionContext(int BtId, int BtHostId, int BtType, int NodeId, int LevelId)
+        : BtActionContextBase(BtId, BtHostId, BtType, NodeId, LevelId);
+
     // One level-action handler call: the action's config Params (JObject with "$type"), the list's launch context and
     // the level the player is in.
     internal sealed record ActionEnv(Session Session, int ActionType, JObject Params, LevelActionContext Context, int LevelId);
@@ -41,7 +51,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
     //    (retail 1777: the exit push is only sent after the RpcResumeFight response).
     internal static class BigWorldLevelActions
     {
-        private const int AnyMode = 0, ServerOnlyMode = 1, ClientOnlyMode = 2, ServerThenClientMode = 3, WaitTimeType = 23000;
+        private const int AnyMode = 0, ServerOnlyMode = 1, ClientOnlyMode = 2, ServerThenClientMode = 3, ClientThenServerMode = 4, WaitTimeType = 23000;
 
         private static readonly Lazy<Dictionary<int, int>> ExecModes = new(() =>
             TableReaderV2.Parse<LevelActionExecModeTable>().ToDictionary(row => row.ActionType, row => row.ExecMode));
@@ -156,8 +166,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         Execute(session, list, type, p);
                         continue;
                     }
-                    if (mode is not (ClientOnlyMode or ServerThenClientMode))
-                        throw new InvalidDataException($"Level action type {type}: ExecMode {mode} (ClientThenServer) is not used by any config.");
+                    if (mode is not (ClientOnlyMode or ServerThenClientMode or ClientThenServerMode))
+                        throw new InvalidDataException($"Level action type {type}: ExecMode {mode} is not supported.");
                     if (list.Pending.Count > 0)
                     {
                         list.AwaitingPending = true;
@@ -170,7 +180,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     {
                         (int t, JObject tp) = Read(list.Actions, end);
                         int m = ModeOf(t);
-                        if (m is not (ClientOnlyMode or ServerThenClientMode) || (m == ServerThenClientMode && blocking))
+                        if (m is not (ClientOnlyMode or ServerThenClientMode or ClientThenServerMode) || (m == ServerThenClientMode && blocking))
                             break;
                         blocking |= WaitsForClient(t, tp);
                     }
@@ -178,7 +188,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     for (int k = index; k < end; k++)
                     {
                         (int t, JObject tp) = Read(list.Actions, k);
-                        if (ModeOf(t) == ServerThenClientMode)
+                        if (ModeOf(t) is ServerThenClientMode or ClientThenServerMode)
                             Execute(session, list, t, tp);
                     }
                     list.Pending.Add((index, end - 1));
@@ -241,12 +251,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // player is: 10010119's ExitActions switch to instance 4026 and then unload District A NPCs, and 10010120's
         // EnterActions (run after the switch) load the projector 900001 back in District A. Off-level loads/unloads are
         // persisted and applied on that level's next enter. Objectives without a level and interactions use the current level.
-        private static int TargetLevel(Session session, LevelActionContext context) =>
-            context is QuestActionContext quest
-                && BigWorldQuestModule.Objectives.Value.TryGetValue(quest.ObjectiveId, out var cfg)
-                && cfg.LevelId is > 0 and var level
-                ? level
-                : BigWorldModule.CurrentLevelId(session.player.BigWorldState);
+        private static int TargetLevel(Session session, LevelActionContext context) => context switch
+        {
+            BtActionContextBase bt when bt.LevelId > 0 => bt.LevelId,
+            QuestActionContext quest
+                when BigWorldQuestModule.Objectives.Value.TryGetValue(quest.ObjectiveId, out var cfg)
+                && cfg.LevelId is > 0 and var level => level,
+            _ => BigWorldModule.ActiveLevelId(session),
+        };
 
         // RpcLevelActionClientExecuteFinish {ActionListId, StartIndex, EndIndex, Context}. Returns the XRpc response code.
         internal static int HandleClientExecuteFinish(Session session, byte[] args)
@@ -282,6 +294,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             ActorInteractActionContext a => ("XLevelLogicLaunchActorInteractContext",
                 [("LauncherUUID", a.LauncherUuid), ("LauncherControllerId", a.LauncherControllerId), ("ActorType", a.ActorType),
                  ("ActorPlaceId", a.ActorPlaceId), ("LevelId", a.LevelId), ("OptionId", a.OptionId)]),
+            BtObjectiveActionContext b => ("XLevelBtObjectiveContext",
+                [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId), ("ObjectiveState", b.ObjectiveState)]),
+            BtActionNodeContext b => ("XLevelBtActionNodeContext",
+                [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId)]),
+            BtSucceedActionContext b => ("XLevelBtSucceedContext",
+                [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId)]),
+            BtFailActionContext b => ("XLevelBtFailContext",
+                [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId)]),
             _ => throw new NotSupportedException($"Unknown level action context {context.GetType().Name}."),
         };
 

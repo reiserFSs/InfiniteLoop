@@ -1,0 +1,4 @@
+Quality	QualityAssets	BgQualityAssets	QualityName	QualityTitle	DeputyFactorNum	AbsorbFactorWeight	AbsorbFactorPaceMax
+1	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot03.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipBg03.png	Purple	Basic Gear	1	4000	100
+2	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot02.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipBg02.png	Cat Grab	Intermediate Gear	2	4000	100
+3	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipDot01.png	Assets/Product/Texture/Atlas/UiDlcRelink/V70/Equip/UiDlcRelinkEquipBg01.png	Red	Advanced Gear	3	4000	100

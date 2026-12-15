@@ -19,8 +19,8 @@ internal static partial class Program
         using MongoCollectionOverride mongoOverride = MongoCollectionOverride.InstallForBossCompatibility(out _, out _);
         List<BossActivityTable> activities = TableReaderV2.Parse<BossActivityTable>();
         BossActivityTable season = activities
-            .Where(row => row.ActivityTimeId is > 0 && ActivityScheduleService.TryGet(row.ActivityTimeId.Value, out ActivityScheduleEntry entry) && entry.EndTime > 0)
-            .MaxBy(row => row.Id) ?? throw new InvalidDataException("No dated BossActivity season.");
+            .Where(row => row.ActivityTimeId is > 0 && ActivityScheduleService.TryGet(row.ActivityTimeId.Value, out _))
+            .MaxBy(row => row.Id) ?? throw new InvalidDataException("No scheduled BossActivity season.");
         ActivityScheduleService.TryGet(season.ActivityTimeId!.Value, out ActivityScheduleEntry window);
         AssertEqual(season.ActivityTimeId, season.FightTimeId, "Boss season fight window follows activity window");
 
@@ -32,24 +32,36 @@ internal static partial class Program
             "BuildActivityLoginData", BindingFlags.Static | BindingFlags.NonPublic, [typeof(AscNet.GameServer.Session), typeof(DateTimeOffset?)]);
         NotifyBossActivityData? At(long unix) => (NotifyBossActivityData?)build.Invoke(null, [harness.Session, DateTimeOffset.FromUnixTimeSeconds(unix)]);
 
-        NotifyBossActivityData open = At(window.StartTime + 3600) ?? throw new InvalidDataException("Scheduled boss season is not visible inside its window.");
+        long insideUnix = window.StartTime > 0 ? window.StartTime + 3600 : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        NotifyBossActivityData open = At(insideUnix) ?? throw new InvalidDataException("Scheduled boss season is not visible inside its window.");
         AssertEqual(season.Id, open.ActivityId, "Boss season inside window");
         BossSectionTable section = TableReaderV2.Parse<BossSectionTable>().Single(row => row.Id == open.SectionId);
         AssertEqual(season.Id, section.ActivityId, "Boss section re-pointed to open season");
         HashSet<int> rewardIds = TableReaderV2.Parse<AscNet.Table.V2.share.reward.RewardTable>().Select(row => row.Id).ToHashSet();
         foreach (BossStarRewardTable tier in TableReaderV2.Parse<BossStarRewardTable>().Where(row => section.StarRewardId.Contains(row.Id)))
             AssertEqual(true, rewardIds.Contains(tier.RewardId), $"Boss star tier {tier.Id} reward {tier.RewardId} exists");
-        // 4.9: the only season with a TimeId (51201) has an unbounded AscNet missing-calendar window, so there is no
-        // "before" instant to probe; seasons whose retail TimeId is 0 (row 47) must stay closed instead.
         if (window.StartTime > 0)
             AssertEqual(null, At(window.StartTime - 1), "Boss before season window: earlier seasons stay closed");
         else
         {
-            AssertEqual(true, window.Source.StartsWith("local-policy:missing-calendar:unbounded-calendar:"), "Undated boss season is missing-calendar policy");
             AssertEqual(false, activities.Where(row => (row.ActivityTimeId ?? 0) <= 0).Any(row => row.Id == open.ActivityId),
                 "A boss season with retail TimeId 0 is never published");
         }
-        AssertEqual(null, At(window.EndTime + 1), "Boss after season window");
+        if (window.EndTime > 0)
+            AssertEqual(null, At(window.EndTime + 1), "Boss after season window");
+        else
+        {
+            IReadOnlyList<ActivityScheduleEntry> savedOverrides = ActivityScheduleService.TestEntries;
+            try
+            {
+                ActivityScheduleService.TestEntries = [new ActivityScheduleEntry(window.Id, 1, 2, "test:expired-boss")];
+                AssertEqual(null, At(insideUnix), "Boss season closes when its schedule expires");
+            }
+            finally
+            {
+                ActivityScheduleService.TestEntries = savedOverrides;
+            }
+        }
 
         // Character trials: each OnOpenCharacterFileFubenActivity route's TeachingActivity TimeId is emitted with a real window.
         MethodInfo controls = RequiredMethod(RequiredAscNetGameServerType("AscNet.GameServer.Handlers.AccountModule"),

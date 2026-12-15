@@ -540,8 +540,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static List<float> Vec(JToken? token) => token is JArray array ? array.Select(v => (float)v).ToList() : [0F, 0F, 0F];
 
-        // Nav point fields (retail 14 incl. the 4.8 extra bool): Id, LevelId, QuestId, UiStyleId (DlcQuest.Type), DisplayOffset,
-        // ShowEffect, ForceMapPinActive, ObjectiveId, InitHide, Radius, FloorNum, HideFlags, extra, TargetPos|PlaceId.
+        // 7.0 ARpcAddQuestNavPoint (18 keys): Id, LevelId, QuestId, UiStyleId (DlcQuest.Type), DisplayOffset, ShowEffect,
+        // ForceMapPinActive, ObjectiveId, InitHide, Radius, FloorNum, HideFlags, DontNeedPathPrompt, EffectName, BtId,
+        // IsOptionalObjective, QuestType, TargetPos|PlaceId.
         private static void AddNavs(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg)
         {
             Rt rt = Of(session);
@@ -557,9 +558,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 bool hidden = objective.NavPointData.TryGetValue(configId, out Theatre5DlcQuestNavPointSaveData? saved)
                     ? saved.HideFlags is > 0 : arg.Value<bool?>("InitHide") ?? false;
                 object? hideFlags = saved?.HideFlags is > 0 ? saved.HideFlags : null;
-                Push(session, rpc, navId, I(cfg.LevelId), quest.QuestId, BigWorldQuestModule.Quests.Value[quest.QuestId].Type,
+                int questType = BigWorldQuestModule.Quests.Value[quest.QuestId].Type;
+                // 7.0 ARpcAddQuestNavPoint adds [13] EffectName, [14] BtId, [15] IsOptionalObjective, [16] QuestType before [17] PlaceId/TargetPos.
+                Push(session, rpc, navId, I(cfg.LevelId), quest.QuestId, questType,
                     Vec(arg["DisplayOffset"]), arg.Value<bool?>("ShowEffect") ?? false, arg.Value<bool?>("ForceMapPinActive") ?? false,
-                    cfg.Id, hidden, (float)(arg.Value<double?>("Radius") ?? 0), arg.Value<int?>("FloorNum") ?? 0, hideFlags, false, target);
+                    cfg.Id, hidden, (float)(arg.Value<double?>("Radius") ?? 0), arg.Value<int?>("FloorNum") ?? 0, hideFlags, false,
+                    arg.Value<string?>("EffectName"), arg.Value<int?>("BtId") ?? 0, cfg.Optional != 0, questType, target);
                 added.Add((configId, navId));
             }
             foreach (JToken arg in config["TracePosArgs"] as JArray ?? [])
@@ -1030,8 +1034,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // Main-game call sites (guides) must not activate Babylonia quests for players who never opened it.
             if (session.player.BigWorldState.EnteredWorldIds.Count == 0)
                 return;
-            // Outside the world there is no XRpc channel: states are recorded and pending lists resume on level load.
-            if (session.BigWorldWorldId == 0)
+            // Outside the world or inside Mainline (WorldId=500, UniverseType=2), do not push SkyGarden quest XRpc.
+            if (session.BigWorldWorldId == 0 || BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
             {
                 Scoped(session, true, () => Reevaluate(session));
                 return;
@@ -1124,7 +1128,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         // RpcPlayerEnterLevelComplete: replay the active nav points (and undelivered drama requests), run the native FixProcessors
         // for every running objective and resume lists that were pending when the session ended.
-        internal static void OnPlayerEnterLevelComplete(Session session) =>
+        internal static void OnPlayerEnterLevelComplete(Session session)
+        {
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                return;
             Scoped(session, false, () =>
             {
                 Rt rt = Of(session);
@@ -1209,6 +1216,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         RunList(session, Actions(cfg, "ExitActions"), new QuestActionContext(quest.QuestId, cfg.Id, StateScriptExit), objective, () => ExitDone(session, quest, cfg));
                 }
             });
+        }
 
         // Leaving the world: nav points go (one RpcRemoveNavPoint each), superseded list completions are ignored and
         // pending lists restart at the next RpcPlayerEnterLevelComplete.
@@ -1265,6 +1273,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         internal static bool HandleXRpc(Session session, string rpcName, byte[] args)
         {
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                return false;
             switch (rpcName)
             {
                 case "RpcQuestObjectiveCompleteRequest":

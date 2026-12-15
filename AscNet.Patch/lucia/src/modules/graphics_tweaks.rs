@@ -127,15 +127,14 @@ impl RenderScale {
         Some(f32::from_bits(REQUESTED_BITS.load(Relaxed))).filter(|s| !s.is_nan())
     }
 
-    unsafe fn install(il: &Il2cpp, urp: *mut c_void) -> Result<Hooks> {
-        const CLASS: &str = "RenderPIplineQualityManger";
-        let setup = il.static_method(urp, CLASS, "SetupExtraRenderScale", &["System.Single"])?;
-        let enable = il.static_method(urp, CLASS, "EnableExtraRenderScale", &["System.Boolean"])?;
+    unsafe fn install(il: &Il2cpp, urp: *mut c_void, class_name: &str) -> Result<Hooks> {
+        let setup = il.static_method(urp, class_name, "SetupExtraRenderScale", &["System.Single"])?;
+        let enable = il.static_method(urp, class_name, "EnableExtraRenderScale", &["System.Boolean"])?;
         let (setup_code, enable_code) = (code(setup, "SetupExtraRenderScale")?, code(enable, "EnableExtraRenderScale")?);
         let mut hooks = Interceptor::new();
         hooks.attach(setup_code, on_setup_extra_render_scale)?;
         hooks.attach(enable_code, on_enable_extra_render_scale)?;
-        ok("render scale detours", &format!("RenderPIplineQualityManger.SetupExtraRenderScale at 0x{setup_code:X}, EnableExtraRenderScale at 0x{enable_code:X}"));
+        ok("render scale detours", &format!("{class_name}.SetupExtraRenderScale at 0x{setup_code:X}, EnableExtraRenderScale at 0x{enable_code:X}"));
         Ok(Hooks { _hooks: hooks, setup, enable })
     }
 
@@ -156,11 +155,11 @@ impl RenderScale {
 
     /// Brings the detours and the pipeline in line with `want`, logs what the game asked for and confirms the pipeline
     /// reports the chosen scale; silent in steady state. Problems are appended to `errors` under `renderscale`.
-    pub(super) unsafe fn update(&mut self, il: &Il2cpp, urp: Option<*mut c_void>, want: Option<f32>, scene: &dyn Fn() -> String, errors: &mut Vec<(String, String)>) {
+    pub(super) unsafe fn update(&mut self, il: &Il2cpp, urp: Option<(*mut c_void, &'static str)>, want: Option<f32>, scene: &dyn Fn() -> String, errors: &mut Vec<(String, String)>) {
         if let (Some(scale), None) = (want, &self.hooks) {
             if self.broken.as_ref().is_none_or(|(tried, _)| *tried != scale) {
                 self.broken = None;
-                match urp.ok_or_else(|| anyhow!("RenderPIplineQualityManger is missing in this build")).and_then(|urp| Self::install(il, urp)) {
+                match urp.ok_or_else(|| anyhow!("RenderPipelineQualityManager is missing in this build")).and_then(|(urp, class_name)| Self::install(il, urp, class_name)) {
                     Ok(hooks) => {
                         self.requested = REQUESTED_BITS.load(Relaxed);
                         self.hooks = Some(hooks);
@@ -172,9 +171,9 @@ impl RenderScale {
                 }
             }
         }
-        if let (Some(urp), false) = (urp, self.get_tried) {
+        if let (Some((urp, class_name)), false) = (urp, self.get_tried) {
             self.get_tried = true;
-            self.get_render_scale = il.static_method(urp, "RenderPIplineQualityManger", "GetRenderScale", &["System.Int32", "System.Int32"]).ok();
+            self.get_render_scale = il.static_method(urp, class_name, "GetRenderScale", &["System.Int32", "System.Int32"]).ok();
         }
         if let Some(hooks) = &self.hooks {
             if want != self.applied {
@@ -215,7 +214,7 @@ impl RenderScale {
             if self.reported != Some(good) {
                 self.reported = Some(good);
                 match self.effective {
-                    _ if good => ok("render scale", &format!("RenderPIplineQualityManger.GetRenderScale() = {scale}")),
+                    _ if good => ok("render scale", &format!("{}.GetRenderScale() = {scale}", urp.map_or("RenderPipelineQualityManager", |(_, name)| name))),
                     Some(actual) => failed("render scale", &format!("GetRenderScale() returned {actual}, expected {scale}")),
                     None => failed("render scale", "GetRenderScale() threw"),
                 }

@@ -118,17 +118,24 @@ internal static partial class Program
         List<RewardGoods> AssertClaim(int tier, int[] expected)
         {
             // Indexed lookups: this runs between two live requests, and the session drops a socket idle for 10 s.
-            var expectedGoods = expected.SelectMany(id => rewards[rewardRows.Single(reward => reward.Id == id).RewardId].SubIds
-                    .Where(goodsById.ContainsKey).Select(subId => goodsById[subId]))
+            var expectedGoods = expected.SelectMany(id =>
+                {
+                    var row = rewardRows.Single(reward => reward.Id == id);
+                    IEnumerable<int> rewardIds = row.AdditionRewardIds is > 0
+                        ? [row.RewardId, row.AdditionRewardIds.Value]
+                        : [row.RewardId];
+                    return rewardIds.SelectMany(rid => rewards[rid].SubIds.Where(goodsById.ContainsKey).Select(subId => goodsById[subId]));
+                })
                 .Select(row => new RewardGoods { TemplateId = row.TemplateId, Count = row.Count }).ToList();
             var result = Claim(tier, out var push);
+            var combinedRewards = result.RewardList.Concat(result.PastRewardList.Values.SelectMany(list => list)).ToList();
             AssertEqual(0, result.Code, "Manual tier claim succeeds");
-            AssertEqual(Signature(expectedGoods), Signature(result.RewardList), "Manual claim grants every eligible table reward");
+            AssertEqual(Signature(expectedGoods), Signature(combinedRewards), "Manual claim grants every eligible table reward");
             AssertEqual(true, push is not null && expected.All(push.GetRewardManualRewardIds.Contains), "Claim ids pushed before callback");
             AssertEqual(0, Request<GetPurchaseListResponse>(nameof(GetPurchaseListRequest),
                 new GetPurchaseListRequest { UiTypeList = [activity.PurchaseType] }, out _).Code,
                 "Full manual push purchase refresh does not report failure after a successful claim");
-            return result.RewardList;
+            return combinedRewards;
         }
         void FailsPersistence(Action action)
         {
@@ -319,7 +326,7 @@ internal static partial class Program
         harness.Session.player.PlayerData.Level = 1;
         harness.Session.stage.Stages.Clear();
         var locked = Payload(harness);
-        var lottoTab = TableReaderV2.Parse<WheelchairManualTabsTable>().Single(row => row.Condition > 0);
+        var lottoTab = TableReaderV2.Parse<WheelchairManualTabsTable>().First(row => row.Condition > 0);
         AssertEqual(false, locked.BluePointSet.Contains(lottoTab.Type), "Story-locked lotto tab not exposed");
         AssertEqual(true, Blue(lottoTab.Type) != 0, "Locked tab cannot be pre-acknowledged");
         long giftMarker = activity.ShowPackageIds.Select(id => ((long)5 << 32) | (uint)id)

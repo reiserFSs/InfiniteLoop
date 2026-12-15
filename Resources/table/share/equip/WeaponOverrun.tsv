@@ -67,7 +67,7 @@ Id	WeaponId	Level	LevelName	ConsumeItemIds[1]	ConsumeItemCounts[1]	OverrunType	C
 66	2496001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90																																					0			0	0
 67	2506001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90																																					0			0	0
 68	2516001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90																																					0			0	0
-69	2526001	1	1	34000	25	1	1	47	1200	Piece count for Memory Set effects +2	90	1	Harmony Absorption	-668.0	-631.2999							107.3	249.0							494.8,151|243.36,7.78|188,7.78	520.21,115.8|243.36,7.78|188,7.78							0.3689	0.4	-24.1	2.25							0			0	0
+69	2526001	1	1	34000	25	1	1	47	1200	Piece count for Memory Set effects +2	90	1	Harmony Absorption	-668.0	-631.2999							107.3	249.0							494.8,151|243.36,7.78|188,7.78	520.21,115.8|243.36,7.78|188,7.78							-1.2999	0.4	-23.1399	2.25							0	15.6199		0	0
 70	2536001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90																																					0			0	0
 71	2546001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90																																					0			0	0
 72	2556001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90																																					0			0	0
@@ -104,3 +104,4 @@ Id	WeaponId	Level	LevelName	ConsumeItemIds[1]	ConsumeItemCounts[1]	OverrunType	C
 103	2596001	6	2_4	34001	5	3	0	0	0	Signature [Ember Renewal] Level +1	0	0	Signature Harmony — 2	759.26					-629.2999	-586.9	-575.7999	47.2					159.3	206.6	262.1	-409.14,-101.6|-206.3,3.2|-148.12,3.2					344.2,-185|191.9,18.5|140.9,18.5	344.2,-185|191.9,18.5|140.9,18.5	344.2,-185|191.9,18.5|140.9,18.5	0.33	1.08	-21.1935	6.999						0	1381003	-5.4029	86.1999	1383170	1
 104	2596001	7	2_5	34001	5	3	0	0	0	Signature [Ember Renewal] Level +1	0	0	Signature Harmony — 3	579.2						-14.3999	-615.0999	-183.3						-255.6	-171.5	-452.52,111.5|-205.1,2|-146.83,2						-278.5,342.9|-187.49,2.3|-149.31,2.3	369.7,18.5|140.9,18.5	-0.5899	-0.0099	-21.5	-4.4						0	1381003	10.1999	50.5999	1383170	1
 105	2706001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90	0																										0.0	0.0	0.0	0.0						0	0	0.0	0.0	0	0
+106	2716001	1	1	34000	25	1	1	47	1200	Harmony Absorption: Piece count for Memory Set effects +2	90	0																										0.0	0.0	0.0	0.0						0	0	0.0	0.0	0	0

@@ -1039,7 +1039,7 @@ Id	Key	Text
 20045046	MatchSyncRelinkDataPlayerIsReady	Cannot set data during preparation
 20045047	MatchPlayerRelinkDataError	Battle data error
 20045048	MatchRoomEnterWorldNotReady	Some players are not ready yet
-20045049	MatchFrequentOperation	20045049 Action too frequent. Please try again later.
+20045049	MatchFrequentOperation	Action too frequent. Please try again later.
 20046001	ExploreChapterIsNotExist	Exploration chapter does not exist
 20046002	ExploreChapterIsNotFinished	Character already assigned to stationing
 20046003	ExplorePreChapterIsNotFinished	You have not completed the previous chapter yet
@@ -6314,82 +6314,82 @@ Id	Key	Text
 25300016	RelinkEquipPresetNameTooLong	Equipment preset name too long
 25300017	RelinkEquipPresetNotFound	Equipment preset not found
 25300018	RelinkEquipComposeTemplateNotFound	Synthesis configuration not found
-25300019	RelinkEquipComposePoolTemplateNotFound	Equipment synthesis configuration not found
-25300020	RelinkEquipComposeTypeNotSpecified	Synthesis method must be specified
-25300021	RelinkEquipComposeCountIllegal	25300021 Co-op combat synthesis quantity invalid
-25300022	RelinkEquipBreakTemplateNotFound	Equipment scrap configuration not found
-25300023	RelinkActivityNotExist	Event does not exist
-25300024	RelinkReachMaxLevel	Max level reached
-25300025	RelinkNotExistNextLevel	No next level available
-25300026	RelinkPlayerLevelTemplateNotFound	Player level configuration not found
-25300027	RelinkNotEnoughCoin	Insufficient upgrade items
-25300028	RelinkUpLevelNotPassFail	Designated stage not cleared
-25300029	RelinkNotExistCharacterId	Character does not exist
-25300030	RelinkCharacterFail	Illegal frame
-25300031	RelinkCharacterStyleTypeNotLockFail	Character class locked
-25300032	RelinkEmojiWheelOverLimit	Stamp limit exceeded
-25300033	RelinkEmojiWheelRepeat	Duplicate stamp save
-25300034	RelinkEmojiNotExist	Stamp does not exist
-25300035	RelinkEmojiNotOwn	Stamp not owned
-25300036	RelinkSignConfigError	Sign-in data error
-25300037	RelinkSignDefaultConfigError	Sign-in reward error
-25300038	RelinkLevelNotExist	Stage does not exist
-25300039	RelinkPreLevelNotExist	Prerequisite stage does not exist
-25300040	RelinkPreLevelNotPass	Member prerequisite stage incomplete
-25300041	RelinkChapterNotExist	Boss not found
-25300042	RelinkChapterNotOpen	Boss not unlocked
-25300043	RelinkLevelNotOpen	Stage not available yet
-25300044	RelinkChapterConditionError	Boss unlock requirements not met
-25300045	RelinkLevelConditionError	Stage unlock requirements not met
-25300046	RelinkDropGroupNotExist	Reward pool does not exist
-25300047	RelinkDropGroupCountError	Reward pool quantity error
-25300048	RelinkDropGroupNullError	Reward pool error
-25300049	RelinkRewardGroupNotExist	Reward group not found
-25300050	RelinkRewardGroupCountError	Reward group number error
-25300051	RelinkNotSetNpc	No battle characters selected
-25300052	RelinkSetEmojiParamError	Stamp setting parameter error
-25300053	RelinkPlayerIsReady	Cannot perform actions during preparation
-25300054	RelinkUpdateRankError	Error loading leaderboard data update
-25300055	RelinkUpdateRankEmptyDataError	Error updating empty leaderboard data
-25300056	RelinkUpdateRankLevelDataError	Error updating leaderboard stage data
-25300057	RelinkUpdateRankScoreDataError	Error updating leaderboard score data
-25300058	RelinkUpdateRankCharacterDataError	Error updating leaderboard character data
-25300059	RelinkUpdateRankTeamKeyDataError	Error updating leaderboard squad data
-25300060	RelinkUpdateRankDataError	Error updating leaderboard data
-25300061	RelinkLevelNotRankError	Leaderboard not configured for this stage
-25300062	RelinkActivityRankError	Event leaderboard identifier error
-25300063	RelinkStyleTypeError	Illegal class
-25300064	RelinkSameStyleTypeError	Already that class
-25300065	RelinkCharacterNotExistStyleType	Character class does not exist
-25300066	RelinkMainEquipNotAllowAbsort	Main equipment cannot be absorbed
-25300067	RelinkDeputyFactorIsEmpty	Trait deletion count is empty
-25300068	RelinkFactorSlotIsMax	Trait slots are full
-25300069	RelinkFactorSlotNotFind	Trait slot does not exist
-25300070	RelinkChapterNotConfig	Chapter not configured
-25300071	RelinkPlayerLevelNotFind	Level settings not found
-25300072	RelinkNamePlateIdNotMatch	Nameplate mismatch
-25300073	RelinkReadyStateDonSwitchChar	Cannot switch during preparation
-25300074	RelinkSPChapterDonSwitchChar	Cannot switch current stage
-25300075	RelinkMatchParamError	Matchmaking parameters error
-25300076	RelinkConditionError	Requirements not met.
-25300077	RelinkAbsorbInsufficientAttempts	Insufficient Trait absorption attempts
-25300078	RelinkEquipLevelNotStatisfied	Equipment level does not meet stage requirements
-25300079	RelinkLevelUnlocked	Stage is locked
-25300080	RelinkCharacterNotExistDefaultStyleType	Character default class does not exist
-25300081	RelinkEquipCannotAbsorbSelf	Cannot absorb the same equipment
-25300082	RelinkMatchStateDonSwitchChar	Cannot switch while matchmaking
-25300083	RelinkMatchCharacterIsNull	Matchmaking character info error
-25300084	RelinkMatchWorldNpcDataIsNull	Matchmaking stage data error
-25300085	RelinkMatchNotStart	Matchmaking not started
-25300086	RelinkMatchPoolNotExist	Matchmaking error
-25300087	RelinkCannotEnableGlobalMatch	Global matchmaking unlock requirements not met
-25300088	RelinkGlobalMatchRewardOver	Global matchmaking reward claim limit exceeded
-25300089	RelinkPlayerLevelComposeNotMatch	Player Research Level does not match current equipment synthesis pool
-25300090	RelinkPlayerLikeSelf	25300090 Cannot like your own content
-25300091	RelinkPlayerNotInTheRoom	25300091 Not in a team.
-25300092	RelinkPlayerIsMatching	Cannot do this while matchmaking
-25300093	RelinkCharacterNpcAttribDataNotFound	25300093 Attribute data for this character style not found
-25300094	RelinkFactorDescNotFound	25300094 Detailed information for this entry not found
+25300019	RelinkEquipComposeNotUnlocked	25300019 No synthesis library unlocked for co-op battle
+25300020	RelinkEquipComposePoolTemplateNotFound	Equipment synthesis configuration not found
+25300021	RelinkEquipComposeTypeNotSpecified	Synthesis method must be specified
+25300022	RelinkEquipComposeCountIllegal	25300021 Co-op combat synthesis quantity invalid
+25300023	RelinkEquipBreakTemplateNotFound	Equipment scrap configuration not found
+25300024	RelinkActivityNotExist	Event does not exist
+25300025	RelinkReachMaxLevel	Max level reached
+25300026	RelinkNotExistNextLevel	No next level available
+25300027	RelinkPlayerLevelTemplateNotFound	Player level configuration not found
+25300028	RelinkNotEnoughCoin	Insufficient upgrade items
+25300029	RelinkUpLevelNotPassFail	Designated stage not cleared
+25300030	RelinkNotExistCharacterId	Character does not exist
+25300031	RelinkCharacterFail	Illegal frame
+25300032	RelinkCharacterStyleTypeNotLockFail	Character class locked
+25300033	RelinkEmojiWheelOverLimit	Stamp limit exceeded
+25300034	RelinkEmojiWheelRepeat	Duplicate stamp save
+25300035	RelinkEmojiNotExist	Stamp does not exist
+25300036	RelinkEmojiNotOwn	Stamp not owned
+25300037	RelinkSignConfigError	Sign-in data error
+25300038	RelinkSignDefaultConfigError	Sign-in reward error
+25300039	RelinkLevelNotExist	Stage does not exist
+25300040	RelinkPreLevelNotExist	Prerequisite stage does not exist
+25300041	RelinkPreLevelNotPass	Member prerequisite stage incomplete
+25300042	RelinkChapterNotExist	Boss not found
+25300043	RelinkChapterNotOpen	Boss not unlocked
+25300044	RelinkLevelNotOpen	Stage not available yet
+25300045	RelinkChapterConditionError	Boss unlock requirements not met
+25300046	RelinkLevelConditionError	Stage unlock requirements not met
+25300047	RelinkDropGroupNotExist	Reward pool does not exist
+25300048	RelinkDropGroupCountError	Reward pool quantity error
+25300049	RelinkDropGroupNullError	Reward pool error
+25300050	RelinkRewardGroupNotExist	Reward group not found
+25300051	RelinkRewardGroupCountError	Reward group number error
+25300052	RelinkNotSetNpc	No battle characters selected
+25300053	RelinkSetEmojiParamError	Stamp setting parameter error
+25300054	RelinkPlayerIsReady	Cannot perform actions during preparation
+25300055	RelinkUpdateRankError	Error loading leaderboard data update
+25300056	RelinkUpdateRankEmptyDataError	Error updating empty leaderboard data
+25300057	RelinkUpdateRankLevelDataError	Error updating leaderboard stage data
+25300058	RelinkUpdateRankScoreDataError	Error updating leaderboard score data
+25300059	RelinkUpdateRankCharacterDataError	Error updating leaderboard character data
+25300060	RelinkUpdateRankTeamKeyDataError	Error updating leaderboard squad data
+25300061	RelinkUpdateRankDataError	Error updating leaderboard data
+25300062	RelinkLevelNotRankError	Leaderboard not configured for this stage
+25300063	RelinkActivityRankError	Event leaderboard identifier error
+25300064	RelinkStyleTypeError	Illegal class
+25300065	RelinkSameStyleTypeError	Already that class
+25300066	RelinkCharacterNotExistStyleType	Character class does not exist
+25300067	RelinkMainEquipNotAllowAbsort	Main equipment cannot be absorbed
+25300068	RelinkDeputyFactorIsEmpty	Trait deletion count is empty
+25300069	RelinkFactorSlotIsMax	Trait slots are full
+25300070	RelinkFactorSlotNotFind	Trait slot does not exist
+25300071	RelinkChapterNotConfig	Chapter not configured
+25300072	RelinkPlayerLevelNotFind	Level settings not found
+25300073	RelinkNamePlateIdNotMatch	Nameplate mismatch
+25300074	RelinkReadyStateDonSwitchChar	Cannot switch during preparation
+25300075	RelinkSPChapterDonSwitchChar	Cannot switch current stage
+25300076	RelinkMatchParamError	Matchmaking parameters error
+25300077	RelinkConditionError	Requirements not met.
+25300078	RelinkAbsorbInsufficientAttempts	Insufficient Trait absorption attempts
+25300079	RelinkTotalScoreNotSatisfied	25300079 Character rating does not meet stage requirements
+25300080	RelinkLevelUnlocked	Stage is locked
+25300081	RelinkCharacterNotExistDefaultStyleType	Character default class does not exist
+25300082	RelinkEquipCannotAbsorbSelf	Cannot absorb the same equipment
+25300083	RelinkMatchStateDonSwitchChar	Cannot switch while matchmaking
+25300084	RelinkMatchCharacterIsNull	Matchmaking character info error
+25300085	RelinkMatchWorldNpcDataIsNull	Matchmaking stage data error
+25300086	RelinkMatchNotStart	Matchmaking not started
+25300087	RelinkMatchPoolNotExist	Matchmaking error
+25300088	RelinkCannotEnableGlobalMatch	Global matchmaking unlock requirements not met
+25300089	RelinkGlobalMatchRewardOver	Global matchmaking reward claim limit exceeded
+25300090	RelinkPlayerLevelComposeNotMatch	Player Research Level does not match current equipment synthesis pool
+25300091	RelinkPlayerLikeSelf	Cannot like your own post.
+25300092	RelinkPlayerNotInTheRoom	Not in a team.
+25300093	RelinkPlayerIsMatching	Cannot do this while matchmaking
+25300094	RelinkCharacterNpcAttribDataNotFound	Cannot find stat data for this form of the character.
 30002001	PlayerNotExist	Player does not exist
 30002002	ServerNodeNotFound	Server not found
 30002003	RequestError	Request error
@@ -6525,3 +6525,168 @@ Id	Key	Text
 20436008	AnniversaryPreHeatingGroupNotComplete	20436008 Anniversary preview chapter not fully read yet
 20436009	AnniversaryPreHeatingRewardAlreadyReceived	20436009 Anniversary preview chapter reward already claimed
 20436010	AnniversaryPreHeatingDataError	20436010 Anniversary preview player data error
+20045050	MatchRecruitChannelError	Recruitment info cannot be posted in this channel
+20045051	MatchRecruitMsgError	Recruitment info error
+20045052	MatchRecruitMsgMiss	Missing recruitment info
+20045053	MatchRecruitAbilityDissatisfy	You do not meet the Battle Power requirement for this recruitment
+20045054	MatchRecruitMsgInvalid	Recruitment info expired
+20055401	EvolutionHeadPortraitNotConfig	20055401 No Evolved Portrait available for this character
+20055402	EvolutionHeadPortraitNotQualified	20055402 Evolved Portrait claim requirement not met
+20055403	EvolutionHeadPortraitRewardAlreadyReceived	20055403 Evolved Portrait reward already claimed
+20055404	EvolutionHeadPortraitRewardSendFailed	20055404 Evolved Portrait reward distribution failed
+20320072	RaceTitleTemplateNotFound	20320072 Corresponding configuration not found
+20320073	RaceTitleNotUnlock	20320073 Cannot equip titles that have not been obtained
+20320074	RaceTitleWearLimitExceed	20320074 Equipped title limit exceeded
+20320075	RaceTitleWearRepeat	20320075 Duplicate titles found in the equipped list
+20320076	RaceTitleCanNotWear	20320076 This title cannot be equipped
+20320077	RaceTitleWearGroupRepeat	20320077 Only one title from the same group can be equipped at a time
+20320078	RaceDanmakuNotInLive	20320078 Outside the match livestream period
+20320079	RaceDanmakuNotRegistered	20320079 Player has not registered for the current match livestream
+20320080	RaceDanmakuTemplateNotFound	20320080 Live comment configuration not found
+20320081	RaceDanmakuRaceIdNotMatch	20320081 Live comment does not belong to the current match
+20320082	RaceGetDanmakuError	20320082 Failed to retrieve replay live comment data
+20320083	RaceTitleGoodsTemplateNotFound	20320083 Title item configuration not found
+20320084	RacePlayerTeamIdError	20320072 Character team error
+20435027	Regression4ActivityDataNotExist	20435027 Returnee 4 event data not found
+20435028	Regression4TriggerRewardNotSent	20435028 Returnee 4 trigger reward not issued
+25210001	BigWorldUniverseTypeError	25210001 World type mismatch
+25210002	BigWorldMainlineBagNotFound	25210002 Inventory not found
+25210003	BigWorldMainlineItemTemplateNotFound	25210003 Item config not found
+25210004	BigWorldMainlineTempBagNotGenerated	25210004 Temporary inventory not generated
+25210005	BigWorldMainlineItemCountNotEnough	25210005 Insufficient items in inventory
+25210006	BigWorldMainlineRewardGroupNotFound	25210006 Main quest item reward group config not found
+25210007	BigWorldMainlineRewardConfigNotFound	25210007 Main quest item reward config not found
+25210008	BigWorldMainlineDeliverItemTypeNotMatch	25210008 DLC main quest item type mismatch
+25210009	BigWorldMainlineDeliverItemCountNotMatch	25210009 DLC main quest item submit quantity mismatch
+25210010	BigWorldRewardGroupIdSendRepeated	25210010 Duplicate reward grant for RewardGroupId
+25210011	BigWorldRewardGroupIdInvalid	25210011 Invalid RewardGroupId
+25210012	BigWorldDropContentConfigInvalid	25210012 Invalid reward granting config
+25210013	BigWorldRequestLevelMismatch	25210013 Player request does not match current scene
+25210014	BigWorldMainlineCannotSendNotSaveItem	25210014 Cannot issue unsaved items
+25210015	BigWorldMainlineGetWorldNpcError	25210015 NPC data error
+25210016	BigWorldMainlineDummyStageCannotSendReward	25210016 Cannot distribute rewards in Dummy stages
+25210017	BigWorldMainlineDummyStageCannotDeliverItem	25210017 Cannot deliver items in Dummy stages
+25210018	BigWorldMainlineDummyStageNotMatch	25210018 Dummy stage configuration mismatch
+25211001	BigWorldInvalidConsumablesSlotIndex	25211001 Invalid equipment slot ID
+25211002	BigWorldConsumablesSlotChangeFailed	25211002 Item equipment failed
+25211003	BigWorldMainlineItemNotConsumable	25211003 Item cannot be used
+25212001	BigWorldMainlineChapterHasOtherStageSave	25212001 Ongoing Stage save already exists for this chapter
+25212002	BigWorldMainlineChapterConfigNotFound	25212002 Chapter info not found
+25212003	BigWorldMainlineChapterNotOpen	25212003 Chapter not unlocked
+25212004	BigWorldMainlineStageConfigNotFound	25212004 Stage config not found
+25212005	BigWorldMainlineStageNotUnlock	25212005 Stage not unlocked
+25212006	BigWorldMainlineStageSaveInvalid	25212006 Stage save data error
+25212007	BigWorldMainlineStageNotStory	25212007 This is not a story stage
+25212008	BigWorldStageInfoNotFound	25212007 Stage info not found
+25212009	BigWorldStagePreStageNotPass	25212009前置关卡尚未通关
+25212010	BigWorldStageNotUnlock	25212010关卡尚未解锁
+25212011	BigWorldEnterWorldStageLevelMismatch	25212008 Requested scene does not match stage entry record
+25212012	BigWorldStageSwitchLevelFailed	25212009 Stage transition failed
+25212013	BigWorldMainlineAchievementCfgNotFound	25212010 Main achievement config not found
+25212014	BigWorldMainlineStageTypeNotMatch	25212011 Stage type mismatch
+25212015	BigWorldMainlineAchievementNotBelongToStage	25212012 Main achievement does not belong to current stage
+25212016	BigWorldMainlineAchievementAlreadyCompleted	25212014 Main story achievement already completed
+25212017	BigWorldMainlineMainConfigNotFound	25212013 Main story Main configuration not found
+25212018	BigWorldMainlineAchievementRewardCfgNotFound	25212014 Main story achievement reward configuration not found
+25212019	BigWorldMainlineAchievementRewardAlreadyReceived	25212015 Main Story achievement reward already claimed
+25212020	BigWorldMainlineAchievementCountNotEnough	25212016 Insufficient Main Story achievements completed
+25212021	BigWorldMainlineTreasureCfgNotFound	25212017 Main Story clear reward configuration not found
+25212022	BigWorldMainlineTreasureCfgInvalid	25212018 Main Story clear reward configuration error
+25300095	RelinkFactorDescNotFound	Cannot find detailed information for this trait
+25300096	RelinkAbsorbedEquipTypeNotMatch	Imprinted equipment type mismatch
+25300097	RelinkTargetingComposeNeedEquipType	Targeted synthesis requires specifying equipment type
+25300098	RelinkNoEquipToCompose	No eligible equipment available for synthesis
+25300099	RelinkEquipQualityError	Invalid equipment quality
+25300100	RelinkAbsorbedMaterialInheritNumNotEnough	Insufficient affix inheritance count provided by Gold Substrate
+25300101	RelinkInheritFactorSlotNotExist	Inherited trait slot does not exist
+25300102	RelinkFactorSlotNoFactor	No trait in trait slot
+25300103	FinalRankingNotInOpenTime	Deepcode Battle not within open hours
+25300104	FinalRankingConditionNotMet	Deepcode Battle unlock requirements not met
+25300105	FinalRankingDataError	Deepcode Battle data error
+25300106	FinalRankingVoteDurationOver	Deepcode Battle voting duration expired
+25300107	FinalRankingVoteNotOpen	Deepcode Battle voting phase not started
+25300108	FinalRankingVoteEnded	Deepcode Battle voting phase ended
+25300109	FinalRankingVoteRepeated	Deepcode Battle duplicate voting not allowed
+25300110	FinalRankingVoteAlreadyDone	Deepcode Battle vote already submitted or skipped
+25300111	FinalRankingRoomDissolvedByLeave	Player left during Deepcode Battle vote/preparation; room disbanded
+25300112	FinalRankingVoteFinishError	Deepcode Battle vote settlement error; room disbanded
+25300113	FinalRankingExactMatchRankNotSame	Deepcode Battle room tier mismatch; cannot start exact match
+25300114	FinalRankingExactMatchNotRankMode	Deepcode Battle non-ranked sub-mode; cannot perform exact match
+25300115	FinalRankingPrepNotStarted	Deepcode Battle preparation not started; cannot confirm
+25300116	FinalRankingPrepLocked	Deepcode Battle preparation locked; cannot confirm or unconfirm
+25300117	RelinkPrepareRoomDissolvedByLeave	Player left during room preparation; room disbanded
+25300118	RelinkPrepareNotStarted	Room preparation phase not started
+25300119	RelinkPrepareLocked	Room preparation phase locked
+25300120	RelinkReadyFinalRankingNotOpen	Deepcode Battle not unlocked, cannot get ready
+25300121	RelinkStartMatchMemberFinalRankingNotOpen	A team member has not unlocked Deepcode Battle, cannot start matchmaking
+25300122	RelinkAbsorbEquipIsEmpty	No imprinted equipment selected
+25300123	RelinkAbsorbEquipOverLimit	Imprinted equipment exceeds the limit
+25300124	RelinkAbsorbEquipDuplicated	Imprinted equipment duplicate
+25300125	FinalRankingExactMatchNeedMatchTeammate	Matchmake teammates not selected, cannot start exact match
+25300126	RelinkMatchMemberUnlockLevel	A member has not unlocked the selected stage, cannot start matchmaking
+25301001	RelinkTalentTreeNotExist	Potential network does not exist
+25301002	RelinkTalentNotInTree	Potential does not exist in any potential network
+25301003	RelinkTalentNotExist	Potential does not exist
+25301004	RelinkTalentNotActivated	Potential not activated
+25301005	RelinkTalentMaxLevel	Potential already at max level
+25301006	RelinkTalentGroupLocked	Potential group not unlocked
+25301007	RelinkTalentPreNotActivated	Prerequisite potential not activated
+25301008	RelinkTalentHasDependents	Dependent subsequent potential exists
+25301009	RelinkTalentExclusive	Mutually exclusive potential already activated
+25301010	RelinkTalentPointNotEnough	Insufficient Activation Points
+25301011	RelinkTalentCoinNotEnough	Insufficient Data Storage Boxes
+25301012	RelinkTalentItemNotEnough	Insufficient items
+25301013	RelinkRoomLockedByFightingMember	Cannot start the game while members are in battle
+25301014	RelinkCannotKickFightingMember	Cannot remove members who are currently in battle
+25301015	RelinkCannotTransferLeaderInFight	Cannot transfer host while members are in battle
+25301016	RelinkCannotForceBanishInFight	Cannot remove members while anyone is in battle
+25301017	RelinkCannotChangeSubModeInFight	Cannot switch stages or modes while members are in combat
+25301101	RelinkItemTemplateNotFound	Item configuration not found
+25301102	RelinkItemCountNotEnough	Insufficient items
+25301103	RelinkItemCountOverLimit	Item quantity exceeds the limit
+25301104	RelinkItemParamError	Item parameter error
+25301105	RelinkItemNotFound	Item does not exist
+25301106	RelinkItemCannotUse	Item cannot be used directly
+25301107	RelinkItemBagIsFull	Item inventory full
+25301108	RelinkItemInvalidOverFlowCount	Item inventory overflow count invalid
+25301201	RelinkCharacterReachMaxLevel	Character has reached max level
+25301202	RelinkCharacteNotExist	Character does not exist
+25301203	RelinkInvalidExpBook	Invalid EXP Tome
+25301204	RelinkExpBookNotEnough	Insufficient EXP Tome
+25301205	RelinkExpBookConfigError	EXP Book config error
+25400001	CommanderDataNotExist	25400001 Commander data does not exist
+25400002	CommanderVersionCfgNotExist	25400002 Commander version config does not exist
+25400003	CommanderBaseLevelCfgNotExist	25400003 Commander base level config does not exist
+25400004	CommanderPeakLevelCfgNotExist	25400004 Commander Paragon level config does not exist
+25400005	CommanderModuleCfgNotExist	25400005 Commander module config does not exist
+25400006	CommanderExpGroupCfgNotExist	25400006 Commander EXP group config does not exist
+25400007	CommanderSkillCannotUnlock	25400007 Commander skill cannot be unlocked
+25400008	CommanderSkillAlreadyUnlock	25400008 Commander skill already unlocked
+25400009	CommanderLevelNotEnough	25400009 Commander level too low
+25400010	CommanderPeakNotUnlock	25400010 Commander Paragon feature not unlocked
+25400011	CommanderModuleLevelInvalid	25400011 Invalid Commander module level
+25400012	CommanderModuleLevelMax	25400012 Commander module reached max level
+25400013	CommanderPeakPointNotEnough	25400013 Insufficient Commander Paragon points
+25400014	CommanderModuleNoneToReset	25400014 Commander has no modules to reset
+25400015	CommanderFashionNotOpen	25400015 Commander Appearance feature not unlocked
+25400016	CommanderItemNotExist	25400016 Commander item does not exist
+25400017	CommanderItemTypeError	25400017 Commander item type error
+25400018	CommanderItemRewardParamError	25400018 Commander item reward parameter error
+25400019	CommanderNpcMappingNotExist	25400019 Commandant character-NPC mapping configuration not found
+40001031	MainUiSkinTemplateNotFound	40001031 Main UI skin config does not exist
+40001032	MainUiSkinNotUnlock	40001032 Main UI skin not unlocked
+40001033	PurchaseAlreadyHaveMainUiSkin	40001033 Main UI skin already owned; cannot purchase again
+20033019	ChatActivityChannelPlayerNotFound	20033019 Event channel player does not exist
+20033020	ChatActivityChannelNotExist	20033020 Event channel does not exist or is not open
+20033021	ChatActivityChannelNotJoined	20033021 Join this event channel before sending messages
+20033022	ChatActivityChannelGroupMismatch	20033022 Incorrect event channel group
+20033023	ChatActivityChannelJoining	20033023 Joining event channel. Please wait...
+25212023	BigWorldMainlineTreasureAlreadyReceived	25212019 Main Story clear reward claimed
+25212024	BigWorldMainlineTreasureStageCountNotEnough	25212020 Insufficient stage completions
+25212025	BigWorldMainlineMessageNotFound	25212025 Main story interaction point does not exist
+25212026	BigWorldMainlineMessageStateNotFound	25212026 Main story interaction point status does not exist
+25212027	BigWorldMainlineMessageConditionNotMeet	25212027 Main story interaction point requirements not met
+25212028	BigWorldMainlineMessageRepeatStateError	25212028 Duplicate main story interaction point status
+25212029	BigWorldMainlineMessageStateError	25212029 Invalid main story interaction point status
+25301018	RelinkTalentTemplateNotExist	25301018 Talent template does not exist
+25400020	CommanderSkillTemplateNotExist	25400020 Commandant skill configuration not found

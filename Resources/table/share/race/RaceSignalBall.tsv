@@ -1,0 +1,5 @@
+Id	Name	Desc	Icon	Type	Emoji	EmojiTime	RollIcon
+1	Red Orb		Assets/Product/Texture/Image/UiRace/Linshi_UiRaceSkillBall01.png	1		0	Assets/Product/Texture/Image/UiRace/UiRaceFightMainBallShow01.png
+2	Yellow Orb		Assets/Product/Texture/Image/UiRace/Linshi_UiRaceSkillBall02.png	2		0	Assets/Product/Texture/Image/UiRace/UiRaceFightMainBallShow02.png
+3	Blue Orb		Assets/Product/Texture/Image/UiRace/Linshi_UiRaceSkillBall03.png	3	Assets/Product/Texture/Image/UiPokerGuessing2/UiPokerGuessingEmote03.png	1500	Assets/Product/Texture/Image/UiRace/UiRaceFightMainBallShow03.png
+4	Colored Ball		Assets/Product/Texture/Image/UiRace/Linshi_UiRaceSkillBall04.png	4	Assets/Product/Texture/Image/UiPokerGuessing2/UiPokerGuessingEmote03.png	1500	Assets/Product/Texture/Image/UiRace/UiRaceFightMainBallShow04.png

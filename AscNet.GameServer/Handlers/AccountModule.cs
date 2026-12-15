@@ -835,6 +835,10 @@ namespace AscNet.GameServer.Handlers
                 controls[control.Id] = control;
             foreach (TimeLimitCtrlConfigList control in GuildBossModule.BuildTimeLimits(now))
                 controls[control.Id] = control;
+            foreach (TimeLimitCtrlConfigList control in DlcRelinkModule.BuildTimeLimits(now))
+                AddDerived(control.Id, control.StartTime, control.EndTime);
+            foreach (TimeLimitCtrlConfigList control in RaceModule.BuildTimeLimits(now))
+                AddDerived(control.Id, control.StartTime, control.EndTime);
 
             List<TimeLimitCtrlConfigList> result = new(controls.Count);
             foreach (TimeLimitCtrlConfigList control in controls.Values)
@@ -933,6 +937,7 @@ namespace AscNet.GameServer.Handlers
             GuideModule.ReconcileStageCompletedGuides(session.player, session.stage);
             if (session.inventory.ReconcileBatchItems(now))
                 session.inventory.Save();
+            MainUiSkinModule.BackfillFromOwnedBackgrounds(session.player);
             List<Item> loginItems = Inventory.FilterClientItems(session.inventory.Items);
             List<TimeLimitCtrlConfigList> timeLimitControls = BuildTimeLimitControlConfigList();
             NotifyLogin notifyLogin = new()
@@ -988,7 +993,15 @@ namespace AscNet.GameServer.Handlers
                 DlcCharacterList = session.character.Characters.Select(ToDlcCharacter).ToList(),
                 RedPointRecords = session.player.RedPointRecords ?? new(),
                 AudioPlayerLoginData = AudioPlayerModule.BuildLoginData(session.player),
-                KeyPadSetting = session.player.KeyPadSetting
+                KeyPadSetting = session.player.KeyPadSetting,
+                HaveMainUiSkinIds = MainUiSkinModule.BuildHaveMainUiSkinIds(session.player),
+                UseMainUiSkinId = MainUiSkinModule.ResolveUseMainUiSkinId(session.player),
+                EvolutionHeadPortraitData = EvolutionHeadPortraitModule.BuildLoginData(session.player),
+                UrlContigDictionary = new(),
+                FashionActionCounts = new(),
+                BigWorldStageDataList = BigWorld.BigWorldMainlineModule.BuildLoginStageDataList(session.player),
+                BigWorldMainlineMainDataList = BigWorld.BigWorldMainlineModule.BuildLoginMainDataList(session.player),
+                BigWorldMainlineMessageState = BigWorld.BigWorldMainlineModule.BuildLoginMessageState(session.player)
             };
             if (notifyLogin.PlayerData.DisplayCharIdList.Count < 1)
                 notifyLogin.PlayerData.DisplayCharIdList.Add(notifyLogin.PlayerData.DisplayCharId);
@@ -1299,7 +1312,6 @@ namespace AscNet.GameServer.Handlers
                 ["IgnoreChannelIds"] = Array.Empty<object>()
             }),
             ["NotifyNewActivityCalendarData"] = SerializeStartupPayload(BuildNewActivityCalendarPayload()),
-            ["NotifyAccumulateExpendData"] = SerializeStartupPayload(BuildAccumulateExpendPayload()),
             ["NotifyReviewConfig"] = SerializeStartupPayload(new Dictionary<string, object?>
             {
                 ["ReviewActivityConfigList"] = Array.Empty<object>()
@@ -1320,6 +1332,11 @@ namespace AscNet.GameServer.Handlers
             if (name == "NotifyNewActivityCalendarData")
             {
                 session.SendPush(name, SerializeStartupPayload(BuildNewActivityCalendarPayload(session)));
+                return;
+            }
+            if (name == "NotifyAccumulateExpendData")
+            {
+                session.SendPush(name, SerializeStartupPayload(BuildAccumulateExpendPayload(DateTimeOffset.UtcNow)));
                 return;
             }
             if (name == "NotifyItemRestrictLoginData")
@@ -1779,6 +1796,9 @@ namespace AscNet.GameServer.Handlers
             SendEmptyStartupPush(session, "NotifyReviewConfig");
             PassportModule.ReconcileAndPushLogin(session);
             MentorModule.SendLoginPushes(session);
+            DlcRelinkModule.SendLoginNotify(session);
+            RaceModule.SendLoginNotifies(session);
+            CommanderModule.SendLoginNotify(session);
             SendEmptyStartupPush(session, "NotifyGuildData");
             session.SendPush(notifyMails);
             // Seed the home world-chat marquee during the login push stream (before the home
@@ -1866,6 +1886,8 @@ namespace AscNet.GameServer.Handlers
                     RewardHandler.UnlockHeadPortraitReward(fashion.GiftId ?? 0, session, repairedHeads);
                 }
             }
+
+            EvolutionHeadPortraitModule.ReconcileOwnedCharacters(session, repairedHeads);
 
             if (fashionChanged)
                 session.character.Save();

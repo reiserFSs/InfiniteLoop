@@ -1,0 +1,9 @@
+Id	Desc	Type	BeforeTime	IsStill
+1	Stellar Rush starts in 5 minutes, tap to join	1	5	0
+2	Stellar Rush starts in 5 minutes	2	5	0
+3	Stellar Rush starts in 3 minutes, tap to join	1	3	0
+4	Stellar Rush starts in 3 minutes	2	3	0
+5	Stellar Rush live now, tap to join	1	1	0
+6	Stellar Rush live now	2	1	0
+7	Stellar Rush live now, tap to join	1	0	1
+8	Stellar Rush live now	2	0	0

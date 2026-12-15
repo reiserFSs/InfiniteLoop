@@ -369,7 +369,7 @@ RelieveFubenBossSingleTeamAstrict	0
 AreaMaxProtectScore	2
 ArenaProtectNotApplicable	7
 BosssInshotTalentSlotMax	1
-PlayerChangeGenderInterval	2592000
+PlayerChangeGenderInterval	30
 PlayerFirstSetGenderReward	64400
 Maverick3TalentCoinId	97038
 RandomBackgroundCountLimit	20
@@ -386,3 +386,7 @@ Regression4YKPurchaseGiftId	308
 UseItemSpecialDropItemId	40693
 UseItemSpecialDropId	1050
 UseItemSpecialDropTimeId	50114
+SeasonCardPurchasePackageId	10009
+AnnounceRecruitCdSec	30
+AnnounceRecruitTitleLimit	40
+SeasonCardCPurchasePackageId	90945

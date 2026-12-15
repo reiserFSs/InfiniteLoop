@@ -172,7 +172,27 @@ internal static class LottoManager
         if (ActivityScheduleService.TryGet(timeId, out ActivityScheduleEntry schedule))
             return schedule.IsOpen(DateTimeOffset.UtcNow);
         return TableReaderV2.Parse<WheelchairManualActivityTable>()
-            .Any(row => row.LottoId == catalog.Lotto.Id && row.TimeId == timeId);
+            .Any(row => IsWheelchairManualLottoOpen(row, catalog.Lotto.Id, timeId));
+    }
+
+    private static bool IsWheelchairManualLottoOpen(WheelchairManualActivityTable row, int lottoId, int timeId)
+    {
+        if (row.LottoId == lottoId && row.TimeId == timeId)
+            return true;
+
+        int index = row.LottoIds.IndexOf(lottoId);
+        if (index < 0)
+            return false;
+
+        int configuredTimeId = index < row.LottoIdTime.Count ? row.LottoIdTime[index] : 0;
+        if (configuredTimeId > 0)
+        {
+            return configuredTimeId == timeId
+                && (!ActivityScheduleService.TryGet(configuredTimeId, out ActivityScheduleEntry entry)
+                    || entry.IsOpen(DateTimeOffset.UtcNow));
+        }
+
+        return row.TimeId == timeId;
     }
 
     private static void SavePending(Session session, LottoStateInfo state, LottoPendingOperation pending)

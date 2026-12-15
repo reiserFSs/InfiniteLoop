@@ -42,7 +42,7 @@ namespace AscNet.Test
                     (int)BwInt(actors.First(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId)[5]));
             }
             object[] Interact(int doorUuid, int playerUuid, int optionId) => ["RpcPlayerInteractRequest",
-                MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, playerUuid, doorUuid, doorPlaceId, BigWorldActors.SceneObjectType, levelId, optionId }), (byte)15, (byte)1, levelId];
+                MessagePackSerializer.Serialize(new object[] { (int)playerId, 1, playerUuid, doorUuid, doorPlaceId, BigWorldActors.SceneObjectType, levelId, optionId }), (byte)1, levelId, (byte)15];
 
             foreach ((int optionId, int instLevelId) in new[] { (3, 4044), (1, 4040), (2, 4041) })
             {

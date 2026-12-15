@@ -238,9 +238,19 @@ internal partial class Program
                 bgResponse = MessagePackSerializer.Deserialize<GachaResponse>(MessagePackSerializer.Deserialize<Packet.Response>(packet.Content).Content);
             }
             AssertEqual(0, bgResponse!.Code, "background special draw succeeds");
-            AssertEqual(14000015, bgResponse.RewardList.Single().TemplateId, "background special reward goods");
-            AssertEqual(true, bg.Session.player.OwnedBackgroundIds.Contains(14000015), "special 1338 grants Background 14000015");
-            AssertEqual(true, backgroundPushed, "NotifyAddBackground{14000015} precedes response");
+            GachaRewardTable special1338 = TableReaderV2.Parse<GachaRewardTable>().Single(row => row.Id == 1338);
+            AssertEqual(special1338.TemplateId, bgResponse.RewardList.Single().TemplateId, "background special reward goods matches GachaReward 1338");
+            if (special1338.TemplateId == 14000015)
+            {
+                AssertEqual(true, bg.Session.player.OwnedBackgroundIds.Contains(14000015), "special 1338 grants Background 14000015");
+                AssertEqual(true, backgroundPushed, "NotifyAddBackground{14000015} precedes response");
+            }
+            else
+            {
+                // 7.0 replaced direct Background 14000015 with [Behind the Curtain] Bundle (95515) in GachaReward 1338.
+                AssertEqual(95515, special1338.TemplateId, "7.0 special 1338 grants scene bundle 95515");
+                AssertEqual(1L, Balance(bg, 95515), "special 1338 credits bundle 95515 to inventory");
+            }
             AssertEqual(0L, Balance(bg, gacha.ConsumeId), "background draw debits once");
         }
         finally

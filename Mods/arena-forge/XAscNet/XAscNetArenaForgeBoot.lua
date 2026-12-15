@@ -351,6 +351,42 @@ local function isArenaForgeSettlement(uiSelf)
     return uiSelf and uiSelf._WinData and uiSelf._WinData._AscNetArenaForge == true
 end
 
+-- Write into an XClass virtual table directly so overwriting methods under Debug=true
+-- does not trip XClass.__newindex duplicate-definition errors (XCommon/XClass.lua).
+local function getClassVtbl(cls)
+    local getter = rawget(_G, "GetClassVirtualTable")
+    if type(getter) == "function" then
+        local vtbl = getter(cls)
+        if type(vtbl) == "table" then
+            return vtbl
+        end
+    end
+    local mt = getmetatable(cls)
+    if mt and type(mt.__index) == "function" and debug and debug.getupvalue then
+        local i = 1
+        while true do
+            local name, val = debug.getupvalue(mt.__index, i)
+            if not name then
+                break
+            end
+            if name == "vtbl" and type(val) == "table" then
+                return val
+            end
+            i = i + 1
+        end
+    end
+    return nil
+end
+
+local function setClassField(cls, key, value)
+    local vtbl = getClassVtbl(cls)
+    if vtbl then
+        rawset(vtbl, key, value)
+    else
+        cls[key] = value
+    end
+end
+
 local function installArenaSettlementHook()
     local okReq, cls = pcall(require, "XUi/XUiArenaNew/XUiArenaResult/XUiArenaSettlement")
     if not (okReq and type(cls) == "table") then
@@ -364,16 +400,16 @@ local function installArenaSettlementHook()
             ReFight = cls.OnBtnReFightClick,
             Exit = cls.OnBtnExitFightClick,
         }
-        cls._AscNetArenaForgeOrig = orig
+        setClassField(cls, "_AscNetArenaForgeOrig", orig)
     end
-    cls._AscNetArenaForgeHooked = true
+    setClassField(cls, "_AscNetArenaForgeHooked", true)
 
     local origRefresh = orig.Refresh
     local origAnimCb = orig.AnimCb
     local origReFight = orig.ReFight
     local origExit = orig.Exit
 
-    cls._Refresh = function(self)
+    setClassField(cls, "_Refresh", function(self)
         if not isArenaForgeSettlement(self) then
             return origRefresh(self)
         end
@@ -396,9 +432,9 @@ local function installArenaSettlementHook()
         self:_StartAnimationDelay()
         self:_ClearAnimationPlayTimer()
         XScheduleManagerPro.ScheduleOnce(cls._OnAnimationPlayScheduleCb, self, 3 * XScheduleManagerPro.SECOND)
-    end
+    end)
 
-    cls._OnAnimationPlayScheduleCb = function(self)
+    setClassField(cls, "_OnAnimationPlayScheduleCb", function(self)
         if not isArenaForgeSettlement(self) then
             return origAnimCb(self)
         end
@@ -410,9 +446,9 @@ local function installArenaSettlementHook()
             XLuaAudioManager.UiBasicsMusic.UiSettle_Win_Number
         )
         self:_PlayScoreAnimation(self._ResultData, ARENA_FORGE_MARK_INFO)
-    end
+    end)
 
-    cls.OnBtnReFightClick = function(self)
+    setClassField(cls, "OnBtnReFightClick", function(self)
         if not isArenaForgeSettlement(self) then
             return origReFight(self)
         end
@@ -437,9 +473,9 @@ local function installArenaSettlementHook()
         else
             self:Close()
         end
-    end
+    end)
 
-    cls.OnBtnExitFightClick = function(self)
+    setClassField(cls, "OnBtnExitFightClick", function(self)
         if not isArenaForgeSettlement(self) then
             return origExit(self)
         end
@@ -454,7 +490,7 @@ local function installArenaSettlementHook()
         if XTipManager and XTipManager.Execute then
             XTipManager.Execute()
         end
-    end
+    end)
 
     return true
 end

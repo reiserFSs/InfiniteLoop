@@ -46,6 +46,10 @@ namespace AscNet.GameServer.Handlers
         DrawTicket = 22,
         ChatBoard = 26,
         FashionColor = 34,
+        RelinkItem = 35,
+        MainUiSkin = 36,
+        BigWorldMainlineItem = 37,
+        CommanderItem = 38,
         SkyTower = 39
     }
 

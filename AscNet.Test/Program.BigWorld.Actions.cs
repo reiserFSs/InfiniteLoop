@@ -112,7 +112,7 @@ namespace AscNet.Test
             int packetId = 50_000;
             int SendRpc(string rpc, byte[] args)
             {
-                InvokeRegisteredRequestHandler("XRpcCommon", session, ++packetId, new object[] { rpc, args, (byte)15, (byte)1, 0 });
+                InvokeRegisteredRequestHandler("XRpcCommon", session, ++packetId, new object[] { rpc, args, (byte)1, 0, (byte)15 });
                 while (true)
                 {
                     Packet packet = harness.ReadPacket(rpc);
@@ -157,15 +157,15 @@ namespace AscNet.Test
             AssertEqual(0, completed, "2002048 not complete before the client Finish");
             object?[] replicate = MessagePackSerializer.Deserialize<object?[]>(a[0].Content);
             int npcUuid = (int)BwInt(replicate[5]);
-            AssertEqual(("XNpc", 15L, true, lastSequence + 1, lastSequence + 1L), ((string)replicate[0]!, BwInt(replicate[2]), (bool)replicate[3]!, npcUuid >> 4, BwInt(replicate[8])), "loaded NPC: server controller, sequence continues the snapshot");
+            AssertEqual(("XNpc", 15L, 4001L, true, lastSequence + 1, lastSequence + 1L), ((string)replicate[0]!, BwInt(replicate[2]), BwInt(replicate[3]), (bool)replicate[4]!, npcUuid >> 4, BwInt(replicate[8])), "loaded NPC: server controller, 7.0 LevelId/IsAI, sequence continues the snapshot");
             AssertEqual(700003L, BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])replicate[1]!)[3]), "loaded NPC place id");
             object?[] change = Rpc(a[1]);
-            AssertEqual((0L, 15L, 4001L), (BwInt(change[2]), BwInt(change[3]), BwInt(change[4])), "ChangeController envelope target 0 level 4001");
+            AssertEqual((15L, 4001L, 0L), (BwInt(change[2]), BwInt(change[3]), BwInt(change[4])), "ChangeController envelope controller 15 level 4001 target 0");
             AssertEqual((4001L, (long)npcUuid, 1L, true, false), (BwInt(Args(a[1])[0]), BwInt(Args(a[1])[1]), BwInt(Args(a[1])[2]), (bool)Args(a[1])[3]!, (bool)Args(a[1])[4]!), "ChangeController args");
             var exec48 = ParseExecute(a[2]);
             AssertEqual((1, 1, "XLevelLogicLaunchQuestContext", "2002,2002048,5"), (exec48.Start, exec48.End, exec48.Context, string.Join(",", exec48.Fields.Values)), "2002048 client segment [1,1] + QuestContext");
-            AssertEqual((1L, 15L, 0L), (BwInt(Rpc(a[2])[2]), BwInt(Rpc(a[2])[3]), BwInt(Rpc(a[2])[4])), "ClientExecute envelope target 1 level 0");
-            AssertEqual(0L, BwInt(Rpc(a[4])[2]), "teleporter component push targets all controllers");
+            AssertEqual((15L, 0L, 1L), (BwInt(Rpc(a[2])[2]), BwInt(Rpc(a[2])[3]), BwInt(Rpc(a[2])[4])), "ClientExecute envelope controller 15 level 0 target 1");
+            AssertEqual(0L, BwInt(Rpc(a[4])[4]), "teleporter component push targets all controllers");
 
             // Finish validation: wrong list id, wrong range and wrong context are rejected, the right one completes once.
             AssertEqual(4, CallFinish(BigWorldLevelActions.BuildFinishMessage(exec48.Id + 50, 1, 1, exit48)), "wrong ActionListId rejected");
@@ -187,7 +187,7 @@ namespace AscNet.Test
             AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(exec37.Id, 0, 0, enter37)), "2002037 Finish");
             var b2 = Drain();
             AssertEqual("XRpcRemoveActor", Labels(b2), "UnloadNpc only after the Finish");
-            AssertEqual((0L, 15L, 4001L, 4001L, (long)npcUuid), (BwInt(Rpc(b2[0])[2]), BwInt(Rpc(b2[0])[3]), BwInt(Rpc(b2[0])[4]), BwInt(Args(b2[0])[0]), BwInt(Args(b2[0])[1])), "RemoveActor target 0, level, uuid of the loaded NPC");
+            AssertEqual((15L, 4001L, 0L, 4001L, (long)npcUuid), (BwInt(Rpc(b2[0])[2]), BwInt(Rpc(b2[0])[3]), BwInt(Rpc(b2[0])[4]), BwInt(Args(b2[0])[0]), BwInt(Args(b2[0])[1])), "RemoveActor controller 15, level 4001, target 0, uuid of the loaded NPC");
             AssertEqual(2, completed, "2002037 completed after the Finish");
 
             // ---- Sample C: 20030101 EnterActions [UnderTakeSelfQuest, LoadNpc x3, EnableInteractable false x2, PlayDramaCaption].
@@ -200,7 +200,7 @@ namespace AscNet.Test
             AssertEqual((npcUuid >> 4) + 1, uuids[0] >> 4, "three distinct sequential uuids continue after the previous load");
             AssertEqual(3, uuids.Distinct().Count(), "distinct uuids");
             var interactables = c.Where(p => p.Label == "Component:RpcSetInteractableCmpEnableRequest").ToList();
-            AssertEqual((1L, 15L, 4001L, false, false), (BwInt(Rpc(interactables[0])[2]), BwInt(Rpc(interactables[0])[3]), BwInt(Rpc(interactables[0])[4]), (bool)Args(interactables[0])[0]!, (bool)Args(interactables[1])[0]!), "SetInteractable target 1, Enable=false");
+            AssertEqual((15L, 4001L, 1L, false, false), (BwInt(Rpc(interactables[0])[2]), BwInt(Rpc(interactables[0])[3]), BwInt(Rpc(interactables[0])[4]), (bool)Args(interactables[0])[0]!, (bool)Args(interactables[1])[0]!), "SetInteractable controller 15, level 4001, target 1, Enable=false");
             AssertEqual(true, new[] { BwInt(Rpc(interactables[0])[5]), BwInt(Rpc(interactables[1])[5]) }.All(uuid => uuids.Contains((int)uuid)), "SetInteractable addresses the loaded actors");
             var exec301 = ParseExecute(c[^1]);
             AssertEqual((4, 4, "2003,20030101,2"), (exec301.Start, exec301.End, string.Join(",", exec301.Fields.Values)), "20030101 client segment [4,4]");

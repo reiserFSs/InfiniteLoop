@@ -861,6 +861,18 @@ namespace AscNet.Common.Database
         [BsonElement("use_background_id")]
         public int UseBackgroundId { get; set; } = 14000001;
 
+        [BsonElement("use_main_ui_skin_id")]
+        public int UseMainUiSkinId { get; set; } = 35000001;
+
+        [BsonElement("owned_main_ui_skin_ids")]
+        public List<int> OwnedMainUiSkinIds { get; set; } = [];
+
+        [BsonElement("evolution_head_portrait_received_character_ids")]
+        public List<int> EvolutionHeadPortraitReceivedCharacterIds { get; set; } = [];
+
+        [BsonElement("evolution_head_portrait_consumed_effect_character_ids")]
+        public List<int> EvolutionHeadPortraitConsumedEffectCharacterIds { get; set; } = [];
+
         [BsonElement("last_sign_in_time")]
         public long LastSignInTime { get; set; }
 

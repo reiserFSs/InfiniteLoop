@@ -1,0 +1,17 @@
+Key	Param[1]
+RaceStartWaitTime	20000
+DanmakuSendCD	1
+DanmakuCloseTime	10
+MinDanmuku	10
+DanmakuTrackCD	2
+DefaultMinimumTalkTime	0
+DanmakuSegmentDuration	1
+DanmakuRollSpeed	300
+DanmakuPoolMaxCount	100
+RankShowDuration	5
+RaceFightInFinalSprintTip	Last stretch—teammate protection is off! You can now attack your teammates!
+RaceFightInHalfDistanceTip	We're past the halfway mark! We'll confirm the standings soon—keep it up, racers!
+DefaultCameraPath	Assets/Product/Scene/GamePlay/DirectFile/Prefab/Race/RaceCVCamera.prefab
+FightAvatarColorfulDuration	1500
+MemberEnterDelay	300
+MemberEnterInterval	50

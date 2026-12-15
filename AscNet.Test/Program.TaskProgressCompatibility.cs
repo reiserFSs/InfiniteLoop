@@ -171,7 +171,10 @@ internal static partial class Program
             uint memory = (uint)TableReaderV2.Parse<AscNet.Table.V2.share.equip.EquipTable>()
                 .First(row => row.Site is >= 1 and <= 6 && row.Quality == 6).Id;
             EquipData awareness = new() { Id = 3, TemplateId = memory, Breakthrough = 1, Level = 99 };
-            roster.Equips = [weapon, new EquipData { Id = 2, TemplateId = otherWeapon, Breakthrough = 4, Level = 45 }, awareness];
+            // 7.0 relaxed task 8018 from specific weapon 2346001 to any weapon (Params[0]==0); keep otherWeapon below Lv.30 when unpinned.
+            bool task8018SpecificWeapon = TableReaderV2.Parse<AscNet.Table.V2.share.task.CurrentConditionTable>()
+                .FirstOrDefault(row => row.Id == 8018)?.Params.ElementAtOrDefault(1) > 0;
+            roster.Equips = [weapon, new EquipData { Id = 2, TemplateId = otherWeapon, Breakthrough = task8018SpecificWeapon ? 4 : 0, Level = task8018SpecificWeapon ? 45 : 29 }, awareness];
             List<LoginTask> equipmentBefore = BuildTaskData(harness.Session);
             Check(equipmentBefore, 8018, 0, 1);
             Check(equipmentBefore, 7865, 0, 1);
