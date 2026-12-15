@@ -1892,7 +1892,7 @@ namespace AscNet.GameServer.Handlers
             MentorState state = EnsureState(player);
             if (state.PlayerType == TypeTeacher)
             {
-                return (new MentorPlayerInfo(), BuildStudentsListLocked(player, session), state.Message);
+                return (BuildPlayerInfoLocked(player, studentRecord: null, session), BuildStudentsListLocked(player, session), state.Message);
             }
             if (state.PlayerType == TypeStudent)
             {
