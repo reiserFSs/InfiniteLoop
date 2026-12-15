@@ -476,9 +476,9 @@ namespace AscNet.Test
 
         private static void ValidateBigWorldXRpcTryReadHardening()
         {
-            // 6a. Malformed non-integer LevelId returns false without throwing.
+            // 6a. Malformed non-integer LevelId returns false without throwing (7.0 XRpcBase: [Name, Content, ControllerId, LevelId, TargetControllerId, ActorUUID]).
             byte[] badLevelPayload = MessagePackSerializer.Serialize<object?[]>(
-                ["TestRpc", new byte[] { 1, 2, 3 }, 0, 0, "not-an-int", 7]);
+                ["TestRpc", new byte[] { 1, 2, 3 }, 0, "not-an-int", 0, 7]);
             bool badLevelOk = BigWorldXRpc.TryRead(badLevelPayload, out string rpcName, out byte[] args, out int levelId, out int actorUuid);
             AssertEqual(false, badLevelOk, "non-integer LevelId returns false");
             AssertEqual(string.Empty, rpcName, "failed TryRead leaves rpcName empty");
@@ -488,7 +488,7 @@ namespace AscNet.Test
 
             // 6b. Malformed non-integer ActorUUID returns false without throwing.
             byte[] badActorPayload = MessagePackSerializer.Serialize<object?[]>(
-                ["TestRpc", new byte[] { 4, 5 }, 0, 0, 1001, "bad-actor"]);
+                ["TestRpc", new byte[] { 4, 5 }, 0, 1001, 0, "bad-actor"]);
             bool badActorOk = BigWorldXRpc.TryRead(badActorPayload, out rpcName, out args, out levelId, out actorUuid);
             AssertEqual(false, badActorOk, "non-integer ActorUUID returns false");
             AssertEqual(string.Empty, rpcName, "failed ActorUUID TryRead leaves rpcName empty");
@@ -497,7 +497,7 @@ namespace AscNet.Test
 
             // 6c. Well-formed payload succeeds with parsed fields.
             byte[] validPayload = MessagePackSerializer.Serialize<object?[]>(
-                ["TestRpc", new byte[] { 9, 8 }, 0, 0, 2002, 3003]);
+                ["TestRpc", new byte[] { 9, 8 }, 0, 2002, 0, 3003]);
             bool validOk = BigWorldXRpc.TryRead(validPayload, out rpcName, out args, out levelId, out actorUuid);
             AssertEqual(true, validOk, "well-formed BigWorldXRpc succeeds");
             AssertEqual("TestRpc", rpcName, "well-formed rpcName parsed");
