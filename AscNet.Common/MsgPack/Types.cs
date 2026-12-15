@@ -2614,7 +2614,7 @@ public sealed class NotifyBfrtProgressInfo
     public class NotifyItemDataList
     {
         public List<Item> ItemDataList { get; set; } = new();
-        public dynamic? ItemRecycleDict { get; set; } = new Dictionary<int, object>();
+        public Dictionary<int, List<ItemRecycleData>> ItemRecycleDict { get; set; } = new();
     }
 
 

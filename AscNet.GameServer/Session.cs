@@ -1626,6 +1626,18 @@ namespace AscNet.GameServer
 
         public void SendPush<T>(T push) where T : new()
         {
+            if (push is NotifyItemDataList itemNotify && inventory is not null && itemNotify.ItemDataList is { Count: > 0 })
+            {
+                Dictionary<int, List<ItemRecycleData>> batches = inventory.BuildItemRecycleDict(
+                    itemNotify.ItemDataList, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), includeEmptyForDepleted: true);
+                if (batches.Count > 0)
+                {
+                    itemNotify.ItemRecycleDict ??= new();
+                    foreach ((int itemId, List<ItemRecycleData> list) in batches)
+                        itemNotify.ItemRecycleDict.TryAdd(itemId, list);
+                }
+            }
+
             string name = typeof(T).Name;
             string? region = player?.ClientRegion;
             if (!string.IsNullOrEmpty(region))

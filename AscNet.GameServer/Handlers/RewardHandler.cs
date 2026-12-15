@@ -44,7 +44,8 @@ namespace AscNet.GameServer.Handlers
         string ClaimKey,
         IReadOnlyList<RewardGoodsTable> Goods,
         IReadOnlyDictionary<int, int>? Costs = null,
-        int? EventCause = null);
+        int? EventCause = null,
+        IReadOnlyDictionary<int, long>? CostRecycleTimes = null);
 
     internal sealed class RewardApplicationResult
     {
@@ -488,10 +489,18 @@ namespace AscNet.GameServer.Handlers
                         {
                             if (!inventoryClaimed)
                             {
-                                if (stagedInventory.SpendableCount(itemId) < count)
+                                long? recycleTime = grant.CostRecycleTimes is not null
+                                    && grant.CostRecycleTimes.TryGetValue(itemId, out long requestedRecycleTime)
+                                    && requestedRecycleTime > 0
+                                        ? requestedRecycleTime
+                                        : null;
+                                long available = recycleTime.HasValue && Inventory.IsBatchTimelinessItem(itemId)
+                                    ? stagedInventory.BatchCountForRecovery(itemId, recycleTime.Value)
+                                    : stagedInventory.SpendableCount(itemId);
+                                if (available < count)
                                     throw new InvalidOperationException($"Insufficient item {itemId} for reward claim {grant.ClaimKey}.");
                                 EnsureStagedItemCloned(stagedInventory, itemId, blackCardFamily: true, ref clonedItemIndices);
-                                foreach (Item changed in stagedInventory.Spend(itemId, count))
+                                foreach (Item changed in stagedInventory.Spend(itemId, count, recycleTime))
                                     if (grantResult.ItemData.ItemDataList.All(entry => entry.Id != changed.Id))
                                         grantResult.ItemData.ItemDataList.Add(changed);
                             }
@@ -979,6 +988,9 @@ namespace AscNet.GameServer.Handlers
                 SpentTotals = mayMutateItems
                     ? new Dictionary<string, long>(original.SpentTotals ?? new())
                     : (original.SpentTotals ?? new()),
+                ItemRecycleBatches = mayMutateItems
+                    ? original.CloneRecycleBatches()
+                    : (original.ItemRecycleBatches ?? new()),
                 ChatEmojiRewardPlans = mayMutateEmojiPlans
                     ? new Dictionary<string, List<ChatEmojiRewardOutcome>>(original.ChatEmojiRewardPlans ?? [])
                     : (original.ChatEmojiRewardPlans ?? []),
@@ -1101,6 +1113,7 @@ namespace AscNet.GameServer.Handlers
             target.AppliedRewardClaims = source.AppliedRewardClaims;
             target.RewardClaimTimes = source.RewardClaimTimes;
             target.SpentTotals = source.SpentTotals;
+            target.ItemRecycleBatches = source.ItemRecycleBatches;
             target.ChatEmojiRewardPlans = source.ChatEmojiRewardPlans;
         }
 

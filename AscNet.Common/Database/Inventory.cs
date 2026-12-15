@@ -210,11 +210,14 @@ namespace AscNet.Common.Database
         private static IReadOnlyDictionary<int, ItemTable> ItemsById =>
             TableReaderV2.GetOrBuildIndex<ItemTable, int>("Id", row => row.Id);
 
-        // Source Item timeliness: FromConfig(1) = StartTime+Duration, AfterGet(2) = CreateTime+Duration;
+        // Source Item timeliness: FromConfig(1) = StartTime+Duration, AfterGet(2) = CreateTime+Duration,
+        // Batch(3) = per-batch RecycleTime in ItemRecycleBatches.
         // StartTime is authored "yyyy/M/d H:mm" read as UTC like other table times.
-        // ponytail: Batch(3) has no server batch model, so it stays unrestricted; add per-batch expiry with that model.
         private long UsableCount(int id, DateTimeOffset now)
         {
+            if (IsBatchTimelinessItem(id))
+                return UsableBatchCount(id, now.ToUnixTimeSeconds());
+
             EnsureItemIndex();
             List<Item> list = Items;
             if (!_itemIndexHasDuplicates)
@@ -314,23 +317,30 @@ namespace AscNet.Common.Database
             }
         }
 
-        public Item Do(int itemId, int amount)
+        public Item Do(int itemId, int amount) =>
+            DoAt(itemId, amount, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        public Item DoAt(int itemId, int amount, long nowUnix)
         {
+            if (IsBatchTimelinessItem(itemId))
+                ReconcileBatchItem(itemId, nowUnix, pruneExpired: true);
             Item? existing = FindFirstItem(itemId);
             long before = existing?.Count ?? 0;
-            Item result = ApplyDelta(itemId, amount, existing);
+            Item result = ApplyDelta(itemId, amount, existing, nowUnix);
+            long appliedDelta = result.Count - before;
+            if (appliedDelta != 0 && IsBatchTimelinessItem(itemId))
+                ApplyBatchDelta(itemId, appliedDelta, nowUnix);
             if (amount < 0) RecordSpent(itemId, before - result.Count);
             return result;
         }
 
-        private Item ApplyDelta(int itemId, int amount, Item? item)
+        private Item ApplyDelta(int itemId, int amount, Item? item, long nowUnix)
         {
             if (!IsValidClientItemId(itemId))
                 throw new InvalidDataException($"Cannot mutate unknown client item id {itemId}.");
 
             ItemsById.TryGetValue(itemId, out ItemTable? itemTable);
             long maxCount = GetMaxCount(itemTable);
-            long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
             if (item is not null)
             {

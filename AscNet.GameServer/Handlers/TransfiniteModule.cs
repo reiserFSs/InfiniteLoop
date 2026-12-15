@@ -369,7 +369,7 @@ internal static class TransfiniteModule
         string claimKey = $"transfinite-rotate:{state.ActivityId}:{pending.RotationId}";
         if (rows.Count > 0 && WheelchairManualGuideManager.GetUniqueWeeklyEventCause(91).HasValue)
             s.inventory.RewardClaimTimes[claimKey] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        try { s.inventory.Save(); } catch { s.inventory.Items = snapshot.Items; s.inventory.TransfiniteReceipts = snapshot.TransfiniteReceipts; s.inventory.RewardClaimTimes = snapshot.RewardClaimTimes; s.SendResponse(new TransfiniteGetRotateSettleInfoResponse { Code = StageGroupCfgNotFound }, p.Id); return; }
+        try { s.inventory.Save(); } catch { s.inventory.Items = snapshot.Items; s.inventory.ItemRecycleBatches = snapshot.ItemRecycleBatches; s.inventory.TransfiniteReceipts = snapshot.TransfiniteReceipts; s.inventory.RewardClaimTimes = snapshot.RewardClaimTimes; s.SendResponse(new TransfiniteGetRotateSettleInfoResponse { Code = StageGroupCfgNotFound }, p.Id); return; }
         if (!CommitRotateReceipt(s, state, ToPlayerReceipt(receipt), rows)) { s.SendResponse(new TransfiniteGetRotateSettleInfoResponse { Code = StageGroupCfgNotFound }, p.Id); return; }
         if (changed.Count > 0) s.SendPush(new NotifyItemDataList { ItemDataList = changed });
         WheelchairManualGuideManager.SendUpdate(s);

@@ -931,12 +931,16 @@ namespace AscNet.GameServer.Handlers
             if (Common.Common.config.SkipCommonGuides)
                 GuideModule.SkipCommonGuides(session.player);
             GuideModule.ReconcileStageCompletedGuides(session.player, session.stage);
+            if (session.inventory.ReconcileBatchItems(now))
+                session.inventory.Save();
+            List<Item> loginItems = Inventory.FilterClientItems(session.inventory.Items);
             List<TimeLimitCtrlConfigList> timeLimitControls = BuildTimeLimitControlConfigList();
             NotifyLogin notifyLogin = new()
             {
                 PlayerData = session.player.PlayerData,
                 TimeLimitCtrlConfigList = timeLimitControls,
-                ItemList = Inventory.FilterClientItems(session.inventory.Items),
+                ItemList = loginItems,
+                ItemRecycleDict = session.inventory.BuildItemRecycleDict(loginItems, now),
                 CharacterList = session.character.Characters.Select(ToLoginCharacter).ToList(),
                 EquipList = session.character.Equips,
                 // The client computes construct power from these garrisons before any Border Pact request.

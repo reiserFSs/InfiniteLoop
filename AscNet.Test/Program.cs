@@ -1389,6 +1389,12 @@ namespace AscNet.Test
                     return;
                 }
 
+                if (args.Contains("--item-recycle-batch-compat-only"))
+                {
+                    ValidateItemRecycleBatchCompatibility();
+                    return;
+                }
+
 
                 if (args.Contains("--auto-use-gift-compat-only") || args.Contains("--overclock-material-box-compat-only"))
                 {
@@ -1727,6 +1733,7 @@ namespace AscNet.Test
                 Step("ValidateItemUseCompatibility", () => ValidateItemUseCompatibility());
                 Step("ValidateItemBuyAssetCompatibility", () => ValidateItemBuyAssetCompatibility());
                 Step("ValidateAutoUseGiftCompatibility", () => ValidateAutoUseGiftCompatibility());
+                Step("ValidateItemRecycleBatchCompatibility", () => ValidateItemRecycleBatchCompatibility());
                 Step("ValidateItemSellCompatibility", () => ValidateItemSellCompatibility());
                 Step("ValidateInventoryMaxCountCompatibility", () => ValidateInventoryMaxCountCompatibility());
                 Step("ValidateChatCompatibility", () => ValidateChatCompatibility());

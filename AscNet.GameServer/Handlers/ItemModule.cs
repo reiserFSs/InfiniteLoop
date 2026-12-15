@@ -25,7 +25,7 @@ namespace AscNet.GameServer.Handlers
     public class ItemUseRequest
     {
         public int Id;
-        public int RecycleTime;
+        public long RecycleTime;
         public int Count;
         public List<int>? SelectRewardIds { get; set; }
     }
@@ -42,7 +42,7 @@ namespace AscNet.GameServer.Handlers
     public class ItemUseMultipleEntry
     {
         public int Id;
-        public int RecycleTime;
+        public long RecycleTime;
         public int Count;
         public List<int>? SelectRewardIds { get; set; }
     }
@@ -180,6 +180,9 @@ namespace AscNet.GameServer.Handlers
                 List<Item> stacks = session.inventory.Items.Where(row => row.Id == request.Id).ToList();
                 if (item is null || stacks.Count != 1 || stacks[0].Count < request.Count
                     || stacks[0].Count > Inventory.GetMaxCount(item)
+                    || (Inventory.IsBatchTimelinessItem(request.Id)
+                        && !session.inventory.HasUnexpiredBatchStock(
+                            request.Id, request.RecycleTime, request.Count, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
                     || !TryBuildItemUseRewards(item, request.Count, request.SelectRewardIds, out List<RewardGoodsTable> goods))
                     return false;
                 if (!CanApplyItemUseGoods(session, request.Id, request.Count, goods))
@@ -226,7 +229,7 @@ namespace AscNet.GameServer.Handlers
                 return false;
 
             int id = uses[0].Id;
-            int recycleTime = uses[0].RecycleTime;
+            long recycleTime = uses[0].RecycleTime;
             if (id <= 0 || recycleTime < 0)
                 return false;
 
@@ -244,7 +247,11 @@ namespace AscNet.GameServer.Handlers
                 if (item is null || stacks.Count != 1 || stacks[0].Count <= 0
                     || stacks[0].Count > Inventory.GetMaxCount(item))
                     return false;
-                maxAllowedCount = stacks[0].Count;
+                maxAllowedCount = Inventory.IsBatchTimelinessItem(id)
+                    ? session.inventory.UsableBatchCount(id, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), recycleTime)
+                    : stacks[0].Count;
+                if (maxAllowedCount <= 0)
+                    return false;
             }
 
             long count = 0;
@@ -316,7 +323,10 @@ namespace AscNet.GameServer.Handlers
             }).ToList();
             RewardApplicationResult result = RewardHandler.ApplyRewardsOnceAndPersist(
                 [new RewardGrant(pending.ClaimKey, goods,
-                    new Dictionary<int, int> { [pending.ItemId] = pending.Count })], session);
+                    new Dictionary<int, int> { [pending.ItemId] = pending.Count },
+                    CostRecycleTimes: pending.RecycleTime > 0
+                        ? new Dictionary<int, long> { [pending.ItemId] = pending.RecycleTime }
+                        : null)], session);
             session.player.PendingItemUse = null;
             try { session.player.SaveChecked(); }
             catch
@@ -397,6 +407,8 @@ namespace AscNet.GameServer.Handlers
                     return FailItemSale(out failure, ItemSellFailure.InvalidRequest);
                 if (!itemTables.TryGetValue(itemId, out ItemTable? itemTable))
                     return FailItemSale(out failure, ItemSellFailure.UnknownItem);
+                if (Inventory.IsBatchTimelinessItem(itemId))
+                    return FailItemSale(out failure, ItemSellFailure.UnconfiguredSale);
                 if (itemTable.SellForId is not int obtainItemId
                     || itemTable.SellForCount is not int obtainItemCount
                     || obtainItemId <= 0

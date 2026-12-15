@@ -207,6 +207,11 @@ The server opens fixed gifts (subtype 1 or 5) and choice packs (subtype 3). A ch
 | 90001 | Serum Bundle (S) | 30 Serum |
 | 90002 | Serum Bundle (M) | 60 Serum |
 | 90003 | Serum Bundle (L) | 120 Serum |
+| 90030 | Serum Bundle β (M) | 60 Serum; 20d batch expiry (`TimelinessType = 3`, tracked in `ItemRecycleDict`, unsellable) |
+| 90031 | Serum Bundle β (M) | 60 Serum; 14d batch expiry (`TimelinessType = 3`, tracked in `ItemRecycleDict`, unsellable) |
+| 90032 | Serum Bundle β (S) | 30 Serum; 14d batch expiry (`TimelinessType = 3`, tracked in `ItemRecycleDict`, unsellable) |
+| 90033 | Serum Bundle β (L) | 120 Serum; 14d batch expiry (`TimelinessType = 3`, tracked in `ItemRecycleDict`, unsellable) |
+| 270002 | Serum Bundle (XS) | 10 Serum; 14d batch expiry (`TimelinessType = 3`, tracked in `ItemRecycleDict`, unsellable) |
 | 90011 | Cog Pack (S) | 10,000 Cogs |
 | 90012 | Cog Pack (M) | 20,000 Cogs |
 | 90013 | Cog Pack (L) | 50,000 Cogs |
