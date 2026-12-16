@@ -1709,7 +1709,7 @@ namespace AscNet.GameServer.Handlers
             session.SendPush(new NotifyDailyFubenLoginData() { RefreshTime = NextDailyRefreshTime(), Records = BuildDailyFubenRecords(session) });
             session.SendPush(notifyBirthdayPlot);
             FavorMemoryModule.SendLoginPushes(session);
-            SendEmptyStartupPush(session, "NotifyBountyChallengeMonsterDifficultyState");
+            BountyChallengeModule.SendStartupPushes(session);
             session.SendPush(BuildNotifyBriefStoryData(session.player));
             session.SendPush(CerberusGameModule.BuildNotify(session));
             if (MaintainerActionModule.BuildNotify(session) is { } maintainerAction)

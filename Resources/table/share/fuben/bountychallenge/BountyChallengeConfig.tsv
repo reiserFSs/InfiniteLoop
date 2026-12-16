@@ -1,0 +1,5 @@
+Key	Desc	Values[1]
+InitUnlockDifficulty	Commandant's initial unlocked difficulty	2
+EntranceDifficultyLabel	Entrance Difficulty Description	{0}
+UiTaskAnimDelayTime	Mission initial display animation uniform delay time (s)	0
+UiTaskAnimIntervalTime	Mission sequential animation play interval (s)	0.1

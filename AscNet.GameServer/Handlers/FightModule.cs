@@ -780,7 +780,8 @@ namespace AscNet.GameServer.Handlers
             else if (BossInshotModule.IsStage(req.PreFightData.StageId)
                 || TransfiniteTowerModule.IsBattleStage(req.PreFightData.StageId)
                 || CerberusGameModule.IsStage(req.PreFightData.StageId)
-                || ReformModule.IsBalanceStage(req.PreFightData.StageId))
+                || ReformModule.IsBalanceStage(req.PreFightData.StageId)
+                || BountyChallengeModule.IsStage(req.PreFightData.StageId))
             {
                 robotIds = requestedRobotIds;
             }
@@ -868,7 +869,8 @@ namespace AscNet.GameServer.Handlers
                     || deployedCharacterCount + robotIds.Count == 3
                     || TransfiniteTowerModule.IsBattleStage(req.PreFightData.StageId)
                     || CerberusGameModule.IsStage(req.PreFightData.StageId)
-                    || ReformModule.IsBalanceStage(req.PreFightData.StageId)))
+                    || ReformModule.IsBalanceStage(req.PreFightData.StageId)
+                    || BountyChallengeModule.IsStage(req.PreFightData.StageId)))
             {
                 int npcKey = 0;
                 foreach (var robotId in robotIds)
@@ -888,6 +890,13 @@ namespace AscNet.GameServer.Handlers
                         npcKey = positionalRobots.IndexOf(robotId);
                         if (playerNpcData.ContainsKey(npcKey))
                             throw new InvalidOperationException("Cerberus deployment overlaps an owned character.");
+                    }
+                    else if (BountyChallengeModule.IsStage(req.PreFightData.StageId)
+                        && req.PreFightData.RobotIds is { Count: > 0 } bountyRobots)
+                    {
+                        int slot = bountyRobots.IndexOf(robotId);
+                        if (slot >= 0 && !playerNpcData.ContainsKey(slot))
+                            npcKey = slot;
                     }
                     while (playerNpcData.ContainsKey(npcKey))
                         npcKey++;
@@ -925,6 +934,7 @@ namespace AscNet.GameServer.Handlers
             // xfuben/XFubenAgency.lua:1062 nils PreFightData.GeneralSkill for Stage.IsBanGeneralSkill stages.
             if (req.PreFightData.GeneralSkill > 0
                 && Convert.ToInt32(stageTable?.IsBanGeneralSkill) == 0
+                && !BountyChallengeModule.IsGeneralSkillClosed(session, req.PreFightData.StageId)
                 && IsValidGeneralSkill(req.PreFightData.GeneralSkill, deployedCharacters))
             {
                 rsp.FightData.EventIds.AddRange(GeneralSkillFightEventIds(req.PreFightData.GeneralSkill, deployedCharacters));
@@ -953,6 +963,14 @@ namespace AscNet.GameServer.Handlers
                 && !BossModule.ApplyPreFight(session, req.PreFightData, rsp))
             {
                 rsp.Code = 1;
+                session.SendResponse(rsp, packet.Id);
+                return;
+            }
+
+            if (BountyChallengeModule.TryPreparePreFight(session, req.PreFightData, rsp, out int bountyChallengeCode)
+                && bountyChallengeCode != 0)
+            {
+                rsp.Code = bountyChallengeCode;
                 session.SendResponse(rsp, packet.Id);
                 return;
             }
@@ -3202,6 +3220,7 @@ namespace AscNet.GameServer.Handlers
             bool updatedTrial = req.Result.IsWin && req.Result.StageId <= int.MaxValue
                 && TrialModule.RecordStageClear(session.player, (int)req.Result.StageId);
             BfrtModule.Settle(session, req.Result.StageId, req.Result.IsWin);
+            BountyChallengeModule.OnFightSettled(session, req.Result);
             if (isSuccessfulSettle)
             {
                 TRPGModule.OnStageCleared(session, req.Result.StageId);

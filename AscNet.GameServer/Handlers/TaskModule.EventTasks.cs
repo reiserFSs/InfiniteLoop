@@ -16,7 +16,7 @@ internal static partial class TaskModule
     private static readonly Lazy<IReadOnlyDictionary<int, EventTask>> EventTasks = new(() =>
     {
         Dictionary<int, ConditionTable> conditions = TableReaderV2.Parse<ConditionTable>()
-            .Where(row => row.Type is 15201 or 15223 or 123002 or 139000).ToDictionary(row => row.Id);
+            .Where(row => row.Type is 15201 or 15223 or 123002 or 139000 or 124001 or 124002).ToDictionary(row => row.Id);
         return TableReaderV2.Parse<TaskTimeLimitTable>().Where(limit => limit.TimeId is > 0)
             .SelectMany(limit => limit.TaskId.Select(id => (id, TimeId: limit.TimeId!.Value)))
             .GroupBy(entry => entry.id)
@@ -63,6 +63,8 @@ internal static partial class TaskModule
     private static int EventTaskValue(Session session, ConditionTable condition) => condition switch
     {
         { Type: 123002, Params.Count: >= 3 } => PacMan2Module.PassedStageCount(session.player, condition.Params[2], condition.Params[1]),
+        { Type: 124001, Params.Count: >= 4 } => BountyChallengeModule.HasPassedStageAtDifficulty(session.player, condition.Params[2], condition.Params[3]) ? 1
+            : session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id),
         { Type: 139000, Params.Count: >= 1 } => session.player.DyeMerge?.CompletedStageIds?.Contains(condition.Params[0]) == true ? 1
             : session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id),
         _ => session.player.MissionProgress.ConditionCounters.GetValueOrDefault(condition.Id)
