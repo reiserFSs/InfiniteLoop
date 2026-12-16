@@ -10,22 +10,22 @@ namespace AscNet.Test;
 internal static partial class Program
 {
     /// <summary>
-    /// Player report "signature memory from Leia is missing": suit 1666 (Mousme) and the 4.8 suit 1665 (Pesanteur) had
-    /// no good in the 6★ Memory Shop (406), the only place the client's Set screen (ScreenGroup 2) offers them, so no
-    /// owned-or-purchasable path existed. Every piece must be buyable for the shared 150 6★ Memory Shard price.
+    /// Suits 1665 (4.8 Pesanteur), 1666 (4.9 Mousme), and 1667 (7.0 Chaos) must be sold in the 6★ Memory Shop (406),
+    /// which backs both the Memory Shop and the Set / One-Click Exchange screen (ScreenGroup 2), at the shared 150 6★
+    /// Memory Shard price.
     /// </summary>
     private static void ValidateVersion49MemoryShop()
     {
-        int[] suitIds = [1665, 1666];
+        int[] suitIds = [1665, 1666, 1667];
         JObject shops = JObject.Parse(File.ReadAllText(ResourcePath("Configs", "client_shops.json")));
         JObject[] goods = ((JArray)shops["406"]!["GoodsList"]!).OfType<JObject>().ToArray();
         EquipTable[] pieces = TableReaderV2.Parse<EquipTable>()
             .Where(row => suitIds.Contains(row.SuitId) && row.Site is >= 1 and <= 6).ToArray();
-        AssertEqual(12, pieces.Length, "two 6★ memory suits of six pieces");
+        AssertEqual(18, pieces.Length, "three 6★ memory suits of six pieces");
 
         const long playerId = 99_849;
         Character character = CreateDrawCompatibilityCharacter(playerId);
-        Inventory inventory = CreateDrawCompatibilityInventory(playerId, [new Item { Id = 29, Count = 150 * 12 }]);
+        Inventory inventory = CreateDrawCompatibilityInventory(playerId, [new Item { Id = 29, Count = 150 * 18 }]);
         using MongoCollectionOverride noOpStages = MongoCollectionOverride.InstallNoOpStageCollection();
         using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(
             out _, out _, out _);

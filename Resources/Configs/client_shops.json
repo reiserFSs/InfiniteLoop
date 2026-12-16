@@ -24954,6 +24954,222 @@
         "BuyPriority": 0,
         "ActivityConsumeCount": 0,
         "ActivityDiscount": 0
+      },
+      {
+        "Id": 4060391,
+        "Priority": 9956,
+        "RewardGoods": {
+          "RewardType": 3,
+          "TemplateId": 3016067,
+          "Count": 1,
+          "Level": 1,
+          "Quality": 0,
+          "Grade": 0,
+          "Breakthrough": 0,
+          "ConvertFrom": 0,
+          "IsGift": false,
+          "RewardMulti": 0,
+          "Id": 0
+        },
+        "ConsumeList": [
+          {
+            "Id": 29,
+            "Count": 150
+          }
+        ],
+        "TotalBuyTimes": 0,
+        "BuyTimesLimit": 0,
+        "OnSales": {},
+        "OnSaleTime": 0,
+        "SelloutTime": 0,
+        "RefreshTime": 0,
+        "Tags": 0,
+        "ConditionIds": [],
+        "GiftRewardId": 0,
+        "AutoResetClockId": 0,
+        "BuyPriority": 0,
+        "ActivityConsumeCount": 0,
+        "ActivityDiscount": 0
+      },
+      {
+        "Id": 4060392,
+        "Priority": 8956,
+        "RewardGoods": {
+          "RewardType": 3,
+          "TemplateId": 3026067,
+          "Count": 1,
+          "Level": 1,
+          "Quality": 0,
+          "Grade": 0,
+          "Breakthrough": 0,
+          "ConvertFrom": 0,
+          "IsGift": false,
+          "RewardMulti": 0,
+          "Id": 0
+        },
+        "ConsumeList": [
+          {
+            "Id": 29,
+            "Count": 150
+          }
+        ],
+        "TotalBuyTimes": 0,
+        "BuyTimesLimit": 0,
+        "OnSales": {},
+        "OnSaleTime": 0,
+        "SelloutTime": 0,
+        "RefreshTime": 0,
+        "Tags": 0,
+        "ConditionIds": [],
+        "GiftRewardId": 0,
+        "AutoResetClockId": 0,
+        "BuyPriority": 0,
+        "ActivityConsumeCount": 0,
+        "ActivityDiscount": 0
+      },
+      {
+        "Id": 4060393,
+        "Priority": 7956,
+        "RewardGoods": {
+          "RewardType": 3,
+          "TemplateId": 3036067,
+          "Count": 1,
+          "Level": 1,
+          "Quality": 0,
+          "Grade": 0,
+          "Breakthrough": 0,
+          "ConvertFrom": 0,
+          "IsGift": false,
+          "RewardMulti": 0,
+          "Id": 0
+        },
+        "ConsumeList": [
+          {
+            "Id": 29,
+            "Count": 150
+          }
+        ],
+        "TotalBuyTimes": 0,
+        "BuyTimesLimit": 0,
+        "OnSales": {},
+        "OnSaleTime": 0,
+        "SelloutTime": 0,
+        "RefreshTime": 0,
+        "Tags": 0,
+        "ConditionIds": [],
+        "GiftRewardId": 0,
+        "AutoResetClockId": 0,
+        "BuyPriority": 0,
+        "ActivityConsumeCount": 0,
+        "ActivityDiscount": 0
+      },
+      {
+        "Id": 4060394,
+        "Priority": 6956,
+        "RewardGoods": {
+          "RewardType": 3,
+          "TemplateId": 3046067,
+          "Count": 1,
+          "Level": 1,
+          "Quality": 0,
+          "Grade": 0,
+          "Breakthrough": 0,
+          "ConvertFrom": 0,
+          "IsGift": false,
+          "RewardMulti": 0,
+          "Id": 0
+        },
+        "ConsumeList": [
+          {
+            "Id": 29,
+            "Count": 150
+          }
+        ],
+        "TotalBuyTimes": 0,
+        "BuyTimesLimit": 0,
+        "OnSales": {},
+        "OnSaleTime": 0,
+        "SelloutTime": 0,
+        "RefreshTime": 0,
+        "Tags": 0,
+        "ConditionIds": [],
+        "GiftRewardId": 0,
+        "AutoResetClockId": 0,
+        "BuyPriority": 0,
+        "ActivityConsumeCount": 0,
+        "ActivityDiscount": 0
+      },
+      {
+        "Id": 4060395,
+        "Priority": 5956,
+        "RewardGoods": {
+          "RewardType": 3,
+          "TemplateId": 3056067,
+          "Count": 1,
+          "Level": 1,
+          "Quality": 0,
+          "Grade": 0,
+          "Breakthrough": 0,
+          "ConvertFrom": 0,
+          "IsGift": false,
+          "RewardMulti": 0,
+          "Id": 0
+        },
+        "ConsumeList": [
+          {
+            "Id": 29,
+            "Count": 150
+          }
+        ],
+        "TotalBuyTimes": 0,
+        "BuyTimesLimit": 0,
+        "OnSales": {},
+        "OnSaleTime": 0,
+        "SelloutTime": 0,
+        "RefreshTime": 0,
+        "Tags": 0,
+        "ConditionIds": [],
+        "GiftRewardId": 0,
+        "AutoResetClockId": 0,
+        "BuyPriority": 0,
+        "ActivityConsumeCount": 0,
+        "ActivityDiscount": 0
+      },
+      {
+        "Id": 4060396,
+        "Priority": 4956,
+        "RewardGoods": {
+          "RewardType": 3,
+          "TemplateId": 3066067,
+          "Count": 1,
+          "Level": 1,
+          "Quality": 0,
+          "Grade": 0,
+          "Breakthrough": 0,
+          "ConvertFrom": 0,
+          "IsGift": false,
+          "RewardMulti": 0,
+          "Id": 0
+        },
+        "ConsumeList": [
+          {
+            "Id": 29,
+            "Count": 150
+          }
+        ],
+        "TotalBuyTimes": 0,
+        "BuyTimesLimit": 0,
+        "OnSales": {},
+        "OnSaleTime": 0,
+        "SelloutTime": 0,
+        "RefreshTime": 0,
+        "Tags": 0,
+        "ConditionIds": [],
+        "GiftRewardId": 0,
+        "AutoResetClockId": 0,
+        "BuyPriority": 0,
+        "ActivityConsumeCount": 0,
+        "ActivityDiscount": 0
       }
     ],
     "ScreenGroupList": [
