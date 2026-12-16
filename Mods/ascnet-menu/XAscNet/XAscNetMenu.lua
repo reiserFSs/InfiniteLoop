@@ -456,7 +456,7 @@ local function addInput(parent, field, values, matches)
         local query = value:match("^%s*(.-)%s*$")
         local kind = field.lookup or values[field.lookupBy]
         if not searchable or not kind then return end
-        local found = Lookup.Search(kind, query, tr)
+        local found = Lookup.Search(kind, query, tr, values)
         for _, entry in ipairs(found) do
             matchRow(matches, string.format("%s  <color=#555555>#%d  %s</color>", entry.name, entry.id, entry.hint), function()
                 picking = true

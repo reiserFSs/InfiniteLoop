@@ -1628,7 +1628,11 @@ namespace AscNet.GameServer.Handlers
             session.SendPush(WheelchairManualModule.BuildPayload(session, DateTimeOffset.UtcNow));
             SendNotifyLogin(session, notifyLogin);
             if (headTimeout is not null)
+            {
                 session.SendPush(headTimeout);
+                if (PlayerModule.BuildRestoredGroupHeadInfos(session, headTimeout, DateTimeOffset.UtcNow) is { } restoredGroupHeads)
+                    session.SendPush(restoredGroupHeads);
+            }
             session.SendPush(notifyPayInfo);
             session.SendPush(notifyMails);
             session.SendPush(new NotifyEquipChipGroupList

@@ -18,8 +18,6 @@ namespace AscNet.Test
         // Id-taking arguments (field label ends in Id/Record/Template/Target) that have no name search, by label key. Everything else needs a lookup kind.
         private static readonly Dictionary<string, string> GmPanelPlainIdFields = new()
         {
-            ["f.skillId"] = "skill ids are bare numbers the client has no name list for",
-            ["f.poolId"] = "resonance attribute pool entry ids have no player-facing name",
             ["f.areaId"] = "war zone area ids are numbers shown on the zone map, not an item table",
         };
 

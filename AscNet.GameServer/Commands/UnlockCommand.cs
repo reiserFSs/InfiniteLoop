@@ -68,7 +68,7 @@ namespace AscNet.GameServer.Commands
         }
 
         // What a kind resolves to: rewards to apply, plus what was left alone.
-        private sealed record Plan(List<Reward> Rewards, int Total, int Already, int Unsupported, int Timed);
+        private sealed record Plan(List<Reward> Rewards, int Total, int Already, int Unsupported, int Timed, int Refreshed = 0);
 
         private static List<T> Pick<T>(IEnumerable<T> rows, Func<T, int> idOf, bool all, int id, string what)
         {
@@ -226,6 +226,9 @@ namespace AscNet.GameServer.Commands
         {
             List<HeadPortraitTable> rows = Pick(TableReaderV2.Parse<HeadPortraitTable>(), row => row.Id, all, id, "portrait");
             List<Reward> rewards = [];
+            List<HeadPortraitList> refreshed = [];
+            List<HeadPortraitList> syncedGroup = [];
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             int already = 0, unsupported = 0, timed = 0;
             foreach (HeadPortraitTable row in rows)
             {
@@ -237,8 +240,20 @@ namespace AscNet.GameServer.Commands
                     unsupported++;
                     continue;
                 }
-                if (session.player.HeadPortraits.Any(head => head.Id == row.Id))
+                if (session.player.HeadPortraits.FirstOrDefault(head => head.Id == row.Id) is { } existing)
                 {
+                    if (!PlayerModule.IsHeadEntryValid(row, existing, now))
+                    {
+                        existing.BeginTime = now;
+                        if (existing.LeftCount < 1)
+                            existing.LeftCount = 1;
+                        refreshed.Add(existing);
+                        if (Convert.ToInt32(row.LimitType) != 0)
+                            timed++;
+                        continue;
+                    }
+                    if (!all && (row.GroupId ?? 0) > 0)
+                        syncedGroup.Add(existing);
                     already++;
                     continue;
                 }
@@ -246,7 +261,17 @@ namespace AscNet.GameServer.Commands
                 if (Convert.ToInt32(row.LimitType) != 0)
                     timed++;
             }
-            return new Plan(rewards, rows.Count, already, unsupported, timed);
+            if (refreshed.Count > 0)
+            {
+                session.player.SaveChecked();
+                session.SendPush(new NotifyHeadPortraitInfos { Heads = refreshed });
+            }
+            else if (syncedGroup.Count > 0)
+            {
+                // Re-sync grouped portrait/frame so the client activates this specific group member.
+                session.SendPush(new NotifyHeadPortraitInfos { Heads = syncedGroup });
+            }
+            return new Plan(rewards, rows.Count, already, unsupported, timed, refreshed.Count);
         }
 
         // Applies each reward through the normal grant path, persists and sends the usual pushes.
@@ -275,7 +300,7 @@ namespace AscNet.GameServer.Commands
                     session.inventory.SaveChecked();
                 pushes.SendPushes(session);
             }
-            throw Fail(Report(noun, granted, plan.Total, plan.Already, plan.Unsupported + rejected, plan.Timed));
+            throw Fail(Report(noun, granted + plan.Refreshed, plan.Total, plan.Already, plan.Unsupported + rejected, plan.Timed));
         }
 
         private void Furniture(int furnitureId)

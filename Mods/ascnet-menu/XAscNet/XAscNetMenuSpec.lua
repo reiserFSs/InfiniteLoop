@@ -304,6 +304,7 @@ return require("XCommon/Json").decode([==[
          "arg": "First",
          "kind": "number",
          "label": "f.skillId",
+         "lookup": "character-skill",
          "sample": "1",
          "regex": "^[0-9]+$"
         },
@@ -582,6 +583,7 @@ return require("XCommon/Json").decode([==[
          "arg": "ResonanceId",
          "kind": "number",
          "label": "f.poolId",
+         "lookup": "resonance-attrib",
          "sample": "1",
          "regex": "^[0-9]+$"
         },
@@ -632,6 +634,7 @@ return require("XCommon/Json").decode([==[
          "arg": "ResonanceId",
          "kind": "number",
          "label": "f.skillId",
+         "lookup": "resonance-skill",
          "sample": "1",
          "regex": "^[0-9]+$"
         },
@@ -682,6 +685,7 @@ return require("XCommon/Json").decode([==[
          "arg": "ResonanceId",
          "kind": "number",
          "label": "f.skillId",
+         "lookup": "weapon-skill",
          "sample": "1",
          "regex": "^[0-9]+$"
         },
@@ -898,6 +902,7 @@ return require("XCommon/Json").decode([==[
          "arg": "First",
          "kind": "number",
          "label": "f.skillId",
+         "lookup": "cub-skill",
          "sample": "1",
          "regex": "^[0-9]+$"
         },
@@ -1686,6 +1691,8 @@ return require("XCommon/Json").decode([==[
   "l.chatboard": {"en": "Chat board", "zh-TW": "聊天框", "ko": "채팅 보드", "ja": "チャットボード", "zh-CN": "聊天框"},
   "l.portrait": {"en": "Portrait", "zh-TW": "頭像", "ko": "초상화", "ja": "ポートレート", "zh-CN": "头像"},
   "l.furniture": {"en": "Furniture", "zh-TW": "家具", "ko": "가구", "ja": "家具", "zh-CN": "家具"},
+  "l.skill": {"en": "Skill", "zh-TW": "技能", "ko": "스킬", "ja": "スキル", "zh-CN": "技能"},
+  "l.attrib": {"en": "Attribute", "zh-TW": "屬性", "ko": "속성", "ja": "属性", "zh-CN": "属性"},
   "g.cosmetics": {"en": "Cosmetics", "zh-TW": "外觀", "ko": "꾸미기", "ja": "コスメティック", "zh-CN": "外观"},
   "c.unlock": {"en": "Cosmetics", "zh-TW": "外觀", "ko": "꾸미기", "ja": "コスメティック", "zh-CN": "外观"},
   "c.unlock.help": {"en": "Unlock medals, nameplates, emoji, titles, chat boards and portraits, or add dorm furniture.", "zh-TW": "解鎖勳章、銘牌、表情、稱號、聊天框與頭像,或新增宿舍家具。", "ko": "훈장, 명패, 이모티콘, 칭호, 채팅 보드, 초상화를 해금하거나 기숙사 가구를 추가합니다.", "ja": "メダル、ネームプレート、スタンプ、称号、チャットボード、ポートレートを解放、または寮の家具を追加します。", "zh-CN": "解锁勋章、铭牌、表情、称号、聊天框与头像,或添加宿舍家具。"},

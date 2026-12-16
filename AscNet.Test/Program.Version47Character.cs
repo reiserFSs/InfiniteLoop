@@ -729,6 +729,42 @@ internal partial class Program
             AssertEqual(9090020L, timeout.CurrHeadFrameId, "ReconcileHeadTimeouts repaired CurrHeadFrameId");
             AssertEqual(9090020L, player.PlayerData.CurrHeadFrameId, "ReconcileHeadTimeouts repaired persisted CurrHeadFrameId");
             AssertEqual(1, expiredSaves.ReplaceOneCalls, "ReconcileHeadTimeouts expired persists player once");
+
+            // Ungrouped timeout (9100001 has GroupId 0) requires no group restore push.
+            NotifyHeadPortraitInfos? noGroupRestore = PlayerModule.BuildRestoredGroupHeadInfos(
+                harness.Session, timeout, DateTimeOffset.FromUnixTimeSeconds(now));
+            AssertEqual(true, noGroupRestore is null, "BuildRestoredGroupHeadInfos skips ungrouped timeouts");
+        }
+
+        // Grouped Autopoiesis Maze frames (GroupId 1000): expired higher-tier timed frames must restore
+        // the highest-priority still-valid member (9090008 Ephemeris permanent, or 9090009 if still live).
+        {
+            const long groupPlayerId = 48_105;
+            Player player = CreateDrawCompatibilityPlayer(groupPlayerId);
+            player.HeadPortraits.AddRange(
+            [
+                new HeadPortraitList { Id = 9090008, LeftCount = 1, BeginTime = now - 700_000 }, // permanent
+                new HeadPortraitList { Id = 9090009, LeftCount = 1, BeginTime = now - 700_000 }, // expired (604800s)
+                new HeadPortraitList { Id = 9090013, LeftCount = 1, BeginTime = now - 700_000 }  // expired (604800s)
+            ]);
+            using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(
+                out _, out _, out _);
+            using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(groupPlayerId), player,
+                CreateDrawCompatibilityInventory(groupPlayerId, []), "v47-head-reconcile-group-restore");
+            NotifyHeadTimeout? timeout = PlayerModule.ReconcileHeadTimeouts(harness.Session, DateTimeOffset.FromUnixTimeSeconds(now));
+            AssertEqual(true, timeout is not null, "Grouped timeout produces NotifyHeadTimeout");
+            NotifyHeadPortraitInfos? restored = PlayerModule.BuildRestoredGroupHeadInfos(
+                harness.Session, timeout!, DateTimeOffset.FromUnixTimeSeconds(now));
+            AssertEqual(true, restored is not null && restored.Heads.Count == 1 && restored.Heads[0].Id == 9090008,
+                "Grouped timeout restores permanent Ephemeris 9090008");
+
+            // Distinct state: when 9090009 is still valid while 9090013 expired, higher-priority 9090009 wins.
+            player.HeadPortraits.Single(head => head.Id == 9090009).BeginTime = now - 100;
+            NotifyHeadTimeout? partialTimeout = PlayerModule.ReconcileHeadTimeouts(harness.Session, DateTimeOffset.FromUnixTimeSeconds(now));
+            NotifyHeadPortraitInfos? partialRestored = PlayerModule.BuildRestoredGroupHeadInfos(
+                harness.Session, partialTimeout!, DateTimeOffset.FromUnixTimeSeconds(now));
+            AssertEqual(true, partialRestored is not null && partialRestored.Heads.Count == 1 && partialRestored.Heads[0].Id == 9090009,
+                "Grouped timeout restores highest-priority still-valid member 9090009");
         }
     }
 

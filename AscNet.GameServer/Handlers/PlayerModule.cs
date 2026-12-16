@@ -480,6 +480,47 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
+        /// <summary>
+        /// The client's XHeadPortraitManager removes earlier same-GroupId entries as NotifyLogin loads
+        /// them, then resets the group on NotifyHeadTimeout. Re-push the highest-priority still-valid
+        /// owned member of each affected group so it remains unlocked on the client.
+        /// </summary>
+        public static NotifyHeadPortraitInfos? BuildRestoredGroupHeadInfos(Session session, NotifyHeadTimeout headTimeout, DateTimeOffset now)
+        {
+            if (headTimeout.TimeoutIds.Count == 0)
+                return null;
+
+            long nowUnixSeconds = now.ToUnixTimeSeconds();
+            Dictionary<int, HeadPortraitTable> rowsById = TableReaderV2.Parse<HeadPortraitTable>()
+                .GroupBy(row => row.Id)
+                .ToDictionary(group => group.Key, group => group.First());
+
+            HashSet<(int Type, int GroupId)> affectedGroups = [];
+            foreach (long id in headTimeout.TimeoutIds)
+            {
+                if (rowsById.TryGetValue((int)id, out HeadPortraitTable? row) && (row.GroupId ?? 0) > 0)
+                    affectedGroups.Add((row.Type, row.GroupId!.Value));
+            }
+            if (affectedGroups.Count == 0)
+                return null;
+
+            List<HeadPortraitList> restored = [];
+            foreach ((int type, int groupId) in affectedGroups)
+            {
+                HeadPortraitList? winner = session.player.HeadPortraits
+                    .Where(owned => rowsById.TryGetValue((int)owned.Id, out HeadPortraitTable? row)
+                        && row.Type == type
+                        && row.GroupId == groupId
+                        && IsHeadEntryValid(row, owned, nowUnixSeconds))
+                    .OrderByDescending(owned => rowsById[(int)owned.Id].Priority)
+                    .FirstOrDefault();
+                if (winner is not null)
+                    restored.Add(winner);
+            }
+
+            return restored.Count > 0 ? new NotifyHeadPortraitInfos { Heads = restored } : null;
+        }
+
         private static long RepairEquippedHeadId(Session session, List<HeadPortraitTable> rows, int type, long currentId, long nowUnixSeconds, ref bool changed)
         {
             if (currentId > 0
