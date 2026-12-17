@@ -135,7 +135,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private const int TeamCount = 3;        // team/XBWTeamId.lua Common 1..3
         private const int FullTeamEntityCount = 3; // XBigWorldCharacterAgency:7
-        private const int HeadTypeDefault = 0, HeadTypeLiberation = 1, HeadTypeFashion = 2; // XFashionConfigs.HeadPortraitType
+        private const int HeadTypeDefault = 0, HeadTypeLiberation = 1, HeadTypeFashion = 2, HeadTypeEvolutionDynamic = 3; // XFashionConfigs.HeadPortraitType
         private const int LiberationHigher = 4; // XEnumConst.CHARACTER.GrowUpLevel.Higher (as CharacterModule)
 
         private static readonly Lazy<Dictionary<int, BigWorldCharacterTable>> Characters = new(() =>
@@ -435,11 +435,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
             EnsureAndNotify(session);
             BigWorldCharacterHeadInfo? head = req.CharacterHeadInfo;
             int code = !Characters.Value.ContainsKey(req.TemplateId) ? DlcCharacterGetCharacterByIdNotFound
-                : head is null || head.HeadFashionType is < HeadTypeDefault or > HeadTypeFashion ? DlcConditionNotFinish
+                : head is null || head.HeadFashionType is < HeadTypeDefault or > HeadTypeEvolutionDynamic ? DlcConditionNotFinish
                 : ResolveFashionCharacter(head.HeadFashionId) != req.TemplateId ? FashionCharacterDoNotMatch
                 : !FashionUnlocked(session, req.TemplateId, head.HeadFashionId) ? FashionIsUnOwned
                 : head.HeadFashionType == HeadTypeLiberation
                     && Character.GetLiberateLevel((uint)req.TemplateId, session.player.GatherRewards) < LiberationHigher ? CharacterLiberateLvNotEnough
+                : head.HeadFashionType == HeadTypeEvolutionDynamic
+                    && !EvolutionHeadPortraitModule.HasEvolutionDynamicHead(session.character, req.TemplateId) ? DlcConditionNotFinish
                 : 0;
             if (code == 0)
             {

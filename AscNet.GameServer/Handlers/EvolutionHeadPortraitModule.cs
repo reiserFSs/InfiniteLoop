@@ -41,6 +41,9 @@ internal static class EvolutionHeadPortraitModule
     private static bool IsCharacterQualified(Character character, int characterId) =>
         character.Characters.Any(owned => owned.Id == (uint)characterId && owned.Quality >= MaxCharacterQuality);
 
+    internal static bool HasEvolutionDynamicHead(Character character, int characterId) =>
+        LinksByCharacterId.Value.ContainsKey(characterId) && IsCharacterQualified(character, characterId);
+
     internal static bool ReconcileOwnedCharacters(Session session, List<HeadPortraitList>? grantedHeads = null)
     {
         session.player.EvolutionHeadPortraitReceivedCharacterIds ??= [];

@@ -1321,13 +1321,14 @@ namespace AscNet.GameServer.Handlers
 
         /// <summary>
         /// HeadFashionType: 0 Default (character default fashion), 1 Liberation (default fashion + Higher
-        /// liberation), 2 Fashion (an unlocked owned fashion of the same character). Mirrors
+        /// liberation), 2 Fashion (an unlocked owned fashion of the same character), 3 EvolutionDynamic
+        /// (default fashion + SSS+ character with an evolved portrait link). Mirrors
         /// XFashionManager.IsFashionHeadUnLock. The alternate-color target is presentation-only and is
         /// not an owned FashionList row, so it can never satisfy the Fashion head type.
         /// </summary>
         private static bool IsValidCharacterHeadSelection(Session session, CharacterData character, CharacterTable characterRow, CharacterData.CharacterHead head)
         {
-            if (head.HeadFashionType is < 0 or > 2 || head.HeadFashionId <= 0)
+            if (head.HeadFashionType is < 0 or > 3 || head.HeadFashionId <= 0)
                 return false;
 
             if (head.HeadFashionType == 0)
@@ -1335,6 +1336,9 @@ namespace AscNet.GameServer.Handlers
             if (head.HeadFashionType == 1)
                 return head.HeadFashionId == characterRow.DefaultNpcFashtionId
                     && Character.GetLiberateLevel(character.Id, session.player.GatherRewards) >= 4;
+            if (head.HeadFashionType == 3)
+                return head.HeadFashionId == characterRow.DefaultNpcFashtionId
+                    && EvolutionHeadPortraitModule.HasEvolutionDynamicHead(session.character, (int)character.Id);
 
             FashionTable? fashionRow = TableReaderV2.Parse<FashionTable>()
                 .Find(candidate => candidate.Id == head.HeadFashionId);

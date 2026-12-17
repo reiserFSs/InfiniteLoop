@@ -907,6 +907,37 @@ internal partial class Program
         // Relogin reflects the persisted head selection (type 2 fashion).
         AssertLoginHead(harness, selectableFashionId, 2);
         AssertEqual(3, characterSaves.ReplaceOneCalls, "CharacterSetHeadInfo successful selections save once each");
+
+        // Type 3 (EvolutionDynamic): rejected when character has no evolution link or quality < 6; accepted at SSS+.
+        AssertHeadSelectionRejected(harness, packetId++, defaultFashionId, 3, "evolution dynamic without link");
+        CharacterTable chaosRow = TableReaderV2.Parse<CharacterTable>().Single(row => row.Id == 1441003);
+        uint chaosDefaultFashionId = (uint)chaosRow.DefaultNpcFashtionId;
+        CharacterData chaos = new() { Id = 1441003, Level = 80, Quality = 5, FashionId = chaosDefaultFashionId };
+        character.Characters.Add(chaos);
+        InvokeRegisteredRequestHandler(nameof(CharacterSetHeadInfoRequest), harness.Session, packetId,
+            new CharacterSetHeadInfoRequest
+            {
+                TemplateId = 1441003,
+                CharacterHeadInfo = new CharacterData.CharacterHead { HeadFashionId = chaosDefaultFashionId, HeadFashionType = 3 }
+            });
+        AssertEqual(20012001, ReadResponsePayload<CharacterSetHeadInfoResponse>(harness, packetId++,
+            nameof(CharacterSetHeadInfoResponse), "evolution dynamic below SSS+").Code,
+            "CharacterSetHeadInfo evolution dynamic below SSS+ rejected");
+
+        chaos.Quality = 6;
+        InvokeRegisteredRequestHandler(nameof(CharacterSetHeadInfoRequest), harness.Session, packetId,
+            new CharacterSetHeadInfoRequest
+            {
+                TemplateId = 1441003,
+                CharacterHeadInfo = new CharacterData.CharacterHead { HeadFashionId = chaosDefaultFashionId, HeadFashionType = 3 }
+            });
+        NotifyCharacterDataList evoPush = ReadPushPayload<NotifyCharacterDataList>(harness, nameof(NotifyCharacterDataList),
+            "CharacterSetHeadInfo evolution dynamic push");
+        AssertEqual(3, evoPush.CharacterDataList.Single().CharacterHeadInfo.HeadFashionType,
+            "CharacterSetHeadInfo evolution dynamic pushed type");
+        AssertEqual(0, ReadResponsePayload<CharacterSetHeadInfoResponse>(harness, packetId++,
+            nameof(CharacterSetHeadInfoResponse), "evolution dynamic SSS+ response").Code,
+            "CharacterSetHeadInfo evolution dynamic SSS+ succeeds");
     }
 
     private static void AssertHeadSelectionSucceeds(
