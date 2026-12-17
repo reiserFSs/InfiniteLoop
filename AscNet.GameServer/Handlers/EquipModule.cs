@@ -1631,9 +1631,20 @@ namespace AscNet.GameServer.Handlers
                     return;
                 }
             }
-            bool hasSelectionFields = request.SelectSkillIds is not null;
-            bool usesSelectMaterial = configuredUseItem?.SelectSkillItemId == request.UseItemId;
+            bool hasSelectionFields = request.SelectSkillIds is { Count: > 0 };
+            bool usesSelectMaterial = configuredUseItem?.SelectSkillItemId is int selectItemId
+                && selectItemId > 0
+                && selectItemId == request.UseItemId;
             bool isSelectedMemoryRequest = isMemory && usesSelectMaterial;
+            bool requiresCharacterBinding = isMemory
+                && (equipTable.Star >= 6 || (equipResonance?.CharacterSkillPoolId.Count ?? 0) > 0);
+            bool invalidMemoryCharacter = requiresCharacterBinding
+                ? request.CharacterId is not int memoryCharacterId
+                    || memoryCharacterId <= 0
+                    || !session.character.Characters.Any(character => character.Id == memoryCharacterId)
+                : request.CharacterId is int optionalCharacterId
+                    && optionalCharacterId > 0
+                    && !session.character.Characters.Any(character => character.Id == optionalCharacterId);
             if (isMemory
                 && (slots.Count != 1
                     || slot is not (1 or 2)
@@ -1643,10 +1654,7 @@ namespace AscNet.GameServer.Handlers
                             || request.SelectType is not (EquipResonanceType.Attrib
                                 or EquipResonanceType.CharacterSkill)))
                     || (!usesSelectMaterial && hasSelectionFields)
-                    || (request.CharacterId is not int memoryCharacterId
-                        || memoryCharacterId <= 0
-                        || !session.character.Characters.Any(character =>
-                            character.Id == memoryCharacterId))))
+                    || invalidMemoryCharacter))
             {
                 session.SendResponse(new EquipResonanceResponse { Code = 20021038 }, packet.Id);
                 return;
@@ -1734,7 +1742,7 @@ namespace AscNet.GameServer.Handlers
             }
             else if (isMemory)
             {
-                int characterId = request.CharacterId!.Value;
+                int characterId = request.CharacterId ?? 0;
                 if (request.SelectType is null or EquipResonanceType.Attrib)
                 {
                     int poolId = equipResonance?.AttribPoolId.ElementAtOrDefault(slot - 1) ?? 0;

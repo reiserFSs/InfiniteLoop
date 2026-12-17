@@ -3803,6 +3803,28 @@ namespace AscNet.Test
             AssertEqual(0L, tokenPush.ItemDataList.Single().Count, "selected token resonance cost");
             _ = ReadResponsePayload<EquipResonanceResponse>(
                 harness, 16_080, nameof(EquipResonanceResponse), "150-token memory resonance", maxPacketsToRead: 8);
+
+            // 5-star memories do not bind to a character (CharacterId is omitted/0 and SelectSkillIds may be []).
+            EquipData fiveStarMemory = new() { Id = 2971, TemplateId = 3015001, Level = 35 };
+            character.Equips.Add(fiveStarMemory);
+            inventory.Items.Single(item => item.Id == 62738).Count = 500;
+            InvokeRequestHandler(harness, nameof(EquipResonanceRequest), 16_081_1,
+                new EquipResonanceRequest { UseItemId = 62738, EquipId = 2971, CharacterId = null, Slots = [2], SelectSkillIds = [] });
+            NotifyItemDataList fiveStarPush = ReadPushPayload<NotifyItemDataList>(
+                harness, nameof(NotifyItemDataList), "5-star memory resonance item push");
+            AssertEqual(254L, fiveStarPush.ItemDataList.Single().Count, "5-star memory resonance deducts 246 of item 62738");
+            EquipResonanceResponse fiveStarResponse = ReadResponsePayload<EquipResonanceResponse>(
+                harness, 16_081_1, nameof(EquipResonanceResponse), "5-star memory resonance response", maxPacketsToRead: 8);
+            AssertEqual(0, fiveStarResponse.Code, "5-star memory resonance succeeds without CharacterId");
+            AssertEqual(0, fiveStarResponse.ResonanceDatas.Single().CharacterId, "5-star memory resonance leaves CharacterId unbound");
+            AssertEqual(EquipResonanceType.Attrib, fiveStarResponse.ResonanceDatas.Single().Type, "5-star memory resonance rolls Attrib");
+
+            // 6-star memories still require a bound CharacterId.
+            InvokeRequestHandler(harness, nameof(EquipResonanceRequest), 16_082_1,
+                new EquipResonanceRequest { UseItemId = 62738, EquipId = 2970, CharacterId = null, Slots = [1] });
+            AssertEqual(20021038, ReadResponsePayload<EquipResonanceResponse>(
+                harness, 16_082_1, nameof(EquipResonanceResponse), "6-star memory without CharacterId", maxPacketsToRead: 8).Code,
+                "6-star memory still rejects missing CharacterId");
             InvokeRequestHandler(harness, nameof(EquipResonanceConfirmRequest), 16_081,
                 new EquipResonanceConfirmRequest { EquipId = 2970, Slot = 2, IsUse = false });
             _ = ReadResponsePayload<EquipResonanceConfirmResponse>(
