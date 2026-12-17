@@ -88,6 +88,22 @@ internal static class AssignModule
         };
     }
 
+    internal static (int Chapters, int Groups) ClearAll(Session session)
+    {
+        AssignState state = session.player.Assign ??= new();
+        foreach (GroupData group in Runtime.Value.Groups)
+        {
+            AssignGroupState progress = Group(state, group.Config.GroupId);
+            if (progress.Count < 1) progress.Count = 1;
+            progress.IsPerfect = true;
+            progress.FinishStageIds.Clear();
+        }
+        foreach (AssignChapterTable chapter in Runtime.Value.Chapters)
+            Chapter(state, chapter.ChapterId);
+        session.player.Save();
+        return (Runtime.Value.Chapters.Count, Runtime.Value.Groups.Count);
+    }
+
     internal static List<dynamic> BuildLoginChapterRecords(Session session)
     {
         AssignState state = session.player.Assign ??= new();

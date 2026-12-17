@@ -21,6 +21,7 @@
 /// - `fightfov = 1.3`: widen supported perspective fight cameras by this factor (0.5-2.0, on tan(fov/2)).
 /// - `uiscale = 0.85`: scale UI content relative to the game's own canvas scale (0.5-1.5).
 /// - `renderscale = 2.0`: internal render scale in every scene (0.25-4.0).
+/// - `cnvnvoices = on`: unmute story VN scenes listed in MovieVoiceMuteList when CN voice is selected (default off).
 /// - `<Setting>.<Field> = value`: override one field of a render-pipeline quality setting object, e.g.
 ///   `ShadowSetting.CascadeSize = 4096`. Names are the game's own (case-sensitive) and are checked in-game;
 ///   the value is typed there too (bool, number, enum name or number, comma list for arrays).
@@ -58,6 +59,7 @@ pub(crate) struct Config {
     pub fight_fov: Option<f32>,
     pub ui_scale: Option<f32>,
     pub render_scale: Option<f32>,
+    pub cn_vn_voices: bool,
     /// In file order; a repeated key keeps its first position and takes the last value.
     pub overrides: Vec<Override>,
     pub problems: Vec<String>,
@@ -82,6 +84,7 @@ impl Default for Config {
             fight_fov: None,
             ui_scale: None,
             render_scale: None,
+            cn_vn_voices: false,
             overrides: Vec::new(),
             problems: Vec::new(),
         }
@@ -90,7 +93,7 @@ impl Default for Config {
 
 impl From<Config> for Desired {
     fn from(config: Config) -> Self {
-        Desired { render_scale: config.render_scale, overrides: config.overrides, dump: config.dump, overlay: config.overlay, dps_meter: config.dps_meter, dps_corner: config.dps_corner, dps_details: config.dps_details, dps_scale: config.dps_scale, dps_hide_outside: config.dps_hide_outside, dps_compact: config.dps_compact, fps: config.fps, nofade: config.nofade, ultrawide: config.ultrawide, ui16x9: config.ui16x9, ui_fov: config.ui_fov, fight_fov: config.fight_fov, ui_scale: config.ui_scale }
+        Desired { render_scale: config.render_scale, overrides: config.overrides, dump: config.dump, overlay: config.overlay, dps_meter: config.dps_meter, dps_corner: config.dps_corner, dps_details: config.dps_details, dps_scale: config.dps_scale, dps_hide_outside: config.dps_hide_outside, dps_compact: config.dps_compact, fps: config.fps, nofade: config.nofade, ultrawide: config.ultrawide, ui16x9: config.ui16x9, ui_fov: config.ui_fov, fight_fov: config.fight_fov, ui_scale: config.ui_scale, cn_vn_voices: config.cn_vn_voices }
     }
 }
 
@@ -135,6 +138,9 @@ pub(crate) fn render(desired: &Desired) -> String {
     }
     if desired.nofade {
         text.push_str("nofade = on\n");
+    }
+    if desired.cn_vn_voices {
+        text.push_str("cnvnvoices = on\n");
     }
     for o in &desired.overrides {
         text.push_str(&format!("{}.{} = {}\n", o.setting, o.field, o.value));
@@ -197,6 +203,10 @@ impl Config {
                     Some(on) => config.nofade = on,
                     None => config.problems.push(format!("line {number}: `nofade` must be 1/0, true/false or on/off, got `{value}`")),
                 },
+                "cnvnvoices" => match flag(value) {
+                    Some(on) => config.cn_vn_voices = on,
+                    None => config.problems.push(format!("line {number}: `cnvnvoices` must be 1/0, true/false or on/off, got `{value}`")),
+                },
                 "ultrawide" => match flag(value) {
                     Some(on) => config.ultrawide = on,
                     None => config.problems.push(format!("line {number}: `ultrawide` must be 1/0, true/false or on/off, got `{value}`")),
@@ -233,7 +243,7 @@ impl Config {
                         }
                     }
                     Some(_) if value.is_empty() => config.problems.push(format!("line {number}: `{key}` has no value")),
-                    _ => config.problems.push(format!("line {number}: unknown key `{key}` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale or Setting.Field)")),
+                    _ => config.problems.push(format!("line {number}: unknown key `{key}` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)")),
                 },
             }
         }
@@ -351,10 +361,10 @@ mod tests {
         assert_eq!(config.problems, [
             "line 1: `dump` must be 1/0, true/false or on/off, got `yes`",
             "line 2: expected `key = value`, got `renderscale 2`",
-            "line 3: unknown key `shadows` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale or Setting.Field)",
-            "line 4: unknown key `A.B.C` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale or Setting.Field)",
+            "line 3: unknown key `shadows` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)",
+            "line 4: unknown key `A.B.C` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)",
             "line 5: `ShadowSetting.CascadeSize` has no value",
-            "line 6: unknown key `9a.b` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale or Setting.Field)",
+            "line 6: unknown key `9a.b` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)",
         ]);
     }
 
@@ -508,6 +518,7 @@ mod tests {
             ui_fov: Some(1.35),
             fight_fov: Some(1.25),
             ui_scale: Some(0.85),
+            cn_vn_voices: true,
         };
         let config = Config::parse(&render(&desired));
         assert!(config.problems.is_empty());
@@ -544,13 +555,14 @@ mod tests {
             assert_eq!(config.dps_scale, 1.0);
             assert_eq!(config.problems, [format!("line 1: `dpsscale` must be a number from 0.75 to 2, got `{bad}`")]);
         }
-        for key in ["dpsdetails", "dpshideoutside", "dpscompact"] {
+        for key in ["dpsdetails", "dpshideoutside", "dpscompact", "cnvnvoices"] {
             for (value, expected) in [("on", true), ("TRUE", true), ("1", true), ("OFF", false), ("false", false), ("0", false)] {
                 let config = Config::parse(&format!("{key} = {value}"));
                 assert!(config.problems.is_empty());
                 let actual = match key {
                     "dpsdetails" => config.dps_details,
                     "dpshideoutside" => config.dps_hide_outside,
+                    "cnvnvoices" => config.cn_vn_voices,
                     _ => config.dps_compact,
                 };
                 assert_eq!(actual, expected);

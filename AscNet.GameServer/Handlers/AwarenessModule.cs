@@ -56,6 +56,21 @@ internal static class AwarenessModule
         }).ToList();
     }
 
+    internal static int ClearAll(Session session)
+    {
+        AwarenessState state = session.player.Awareness ??= new();
+        foreach (AwarenessChapterTable chapter in Runtime.Value.Chapters)
+        {
+            AwarenessChallengeState challenge = Challenge(state, chapter.Id);
+            if (challenge.Count < 1) challenge.Count = 1;
+            challenge.FinishStageIds.Clear();
+            Chapter(state, chapter.Id);
+        }
+        session.player.Save();
+        session.SendPush(BuildLoginData(session.player));
+        return Runtime.Value.Chapters.Count;
+    }
+
     internal static NotifyLoginAwarenessInfo BuildLoginData(Player player) => new() { AwarenessInfo = BuildInfo(player) };
     internal static AwarenessInfo BuildInfo(Player player)
     {

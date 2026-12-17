@@ -231,6 +231,8 @@ namespace AscNet.GameServer.Commands
                     continue;
                 targets.Add((group, skillId));
             }
+            if (targets.Count == 0)
+                throw Fail($"Character {character.Id} has no unlocked or unlockable awaken skill group.");
             int limit = targets.Min(target => Character.EnhanceSkillMaxLevel(target.SkillId));
             int level = requested ?? limit;
             if (level < 1 || level > limit)
@@ -272,11 +274,11 @@ namespace AscNet.GameServer.Commands
         {
             character.Level = MaxLevel(character);
             character.Exp = 0;
-            character.Quality = Qualities(character).Max();
+            character.Quality = Qualities(character).DefaultIfEmpty(character.Quality).Max();
             character.Star = MaxStar(character, character.Quality);
-            character.Grade = Grades(character).Max();
+            character.Grade = Grades(character).DefaultIfEmpty(character.Grade).Max();
             List<int> trust = TrustLevels(character);
-            character.TrustLv = trust.Max();
+            character.TrustLv = trust.DefaultIfEmpty(character.TrustLv).Max();
             character.TrustExp = 0;
 
             // Liberation is the claimed Exhibition milestones (conditions read GatherRewards, not LiberateLv);

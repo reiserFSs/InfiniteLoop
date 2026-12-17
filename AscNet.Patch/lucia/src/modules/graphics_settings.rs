@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 const BOOTSTRAP: &str = "ascnet-settings-bootstrap";
 const POLL: &str = "ascnet-settings-state";
-const KEYS: [&str; 16] = ["renderscale", "fps", "nofade", "ultrawide", "ui16x9", "uifov", "fightfov", "uiscale", "dpsmeter", "dpscorner", "dpsdetails", "dpsscale", "dpshideoutside", "dpscompact", "dump", "overlay"];
+const KEYS: [&str; 17] = ["renderscale", "fps", "nofade", "ultrawide", "ui16x9", "uifov", "fightfov", "uiscale", "dpsmeter", "dpscorner", "dpsdetails", "dpsscale", "dpshideoutside", "dpscompact", "cnvnvoices", "dump", "overlay"];
 const MAX_PENDING: usize = 1024;
 const INIT: &str = "local b=rawget(_G,'__lucia_settings'); if type(b)~='table' then b={state={},pending={},seq=0}; rawset(_G,'__lucia_settings',b) end; ";
 
@@ -111,7 +111,7 @@ fn encode_state(live: &Live, message: &str) -> String {
     let d = &live.desired;
     let s = &live.status;
     let corner = ["topright", "topleft", "bottomright", "bottomleft"].get(usize::from(d.dps_corner)).copied().unwrap_or("topright");
-    let mut out = format!("{INIT}b.state={{desired={{renderscale={},fps={},nofade={},ultrawide={},ui16x9={},uifov={},fightfov={},uiscale={},dpsmeter={},dpscorner={},dpsdetails={},dpsscale={},dpshideoutside={},dpscompact={},dump={},overlay={}}},", optional(d.render_scale), optional(d.fps), d.nofade, d.ultrawide, d.ui16x9, optional(d.ui_fov), optional(d.fight_fov), optional(d.ui_scale), d.dps_meter, quote(corner), d.dps_details, d.dps_scale, d.dps_hide_outside, d.dps_compact, d.dump, d.overlay);
+    let mut out = format!("{INIT}b.state={{desired={{renderscale={},fps={},nofade={},ultrawide={},ui16x9={},uifov={},fightfov={},uiscale={},dpsmeter={},dpscorner={},dpsdetails={},dpsscale={},dpshideoutside={},dpscompact={},cnvnvoices={},dump={},overlay={}}},", optional(d.render_scale), optional(d.fps), d.nofade, d.ultrawide, d.ui16x9, optional(d.ui_fov), optional(d.fight_fov), optional(d.ui_scale), d.dps_meter, quote(corner), d.dps_details, d.dps_scale, d.dps_hide_outside, d.dps_compact, d.cn_vn_voices, d.dump, d.overlay);
     out.push_str("ranges={");
     for (key, (min, max)) in [("renderscale", graphics_params::RENDER_SCALE_RANGE), ("uifov", graphics_params::UI_FOV_RANGE), ("fightfov", graphics_params::FIGHT_FOV_RANGE), ("uiscale", graphics_params::UI_SCALE_RANGE), ("dpsscale", graphics_params::DPS_SCALE_RANGE), ("dpscorner", (0.0, 3.0))] {
         let _ = write!(out, "{key}={{{min},{max}}},");
@@ -154,6 +154,7 @@ fn apply_pending(desired: &mut Desired, text: &str) -> (bool, Vec<String>) {
             "dpsscale" => desired.dps_scale = parsed.dps_scale,
             "dpshideoutside" => desired.dps_hide_outside = parsed.dps_hide_outside,
             "dpscompact" => desired.dps_compact = parsed.dps_compact,
+            "cnvnvoices" => desired.cn_vn_voices = parsed.cn_vn_voices,
             "dump" => desired.dump = parsed.dump,
             "overlay" => desired.overlay = parsed.overlay,
             _ => {}
@@ -207,10 +208,10 @@ mod tests {
             assert!(errors.is_empty());
             assert_eq!(live.desired.dps_corner, index);
         }
-        let (changed, errors) = apply_pending(&mut live.desired, "dpsscale=1.25\ndpsdetails=true\ndpshideoutside=true\ndpscompact=false");
+        let (changed, errors) = apply_pending(&mut live.desired, "dpsscale=1.25\ndpsdetails=true\ndpshideoutside=true\ndpscompact=false\ncnvnvoices=true");
         assert!(changed && errors.is_empty());
         assert_eq!(live.desired.dps_scale, 1.25);
-        assert!(live.desired.dps_details && live.desired.dps_hide_outside);
+        assert!(live.desired.dps_details && live.desired.dps_hide_outside && live.desired.cn_vn_voices);
         assert!(!live.desired.dps_compact);
         let before = live.desired.clone();
         let (changed, errors) = apply_pending(&mut live.desired, "dpscorner=3\ndpsscale=NaN\ndpsscale=0\ndpsdetails=maybe\ndpshideoutside=maybe\ndpscompact=maybe");

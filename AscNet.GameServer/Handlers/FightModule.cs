@@ -400,6 +400,15 @@ namespace AscNet.GameServer.Handlers
             KnownStageUnlockEventIds.Value
                 .GroupBy(eventId => eventId / 10)
                 .ToDictionary(group => group.Key, group => group.ToArray()));
+        private static readonly Lazy<IReadOnlyDictionary<uint, int[]>> StageFightEventsByStageId = new(() =>
+            TableReaderV2.Parse<StageFightEventTable>()
+                .Where(row => row.StageId > 0 && row.FightEventIds is { Count: > 0 })
+                .ToDictionary(
+                    row => (uint)row.StageId,
+                    row => row.FightEventIds.Where(id => id > 0).Distinct().ToArray()));
+
+        internal static IReadOnlyList<int> BuildStageFightEventIds(uint stageId) =>
+            StageFightEventsByStageId.Value.TryGetValue(stageId, out int[]? eventIds) ? eventIds : [];
 
 
         private static readonly Lazy<IReadOnlyDictionary<string, int>> TeamConfigValues = new(() =>
@@ -931,6 +940,11 @@ namespace AscNet.GameServer.Handlers
                 foreach (var magic in BuildCharacterMagicIds(deployedCharacters, (CharacterData)npc.Character))
                     magicIds[magic.Key] = magic.Value;
             }
+            foreach (int stageFightEventId in BuildStageFightEventIds(req.PreFightData.StageId))
+            {
+                if (!rsp.FightData.EventIds.Any(existing => Convert.ToInt32((object)existing) == stageFightEventId))
+                    rsp.FightData.EventIds.Add((dynamic)stageFightEventId);
+            }
             // xfuben/XFubenAgency.lua:1062 nils PreFightData.GeneralSkill for Stage.IsBanGeneralSkill stages.
             if (req.PreFightData.GeneralSkill > 0
                 && Convert.ToInt32(stageTable?.IsBanGeneralSkill) == 0
@@ -1182,9 +1196,80 @@ namespace AscNet.GameServer.Handlers
         // MagicList (Config HigherLiberateLvMagicId 199954|199956|199955), every capture matches it.
         internal static Dictionary<int, int> BuildCharacterMagicIds(IEnumerable<CharacterData> team, CharacterData character)
         {
-            Dictionary<int, int> magicIds = BuildObservationMagicIds(team, character);
+            List<CharacterData> teamList = team as List<CharacterData> ?? team.ToList();
+            Dictionary<int, int> magicIds = BuildObservationMagicIds(teamList, character);
+            foreach ((int magicId, int level) in BuildElementTransformMagicIds(teamList, character))
+                magicIds[magicId] = Math.Max(magicIds.GetValueOrDefault(magicId), level);
             foreach (CharacterSkill magic in character.MagicList)
                 magicIds[(int)magic.Id] = magic.Level;
+            return magicIds;
+        }
+
+        // Mirrors XTeam:GetElementActiveTransform (Share/Character/CharacterElementTransform.tab):
+        // when TriggerCharacterId is deployed with exactly DifferentElementCount off-element teammates
+        // matching SourceElementIds & SourceCareerIds (and only one rule matches the team), those
+        // teammates receive BuffIds as level-1 fight magics (e.g. Chaos converting Kamui: Aeternion to Nihil).
+        internal static Dictionary<int, int> BuildElementTransformMagicIds(
+            IReadOnlyList<CharacterData> team,
+            CharacterData member)
+        {
+            List<CharacterElementTransformTable> configs = TableReaderV2.Parse<CharacterElementTransformTable>();
+            if (configs.Count == 0 || team.Count < 2)
+                return [];
+
+            List<CharacterTable> characters = TableReaderV2.Parse<CharacterTable>();
+            CharacterElementTransformTable? activeConfig = null;
+            HashSet<uint>? activeTargets = null;
+
+            foreach (CharacterElementTransformTable config in configs)
+            {
+                if (config.TriggerCharacterId <= 0 || config.TransformElementId <= 0 || config.DifferentElementCount <= 0)
+                    continue;
+
+                CharacterTable? trigger = null;
+                foreach (CharacterData candidate in team)
+                {
+                    if (candidate.Id == (uint)config.TriggerCharacterId)
+                    {
+                        trigger = characters.Find(row => row.Id == candidate.Id);
+                        break;
+                    }
+                }
+                if (trigger is null || trigger.Element <= 0)
+                    continue;
+
+                List<CharacterTable> targets = [];
+                foreach (CharacterData candidate in team)
+                {
+                    if (candidate.Id == (uint)trigger.Id)
+                        continue;
+                    CharacterTable? row = characters.Find(entry => entry.Id == candidate.Id);
+                    if (row is not null && row.Element != trigger.Element)
+                        targets.Add(row);
+                }
+                if (targets.Count != config.DifferentElementCount)
+                    continue;
+
+                if (targets.Any(row => !config.SourceElementIds.Contains(row.Element)
+                        || !config.SourceCareerIds.Contains(row.Career)))
+                    continue;
+
+                if (activeConfig is not null)
+                    return []; // At most one element-transform rule may match a team.
+
+                activeConfig = config;
+                activeTargets = targets.Select(row => (uint)row.Id).ToHashSet();
+            }
+
+            if (activeConfig is null || activeTargets is null || !activeTargets.Contains(member.Id))
+                return [];
+
+            Dictionary<int, int> magicIds = new();
+            foreach (int buffId in activeConfig.BuffIds)
+            {
+                if (buffId > 0)
+                    magicIds[buffId] = 1;
+            }
             return magicIds;
         }
 

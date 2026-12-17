@@ -990,7 +990,7 @@ return require("XCommon/Json").decode([==[
          "label": "f.stageId",
          "lookup": "stage",
          "sample": "10010101",
-         "regex": "^[0-9]+$|^all$"
+         "regex": "^[0-9]+$|^all$|^borderpact$|^sequencepact$"
         }
        ]
       },
@@ -1000,6 +1000,18 @@ return require("XCommon/Json").decode([==[
         "all"
        ],
        "confirm": "w.stage"
+      },
+      {
+       "id": "borderpact",
+       "line": [
+        "borderpact"
+       ]
+      },
+      {
+       "id": "sequencepact",
+       "line": [
+        "sequencepact"
+       ]
       }
      ]
     },
@@ -1600,6 +1612,8 @@ return require("XCommon/Json").decode([==[
   "a.level.max": {"en": "Max level", "zh-TW": "最高等級", "ko": "최대 레벨", "ja": "最大レベル", "zh-CN": "最高等级"},
   "a.stage.clear": {"en": "Clear stage", "zh-TW": "通關關卡", "ko": "스테이지 클리어", "ja": "ステージをクリア", "zh-CN": "通关关卡"},
   "a.stage.clearall": {"en": "Clear all main stages", "zh-TW": "通關所有主線關卡", "ko": "모든 메인 스테이지 클리어", "ja": "全メインステージをクリア", "zh-CN": "通关所有主线关卡"},
+  "a.stage.borderpact": {"en": "Auto-clear Border Pact", "zh-TW": "一鍵通關邊界公約", "ko": "경계 조약 일괄 클리어", "ja": "境界条約を一括クリア", "zh-CN": "一键通关边界公约"},
+  "a.stage.sequencepact": {"en": "Auto-clear Sequence Pact", "zh-TW": "一鍵通關意識營救戰", "ko": "의식 구출전 일괄 클리어", "ja": "意識救出作戦を一括クリア", "zh-CN": "一键通关意识营救战"},
   "a.scene.unlockall": {"en": "Unlock all home scenes", "zh-TW": "解鎖所有宿舍場景", "ko": "모든 홈 장면 해금", "ja": "全ホームシーンを解放", "zh-CN": "解锁所有宿舍场景"},
   "a.warzone.tiers": {"en": "List tiers", "zh-TW": "列出階層", "ko": "티어 목록", "ja": "ティア一覧", "zh-CN": "列出阶层"},
   "a.warzone.tier": {"en": "Set tier", "zh-TW": "設定階層", "ko": "티어 설정", "ja": "ティアを設定", "zh-CN": "设置阶层"},

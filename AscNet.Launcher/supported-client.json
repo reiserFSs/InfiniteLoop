@@ -63,8 +63,8 @@
         "key": "O7flkAzXnuVnBmYk",
         "identifier": "com.kurogame.punishing.grayraven.en",
         "defaultVersion": "7.0.0",
-        "defaultBuild": "1822881",
-        "builds": {"1822881": {"matrixSha1": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb", "launchSha1": "992ad8fc4823ba80417fa3da905229adfe0c8369"}}
+        "defaultBuild": "1839131",
+        "builds": {"1839131": {"matrixSha1": "9a3796d84171b01a8b58bf51c93bc70c947f62ab", "launchSha1": "dd4194c1af585b77ede46a8bdf43a1c2f2b6cafa"}}
       },
       "patches": []
     },
@@ -83,8 +83,8 @@
         "key": "03uQL9cxI4DIJHTn",
         "identifier": "com.kurogame.punishing.grayraven.tw",
         "defaultVersion": "7.0.0",
-        "defaultBuild": "1822896",
-        "builds": {"1822896": {"matrixSha1": "ed6b06028977ccb360b7a939ee68025e6e26f447", "launchSha1": "14714d1c3234350da25549cea2ed7b4e89a204d0"}}
+        "defaultBuild": "1839144",
+        "builds": {"1839144": {"matrixSha1": "d6ada41cf1da5b118eb026130c8a3d011f64ba01", "launchSha1": "ea8ab31e92ed9a093d680311f0b2b526685bc524"}}
       },
       "patches": []
     },
@@ -103,8 +103,8 @@
         "key": "52z50zHrAOOW8xqo",
         "identifier": "com.kurogame.punishing.grayraven.kr",
         "defaultVersion": "7.0.0",
-        "defaultBuild": "1823029",
-        "builds": {"1823029": {"matrixSha1": "87f513c61dc3e213fb823aaea49ba90a1387cdad", "launchSha1": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5"}}
+        "defaultBuild": "1839148",
+        "builds": {"1839148": {"matrixSha1": "810ab2324944fc006527405626ebd9f50630d19a", "launchSha1": "1bbcb984533193a34c06df455449e2ce3de14951"}}
       },
       "patches": []
     },
@@ -123,8 +123,8 @@
         "key": "PmbFdeo7JRE4Z47K",
         "identifier": "com.kurogame.punishing.grayraven.jp",
         "defaultVersion": "7.0.0",
-        "defaultBuild": "1822914",
-        "builds": {"1822914": {"matrixSha1": "aee630a5351a29f0d4385c353a7b01963b5cd01c", "launchSha1": "896183a62240131d6abad9fddee927c4c014c6b2"}}
+        "defaultBuild": "1839137",
+        "builds": {"1839137": {"matrixSha1": "3cda12ecedad0155e082f5bbcf62686d994c2061", "launchSha1": "d545dc5ff4fc1da115a9ce702d63cf880ab5d6b1"}}
       },
       "patches": []
     },
@@ -143,8 +143,8 @@
         "key": "5gzSUOFaooIZ6Qmd",
         "identifier": "com.kurogame.haru.kuro",
         "defaultVersion": "7.0.0",
-        "defaultBuild": "1831740",
-        "builds": {"1831740": {"matrixSha1": "07f01bbc4a9daf5e38978318b5068a6f42514f63", "launchSha1": "2a3eaa80578dbad04ed61bcb811f11891d143b24"}}
+        "defaultBuild": "1839126",
+        "builds": {"1839126": {"matrixSha1": "e117ea3f5c71a90746de000803e900971491ea61", "launchSha1": "b0972321bb86ff70573745aa0f474ee2bd114d29"}}
       },
       "patches": []
     }

@@ -2905,15 +2905,15 @@
     "DocumentVersion": "7.0.0",
     "LaunchModuleVersion": "7.0.0",
     "IndexMd5": "c5d4baac85a6e37b8109ea43dc045d31",
-    "IndexSha1": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb",
-    "LaunchIndexSha1": "992ad8fc4823ba80417fa3da905229adfe0c8369",
+    "IndexSha1": "9a3796d84171b01a8b58bf51c93bc70c947f62ab",
+    "LaunchIndexSha1": "dd4194c1af585b77ede46a8bdf43a1c2f2b6cafa",
     "Packages": {
       "com.kurogame.punishing.grayraven.en": {
         "DocumentVersion": "7.0.0",
         "LaunchModuleVersion": "7.0.0",
         "IndexMd5": "c5d4baac85a6e37b8109ea43dc045d31",
-        "IndexSha1": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb",
-        "LaunchIndexSha1": "992ad8fc4823ba80417fa3da905229adfe0c8369",
+        "IndexSha1": "9a3796d84171b01a8b58bf51c93bc70c947f62ab",
+        "LaunchIndexSha1": "dd4194c1af585b77ede46a8bdf43a1c2f2b6cafa",
         "ConfigRows": [
           {
             "Key": "ApplicationVersion",
@@ -3018,7 +3018,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "290aeb7b933cbe735347bbc73e4f7aa379fbc0bb"
+            "Value": "9a3796d84171b01a8b58bf51c93bc70c947f62ab"
           },
           {
             "Key": "WatermarkEnabled",
@@ -3043,7 +3043,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "992ad8fc4823ba80417fa3da905229adfe0c8369"
+            "Value": "dd4194c1af585b77ede46a8bdf43a1c2f2b6cafa"
           },
           {
             "Key": "DeepLinkEnabled",
@@ -3128,7 +3128,7 @@
           {
             "Key": "LeastVersionFile",
             "Type": "string",
-            "Value": "1822881"
+            "Value": "1839131"
           },
           {
             "Key": "LeastLaunchVersion",
@@ -3145,8 +3145,8 @@
       "com.kurogame.punishing.grayraven.tw": {
         "DocumentVersion": "7.0.0",
         "LaunchModuleVersion": "7.0.0",
-        "IndexSha1": "ed6b06028977ccb360b7a939ee68025e6e26f447",
-        "LaunchIndexSha1": "14714d1c3234350da25549cea2ed7b4e89a204d0",
+        "IndexSha1": "d6ada41cf1da5b118eb026130c8a3d011f64ba01",
+        "LaunchIndexSha1": "ea8ab31e92ed9a093d680311f0b2b526685bc524",
         "ConfigRows": [
           {
             "Key": "ApplicationVersion",
@@ -3176,7 +3176,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "ed6b06028977ccb360b7a939ee68025e6e26f447"
+            "Value": "d6ada41cf1da5b118eb026130c8a3d011f64ba01"
           },
           {
             "Key": "PayCallbackUrl",
@@ -3241,7 +3241,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "14714d1c3234350da25549cea2ed7b4e89a204d0"
+            "Value": "ea8ab31e92ed9a093d680311f0b2b526685bc524"
           },
           {
             "Key": "LaunchModuleVersion",
@@ -3356,7 +3356,7 @@
           {
             "Key": "LeastVersionFile",
             "Type": "string",
-            "Value": "1822896"
+            "Value": "1839144"
           },
           {
             "Key": "LeastLaunchVersion",
@@ -3373,8 +3373,8 @@
       "com.kurogame.punishing.grayraven.kr": {
         "DocumentVersion": "7.0.0",
         "LaunchModuleVersion": "7.0.0",
-        "IndexSha1": "87f513c61dc3e213fb823aaea49ba90a1387cdad",
-        "LaunchIndexSha1": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5",
+        "IndexSha1": "810ab2324944fc006527405626ebd9f50630d19a",
+        "LaunchIndexSha1": "1bbcb984533193a34c06df455449e2ce3de14951",
         "ConfigRows": [
           {
             "Key": "ApplicationVersion",
@@ -3464,7 +3464,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "87f513c61dc3e213fb823aaea49ba90a1387cdad"
+            "Value": "810ab2324944fc006527405626ebd9f50630d19a"
           },
           {
             "Key": "WatermarkEnabled",
@@ -3484,7 +3484,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "1e7da69b0fb4b4ec5a4ab9753e7e015aba0a6aa5"
+            "Value": "1bbcb984533193a34c06df455449e2ce3de14951"
           },
           {
             "Key": "AccountCancellationEnable",
@@ -3579,7 +3579,7 @@
           {
             "Key": "LeastVersionFile",
             "Type": "string",
-            "Value": "1823029"
+            "Value": "1839148"
           },
           {
             "Key": "LeastLaunchVersion",
@@ -3597,8 +3597,8 @@
         "DocumentVersion": "7.0.0",
         "LaunchModuleVersion": "7.0.0",
         "IndexMd5": "empty",
-        "IndexSha1": "aee630a5351a29f0d4385c353a7b01963b5cd01c",
-        "LaunchIndexSha1": "896183a62240131d6abad9fddee927c4c014c6b2",
+        "IndexSha1": "3cda12ecedad0155e082f5bbcf62686d994c2061",
+        "LaunchIndexSha1": "d545dc5ff4fc1da115a9ce702d63cf880ab5d6b1",
         "ConfigRows": [
           {
             "Key": "ApplicationVersion",
@@ -3683,7 +3683,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "aee630a5351a29f0d4385c353a7b01963b5cd01c"
+            "Value": "3cda12ecedad0155e082f5bbcf62686d994c2061"
           },
           {
             "Key": "WatermarkEnabled",
@@ -3708,7 +3708,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "896183a62240131d6abad9fddee927c4c014c6b2"
+            "Value": "d545dc5ff4fc1da115a9ce702d63cf880ab5d6b1"
           },
           {
             "Key": "AccountCancellationEnable",
@@ -3813,7 +3813,7 @@
           {
             "Key": "LeastVersionFile",
             "Type": "string",
-            "Value": "1822914"
+            "Value": "1839137"
           },
           {
             "Key": "LeastLaunchVersion",
@@ -3830,8 +3830,8 @@
       "com.kurogame.haru.kuro": {
         "DocumentVersion": "7.0.0",
         "LaunchModuleVersion": "7.0.0",
-        "IndexSha1": "07f01bbc4a9daf5e38978318b5068a6f42514f63",
-        "LaunchIndexSha1": "2a3eaa80578dbad04ed61bcb811f11891d143b24",
+        "IndexSha1": "e117ea3f5c71a90746de000803e900971491ea61",
+        "LaunchIndexSha1": "b0972321bb86ff70573745aa0f474ee2bd114d29",
         "ConfigRows": [
           {
             "Key": "ApplicationVersion",
@@ -3906,7 +3906,7 @@
           {
             "Key": "IndexSha1",
             "Type": "string",
-            "Value": "07f01bbc4a9daf5e38978318b5068a6f42514f63"
+            "Value": "e117ea3f5c71a90746de000803e900971491ea61"
           },
           {
             "Key": "LaunchModuleVersion",
@@ -3916,7 +3916,7 @@
           {
             "Key": "LaunchIndexSha1",
             "Type": "string",
-            "Value": "2a3eaa80578dbad04ed61bcb811f11891d143b24"
+            "Value": "b0972321bb86ff70573745aa0f474ee2bd114d29"
           },
           {
             "Key": "WatermarkType",
@@ -3996,7 +3996,7 @@
           {
             "Key": "LeastVersionFile",
             "Type": "string",
-            "Value": "1831740"
+            "Value": "1839126"
           },
           {
             "Key": "LeastLaunchVersion",

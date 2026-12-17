@@ -23,6 +23,7 @@ local controls = {
     {"dpsmeter", "DPS meter"}, {"dpscompact", "DPS meter window"},
     {"dpscorner", "Meter corner", 0, true}, {"dpsscale", "Meter size", 1},
     {"dpsdetails", "Show skills and details"}, {"dpshideoutside", "Hide meter outside fights"},
+    {"cnvnvoices", "Unmute CN story voices"},
     {"overlay", "Overlay (Ctrl+Shift+G)"},
 }
 local function line(reason) return "FAILED lua AscNet Settings: " .. tostring(reason):gsub("[\r\n]+", " ") end
@@ -30,6 +31,24 @@ local function report(message)
     box.logs = box.logs or {}
     if #box.logs == 16 then table.remove(box.logs, 1) end
     box.logs[#box.logs + 1] = message:sub(1, 400)
+end
+local function hookMovieVoiceMute()
+    if box.vnVoiceHooked then return end
+    local cfg = rawget(_G, "XMovieConfigs")
+    if type(cfg) ~= "table" or type(cfg.IsMovieVoiceMuted) ~= "function" then return end
+    local orig = cfg.IsMovieVoiceMuted
+    cfg.IsMovieVoiceMuted = function(movieId)
+        local desired = box.state and box.state.desired
+        if desired and desired.cnvnvoices then
+            return false
+        end
+        return orig(movieId)
+    end
+    box.vnVoiceHooked = true
+end
+do
+    local ok, err = pcall(hookMovieVoiceMute)
+    if not ok then report(line(err)) end
 end
 local function destroy(go) if go then go:SetActive(false); Object.Destroy(go) end end
 -- XClass tables (XLuaUiManager, UiSet) keep methods in a `vtbl` captured by their metatable's __index.
@@ -277,6 +296,7 @@ local function install(target)
             if originalDestroy then return originalDestroy(ui, ...) end
         end)
         box.refresh = function()
+            pcall(hookMovieVoiceMute)
             for ui, panel in pairs(instances) do
                 if panel.index and ui.SelectedIndex == panel.index then
                     local success, reason = pcall(panel.Refresh)
@@ -322,6 +342,6 @@ setMethod(XLuaUiManager, "Open", function(uiName, ...)
 end)
 -- Other entry points (PopThenOpen, ...) load the module themselves; the per-tick refresh then
 -- installs it, so the tab appears from the next time Settings opens.
-box.refresh = function() ensure(false) end
+box.refresh = function() pcall(hookMovieVoiceMute); ensure(false) end
 box.waiting = true
 return "OK lua AscNet Settings: waiting for the Settings screen"

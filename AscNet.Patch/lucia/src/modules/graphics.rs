@@ -548,6 +548,7 @@ unsafe fn run() -> Result<()> {
             None
         }
     };
+    let avg_voice_unmute = graphics_tweaks::AvgVoiceUnmute::new(&il, &assemblies);
     let roots = roots(&il, &assemblies);
     let started = Instant::now();
     let mut walker = Walker { il: &il, rf, values: BTreeMap::new() };
@@ -590,6 +591,7 @@ unsafe fn run() -> Result<()> {
         }
         let (target_frame_rate, vsync_count) = fps.update(&il, desired.fps, &mut errors);
         nofade.update(&il, desired.nofade, &mut errors);
+        avg_voice_unmute.update(desired.cn_vn_voices);
         fight_fov.update(&il, &assemblies, desired.fight_fov, &mut errors);
         ultrawide.update(&bridge, desired.ultrawide, &mut errors);
         ui_scale.update(&bridge, desired.ui_scale, &mut errors);

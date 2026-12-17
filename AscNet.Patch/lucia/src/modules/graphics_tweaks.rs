@@ -46,6 +46,53 @@ pub(super) unsafe fn watch_quit(il: &Il2cpp, assemblies: &[*mut c_void]) -> Resu
     Ok(hook)
 }
 
+/// Set while `cnvnvoices = on`; read by the AVG 2.0 voice-mute detour.
+static UNMUTE_CN_VN: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "win64" fn passthrough_cv_id(_this: *mut c_void, cv_id: i32, _method: *mut c_void) -> i32 {
+    cv_id
+}
+
+unsafe extern "win64" fn on_get_effective_cv_id(_: *mut Registers, orig: usize, _: usize) -> usize {
+    if UNMUTE_CN_VN.load(Relaxed) {
+        passthrough_cv_id as *const () as usize
+    } else {
+        orig
+    }
+}
+
+/// Detours `Haru.Drama.UI.XAVGMovieVoiceMuteProvider.GetEffectiveCvId(int)` (AVG 2.0 story scenes)
+/// so muted scenes play their shipped CN audio whenever `cnvnvoices = on`.
+pub(super) struct AvgVoiceUnmute {
+    _hook: Option<Interceptor>,
+}
+
+impl AvgVoiceUnmute {
+    pub(super) unsafe fn new(il: &Il2cpp, assemblies: &[*mut c_void]) -> Self {
+        let mut hook = None;
+        if let Some((class, _)) = il.find_class(assemblies, "Haru.Drama.UI", "XAVGMovieVoiceMuteProvider") {
+            let name = CString::new("GetEffectiveCvId").unwrap();
+            let method = (il.class_method)(class, name.as_ptr(), 1);
+            if !method.is_null() {
+                match code(method, "XAVGMovieVoiceMuteProvider.GetEffectiveCvId").and_then(|at| {
+                    let mut h = Interceptor::new();
+                    h.redirect(at, on_get_effective_cv_id)?;
+                    ok("CN VN voices", &format!("Haru.Drama.UI.XAVGMovieVoiceMuteProvider.GetEffectiveCvId at 0x{at:X}"));
+                    Ok(h)
+                }) {
+                    Ok(h) => hook = Some(h),
+                    Err(e) => failed("CN VN voices", &format!("{e:#}")),
+                }
+            }
+        }
+        Self { _hook: hook }
+    }
+
+    pub(super) fn update(&self, enabled: bool) {
+        UNMUTE_CN_VN.store(enabled, Relaxed);
+    }
+}
+
 unsafe extern "win64" fn on_setup_extra_render_scale(registers: *mut Registers, _: usize) {
     // static void SetupExtraRenderScale(float renderScale): Win64 passes the float in xmm0.
     if !OWN_CALL.load(Relaxed) {

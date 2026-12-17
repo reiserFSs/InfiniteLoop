@@ -36,6 +36,8 @@ pub(crate) struct Desired {
     pub fight_fov: Option<f32>,
     /// `uiscale = <scale>`: UI content scale relative to the game's own canvas scale.
     pub ui_scale: Option<f32>,
+    /// `cnvnvoices = on`: unmute story VN scenes listed in MovieVoiceMuteList when CN voice is selected.
+    pub cn_vn_voices: bool,
 }
 
 impl Default for Desired {
@@ -58,6 +60,7 @@ impl Default for Desired {
             ui_fov: None,
             fight_fov: None,
             ui_scale: None,
+            cn_vn_voices: false,
         }
     }
 }

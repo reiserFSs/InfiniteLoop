@@ -10,7 +10,7 @@ namespace AscNet.GameServer.Commands
     {
         public StageCommand(Session session, string[] args, bool validate = true) : base(session, args, validate) { }
 
-        [Argument(0, @"^[0-9]+$|^all$", "The target stage, value is stage id or 'all'")]
+        [Argument(0, @"^[0-9]+$|^all$|^borderpact$|^sequencepact$", "The target stage, 'all', 'borderpact', or 'sequencepact'")]
         string TargetStage { get; set; } = string.Empty;
 
         public override string Help => "Modify the stage completion status of the account.";
@@ -49,6 +49,16 @@ namespace AscNet.GameServer.Commands
                 session.SendPush(new NotifyStageData() { StageList = session.stage.Stages.Select(x => x.Value).ToList() });
                 foreach (int hiddenStageId in newlyUnlocked)
                     session.SendPush(new NotifyUnlockHideStage { UnlockHideStage = hiddenStageId });
+            }
+            else if (TargetStage == "borderpact")
+            {
+                (int chapters, int groups) = AssignModule.ClearAll(session);
+                throw new CommandMessageCallbackException($"Cleared all {chapters} Border Pact chapters ({groups} groups).");
+            }
+            else if (TargetStage == "sequencepact")
+            {
+                int chapters = AwarenessModule.ClearAll(session);
+                throw new CommandMessageCallbackException($"Cleared all {chapters} Sequence Pact chapters.");
             }
             else
             {

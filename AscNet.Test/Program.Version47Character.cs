@@ -40,7 +40,45 @@ internal partial class Program
         ValidateVersion47GeneralSkillPreFightCompatibility();
         ValidateSkillPlusAndLiberationBallPreFight();
         ValidateVersion47ObserverPreFightCompatibility();
+        ValidateCharacterElementTransformMagicIds();
+        ValidateStageFightEventIds();
         ValidateVersion47QualityGatedSkillReconciliation();
+    }
+
+    private static void ValidateStageFightEventIds()
+    {
+        AssertIntegerList([110004, 33101], FightModule.BuildStageFightEventIds(30162001).Select(id => (long)id).ToArray(),
+            "StageFightEvent 30162001 returns its 2 authored FightEventIds");
+        AssertIntegerList([110004, 32131, 110006], FightModule.BuildStageFightEventIds(30162005).Select(id => (long)id).ToArray(),
+            "StageFightEvent 30162005 returns its 3 authored FightEventIds");
+        AssertEqual(0, FightModule.BuildStageFightEventIds(10010101).Count,
+            "Unlisted stage returns no StageFightEvent IDs");
+    }
+
+    private static void ValidateCharacterElementTransformMagicIds()
+    {
+        CharacterData chaos = new() { Id = 1441003 };     // Nihil (6), TriggerCharacterId
+        CharacterData aeternion = new() { Id = 1061004 }; // Fire (2), Tank (8) — eligible
+        CharacterData ishmael = new() { Id = 1321003 };   // Nihil (6) — same element as trigger
+        CharacterData lucia = new() { Id = 1021007 };     // Ice (3), Attacker (1) — second off-element
+
+        // Chaos + Kamui: Aeternion (+ Nihil teammate): Aeternion receives all 5 Nihil transform magics; Chaos does not.
+        List<CharacterData> validTeam = [chaos, aeternion, ishmael];
+        Dictionary<int, int> aeternionMagics = FightModule.BuildElementTransformMagicIds(validTeam, aeternion);
+        AssertIntegerList([112052, 112057, 112059, 112063, 112075], aeternionMagics.Keys.Order().Select(id => (long)id).ToArray(),
+            "Chaos + Aeternion grants Nihil transform BuffIds");
+        AssertEqual(true, aeternionMagics.Values.All(level => level == 1),
+            "Chaos + Aeternion transform BuffIds at level 1");
+        AssertEqual(0, FightModule.BuildElementTransformMagicIds(validTeam, chaos).Count,
+            "Trigger character Chaos does not receive transform BuffIds");
+
+        // Two off-element teammates (Aeternion + Lucia) violate DifferentElementCount = 1: no transform.
+        AssertEqual(0, FightModule.BuildElementTransformMagicIds([chaos, aeternion, lucia], aeternion).Count,
+            "Two off-element teammates disable element transform");
+
+        // Without Chaos: no transform.
+        AssertEqual(0, FightModule.BuildElementTransformMagicIds([aeternion, ishmael], aeternion).Count,
+            "Missing trigger character disables element transform");
     }
 
     private static void ValidateVersion47QualityGatedSkillReconciliation()
