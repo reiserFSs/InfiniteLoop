@@ -19,13 +19,13 @@ internal static partial class Program
     /// carries its own robots (XFubenNewCharActivityManager.PreFight), so the PreFight FightData must be complete
     /// on its own: configured robots (TeachingRobot, else Stage.RobotId) deployed in order, every id resolvable in
     /// the Robot/Character/Equip/Fashion tables the client loads the NPC from, the stage's RebootId authored, and
-    /// the stage owned by the 4.9 Study catalog (study_compatibility_4.9.1.json).
+    /// the stage owned by the 7.0 Study catalog (study_compatibility_7.0.0.json).
     /// </summary>
     private static void ValidateTeachingStage49FightData()
     {
         const int leiaActivityId = 53;
         const int leiaCharacterId = 1_431_003;
-        JObject compatibility = JsonSnapshot.LoadObject("Configs/study_compatibility_4.9.1.json");
+        JObject compatibility = JsonSnapshot.LoadObject("Configs/study_compatibility_7.0.0.json");
         JObject activity = (JObject)((JArray)compatibility["TeachingActivities"]!).Single(row => row.Value<int>("Id") == leiaActivityId);
         List<uint> stageIds = activity["StageId"]!.Values<uint>().Concat(activity["ChallengeStage"]!.Values<uint>()).ToList();
         AssertEqual(6, stageIds.Count, "4.9 Leia teaching activity stage count");
@@ -47,7 +47,7 @@ internal static partial class Program
                 ? teaching
                 : stage["RobotId"]!.Values<int>().Where(id => id > 0).ToArray();
             AssertEqual(true, configured.Length > 0, $"{name} configures robots");
-            AssertEqual(true, CurrentClientStudyTables.TryGetStage(stageId, out _), $"{name} is owned by the 4.9 Study catalog");
+            AssertEqual(true, CurrentClientStudyTables.TryGetStage(stageId, out _), $"{name} is owned by the 7.0 Study catalog");
 
             PreFightResponse fight = AssertStudyStageRobotDeployments(
                 stageId, [], [], configured.Select(id => (robots[id].CharacterId, id)).ToList(),
@@ -90,5 +90,11 @@ internal static partial class Program
             .FightData!.RoleData.Single(role => role.Id == 88_031).NpcData[0])["Character"]!["SkillList"]!).Any(skill => skill["Id"]!.Value<int>() == 143_328),
             "4.9 Leia deploys 143321 only, not its switch alternate 143328");
         AssertStudyStageRobotDeployment(30_100_253, [], [], leiaCharacterId, 2_344, 1_021_001, "4.9 Leia challenge stage 30100253");
+        AssertEqual(true, CurrentClientStudyTables.TryGetTeachingActivityIds(30_100_255, out IReadOnlyList<int> chaosActivities) && chaosActivities.Contains(54),
+            "7.0 Dream Ferrier's Wish teaching stage 30100255 belongs to TeachingActivity 54");
+        AssertEqual(true, CurrentClientStudyTables.TryGetTeachingActivityIds(30_100_260, out IReadOnlyList<int> chaosChallengeActivities) && chaosChallengeActivities.Contains(54),
+            "7.0 Dream Ferrier's Wish challenge stage 30100260 belongs to TeachingActivity 54");
+        AssertEqual(true, CurrentClientStudyTables.TryGetStage(30_100_255, out _),
+            "7.0 Dream Ferrier's Wish stage 30100255 is owned by the 7.0 Study catalog");
     }
 }

@@ -1643,8 +1643,9 @@ namespace AscNet.GameServer.Handlers
                     || memoryCharacterId <= 0
                     || !session.character.Characters.Any(character => character.Id == memoryCharacterId)
                 : request.CharacterId is int optionalCharacterId
-                    && optionalCharacterId > 0
-                    && !session.character.Characters.Any(character => character.Id == optionalCharacterId);
+                    && (optionalCharacterId < 0
+                        || (optionalCharacterId > 0
+                            && !session.character.Characters.Any(character => character.Id == optionalCharacterId)));
             if (isMemory
                 && (slots.Count != 1
                     || slot is not (1 or 2)
@@ -1720,7 +1721,7 @@ namespace AscNet.GameServer.Handlers
                 {
                     Slot = slot,
                     Type = request.SelectType!.Value,
-                    CharacterId = request.CharacterId!.Value,
+                    CharacterId = request.CharacterId ?? 0,
                     TemplateId = selectedId,
                     UseItemId = request.UseItemId
                 });

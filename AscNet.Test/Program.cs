@@ -22805,7 +22805,7 @@ namespace AscNet.Test
             using MongoCollectionOverride mongoOverride = MongoCollectionOverride.InstallForStoryDeployVersionGapCompatibility();
             const int luciaLotusCharacterId = 1_021_001;
 
-            JObject compatibility = JsonSnapshot.LoadObject("Configs/study_compatibility_4.9.1.json");
+            JObject compatibility = JsonSnapshot.LoadObject("Configs/study_compatibility_7.0.0.json");
             JArray studyRobotRows = (JArray)RequiredToken(compatibility, "Robots", JTokenType.Array, "Study compatibility");
 
             JObject StudyRobotRow(int robotId) =>
