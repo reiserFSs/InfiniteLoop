@@ -197,8 +197,12 @@ mod summary_tests {
 
         set_root_override(Some(server_dir.clone()));
         assert_eq!(root()?, server_dir);
+        let stale_git = server_dir.join("tools/git/cmd/git.exe");
+        super::cache_git_executable(stale_git.clone());
+        assert_eq!(super::cached_git_executable(), Some(stale_git));
         set_root_override(None);
         assert_eq!(root()?, default);
+        assert_eq!(super::cached_git_executable(), None);
 
         let _ = std::fs::remove_dir_all(&base);
         Ok(())
@@ -294,6 +298,7 @@ pub fn set_root_override(path: Option<PathBuf>) {
     if let Ok(mut guard) = lock.write() {
         *guard = path;
     }
+    clear_git_executable_cache();
 }
 
 pub fn root() -> Result<PathBuf> {
@@ -666,6 +671,7 @@ pub fn check_update(
         return Ok(None);
     }
     let Some(git) = git_executable() else {
+        let _ = launcher_log("Source update check skipped: git executable not found");
         return Ok(None);
     };
     check_checkout_update(&git, &checkout, repository, branch, &installed.revision)
@@ -861,6 +867,26 @@ mod update_tests {
             Some(false),
         );
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn git_candidates_scope_setup_and_fallback_for_moved_roots() {
+        let custom = Path::new("/custom-ascnet-root");
+        let fallback = Path::new("/default-ascnet-root");
+        let custom_git = custom.join("tools/git/cmd/git.exe");
+        let fallback_git = fallback.join("tools/git/cmd/git.exe");
+
+        let setup_list = git_candidates_for_root(Some(custom), None);
+        assert!(setup_list.contains(&custom_git));
+        assert!(!setup_list.contains(&fallback_git));
+
+        let check_list = git_candidates_for_root(Some(custom), Some(fallback));
+        let custom_pos = check_list.iter().position(|p| p == &custom_git).unwrap();
+        let fallback_pos = check_list.iter().position(|p| p == &fallback_git).unwrap();
+        assert!(custom_pos < fallback_pos, "active root portable git must precede default-root fallback");
+
+        let deduped = git_candidates_for_root(Some(fallback), Some(fallback));
+        assert_eq!(deduped.iter().filter(|p| *p == &fallback_git).count(), 1);
     }
 }
 
@@ -1144,7 +1170,7 @@ fn probe_git(path: &Path) -> GitProbe {
     }
 }
 
-fn git_candidates() -> Vec<PathBuf> {
+fn git_candidates_for_root(active_root: Option<&Path>, fallback_root: Option<&Path>) -> Vec<PathBuf> {
     let mut raw = Vec::new();
     if let Some(path) = env::var_os("PATH") {
         raw.extend(env::split_paths(&path).map(|directory| directory.join("git.exe")));
@@ -1156,8 +1182,11 @@ fn git_candidates() -> Vec<PathBuf> {
             raw.push(base.join("Programs/Git/cmd/git.exe"));
         }
     }
-    if let Ok(root) = root() {
+    if let Some(root) = active_root {
         raw.push(root.join("tools/git/cmd/git.exe"));
+    }
+    if let Some(fallback) = fallback_root {
+        raw.push(fallback.join("tools/git/cmd/git.exe"));
     }
     let mut seen = std::collections::HashSet::with_capacity(raw.len());
     raw.into_iter()
@@ -1168,32 +1197,65 @@ fn git_candidates() -> Vec<PathBuf> {
         .collect()
 }
 
-static GIT_EXECUTABLE: OnceLock<PathBuf> = OnceLock::new();
-
-pub(crate) fn git_executable() -> Option<PathBuf> {
-    if let Some(cached) = GIT_EXECUTABLE.get() {
-        if cached.is_file() {
-            return Some(cached.clone());
-        }
-    }
-    for candidate in git_candidates() {
-        match probe_git(&candidate) {
-            GitProbe::Ready => {
-                let _ = GIT_EXECUTABLE.set(candidate.clone());
-                return Some(candidate);
-            }
+fn find_git_executable(candidates: &[PathBuf]) -> Option<PathBuf> {
+    for candidate in candidates {
+        match probe_git(candidate) {
+            GitProbe::Ready => return Some(candidate.clone()),
             GitProbe::IncludeDepth
-                if crate::install::running_under_wine() && crate::setup::repair_git_include(&candidate) =>
+                if crate::install::running_under_wine() && crate::setup::repair_git_include(candidate) =>
             {
-                if matches!(probe_git(&candidate), GitProbe::Ready) {
-                    let _ = GIT_EXECUTABLE.set(candidate.clone());
-                    return Some(candidate);
+                if matches!(probe_git(candidate), GitProbe::Ready) {
+                    return Some(candidate.clone());
                 }
             }
             _ => {}
         }
     }
     None
+}
+
+static GIT_EXECUTABLE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn cached_git_executable() -> Option<PathBuf> {
+    GIT_EXECUTABLE
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.clone()))
+}
+
+fn cache_git_executable(path: PathBuf) {
+    let lock = GIT_EXECUTABLE.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(path);
+    }
+}
+
+pub(crate) fn clear_git_executable_cache() {
+    if let Some(lock) = GIT_EXECUTABLE.get() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = None;
+        }
+    }
+}
+
+pub(crate) fn git_executable() -> Option<PathBuf> {
+    if let Some(cached) = cached_git_executable() {
+        if cached.is_file() {
+            return Some(cached);
+        }
+        clear_git_executable_cache();
+    }
+    let active = root().ok();
+    let fallback = default_root().ok();
+    let candidates = git_candidates_for_root(active.as_deref(), fallback.as_deref());
+    let found = find_git_executable(&candidates)?;
+    cache_git_executable(found.clone());
+    Some(found)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn git_executable_in_root(target_root: &Path) -> Option<PathBuf> {
+    let candidates = git_candidates_for_root(Some(target_root), None);
+    find_git_executable(&candidates)
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]

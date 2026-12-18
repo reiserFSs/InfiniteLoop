@@ -1747,7 +1747,7 @@ fn ensure_git(
     progress: &mut dyn FnMut(&str),
     log: &mut dyn FnMut(&str) -> Result<()>,
 ) -> Result<PathBuf> {
-    if let Some(git) = crate::local::git_executable() {
+    if let Some(git) = crate::local::git_executable_in_root(root) {
         return Ok(git);
     }
     note(progress, log, "Installing portable Git")?;
@@ -1771,6 +1771,7 @@ fn ensure_git(
     let mut version = Command::new(&git);
     version.arg("--version").env("GIT_TERMINAL_PROMPT", "0");
     capture_command(&mut version, "git --version", deadline, false, progress, log)?;
+    crate::local::clear_git_executable_cache();
     Ok(git)
 }
 
