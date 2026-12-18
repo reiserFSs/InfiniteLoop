@@ -10,13 +10,14 @@ idempotence only, the server applies a row only when the flag differs). Anything
 Usage: Scripts/import_bigworld_quest_hotfixes.py [--lua-root DIR]
 """
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / 'Resources/table/share/statussyncfight/quest/QuestObjectiveHotfix.tsv'
-FALLBACK = Path('/Volumes/Lucia/PGR-native-research/PGR_DATA/en/lua/dlcfight')
+FALLBACK = Path(os.environ.get('PGR_RESEARCH_ROOT', REPO.parent)) / 'PGR_DATA/en/lua/dlcfight'
 
 SET = re.compile(r'proxy:SetActorInteractableComponentEnableByPlaceId\(ETargetActorType\.(\w+), (\d+), (true|false)\)')
 GUARD = re.compile(r'if (not )?proxy:IsActorInteractableComponentByPlaceId\(ETargetActorType\.(\w+), (\d+)\) then')

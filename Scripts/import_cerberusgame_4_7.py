@@ -8,12 +8,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from import_client_tables import project, render
 from import_team_recommend_4_8 import expand
 
-SOURCE = Path('/Volumes/Lucia/PGR-native-research/PGR_DATA/en/bytes')
+SOURCE = Path(os.environ.get('PGR_RESEARCH_ROOT', Path(__file__).resolve().parents[2])) / 'PGR_DATA/en/bytes'
 TARGET = Path('Resources/table')
 FOLDER = 'share/fuben/cerberusgame'
 TABLES = {

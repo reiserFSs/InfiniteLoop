@@ -6,9 +6,9 @@ For every XLevelAction* class of the 4.8 il2cpp dump it disassembles that class'
 ELevelActionType -> ExecMode table and fails when a row of the TSV disagrees. Types the 4.8 client implements but no
 quest/interaction config uses are listed as `unused`.
 Usage: /tmp/re48venv/bin/python Scripts/verify_levelaction_execmode.py"""
-import json, sys, re
+import json, os, sys, re
 from pathlib import Path
-RES = Path('/Volumes/Lucia/PGR-native-research')
+RES = Path(os.environ.get('PGR_RESEARCH_ROOT', Path(__file__).resolve().parents[2]))
 sys.argv = sys.argv[:1]
 exec(open(RES / 'tools/re48/pe.py').read())
 from capstone import Cs, CS_ARCH_X86, CS_MODE_64

@@ -633,7 +633,7 @@ mod tests {
     fn real_49_pgrbase_is_patched_and_recovers_to_allowlisted_stock() {
         use sha2::{Digest, Sha256};
         let dir = |var: &str, default: &str| std::path::PathBuf::from(std::env::var(var).unwrap_or_else(|_| default.into()));
-        let client = dir("ASCNET_CLIENT_49", "/Volumes/Lucia/Steam Games/SteamLibrary/steamapps/common/Punishing Gray Raven");
+        let client = dir("ASCNET_CLIENT_49", "");
         let retail = dir("ASCNET_BASE_49", "/tmp/cdn49");
         let read = |d: &std::path::Path, name: &str| std::fs::read(d.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let metadata: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/supported-client.json")).unwrap()).unwrap();

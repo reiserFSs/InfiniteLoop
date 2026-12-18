@@ -7,9 +7,10 @@ AscNet.Test/Fixtures/BigWorld/client_xrpcs.tsv: one row per protocol class (Rpc*
   sent    = no client handler (class or Handle<Name> method): the client sends it (or it is server-only/engine-only)
 envelope is the XRpc family of the handler (XRpcCommon, XRpcActorAction, XRpcComponentAction); '-' when unhandled.
 Usage: python3 Scripts/export_bigworld_client_rpcs.py"""
+import os
 import re
 from pathlib import Path
-DUMP = Path('/Volumes/Lucia/PGR-native-research/il2cpp/dumps/il2cppdumper-4.8-runtime/dump.cs')
+DUMP = Path(os.environ.get('PGR_RESEARCH_ROOT', Path(__file__).resolve().parents[2])) / 'il2cpp/dumps/il2cppdumper-4.8-runtime/dump.cs'
 OUT = Path(__file__).resolve().parent.parent / 'AscNet.Test/Fixtures/BigWorld/client_xrpcs.tsv'
 FAMILY = {'ARpcCommonHandler': 'XRpcCommon', 'ARpcActorActionHandler': 'XRpcActorAction', 'ARpcComponentActionHandler': 'XRpcComponentAction'}
 text = DUMP.read_text(encoding='utf8', errors='ignore')

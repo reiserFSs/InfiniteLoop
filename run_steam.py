@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent
 _SIKARUGIR_USER = Path.home() / "Applications/Sikarugir/Steam-AscNet.app/Contents/SharedSupport/prefix/drive_c/users/Sikarugir"
 _SIKARUGIR_APPDATA = _SIKARUGIR_USER / "AppData/Roaming"
 _SIKARUGIR_LOCALLOW = _SIKARUGIR_USER / "AppData/LocalLow"
-DEFAULT_CLIENT_DIR = "/Volumes/Lucia/Steam Games/SteamLibrary/steamapps/common/Punishing Gray Raven"  # same default as launch-pgr-ascnet.sh
+DEFAULT_CLIENT_DIR = ""
 # region -> (KR_ProjectId, KR_ProductId from KRSDK.bin, Unity productName from globalgamemanagers). Used when no client is installed to read.
 # KRSDK cache dir = %APPDATA%/KR_<project>/<product>; game profile dir = LocalLow/kurogame/<productName>.
 REGION_IDENTITIES = {
@@ -129,7 +129,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sdk-url", default="http://127.0.0.1:8080", help="AscNet SDK server URL. Default: %(default)s")
     parser.add_argument("--proxy-host", default="127.0.0.1", help="mitmproxy listen host. Default: %(default)s")
     parser.add_argument("--proxy-port", type=int, default=8081, help="mitmproxy listen port. Default: %(default)s")
-    parser.add_argument("--dotnet", default=os.environ.get("DOTNET"), help="dotnet executable. Defaults to DOTNET, PATH, then /Users/reiserfs/.dotnet/dotnet")
+    parser.add_argument("--dotnet", default=os.environ.get("DOTNET"), help="dotnet executable. Defaults to DOTNET, PATH, then ~/.dotnet/dotnet")
     parser.add_argument("--mitm", default=os.environ.get("MITMPROXY"), help="mitmproxy/mitmdump executable. Defaults to MITMPROXY, mitmdump, then mitmproxy")
     parser.add_argument("--with-mongo", action="store_true", help="Start a local mongod for AscNet login/player data if MongoDB is not already reachable.")
     parser.add_argument("--mongod", default=os.environ.get("MONGOD"), help="mongod executable. Defaults to MONGOD, then PATH.")
@@ -186,7 +186,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def resolve_dotnet(value: str | None) -> str:
-    candidates = [value, shutil.which("dotnet"), "/Users/reiserfs/.dotnet/dotnet"]
+    candidates = [value, shutil.which("dotnet"), str(Path.home() / ".dotnet/dotnet")]
     for candidate in candidates:
         if candidate and Path(candidate).exists():
             return candidate
@@ -700,7 +700,7 @@ def main() -> int:
         elif not can_connect(args.mongo_host, args.mongo_port):
             print(f"MongoDB not reachable on {args.mongo_host}:{args.mongo_port}; config endpoints work, but login/player APIs will fail until MongoDB is running.", flush=True)
 
-        region, identity, source = resolve_region(Path(args.client_dir).expanduser(), args.client_region)
+        region, identity, source = resolve_region(Path(args.client_dir).expanduser() if args.client_dir else None, args.client_region)
         print(f"Client region {region} ({source}): KRSDK cache {krsdk_cache_dir(identity)}, profile {local_low_dir(identity)}", flush=True)
         cache_dir_arg = krsdk_cache_dir(identity) if args.krsdk_cache_dir is None else args.krsdk_cache_dir
         cache_dir = Path(cache_dir_arg).expanduser() if cache_dir_arg else None

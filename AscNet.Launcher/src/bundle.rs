@@ -1742,7 +1742,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn real_49_install_resolves_decodes_and_rewrites_the_matrix_bundle() -> Result<()> {
-        let game = real_client("ASCNET_CLIENT", "/Volumes/Lucia/Steam Games/SteamLibrary/steamapps/common/Punishing Gray Raven");
+        let game = real_client("ASCNET_CLIENT", "");
         let streaming = game.join(STREAMING);
         let table = |scope: &str, index: &str| -> Result<Vec<Entry>> {
             let payload = decode_index(&read_bounded(&streaming.join(scope).join("matrix").join(index))?)?.payload;

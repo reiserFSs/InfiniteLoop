@@ -294,8 +294,8 @@ mod tests {
         assert!(game_running().is_ok());
     }
 
-    /// The player's layout: a Sikarugir wrapper prefix (read from the real one: `dosdevices/x:` onto a Mac folder,
-    /// `drive_c/users/Sikarugir` with `crossover`/`reiserfs` aliases). The game still runs on CrossOver's wineloader.
+    /// The player's layout: a Sikarugir wrapper prefix (read from a real one: `dosdevices/x:` onto a Mac folder,
+    /// `drive_c/users/Sikarugir` with `crossover`/`player` aliases). The game still runs on CrossOver's wineloader.
     #[test]
     fn an_adopted_wrapper_prefix_runs_on_crossovers_wine_with_the_launch_script_environment() {
         use std::{collections::BTreeMap, ffi::OsString, os::unix::fs::symlink};
@@ -309,7 +309,7 @@ mod tests {
         fs::write(prefix.join("system.reg"), "WINE REGISTRY Version 2\n").unwrap();
         symlink("../drive_c", prefix.join("dosdevices/c:")).unwrap();
         symlink("/", prefix.join("dosdevices/z:")).unwrap();
-        for alias in ["crossover", "reiserfs"] {
+        for alias in ["crossover", "player"] {
             symlink("Sikarugir", prefix.join("drive_c/users").join(alias)).unwrap();
         }
         let games = root.join("Steam Games");

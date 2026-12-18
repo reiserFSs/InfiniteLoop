@@ -11,6 +11,7 @@ Outputs:
 from __future__ import annotations
 
 import json
+import os
 import re
 import struct
 import sys
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from decode_pgr_pcap import MessagePackReader  # noqa: E402
 
 EN70_BYTES = Path("../PGR_DATA/en-7.0/bytes")
-GAME_DLL = Path("/Volumes/Lucia/Steam Games/SteamLibrary/steamapps/common/Punishing Gray Raven/GameAssembly.dll")
+GAME_DLL = Path(os.environ.get("PGR_GAME_DLL") or (Path(os.environ["PGR_CLIENT_DIR"]) / "GameAssembly.dll" if os.environ.get("PGR_CLIENT_DIR") else "../PGR_DATA/en-7.0/GameAssembly.dll"))
 TARGET = Path("Resources/table")
 
 

@@ -853,12 +853,12 @@ mod tests {
             fs::create_dir_all(game.join("PGR_Data"))?;
             fs::write(game.join("PGR_Data/app.info"), b"kurogame\nPGR\n")?;
             fs::create_dir_all(prefix.join("drive_c/users/Public"))?;
-            fs::create_dir_all(prefix.join("drive_c/users/reiserfs"))?;
+            fs::create_dir_all(prefix.join("drive_c/users/player"))?;
             fs::write(&config, b"{\"Client\":{\"Debug\":false}}")?;
             write_mod(&mods, "a-lua", br#"{"name":"Lua"}"#, &[("XA.lua", b"return 2\n"), ("Table/Client/T.tab", b"Id\r\n1\r\n")])?;
             let (company, product) = client_identity(&game)?;
             let data = persistent_in(&Bottle::adopted(prefix.clone()), &company, &product)?;
-            assert_eq!(data, prefix.join("drive_c/users/reiserfs/AppData/LocalLow/kurogame/PGR"));
+            assert_eq!(data, prefix.join("drive_c/users/player/AppData/LocalLow/kurogame/PGR"));
             let report = apply_stopped(&game, &data, &mods, &config, &["a-lua".into()])?;
             assert_eq!(report.applied, ["a-lua"]);
             assert_eq!(fs::read(data.join("Lua/Matrix/XA.lua"))?, b"return 2\n");
@@ -869,12 +869,12 @@ mod tests {
             // A linked profile subfolder is refused.
             let outside = root.join("outside");
             fs::create_dir_all(&outside)?;
-            fs::remove_dir_all(prefix.join("drive_c/users/reiserfs"))?;
-            std::os::unix::fs::symlink(&outside, prefix.join("drive_c/users/reiserfs"))?;
+            fs::remove_dir_all(prefix.join("drive_c/users/player"))?;
+            std::os::unix::fs::symlink(&outside, prefix.join("drive_c/users/player"))?;
             assert!(Bottle::adopted(prefix.clone()).local_low().is_err()); // the only profile is a link: none usable
-            fs::remove_file(prefix.join("drive_c/users/reiserfs"))?;
-            fs::create_dir_all(prefix.join("drive_c/users/reiserfs"))?;
-            std::os::unix::fs::symlink(&outside, prefix.join("drive_c/users/reiserfs/AppData"))?;
+            fs::remove_file(prefix.join("drive_c/users/player"))?;
+            fs::create_dir_all(prefix.join("drive_c/users/player"))?;
+            std::os::unix::fs::symlink(&outside, prefix.join("drive_c/users/player/AppData"))?;
             assert!(apply_stopped(&game, &data, &mods, &config, &["a-lua".into()]).is_err());
             assert!(fs::read_dir(&outside)?.next().is_none());
             Ok(())

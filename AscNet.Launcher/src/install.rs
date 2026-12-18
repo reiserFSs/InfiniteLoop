@@ -2692,7 +2692,7 @@ mod tests {
         fs::create_dir_all(prefix.join("drive_c/users/Public")).unwrap();
         fs::write(prefix.join("system.reg"), "WINE REGISTRY Version 2\n").unwrap();
         std::os::unix::fs::symlink("../drive_c", prefix.join("dosdevices/c:")).unwrap();
-        for alias in ["crossover", "reiserfs"] {
+        for alias in ["crossover", "player"] {
             std::os::unix::fs::symlink("Sikarugir", prefix.join("drive_c/users").join(alias)).unwrap();
         }
         let games = root.join("Steam Games");

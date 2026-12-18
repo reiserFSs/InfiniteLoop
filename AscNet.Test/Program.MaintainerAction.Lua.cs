@@ -17,7 +17,6 @@ internal partial class Program
             root = new[]
             {
                 Path.Combine("..", "..", "PGR_Data", "en"),
-                "/Volumes/Lucia/PGR-native-research/PGR_Data/en",
                 "/PGR-native-research/PGR_Data/en"
             }.FirstOrDefault(path => Directory.Exists(Path.Combine(path, "lua", "matrix")));
         if (root is null || !Directory.Exists(Path.Combine(root, "lua", "matrix")))

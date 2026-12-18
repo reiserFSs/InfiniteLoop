@@ -560,9 +560,9 @@ mod tests {
     fn local_low_follows_the_wine_user() {
         let low = |dir: &Path| Bottle::adopted(dir.to_path_buf()).local_low();
         // Stock Wine: the login name is the only real profile; an alias link is not a profile.
-        let one = prefix_with_users(&["Public", "reiserfs"], None);
-        std::os::unix::fs::symlink("reiserfs", one.join("drive_c/users/alias")).unwrap();
-        assert_eq!(low(&one).unwrap(), one.join("drive_c/users/reiserfs/AppData/LocalLow"));
+        let one = prefix_with_users(&["Public", "player"], None);
+        std::os::unix::fs::symlink("player", one.join("drive_c/users/alias")).unwrap();
+        assert_eq!(low(&one).unwrap(), one.join("drive_c/users/player/AppData/LocalLow"));
         // Several: the shell folder names the user (case-insensitively), else Volatile Environment USERNAME.
         let many = prefix_with_users(&["Public", "alice", "Bob"], Some(&shell_reg("bob")));
         assert_eq!(low(&many).unwrap(), many.join("drive_c/users/Bob/AppData/LocalLow"));

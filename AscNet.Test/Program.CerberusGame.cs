@@ -414,7 +414,7 @@ internal partial class Program
         string relative = Path.Combine("PGR_Data", "en", "lua", "matrix", "xmodule", "xcerberusgame", "XCerberusGameAgency.lua");
         string? agency = Environment.GetEnvironmentVariable("ASCNET_CERBERUS_AGENCY");
         if (string.IsNullOrWhiteSpace(agency))
-            agency = new[] { Path.Combine("..", "..", relative), Path.Combine("/Volumes/Lucia/PGR-native-research", relative), Path.Combine("/PGR-native-research", relative) }.FirstOrDefault(File.Exists);
+            agency = new[] { Path.Combine("..", "..", relative), Path.Combine("/PGR-native-research", relative) }.FirstOrDefault(File.Exists);
         if (agency is null || !File.Exists(agency))
             throw new FileNotFoundException("Original EN consumer required: set ASCNET_CERBERUS_AGENCY to XCerberusGameAgency.lua and ASCNET_LUA to the Lua executable.");
         string Literal(JToken? token) => token switch
