@@ -76,6 +76,7 @@ namespace AscNet.SDKServer.Controllers
                 await next(ctx);
             });
             app.MapMethods("/sdkcom/v2/login/accLogin.lg", ["GET", "POST"], HandleAccountLogin);
+            app.MapMethods("/sdkcom/v2/login/phoneToken.lg", ["GET", "POST"], HandleAccountLogin);
             app.MapMethods("/sdkcom/v2/login/emailPwd.lg", ["GET", "POST"], HandleEmailLogin);
             app.MapMethods("/sdkcom/v2/login/third/steam.lg", ["GET", "POST"], HandleLogin);
             app.MapMethods("/sdkcom/v2/login/third/pc/mark.lg", ["GET", "POST"], HandleThirdLoginMark);
@@ -785,6 +786,7 @@ namespace AscNet.SDKServer.Controllers
                 ["age"] = CnSdkCompatibilityAge, ["showPaw"] = false,
                 ["email"] = $"{account.Username}@ascnet.local", ["token"] = account.Token, ["accessToken"] = account.Token,
                 ["autoToken"] = FormattableString.Invariant($"0.{account.Token}.{sdkExpiryHint}"), ["autoTokenStatus"] = true,
+                ["phoneToken"] = account.Token,
                 ["phoneCheck"] = 0, ["phone"] = account.Username,
                 ["bindDevStat"] = 0, ["idStat"] = 0, ["firstLgn"] = 0, ["bindDevMsg"] = string.Empty,
                 ["realNameMethod"] = 0, ["thirdNickName"] = account.Username, ["bindDevSwitch"] = 0,

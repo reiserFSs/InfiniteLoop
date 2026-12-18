@@ -103,6 +103,12 @@ internal partial class Program
                 foreach (string field in new[] { "token", "accessToken" })
                     AssertEqual(account.Token, data.Value<string>(field), $"CN {field} shares persistent token");
                 AssertEqual(7, data.Value<int>("loginType"), "CN requested login type");
+                JObject phoneLogin = await Post("/sdkcom/v2/login/phoneToken.lg", new() { ["loginName"] = username, ["password"] = suffix, ["loginType"] = "2" });
+                AssertEqual(0, phoneLogin.Value<int>("code"), "CN phoneToken account login success");
+                AssertEqual(account.Uid, phoneLogin["data"]!.Value<long>("id"), "phoneToken login retains account identity");
+                AssertEqual(account.Token, phoneLogin["data"]!.Value<string>("phoneToken"), "phoneToken response carries account token");
+                AssertEqual(2, phoneLogin["data"]!.Value<int>("loginType"), "phoneToken login echoes requested login type");
+                AssertEqual(-1, (await Post("/sdkcom/v2/login/phoneToken.lg", new() { ["loginName"] = account.Username, ["password"] = "wrong" })).Value<int>("code"), "phoneToken wrong password rejected");
                 string auto = repeated["data"]!.Value<string>("autoToken")!;
                 JObject resumed = await Post("/sdkcom/v2/login/auto.lg", new() { ["autoToken"] = auto });
                 AssertEqual(account.Uid, resumed["data"]!.Value<long>("id"), "CN auto login identity");
