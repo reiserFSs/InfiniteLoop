@@ -180,7 +180,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     }).ToList()
                 };
             }).ToList();
-            return [quest.QuestId, dyn.QuestState, steps, dyn.FinishedObjectiveIds.OrderBy(id => id).ToList()];
+            return [quest.QuestId, dyn.QuestState, steps, dyn.FinishedObjectiveIds.OrderBy(id => id).ToList(), BigWorldBtRuntime.BuildSkyGardenRepBt(quest)];
         }
 
         // Rep*Progress = [Count] for the counted types in dump.cs D:767267-767330.
@@ -196,7 +196,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // named-key map and passes a HashSet field to AddRangeWithoutGC, so the set must be present. [INF] key `KilledEnemies` =
             // the server-counted dead level NPC place ids (no retail KillEnemy progress was captured). 18 is assumed to use the same
             // layout with nothing counted (the scan is client-detected).
-            BigWorldQuestRuntime.TypeKillEnemy => MessagePack.MessagePackSerializer.Serialize(new Dictionary<string, int[]> { ["KilledEnemies"] = o.KilledEnemies.ToArray() }),
+            BigWorldQuestRuntime.TypeKillEnemy => MessagePack.MessagePackSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["KilledEnemies"] = o.KilledEnemies.ToArray(),
+                ["TotalCount"] = cfg?.ExistsEnemyList?.Count ?? 0,
+            }),
             > TypeCollectSceneObject => EmptyProgress,
             _ => null
         };

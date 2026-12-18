@@ -403,6 +403,8 @@ namespace AscNet.Test
                 foreach (object[] rpc in pushes.Where(p => p.Name == "XRpcCommon").Select(p => MessagePackSerializer.Deserialize<object[]>(p.Content)))
                 {
                     string name = (string)rpc[0];
+                    if (name is not ("RpcRecoverSystemFuncEntryEnableBatchRequest" or "RpcSetSystemFuncEntryEnableBatchRequest" or "RpcControlSystemFunctionRequest"))
+                        continue;
                     object?[] args = MessagePackSerializer.Deserialize<object?[]>((byte[])rpc[1]);
                     if (name == "RpcRecoverSystemFuncEntryEnableBatchRequest")
                     {
@@ -520,15 +522,67 @@ namespace AscNet.Test
             Rt("OnObjectsLoaded", harness.Session);
             S.InstLevelId = savedInst;
 
-            // ---- RepInitialQuests shape ----
+            // ---- RepInitialQuests shape (7.0 5-key RepQuest with embedded RepBt at Key 4) ----
             var rep = (object[])Call("BuildRepInitialQuests", player)!;
             var quests = (List<object?[]>)rep[0];
             object?[] rep2018 = quests.Single(q => (int)q[0]! == 2018);
             object?[] repStep = ((List<object?[]>)rep2018[2]!)[0];
             object?[] repObjective = ((List<object?[]>)repStep[2]!)[0];
-            AssertEqual((4, 2, 3, 4), (rep2018.Length, (int)rep2018[1]!, repStep.Length, repObjective.Length), "rep shape");
+            AssertEqual((5, 2, 3, 4), (rep2018.Length, (int)rep2018[1]!, repStep.Length, repObjective.Length), "rep shape");
             AssertEqual((1, true), ((int)repStep[1]!, (int)repObjective[2]! is > 0 and < 6), "rep states");
             AssertEqual(true, ((List<int>)rep[1]).Contains(2002), "rep finished ids");
+            AssertEqual(true, rep2018[4] is AscNet.GameServer.Handlers.BigWorld.BigWorldXRpc.RawMsgPack, "7.0 RepQuest[4] carries RepBt");
+            {
+                MessagePackReader btReader = new(((AscNet.GameServer.Handlers.BigWorld.BigWorldXRpc.RawMsgPack)rep2018[4]!).Bytes);
+                AssertEqual(5, btReader.ReadMapHeader(), "RepBt 5-key map");
+                int btId = 0, btState = -1, ctxQuestId = 0;
+                string? ctxType = null;
+                HashSet<int> repNodeIds = [];
+                for (int k = 0; k < 5; k++)
+                {
+                    switch (btReader.ReadString())
+                    {
+                        case "i": btId = btReader.ReadInt32(); break;
+                        case "s": btState = btReader.ReadInt32(); break;
+                        case "nrs":
+                            for (int n = btReader.ReadMapHeader(); n > 0; n--) { repNodeIds.Add(btReader.ReadInt32()); btReader.Skip(); }
+                            break;
+                        case "fnis": btReader.Skip(); break;
+                        case "ctx":
+                            ctxType = btReader.ReadString();
+                            for (int c = btReader.ReadMapHeader(); c > 0; c--)
+                            {
+                                if (btReader.ReadString() == "QuestId") ctxQuestId = btReader.ReadInt32();
+                                else btReader.Skip();
+                            }
+                            break;
+                        default: btReader.Skip(); break;
+                    }
+                }
+                AssertEqual((2018, 1, "XLevelLogicLaunchQuestContext", 2018), (btId, btState, ctxType, ctxQuestId), "RepBt header & context");
+                AssertEqual((true, true, true), (repNodeIds.Contains(1), repNodeIds.Contains((int)repStep[0]!), repNodeIds.Contains((int)repObjective[0]!)), "RepBt active root/step/objective nodes");
+                // Nested step (2007: 1 -> Parallel(2) -> 200702) must include intermediate composite node 2 in RepBt.nrs.
+                Theatre5DlcQuest nested2007 = new()
+                {
+                    QuestId = 2007,
+                    DynamicData = new()
+                    {
+                        QuestState = 2,
+                        Steps = new() { [200702] = new() { StepId = 200702, StepState = 1 } },
+                    },
+                };
+                var nestedRep = AscNet.GameServer.Handlers.BigWorld.BigWorldBtRuntime.BuildSkyGardenRepBt(nested2007);
+                AssertEqual(true, nestedRep is not null, "nested 2007 RepBt built");
+                MessagePackReader nestedReader = new(nestedRep!.Value.Bytes);
+                HashSet<int> nestedNodeIds = [];
+                for (int k = nestedReader.ReadMapHeader(); k > 0; k--)
+                {
+                    if (nestedReader.ReadString() == "nrs")
+                        for (int n = nestedReader.ReadMapHeader(); n > 0; n--) { nestedNodeIds.Add(nestedReader.ReadInt32()); nestedReader.Skip(); }
+                    else nestedReader.Skip();
+                }
+                AssertEqual((true, true, true), (nestedNodeIds.Contains(1), nestedNodeIds.Contains(2), nestedNodeIds.Contains(200702)), "nested 2007 RepBt includes root 1, intermediate composite 2, and step 200702");
+            }
 
             // ---- Quest item bag (MaxCount clamp) ----
             Call("ApplySliceRewards", harness.Session, new List<RewardGoods> { new() { TemplateId = 28000000, Count = 5 }, new() { TemplateId = 28000001, Count = 1 }, new() { TemplateId = 1, Count = 9 } });
@@ -700,9 +754,10 @@ namespace AscNet.Test
             Send("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", Args(), 1, 4001, 15 });
             Drain();
             var nav = rpcs.Single(r => r.Name == "RpcAddQuestNavPointForLevelSceneObject");
-            AssertEqual("31,4001,2002,6,0/2/0,False,False,2002034,False,0,101,,False,,0,False,6,100066",
+            AssertEqual("31,4001,2002,6,0/2/0,False,False,2002034,False,0,101,,False,,2002,False,6,100066",
                 string.Join(",", nav.Args.Select(a => a switch { null => "", string text => text, IEnumerable<object?> l => string.Join("/", l.Select(Convert.ToSingle)), float f when f == 0 => "0", _ => a.ToString() })), "7.0 nav point fields (18 keys)");
             AssertEqual((1, 0), (nav.Target, nav.Level), "nav envelope target/level");
+            AssertEqual(true, rpcs.Any(r => r.Name == "RpcBtObjectiveAddNavPoints"), "7.0 RpcBtObjectiveAddNavPoints pushed alongside nav point");
             rpcs.Clear();
 
             // ---- A: interact scene object 100066 (InteractComplete) ----
@@ -719,8 +774,13 @@ namespace AscNet.Test
             ClientFinish("B finish");
             Expect("B finish", "2002046:6", "2002047:1", "2002047:2", "2002047:3", "nav+2002047");
 
-            // ---- C: reach 2002047 (no exit actions: everything before the response) ----
-            X("RpcQuestObjectiveCompleteRequest", Complete(2002, 2002047));
+            // ---- C: reach 2002047 via 7.0 RpcBtObjectiveCompleteRequest (no exit actions: everything before the response) ----
+            byte[] btComplete2002047 = MessagePackSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["k"] = new Dictionary<string, int> { ["i"] = 2002, ["hi"] = 2002, ["t"] = 0 },
+                ["oi"] = 2002047,
+            });
+            X("RpcBtObjectiveCompleteRequest", btComplete2002047);
             Expect("C reach 2002047", "2002047:4", "nav-63", "2002047:5", "2002047:6", "2002048:1", "2002048:2", "2002048:3", "nav+2002048");
 
             // ---- D: reach 2002048; exit = LoadNpc + caption + teleporter ----
@@ -783,16 +843,23 @@ namespace AscNet.Test
             relog.Session.BigWorldWorldId = 400;
             Rt("OnPlayerEnterLevelComplete", relog.Session);
             List<string> relogNavs = [];
+            int relogBtStarts = 0;
             // Pushes outside a request/response pair may still be in flight on the loopback socket: poll briefly.
             for (int attempt = 0; attempt < 50 && relogNavs.Count < 2; attempt++, Thread.Sleep(10))
                 while (relog.TryReadAvailablePacket("relog", out Packet rp))
                     if (rp.Type == Packet.ContentType.Push && MessagePackSerializer.Deserialize<Packet.Push>(rp.Content) is { Name: "XRpcCommon" } rpush)
                     {
                         object[] env = MessagePackSerializer.Deserialize<object[]>(rpush.Content);
-                        object?[] navArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])env[1]);
-                        if (((string)env[0]).StartsWith("RpcAddQuestNavPoint"))
+                        string rName = (string)env[0];
+                        if (rName == "RpcBtStart")
+                            relogBtStarts++;
+                        else if (rName.StartsWith("RpcAddQuestNavPoint"))
+                        {
+                            object?[] navArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])env[1]);
                             relogNavs.Add($"{navArgs[0]}:{navArgs[7]}");
+                        }
                     }
+            AssertEqual(2, relogBtStarts, "relog starts BT modules for both active quests");
             AssertEqual("31:2002050 47:20030101", string.Join(" ", relogNavs), "relog nav replay ids restart");
         }
     }

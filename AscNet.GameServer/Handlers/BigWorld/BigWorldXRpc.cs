@@ -8,6 +8,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
     // client->server swaps them. Retail writes integers in their smallest MessagePack encoding.
     internal static class BigWorldXRpc
     {
+        internal readonly record struct RawMsgPack(byte[] Bytes);
+
         internal const byte PlayerControllerId = 1;
         internal const byte ServerControllerId = 15;
 
@@ -103,6 +105,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     break;
                 case byte[] bytes:
                     writer.Write(bytes);
+                    break;
+                case RawMsgPack raw:
+                    writer.WriteRaw(raw.Bytes);
                     break;
                 case System.Collections.IList list:
                     writer.WriteArrayHeader(list.Count);

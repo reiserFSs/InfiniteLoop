@@ -49,8 +49,8 @@ namespace AscNet.Test
             ActorInteractActionContext actor = new(975, 1, 2, 100123, 4001, 1);
             AssertEqual("84ac416374696f6e4c697374496409ad4c61756e6368436f6e74657874bd584c6576656c4c6f6769634c61756e63685175657374436f6e7465787483a751756573744964cd07d3ab4f626a6563746976654964ce0131a295ae4f626a656374697665537461746502aa5374617274496e64657804a8456e64496e64657804",
                 Hex(BigWorldLevelActions.BuildExecuteMessage(9, 4, 4, quest)), "ClientExecute quest context bytes");
-            AssertEqual("84ac416374696f6e4c697374496401ad4c61756e6368436f6e74657874d925584c6576656c4c6f6769634c61756e63684163746f72496e746572616374436f6e7465787486ac4c61756e6368657255554944cd03cfb44c61756e63686572436f6e74726f6c6c6572496401a94163746f725479706502ac4163746f72506c6163654964ce0001871ba74c6576656c4964cd0fa1a84f7074696f6e496401aa5374617274496e64657800a8456e64496e64657800",
-                Hex(BigWorldLevelActions.BuildExecuteMessage(1, 0, 0, actor)), "ClientExecute actor context bytes");
+            AssertEqual("84ac416374696f6e4c697374496401ad4c61756e6368436f6e74657874d925584c6576656c4c6f6769634c61756e63684163746f72496e746572616374436f6e7465787487ac4c61756e6368657255554944cd03cfb44c61756e63686572436f6e74726f6c6c6572496401a94163746f725479706502ac4163746f72506c6163654964ce0001871ba74c6576656c4964cd0fa1a84f7074696f6e496401a9497341626f72746564c2aa5374617274496e64657800a8456e64496e64657800",
+                Hex(BigWorldLevelActions.BuildExecuteMessage(1, 0, 0, actor)), "ClientExecute 7.0 actor context bytes (with IsAborted)");
             AssertEqual("84ac416374696f6e4c697374496409aa5374617274496e64657804a8456e64496e64657804a7436f6e74657874bd584c6576656c4c6f6769634c61756e63685175657374436f6e7465787483a751756573744964cd07d3ab4f626a6563746976654964ce0131a295ae4f626a656374697665537461746502",
                 Hex(BigWorldLevelActions.BuildFinishMessage(9, 4, 4, quest)), "Finish quest context bytes");
         }
@@ -194,7 +194,7 @@ namespace AscNet.Test
             QuestActionContext enter301 = new(2003, 20030101, 2);
             Run(Actions(20030101, "EnterActions"), enter301);
             var c = Drain();
-            AssertEqual("RpcQuestUpdate,XRpcActorReplicate,RpcActorChangeController,XRpcActorReplicate,RpcActorChangeController,XRpcActorReplicate,RpcActorChangeController,Component:RpcSetInteractableCmpEnableRequest,Component:RpcSetInteractableCmpEnableRequest,RpcLevelActionClientExecute",
+            AssertEqual("RpcQuestUpdate,RpcCreateBtNode,RpcUpdateBtState,RpcBtStart,XRpcActorReplicate,RpcActorChangeController,XRpcActorReplicate,RpcActorChangeController,XRpcActorReplicate,RpcActorChangeController,Component:RpcSetInteractableCmpEnableRequest,Component:RpcSetInteractableCmpEnableRequest,RpcLevelActionClientExecute",
                 Labels(c.Where(p => p.Label != "NotifyBigWorldNotReadMessage").ToList()), "20030101 enter push order");
             List<int> uuids = c.Where(p => p.Label == "XRpcActorReplicate").Select(p => (int)BwInt(MessagePackSerializer.Deserialize<object?[]>(p.Content)[5])).ToList();
             AssertEqual((npcUuid >> 4) + 1, uuids[0] >> 4, "three distinct sequential uuids continue after the previous load");
@@ -224,6 +224,85 @@ namespace AscNet.Test
             AssertEqual(3, completed, "2002014 not complete before the follow Finish");
             AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(exec14.Id, 3, 3, exit14)), "follow Finish");
             AssertEqual(4, completed, "2002014 completed");
+            Drain();
+
+            // ---- Sample E: 7.0 ScreenFadeIn (19014) blocking + multi-fade segment split (Story 45 10010301 Node 15 ScriptExit).
+            // XLevelActionScreenFadeIn.Init overwrites the single XQuestManager._screenFade callback, so two 19014 actions
+            // in one client segment clobber the first callback and hang on a black screen; also 19014 must block before a
+            // following ServerThenClient action (20000 TeleportPlayer).
+            AssertEqual(true, BigWorldLevelActions.WaitsForClient(19014, new JObject()), "ScreenFadeIn waits for client");
+            AssertEqual(true, BigWorldLevelActions.WaitsForClient(15004, new JObject()), "OpenSkipHint waits for client");
+            AssertEqual((true, false), (
+                BigWorldLevelActions.WaitsForClient(14013, JObject.Parse("{\"WaitComplete\":true}")),
+                BigWorldLevelActions.WaitsForClient(14013, JObject.Parse("{\"WaitComplete\":false}"))), "NpcSetFacing WaitComplete");
+            AssertEqual((true, false), (
+                BigWorldLevelActions.WaitsForClient(6005, JObject.Parse("{\"NoWaitExitFinish\":false}")),
+                BigWorldLevelActions.WaitsForClient(6005, JObject.Parse("{\"NoWaitExitFinish\":true}"))), "FilmImmersionModeExit NoWaitExitFinish");
+            AssertEqual((true, true, false), (
+                BigWorldLevelActions.WaitsForClient(20000, JObject.Parse("{\"BlackScreenEnterDuration\":0.5}")),
+                BigWorldLevelActions.WaitsForClient(20000, JObject.Parse("{\"ScreenEffectId\":300019}")),
+                BigWorldLevelActions.WaitsForClient(20000, JObject.Parse("{\"BlackScreenEnterDuration\":0,\"BlackScreenExitDuration\":0,\"ScreenEffectId\":0}"))), "TeleportPlayer 7.0 fade params");
+
+            // Case E1: [19014, 20000(ServerThenClient), 19015, 16000, 19014] -> splits into [0,0] then [1,4].
+            int beforeE = completed;
+            JArray fadeSplitWithTp = JArray.Parse(
+                "[{\"ActionType\":19014,\"Params\":{\"ScreenEffectId\":300019,\"Duration\":1.0}}," +
+                "{\"ActionType\":20000,\"Params\":{\"Position\":[0,0,0]}}," +
+                "{\"ActionType\":19015,\"Params\":{\"Duration\":1.0}}," +
+                "{\"ActionType\":16000,\"Params\":{\"DramaName\":\"Drama_100103_001\"}}," +
+                "{\"ActionType\":19014,\"Params\":{\"ScreenEffectId\":300019,\"Duration\":1.0}}]");
+            Run(fadeSplitWithTp, enter301);
+            var e1 = Drain().Where(p => p.Label == "RpcLevelActionClientExecute").ToList();
+            AssertEqual(1, e1.Count, "ScreenFadeIn + TeleportPlayer sends only [0,0] before Finish");
+            var execE1a = ParseExecute(e1[0]);
+            AssertEqual((0, 0), (execE1a.Start, execE1a.End), "first segment [0,0] isolates first ScreenFadeIn");
+            AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(execE1a.Id, 0, 0, enter301)), "E1 [0,0] Finish");
+            var e1b = Drain().Where(p => p.Label == "RpcLevelActionClientExecute").ToList();
+            AssertEqual(1, e1b.Count, "E1 second segment sent after [0,0] Finish");
+            var execE1b = ParseExecute(e1b[0]);
+            AssertEqual((execE1a.Id, 1, 4), (execE1b.Id, execE1b.Start, execE1b.End), "second segment [1,4] contains single ScreenFadeIn");
+            AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(execE1b.Id, 1, 4, enter301)), "E1 [1,4] Finish");
+            AssertEqual(beforeE + 1, completed, "E1 completed");
+            Drain();
+
+            // Case E2: pure ClientOnly [19014, 19015, 19014] (no ServerThenClient between them) -> still splits [0,1] then [2,2].
+            int beforeE2 = completed;
+            JArray fadeSplitClientOnly = JArray.Parse(
+                "[{\"ActionType\":19014,\"Params\":{\"ScreenEffectId\":300019,\"Duration\":1.0}}," +
+                "{\"ActionType\":19015,\"Params\":{\"Duration\":1.0}}," +
+                "{\"ActionType\":19014,\"Params\":{\"ScreenEffectId\":300019,\"Duration\":1.0}}]");
+            Run(fadeSplitClientOnly, enter301);
+            var e2 = Drain().Where(p => p.Label == "RpcLevelActionClientExecute").ToList();
+            AssertEqual(1, e2.Count, "pure-client double ScreenFadeIn sends only [0,1] before Finish");
+            var execE2a = ParseExecute(e2[0]);
+            AssertEqual((0, 1), (execE2a.Start, execE2a.End), "pure-client first segment [0,1]");
+            AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(execE2a.Id, 0, 1, enter301)), "E2 [0,1] Finish");
+            var e2b = Drain().Where(p => p.Label == "RpcLevelActionClientExecute").ToList();
+            AssertEqual(1, e2b.Count, "E2 second segment sent after [0,1] Finish");
+            var execE2b = ParseExecute(e2b[0]);
+            AssertEqual((execE2a.Id, 2, 2), (execE2b.Id, execE2b.Start, execE2b.End), "pure-client second segment [2,2]");
+            AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(execE2b.Id, 2, 2, enter301)), "E2 [2,2] Finish");
+            AssertEqual(beforeE2 + 1, completed, "E2 completed");
+            Drain();
+
+            // Case E3: pure ClientOnly double FilmImmersionModeEnter [6004, 6005, 6004] -> splits [0,1] then [2,2].
+            int beforeE3 = completed;
+            JArray filmSplit = JArray.Parse(
+                "[{\"ActionType\":6004,\"Params\":{\"Duration\":0.5,\"ModeName\":\"Default\"}}," +
+                "{\"ActionType\":6005,\"Params\":{\"Duration\":0.5,\"NoWaitExitFinish\":false}}," +
+                "{\"ActionType\":6004,\"Params\":{\"Duration\":0.5,\"ModeName\":\"Default\"}}]");
+            Run(filmSplit, enter301);
+            var e3 = Drain().Where(p => p.Label == "RpcLevelActionClientExecute").ToList();
+            AssertEqual(1, e3.Count, "double FilmImmersionModeEnter sends only [0,1] before Finish");
+            var execE3a = ParseExecute(e3[0]);
+            AssertEqual((0, 1), (execE3a.Start, execE3a.End), "FilmImmersionMode first segment [0,1]");
+            AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(execE3a.Id, 0, 1, enter301)), "E3 [0,1] Finish");
+            var e3b = Drain().Where(p => p.Label == "RpcLevelActionClientExecute").ToList();
+            AssertEqual(1, e3b.Count, "E3 second segment sent after [0,1] Finish");
+            var execE3b = ParseExecute(e3b[0]);
+            AssertEqual((execE3a.Id, 2, 2), (execE3b.Id, execE3b.Start, execE3b.End), "FilmImmersionMode second segment [2,2]");
+            AssertEqual(0, CallFinish(BigWorldLevelActions.BuildFinishMessage(execE3b.Id, 2, 2, enter301)), "E3 [2,2] Finish");
+            AssertEqual(beforeE3 + 1, completed, "E3 completed");
             Drain();
 
             // ---- WaitTime delays the walk; two distinct delays.

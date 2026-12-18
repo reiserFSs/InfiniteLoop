@@ -22,6 +22,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             public int LastSequence;
             public readonly Dictionary<(int Type, int PlaceId), int> Uuids = new();
             public List<int>? TeamUuids; // uuid per team index after an in-world team sync; null = the snapshot's PlayerNpcUuid(index)
+            public List<(int Uuid, int NpcId)> InitialTeamMembers = []; // (uuid, npcId) replicated in BuildRepLevel for ScriptInit replay
             // KillEnemyGroup members alive in this view: uuid -> (objective id, 1-based spawn index).
             public readonly Dictionary<int, (int ObjectiveId, int Index)> Groups = new();
         }
@@ -36,11 +37,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
             view.LevelId = levelId;
             view.LastSequence = lastSequence;
             view.TeamUuids = null;
+            view.InitialTeamMembers = [];
             view.Uuids.Clear();
             view.Groups.Clear();
             foreach ((int placeId, int uuid) in sceneObjects) view.Uuids[(SceneObjectType, placeId)] = uuid;
             foreach ((int placeId, int uuid) in npcs) view.Uuids[(NpcType, placeId)] = uuid;
         }
+
+        internal static void SetInitialTeamMembers(Session session, int levelId, IEnumerable<(int Uuid, int NpcId)> teamMembers)
+        {
+            if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId)
+                view.InitialTeamMembers = [.. teamMembers];
+        }
+
+        internal static IReadOnlyList<(int Uuid, int NpcId)> InitialTeamMembers(Session session, int levelId) =>
+            Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId ? view.InitialTeamMembers : [];
 
         internal static bool TryGetUuid(Session session, int levelId, int actorType, int placeId, out int uuid)
         {
@@ -138,6 +149,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 }
                 Load(s, levelId, NpcType, placeId, (uuid, sequence) =>
                     BigWorldModule.BuildLevelNpcReplicate(s.player, levelId, row, uuid, BigWorldXRpc.ServerControllerId, sequence));
+                if (BigWorldModule.IsCombatEnemyLevelNpc(levelId, row) && TryGetUuid(s, levelId, NpcType, placeId, out int spawnedUuid))
+                    BigWorldBtRuntime.OnEnemySpawned(s, levelId, spawnedUuid);
             }
         }
 
@@ -151,7 +164,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     continue;
                 }
                 Load(s, levelId, SceneObjectType, placeId, (uuid, sequence) =>
-                    BigWorldModule.BuildSceneObjectReplicate(s.player, levelId, row, uuid, BigWorldXRpc.ServerControllerId, sequence));
+                    BigWorldModule.BuildSceneObjectReplicate(s.player, levelId, row, uuid, BigWorldXRpc.ServerControllerId, sequence,
+                        BigWorldActionHandlers.TryGetSceneObjectCustomState(s, levelId, placeId, out int customState) ? customState : null));
+                if (BigWorldMobSpawner.HasConfig(levelId, placeId) && TryGetUuid(s, levelId, SceneObjectType, placeId, out _))
+                    BigWorldMobSpawner.OnSceneObjectLoaded(s, levelId, placeId);
             }
         }
 
@@ -167,11 +183,31 @@ namespace AscNet.GameServer.Handlers.BigWorld
             view.Uuids[(actorType, placeId)] = uuid;
             s.SendPush("XRpcActorReplicate", build(uuid, sequence));
             s.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcActorChangeController",
-                BigWorldXRpc.Args(levelId, uuid, (int)BigWorldXRpc.PlayerControllerId, true, false), levelId, target: 0));
+                BigWorldXRpc.Args(levelId, uuid, (int)BigWorldXRpc.PlayerControllerId, true, false, null), levelId, target: 0));
         }
 
         // Spawns one KillEnemyGroup member into the replicated level (same wire as LoadNpc). False when the level is not the session's
         // replicated one (the next level snapshot's sync spawns it) or the member is already alive.
+        internal static bool SpawnDynamicNpc(Session s, int levelId, Func<int, int, byte[]> build, out int uuid)
+        {
+            uuid = 0;
+            if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId)
+                return false;
+            int sequence = ++view.LastSequence;
+            uuid = BigWorldModule.ServerUuid(sequence);
+            s.SendPush("XRpcActorReplicate", build(uuid, sequence));
+            s.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcActorChangeController",
+                BigWorldXRpc.Args(levelId, uuid, (int)BigWorldXRpc.PlayerControllerId, true, false, null), levelId, target: 0));
+            return true;
+        }
+
+        internal static void RemoveDynamicNpc(Session s, int levelId, int uuid)
+        {
+            if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId)
+                return;
+            s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(levelId, uuid), levelId, target: 0));
+        }
+
         internal static bool SpawnGroupNpc(Session s, int levelId, int objectiveId, int index, Func<int, int, byte[]> build)
         {
             if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId || view.Groups.ContainsValue((objectiveId, index)))
@@ -181,7 +217,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             view.Groups[uuid] = (objectiveId, index);
             s.SendPush("XRpcActorReplicate", build(uuid, sequence));
             s.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcActorChangeController",
-                BigWorldXRpc.Args(levelId, uuid, (int)BigWorldXRpc.PlayerControllerId, true, false), levelId, target: 0));
+                BigWorldXRpc.Args(levelId, uuid, (int)BigWorldXRpc.PlayerControllerId, true, false, null), levelId, target: 0));
             return true;
         }
 
@@ -202,7 +238,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             foreach (int uuid in view.Groups.Where(g => g.Value.ObjectiveId == objectiveId).Select(g => g.Key).ToList())
             {
                 view.Groups.Remove(uuid);
-                s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(view.LevelId, uuid), view.LevelId, target: 0));
+                s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(view.LevelId, uuid, false), view.LevelId, target: 0));
             }
         }
 
@@ -224,7 +260,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 Touch(s.player.BigWorldState, levelId, actorType, placeId).Loaded = false;
                 s.player.Save();
                 if (Views.TryGetValue(s, out LevelView? view) && view.LevelId == levelId && view.Uuids.Remove((actorType, placeId), out int uuid))
-                    s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(levelId, uuid), levelId, target: 0));
+                {
+                    if (actorType == NpcType)
+                        BigWorldBtRuntime.OnEnemyRemoved(s, levelId, uuid);
+                    else if (actorType == SceneObjectType)
+                        BigWorldMobSpawner.OnSceneObjectUnloaded(s, levelId, placeId);
+                    s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(levelId, uuid, false), levelId, target: 0));
+                }
             }
         }
 
@@ -267,13 +309,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     BigWorldXRpc.Args(enable), levelId, uuid, target: BigWorldXRpc.PlayerControllerId));
         }
 
-        // Current-level convenience overloads used by the hotfix proxy and Lua-facing callers.
+        // Current-level convenience overloads used by the hotfix proxy, interaction handler, and Lua-facing callers.
         internal static void SetInteractable(Session s, int actorType, int placeId, bool enable) =>
-            SetInteractable(s, BigWorldModule.CurrentLevelId(s.player.BigWorldState), actorType, placeId, enable);
+            SetInteractable(s, BigWorldModule.ActiveLevelId(s), actorType, placeId, enable);
 
         internal static bool IsInteractable(Session s, int actorType, int placeId)
         {
-            int levelId = BigWorldModule.CurrentLevelId(s.player.BigWorldState);
+            int levelId = BigWorldModule.ActiveLevelId(s);
             if (InteractableOverride(s.player.BigWorldState, levelId, actorType, placeId) is { } value)
                 return value;
             return actorType switch

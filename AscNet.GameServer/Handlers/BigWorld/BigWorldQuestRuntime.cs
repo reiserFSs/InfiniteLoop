@@ -68,6 +68,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // ESystemFunctionType -> net disables the server applied to the client's XSystemFuncManager this fight (disable and
             // recover +1, enable -1); the client's counters live and die with its fight (see OnLevelSwitching).
             public readonly Dictionary<int, int> FuncHeld = [];
+            // 7.0 SkyGarden BT mirror state: tracks which quest BTs have received RpcBtStart and which nodes exist on the client.
+            public readonly HashSet<int> StartedBts = [];
+            public readonly HashSet<(int QuestId, int NodeId)> CreatedBtNodes = [];
         }
 
         private static readonly ConditionalWeakTable<Session, Rt> States = new();
@@ -164,9 +167,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static void SetState(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg, int state)
         {
-            ObjectiveOf(quest, cfg).ObjectiveState = state;
+            Theatre5DlcQuestStepObjective objective = ObjectiveOf(quest, cfg);
+            objective.ObjectiveState = state;
             Of(session).Changes.Touched.Add(quest.QuestId);
             Push(session, "RpcQuestObjectiveUpdate", quest.QuestId, cfg.Id, state);
+            MirrorBtObjectiveState(session, quest, cfg, objective, state);
             BigWorldQuestHotfix.OnObjectiveState(session, cfg.Id, state);
         }
 
@@ -222,9 +227,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return (I(cfg.LevelId) > 0 ? I(cfg.LevelId) : BigWorldQuestModule.Quests.Value[cfg.QuestId].LevelId) == targetLevelId;
         }
 
-        // The client keeps a quest object after the quest finished and refuses a second one with the same id; RpcRemoveQuest
-        // [QuestId] (XQuestManager.HandleRemoveQuest) drops it before the quest is activated again. [LIVE, issue #73]
-        internal static void DropClientQuest(Session session, int questId) => Push(session, "RpcRemoveQuest", questId);
+        // The client keeps a quest object after the quest finished and refuses a second one with the same id; RpcDestroyBt +
+        // RpcRemoveQuest (XBehaviorTreeManager.HandleDestroyTree / XQuestManager.HandleRemoveQuest) drops both before re-activation.
+        internal static void DropClientQuest(Session session, int questId)
+        {
+            Rt rt = Of(session);
+            if (!rt.Silent && BigWorldBtRuntime.TryGetQuestBtSchema(questId, out _))
+                BigWorldBtRuntime.PushQuestBtDestroy(session, questId);
+            ClearBtTracking(rt, questId);
+            Push(session, "RpcRemoveQuest", questId);
+        }
 
         private static void OpenObjective(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg)
         {
@@ -356,6 +368,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             step.StepState = StepFinished;
             Of(session).Changes.Touched.Add(quest.QuestId);
             Push(session, "RpcQuestStepUpdate", quest.QuestId, stepCfg.Id, StepFinished);
+            MirrorBtStepFinished(session, quest.QuestId, stepCfg.Id);
             // Optional/surplus objectives still open are abandoned with the step.
             foreach (DlcQuestObjectiveTable open in all.Where(o => step.Objectives[o.Id].ObjectiveState is > 0 and < StateFinished))
             {
@@ -374,6 +387,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             BigWorldQuestModule.FinishQuest(session, quest, endStepId, Of(session).Changes);
             Push(session, "RpcQuestUpdate", quest.QuestId, QuestFinished);
+            MirrorBtQuestFinished(session, quest.QuestId);
             // A finished quest changes conditions 10101001/10101005 that CheckRim objectives of other quests wait on (7003 on 7001).
             Reevaluate(session);
         }
@@ -418,6 +432,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 step.Objectives[cfg.Id] = new Theatre5DlcQuestStepObjective { Id = cfg.Id };
             Of(session).Changes.Touched.Add(quest.QuestId);
             Push(session, "RpcQuestStepUpdate", quest.QuestId, stepId, StepInProgress);
+            MirrorBtStepOpened(session, quest.QuestId, stepId);
             void Open()
             {
                 if (quest.DynamicData.Steps.GetValueOrDefault(stepId) != step)
@@ -446,7 +461,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Changes changes = Of(session).Changes;
             changes.Activated.Add(cfg.Id);
             changes.Touched.Add(cfg.Id);
+            ClearBtTracking(Of(session), cfg.Id);
             Push(session, "RpcActivateQuests", new List<object?[]> { BigWorldQuestModule.RepQuest(quest) });
+            SeedBtNodesFromQuest(Of(session), quest);
             if (undertake)
             {
                 Undertake(session, quest);
@@ -474,6 +491,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             quest.DynamicData!.QuestState = QuestInProgress;
             Of(session).Changes.Touched.Add(quest.QuestId);
             Push(session, "RpcQuestUpdate", quest.QuestId, QuestInProgress);
+            MirrorBtQuestUndertaken(session, quest);
             int firstStepId = BigWorldQuestModule.Quests.Value[quest.QuestId].FirstStepId;
             if (!quest.DynamicData.Steps.ContainsKey(firstStepId))
                 OpenStep(session, quest, firstStepId, false);
@@ -501,7 +519,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Of(session).DramaSent.Add(cfg.Id);
             List<float> pos = (cfg.ReferencePos ?? []).Select(v => (float)Convert.ToDouble(v)).ToList();
             List<float> rot = (cfg.ReferenceRot ?? []).Select(v => (float)Convert.ToDouble(v)).ToList();
-            Push(session, "RpcPlayQuestDramaRequest", quest.QuestId, cfg.DramaName, pos, rot, I(cfg.CombineKey));
+            Push(session, "RpcPlayQuestDramaRequest", quest.QuestId, cfg.DramaName, pos, rot, I(cfg.CombineKey), 0, false);
         }
 
         // TakePhotoComplete with a CamParamId: the quest photo mode is opened by the server with RpcOpenGameplayPhotographRequest
@@ -559,11 +577,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     ? saved.HideFlags is > 0 : arg.Value<bool?>("InitHide") ?? false;
                 object? hideFlags = saved?.HideFlags is > 0 ? saved.HideFlags : null;
                 int questType = BigWorldQuestModule.Quests.Value[quest.QuestId].Type;
+                int btId = BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out _) ? quest.QuestId : (arg.Value<int?>("BtId") ?? 0);
                 // 7.0 ARpcAddQuestNavPoint adds [13] EffectName, [14] BtId, [15] IsOptionalObjective, [16] QuestType before [17] PlaceId/TargetPos.
                 Push(session, rpc, navId, I(cfg.LevelId), quest.QuestId, questType,
                     Vec(arg["DisplayOffset"]), arg.Value<bool?>("ShowEffect") ?? false, arg.Value<bool?>("ForceMapPinActive") ?? false,
                     cfg.Id, hidden, (float)(arg.Value<double?>("Radius") ?? 0), arg.Value<int?>("FloorNum") ?? 0, hideFlags, false,
-                    arg.Value<string?>("EffectName"), arg.Value<int?>("BtId") ?? 0, cfg.Optional != 0, questType, target);
+                    arg.Value<string?>("EffectName"), btId, cfg.Optional != 0, questType, target);
                 added.Add((configId, navId));
             }
             foreach (JToken arg in config["TracePosArgs"] as JArray ?? [])
@@ -580,7 +599,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     Add(rpc, arg, arg.Value<int?>("PlaceId") ?? 0);
             }
             if (added.Count > 0)
+            {
                 rt.Navs[cfg.Id] = added;
+                if (BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out var btSchema) && btSchema.NodeIds.Contains(cfg.Id))
+                    BigWorldBtRuntime.PushQuestBtObjectiveAddNavPoints(session, quest.QuestId, cfg.Id, added);
+            }
         }
 
         private static void RemoveNavs(Session session, int objectiveId)
@@ -781,10 +804,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         Close(session, quest, cfg);
             });
 
-        private static void PushProgress(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg, Theatre5DlcQuestStepObjective objective) =>
+        private static void PushProgress(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg, Theatre5DlcQuestStepObjective objective)
+        {
+            byte[]? progress = BigWorldQuestModule.Progress(cfg, objective);
             // Retail RpcQuestObjectiveProgressNotify targets controller 0 (all controllers).
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcQuestObjectiveProgressNotify",
-                BigWorldXRpc.Args(quest.QuestId, cfg.Id, BigWorldQuestModule.Progress(cfg, objective)), 0, target: 0));
+                BigWorldXRpc.Args(quest.QuestId, cfg.Id, progress), 0, target: 0));
+            if (!Of(session).Silent && progress is not null
+                && BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out var schema) && schema.NodeIds.Contains(cfg.Id))
+                BigWorldBtRuntime.PushQuestBtObjectiveProgress(session, quest.QuestId, cfg.Id, progress);
+        }
 
         // Interaction slice: after the interaction's own pushes (and action list) completed.
         // TargetArgs {actorType: {placeId: optionId}} (0 = any option): the objective takes the interaction that used the listed
@@ -964,7 +993,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 foreach (Theatre5DlcQuest quest in relaunch)
                     DropClientQuest(session, quest.QuestId);
                 if (relaunch.Count > 0)
+                {
                     Push(session, "RpcReLaunchQuests", relaunch.Select(BigWorldQuestModule.RepQuest).ToList());
+                    foreach (Theatre5DlcQuest quest in relaunch)
+                        StartReplicatedQuestBt(session, quest);
+                }
                 BigWorldQuestModule.AutoActivate(session);
                 // AscNet policy [INF]: instance quests (EDlcQuestCategory InstLevelStoryQuest 1 / InstLevelPlayQuest 2) bound to
                 // this level start when the player enters it. No config action or client request undertakes them (4026 "Froggie's
@@ -1135,6 +1168,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Scoped(session, false, () =>
             {
                 Rt rt = Of(session);
+                // Seed BT node tracking for all active quests replicated in InitialQuests (including QuestReady quests with
+                // pre-opened steps like 2002/2003), and start BT modules (XBtUiShowModule / XBtTrackModule) for InProgress quests.
+                foreach (Theatre5DlcQuest quest in Data(session).ActiveQuests.Values.OrderBy(q => q.QuestId))
+                {
+                    SeedBtNodesFromQuest(rt, quest);
+                    if (quest.DynamicData?.QuestState == QuestInProgress)
+                        StartReplicatedQuestBt(session, quest);
+                }
                 List<(Theatre5DlcQuest Quest, DlcQuestObjectiveTable Cfg, Theatre5DlcQuestStepObjective Objective)> running = Data(session).ActiveQuests.Values
                     .OrderBy(q => q.QuestId).Where(q => q.DynamicData is not null)
                     .SelectMany(q => q.DynamicData!.Steps.Values.Where(s => s.StepState == StepInProgress).OrderBy(s => s.StepId)
@@ -1179,7 +1220,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     {
                         foreach ((int type, int count) in recover)
                             rt.FuncHeld[type] = rt.FuncHeld.GetValueOrDefault(type) + count;
-                        session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcRecoverSystemFuncEntryEnableBatchRequest", BigWorldXRpc.Args(recover), 0));
+                        session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcRecoverSystemFuncEntryEnableBatchRequest", BigWorldXRpc.Args(recover, false), 0));
                     }
                     if (enable.Count > 0)
                         SendFuncEntry(session, enable, []);
@@ -1228,6 +1269,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             rt.Deferred.Clear();
             rt.Running.Clear();
             rt.DramaSent.Clear();
+            rt.StartedBts.Clear();
+            rt.CreatedBtNodes.Clear();
             rt.LevelLoaded = false;
             rt.ObjectsLoaded = false;
             SuspendTimer(session);
@@ -1244,7 +1287,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 held[type] = held.GetValueOrDefault(type) - 1;
             foreach (int type in disable)
                 held[type] = held.GetValueOrDefault(type) + 1;
-            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSetSystemFuncEntryEnableBatchRequest", BigWorldXRpc.Args(enable, disable), 0));
+            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSetSystemFuncEntryEnableBatchRequest", BigWorldXRpc.Args(enable, disable, false), 0));
         }
 
         // Before RpcPlayerSwitchLevelNotify: the client's XSystemFuncManager keeps its counters across the switch and its
@@ -1264,12 +1307,140 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     disable.Add(type);
             held.Clear();
             if (enable.Count + disable.Count > 0)
-                session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSetSystemFuncEntryEnableBatchRequest", BigWorldXRpc.Args(enable, disable), 0));
+                session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSetSystemFuncEntryEnableBatchRequest", BigWorldXRpc.Args(enable, disable, false), 0));
         }
 
         #endregion
 
         #region Client requests
+
+        internal static void OnClientBtObjectiveComplete(Session session, int questId, int objectiveId) =>
+            OnClientComplete(session, questId, objectiveId);
+
+        #region 7.0 SkyGarden BT Mirror
+
+        private static void ClearBtTracking(Rt rt, int questId)
+        {
+            rt.StartedBts.Remove(questId);
+            rt.CreatedBtNodes.RemoveWhere(k => k.QuestId == questId);
+        }
+
+        private static void SeedBtNodesFromQuest(Rt rt, Theatre5DlcQuest quest)
+        {
+            if (!BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out var schema) || quest.DynamicData is not { } dyn)
+                return;
+            List<(int StepId, Theatre5DlcQuestStep Step)> activeSteps = dyn.Steps
+                .Where(kv => kv.Value.StepState == StepInProgress && schema.NodeIds.Contains(kv.Key))
+                .Select(kv => (kv.Key, kv.Value))
+                .ToList();
+            if ((dyn.QuestState == QuestInProgress || activeSteps.Count > 0) && schema.NodeIds.Contains(schema.RootNodeId))
+            {
+                rt.CreatedBtNodes.Add((quest.QuestId, schema.RootNodeId));
+                foreach ((int stepId, Theatre5DlcQuestStep step) in activeSteps)
+                {
+                    foreach (int anc in schema.AncestorChain(stepId))
+                        rt.CreatedBtNodes.Add((quest.QuestId, anc));
+                    foreach ((int objId, Theatre5DlcQuestStepObjective obj) in step.Objectives)
+                        if (obj.ObjectiveState is >= StateEnter and < StateFinished && schema.NodeIds.Contains(objId))
+                            foreach (int anc in schema.AncestorChain(objId))
+                                rt.CreatedBtNodes.Add((quest.QuestId, anc));
+                }
+            }
+        }
+
+        private static void StartReplicatedQuestBt(Session session, Theatre5DlcQuest quest)
+        {
+            Rt rt = Of(session);
+            if (rt.Silent || !BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out _) || rt.StartedBts.Contains(quest.QuestId))
+                return;
+            SeedBtNodesFromQuest(rt, quest);
+            rt.StartedBts.Add(quest.QuestId);
+            BigWorldBtRuntime.PushQuestBtStart(session, quest.QuestId);
+        }
+
+        private static void EnsureBtRoot(Session session, Rt rt, int questId, BigWorldBtRuntime.QuestBtSchema schema)
+        {
+            if (schema.NodeIds.Contains(schema.RootNodeId) && rt.CreatedBtNodes.Add((questId, schema.RootNodeId)))
+                BigWorldBtRuntime.PushQuestBtCreateNode(session, questId, schema.RootNodeId, BigWorldBtRuntime.NodeRunning, null);
+        }
+
+        // Ensures RootNodeId and any intermediate composite ancestors above targetNodeId exist on the client (top-down).
+        private static void EnsureBtAncestors(Session session, Rt rt, int questId, BigWorldBtRuntime.QuestBtSchema schema, int targetNodeId, bool includeSelf)
+        {
+            foreach (int nid in schema.AncestorChain(targetNodeId))
+            {
+                if (!includeSelf && nid == targetNodeId)
+                    continue;
+                if (rt.CreatedBtNodes.Add((questId, nid)))
+                    BigWorldBtRuntime.PushQuestBtCreateNode(session, questId, nid, BigWorldBtRuntime.NodeRunning, null);
+            }
+        }
+
+        private static void MirrorBtQuestUndertaken(Session session, Theatre5DlcQuest quest)
+        {
+            Rt rt = Of(session);
+            if (rt.Silent || !BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out var schema))
+                return;
+            EnsureBtRoot(session, rt, quest.QuestId, schema);
+            BigWorldBtRuntime.PushQuestBtState(session, quest.QuestId, BigWorldBtRuntime.BtRunning);
+            if (rt.StartedBts.Add(quest.QuestId))
+                BigWorldBtRuntime.PushQuestBtStart(session, quest.QuestId);
+        }
+
+        private static void MirrorBtStepOpened(Session session, int questId, int stepId)
+        {
+            Rt rt = Of(session);
+            if (rt.Silent || !BigWorldBtRuntime.TryGetQuestBtSchema(questId, out var schema) || !schema.NodeIds.Contains(stepId))
+                return;
+            EnsureBtAncestors(session, rt, questId, schema, stepId, includeSelf: true);
+        }
+
+        private static void MirrorBtStepFinished(Session session, int questId, int stepId)
+        {
+            Rt rt = Of(session);
+            if (rt.Silent || !BigWorldBtRuntime.TryGetQuestBtSchema(questId, out var schema) || !schema.NodeIds.Contains(stepId))
+                return;
+            if (rt.CreatedBtNodes.Remove((questId, stepId)))
+                BigWorldBtRuntime.PushQuestBtUpdateNodeState(session, questId, stepId, BigWorldBtRuntime.NodeFinishedSuccess, null);
+        }
+
+        private static void MirrorBtObjectiveState(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg, Theatre5DlcQuestStepObjective objective, int state)
+        {
+            Rt rt = Of(session);
+            if (rt.Silent || !BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out var schema) || !schema.NodeIds.Contains(cfg.Id))
+                return;
+            EnsureBtAncestors(session, rt, quest.QuestId, schema, cfg.Id, includeSelf: false);
+            int nodeState = state switch
+            {
+                StateScriptExit => BigWorldBtRuntime.NodeFinishingSuccess,
+                StateFinished => BigWorldBtRuntime.NodeFinishedSuccess,
+                _ => BigWorldBtRuntime.NodeRunning,
+            };
+            if (state < StateFinished && rt.CreatedBtNodes.Add((quest.QuestId, cfg.Id)))
+                BigWorldBtRuntime.PushQuestBtCreateNode(session, quest.QuestId, cfg.Id, nodeState, state, BigWorldQuestModule.Progress(cfg, objective));
+            else
+            {
+                if (state == StateFinished)
+                    rt.CreatedBtNodes.Remove((quest.QuestId, cfg.Id));
+                BigWorldBtRuntime.PushQuestBtUpdateNodeState(session, quest.QuestId, cfg.Id, nodeState, state);
+            }
+            if (state == StateInProgress)
+                BigWorldBtRuntime.PushQuestBtObjectiveStartUpComplete(session, quest.QuestId, cfg.Id);
+        }
+
+        private static void MirrorBtQuestFinished(Session session, int questId)
+        {
+            Rt rt = Of(session);
+            if (rt.Silent || !BigWorldBtRuntime.TryGetQuestBtSchema(questId, out var schema))
+                return;
+            if (schema.NodeIds.Contains(schema.RootNodeId))
+                BigWorldBtRuntime.PushQuestBtUpdateNodeState(session, questId, schema.RootNodeId, BigWorldBtRuntime.NodeFinishedSuccess, null);
+            BigWorldBtRuntime.PushQuestBtState(session, questId, BigWorldBtRuntime.BtFinished);
+            BigWorldBtRuntime.PushQuestBtDestroy(session, questId);
+            ClearBtTracking(rt, questId);
+        }
+
+        #endregion
 
         internal static bool HandleXRpc(Session session, string rpcName, byte[] args)
         {

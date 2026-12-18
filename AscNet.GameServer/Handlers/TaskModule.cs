@@ -4055,7 +4055,7 @@ namespace AscNet.GameServer.Handlers
                 if (stageId < 10_000_000)
                     continue;
                 found = true;
-                if (!session.stage.Stages.TryGetValue(stageId, out StageDatum? stageData) || !stageData.Passed)
+                if (!HasPassedStage(session, stageId))
                     return false;
             }
             return found;
@@ -4623,8 +4623,6 @@ namespace AscNet.GameServer.Handlers
                 }
                 case 15101 or 15220 or 15225:
                 {
-                    if (session.stage.Stages.Count == 0)
-                        return stored;
                     for (int i = 0; i < parameters.Count; i++)
                     {
                         if (HasPassedStage(session, parameters[i]))
@@ -4912,7 +4910,8 @@ namespace AscNet.GameServer.Handlers
 
         private static bool HasPassedStage(Session session, int stageId)
         {
-            return session.stage.Stages.TryGetValue((uint)stageId, out StageDatum? stage) && stage.Passed;
+            return (session.stage.Stages.TryGetValue((uint)stageId, out StageDatum? stage) && stage.Passed)
+                || BigWorld.BigWorldMainlineModule.HasPassedStage(session, stageId);
         }
 
         internal static void RecordBossSectionScore(Session session, int sectionId, int sectionTotal)

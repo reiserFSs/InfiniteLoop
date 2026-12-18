@@ -114,7 +114,7 @@ namespace AscNet.Test
             FinishRun(2007, 4039);
             AssertEqual(0, Req("DlcInviteQuestAcceptRequest", new DlcInviteQuestAcceptRequest { QuestId = 2007 }), "replay 2007");
             rpcs = Rpcs();
-            AssertEqual(("RpcRemoveQuest", 2007L, "RpcActivateQuests"), (Name(rpcs[0]), Arg0(rpcs[0]), Name(rpcs[1])), "replay drops the client's quest object first");
+            AssertEqual(("RpcDestroyBt", "RpcRemoveQuest", 2007L, "RpcActivateQuests"), (Name(rpcs[0]), Name(rpcs[1]), Arg0(rpcs[1]), Name(rpcs[2])), "replay destroys BT and drops the client's quest object first");
             BigWorldMessageData synced = MessagePackSerializer.Deserialize<NotifyBigWorldMessageRecordUpdate>(pushes.Last(p => p.Name == nameof(NotifyBigWorldMessageRecordUpdate)).Content).BigWorldMessageDict[200701];
             AssertEqual((2, 0, true), (synced.State, synced.StepRecordList.Count, pushes.Any(p => p.Name == nameof(NotifyBigWorldNotReadMessage))), "replayed thread restarts unread and is resynced");
             AssertEqual((2, 0), (S.Messages[200701].State, S.Messages[200701].StepIds.Count), "restarted record persisted");

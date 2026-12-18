@@ -1,4 +1,6 @@
 using AscNet.Common.MsgPack;
+using AscNet.Common.Util;
+using AscNet.Table.V2.share.statussyncfight.level.sceneconfig;
 using Newtonsoft.Json.Linq;
 
 namespace AscNet.GameServer.Handlers.BigWorld
@@ -28,8 +30,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
             t[12000] = e => BigWorldActors.LoadLevelNpcs(e.Session, e.LevelId, PlaceIds(e));
             t[12001] = e => BigWorldActors.LoadSceneObjects(e.Session, e.LevelId, PlaceIds(e));
             t[19002] = SetVar;
-            t[19010] = e => BigWorldQuestRuntime.SetNavPointActive(e.Session, e.Params.Value<int>("QuestObjectiveId"),
-                e.Params.Value<int>("NavPointId"), e.Params.Value<bool>("Active"));
+            t[19010] = e =>
+            {
+                int objId = e.Params.Value<int>("QuestObjectiveId");
+                int navId = e.Params.Value<int>("NavPointId");
+                bool active = e.Params.Value<bool>("Active");
+                if (e.Context is BtActionContextBase)
+                    BigWorldBtRuntime.SetNavPointActive(e.Session, objId, navId, active);
+                else
+                    BigWorldQuestRuntime.SetNavPointActive(e.Session, objId, navId, active);
+            };
             t[21000] = e => BigWorldQuestRuntime.UnderTakeSelfQuest(e.Session, RequireQuest(e).QuestId);
             t[21001] = e => BigWorldActors.UnloadLevelNpcs(e.Session, e.LevelId, PlaceIds(e));
             t[21002] = e => BigWorldActors.UnloadSceneObjects(e.Session, e.LevelId, PlaceIds(e));
@@ -37,14 +47,68 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 e.Params.Value<int?>("QuestId"));
         }
 
-        private static IEnumerable<int> PlaceIds(ActionEnv e) => e.Params["PlaceIdList"]!.Values<int>();
+        private static readonly Lazy<Dictionary<(int LevelId, int ActorGroupId), int[]>> ActorGroupsByLevel = new(() =>
+        {
+            ILookup<(string, int), LevelActorGroupTable> byGroup = TableReaderV2.Parse<LevelActorGroupTable>()
+                .ToLookup(row => (row.Sector ?? string.Empty, row.ConfigGroupId));
+            Dictionary<(int, int), int[]> map = new();
+            foreach (var level in BigWorldModule.Levels.Value.Values)
+            {
+                foreach (int cfgGroupId in level.ConfigGroups.Concat(level.DeferredConfigGroups))
+                {
+                    foreach (LevelActorGroupTable row in byGroup[BigWorldModule.GroupKey(level, cfgGroupId)])
+                    {
+                        if (string.IsNullOrWhiteSpace(row.ObjectIds))
+                            continue;
+                        int[] ids = row.ObjectIds.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                            .Select(s => int.TryParse(s.Trim(), out int v) ? v : 0)
+                            .Where(v => v > 0)
+                            .ToArray();
+                        map[(level.Id, row.ActorGroupId)] = ids;
+                    }
+                }
+            }
+            return map;
+        });
+
+        private static IEnumerable<int> PlaceIds(ActionEnv e)
+        {
+            if (e.Params.Value<bool?>("UseCommonPlaceIdParam") == true && e.Params["PlaceIdParam"] is JObject param)
+            {
+                int type = param.Value<int>("PlaceIdType");
+                if (type == 0)
+                {
+                    int pid = param.Value<int>("PlaceId");
+                    return pid > 0 ? [pid] : [];
+                }
+                if (type == 1 && param["PlaceIds"] is JArray arr)
+                    return arr.Values<int>().Where(id => id > 0);
+                if (type == 2)
+                {
+                    int gid = param.Value<int>("GroupId");
+                    return gid > 0 && ActorGroupsByLevel.Value.TryGetValue((e.LevelId, gid), out int[]? ids) ? ids : [];
+                }
+                return [];
+            }
+            return e.Params["PlaceIdList"] is JArray list ? list.Values<int>() : [];
+        }
 
         private static QuestActionContext RequireQuest(ActionEnv e) => e.Context as QuestActionContext
             ?? throw new InvalidDataException($"Level action {e.ActionType} needs a quest context, got {e.Context.GetType().Name}.");
 
-        // 5001 EnableActorInteractableComponent [PlaceId, ActorType, Enable]; retail: RpcSetInteractableCmpEnableRequest.
-        private static void EnableActorInteractable(ActionEnv e) =>
-            BigWorldActors.SetInteractable(e.Session, e.LevelId, e.Params.Value<int>("ActorType"), e.Params.Value<int>("PlaceId"), e.Params.Value<bool>("Enable"));
+        // 5001 EnableActorInteractableComponent [PlaceId, ActorType, Enable, UseCommonPlaceIdParam, PlaceIdParam]; retail: RpcSetInteractableCmpEnableRequest.
+        private static void EnableActorInteractable(ActionEnv e)
+        {
+            int actorType = e.Params.Value<int>("ActorType");
+            bool enable = e.Params.Value<bool>("Enable");
+            if (e.Params.Value<bool?>("UseCommonPlaceIdParam") == true)
+            {
+                foreach (int pid in PlaceIds(e))
+                    BigWorldActors.SetInteractable(e.Session, e.LevelId, actorType, pid, enable);
+                return;
+            }
+            BigWorldActors.SetInteractable(e.Session, e.LevelId, actorType, e.Params.Value<int>("PlaceId"), enable);
+        }
 
         // 1001 ActivateTeleporter: persisted activation + NotifyBigWorldActivateTeleporter (BigWorldModule) and, when the
         // scene object is live in the level, its RpcActiveTeleporterNotify (retail 1574/1575 order: notify, component push).

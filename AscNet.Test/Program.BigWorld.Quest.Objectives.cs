@@ -250,16 +250,20 @@ namespace AscNet.Test
                     new List<(int, int)> { (1, 101), (2, 102), (3, 103), (8, 108), (9, 109) }]);
                 void Die(int uuid, string rpc = "XRpcNpcDie") => Request("XRpcActorAction", new object[] { rpc, rpc == "XRpcNpcDieRequest" ? Args(uuid, 0, 0) : Args(0, 0), 1, 6002, 15, rpc == "XRpcNpcDieRequest" ? 0 : uuid });
                 int Kills() => rpcs.Count(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101);
-                string Killed() => string.Join(",", MessagePackSerializer.Deserialize<Dictionary<string, int[]>>((byte[])rpcs.Last(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101).Args[2]!)["KilledEnemies"]);
+                (string Killed, int Total) KillProgress()
+                {
+                    var map = MessagePackSerializer.Deserialize<Dictionary<string, object>>((byte[])rpcs.Last(r => r.Rpc == "RpcQuestObjectiveProgressNotify" && Convert.ToInt32(r.Args[1]) == 20180101).Args[2]!);
+                    return (string.Join(",", ((object[])map["KilledEnemies"]).Select(Convert.ToInt32)), Convert.ToInt32(map["TotalCount"]));
+                }
                 rpcs.Clear();
                 Die(103);
                 Die(999);
                 AssertEqual(0, Kills(), "unlisted NPC and unknown actor do not count");
                 Die(101);
                 Die(101);
-                AssertEqual(("1", 1), (Killed(), Kills()), "kill counted once with the KilledEnemies blob");
+                AssertEqual((("1", 4), 1), (KillProgress(), Kills()), "kill counted once with the KilledEnemies/TotalCount blob");
                 Die(102, "XRpcNpcDieRequest");
-                AssertEqual("1,2", Killed(), "XRpcNpcDieRequest carries NpcId in its arguments");
+                AssertEqual(("1,2", 4), KillProgress(), "XRpcNpcDieRequest carries NpcId in its arguments");
                 Die(108);
                 AssertEqual(3, Obj(2018, 201801, 20180101).ObjectiveState, "still open with a listed NPC alive");
                 Die(109);

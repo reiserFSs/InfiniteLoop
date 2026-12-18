@@ -448,12 +448,30 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 BigWorldActors.SetTeamUuids(session, levelId, uuids);
             byte[] args = BigWorldModule.Pack((ref MessagePackWriter w) =>
             {
-                w.WriteArrayHeader(mode is null ? 2 : 3);
+                w.WriteArrayHeader(mode is null ? 2 : 5);
                 BigWorldXRpc.WriteInt(ref w, levelId);
                 if (mode is { } m) BigWorldXRpc.WriteInt(ref w, m);
                 w.WriteRaw(BuildFightTeamNpcData(cur, team, replicates));
+                if (mode is not null)
+                {
+                    w.Write(false); // IsDisplayPopup (7.0 key 3)
+                    w.WriteNil();   // AssistRecoverList (7.0 key 4)
+                }
             });
             session.SendPush("XRpcCommon", BigWorldXRpc.Common(rpc, args, 0));
+            if (uuids.Count == team.Count)
+            {
+                for (int i = firstNew; i < team.Count; i++)
+                {
+                    // Live XRpcActorReplicate must use ServerControllerId (15) + eqId.Sequence (client drops ControllerId == LocalController
+                    // in XRpcActorReplicateHandler.Run 0x2C66B75 and automatically adopts parent.Controller from ParentUUID).
+                    foreach (int equipId in BigWorldModule.NpcWeaponEquipIds(team[i].Id))
+                        if (BigWorldActors.AllocateServerUuid(session, levelId) is { } eqId)
+                            session.SendPush("XRpcActorReplicate", BigWorldModule.BuildEquipReplicate(
+                                levelId, equipId, uuids[i], eqId.Uuid, BigWorldXRpc.ServerControllerId, eqId.Sequence, 0));
+                    BigWorldModule.SendNpcScriptInit(session, levelId, uuids[i], team[i].Id);
+                }
+            }
         }
 
         // One server-controlled backstage XNpc replicate of a team member new to the client.

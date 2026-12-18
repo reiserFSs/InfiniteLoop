@@ -59,7 +59,10 @@ namespace AscNet.Test
             // ---- Trial team. Cover TrialNpc 3020 (TrialPlayerNpc: Npc 1060, character 1021006) then Append 2015 (Npc 3029).
             Run(Add("3020", 1, 0));
             var pushes = Drain();
-            AssertEqual("RpcAddTrialNpcToTeam", Labels(pushes), "cover push");
+            AssertEqual("RpcAddTrialNpcToTeam,XRpcActorReplicate,XRpcActorReplicate", Labels(pushes), "cover push + 2 XEquip replicates for Npc 1060");
+            object?[] eqPush = MessagePackSerializer.Deserialize<object?[]>(pushes[1].Content);
+            AssertEqual(("XEquip", 15L, lastSequence + 2L, 0L), ((string)eqPush[0]!, BwInt(eqPush[2]), BwInt(eqPush[8]), BwInt(eqPush[9])),
+                "live XEquip replicate uses ServerControllerId (15) and ControllerIncId = allocated sequence");
             object?[] add = Args(pushes[0]);
             object?[] fightTeam = (object?[])add[2]!;
             object?[] npcs = (object?[])fightTeam[1]!;

@@ -215,7 +215,7 @@ namespace AscNet.Test
             Run(14004, """{"WaitComplete":false,"NpcPlaceId":3800004,"TargetPosition":[543.5,192.25,1002.0],"UseNavMesh":true,"OutOfRouteRange":5.0,"StartGuideRange":4.0,"ReachTargetPositionRange":4.0,"WaitDramaCaptionName":null,"WaitDramaCaptionPlayProbability":0.0,"IdleTurningDelayTime":4.0,"GuideMoveTypeMatchesTarget":false,"GuideMoveType":0}""");
             Run(14004, """{"WaitComplete":true,"NpcPlaceId":3800006,"TargetPosition":[-12.5,3.0,77.75],"UseNavMesh":false,"OutOfRouteRange":11.0,"StartGuideRange":10.0,"ReachTargetPositionRange":3.0,"WaitDramaCaptionName":"Wait01","WaitDramaCaptionPlayProbability":0.5,"IdleTurningDelayTime":0.5,"GuideMoveTypeMatchesTarget":true,"GuideMoveType":1}""");
             object?[] guideA = Guide(3800004)!, guideB = Guide(3800006)!;
-            AssertEqual((10, 543.5D, 1002D, true, 5D, 4D, true, 0L), (guideA.Length, Convert.ToDouble(((object?[])guideA[0]!)[0]), Convert.ToDouble(((object?[])guideA[0]!)[2]), (bool)guideA[1]!, Convert.ToDouble(guideA[2]),
+            AssertEqual((13, 543.5D, 1002D, true, 5D, 4D, true, 0L), (guideA.Length, Convert.ToDouble(((object?[])guideA[0]!)[0]), Convert.ToDouble(((object?[])guideA[0]!)[2]), (bool)guideA[1]!, Convert.ToDouble(guideA[2]),
                 Convert.ToDouble(guideA[4]), guideA[5] is null, BwInt(guideA[9])), "NPC A replicates its guide move");
             AssertEqual((-12.5D, false, 10D, "Wait01", 0.5D, true, 1L), (Convert.ToDouble(((object?[])guideB[0]!)[0]), (bool)guideB[1]!, Convert.ToDouble(guideB[3]), (string)guideB[5]!, Convert.ToDouble(guideB[6]),
                 (bool)guideB[8]!, BwInt(guideB[9])), "NPC B replicates its own guide move");

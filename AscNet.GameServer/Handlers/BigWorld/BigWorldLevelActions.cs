@@ -13,7 +13,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
     // 5 (ScriptExit) for ExitActions (babylonia.pcap 1448/1573/1655/1777/1804).
     internal sealed record QuestActionContext(int QuestId, int ObjectiveId, int ObjectiveState) : LevelActionContext;
 
-    internal sealed record ActorInteractActionContext(int LauncherUuid, int LauncherControllerId, int ActorType, int ActorPlaceId, int LevelId, int OptionId) : LevelActionContext;
+    internal sealed record ActorInteractActionContext(int LauncherUuid, int LauncherControllerId, int ActorType, int ActorPlaceId, int LevelId, int OptionId, bool IsAborted = false) : LevelActionContext;
 
     internal abstract record BtActionContextBase(int BtId, int BtHostId, int BtType, int NodeId, int LevelId) : LevelActionContext;
     internal sealed record BtObjectiveActionContext(int BtId, int BtHostId, int BtType, int NodeId, int ObjectiveState, int LevelId)
@@ -53,6 +53,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
     {
         private const int AnyMode = 0, ServerOnlyMode = 1, ClientOnlyMode = 2, ServerThenClientMode = 3, ClientThenServerMode = 4, WaitTimeType = 23000;
 
+        // ClientOnly actions whose Init() mutates a shared singleton (XQuestManager._screenFade / XFilmImmersionMode):
+        // two of the same type in one client segment clobber the first action's callback or duration before it runs.
+        private static bool IsSingletonInitClientAction(int type) => type is 6004 or 6005 or 19014 or 19015;
+
         private static readonly Lazy<Dictionary<int, int>> ExecModes = new(() =>
             TableReaderV2.Parse<LevelActionExecModeTable>().ToDictionary(row => row.ActionType, row => row.ExecMode));
 
@@ -85,7 +89,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // ponytail: server timers are Task.Delay; replaceable so tests can drive the clock deterministically.
         internal static Action<TimeSpan, Action> Schedule = (delay, callback) => Task.Delay(delay).ContinueWith(_ => callback());
 
-        internal static void Reset(Session session) => States.Remove(session);
+        internal static void Reset(Session session)
+        {
+            States.Remove(session);
+            BigWorldMobSpawner.Reset(session);
+            BigWorldPresentScriptFlow.Reset(session);
+            BigWorldActionHandlers.ResetV70State(session);
+        }
 
         internal static void Run(Session session, JArray actions, LevelActionContext context, Action onComplete)
         {
@@ -125,10 +135,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // True when the client action only finishes after the player-visible effect ends (see class comment).
         internal static bool WaitsForClient(int type, JObject p) => type switch
         {
-            16000 => true, // PlayDrama
-            16001 or 16004 or 14000 or 14004 => p.Value<bool?>("WaitComplete") == true,
+            6004 or 14011 or 15004 or 15005 or 15006 or 16000 or 16009 or 19014 => true,
+            6005 => p.Value<bool?>("NoWaitExitFinish") != true,
+            14000 or 14004 or 14013 or 16001 or 16004 or 19017 => p.Value<bool?>("WaitComplete") == true,
             16002 => p.Value<bool?>("IsWaitEnter") == true,
-            20000 => p.Value<bool?>("WithBlackScreen") == true,
+            20000 => p.Value<bool?>("WithBlackScreen") == true
+                || (p.Value<float?>("BlackScreenEnterDuration") ?? 0f) > 0f
+                || (p.Value<float?>("BlackScreenExitDuration") ?? 0f) > 0f
+                || (p.Value<int?>("ScreenEffectId") ?? 0) != 0,
             _ => false,
         };
 
@@ -176,12 +190,20 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
                     int end = index;
                     bool blocking = false;
+                    HashSet<int>? seenSingletonInit = null;
                     for (; end < list.Actions.Count; end++)
                     {
                         (int t, JObject tp) = Read(list.Actions, end);
                         int m = ModeOf(t);
-                        if (m is not (ClientOnlyMode or ServerThenClientMode or ClientThenServerMode) || (m == ServerThenClientMode && blocking))
+                        if (m is not (ClientOnlyMode or ServerThenClientMode or ClientThenServerMode)
+                            || (m == ServerThenClientMode && blocking))
                             break;
+                        if (IsSingletonInitClientAction(t))
+                        {
+                            seenSingletonInit ??= new HashSet<int>();
+                            if (!seenSingletonInit.Add(t))
+                                break;
+                        }
                         blocking |= WaitsForClient(t, tp);
                     }
                     list.Next = end;
@@ -263,15 +285,23 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // RpcLevelActionClientExecuteFinish {ActionListId, StartIndex, EndIndex, Context}. Returns the XRpc response code.
         internal static int HandleClientExecuteFinish(Session session, byte[] args)
         {
-            if (!TryParseClientMessage(args, out int listId, out int start, out int end, out string? contextName, out Dictionary<string, int>? contextFields)
+            if (!TryParseClientMessage(args, out int listId, out int start, out int end, out string? contextName, out Dictionary<string, object>? contextFields)
                 || !States.TryGetValue(session, out State? state)
                 || !state.Lists.TryGetValue(listId, out ActionList? list)
                 || !list.Pending.Contains((start, end)))
                 return BigWorldModule.CodeInvalidRequest;
-            (string name, (string, int)[] fields) = ContextFields(list.Context);
-            if (contextName != name || contextFields!.Count != fields.Length || fields.Any(f => !contextFields.TryGetValue(f.Item1, out int v) || v != f.Item2))
+            (string name, (string Key, object Value)[] fields) = ContextFields(list.Context);
+            if (contextName != name || contextFields!.Count != fields.Length || fields.Any(f => !contextFields.TryGetValue(f.Key, out object? v) || !Equals(v, f.Value)))
                 return BigWorldModule.CodeInvalidRequest;
             list.Pending.Remove((start, end));
+            int targetLevel = TargetLevel(session, list.Context);
+            List<string>? finishedDramas = null;
+            for (int k = start; k <= end && k < list.Actions.Count; k++)
+            {
+                (int t, JObject tp) = Read(list.Actions, k);
+                if (t == 16000 && tp.Value<string>("DramaName") is { Length: > 0 } dn)
+                    (finishedDramas ??= []).Add(dn);
+            }
             if (list.Blocked == (start, end))
             {
                 list.Blocked = null;
@@ -284,16 +314,19 @@ namespace AscNet.GameServer.Handlers.BigWorld
             }
             else
                 TryComplete(state, list);
+            if (finishedDramas is not null)
+                foreach (string dn in finishedDramas)
+                    BigWorldPresentScriptFlow.OnDramaFinish(session, targetLevel, dn);
             return 0;
         }
 
         // Union context: type name string followed inline by the field map (retail writes no array header).
-        private static (string Name, (string, int)[] Fields) ContextFields(LevelActionContext context) => context switch
+        private static (string Name, (string Key, object Value)[] Fields) ContextFields(LevelActionContext context) => context switch
         {
             QuestActionContext q => ("XLevelLogicLaunchQuestContext", [("QuestId", q.QuestId), ("ObjectiveId", q.ObjectiveId), ("ObjectiveState", q.ObjectiveState)]),
             ActorInteractActionContext a => ("XLevelLogicLaunchActorInteractContext",
                 [("LauncherUUID", a.LauncherUuid), ("LauncherControllerId", a.LauncherControllerId), ("ActorType", a.ActorType),
-                 ("ActorPlaceId", a.ActorPlaceId), ("LevelId", a.LevelId), ("OptionId", a.OptionId)]),
+                 ("ActorPlaceId", a.ActorPlaceId), ("LevelId", a.LevelId), ("OptionId", a.OptionId), ("IsAborted", a.IsAborted)]),
             BtObjectiveActionContext b => ("XLevelBtObjectiveContext",
                 [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId), ("ObjectiveState", b.ObjectiveState)]),
             BtActionNodeContext b => ("XLevelBtActionNodeContext",
@@ -335,13 +368,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private static void WriteContext(ref MessagePackWriter writer, LevelActionContext context)
         {
-            (string name, (string, int)[] fields) = ContextFields(context);
+            (string name, (string Key, object Value)[] fields) = ContextFields(context);
             writer.Write(name);
             writer.WriteMapHeader(fields.Length);
-            foreach ((string key, int value) in fields) { writer.Write(key); BigWorldXRpc.WriteInt(ref writer, value); }
+            foreach ((string key, object value) in fields)
+            {
+                writer.Write(key);
+                if (value is bool b) writer.Write(b);
+                else BigWorldXRpc.WriteInt(ref writer, (int)value);
+            }
         }
 
-        private static bool TryParseClientMessage(byte[] args, out int listId, out int start, out int end, out string? contextName, out Dictionary<string, int>? fields)
+        private static bool TryParseClientMessage(byte[] args, out int listId, out int start, out int end, out string? contextName, out Dictionary<string, object>? fields)
         {
             listId = start = end = 0;
             contextName = null;
@@ -360,9 +398,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         case "EndIndex": end = reader.ReadInt32(); haveEnd = true; break;
                         case "Context" or "LaunchContext":
                             contextName = reader.ReadString();
-                            fields = new Dictionary<string, int>();
+                            fields = new Dictionary<string, object>();
                             for (int f = reader.ReadMapHeader(); f > 0; f--)
-                                fields[reader.ReadString()!] = reader.ReadInt32();
+                            {
+                                string key = reader.ReadString()!;
+                                fields[key] = reader.NextMessagePackType == MessagePackType.Boolean
+                                    ? reader.ReadBoolean()
+                                    : reader.ReadInt32();
+                            }
                             break;
                         default: reader.Skip(); break;
                     }

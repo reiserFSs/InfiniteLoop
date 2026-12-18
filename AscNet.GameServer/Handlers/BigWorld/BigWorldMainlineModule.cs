@@ -339,6 +339,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             InitializeTempBagForEntry(data, activeMainId);
             data.Save();
 
+            ResetMainlineLevelActorOverrides(session.player, levelId);
             BigWorldLevelActions.Reset(session);
             BigWorldBtRuntime.Reset(session);
             session.BigWorldWorldId = worldId;
@@ -392,7 +393,23 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 mainSave.SavedLevelId = levelId;
             }
             data.Save();
+            ResetMainlineLevelActorOverrides(session.player, levelId);
             BigWorldBtRuntime.ClearMainlineTrialTeam(session);
+            BigWorldMobSpawner.Reset(session);
+            BigWorldPresentScriptFlow.Reset(session);
+            BigWorldActionHandlers.ResetV70State(session);
+        }
+
+        // Story 45 instance levels (ShouldSaveInstLevelProgress = 0) restart their BT from Node 1 on every entry,
+        // so transient actor load/unload/interactable/AI overrides from prior runs must not carry over.
+        private static void ResetMainlineLevelActorOverrides(Player player, int levelId)
+        {
+            if (!BigWorldModule.Levels.Value.TryGetValue(levelId, out var cfg) || cfg.ShouldSaveInstLevelProgress != 0)
+                return;
+            int removed = player.BigWorldState.ActorOverrides.RemoveAll(o => o.LevelId == levelId)
+                + player.BigWorldState.ActorAiOverrides.RemoveAll(o => o.LevelId == levelId);
+            if (removed > 0)
+                player.Save();
         }
 
         internal static void CompleteAchievementFromLevelAction(Session session, int achievementId)
@@ -1153,6 +1170,28 @@ namespace AscNet.GameServer.Handlers.BigWorld
         }
 
         // Settles a normal or training stage (pushes NotifyBigWorldStageData + NotifyBigWorldStageFinish).
+        internal static bool HasPassedStage(Session session, int stageId) =>
+            HasPassedStage(session.player, stageId);
+
+        internal static bool HasPassedStage(Player player, int stageId)
+        {
+            if (!Stages.Value.ContainsKey(stageId))
+                return false;
+            BigWorldMainlineData? data = BigWorldMainlineData.FindByPlayerId(player.PlayerData.Id);
+            return data is not null && data.Stages.TryGetValue(stageId, out BigWorldMainlineStageRecord? record) && record.Passed;
+        }
+
+        internal static bool HasCompletedChallengeTask(Player player, int stageId, int questId, int objectiveId)
+        {
+            if (stageId <= 0 || questId <= 0 || objectiveId <= 0 || !Stages.Value.ContainsKey(stageId))
+                return false;
+            BigWorldMainlineData? data = BigWorldMainlineData.FindByPlayerId(player.PlayerData.Id);
+            return data is not null
+                && data.Stages.TryGetValue(stageId, out BigWorldMainlineStageRecord? record)
+                && record.CompletedChallengeTaskIds.TryGetValue(questId, out List<int>? objs)
+                && objs.Contains(objectiveId);
+        }
+
         public static bool FinishStage(Session session, int stageId, out int errorCode)
         {
             if (!Stages.Value.TryGetValue(stageId, out BigWorldMainlineStageTable? stage))
@@ -1191,6 +1230,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
             session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(record)] });
             session.SendPush(new NotifyBigWorldStageFinish { Code = 0, StageId = stageId });
+            TaskModule.SendStoryTaskSync(session);
             errorCode = 0;
             return true;
         }
@@ -1313,6 +1353,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 PassTime = passTimeMs,
                 RewardGoodsList = rewards
             });
+            TaskModule.SendStoryTaskSync(session);
             errorCode = 0;
             return true;
         }

@@ -118,24 +118,44 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // Level managers take sequences 1..4, player team NPCs the sequences after them.
         internal const int ManagerSequenceCount = 4, LevelProcessUuid = 1;
         private static readonly byte[] EmptyComponentList = [0x90];
+        // 7.0 XPlayer.Init component order (all 7 Deserialize methods accept nil snapshots).
+        private static readonly byte[] PlayerComponentList = Pack((ref MessagePackWriter w) =>
+        {
+            string[] names =
+            [
+                "XPlayerOpLockComponent",
+                "XPlayerComboAttackComponent",
+                "XPlayerBreakPursuitComponent",
+                "XPlayerPowerTimeComponent",
+                "XPlayerPtRateComponent",
+                "XPlayerHaru2ActionStateComponent",
+                "XPlayerSuperQteComponent",
+            ];
+            w.WriteArrayHeader(names.Length);
+            foreach (string name in names)
+            {
+                w.WriteArrayHeader(2);
+                w.WriteNil();
+                w.Write(name);
+            }
+        });
         internal static int ServerUuid(int sequence) => (sequence << 4) | BigWorldXRpc.ServerControllerId;
         internal static int PlayerNpcUuid(int index) => ServerUuid(ManagerSequenceCount + index + 1);
         // XGameplayManager's gameplay actor (manager sequence 4): parent of the scene objects the gameplay creates.
         internal static int GameplayUuid => ServerUuid(ManagerSequenceCount);
 
-        // RepFight, installed-client layout (retail FightData has 11 keys; dump.cs D:764454 has the older 8-key layout
-        // Time, IsFinished, IsSettled, FloatConfigDict, ResultData, TrialCurNpcPos, TrialNpcAddMode, InitialQuests).
-        // Retail inserts one bool after IsSettled and appends two list tuples; AscNet emits their empty defaults.
+        // RepFight (7.0, 12 keys): [Time, UpdateTimeEnable, IsFinished, IsSettled, FloatConfigDict, ResultData,
+        // TrialCurNpcPos, TrialNpcAddMode, InitialQuests, ExistingNavPoints (3 lists), ExistingLinks (2 lists), FightTimeScale].
         private static byte[] BuildRepFight(Player player, Theatre5WorldData world, bool isMainline = false)
         {
             int playerId = world.Players[0].Id;
             ArrayBufferWriter<byte> buffer = new();
             MessagePackWriter writer = new(buffer);
-            writer.WriteArrayHeader(11);
+            writer.WriteArrayHeader(12);
             writer.Write(0F); // Time: the snapshot is the fight start.
+            writer.Write(false); // UpdateTimeEnable
             writer.Write(false); // IsFinished
             writer.Write(false); // IsSettled
-            writer.Write(false); // installed-client key 3 (absent from dump.cs), default
             // FloatConfigDict: FightConfig float rows for the EGravityType values (Jump, FreeFall) -> "<Type>Gravity".
             List<FightConfigTable> gravity = FightConfig.Value
                 .Where(row => row.Type == "float" && (row.Key == "JumpGravity" || row.Key == "FreeFallGravity"))
@@ -163,6 +183,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             writer.WriteArrayHeader(2);
             for (int i = 0; i < 2; i++)
                 writer.WriteArrayHeader(0);
+            writer.WriteNil(); // FightTimeScale (7.0 key 11)
             writer.Flush();
             return buffer.WrittenMemory.ToArray();
         }
@@ -183,7 +204,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static readonly (string Name, string? DefaultHex, bool ActiveOnly)[] NpcComponents =
         [
             ("XNpcFSMComponent", DefaultNpcFsmHex, false),
-            ("XNpcTimeComponent", "94ca00000000ca00000000ca3f80000090", false),
+            ("XNpcTimeComponent", "95ca00000000ca00000000ca3f80000090c0", false),
             ("XAttribComponent", null, false),
             ("XNpcMoveComponent", null, false),
             // table: joint-hide counts from Npc.BornMagic (BuildModelSnapshot), not a constant.
@@ -209,8 +230,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
             ("XSkillActionComponent", "9200c0", true),
             // 7.0 XSkillExtendBuffComponent: Serialize returns nil when empty; Deserialize returns on nil.
             ("XSkillExtendBuffComponent", null, true),
-            ("XSkillComponent", "9190", true),
-            ("XNpcSkillComponent", "9190", true),
+            // MsgPack nil (0xC0) inside a non-null snapshot avoids NRE in MessagePackBinary.IsNil while setting
+            // _cacheProto = null so 7.0 XSkillComponent.Init / XNpcSkillComponent.Init load the NPC's default skills
+            // and input templates from client tables (an empty "9190" RepSkillComponent skips table init).
+            ("XSkillComponent", "c0", true),
+            ("XNpcSkillComponent", "c0", true),
             ("XHitComponent", "9ec2c2c2c2c404930000c0c404930000c092ca00000000ca0000000093ca00000000ca00000000ca00000000c200008201800280c290", true),
             // 7.0 RepThrowComponent (built by BuildDefaultThrowSnapshot) - engine default.
             ("XThrowComponent", null, true),
@@ -229,6 +253,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static readonly int BackstageComponentCount = Array.FindIndex(NpcComponents, c => c.ActiveOnly);
         private static readonly Lazy<Dictionary<int, AscNet.Table.V2.share.statussyncfight.npc.NpcTable>> DlcNpcs = new(() =>
             TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.npc.NpcTable>().ToDictionary(r => r.Id));
+        private static readonly Lazy<Dictionary<int, AscNet.Table.V2.share.statussyncfight.npc.NpcScriptInitTable>> NpcScriptInits = new(() =>
+            TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.npc.NpcScriptInitTable>().ToDictionary(r => r.Id));
+        private static readonly Lazy<Dictionary<int, AscNet.Table.V2.share.statussyncfight.equip.EquipTable>> DlcEquips = new(() =>
+            TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.equip.EquipTable>().ToDictionary(r => r.Id));
         private static readonly Lazy<Dictionary<int, AscNet.Table.V2.share.statussyncfight.MagicTable>> FightMagics = new(() =>
             TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.MagicTable>().ToDictionary(r => r.Id));
         private static readonly Lazy<Dictionary<int, int>> BuffMagics = new(() =>
@@ -302,9 +330,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // XSkillActionComponent [DUMP48 0x1D84540 get_NeedFightLogic 0x1D6C680; live log: actor NRE every frame +
             // RpcSwitchPlayerNpc NRE in SwitchOut]. They keep the full component list; other members use the 16-component
             // backstage layout.
-            int count = isBackstage && config.NeedFightLogicType != 1 ? BackstageComponentCount : NpcComponents.Length;
-            writer.WriteArrayHeader(count);
-            foreach ((string name, string? defaultHex, _) in NpcComponents.Take(count))
+            int baseCount = !isBackstage || config.NeedFightLogicType == 1 ? NpcComponents.Length : BackstageComponentCount;
+            // 7.0 XNpc.Init (0x28226d9..0x2822705) adds XSkillBallChargeComponent when IsPlayer && SkillBallLayerCount >= 1.
+            // Deserialize(null) throws NRE on proto.LayerCount, so emit RepSkillBallChargeComponent [LayerCount, nil].
+            bool hasSkillBallCharge = config.SkillBallLayerCount >= 1;
+            writer.WriteArrayHeader(baseCount + (hasSkillBallCharge ? 1 : 0));
+            foreach ((string name, string? defaultHex, _) in NpcComponents.Take(baseCount))
             {
                 writer.WriteArrayHeader(2);
                 byte[]? snapshot = name switch
@@ -321,8 +352,103 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 if (snapshot is null) writer.WriteNil(); else writer.Write(snapshot);
                 writer.Write(name);
             }
+            if (hasSkillBallCharge)
+            {
+                writer.WriteArrayHeader(2);
+                writer.Write(Pack((ref MessagePackWriter w) =>
+                {
+                    w.WriteArrayHeader(2);
+                    BigWorldXRpc.WriteInt(ref w, config.SkillBallLayerCount);
+                    w.WriteNil();
+                }));
+                writer.Write("XSkillBallChargeComponent");
+            }
             writer.Flush();
             return buffer.WrittenMemory.ToArray();
+        }
+
+        internal static IReadOnlyList<int> NpcWeaponEquipIds(int npcId) =>
+            DlcNpcs.Value.TryGetValue(npcId, out var config) && config.WeaponEquipId is { Count: > 0 }
+                ? config.WeaponEquipId.Where(id => id > 0).ToArray()
+                : [];
+
+        // 7.0 XEquip actor replicate: XNpc.OnCreateComplete (0x2826036) skips CreateEquip when IsReplicate == true,
+        // expecting XEquip actors to be replicated with ParentUUID = ownerNpcUuid. XRepEquip (7 keys):
+        // [TemplateId, UserId, IsHide, VehicleMissileUUID, DefaultActionIndex, VehicleStopType, ActionMode].
+        // XEquip.Init (0x25ed410) adds 5 components; 0xC0 on Model/Action sets _cacheProto = null so PostInit uses table defaults;
+        // XEquipTimeComponent carries the 7.0 RepTimeComponent engine default (PostInit dereferences TimeComponent when DefaultActionMode == 1).
+        private static readonly byte[] DefaultEquipComponents = Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(5);
+            byte[] nilSnap = [0xC0];
+            w.WriteArrayHeader(2); w.Write(nilSnap); w.Write("XEquipModelComponent");
+            w.WriteArrayHeader(2); w.Write(nilSnap); w.Write("XEquipActionComponent");
+            // XEquipAnimatorComponent inherits AAnimatorComponent.Deserialize -> XRepAnimatorComponent [0, nil, 0f, {}] (engine default).
+            w.WriteArrayHeader(2); w.Write(Convert.FromHexString("9400c0ca0000000080")); w.Write("XEquipAnimatorComponent");
+            w.WriteArrayHeader(2); w.WriteNil(); w.Write("XEquipNodeComponent");
+            w.WriteArrayHeader(2); w.Write(Convert.FromHexString("95ca00000000ca00000000ca3f80000090c0")); w.Write("XEquipTimeComponent");
+        });
+
+        internal static byte[] BuildEquipReplicate(int levelId, int equipId, int ownerNpcUuid, int equipUuid, int controllerId, int incId, int playerId) =>
+            Pack((ref MessagePackWriter w) =>
+            {
+                bool defaultHide = DlcEquips.Value.TryGetValue(equipId, out var eq) && eq.DefaultHide == 1;
+                w.WriteArrayHeader(10);
+                w.Write("XEquip");
+                w.Write(Pack((ref MessagePackWriter c) =>
+                {
+                    c.WriteArrayHeader(7);
+                    BigWorldXRpc.WriteInt(ref c, equipId);
+                    BigWorldXRpc.WriteInt(ref c, ownerNpcUuid);
+                    c.Write(defaultHide); // IsHide (Template.DefaultHide)
+                    c.Write(0);           // VehicleMissileUUID
+                    c.Write(0);           // DefaultActionIndex
+                    c.Write(0);           // VehicleStopType
+                    c.Write(0);           // ActionMode
+                }));
+                w.Write(controllerId);
+                BigWorldXRpc.WriteInt(ref w, levelId);
+                w.Write(false); // IsAI
+                BigWorldXRpc.WriteInt(ref w, equipUuid);
+                BigWorldXRpc.WriteInt(ref w, ownerNpcUuid); // ParentUUID
+                w.Write(DefaultEquipComponents);
+                w.Write(incId);
+                BigWorldXRpc.WriteInt(ref w, playerId);
+            });
+
+        // Replicated player NPCs run XFightScriptProxy.GainControl (isGainControl = true), skipping their Lua
+        // ScriptInit(false) attrib additives and initial magics (e.g. HeavyEnergy max, skill ball counts, buffs).
+        // Replay those table-extracted ScriptInit effects via native RpcAddAttribAdditive / RpcMagic pushes.
+        internal static void SendNpcScriptInit(Session session, int levelId, int actorUuid, int npcId)
+        {
+            if (!DlcNpcs.Value.TryGetValue(npcId, out var config) || config.ScriptId <= 0)
+                return;
+            if (!NpcScriptInits.Value.TryGetValue(config.ScriptId, out var init))
+                return;
+            if (!string.IsNullOrEmpty(init.AttribAdditives))
+            {
+                foreach (string entry in init.AttribAdditives.Split('|', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] parts = entry.Split(':');
+                    if (parts.Length == 3 && int.TryParse(parts[0], out int attrib) && int.TryParse(parts[1], out int value) && int.TryParse(parts[2], out int percent))
+                        session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
+                            "RpcAddAttribAdditive", BigWorldXRpc.Args(attrib, value, percent), levelId, actorUuid, BigWorldXRpc.PlayerControllerId));
+                }
+            }
+            if (!string.IsNullOrEmpty(init.Magics))
+            {
+                foreach (string entry in init.Magics.Split('|', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] parts = entry.Split(':');
+                    if (parts.Length == 3 && int.TryParse(parts[0], out int magicId) && int.TryParse(parts[1], out int level) && int.TryParse(parts[2], out int count))
+                    {
+                        byte[] args = BigWorldXRpc.Args(levelId, (int)BigWorldXRpc.PlayerControllerId, actorUuid, actorUuid, 0, level, magicId, false, false, 0, null, 0, 0);
+                        int times = Math.Max(1, count);
+                        for (int i = 0; i < times; i++)
+                            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcMagic", args, levelId));
+                    }
+                }
+            }
         }
 
         // The team's saved pose in its current level: the instance pose inside an instance (a resumed instance otherwise put
@@ -386,7 +512,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             w.Flush();
         });
 
-        // [Position, Rotation quaternion, nil, nil, 0.0]; nil only when the level has no authored start.
+        // 7.0 XRepMoveComponent (7 keys): [Position, Rotation, FollowController, GuideController, HeightLimit, FlyMoveController, SkillTurnPos].
         private static byte[]? BuildMoveSnapshot((BigWorldVector3 Position, double? RotationY)? pose)
         {
             if (pose is not { } value)
@@ -395,12 +521,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             double halfYaw = (rotationY ?? 0) * Math.PI / 360;
             return Pack((ref MessagePackWriter w) =>
             {
-                w.WriteArrayHeader(5);
+                w.WriteArrayHeader(7);
                 w.WriteArrayHeader(3);
                 w.Write((float)pos.X); w.Write((float)pos.Y); w.Write((float)pos.Z);
                 w.WriteArrayHeader(4);
                 w.Write(0f); w.Write((float)Math.Sin(halfYaw)); w.Write(0f); w.Write((float)Math.Cos(halfYaw));
                 w.WriteNil(); w.WriteNil(); w.Write(0f);
+                w.WriteNil(); // FlyMoveController (7.0 key 5)
+                w.WriteArrayHeader(3); w.Write(0f); w.Write(0f); w.Write(0f); // SkillTurnPos (7.0 key 6)
                 w.Flush();
             });
         }
@@ -431,12 +559,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
         });
 
         // [[[PartId, PartUuid, []] ...], [], []]. Part UUID = actor UUID << 8 | (index + 1) (retail: 991 -> 253697).
-        // Part rows are keyed by NPC id; the commandant has none and retail uses the rows keyed by its AttribId
-        // (1002 -> parts 0 and 100201) - [INFERENCE], same fallback applied to every NPC without own rows.
+        // Client XPartComponent.CreateParts looks up Part.tsv strictly by npc.Id and creates a single default part [0]
+        // when no rows exist; falling back to AttribId emits foreign PartIds that resolve to null Template (PartId 0)
+        // and crash 7.0 XSearchTargetManager.AddSearchTarget with a duplicate key.
         private static byte[] BuildPartSnapshot(AscNet.Table.V2.share.statussyncfight.npc.NpcTable npc, int actorUuid)
         {
-            var rows = DlcParts.Value[npc.Id].Any() ? DlcParts.Value[npc.Id] : DlcParts.Value[npc.AttribId];
-            List<int> partIds = rows.Select(r => r.PartId).ToList();
+            List<int> partIds = DlcParts.Value[npc.Id].Select(r => r.PartId).ToList();
+            if (partIds.Count == 0) partIds.Add(0);
             return Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(3);
@@ -517,21 +646,44 @@ namespace AscNet.GameServer.Handlers.BigWorld
             List<LevelNpcTable> levelNpcs = ReplicatedLevelNpcs(player, levelId);
             int SceneObjectUuid(int index) => ServerUuid(ManagerSequenceCount + npcs.Count + index + 1);
             int LevelNpcUuid(int index) => ServerUuid(ManagerSequenceCount + npcs.Count + sceneObjects.Count + index + 1);
-            int lastSequence = ManagerSequenceCount + npcs.Count + sceneObjects.Count + levelNpcs.Count;
+            int playerActorSequence = ManagerSequenceCount + npcs.Count + sceneObjects.Count + levelNpcs.Count + 1;
+            int decisionClusterSequence = playerActorSequence + 1;
+            int playerActorUuid = ServerUuid(playerActorSequence);
+            int decisionClusterUuid = ServerUuid(decisionClusterSequence);
+            int lastSequence = decisionClusterSequence;
+            List<(int EquipId, int OwnerNpcUuid, int EquipUuid)> teamEquips = [];
+            for (int index = 0; index < npcs.Count; index++)
+                foreach (int equipId in NpcWeaponEquipIds(npcs[index].Id))
+                    teamEquips.Add((equipId, PlayerNpcUuid(index), ServerUuid(++lastSequence)));
             BigWorldActors.OnLevelSnapshot(session, levelId, lastSequence,
                 sceneObjects.Select((so, i) => (so.PlaceId, SceneObjectUuid(i))),
                 levelNpcs.Select((npc, i) => (npc.PlaceId, LevelNpcUuid(i))));
+            BigWorldActors.SetInitialTeamMembers(session, levelId, npcs.Select((npc, i) => (PlayerNpcUuid(i), npc.Id)));
             ArrayBufferWriter<byte> buffer = new();
             MessagePackWriter writer = new(buffer);
-            writer.WriteArrayHeader(6);
+            writer.WriteArrayHeader(12);
             BigWorldXRpc.WriteInt(ref writer, levelId);
             writer.WriteArrayHeader(1);
             WriteRepController(ref writer, levelId, isMaster: true, BigWorldXRpc.PlayerControllerId, playerId, incId: 0, player.PlayerData.Name);
 
             writer.WriteArrayHeader(1); // XRpcActorReplicateList [RpcActorReplicateList]
             string? gameplay = GameplayActors.Value.GetValueOrDefault(levelId);
-            writer.WriteArrayHeader(4 + (gameplay is null ? 0 : 1) + sceneObjects.Count + levelNpcs.Count + npcs.Count);
+            writer.WriteArrayHeader(5 + (gameplay is null ? 0 : 1) + sceneObjects.Count + levelNpcs.Count + 1 + npcs.Count + teamEquips.Count);
             int sceneObjectManager = ServerUuid(1), gameplayManager = ServerUuid(2), playTimer = ServerUuid(3), gameplayUuid = GameplayUuid;
+            // XDecisionClusterManager (7.0 RepDecisionClusterManager [Clusters {}, ClusterIdMap {}, RequestFactoryType Npc=0]):
+            // player-controlled (ControllerId=1) so Update() ticks clusters and issues AI attack tokens to enemies;
+            // precedes level NPCs so XNpcDecisionClusterComponent.PostInit binds a live manager.
+            writer.WriteArrayHeader(10);
+            writer.Write("XDecisionClusterManager");
+            writer.Write(Convert.FromHexString("93808000"));
+            writer.Write(BigWorldXRpc.PlayerControllerId);
+            BigWorldXRpc.WriteInt(ref writer, levelId);
+            writer.Write(false); // IsAI
+            BigWorldXRpc.WriteInt(ref writer, decisionClusterUuid);
+            writer.Write(0); // ParentUUID
+            writer.Write(EmptyComponentList);
+            writer.Write(0); // ControllerIncId
+            BigWorldXRpc.WriteInt(ref writer, playerId);
             // XSceneObjectManager [SceneObjectUuids]
             WriteManagerReplicate(ref writer, "XSceneObjectManager", levelId, sceneObjectManager, lastSequence,
                 Pack((ref MessagePackWriter w) =>
@@ -542,7 +694,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         w.Write(SceneObjectUuid(i));
                 }), EmptyComponentList);
             for (int i = 0; i < sceneObjects.Count; i++)
-                writer.WriteRaw(BuildSceneObjectReplicate(player, levelId, sceneObjects[i], SceneObjectUuid(i), BigWorldXRpc.PlayerControllerId, 0));
+                writer.WriteRaw(BuildSceneObjectReplicate(player, levelId, sceneObjects[i], SceneObjectUuid(i), BigWorldXRpc.PlayerControllerId, 0,
+                    BigWorldActionHandlers.TryGetSceneObjectCustomState(session, levelId, sceneObjects[i].PlaceId, out int customState) ? customState : null));
             for (int i = 0; i < levelNpcs.Count; i++)
                 writer.WriteRaw(BuildLevelNpcReplicate(player, levelId, levelNpcs[i], LevelNpcUuid(i), BigWorldXRpc.PlayerControllerId, 0));
             // XGameplayManager [[GameplayUuids]]
@@ -576,6 +729,20 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (gameplay is not null)
                 WriteManagerReplicate(ref writer, gameplay, levelId, gameplayUuid, lastSequence, null, EmptyComponentList);
 
+            // 7.0 XPlayer actor (XPlayer.PostInit binds OriginController.SetPlayer(this)); must precede team XNpc
+            // replicates so character Lua scripts (e.g. Haru2GetPTState) see a non-null Controller.Player.
+            writer.WriteArrayHeader(10);
+            writer.Write("XPlayer");
+            writer.WriteNil();
+            writer.Write(BigWorldXRpc.PlayerControllerId);
+            BigWorldXRpc.WriteInt(ref writer, levelId);
+            writer.Write(false); // IsAI
+            BigWorldXRpc.WriteInt(ref writer, playerActorUuid);
+            writer.Write(0); // ParentUUID
+            writer.Write(PlayerComponentList);
+            writer.Write(0); // ControllerIncId
+            BigWorldXRpc.WriteInt(ref writer, playerId);
+
             for (int index = 0; index < npcs.Count; index++)
             {
                 writer.WriteArrayHeader(10);
@@ -590,6 +757,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 writer.Write(0); // ControllerIncId
                 BigWorldXRpc.WriteInt(ref writer, playerId);
             }
+            foreach ((int equipId, int ownerNpcUuid, int equipUuid) in teamEquips)
+                writer.WriteRaw(BuildEquipReplicate(levelId, equipId, ownerNpcUuid, equipUuid, BigWorldXRpc.PlayerControllerId, 0, playerId));
 
             WriteRepController(ref writer, levelId, isMaster: false, BigWorldXRpc.ServerControllerId, playerId: 0, incId: lastSequence, name: null);
             writer.Write(MasterControllerId);
@@ -598,6 +767,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
             writer.WriteArrayHeader(2);
             writer.Write("XLevelClearPlaceModule");
             writer.Write(MessagePackSerializer.Serialize(new Dictionary<string, int[]> { ["ExecutedClearPlaceRecords"] = [] }));
+            // 7.0 RepLevel keys 6..11: LevelEnterType, LevelTimeScale, NpcTimeScale, NpcTimeScaleWhiteList, LevelTime, RelinkElapsedTime.
+            writer.Write(0);
+            writer.WriteNil();
+            writer.WriteNil();
+            writer.WriteArrayHeader(0);
+            writer.Write(0f);
+            writer.Write(0f);
             writer.Flush();
             return buffer.WrittenMemory.ToArray();
         }
@@ -676,13 +852,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // XSceneObject RepComponent list in engine order. Presence follows the object's config (teleporter, interactable,
         // collectable, space audio) and its base's actions; snapshots are the model (SceneObjectBase.Model), the placement
         // (config position/rotation) and engine start-up state.
-        private static byte[] BuildSceneObjectComponents(LevelSceneObjectTable so, bool interactable, bool beScanned)
+        private static byte[] BuildSceneObjectComponents(LevelSceneObjectTable so, bool interactable, bool beScanned, int customState)
         {
             var baseRow = SceneObjectBases.Value[so.BaseId];
             bool teleporter = so.IsTeleporter == 1;
             List<(string Name, byte[]? Snapshot)> components =
             [
-                ("XTimeComponent", Convert.FromHexString("94ca00000000ca00000000ca3f80000090")),
+                ("XTimeComponent", Convert.FromHexString("95ca00000000ca00000000ca3f80000090c0")),
                 ("XSceneObjectNodeComponent", null),
                 // [State, Animation ("Born"; teleporters drive their own), Time, Params]
                 ("XSceneObjectAnimatorComponent", Pack((ref MessagePackWriter w) =>
@@ -714,6 +890,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     Convert.FromHexString(beScanned ? "91c3" : "91c2")));
             if (so.SpaceAudio == 1)
                 components.Add(("XSpaceAudioComponent", null));
+            if (so.InitialCustomState > 0 || customState > 0)
+            {
+                components.Add(("XSceneObjectCustomStateComponent", Pack((ref MessagePackWriter w) =>
+                {
+                    w.WriteArrayHeader(1);
+                    BigWorldXRpc.WriteInt(ref w, customState);
+                })));
+            }
             return Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(components.Count);
@@ -745,13 +929,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             ];
         }
 
-        // [Position, Rotation, 0, false, false, SpawnPosition, SpawnRotation, -1, -1, 0.0] from the config placement.
+        // 7.0 RepSceneObjectMoveComponent (13 keys): [Position, Rotation, 0, false, false, SpawnPosition, SpawnRotation,
+        // -1, -1, 0.0, MoveSpeed, IsMovePaused, ShouldPauseMoveAtNextNode] from the config placement.
         private static byte[] BuildSceneObjectMoveSnapshot(LevelSceneObjectTable so)
         {
             float[] q = EulerToQuaternion(so.RotX, so.RotY, so.RotZ);
             return Pack((ref MessagePackWriter w) =>
             {
-                w.WriteArrayHeader(10);
+                w.WriteArrayHeader(13);
                 for (int copy = 0; copy < 2; copy++)
                 {
                     w.WriteArrayHeader(3); w.Write((float)so.PosX); w.Write((float)so.PosY); w.Write((float)so.PosZ);
@@ -759,6 +944,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     if (copy == 0) { w.Write(0); w.Write(false); w.Write(false); }
                 }
                 w.Write(-1); w.Write(-1); w.Write(0f);
+                w.Write(0f); w.Write(false); w.Write(false);
             });
         }
 
@@ -785,6 +971,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 ? level.ConfigGroups.SelectMany(groupId => LevelNpcsByGroup.Value[GroupKey(level, groupId)]).FirstOrDefault(npc => npc.PlaceId == placeId)
                 : null;
 
+        internal static bool IsCombatEnemyLevelNpc(int levelId, LevelNpcTable npc) =>
+            Levels.Value.TryGetValue(levelId, out var level)
+            && string.Equals(level.SectorName, "newscene0700", StringComparison.OrdinalIgnoreCase)
+            && LevelNpcBases.Value.TryGetValue(npc.BaseId, out var levelBase)
+            && DlcNpcs.Value.TryGetValue(levelBase.FightNpcId, out var fightNpc)
+            && fightNpc.NeedFightLogicType == 1
+            && fightNpc.ScriptId > 0;
+
         // Server-controlled XRpcActorReplicate / enter-snapshot entry of a level NPC (7.0 XRpcBase order):
         // [Name, Content, ControllerId, LevelId, IsAI, UUID, ParentUUID, Components, ControllerIncId, PlayerId].
         // Enter snapshot: player-controlled replica (controller 1, IsAI, inc 0). Level-action LoadNpc: server controller 15,
@@ -793,26 +987,30 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             var levelBase = LevelNpcBases.Value[npc.BaseId];
             var fightNpc = FightNpcOf(levelBase, $"Level NPC {npc.PlaceId}");
+            bool isCombatEnemy = IsCombatEnemyLevelNpc(levelId, npc);
+            bool aiEnabled = BigWorldActionHandlers.ActorAiEnabled(player.BigWorldState, levelId, BigWorldActors.NpcType, npc.PlaceId);
             bool interactable = BigWorldActors.InteractableOverride(player.BigWorldState, levelId, BigWorldActors.NpcType, npc.PlaceId) ?? true;
             (BigWorldVector3 Position, BigWorldVector4 Rotation)? pose = BigWorldActors.NpcPose(player.BigWorldState, levelId, npc.PlaceId);
             Placement placement = pose is { } tracked
                 ? new([(float)tracked.Rotation.X, (float)tracked.Rotation.Y, (float)tracked.Rotation.Z, (float)tracked.Rotation.W],
-                    tracked.Position.X, tracked.Position.Y, tracked.Position.Z, npc.ScriptId, npc.DefaultAction, npc.DisableGravity == 1, npc.CanInteract == 1)
-                : new(EulerToQuaternion(npc.RotX, npc.RotY, npc.RotZ), npc.PosX, npc.PosY, npc.PosZ, npc.ScriptId, npc.DefaultAction, npc.DisableGravity == 1, npc.CanInteract == 1);
+                    tracked.Position.X, tracked.Position.Y, tracked.Position.Z, npc.ScriptId, npc.DefaultAction, npc.DisableGravity == 1, npc.CanInteract == 1, npc.DecisionClusterId)
+                : new(EulerToQuaternion(npc.RotX, npc.RotY, npc.RotZ), npc.PosX, npc.PosY, npc.PosZ, npc.ScriptId, npc.DefaultAction, npc.DisableGravity == 1, npc.CanInteract == 1, npc.DecisionClusterId);
             return Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(10);
                 w.Write("XNpc");
-                w.Write(BuildLevelRepNpc(npc, levelBase, BigWorldActionHandlers.NpcTipIconQuestId(player.BigWorldState, levelId, npc.PlaceId)));
+                w.Write(BuildLevelRepNpc(npc, levelBase, BigWorldActionHandlers.NpcTipIconQuestId(player.BigWorldState, levelId, npc.PlaceId),
+                    camp: isCombatEnemy ? EnemyCamp : 4));
                 w.Write(controllerId);
                 BigWorldXRpc.WriteInt(ref w, levelId);
-                w.Write(BigWorldActionHandlers.ActorAiEnabled(player.BigWorldState, levelId, BigWorldActors.NpcType, npc.PlaceId)); // IsAI (SetActorAIEnabled)
+                w.Write(aiEnabled); // IsAI (SetActorAIEnabled)
                 BigWorldXRpc.WriteInt(ref w, uuid);
                 w.Write(0);
-                w.Write(BuildLevelNpcComponents(uuid, placement, fightNpc, interactable, idle: false,
+                w.Write(BuildLevelNpcComponents(uuid, placement, fightNpc, interactable, idle: isCombatEnemy,
                     BigWorldActionHandlers.NpcFollowSave(player.BigWorldState, levelId, npc.PlaceId),
                     BigWorldActionHandlers.NpcFollowPaused(player.BigWorldState, levelId, npc.PlaceId),
-                    BigWorldActionHandlers.NpcGuideSave(player.BigWorldState, levelId, npc.PlaceId)));
+                    BigWorldActionHandlers.NpcGuideSave(player.BigWorldState, levelId, npc.PlaceId),
+                    aiEnabled: aiEnabled));
                 w.Write(incId);
                 w.Write(0);
             });
@@ -874,10 +1072,33 @@ namespace AscNet.GameServer.Handlers.BigWorld
             });
         }
 
-        internal static byte[] BuildSceneObjectReplicate(Player player, int levelId, LevelSceneObjectTable so, int uuid, int controllerId, int incId)
+        internal static byte[] BuildMobSpawnerNpcReplicate(int levelId, int npcTemplateId, int attribIdOverride, int camp, int decisionClusterId, (double X, double Y, double Z) position, double yawDegrees, int uuid, int incId)
+        {
+            if (!DlcNpcs.Value.TryGetValue(npcTemplateId, out var fightNpc))
+                throw new InvalidDataException($"MobSpawner NPC template {npcTemplateId} has no Npc row.");
+            int effectiveCamp = camp > 0 ? camp : EnemyCamp;
+            Placement placement = new(EulerToQuaternion(0, yawDegrees, 0), position.X, position.Y, position.Z, 0, null, false, false, decisionClusterId);
+            return Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(10);
+                w.Write("XNpc");
+                w.Write(BuildRepNpc(null, npcTemplateId, 0, 0, effectiveCamp, isPlayer: false, isBackstage: false, null, actorSignificance: 1));
+                w.Write(BigWorldXRpc.ServerControllerId);
+                BigWorldXRpc.WriteInt(ref w, levelId);
+                w.Write(true); // IsAI
+                BigWorldXRpc.WriteInt(ref w, uuid);
+                w.Write(0);
+                w.Write(BuildLevelNpcComponents(uuid, placement, fightNpc, interactable: false, idle: true, null, false, null, aiEnabled: true, attribIdOverride: attribIdOverride));
+                w.Write(incId);
+                w.Write(0);
+            });
+        }
+
+        internal static byte[] BuildSceneObjectReplicate(Player player, int levelId, LevelSceneObjectTable so, int uuid, int controllerId, int incId, int? customStateOverride = null)
         {
             HashSet<int> activatedTeleporters = player.BigWorldState.TeleporterData.TryGetValue(levelId, out List<int>? activated) ? [.. activated] : [];
             bool interactable = BigWorldActors.InteractableOverride(player.BigWorldState, levelId, BigWorldActors.SceneObjectType, so.PlaceId) ?? true;
+            int customState = customStateOverride ?? so.InitialCustomState;
             return Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(10);
@@ -896,7 +1117,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 w.Write(true);
                 BigWorldXRpc.WriteInt(ref w, uuid);
                 w.Write(0);
-                w.Write(BuildSceneObjectComponents(so, interactable, BigWorldActors.BeScannedOverride(player.BigWorldState, levelId, so.PlaceId)));
+                w.Write(BuildSceneObjectComponents(so, interactable, BigWorldActors.BeScannedOverride(player.BigWorldState, levelId, so.PlaceId), customState));
                 w.Write(incId);
                 w.Write(0);
             });
@@ -969,14 +1190,15 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static void WriteGuideController(ref MessagePackWriter w, Theatre5NpcGuideMoveSaveData? g)
         {
             if (g is null) { w.WriteNil(); return; }
-            w.WriteArrayHeader(10);
+            w.WriteArrayHeader(13);
             w.WriteArrayHeader(3); w.Write(g.TargetPosition?.X ?? 0f); w.Write(g.TargetPosition?.Y ?? 0f); w.Write(g.TargetPosition?.Z ?? 0f);
             w.Write(g.UseNavMesh ?? false); w.Write(g.OutOfRouteRange); w.Write(g.StartGuideRange); w.Write(g.ReachTargetPositionRange);
             if (string.IsNullOrEmpty(g.WaitDramaCaptionName)) w.WriteNil(); else w.Write(g.WaitDramaCaptionName);
             w.Write(g.WaitDramaCaptionPlayProbability); w.Write(g.IdleTurningDelayTime); w.Write(g.GuideMoveTypeMatchesTarget ?? false); w.Write(g.GuideMoveType);
+            w.Write(false); w.WriteNil(); w.Write(0); // 7.0 keys 10..12: MoveByPath, PathPtList, PathPtIndex
         }
 
-        private readonly record struct Placement(float[] Rotation, double X, double Y, double Z, int ScriptId, string? DefaultAction, bool DisableGravity, bool CanInteract);
+        private readonly record struct Placement(float[] Rotation, double X, double Y, double Z, int ScriptId, string? DefaultAction, bool DisableGravity, bool CanInteract, int DecisionClusterId = 0);
 
         // XNpc.Init [DUMP48 0x1D59DC0]: the 16 common components, then for NeedFightLogic (Npc.NeedFightLogicType 1 = ENpcNeedFightLogicType.Need)
         // XVar and the fight set Part, Threat, Paralysis, Focus, SkillAction, Skill, NpcSkill, Hit, Protector, Resilience, Reboot (XAI only
@@ -991,25 +1213,41 @@ namespace AscNet.GameServer.Handlers.BigWorld
             "XNpcResilienceComponent", "XNpcReviveComponent", "XCapabilityComponent",
         ];
 
-        // idle: spawned without a level placement (no Perform default action), so the action FSM starts in Idle (the player's engine
-        // default snapshot) instead of the placed NPCs' Perform state.
+        // 7.0 RepAIComponent ([MessagePackObject(True)]): enables AI, FightStateTree, and LevelPlayStateTree on client-simulated NPCs.
+        private static byte[] BuildAiComponentSnapshot(bool aiEnabled) => Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteMapHeader(7);
+            w.Write("AIEnabled"); w.Write(aiEnabled);
+            w.Write("FightStateTreeEnabled"); w.Write(aiEnabled);
+            w.Write("AIVotes"); w.Write(0u);
+            w.Write("FightTreeVotes"); w.Write(0u);
+            w.Write("Data"); w.WriteNil();
+            w.Write("LevelPlayStateTreeEnabled"); w.Write(aiEnabled);
+            w.Write("LevelPlayTreeVotes"); w.Write(0u);
+        });
+
+        // idle: spawned without a level placement or as a combat enemy (no Perform default action), so the action FSM starts in
+        // Idle (the player's engine default snapshot) instead of the placed NPCs' Perform state.
         private static byte[] BuildLevelNpcComponents(int uuid, Placement at, AscNet.Table.V2.share.statussyncfight.npc.NpcTable fightNpc, bool interactable,
-            bool idle, Theatre5NpcSaveData? follow = null, bool followPaused = false, Theatre5NpcGuideMoveSaveData? guide = null)
+            bool idle, Theatre5NpcSaveData? follow = null, bool followPaused = false, Theatre5NpcGuideMoveSaveData? guide = null, bool aiEnabled = true, int attribIdOverride = 0)
         {
             float[] q = at.Rotation;
+            int attribId = attribIdOverride > 0 && DlcAttribs.Value.ContainsKey(attribIdOverride) ? attribIdOverride : fightNpc.AttribId;
             List<(string Name, byte[]? Snapshot)> components =
             [
                 ("XNpcFSMComponent", Convert.FromHexString(idle ? DefaultNpcFsmHex : "92c40e93ff0dc409930002c404930002c001")),
-                ("XNpcTimeComponent", Convert.FromHexString("94ca00000000ca00000000ca3f80000090")),
-                ("XAttribComponent", BuildAttribSnapshot(fightNpc.AttribId)),
+                ("XNpcTimeComponent", Convert.FromHexString("95ca00000000ca00000000ca3f80000090c0")),
+                ("XAttribComponent", BuildAttribSnapshot(attribId)),
                 ("XNpcMoveComponent", Pack((ref MessagePackWriter w) =>
                 {
-                    w.WriteArrayHeader(5);
+                    w.WriteArrayHeader(7);
                     w.WriteArrayHeader(3); w.Write((float)at.X); w.Write((float)at.Y); w.Write((float)at.Z);
                     w.WriteArrayHeader(4); w.Write(q[0]); w.Write(q[1]); w.Write(q[2]); w.Write(q[3]);
                     WriteFollowController(ref w, follow, followPaused);
                     WriteGuideController(ref w, guide);
                     w.Write(0f);
+                    w.WriteNil();
+                    w.WriteArrayHeader(3); w.Write(0f); w.Write(0f); w.Write(0f);
                 })),
                 ("XNpcModelComponent", BuildModelSnapshot(fightNpc)),
                 ("XEffectComponent", null),
@@ -1044,10 +1282,25 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         _ => defaultHex is null ? null : Convert.FromHexString(defaultHex),
                     };
                     components.Add((name, snap));
+                    // 7.0 XNpc.Init adds XAIComponent right after XVarComponent and before XPartComponent for non-player fight NPCs.
+                    if (name == "XVarComponent")
+                        components.Add(("XAIComponent", BuildAiComponentSnapshot(aiEnabled)));
                 }
             if (at.CanInteract)
                 components.Add(("XNpcInteractableComponent", Convert.FromHexString(interactable ? "91c3" : "91c2")));
             components.Add(("XNpcPerformComponent", null));
+            // 7.0 XNpc.Init adds StateTree + DecisionCluster AI components after XNpcPerformComponent for combat NPCs.
+            if (fightNpc.NeedFightLogicType == 1)
+            {
+                components.Add(("XStateTreeComponent", null));
+                // 7.0 XNpcDecisionClusterComponent.PostInit skips AIConfig when IsReplicate == true, expecting
+                // RepNpcDecisionClusterComponent [ClusterId] from the snapshot so TryInitClusterId/SetClusterId registers the NPC.
+                byte[]? clusterSnapshot = at.DecisionClusterId > 0
+                    ? Pack((ref MessagePackWriter w) => { w.WriteArrayHeader(1); BigWorldXRpc.WriteInt(ref w, at.DecisionClusterId); })
+                    : null;
+                components.Add(("XNpcDecisionClusterComponent", clusterSnapshot));
+                components.Add(("XLevelPlayStateTreeComponent", null));
+            }
             return Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(components.Count);
@@ -1083,8 +1336,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static byte[] BuildRepNpc(Theatre5WorldNpcData npc, bool isBackstage) =>
             BuildRepNpc(npc, npc.Id, 0, 0, camp: 1, isPlayer: true, isBackstage, rolePartModels: null, actorSignificance: 1);
 
-        private static byte[] BuildLevelRepNpc(LevelNpcTable npc, AscNet.Table.V2.share.statussyncfight.npc.LevelNpcBaseTable levelBase, int tipIconQuestId) =>
-            BuildRepNpc(null, levelBase.FightNpcId, npc.BaseId, npc.PlaceId, camp: 4, isPlayer: false, isBackstage: false,
+        private static byte[] BuildLevelRepNpc(LevelNpcTable npc, AscNet.Table.V2.share.statussyncfight.npc.LevelNpcBaseTable levelBase, int tipIconQuestId, int camp = 4) =>
+            BuildRepNpc(null, levelBase.FightNpcId, npc.BaseId, npc.PlaceId, camp: camp, isPlayer: false, isBackstage: false,
                 levelBase.RolePartModelIds, npc.ActorSignificance, tipIconQuestId);
 
         private static byte[] BuildRepNpc(Theatre5WorldNpcData? npcData, int templateId, int levelBaseId, int levelInstId, int camp,
@@ -1151,6 +1404,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
             session.SendPush(new StartFightNotify());
         }
 
+        internal static void SetCombatState(Session session, int levelId, bool inCombat)
+        {
+            int playerId = checked((int)session.player.PlayerData.Id);
+            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSetCombatState",
+                MessagePackSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["PlayerId"] = playerId,
+                    ["IsInCombat"] = inCombat,
+                    ["SourceId"] = 0L,
+                }), levelId));
+        }
+
         // Online-mode server engine bootstrap after LoadCompleteResponse (retail order: ecology state, RL-object check,
         // [quest nav points], combat state, begin update).
         internal static void SendPendingLoadCompleteXRpc(Session session)
@@ -1159,14 +1424,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return;
             session.PendingBigWorldLoadCompleteXRpc = false;
             int levelId = ActiveLevelId(session);
-            int playerId = checked((int)session.player.PlayerData.Id);
             // No ecology-construct clear state is persisted: both dictionaries are empty.
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcEcologyConstructClearStateUpdateNotify",
                 BigWorldXRpc.Args(new Dictionary<int, int>(), new Dictionary<int, int>()), 0));
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcBeginCheckRLObjectCompleted", BigWorldXRpc.Args(), levelId));
-            // The world is entered out of combat (no enemies are simulated by AscNet).
-            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSetCombatState",
-                MessagePackSerializer.Serialize(new Dictionary<string, object> { ["PlayerId"] = playerId, ["IsInCombat"] = false }), levelId));
+            // The world is entered out of combat until hostile enemies spawn.
+            SetCombatState(session, levelId, inCombat: false);
             float elapsed = (float)Math.Max(0D, (DateTime.UtcNow - session.BigWorldFightStartedAt).TotalSeconds);
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcBeginUpdateLevel", BigWorldXRpc.Args(elapsed), levelId));
         }
@@ -1201,14 +1464,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 _ when BigWorldBtRuntime.HandleXRpc(session, rpcName, args, out int btCode) => btCode,
                 _ => BigWorldQuestModule.TryHandleXRpc(session, rpcName, args, levelId) ? 0 : AcknowledgeEngineRpc(session, rpcName)
             };
-            if (rpcName == "RpcPlayerEnterLevelComplete" && BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            if (rpcName == "RpcPlayerEnterLevelComplete")
             {
                 int enteredLevelId = levelId > 0 ? levelId : ActiveLevelId(session);
+                bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
                 Action? prev = afterResponse;
                 afterResponse = () =>
                 {
                     prev?.Invoke();
-                    BigWorldBtRuntime.OnMainlineLevelEntered(session, enteredLevelId);
+                    foreach ((int teamUuid, int teamNpcId) in BigWorldActors.InitialTeamMembers(session, enteredLevelId))
+                        SendNpcScriptInit(session, enteredLevelId, teamUuid, teamNpcId);
+                    if (isMainline)
+                        BigWorldBtRuntime.OnMainlineLevelEntered(session, enteredLevelId);
                 };
             }
             session.SendResponse(new XRpcCommonResponse { Code = code }, packet.Id);
@@ -1265,12 +1532,36 @@ namespace AscNet.GameServer.Handlers.BigWorld
         [RequestPacketHandler("XRpcActorAction")]
         public static void XRpcActorActionRequestHandler(Session session, Packet.Request packet)
         {
-            if (!BigWorldXRpc.TryRead(packet.Content, out string rpcName, out byte[] args, out _, out int actorUuid))
+            if (!BigWorldXRpc.TryRead(packet.Content, out string rpcName, out byte[] args, out int envLevelId, out int actorUuid))
             {
                 session.SendResponse(new XRpcActorActionResponse { Code = CodeInvalidRequest }, packet.Id);
                 return;
             }
-            BigWorldQuestRuntime.HandleNpcDeath(session, rpcName, args, actorUuid);
+            if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+            {
+                if (rpcName is "XRpcNpcDieRequest" or "XRpcNpcDie" or "XRpcNpcDeath")
+                {
+                    int targetUuid = actorUuid;
+                    if (rpcName == "XRpcNpcDieRequest" && args.Length > 0)
+                    {
+                        try
+                        {
+                            object?[] decoded = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions);
+                            if (decoded.Length > 0 && decoded[0] is not null)
+                                targetUuid = BigWorldXRpc.ToInt(decoded[0]);
+                        }
+                        catch (MessagePackSerializationException) { }
+                    }
+                    int deathLevelId = envLevelId > 0 ? envLevelId : ActiveLevelId(session);
+                    BigWorldBtRuntime.OnNpcDeath(session, deathLevelId, targetUuid);
+                    BigWorldMobSpawner.OnNpcDied(session, deathLevelId, targetUuid);
+                    BigWorldPresentScriptFlow.OnNpcDied(session, deathLevelId, targetUuid);
+                }
+            }
+            else
+            {
+                BigWorldQuestRuntime.HandleNpcDeath(session, rpcName, args, actorUuid);
+            }
             AcknowledgeEngineRpc(session, rpcName);
             session.SendResponse(new XRpcActorActionResponse(), packet.Id);
         }

@@ -129,8 +129,28 @@ namespace AscNet.Test
             AssertEqual(50, retail.Count, "retail scene object count");
             AssertEqual("", string.Join(",", retail.Keys.Where(placeId => !ours.ContainsKey(placeId))), "every retail scene object replicated");
             foreach ((long placeId, (string content, string components)) in retail)
-                AssertEqual((content, components), ours[placeId], $"scene object {placeId} content/components");
-            AssertEqual("100055,100056,100057,100091", string.Join(",", ours.Keys.Where(placeId => !retail.ContainsKey(placeId)).Order()), "extra scene objects");
+            {
+                AssertEqual(content, ours[placeId].Content, $"scene object {placeId} content");
+                var wantComps = MessagePackSerializer.Deserialize<object?[]>(Convert.FromHexString(components)).Cast<object?[]>().ToList();
+                var gotComps = MessagePackSerializer.Deserialize<object?[]>(Convert.FromHexString(ours[placeId].Components)).Cast<object?[]>().ToList();
+                AssertEqual(string.Join(",", wantComps.Select(c => c[1])), string.Join(",", gotComps.Select(c => c[1])), $"scene object {placeId} components");
+                foreach ((object?[] w, object?[] g) in wantComps.Zip(gotComps))
+                {
+                    string compName = (string)w[1]!;
+                    byte[] wb = (byte[]?)w[0] ?? [], gb = (byte[]?)g[0] ?? [];
+                    if (compName == "XTimeComponent")
+                        AssertEqual("95CA00000000CA00000000CA3F80000090C0", Convert.ToHexString(gb), $"scene object {placeId} 7.0 XTimeComponent");
+                    else if (compName == "XSceneObjectMoveComponent")
+                    {
+                        object?[] gm = MessagePackSerializer.Deserialize<object?[]>(gb);
+                        AssertEqual((13, 0D, false, false), (gm.Length, Convert.ToDouble(gm[10]), (bool)gm[11]!, (bool)gm[12]!), $"scene object {placeId} 7.0 move tail");
+                        AssertEqual(Convert.ToHexString(wb.AsSpan(1)), Convert.ToHexString(gb.AsSpan(1, wb.Length - 1)), $"scene object {placeId} move prefix");
+                    }
+                    else
+                        AssertEqual(Convert.ToHexString(wb), Convert.ToHexString(gb), $"scene object {placeId} {compName}");
+                }
+            }
+            AssertEqual("170000030", string.Join(",", ours.Keys.Where(placeId => !retail.ContainsKey(placeId)).Order()), "only new 7.0 ConfigGroup_110101 scene object beyond 4.5 retail (100055/56/57/91 are IsOnlyClient)");
             AssertEqual(false, ours.ContainsKey(100007) || ours.ContainsKey(100018), "collected chests not replicated");
 
             object?[] manager = ((object?[])((object?[])level[2]!)[0]!).Cast<object?[]>().Single(r => (string)r[0]! == "XSceneObjectManager");
@@ -168,6 +188,8 @@ namespace AscNet.Test
                     byte[] wb = (byte[]?)w[0] ?? [], gb = (byte[]?)g[0] ?? [];
                     if ((string)w[1]! == "XAttribComponent")
                         AssertEqual((true, true), (wb.AsSpan(0, 105 * 21).SequenceEqual(gb.AsSpan(0, 105 * 21)), wb.AsSpan(105 * 21).SequenceEqual(gb.AsSpan(156 * 21, 12 * 4))), $"level NPC {placeId} attrib");
+                    else if ((string)w[1]! == "XNpcTimeComponent")
+                        AssertEqual("95CA00000000CA00000000CA3F80000090C0", Convert.ToHexString(gb), $"level NPC {placeId} 7.0 XNpcTimeComponent");
                     else if ((string)w[1]! == "XNpcMoveComponent")
                     {
                         // Retail captured wandering ecological NPCs mid-route; a fresh level spawns them at the config placement.
@@ -175,9 +197,9 @@ namespace AscNet.Test
                         var row = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.level.sceneconfig.LevelNpcTable>()
                             .First(r => r.PlaceId == placeId);
                         object?[] pos = (object?[])move[0]!;
-                        AssertEqual((5, 3, 4, true, true, 0D, (float)row.PosX, (float)row.PosZ),
+                        AssertEqual((7, 3, 4, true, true, 0D, true, 3, (float)row.PosX, (float)row.PosZ),
                             (move.Length, pos.Length, ((object?[])move[1]!).Length, move[2] is null, move[3] is null, Convert.ToDouble(move[4]),
-                                Convert.ToSingle(pos[0]), Convert.ToSingle(pos[2])), $"level NPC {placeId} move at config placement");
+                                move[5] is null, ((object?[])move[6]!).Length, Convert.ToSingle(pos[0]), Convert.ToSingle(pos[2])), $"level NPC {placeId} 7.0 move at config placement");
                     }
                     else
                         AssertEqual(Convert.ToHexString(wb), Convert.ToHexString(gb), $"level NPC {placeId} {w[1]}");
@@ -238,7 +260,7 @@ namespace AscNet.Test
                 foreach (object?[] actor in replicates.Cast<object?[]>().Where(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId))
                 {
                     byte[]? move = MessagePackSerializer.Deserialize<object?[]>((byte[])actor[7]!).Cast<object?[]>().Single(c => (string)c[1]! == "XNpcMoveComponent")[0] as byte[];
-                    AssertEqual(true, move is not null && MessagePackSerializer.Deserialize<object?[]>(move).Length == 5, "team actor move snapshot present");
+                    AssertEqual(true, move is not null && MessagePackSerializer.Deserialize<object?[]>(move).Length == 7, "team actor move snapshot present");
                 }
                 AssertEqual(0, client.Call<BigWorldOnModuleLoadCompleteResponse>("BigWorldOnModuleLoadCompleteRequest", null).Code, "module load complete");
 
@@ -320,26 +342,37 @@ namespace AscNet.Test
             // ---- Online-min engine snapshots (installed-client layouts; wire-shape oracle = retail capture).
             object?[] oracle = ExtractEnterBytes(Convert.FromBase64String(File.ReadAllText(
                 Path.Combine(AppContext.BaseDirectory, "Fixtures", "BigWorld", "big_world_enter_world_response.msgpack.b64")).Trim()), "FightData");
-            object?[] fight = MessagePackSerializer.Deserialize<object?[]>(enter.EnterResultData.FightData!);
-            AssertEqual(oracle.Length, fight.Length, "RepFight key count matches retail");
+            byte[] fightBytes = enter.EnterResultData.FightData!;
+            MessagePackReader fightReader = new(fightBytes);
+            AssertEqual((12, (byte)0xC0), (fightReader.ReadArrayHeader(), fightBytes[^1]), "7.0 RepFight 12 keys (FightTimeScale = nil)");
+            object?[] fight = MessagePackSerializer.Deserialize<object?[]>(fightBytes);
             AssertEqual(0D, Convert.ToDouble(fight[0]), "RepFight.Time");
             var floats = (IDictionary<object, object>)fight[4]!;
             AssertEqual((-50D, -15D), (Convert.ToDouble(floats["JumpGravity"]), Convert.ToDouble(floats["FreeFallGravity"])), "FloatConfigDict from FightConfig");
             AssertEqual(2, ((object?[])fight[8]!).Length, "RepInitialQuests [Quests, FinishedQuestIds]");
             object?[] level = MessagePackSerializer.Deserialize<object?[]>(enter.EnterResultData.LevelData!);
-            AssertEqual(6, level.Length, "RepLevel key count matches retail");
+            AssertEqual((12, 0L, true, true, 0, 0D, 0D), (level.Length, BwInt(level[6]), level[7] is null, level[8] is null, ((object?[])level[9]!).Length, Convert.ToDouble(level[10]), Convert.ToDouble(level[11])), "7.0 RepLevel 12 keys");
             AssertEqual(4001L, BwInt(level[0]), "RepLevel.LevelId");
             object?[] controller = (object?[])((object?[])level[1]!)[0]!;
             AssertEqual((4001L, true, 1L, playerId, true, player.PlayerData.Name), (BwInt(controller[0]), (bool)controller[1]!, BwInt(controller[2]), BwInt(controller[3]), (bool)controller[5]!, (string)controller[6]!), "player RepController");
             object?[] replicates = (object?[])((object?[])level[2]!)[0]!;
-            string[] managers = ["XSceneObjectManager", "XGameplayManager", "XLevelPlayTimer", "XLevelProcess", "XGameplayBigWorldMain"];
+            string[] managers = ["XDecisionClusterManager", "XSceneObjectManager", "XGameplayManager", "XLevelPlayTimer", "XLevelProcess", "XGameplayBigWorldMain"];
             int sceneObjectCount = replicates.Cast<object?[]>().Count(r => (string)r[0]! == "XSceneObject");
             int levelNpcCount = replicates.Cast<object?[]>().Count(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == 0);
             AssertEqual((true, 5), (sceneObjectCount > 0, levelNpcCount), "level scene objects and default-loaded level NPCs replicated");
-            AssertEqual(string.Join(",", managers.Take(1).Concat(Enumerable.Repeat("XSceneObject", sceneObjectCount))
-                    .Concat(Enumerable.Repeat("XNpc", levelNpcCount)).Concat(managers.Skip(1))
+            AssertEqual(string.Join(",", managers.Take(2).Concat(Enumerable.Repeat("XSceneObject", sceneObjectCount))
+                    .Concat(Enumerable.Repeat("XNpc", levelNpcCount)).Concat(managers.Skip(2))
+                    .Concat(["XPlayer"])
                     .Concat(Enumerable.Repeat("XNpc", world.Players[0].NpcList.Count))),
-                string.Join(",", replicates.Cast<object?[]>().Select(r => (string)r[0]!)), "scene object manager, scene objects, level NPCs, other managers, team NPCs");
+                string.Join(",", replicates.Cast<object?[]>().Select(r => (string)r[0]!)), "decision cluster manager, scene object manager, scene objects, level NPCs, other managers, XPlayer, team NPCs");
+            object?[] dcRep = replicates.Cast<object?[]>().Single(r => (string)r[0]! == "XDecisionClusterManager");
+            AssertEqual((10, "93808000", 1L, 4001L, false, playerId),
+                (dcRep.Length, Convert.ToHexString((byte[])dcRep[1]!), BwInt(dcRep[2]), BwInt(dcRep[3]), (bool)dcRep[4]!, BwInt(dcRep[9])), "7.0 XDecisionClusterManager replicate shape");
+            object?[] xPlayerRep = replicates.Cast<object?[]>().Single(r => (string)r[0]! == "XPlayer");
+            AssertEqual((10, true, 1L, 4001L, false, playerId),
+                (xPlayerRep.Length, xPlayerRep[1] is null, BwInt(xPlayerRep[2]), BwInt(xPlayerRep[3]), (bool)xPlayerRep[4]!, BwInt(xPlayerRep[9])), "7.0 XPlayer replicate shape");
+            AssertEqual("XPlayerOpLockComponent,XPlayerComboAttackComponent,XPlayerBreakPursuitComponent,XPlayerPowerTimeComponent,XPlayerPtRateComponent,XPlayerHaru2ActionStateComponent,XPlayerSuperQteComponent",
+                string.Join(",", MessagePackSerializer.Deserialize<object?[]>((byte[])xPlayerRep[7]!).Cast<object?[]>().Select(c => (string)c[1]!)), "7.0 XPlayer component order");
             object?[] firstReplicate = replicates.Cast<object?[]>().First(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId);
             AssertEqual(("XNpc", 10, 4001L, false, playerId), ((string)firstReplicate[0]!, firstReplicate.Length, BwInt(firstReplicate[3]), (bool)firstReplicate[4]!, BwInt(firstReplicate[9])), "XRpcActorReplicate 7.0 shape");
             object?[] repNpc = MessagePackSerializer.Deserialize<object?[]>((byte[])firstReplicate[1]!);
@@ -382,6 +415,8 @@ namespace AscNet.Test
                     object?[] pose = (object?[])MessagePackSerializer.Deserialize<object?[]>(got!)[0]!;
                     AssertEqual(((float)start.PositionX, (float)start.PositionY, (float)start.PositionZ), (Convert.ToSingle(pose[0]), Convert.ToSingle(pose[1]), Convert.ToSingle(pose[2])), "move snapshot at the level start before a saved pose");
                 }
+                else if (name == "XNpcTimeComponent")
+                    AssertEqual("95CA00000000CA00000000CA3F80000090C0", Convert.ToHexString(got ?? []), "7.0 RepTimeComponent default");
                 else if (name == "XPartComponent")
                     AssertEqual("0,100201", string.Join(",", ((object?[])MessagePackSerializer.Deserialize<object?[]>(got!)[0]!).Select(p => BwInt(((object?[])p!)[0]))), "part ids from Part rows");
                 else if (name == "XAttribComponent")
@@ -416,6 +451,8 @@ namespace AscNet.Test
                     AssertEqual("9190", Convert.ToHexString(got ?? []), "7.0 XRepCapabilityComponent default");
                 else if (name == "XSkillExtendBuffComponent")
                     AssertEqual(true, got is null, $"7.0 {name} nil snapshot");
+                else if (name is "XSkillComponent" or "XNpcSkillComponent")
+                    AssertEqual("C0", Convert.ToHexString(got ?? []), $"7.0 {name} MsgPack nil snapshot");
                 else
                     AssertEqual(Convert.ToHexString(retailByComp[name] ?? []), Convert.ToHexString(got ?? []), $"{name} snapshot");
             }
@@ -716,6 +753,17 @@ namespace AscNet.Test
             AssertEqual((1, 2), (back.PlayerData.FovData.FovType, back.PlayerData.FovData.LevelFovDatas[1]), "PlayerData.FovData");
             AssertEqual(2, client.Pushed<NotifyBigWorldMapData>(nameof(NotifyBigWorldMapData)).BoxRewardedCntData[4001], "map data box count after reload");
             AssertEqual(2, back.PlayerData.EnvironmentQuestData.ActivatedQuestGroupIds[5001], "environment group persisted");
+
+            // ---- Female Commandant (NPC 3005) has no Part.tsv rows: must emit single default part [0], not AttribId 1002's [0, 100201].
+            player.BigWorldState.CommanderGender = 2;
+            BigWorldEnterWorldResponse femaleEnter = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400, LevelId = 4001, UniverseType = 1 });
+            object?[] femaleLevel = MessagePackSerializer.Deserialize<object?[]>(femaleEnter.EnterResultData!.LevelData!);
+            object?[] femaleReplicates = (object?[])((object?[])femaleLevel[2]!)[0]!;
+            object?[] femaleNpcRep = femaleReplicates.Cast<object?[]>().First(r => (string)r[0]! == "XNpc" && BwInt(r[9]) == playerId);
+            object?[] femaleRepNpc = MessagePackSerializer.Deserialize<object?[]>((byte[])femaleNpcRep[1]!);
+            AssertEqual(3005L, BwInt(((IDictionary<object, object>)femaleRepNpc[0]!)["Id"]), "female commandant NpcId 3005");
+            byte[]? femaleParts = Components(femaleNpcRep).Single(c => c.Name == "XPartComponent").Snapshot;
+            AssertEqual("0", string.Join(",", ((object?[])MessagePackSerializer.Deserialize<object?[]>(femaleParts!)[0]!).Select(p => BwInt(((object?[])p!)[0]))), "3005 single default part [0] without AttribId fallback");
         }
 
         private static void ValidateBigWorldCoreOffline()

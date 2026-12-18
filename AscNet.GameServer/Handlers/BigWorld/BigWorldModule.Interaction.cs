@@ -115,7 +115,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 BigWorldXRpc.Args(targetUuid, placeId, targetType, optionId), 0));
             void Finish()
             {
-                session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcNpcInteractFinishNotify", BigWorldXRpc.Args(), 0));
+                // 7.0 RpcNpcInteractFinishNotify [FinishKind: EInteractFinishKind (0 = Completed, 1 = Aborted)].
+                session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcNpcInteractFinishNotify", BigWorldXRpc.Args((byte)0), 0));
                 if (isMainline)
                     BigWorldBtRuntime.OnInteract(session, targetType, placeId, optionId);
                 else
