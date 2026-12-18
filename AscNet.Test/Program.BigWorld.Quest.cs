@@ -738,7 +738,29 @@ namespace AscNet.Test
             AssertEqual(2, State(2002, 200201, 2002014), "2002014 entering while Ready");
             X("RpcPlayerEnterLevelComplete", Args());
             AssertEqual(3, State(2002, 200201, 2002014), "2002014 in progress while Ready");
-            AssertEqual(true, Seq().Contains("drama:Drama_200203"), "opening drama requested");
+            // 7.0 BT quest 2002: XBtObjectiveDramaPlayFinish plays Drama_200203 directly on RpcUpdateBtNodeState(objs=3);
+            // no legacy RpcPlayQuestDramaRequest, and RpcBtStart starts XBtDramaModule even while QuestState is Ready.
+            Drain();
+            Thread.Sleep(30);
+            Drain();
+            AssertEqual((true, true, false),
+                (rpcs.Any(r => r.Name == "RpcBtStart"),
+                 rpcs.Any(r => r.Name == "RpcUpdateBtNodeState"),
+                 rpcs.Any(r => r.Name == "RpcPlayQuestDramaRequest")),
+                "opening drama objective 2002014 starts BT & transitions via RpcUpdateBtNodeState without duplicate RpcPlayQuestDramaRequest");
+            rpcs.Clear();
+            // Relog while 2002014 is already persisted InProgress (3): OnPlayerEnterLevelComplete must push RpcBtObjectiveRecover
+            // (so XBtObjectiveNode.RecoverClient -> RunClient plays Drama_200203) without legacy RpcPlayQuestDramaRequest.
+            Rt("OnPlayerLeaveLevel", harness.Session);
+            Send("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest { WorldId = 400 });
+            Drain(); rpcs.Clear();
+            X("RpcPlayerEnterLevelComplete", Args());
+            Drain(); Thread.Sleep(30); Drain();
+            AssertEqual((true, false),
+                (rpcs.Any(r => r.Name == "RpcBtObjectiveRecover"),
+                 rpcs.Any(r => r.Name == "RpcPlayQuestDramaRequest")),
+                "relog with persisted InProgress drama 2002014 pushes RpcBtObjectiveRecover without legacy RpcPlayQuestDramaRequest");
+            rpcs.Clear();
             X("RpcDramaFinishNotify", Args("Drama_200203", 0, new Dictionary<int, int>()));
             // ScriptExit (5) until the client finishes the exit caption segment.
             AssertEqual((2, 5), (S.QuestData.ActiveQuests[2002].DynamicData!.QuestState, State(2002, 200201, 2002014)), "drama finish undertakes 2002");
@@ -794,7 +816,7 @@ namespace AscNet.Test
             Rt("Tick", harness.Session);
             Expect("E interact npc", "progress2002036", "2002036:4", "nav-95", "2002036:5", "2002036:6", "2002037:1", "2002037:2", "exec");
             ClientFinish("E finish");
-            Expect("E finish", "2002037:3", "drama:Drama_200206");
+            Expect("E finish", "2002037:3");
 
             // ---- F: drama finish; teleporter exit is server-only ----
             X("RpcDramaFinishNotify", Args("Drama_200206", 0, new Dictionary<int, int>()));
@@ -803,7 +825,7 @@ namespace AscNet.Test
             // ---- G: reach 2002049; 2002038 (CheckRimSystemCondition, true) runs through; 2002040 drama ----
             X("RpcQuestObjectiveCompleteRequest", Complete(2002, 2002049));
             Expect("G reach 2002049", "2002049:4", "nav-111", "2002049:5", "2002049:6", "2002038:1", "2002038:2", "2002038:3", "2002038:4", "2002038:5", "2002038:6",
-                "2002040:1", "2002040:2", "2002040:3", "drama:Drama_200207");
+                "2002040:1", "2002040:2", "2002040:3");
 
             // ---- H: drama finish; 2002039 waits for guide 200100 ----
             X("RpcDramaFinishNotify", Args("Drama_200207", 0, new Dictionary<int, int>()));

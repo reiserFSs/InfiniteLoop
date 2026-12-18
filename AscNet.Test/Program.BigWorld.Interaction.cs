@@ -239,8 +239,13 @@ namespace AscNet.Test
             AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(r => (string)r[0]! == "RpcPlayQuestDramaRequest"), "200301392 Drama_2003151 not pushed before 4001 RpcPlayerEnterLevelComplete");
             AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4001, (byte)15 }).Code, "post-cafe 4001 loaded");
             AssertEqual(true, client.Pushes.Any(p => p.Name == "XRpcActorReplicate") && AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TryGetUuid(harness.Session, 4001, 1, 500016, out _), "200301392 LoadNpc delivered after 4001 loaded");
-            object?[] drama2003151 = client.XRpcPushes("XRpcCommon").Single(r => (string)r[0]! == "RpcPlayQuestDramaRequest");
-            AssertEqual((2003L, "Drama_2003151"), (BwInt(DecodeRpcArgs((byte[])drama2003151[1]!)[0]), (string)DecodeRpcArgs((byte[])drama2003151[1]!)[1]!), "200301392 Drama_2003151 delivered after 4001 loaded");
+            List<object?[]> postCafeRpcs = client.XRpcPushes("XRpcCommon");
+            AssertEqual(false, postCafeRpcs.Any(r => (string)r[0]! == "RpcPlayQuestDramaRequest"),
+                "200301392 (7.0 BT quest 2003) does not emit duplicate legacy RpcPlayQuestDramaRequest");
+            AssertEqual(true, postCafeRpcs.Any(r => (string)r[0]! == "RpcUpdateBtNodeState"
+                && MessagePackSerializer.Deserialize<Dictionary<object, object?>>((byte[])r[1]!) is var m
+                && BwInt(m["ni"]) == 200301392 && m["objs"] is not null && BwInt(m["objs"]) == 3),
+                "200301392 BT objective transitions to InProgress (3) after 4001 loaded (client XBtObjectiveDramaPlayFinish.RunClient plays Drama_2003151)");
             bw.QuestData.ActiveQuests.Remove(2003);
 
             // Shopping Street (4005) symmetry and non-default hub return (4003 -> 4004 -> 4003).

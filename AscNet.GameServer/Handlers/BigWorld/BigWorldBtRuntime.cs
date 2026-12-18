@@ -265,6 +265,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 w.Write("oi"); BigWorldXRpc.WriteInt(ref w, objectiveId);
             }));
 
+        internal static void PushQuestBtObjectiveRecover(Session session, int questId, int objectiveId) =>
+            Push(session, "RpcBtObjectiveRecover", BigWorldModule.Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteMapHeader(2);
+                w.Write("k"); WriteBtKey(ref w, questId, questId, BtTypeQuest);
+                w.Write("oi"); BigWorldXRpc.WriteInt(ref w, objectiveId);
+            }));
+
         internal static void PushQuestBtObjectiveProgress(Session session, int questId, int objectiveId, byte[] progressData) =>
             Push(session, "RpcBtObjectiveProgressNotify", BigWorldModule.Pack((ref MessagePackWriter w) =>
             {

@@ -501,7 +501,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         #region Objective type behaviour
 
-        private static void SendDrama(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg)
+        private static void SendDrama(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg) =>
+            SendDramaInternal(session, quest, cfg, isRecovery: false);
+
+        private static void SendDramaInternal(Session session, Theatre5DlcQuest quest, DlcQuestObjectiveTable cfg, bool isRecovery)
         {
             if (TypeOf(cfg) == TypeTakePhoto)
             {
@@ -517,6 +520,15 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (I(cfg.LevelId) > 0 && I(cfg.LevelId) != BigWorldModule.CurrentLevelId(session.player.BigWorldState))
                 return;
             Of(session).DramaSent.Add(cfg.Id);
+            // In 7.0, XBtObjectiveDramaPlayFinish.RunClient() plays the drama automatically when RpcUpdateBtNodeState
+            // transitions ObjectiveState to InProgress (3); on relog/relaunch (RepBt already at 3), RpcBtObjectiveRecover
+            // invokes RecoverClient() -> RunClient(). Never send legacy RpcPlayQuestDramaRequest for BT-backed objectives.
+            if (BigWorldBtRuntime.TryGetQuestBtSchema(quest.QuestId, out var btSchema) && btSchema.NodeIds.Contains(cfg.Id))
+            {
+                if (isRecovery)
+                    BigWorldBtRuntime.PushQuestBtObjectiveRecover(session, quest.QuestId, cfg.Id);
+                return;
+            }
             List<float> pos = (cfg.ReferencePos ?? []).Select(v => (float)Convert.ToDouble(v)).ToList();
             List<float> rot = (cfg.ReferenceRot ?? []).Select(v => (float)Convert.ToDouble(v)).ToList();
             Push(session, "RpcPlayQuestDramaRequest", quest.QuestId, cfg.DramaName, pos, rot, I(cfg.CombineKey), 0, false);
@@ -991,7 +1003,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         && BigWorldQuestModule.Quests.Value.TryGetValue(q.QuestId, out var c) && c.Category is 1 or 2 && c.LevelId == levelId)
                     .OrderBy(q => q.QuestId).ToList();
                 foreach (Theatre5DlcQuest quest in relaunch)
+                {
                     DropClientQuest(session, quest.QuestId);
+                    if (quest.DynamicData is not null)
+                        foreach (Theatre5DlcQuestStep st in quest.DynamicData.Steps.Values)
+                            foreach (int oid in st.Objectives.Keys)
+                                Of(session).DramaSent.Remove(oid);
+                }
                 if (relaunch.Count > 0)
                 {
                     Push(session, "RpcReLaunchQuests", relaunch.Select(BigWorldQuestModule.RepQuest).ToList());
@@ -1173,7 +1191,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 foreach (Theatre5DlcQuest quest in Data(session).ActiveQuests.Values.OrderBy(q => q.QuestId))
                 {
                     SeedBtNodesFromQuest(rt, quest);
-                    if (quest.DynamicData?.QuestState == QuestInProgress)
+                    if (quest.DynamicData?.QuestState == QuestInProgress
+                        || quest.DynamicData?.Steps.Values.Any(s => s.StepState == StepInProgress) == true)
                         StartReplicatedQuestBt(session, quest);
                 }
                 List<(Theatre5DlcQuest Quest, DlcQuestObjectiveTable Cfg, Theatre5DlcQuestStepObjective Objective)> running = Data(session).ActiveQuests.Values
@@ -1190,7 +1209,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         if (TypeOf(cfg) == TypeDeliverItems)
                             HealDeliverItems(session, quest, cfg);
                         if (!rt.DramaSent.Contains(cfg.Id))
-                            SendDrama(session, quest, cfg);
+                            SendDramaInternal(session, quest, cfg, isRecovery: true);
                     }
                 // Quest system-function state lives only in the client's XSystemFuncManager (per fight, in memory; neither the quest
                 // dicts nor the save data are read back [DUMP48 XQuest +0x68/+0x70 touched only by .ctor/CleanUp]), so a relog needs

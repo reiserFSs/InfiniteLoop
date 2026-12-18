@@ -335,6 +335,21 @@ namespace AscNet.Test
                                     throw new InvalidOperationException($"drama {drama}: the team carries AttribsData, the client cannot clone the player NPC");
                                 X("RpcDramaFinishNotify", Pack(drama, 0, new Dictionary<int, int>()));
                                 break;
+                            case "RpcBtObjectiveStartUpComplete":
+                            case "RpcBtObjectiveRecover":
+                            {
+                                var map = MessagePackSerializer.Deserialize<Dictionary<object, object?>>(raw);
+                                int oi = map.TryGetValue("oi", out object? oiVal) && oiVal is not null ? (int)BwInt(oiVal) : 0;
+                                if (BigWorldQuestModule.Objectives.Value.TryGetValue(oi, out var oCfg)
+                                    && !string.IsNullOrEmpty(oCfg.DramaName))
+                                {
+                                    dramasSeen.Add(oCfg.DramaName);
+                                    if (BigWorldModule.BuildNpcList(Session.player).Any(n => n.AttribsData is not null))
+                                        throw new InvalidOperationException($"drama {oCfg.DramaName}: the team carries AttribsData, the client cannot clone the player NPC");
+                                    X("RpcDramaFinishNotify", Pack(oCfg.DramaName, 0, new Dictionary<int, int>()));
+                                }
+                                break;
+                            }
                             case "RpcPlayerSwitchLevelNotify":
                                 X("RpcPlayerEnterLevelComplete", Pack());
                                 X("RpcRLObjectLoadCompleted", Pack());
