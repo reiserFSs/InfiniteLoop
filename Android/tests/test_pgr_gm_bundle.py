@@ -143,8 +143,8 @@ class GmBundleTests(unittest.TestCase):
     def test_four_mod_selections_are_independent(self):
         self.assertEqual([], selected_mod_ids(MODS, gm=False, lua=False))
         self.assertEqual(["core", "gm-menu"], selected_mod_ids(MODS, gm=True, lua=False))
-        self.assertEqual(["arena-forge", "ascnet-menu", "core"], selected_mod_ids(MODS, gm=False, lua=True))
-        self.assertEqual(["arena-forge", "ascnet-menu", "core", "gm-menu"], selected_mod_ids(MODS, gm=True, lua=True))
+        self.assertEqual(["arena-forge", "ascnet-menu", "core", "hidden-coatings"], selected_mod_ids(MODS, gm=False, lua=True))
+        self.assertEqual(["arena-forge", "ascnet-menu", "core", "gm-menu", "hidden-coatings"], selected_mod_ids(MODS, gm=True, lua=True))
 
     def test_preload_runtime_contains_only_selected_modules(self):
         gm = build_preload_runtime(MODS, gm=True, lua=False)
@@ -154,6 +154,8 @@ class GmBundleTests(unittest.TestCase):
         self.assertNotIn('__ascnetPreload["XAscNet/XAscNetMenuBoot"]', gm)
         self.assertNotIn('pcall(require, "XAscNet/XAscNetGmMenuBoot")', gm)
         self.assertIn('__ascnetPreload["XAscNet/XAscNetMenuBoot"]', lua)
+        self.assertIn('__ascnetPreload["XAscNet/XAscNetHiddenCoatingsBoot"]', lua)
+        self.assertNotIn('__ascnetPreload["XAscNet/XAscNetHiddenCoatingsBoot"]', gm)
         self.assertNotIn('__ascnetPreload["XAscNet/XAscNetGmPanel"]', lua)
         self.assertIn('pcall(require, "XAscNet/XAscNetModList")', lua)
         self.assertIn('XLog.Debug("AscNet Lua MODs loaded")', lua)

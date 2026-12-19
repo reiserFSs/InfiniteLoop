@@ -9,9 +9,11 @@
 local XAscNetSubMenu = {}
 local state = rawget(_G, "XAscNetSubMenuState")
 if not state then
-    state = {entries = {}, order = {}, bySkipId = {}, wrapped = false}
+    state = {entries = {}, order = {}, bySkipId = {}, wrapped = false, initHooks = {}, initHookOrder = {}}
     rawset(_G, "XAscNetSubMenuState", state)
 end
+if not state.initHooks then state.initHooks = {} end
+if not state.initHookOrder then state.initHookOrder = {} end
 
 local function systemSubMenuType()
     local configs = rawget(_G, "XUiConfigs")
@@ -134,6 +136,13 @@ state.initDependencyImpl = function(...)
     local res = table.pack(state.origInitDependency(...))
     wrapNoticeManager()
     wrapCalcTextWidth()
+    for _, key in ipairs(state.initHookOrder) do
+        local fn = state.initHooks[key]
+        if type(fn) == "function" then
+            local ok, err = xpcall(fn, debug.traceback)
+            if not ok then XLog.Error("AscNet InitDependency hook '" .. tostring(key) .. "': " .. tostring(err)) end
+        end
+    end
     return table.unpack(res, 1, res.n)
 end
 
@@ -218,6 +227,15 @@ function XAscNetSubMenu.Add(def)
     state.entries[def.key] = entry
     state.bySkipId[def.skipId] = entry
     return install()
+end
+
+function XAscNetSubMenu.OnInitDependency(key, fn)
+    assert(type(key) == "string" and type(fn) == "function", "XAscNetSubMenu.OnInitDependency needs key and fn")
+    if state.initHooks[key] == nil then
+        table.insert(state.initHookOrder, key)
+    end
+    state.initHooks[key] = fn
+    return wrapInitDependency()
 end
 
 function XAscNetSubMenu.List()
