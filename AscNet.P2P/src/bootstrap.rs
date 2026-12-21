@@ -5,7 +5,7 @@ use anyhow::{bail, Result};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::node::P2PNode;
 
@@ -91,7 +91,7 @@ async fn sync_once(client: &reqwest::Client, node: &P2PNode, base: &str) -> Resu
         .collect();
 
     if !peers.is_empty() {
-        info!("bootstrap discovered {} active peer(s) from {base}", peers.len());
+        debug!("bootstrap poll returned {} active peer(s) from {base}", peers.len());
         node.register_bootstrap_peers(peers).await?;
     }
     Ok(())

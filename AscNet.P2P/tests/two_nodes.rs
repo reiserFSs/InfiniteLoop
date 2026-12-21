@@ -360,3 +360,55 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
     node_a.shutdown().await.expect("shutdown a");
     node_b.shutdown().await.expect("shutdown b");
 }
+
+#[tokio::test]
+async fn auto_fetches_profile_on_bootstrap_peer_discovery() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+
+    let node_a = loopback_node(33, lookup_a.clone()).await;
+    let node_b = loopback_node(44, lookup_b.clone()).await;
+
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+
+    node_b
+        .set_local_profile(PeerProfile {
+            name: "Liv".into(),
+            level: 100,
+            ..Default::default()
+        })
+        .await;
+
+    let mut events_a = node_a.subscribe_events();
+    node_a
+        .register_bootstrap_peers(vec![node_b.id()])
+        .await
+        .expect("register bootstrap peer");
+
+    let target_peer = node_b.id().to_string();
+    let (uid, name, online) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::PeerProfile {
+                peer_id,
+                uid,
+                profile,
+                online,
+            } = events_a.recv().await.expect("peer profile event")
+            {
+                if peer_id == target_peer {
+                    return (uid, profile.name, online);
+                }
+            }
+        }
+    })
+    .await
+    .expect("auto profile fetch timeout");
+
+    assert_eq!(uid, node_b.synthetic_uid());
+    assert_eq!(name, "Liv");
+    assert!(online);
+
+    node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+}

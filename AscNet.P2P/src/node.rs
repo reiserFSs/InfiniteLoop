@@ -10,9 +10,9 @@ use iroh::endpoint::{presets, Connection};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, RwLock, Semaphore};
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::crypto::{
     CryptoEngine, GossipSealedEnvelope, OpenDirectError, PqDirectEnvelope, PqKeyAnnouncement,
@@ -30,6 +30,17 @@ const MAX_CACHED_PEERS: usize = 2_048;
 const MAX_PENDING_APPLIES: usize = 512;
 const PENDING_APPLY_TTL: Duration = Duration::from_secs(86_400);
 const DIRECT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const PROFILE_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+const PROFILE_PROBE_COOLDOWN: Duration = Duration::from_secs(300);
+const MAX_BOOTSTRAP_PROBES_PER_CYCLE: usize = 16;
+const MAX_CONCURRENT_PROFILE_PROBES: usize = 4;
+
+fn sanitize_log_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(32)
+        .collect()
+}
 
 fn write_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
     let len = u32::try_from(bytes.len()).context("wire field length exceeds u32")?;
@@ -175,6 +186,8 @@ struct SharedState {
     bootstrap_peers: RwLock<BTreeSet<EndpointId>>,
     peer_profiles: RwLock<BTreeMap<EndpointId, (PeerProfile, Instant)>>,
     online_peers: RwLock<HashMap<EndpointId, Instant>>,
+    profile_probe_attempts: RwLock<HashMap<EndpointId, Instant>>,
+    probe_slots: Arc<Semaphore>,
     pending_friend_applies: RwLock<HashMap<EndpointId, Instant>>,
     pending_mentor_applies: RwLock<HashMap<EndpointId, Instant>>,
     events: broadcast::Sender<BridgeEvent>,
@@ -196,15 +209,39 @@ impl SharedState {
         profiles.insert(id, (profile, now));
     }
 
-    async fn mark_online(&self, id: EndpointId) {
+    async fn mark_online(&self, id: EndpointId) -> bool {
         let now = Instant::now();
         let mut online = self.online_peers.write().await;
-        if online.len() >= MAX_CACHED_PEERS && !online.contains_key(&id) {
+        let is_new = !online.contains_key(&id);
+        if is_new && online.len() >= MAX_CACHED_PEERS {
             if let Some(oldest) = online.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k) {
                 online.remove(&oldest);
             }
         }
         online.insert(id, now);
+        is_new
+    }
+
+    async fn try_claim_profile_probe(&self, id: EndpointId) -> bool {
+        if self.peer_profiles.read().await.contains_key(&id) {
+            return false;
+        }
+        let now = Instant::now();
+        let mut attempts = self.profile_probe_attempts.write().await;
+        if attempts
+            .get(&id)
+            .is_some_and(|ts| now.saturating_duration_since(*ts) < PROFILE_PROBE_COOLDOWN)
+        {
+            return false;
+        }
+        attempts.retain(|_, ts| now.saturating_duration_since(*ts) < PROFILE_PROBE_COOLDOWN);
+        if attempts.len() >= MAX_CACHED_PEERS && !attempts.contains_key(&id) {
+            if let Some(oldest) = attempts.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k) {
+                attempts.remove(&oldest);
+            }
+        }
+        attempts.insert(id, now);
+        true
     }
 
     async fn insert_kem_key(&self, id: EndpointId, ek: EncapsulationKey<MlKem1024>) {
@@ -534,6 +571,8 @@ impl P2PNode {
             bootstrap_peers: RwLock::new(BTreeSet::new()),
             peer_profiles: RwLock::new(BTreeMap::new()),
             online_peers: RwLock::new(HashMap::new()),
+            profile_probe_attempts: RwLock::new(HashMap::new()),
+            probe_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_PROFILE_PROBES)),
             pending_friend_applies: RwLock::new(HashMap::new()),
             pending_mentor_applies: RwLock::new(HashMap::new()),
             events,
@@ -591,14 +630,24 @@ impl P2PNode {
         if filtered.is_empty() {
             return Ok(());
         }
-        {
+        let mut newly_discovered = Vec::new();
+        let total_known = {
             let mut bp = self.state.bootstrap_peers.write().await;
             for peer in &filtered {
                 if bp.len() >= 256 {
                     break;
                 }
-                bp.insert(*peer);
+                if bp.insert(*peer) {
+                    newly_discovered.push(*peer);
+                }
             }
+            bp.len()
+        };
+        if !newly_discovered.is_empty() {
+            info!(
+                "bootstrap discovered {} new peer(s) ({total_known} known)",
+                newly_discovered.len()
+            );
         }
         if !self.channels.read().await.contains_key(&1) {
             let _ = self.join_channel(1, filtered.clone()).await;
@@ -612,6 +661,22 @@ impl P2PNode {
         }
         for active in self.dorm_rooms.read().await.values() {
             let _ = active.sender.join_peers(filtered.clone()).await;
+        }
+        let mut seen = BTreeSet::new();
+        let mut unique_peers = Vec::new();
+        for peer in newly_discovered.into_iter().chain(filtered.into_iter()) {
+            if seen.insert(peer) {
+                unique_peers.push(peer);
+            }
+        }
+        let mut spawned = 0usize;
+        for peer in unique_peers {
+            if spawned >= MAX_BOOTSTRAP_PROBES_PER_CYCLE {
+                break;
+            }
+            if spawn_profile_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await {
+                spawned += 1;
+            }
         }
         Ok(())
     }
@@ -669,6 +734,7 @@ impl P2PNode {
         let topic = self.gossip.subscribe(topic_id, peers).await?;
         let (sender, mut receiver) = topic.split();
         let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
         let self_id = self.id();
 
         let task = tokio::spawn(async move {
@@ -703,7 +769,13 @@ impl P2PNode {
                         }
                     }
                     Ok(GossipEvent::NeighborUp(peer)) => {
-                        state.mark_online(peer).await;
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left gossip mesh: {peer}");
                     }
                     Ok(_) => {}
                     Err(err) => {
@@ -817,6 +889,7 @@ impl P2PNode {
         let topic = self.gossip.subscribe(topic_id, peers).await?;
         let (sender, mut receiver) = topic.split();
         let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
         let self_id = self.id();
 
         let task = tokio::spawn(async move {
@@ -847,7 +920,13 @@ impl P2PNode {
                         }
                     }
                     Ok(GossipEvent::NeighborUp(peer)) => {
-                        state.mark_online(peer).await;
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left gossip mesh: {peer}");
                     }
                     Ok(_) => {}
                     Err(err) => {
@@ -975,82 +1054,7 @@ impl P2PNode {
         &self,
         target: impl Into<EndpointAddr>,
     ) -> Result<PeerProfile> {
-        let addr: EndpointAddr = target.into();
-        let peer_id = addr.id;
-        let reply = self
-            .direct_rpc(addr, &DirectWireMessage::GetProfile)
-            .await?;
-        match reply {
-            DirectWireMessage::Profile { profile } => {
-                self.state.insert_profile(peer_id, profile.clone()).await;
-                self.state.mark_online(peer_id).await;
-                let _ = self.state.events.send(BridgeEvent::PeerProfile {
-                    peer_id: peer_id.to_string(),
-                    uid: synthetic_uid(&peer_id),
-                    online: true,
-                    profile: profile.clone(),
-                });
-                Ok(profile)
-            }
-            other => Err(anyhow!("unexpected profile reply: {other:?}")),
-        }
-    }
-
-    async fn direct_frame_rpc(
-        &self,
-        target: EndpointAddr,
-        frame: &DirectFrame,
-    ) -> Result<DirectFrame> {
-        let encoded = frame.to_wire_bytes()?;
-        let conn = tokio::time::timeout(
-            DIRECT_RPC_TIMEOUT,
-            self.endpoint.connect(target, DIRECT_ALPN),
-        )
-        .await
-        .context("direct_frame_rpc connect timeout")??;
-        let (mut send, mut recv) = tokio::time::timeout(DIRECT_RPC_TIMEOUT, conn.open_bi())
-            .await
-            .context("direct_frame_rpc open_bi timeout")??;
-        tokio::time::timeout(DIRECT_RPC_TIMEOUT, send.write_all(&encoded))
-            .await
-            .context("direct_frame_rpc write timeout")??;
-        send.finish()?;
-        let raw = tokio::time::timeout(DIRECT_RPC_TIMEOUT, recv.read_to_end(MAX_WIRE_BYTES))
-            .await
-            .context("direct_frame_rpc read timeout")??;
-        let reply = DirectFrame::from_wire_bytes(&raw)?;
-        conn.close(0u32.into(), b"done");
-        Ok(reply)
-    }
-
-    async fn ensure_peer_kem_key(&self, target: EndpointAddr) -> Result<EncapsulationKey<MlKem1024>> {
-        let peer_id = target.id;
-        if let Some(ek) = self
-            .state
-            .peer_kem_keys
-            .read()
-            .await
-            .get(&peer_id)
-            .map(|(ek, _)| ek.clone())
-        {
-            return Ok(ek);
-        }
-        let reply = self
-            .direct_frame_rpc(
-                target,
-                &DirectFrame::PqKeyExchange {
-                    ann: self.state.crypto.key_announcement(),
-                },
-            )
-            .await?;
-        match reply {
-            DirectFrame::PqKeyExchange { ann } => {
-                let ek = CryptoEngine::verify_key_announcement(&peer_id, &ann)?;
-                self.state.insert_kem_key(peer_id, ek.clone()).await;
-                Ok(ek)
-            }
-            other => Err(anyhow!("unexpected PQ key exchange reply: {other:?}")),
-        }
+        fetch_profile_with(&self.endpoint, &self.state, target.into()).await
     }
 
     async fn direct_rpc(
@@ -1058,41 +1062,7 @@ impl P2PNode {
         target: impl Into<EndpointAddr>,
         req: &DirectWireMessage,
     ) -> Result<DirectWireMessage> {
-        let addr: EndpointAddr = target.into();
-        let peer_id = addr.id;
-        let plaintext = serde_json::to_vec(req)?;
-        let mut peer_ek = self.ensure_peer_kem_key(addr.clone()).await?;
-
-        for attempt in 0..2 {
-            let env = self
-                .state
-                .crypto
-                .seal_direct(&peer_id, &peer_ek, &plaintext)?;
-            let reply_frame = self
-                .direct_frame_rpc(addr.clone(), &DirectFrame::Sealed { env })
-                .await?;
-            match reply_frame {
-                DirectFrame::Sealed { env: reply_env } => {
-                    let reply_pt = self.state.crypto.open_direct(&peer_id, &reply_env)?;
-                    return Ok(serde_json::from_slice(&reply_pt)?);
-                }
-                DirectFrame::RekeyRequired { ann } if attempt == 0 => {
-                    let ek = CryptoEngine::verify_key_announcement(&peer_id, &ann)?;
-                    self.state.insert_kem_key(peer_id, ek.clone()).await;
-                    let _ = self
-                        .direct_frame_rpc(
-                            addr.clone(),
-                            &DirectFrame::PqKeyExchange {
-                                ann: self.state.crypto.key_announcement(),
-                            },
-                        )
-                        .await?;
-                    peer_ek = ek;
-                }
-                other => return Err(anyhow!("unexpected direct frame reply: {other:?}")),
-            }
-        }
-        Err(anyhow!("direct PQ RPC failed after rekey retry"))
+        direct_rpc_with(&self.endpoint, &self.state, target.into(), req).await
     }
 
     pub async fn status(&self) -> BridgeEvent {
@@ -1135,6 +1105,7 @@ impl P2PNode {
         let topic = self.gossip.subscribe(topic_id, peers).await?;
         let (sender, mut receiver) = topic.split();
         let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
         let self_id = self.id();
 
         let task = tokio::spawn(async move {
@@ -1205,7 +1176,13 @@ impl P2PNode {
                         }
                     }
                     Ok(GossipEvent::NeighborUp(peer)) => {
-                        state.mark_online(peer).await;
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left gossip mesh: {peer}");
                     }
                     Ok(_) => {}
                     Err(err) => {
@@ -1311,6 +1288,7 @@ impl P2PNode {
     }
 
     pub async fn shutdown(self) -> Result<()> {
+        self.state.probe_slots.close();
         for (_, active) in self.channels.write().await.drain() {
             active.task.abort();
         }
@@ -1323,6 +1301,161 @@ impl P2PNode {
         self.router.shutdown().await?;
         Ok(())
     }
+}
+
+async fn direct_frame_rpc_with(
+    endpoint: &Endpoint,
+    target: EndpointAddr,
+    frame: &DirectFrame,
+) -> Result<DirectFrame> {
+    let encoded = frame.to_wire_bytes()?;
+    let conn = tokio::time::timeout(DIRECT_RPC_TIMEOUT, endpoint.connect(target, DIRECT_ALPN))
+        .await
+        .context("direct_frame_rpc connect timeout")??;
+    let (mut send, mut recv) = tokio::time::timeout(DIRECT_RPC_TIMEOUT, conn.open_bi())
+        .await
+        .context("direct_frame_rpc open_bi timeout")??;
+    tokio::time::timeout(DIRECT_RPC_TIMEOUT, send.write_all(&encoded))
+        .await
+        .context("direct_frame_rpc write timeout")??;
+    send.finish()?;
+    let raw = tokio::time::timeout(DIRECT_RPC_TIMEOUT, recv.read_to_end(MAX_WIRE_BYTES))
+        .await
+        .context("direct_frame_rpc read timeout")??;
+    let reply = DirectFrame::from_wire_bytes(&raw)?;
+    conn.close(0u32.into(), b"done");
+    Ok(reply)
+}
+
+async fn ensure_peer_kem_key_with(
+    endpoint: &Endpoint,
+    state: &SharedState,
+    target: EndpointAddr,
+) -> Result<EncapsulationKey<MlKem1024>> {
+    let peer_id = target.id;
+    if let Some(ek) = state
+        .peer_kem_keys
+        .read()
+        .await
+        .get(&peer_id)
+        .map(|(ek, _)| ek.clone())
+    {
+        return Ok(ek);
+    }
+    let reply = direct_frame_rpc_with(
+        endpoint,
+        target,
+        &DirectFrame::PqKeyExchange {
+            ann: state.crypto.key_announcement(),
+        },
+    )
+    .await?;
+    match reply {
+        DirectFrame::PqKeyExchange { ann } => {
+            let ek = CryptoEngine::verify_key_announcement(&peer_id, &ann)?;
+            state.insert_kem_key(peer_id, ek.clone()).await;
+            Ok(ek)
+        }
+        other => Err(anyhow!("unexpected PQ key exchange reply: {other:?}")),
+    }
+}
+
+async fn direct_rpc_with(
+    endpoint: &Endpoint,
+    state: &SharedState,
+    addr: EndpointAddr,
+    req: &DirectWireMessage,
+) -> Result<DirectWireMessage> {
+    let peer_id = addr.id;
+    let plaintext = serde_json::to_vec(req)?;
+    let mut peer_ek = ensure_peer_kem_key_with(endpoint, state, addr.clone()).await?;
+
+    for attempt in 0..2 {
+        let env = state.crypto.seal_direct(&peer_id, &peer_ek, &plaintext)?;
+        let reply_frame =
+            direct_frame_rpc_with(endpoint, addr.clone(), &DirectFrame::Sealed { env }).await?;
+        match reply_frame {
+            DirectFrame::Sealed { env: reply_env } => {
+                let reply_pt = state.crypto.open_direct(&peer_id, &reply_env)?;
+                return Ok(serde_json::from_slice(&reply_pt)?);
+            }
+            DirectFrame::RekeyRequired { ann } if attempt == 0 => {
+                let ek = CryptoEngine::verify_key_announcement(&peer_id, &ann)?;
+                state.insert_kem_key(peer_id, ek.clone()).await;
+                let _ = direct_frame_rpc_with(
+                    endpoint,
+                    addr.clone(),
+                    &DirectFrame::PqKeyExchange {
+                        ann: state.crypto.key_announcement(),
+                    },
+                )
+                .await?;
+                peer_ek = ek;
+            }
+            other => return Err(anyhow!("unexpected direct frame reply: {other:?}")),
+        }
+    }
+    Err(anyhow!("direct PQ RPC failed after rekey retry"))
+}
+
+async fn fetch_profile_with(
+    endpoint: &Endpoint,
+    state: &SharedState,
+    addr: EndpointAddr,
+) -> Result<PeerProfile> {
+    let peer_id = addr.id;
+    let reply = direct_rpc_with(endpoint, state, addr, &DirectWireMessage::GetProfile).await?;
+    match reply {
+        DirectWireMessage::Profile { profile } => {
+            state.insert_profile(peer_id, profile.clone()).await;
+            state.mark_online(peer_id).await;
+            let _ = state.events.send(BridgeEvent::PeerProfile {
+                peer_id: peer_id.to_string(),
+                uid: synthetic_uid(&peer_id),
+                online: true,
+                profile: profile.clone(),
+            });
+            Ok(profile)
+        }
+        other => Err(anyhow!("unexpected profile reply: {other:?}")),
+    }
+}
+
+async fn spawn_profile_probe(endpoint: Endpoint, state: Arc<SharedState>, peer_id: EndpointId) -> bool {
+    if peer_id == endpoint.id() {
+        return false;
+    }
+    let Ok(permit) = Arc::clone(&state.probe_slots).try_acquire_owned() else {
+        return false;
+    };
+    if !state.try_claim_profile_probe(peer_id).await {
+        drop(permit);
+        return false;
+    }
+    tokio::spawn(async move {
+        let _permit = permit;
+        match tokio::time::timeout(
+            PROFILE_PROBE_TIMEOUT,
+            fetch_profile_with(&endpoint, &state, peer_id.into()),
+        )
+        .await
+        {
+            Ok(Ok(profile)) => {
+                info!(
+                    "peer profile synced: {peer_id} (uid={}, name={:?})",
+                    synthetic_uid(&peer_id),
+                    sanitize_log_name(&profile.name)
+                );
+            }
+            Ok(Err(err)) => {
+                debug!("background profile probe for {peer_id} failed: {err:#}");
+            }
+            Err(_) => {
+                debug!("background profile probe for {peer_id} timed out");
+            }
+        }
+    });
+    true
 }
 
 #[cfg(test)]
