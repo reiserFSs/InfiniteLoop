@@ -243,7 +243,7 @@ namespace AscNet.GameServer.Commands
             return $"Partner {partner.Id}: skill {skill.Id} level {level}/{max}.";
         }
 
-        static string MaxOut(PartnerData partner)
+        internal static string MaxOut(PartnerData partner)
         {
             List<PartnerQualityTable> rows = Qualities(partner.TemplateId);
             PartnerBreakThroughTable? top = TableReaderV2.Parse<PartnerBreakThroughTable>()

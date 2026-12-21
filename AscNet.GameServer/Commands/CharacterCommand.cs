@@ -132,7 +132,7 @@ namespace AscNet.GameServer.Commands
         int SkillCap(CharacterData character, int skillId) =>
             Character.EffectiveSkillCap(session.character.Equips, character, skillId, SkillPlus(character));
 
-        IEnumerable<EnhanceSkillGroupTable> EnhanceGroups(CharacterData character)
+        static IEnumerable<EnhanceSkillGroupTable> EnhanceGroups(CharacterData character)
         {
             EnhanceSkillTable? row = TableReaderV2.Parse<EnhanceSkillTable>().Find(candidate => candidate.CharacterId == character.Id);
             return row is null ? [] : row.SkillGroupId.Where(id => id > 0).Distinct()
@@ -218,7 +218,9 @@ namespace AscNet.GameServer.Commands
         }
 
         // Enhance (awakening) groups already unlocked, plus groups whose unlock condition is met.
-        void SetAwaken(CharacterData character, int? requested)
+        void SetAwaken(CharacterData character, int? requested) => SetAwaken(session, character, requested);
+
+        internal static void SetAwaken(Session session, CharacterData character, int? requested)
         {
             List<(EnhanceSkillGroupTable Group, int SkillId)> targets = [];
             foreach (EnhanceSkillGroupTable group in EnhanceGroups(character))
@@ -270,7 +272,9 @@ namespace AscNet.GameServer.Commands
                 throw Fail(string.Join(" ", notes));
         }
 
-        void MaxProgress(CharacterData character, List<int> newGatherIds)
+        void MaxProgress(CharacterData character, List<int> newGatherIds) => MaxProgress(session, character, newGatherIds);
+
+        internal static void MaxProgress(Session session, CharacterData character, List<int> newGatherIds)
         {
             character.Level = MaxLevel(character);
             character.Exp = 0;
@@ -293,16 +297,16 @@ namespace AscNet.GameServer.Commands
             Character.EnsureLiberateBallMagic(character);
 
             session.character.UnlockQualityGatedSkills(character, session.player.GatherRewards);
-            UnlockEligibleSkillGroups(character);
+            UnlockEligibleSkillGroups(session, character);
             if (EnhanceGroups(character).Any())
             {
-                try { SetAwaken(character, null); }
+                try { SetAwaken(session, character, null); }
                 catch (CommandMessageCallbackException) { /* no group unlocked/unlockable: nothing to raise */ }
             }
         }
 
         // Liberation-gated groups (e.g. Ultima) are never auto-added at login; max performs the unlock request.
-        void UnlockEligibleSkillGroups(CharacterData character)
+        internal static void UnlockEligibleSkillGroups(Session session, CharacterData character)
         {
             CharacterSkillTable? skills = TableReaderV2.Parse<CharacterSkillTable>().Find(row => row.CharacterId == character.Id);
             foreach (int groupId in skills?.SkillGroupId.Where(id => id > 0).Distinct() ?? [])
@@ -318,10 +322,13 @@ namespace AscNet.GameServer.Commands
             }
         }
 
-        void MaxSkills(CharacterData character)
+        void MaxSkills(CharacterData character) => MaxSkills(session, character);
+
+        internal static void MaxSkills(Session session, CharacterData character)
         {
+            IReadOnlyDictionary<int, int> plus = FightModule.BuildCharacterSkillPlus(session, character);
             foreach (CharacterSkill skill in character.SkillList)
-                skill.Level = Math.Max(1, SkillCap(character, (int)skill.Id));
+                skill.Level = Math.Max(1, Character.EffectiveSkillCap(session.character.Equips, character, (int)skill.Id, plus));
         }
 
         // TeamRecommendBaseCharacter: the highest-investment authored loadout for the character.

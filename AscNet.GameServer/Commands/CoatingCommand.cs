@@ -27,80 +27,87 @@ namespace AscNet.GameServer.Commands
             switch (Op)
             {
                 case "unlock":
-                    FashionSyncNotify fashionSync = new();
-                    bool changed = false;
-                    HashSet<int>? ownedCharacterIds = Target == "all"
-                        ? session.character.Characters.Select(character => (int)character.Id).ToHashSet()
-                        : null;
-
-                    HashSet<int> fashionIds = (Target == "all"
-                        ? TableReaderV2.Parse<FashionTable>()
-                            .Where(fashion => ownedCharacterIds!.Contains(fashion.CharacterId))
-                        : TableReaderV2.Parse<FashionTable>()
-                            .Where(fashion => fashion.CharacterId == characterId))
-                        .Select(fashion => fashion.Id)
-                        .ToHashSet();
-
-                    List<HeadPortraitList> changedHeads = new();
-                    foreach (int fashionId in fashionIds)
-                        changed |= RewardHandler.UnlockFashionReward(
-                            fashionId,
-                            session,
-                            fashionSync.FashionList,
-                            changedHeads);
-
-                    foreach (int colorId in TableReaderV2.Parse<FashionColorTable>()
-                                 .Where(color => fashionIds.Contains(color.OriginalFashionId))
-                                 .Select(color => color.Id)
-                                 .Distinct())
-                    {
-                        if (!RewardHandler.UnlockFashionColorReward(colorId, session))
-                            continue;
-
-                        changed = true;
-                        RewardHandler.UnlockFashionColorReward(colorId, session, fashionSync);
-                    }
-
-                    List<WeaponFashionData> changedWeaponFashions = new();
-                    if (Target == "all")
-                    {
-                        IEnumerable<int> weaponFashionIds = TableReaderV2.Parse<ItemTable>()
-                            .Where(item => item.ItemType == (int)ItemType.WeaponFashion)
-                            .Select(item => item.SubTypeParams.FirstOrDefault())
-                            .Where(id => id > 0)
-                            .Distinct();
-
-                        foreach (int weaponFashionId in weaponFashionIds)
-                            changed |= RewardHandler.UnlockWeaponFashionReward(
-                                weaponFashionId,
-                                session,
-                                changedWeaponFashions
-                            );
-                    }
-
-                    if (fashionSync.FashionList.Count > 0 || fashionSync.FashionColors.Count > 0)
-                        session.SendPush(fashionSync);
-
-                    if (changedWeaponFashions.Count > 0)
-                    {
-                        session.SendPush(new NotifyWeaponFashionInfo
-                        {
-                            WeaponFashionDataList = changedWeaponFashions
-                        });
-                    }
-
-                    if (changedHeads.Count > 0)
-                    {
-                        session.SendPush(new NotifyHeadPortraitInfos { Heads = changedHeads });
-                        session.player.Save();
-                    }
-
-                    if (changed)
-                        session.character.Save();
+                    UnlockForTarget(session, Target, characterId);
                     break;
                 default:
                     throw new InvalidOperationException("Invalid operation!");
             }
+        }
+
+        internal static void UnlockAll(Session session) => UnlockForTarget(session, "all", 0);
+
+        private static void UnlockForTarget(Session session, string target, int characterId)
+        {
+            FashionSyncNotify fashionSync = new();
+            bool changed = false;
+            HashSet<int>? ownedCharacterIds = target == "all"
+                ? session.character.Characters.Select(character => (int)character.Id).ToHashSet()
+                : null;
+
+            HashSet<int> fashionIds = (target == "all"
+                ? TableReaderV2.Parse<FashionTable>()
+                    .Where(fashion => ownedCharacterIds!.Contains(fashion.CharacterId))
+                : TableReaderV2.Parse<FashionTable>()
+                    .Where(fashion => fashion.CharacterId == characterId))
+                .Select(fashion => fashion.Id)
+                .ToHashSet();
+
+            List<HeadPortraitList> changedHeads = new();
+            foreach (int fashionId in fashionIds)
+                changed |= RewardHandler.UnlockFashionReward(
+                    fashionId,
+                    session,
+                    fashionSync.FashionList,
+                    changedHeads);
+
+            foreach (int colorId in TableReaderV2.Parse<FashionColorTable>()
+                         .Where(color => fashionIds.Contains(color.OriginalFashionId))
+                         .Select(color => color.Id)
+                         .Distinct())
+            {
+                if (!RewardHandler.UnlockFashionColorReward(colorId, session))
+                    continue;
+
+                changed = true;
+                RewardHandler.UnlockFashionColorReward(colorId, session, fashionSync);
+            }
+
+            List<WeaponFashionData> changedWeaponFashions = new();
+            if (target == "all")
+            {
+                IEnumerable<int> weaponFashionIds = TableReaderV2.Parse<ItemTable>()
+                    .Where(item => item.ItemType == (int)ItemType.WeaponFashion)
+                    .Select(item => item.SubTypeParams.FirstOrDefault())
+                    .Where(id => id > 0)
+                    .Distinct();
+
+                foreach (int weaponFashionId in weaponFashionIds)
+                    changed |= RewardHandler.UnlockWeaponFashionReward(
+                        weaponFashionId,
+                        session,
+                        changedWeaponFashions
+                    );
+            }
+
+            if (changedHeads.Count > 0)
+                session.player.SaveChecked();
+
+            if (changed)
+                session.character.SaveChecked();
+
+            if (fashionSync.FashionList.Count > 0 || fashionSync.FashionColors.Count > 0)
+                session.SendPush(fashionSync);
+
+            if (changedWeaponFashions.Count > 0)
+            {
+                session.SendPush(new NotifyWeaponFashionInfo
+                {
+                    WeaponFashionDataList = changedWeaponFashions
+                });
+            }
+
+            if (changedHeads.Count > 0)
+                session.SendPush(new NotifyHeadPortraitInfos { Heads = changedHeads });
         }
     }
 }

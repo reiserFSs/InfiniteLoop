@@ -160,6 +160,96 @@ return require("XCommon/Json").decode([==[
    "id": "chars",
    "commands": [
     {
+     "cmd": "account",
+     "actions": [
+      {
+       "id": "all",
+       "confirm": "w.accountall",
+       "line": [
+        "all",
+        "{preset}"
+       ],
+       "fields": [
+        {
+         "id": "preset",
+         "arg": "Target",
+         "kind": "choice",
+         "label": "f.preset",
+         "optional": true,
+         "sample": "endgame",
+         "regex": "^([0-9]+|all|endgame|ppc|wz|support|affix|highdiff)$",
+         "choices": [
+          "endgame",
+          "ppc",
+          "wz",
+          "support",
+          "affix",
+          "highdiff"
+         ]
+        }
+       ]
+      },
+      {
+       "id": "build",
+       "line": [
+        "build",
+        "{target}",
+        "{preset}"
+       ],
+       "fields": [
+        {
+         "id": "target",
+         "arg": "Target",
+         "kind": "number",
+         "label": "f.characterId",
+         "lookup": "owned-character",
+         "hint": "f.characterId.hint",
+         "sample": "1021006",
+         "regex": "^([0-9]+|all|endgame|ppc|wz|support|affix|highdiff)$",
+         "allow": [
+          "all"
+         ]
+        },
+        {
+         "id": "preset",
+         "arg": "Preset",
+         "kind": "choice",
+         "label": "f.preset",
+         "optional": true,
+         "sample": "ppc",
+         "regex": "^(endgame|ppc|wz|support|affix|highdiff)$",
+         "choices": [
+          "endgame",
+          "ppc",
+          "wz",
+          "support",
+          "affix",
+          "highdiff"
+         ]
+        }
+       ]
+      },
+      {
+       "id": "presets",
+       "line": [
+        "presets",
+        "{target}"
+       ],
+       "fields": [
+        {
+         "id": "target",
+         "arg": "Target",
+         "kind": "number",
+         "label": "f.characterId",
+         "lookup": "character",
+         "sample": "1021006",
+         "regex": "^([0-9]+|all|endgame|ppc|wz|support|affix|highdiff)$"
+        }
+       ]
+      }
+     ]
+    },
+    {
      "cmd": "character",
      "actions": [
       {
@@ -1772,7 +1862,14 @@ return require("XCommon/Json").decode([==[
   "a.guild.level": {"en": "Raise guild level", "zh-TW": "提升公會等級", "ko": "길드 레벨 올리기", "ja": "ギルドレベルを上げる", "zh-CN": "提升公会等级"},
   "f.guildValue": {"en": "Value", "zh-TW": "數值", "ko": "수치", "ja": "項目", "zh-CN": "数值"},
   "f.guildNew": {"en": "New value", "zh-TW": "新數值", "ko": "새 수치", "ja": "新しい値", "zh-CN": "新数值"},
-  "w.guild": {"en": "This changes your guild for EVERY member, not only you (contribution also counts as yours).", "zh-TW": "這會改變公會中所有成員的數值,不只是你(貢獻也會計入你自己)。", "ko": "길드의 모든 멤버에게 영향을 줍니다. 본인만 바뀌는 것이 아닙니다(공헌도는 본인 몫으로도 집계됩니다).", "ja": "自分だけでなく、ギルドの全メンバーに影響します(貢献度は自分の分にも加算されます)。", "zh-CN": "这会改变公会中所有成员的数值,不只是你(贡献也会计入你自己)。"}
+  "w.guild": {"en": "This changes your guild for EVERY member, not only you (contribution also counts as yours).", "zh-TW": "這會改變公會中所有成員的數值,不只是你(貢獻也會計入你自己)。", "ko": "길드의 모든 멤버에게 영향을 줍니다. 본인만 바뀌는 것이 아닙니다(공헌도는 본인 몫으로도 집계됩니다).", "ja": "自分だけでなく、ギルドの全メンバーに影響します(貢献度は自分の分にも加算されます)。", "zh-CN": "这会改变公会中所有成员的数值,不只是你(贡献也会计入你自己)。"},
+  "c.account": {"en": "Account presets", "zh-TW": "帳號預設", "ko": "계정 프리셋", "ja": "アカウントプリセット", "zh-CN": "账号预设"},
+  "c.account.help": {"en": "Max your account with GrayRavens meta builds, apply a preset tag to one or all constructs, or list available presets.", "zh-TW": "以 GrayRavens 主流配裝將帳號全滿、為單一或所有角色套用配裝標籤,或查看可用配裝。", "ko": "GrayRavens 메타 빌드로 계정을 최대화하거나, 캐릭터 하나 또는 전체에 프리셋 태그를 적용하거나, 사용 가능한 프리셋을 확인합니다.", "ja": "GrayRavensのメタビルドでアカウントを最大化し、1体または全キャラにプリセットを適用・一覧表示します。", "zh-CN": "以 GrayRavens 主流配装将账号升满、为单个或所有角色应用配装标签,或查看可用配装。"},
+  "a.account.all": {"en": "Max entire account (meta builds)", "zh-TW": "帳號全滿(主流配裝)", "ko": "계정 전체 최대화(메타 빌드)", "ja": "アカウント最大化(メタビルド)", "zh-CN": "账号升满(主流配装)"},
+  "a.account.build": {"en": "Apply meta build preset", "zh-TW": "套用主流配裝預設", "ko": "메타 빌드 프리셋 적용", "ja": "メタビルドプリセット適用", "zh-CN": "应用主流配装预设"},
+  "a.account.presets": {"en": "List character presets", "zh-TW": "列出角色配裝預設", "ko": "캐릭터 프리셋 목록", "ja": "キャラのプリセット一覧", "zh-CN": "列出角色配装预设"},
+  "f.preset": {"en": "Preset", "zh-TW": "預設", "ko": "프리셋", "ja": "プリセット", "zh-CN": "预设"},
+  "w.accountall": {"en": "This maxes Commandant level, currencies, coatings, all constructs, CUBs and GrayRavens meta gear (with weapon resonances, harmony and hypertune).", "zh-TW": "這會將指揮官等級、貨幣、塗裝、所有角色、方塊獸與 GrayRavens 主流裝備(含武器共鳴、諧振與超頻)全滿。", "ko": "지휘관 레벨, 재화, 코팅, 모든 캐릭터, 큐브 및 GrayRavens 메타 장비(무기 공명, 조율, 하이퍼튠 포함)가 최대가 됩니다.", "ja": "指揮官レベル、通貨、コーティング、全キャラ、キューブ、GrayRavensメタ装備(武器共鳴・調律・超頻込み)が最大になります。", "zh-CN": "这会将指挥官等级、货币、涂装、所有角色、方块兽与 GrayRavens 主流装备(含武器共鳴、谐振与超频)升满。"}
  }
 }
 ]==])
