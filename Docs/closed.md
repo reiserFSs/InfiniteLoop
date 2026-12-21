@@ -58,7 +58,7 @@ That covers the Fate banners requested for the limited frame pools:
 
 ## S-rank shard shop
 
-Item 35 (S-rank inver material) and item 48 (Uniframe material) have no goods list in the shop catalogs. Overflow S-rank shards are not converted into item 35. Shop 6001 spends Trade Vouchers (102). Shop 601 spends item 34 for A-rank recycle. Details are in `Docs/items.md`.
+Shops `602` (S-Rank Omniframe Shard, spending item 35) and `603` (Uniframe Shard, spending item 48) have no retail `GetShopInfoResponse` capture and are served as labelled AscNet policy derived at runtime from `Item.tsv` (`ItemType = 8`, `SellForId = 35/48`) and non-collab `Character.tsv` rows, mirroring shop `601`'s 3:1 ratio (15 material per shard, 350 cap; 2 material per 6★ Memory Shard, unlimited) and conditions `602`/`603`. Overflow shards recycle into items 34, 35, and 48 via `ItemSellRequest` using `Item.tsv` `SellForId`/`SellForCount`. Shop 6001 spends Trade Vouchers (102). Shop 601 spends item 34 for A-rank recycle. Details are in `Docs/items.md`.
 
 ## Operation Guardians
 

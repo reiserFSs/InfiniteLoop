@@ -1,4 +1,6 @@
 ﻿using AscNet.Common;
+using AscNet.Table.V2.share.character;
+using AscNet.Table.V2.share.character.quality;
 using AscNet.Table.V2.share.item;
 using AscNet.Table.V2.share.alarmclock;
 using AscNet.Common.Database;
@@ -132,9 +134,72 @@ namespace AscNet.GameServer.Handlers
             return shop;
         }
 
+        private static readonly Lazy<Dictionary<int, int>> CharacterInitialQuality = new(() =>
+            TableReaderV2.Parse<CharacterQualityTable>()
+                .GroupBy(row => row.CharacterId)
+                .ToDictionary(group => group.Key, group => group.Min(row => row.Quality)));
+
+        private static readonly Lazy<Dictionary<uint, ClientShop>> ShardPolicyShops = new(BuildShardPolicyShops);
+
+        // AscNet policy (no retail capture for shops 602/603): mirror shop 601's 3:1 exchange ratio
+        // (SellForCount 5 -> 15 material per shard, 350 cap; 2 material per 6★ Memory Shard, unlimited)
+        // from authoritative Item.tsv (ItemType=8, SellForId=35/48) and non-collab Character.tsv rows.
+        private static Dictionary<uint, ClientShop> BuildShardPolicyShops()
+        {
+            HashSet<int> nonCollabShardIds = TableReaderV2.Parse<CharacterTable>()
+                .Where(row => row.ItemId > 0 && (row.LinkageType ?? 0) == 0)
+                .Select(row => row.ItemId)
+                .ToHashSet();
+            List<ItemTable> shardItems = TableReaderV2.Parse<ItemTable>()
+                .Where(item => item.ItemType == 8 && nonCollabShardIds.Contains(item.Id))
+                .OrderBy(item => item.Id)
+                .ToList();
+
+            ClientShop Build(uint shopId, string name, int currencyId, int conditionId)
+            {
+                ClientShop shop = new()
+                {
+                    Id = shopId,
+                    Name = name,
+                    ShowIds = [currencyId],
+                    ConditionIds = [conditionId]
+                };
+                uint idPrefix = shopId * 10000u;
+                shop.GoodsList.Add(new ClientShopGoods
+                {
+                    Id = idPrefix + 29u,
+                    Priority = 5001,
+                    RewardGoods = new ClientShopRewardGoods { RewardType = 1, TemplateId = 29, Count = 1 },
+                    ConsumeList = [new ClientShopConsume { Id = currencyId, Count = 2 }],
+                    BuyTimesLimit = 0
+                });
+                uint index = 1;
+                foreach (ItemTable item in shardItems.Where(row => row.SellForId == currencyId))
+                {
+                    shop.GoodsList.Add(new ClientShopGoods
+                    {
+                        Id = checked(idPrefix + (uint)item.Id),
+                        Priority = 5001u - index,
+                        RewardGoods = new ClientShopRewardGoods { RewardType = 1, TemplateId = (uint)item.Id, Count = 1 },
+                        ConsumeList = [new ClientShopConsume { Id = currencyId, Count = 15 }],
+                        BuyTimesLimit = 350
+                    });
+                    index++;
+                }
+                return shop;
+            }
+
+            return new Dictionary<uint, ClientShop>
+            {
+                [602] = Build(602, "S-Rank Omniframe Shard", 35, 602),
+                [603] = Build(603, "Uniframe Shard", 48, 603)
+            };
+        }
+
         private static ClientShop? ShopCatalog(uint shopId) => IsTheatre6Shop(shopId)
             ? Theatre6Shops.Value[shopId].Catalog
-            : shopId == 9998 ? GuildProcurementShop.Value : RetailShopSnapshot.Value.GetValueOrDefault(shopId);
+            : shopId == 9998 ? GuildProcurementShop.Value
+            : RetailShopSnapshot.Value.GetValueOrDefault(shopId) ?? ShardPolicyShops.Value.GetValueOrDefault(shopId);
 
         private static readonly Lazy<HashSet<uint>> Theatre5ShopIds = new(() =>
             TableReaderV2.Parse<Theatre5TaskShopTable>()
@@ -1032,7 +1097,11 @@ namespace AscNet.GameServer.Handlers
                     10330 => IsGachaRareSoldOut(session.player, condition.Params[0]),
                     11105 => !(session.character.Fashions?.Any(f => f.Id == condition.Params[0]) == true),
                     11107 when condition.Params.Count >= 2 =>
-                        session.character.Characters.Any(c => c.Quality >= condition.Params[1]),
+                        session.character.Characters.Count(c =>
+                            c.Quality >= condition.Params[1]
+                            && (condition.Params.Count < 3
+                                || CharacterInitialQuality.Value.GetValueOrDefault((int)c.Id) >= condition.Params[2]))
+                            >= Math.Max(1, condition.Params[0]),
                     11113 => !(session.character.WeaponFashions?.Any(f => f.Id == condition.Params[0]) == true),
                     11121 => !session.inventory.Items.Any(item => item.Id == condition.Params[0] && item.Count > 0),
                     16100 => (guild ?? GuildModule.FindMembership(session.player.PlayerData.Id)) is { } memberGuild

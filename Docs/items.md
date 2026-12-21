@@ -29,10 +29,12 @@ Main Story collectible rewards are not bag items. For example, **13019636 — St
 | 31 | Decor Coin | 9,999,999 | Dorm decor placement |
 | 32 | Coating Blueprint | 99,999 | Coating blueprint shop |
 | 33 | Coating Sketch | 99,999 | Blueprint exchange |
-| 34 | A-Class Inver Material | 99,999 | A-rank material shop |
+| 34 | A-Class Inver Material | 99,999 | A-Rank Omniframe Shard shop 601 |
+| 35 | S-Class Inver Material | 99,999 | S-Rank Omniframe Shard shop 602 (AscNet policy) |
 | 39 | United Achievement Points | 99,999 | Point Shop. This is the guild coin stored on the player. |
 | 45 | Weapon Coating Blueprint | 99,999 | Weapon coating shop |
 | 47 | Special Support Token | 99,999 | Resource shop, and one 6★ memory resonance option (585 per roll) |
+| 48 | S-Rank Uniframe Material | 99,999 | Uniframe Shard shop 603 (AscNet policy) |
 | 49 | Scene Blueprint | 99,999 | Blueprint Shop - Scene |
 | 60 | Intel Value | 999,999 | Farwatch File Passport level |
 | 63 | Signal Diffuser | 99,999 | Circuit Connect shop 1291 |
@@ -319,7 +321,7 @@ Everyone accepts 40681 Best-Seller, 40682 Vinyl Record, 40683 Ration Chocolate, 
 
 ## Construct shards
 
-Inver-Shards cap at 999. A-rank recycle into item 34, which shop 601 spends. S-rank and Uniframe recycle materials (35 and 48) have no goods list in the shop catalogs, and extra shards are not converted into them. Shop 6001 spends Trade Vouchers (102). It is not an item-35 shop.
+Inver-Shards cap at 999. Extra shards recycle via `ItemSellRequest` (`Item.tsv` `SellForId`/`SellForCount`): A-rank into item 34 (spent in shop 601), S-rank Omniframe into item 35 (spent in AscNet-policy shop 602), and Uniframe into item 48 (spent in AscNet-policy shop 603). Shop 6001 spends Trade Vouchers (102); it is not an item-35 shop.
 
 | ID | Frame | ID | Frame |
 | --- | --- | --- | --- |
