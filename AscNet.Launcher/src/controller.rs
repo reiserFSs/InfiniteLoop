@@ -85,6 +85,9 @@ struct Settings {
     /// Custom folder for the local AscNet server, tools, and MongoDB database (`None` = default under LocalAppData / Application Support).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_root: Option<PathBuf>,
+    /// Online (P2P) mode: when true, Play auto-spawns `ascnet-p2p` and enables the P2P bridge on the local server.
+    #[serde(default)]
+    p2p_online: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -100,6 +103,7 @@ impl Default for Settings {
             adopted_prefix: None,
             use_running_mongo: true,
             local_root: None,
+            p2p_online: false,
         }
     }
 }
@@ -545,6 +549,10 @@ pub struct Home {
     pub mac: Option<MacHome>,
     /// macOS: installs in existing prefixes the player can use (empty elsewhere).
     pub found: Vec<FoundView>,
+    /// True when Online (P2P) mode is selected on Home; false = Offline solo play.
+    pub p2p_online: bool,
+    /// False while busy or the local server is running/stopping.
+    pub p2p_editable: bool,
 }
 pub struct ActivityLine {
     pub time: String,
@@ -1253,6 +1261,18 @@ impl Controller {
         self.save();
     }
 
+    /// Switches between Offline (solo) and Online (P2P) play on Home. Locked while the server is running.
+    pub fn set_p2p_online(&mut self, online: bool) {
+        if self.busy.is_some() || self.service.is_running() || self.service.is_stopping() {
+            return;
+        }
+        if self.settings.p2p_online == online {
+            return;
+        }
+        self.settings.p2p_online = online;
+        self.save();
+    }
+
     fn start_music(&mut self, startup: bool) {
         let events = self.tx.clone();
         match Music::start_async(self.music_path.clone(), move |error| {
@@ -1493,7 +1513,7 @@ impl Controller {
                     let sync_handle = s.spawn(move || {
                         patch_sync::sync_game(sync_game_path, region, cancel, wake, &sync_events);
                     });
-                    let runtime_res = LocalRuntime::start(&build, settings.use_running_mongo, &mut |msg| {
+                    let runtime_res = LocalRuntime::start(&build, settings.use_running_mongo, settings.p2p_online, &mut |msg| {
                         let _ = events.send(Event::Progress(msg.to_owned()));
                     });
                     let _ = sync_handle.join();
@@ -1871,6 +1891,8 @@ impl Controller {
             patch_sync: sync.is_some(),
             mac: mac_home,
             found: self.platform_found(),
+            p2p_online: self.settings.p2p_online,
+            p2p_editable: self.busy.is_none() && !services,
         };
         let settings = (self.screen == Screen::Settings).then(|| {
             let mods_available = self.busy.is_none() && !self.service.is_stopping();

@@ -407,6 +407,14 @@ namespace AscNet.GameServer.Handlers
 
             session.PendingBossSingleScore = null;
             SendRankPush(session);
+            SimulatedBattlefieldState bossState = session.player.SimulatedBattlefield;
+            if (bossState.BossTotalScore > 0)
+            {
+                List<int> teamIds = pending.Characters.Where(id => id > 0).ToList();
+                P2P.P2PBridge.PublishScore("ppc", bossState.BossLevelType, 0, bossState.BossTotalScore, teamIds, session);
+                if (pending.SectionId > 0 && pending.Result.TotalScore > 0)
+                    P2P.P2PBridge.PublishScore("ppc", bossState.BossLevelType, pending.SectionId, pending.Result.TotalScore, teamIds, session);
+            }
             TaskModule.RecordStageClear(session, pending.StageId, 1, 0, isFirstClear);
             if (pending.IsWin)
                 TaskModule.RecordStageParticipation(session, pending.StageId, pending.Characters);
@@ -2462,27 +2470,79 @@ namespace AscNet.GameServer.Handlers
             if (level != 0 && level != state.BossLevelType)
                 return new BossSingleGetRankResponse { Code = 1 };
             RankSnapshot snapshot = BuildRankSnapshot(player, sectionId);
-            return new BossSingleGetRankResponse
+            IReadOnlyList<P2P.P2PScoreRecord> remote = P2P.P2PBridge.GetLeaderboardScores("ppc", state.BossLevelType, sectionId);
+            if (remote.Count == 0)
             {
-                Code = 0,
-                LeftTime = checked((int)RemainingTime(null)),
-                RankNum = snapshot.Rank,
-                Score = snapshot.Score,
-                HistoryNum = 0,
-                TotalCount = snapshot.Total,
-                RankList = snapshot.Standings
-                    .Take(99)
-                    .Select((entry, index) => (dynamic)new Dictionary<string, object>
+                return new BossSingleGetRankResponse
+                {
+                    Code = 0,
+                    LeftTime = checked((int)RemainingTime(null)),
+                    RankNum = snapshot.Rank,
+                    Score = snapshot.Score,
+                    HistoryNum = 0,
+                    TotalCount = snapshot.Total,
+                    RankList = snapshot.Standings
+                        .Take(99)
+                        .Select((entry, index) => (dynamic)new Dictionary<string, object>
+                        {
+                            ["Id"] = entry.Player.PlayerData.Id,
+                            ["Name"] = entry.Player.PlayerData.Name,
+                            ["HeadPortraitId"] = entry.Player.PlayerData.CurrHeadPortraitId,
+                            ["HeadFrameId"] = entry.Player.PlayerData.CurrHeadFrameId,
+                            ["RankNum"] = index + 1,
+                            ["Score"] = entry.Score,
+                            ["CharacterList"] = BuildRankCharacters(entry.Player.SimulatedBattlefield, sectionId)
+                        })
+                        .ToList()
+                };
+            }
+
+            List<(long Id, long Score, Dictionary<string, object> Row)> merged = snapshot.Standings
+                .Select(entry => (
+                    entry.Player.PlayerData.Id,
+                    (long)entry.Score,
+                    new Dictionary<string, object>
                     {
                         ["Id"] = entry.Player.PlayerData.Id,
                         ["Name"] = entry.Player.PlayerData.Name,
                         ["HeadPortraitId"] = entry.Player.PlayerData.CurrHeadPortraitId,
                         ["HeadFrameId"] = entry.Player.PlayerData.CurrHeadFrameId,
-                        ["RankNum"] = index + 1,
                         ["Score"] = entry.Score,
                         ["CharacterList"] = BuildRankCharacters(entry.Player.SimulatedBattlefield, sectionId)
-                    })
-                    .ToList()
+                    }))
+                .ToList();
+            foreach (P2P.P2PScoreRecord entry in remote)
+            {
+                P2P.P2PPeerProfile? prof = entry.Profile;
+                merged.Add((
+                    entry.Uid,
+                    entry.Score,
+                    new Dictionary<string, object>
+                    {
+                        ["Id"] = (long)entry.Uid,
+                        ["Name"] = prof?.Name ?? $"Peer-{entry.PeerId[..Math.Min(8, entry.PeerId.Length)]}",
+                        ["HeadPortraitId"] = (long)(prof?.HeadPortraitId > 0 ? prof.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId),
+                        ["HeadFrameId"] = (long)(prof?.HeadFrameId > 0 ? prof.HeadFrameId : (uint)P2P.P2PBridge.DefaultHeadFrameId),
+                        ["Score"] = (int)Math.Min(int.MaxValue, entry.Score),
+                        ["CharacterList"] = entry.CharacterIds.Select(id => (dynamic)new Dictionary<string, object> { ["Id"] = id }).ToList()
+                    }));
+            }
+            merged.Sort((a, b) => b.Score.CompareTo(a.Score));
+            int rankNum = merged.FindIndex(x => x.Id == player.PlayerData.Id) + 1;
+            List<dynamic> rankList = merged.Take(99).Select((entry, idx) =>
+            {
+                entry.Row["RankNum"] = idx + 1;
+                return (dynamic)entry.Row;
+            }).ToList();
+            return new BossSingleGetRankResponse
+            {
+                Code = 0,
+                LeftTime = checked((int)RemainingTime(null)),
+                RankNum = rankNum,
+                Score = snapshot.Score,
+                HistoryNum = 0,
+                TotalCount = merged.Count,
+                RankList = rankList
             };
         }
 

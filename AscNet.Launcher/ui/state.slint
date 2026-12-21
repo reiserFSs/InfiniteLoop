@@ -103,6 +103,10 @@ export global S {
     callback adopt-clicked(int);
     callback new-bottle();
     callback choose-prefix();
+    /// Offline (false) vs Online P2P (true) selector on Home.
+    in property <bool> p2p-online: false;
+    in property <bool> p2p-editable: true;
+    callback p2p-mode-changed(bool);
 
     // settings
     in property <string> folder;

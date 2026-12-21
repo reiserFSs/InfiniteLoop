@@ -155,6 +155,7 @@ namespace AscNet.GameServer
                         () => TableReaderV2.Parse<TaskTable>());
                     listener.Start();
                     GuildDormRoomService.Start();
+                    P2P.P2PBridge.StartIfEnabled();
                     isListening = true;
                     log.Info($"{nameof(GameServer)} started and listening on port {Common.Common.config.GameServer.Port}");
 
@@ -243,6 +244,7 @@ namespace AscNet.GameServer
         {
             isStopping = true;
             isListening = false;
+            P2P.P2PBridge.Stop();
             GuildDormRoomService.Stop();
             try
             {

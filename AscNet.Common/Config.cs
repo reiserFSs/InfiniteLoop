@@ -25,6 +25,9 @@ namespace AscNet.Common
         [Option]
         IClient Client { get; set; }
 
+        [Option]
+        IP2P P2P { get; set; }
+
 
         interface IGameServer
         {
@@ -82,6 +85,24 @@ namespace AscNet.Common
             /// </summary>
             [Option(DefaultValue = false)]
             bool ShowInspector { get; set; }
+        }
+
+        /// <summary>
+        /// Opt-in P2P federated multiplayer sidecar bridge (AscNet.P2P / iroh). Off by default.
+        /// </summary>
+        interface IP2P
+        {
+            [Option(DefaultValue = false)]
+            bool Enabled { get; set; }
+
+            [Option(DefaultValue = "127.0.0.1")]
+            string Host { get; set; }
+
+            [Option(DefaultValue = (ushort)2336)]
+            ushort Port { get; set; }
+
+            [Option(DefaultValue = "")]
+            string BootstrapUrl { get; set; }
         }
 
     }

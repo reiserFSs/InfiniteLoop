@@ -1645,7 +1645,9 @@ fn run_windows(
     // A cached build is reused only while its whole patch package is present: antivirus software can quarantine
     // version.dll after the build, which left every later Setup failing on the same missing file.
     let complete = final_dir.join("server").join("AscNet.dll").is_file()
-        && crate::package::load_package(&final_dir.join("patch")).is_ok();
+        && crate::package::load_package(&final_dir.join("patch")).is_ok()
+        && (!checkout.join("AscNet.P2P").join("Cargo.toml").is_file()
+            || final_dir.join("server").join("ascnet-p2p.exe").is_file());
     if !complete && final_dir.exists() {
         note(progress, log, &format!("Cached build {revision} is incomplete; rebuilding it"))?;
     }
@@ -1659,12 +1661,17 @@ fn run_windows(
                 publish_server(&dotnet, &dotnet_sdk_version, &checkout, &stage, &config_path, deadline, progress, log)?;
                 build_patch(&rust, &tools, &checkout, root, &stage, deadline, progress, log)?;
                 build_version_shim(&tools, &checkout, &stage, launcher_dir, deadline, progress, log)?;
+                if let Some(p2p_bin) = build_p2p(&rust, &tools, &checkout, root, deadline, progress, log)? {
+                    fs::create_dir_all(stage.join("server"))?;
+                    fs::copy(&p2p_bin, stage.join("server").join("ascnet-p2p.exe")).context("copy ascnet-p2p.exe")?;
+                }
             } else {
-                let (srv_res, patch_res, shim_res, build_log_res) = thread::scope(|scope| {
+                let (srv_res, patch_res, shim_res, p2p_res, build_log_res) = thread::scope(|scope| {
                     let (tx, rx) = mpsc::channel::<SetupEvent>();
                     let tx_srv = tx.clone();
                     let tx_patch = tx.clone();
                     let tx_shim = tx.clone();
+                    let tx_p2p = tx.clone();
                     drop(tx);
 
                     let srv_handle = scope.spawn(|| {
@@ -1679,19 +1686,29 @@ fn run_windows(
                         let (mut p, mut l) = event_callbacks(tx_shim);
                         build_version_shim(&tools, &checkout, &stage, launcher_dir, deadline, &mut p, &mut l)
                     });
+                    let p2p_handle = scope.spawn(|| {
+                        let (mut p, mut l) = event_callbacks(tx_p2p);
+                        build_p2p(&rust, &tools, &checkout, root, deadline, &mut p, &mut l)
+                    });
 
                     let build_log_res = drain_setup_events(rx, progress, log);
                     (
                         srv_handle.join().expect("server publish thread"),
                         patch_handle.join().expect("patch build thread"),
                         shim_handle.join().expect("version shim thread"),
+                        p2p_handle.join().expect("p2p build thread"),
                         build_log_res,
                     )
                 });
                 srv_res?;
                 patch_res?;
                 shim_res?;
+                let p2p_bin = p2p_res?;
                 build_log_res?;
+                if let Some(p2p_bin) = p2p_bin {
+                    fs::create_dir_all(stage.join("server"))?;
+                    fs::copy(&p2p_bin, stage.join("server").join("ascnet-p2p.exe")).context("copy ascnet-p2p.exe")?;
+                }
             }
             let _ = fs::remove_dir_all(stage.join("dotnet-artifacts"));
             let _ = fs::remove_dir_all(stage.join("loader"));
@@ -3042,6 +3059,60 @@ fn build_patch(rust: &Path, compiler: &Compiler, checkout: &Path, root: &Path, s
     let sdk_built = if sdk_built.is_file() { sdk_built } else { release.join("KRSDK.dll") };
     fs::copy(&sdk_built, patch.join("KRSDK.dll")).context("copy KRSDK.dll")?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn build_p2p(
+    rust: &Path,
+    compiler: &Compiler,
+    checkout: &Path,
+    root: &Path,
+    deadline: Instant,
+    progress: &mut dyn FnMut(&str),
+    log: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<Option<PathBuf>> {
+    let manifest = checkout.join("AscNet.P2P").join("Cargo.toml");
+    if !manifest.is_file() {
+        return Ok(None);
+    }
+    let cargo = rust.join("bin").join("cargo.exe");
+    let rustc = rust.join("bin").join("rustc.exe");
+    let target = root.join("cargo-target-p2p");
+    let attempts = if compiler.wine { 3 } else { 1 };
+    let mut last = None;
+    for attempt in 1..=attempts {
+        ensure_time(deadline)?;
+        note(progress, log, "Building P2P sidecar")?;
+        let mut command = Command::new(&cargo);
+        apply_build_env(&mut command, compiler, &rust.join("bin"), &rustc);
+        command
+            .arg("build")
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .args(["--locked", "--release", "--target", RUST_HOST, "--target-dir"])
+            .arg(&target);
+        match run_logged(&mut command, "Building P2P sidecar", deadline, progress, log) {
+            Ok(()) => {
+                last = None;
+                break;
+            }
+            Err(error) => {
+                last = Some(error);
+                if attempt == attempts {
+                    break;
+                }
+                note(progress, log, &format!("cargo build P2P failed (attempt {attempt} of {attempts}); retrying"))?;
+            }
+        }
+    }
+    if let Some(error) = last {
+        return Err(error);
+    }
+    let built = target.join(RUST_HOST).join("release").join("ascnet-p2p.exe");
+    if !built.is_file() {
+        bail!("P2P sidecar build finished without producing {}", built.display());
+    }
+    Ok(Some(built))
 }
 
 #[cfg(windows)]

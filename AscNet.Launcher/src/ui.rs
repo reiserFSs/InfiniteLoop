@@ -237,6 +237,7 @@ fn bind(app: &App, controller: &Shared) {
     s.on_restore_files(act!(|c| c.restore()));
     s.on_music_toggled(act!(|c, on: bool| c.set_music(on)));
     s.on_use_running_mongo_toggled(act!(|c, on: bool| c.set_use_running_mongo(on)));
+    s.on_p2p_mode_changed(act!(|c, online: bool| c.set_p2p_online(online)));
     s.on_mods_toggled(act!(|c, on: bool| c.set_mods_enabled(on)));
     s.on_mod_toggled(act!(|c, row: i32, on: bool| c.set_mod(row as usize, on)));
     s.on_open_official(|| open_official());
@@ -425,6 +426,8 @@ fn render(weak: &Weak<App>, controller: &Shared) {
     }
     s.set_progress(home.progress.unwrap_or(-1.0));
     s.set_patch_sync(home.patch_sync);
+    s.set_p2p_online(home.p2p_online);
+    s.set_p2p_editable(home.p2p_editable);
     s.set_activity(sync(
         s.get_activity(),
         view.activity.iter().map(|line| Activity { time: line.time.as_str().into(), msg: msg(&line.text) }).collect(),

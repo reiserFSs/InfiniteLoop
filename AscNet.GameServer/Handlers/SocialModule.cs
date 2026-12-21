@@ -18,14 +18,15 @@ internal static class SocialModule
     private static uint Id(Player p) => checked((uint)p.PlayerData.Id);
     private sealed class SocialFailure(int code) : Exception { public int Code { get; } = code; }
     private static void Require(bool valid, int code) { if (!valid) throw new SocialFailure(code); }
-    private static Player Target(Session session, uint id)
+    private static Player? TryLocalTarget(Session session, uint id)
     {
         Require(id != Id(session.player), 20031008);
-        return Server.Instance.SessionFromUID(id)?.player ?? Player.TryFromPlayerId(id) ?? throw new SocialFailure(20031013);
+        if (P2P.P2PBridge.IsSyntheticPeerUid(id)) return null;
+        return Server.Instance.SessionFromUID(id)?.player ?? Player.TryFromPlayerId(id);
     }
-    private static int Capacity(Player p) => p.PlayerData.HonorLevel > 0
-        ? TableReaderV2.Parse<HonorLevelTable>().Single(r => r.HonorLevel == p.PlayerData.HonorLevel).MaxFriendCount
-        : TableReaderV2.Parse<PlayerTable>().Single(r => r.Level == p.PlayerData.Level).MaxFriendCount;
+    private static Player Target(Session session, uint id) =>
+        TryLocalTarget(session, id) ?? throw new SocialFailure(20031013);
+    private static int Capacity(Player p) => SessionExtensions.GetMaxFriendCount(p);
     private static void Allowed(Player a, Player b) => Require(!a.Social.Blocked.ContainsKey(Id(b)) && !b.Social.Blocked.ContainsKey(Id(a)), 20031024);
     private static void Push<T>(uint id, T message) where T : new()
     {
@@ -52,8 +53,27 @@ internal static class SocialModule
         ApplyFriendResponse response = new();
         response.Code = Execute(() =>
         {
-            Player a = session.player, b = Target(session, request.TargetPlayerId);
-            uint aid = Id(a), bid = Id(b), now = Now;
+            Player a = session.player;
+            uint aid = Id(a), bid = request.TargetPlayerId, now = Now;
+            Player? localTarget = TryLocalTarget(session, bid);
+            if (localTarget is null && P2P.P2PBridge.IsKnownPeerUid(bid))
+            {
+                Require(!a.Social.Blocked.ContainsKey(bid), 20031024);
+                Require(!a.Social.Friends.ContainsKey(bid), 20031003);
+                if (a.Social.Deleted.TryGetValue(bid, out uint deletedRemote) && (long)deletedRemote + Setting("FriendDeleteApplyIntervalSecond") > now)
+                { response.OperationTime = deletedRemote; throw new SocialFailure(20031002); }
+                Require(a.Social.Friends.Count < Capacity(a), 20031015);
+                long remoteDay = now / 86400;
+                if (a.Social.ApplicationDay != remoteDay) { a.Social.ApplicationDay = remoteDay; a.Social.DailyApplications = 0; }
+                Require(a.Social.DailyApplications < Setting("ApplyFriendDailyLimit"), 20031030);
+                a.Social.DailyApplications++;
+                a.SaveChecked();
+                response.OperationTime = now;
+                P2P.P2PBridge.SendFriendApply(a.PlayerData.Id, bid);
+                return;
+            }
+
+            Player b = localTarget ?? throw new SocialFailure(20031013);
             Allowed(a, b);
             Require(!a.Social.Friends.ContainsKey(bid), 20031003);
             if (b.Social.Refused.TryGetValue(aid, out uint refused) && (long)refused + Setting("FriendRefuseApplyIntervalSecond") > now)
@@ -84,8 +104,28 @@ internal static class SocialModule
         var response = new OperationApplyFriendResponse();
         response.Code = Execute(() =>
         {
-            Player a = session.player, b = Target(session, request.TargetPlayerId);
-            uint aid = Id(a), bid = Id(b), now = Now;
+            Player a = session.player;
+            uint aid = Id(a), bid = request.TargetPlayerId, now = Now;
+            Player? localTarget = TryLocalTarget(session, bid);
+            if (localTarget is null && (P2P.P2PBridge.IsKnownPeerUid(bid) || P2P.P2PBridge.IsSyntheticPeerUid(bid)))
+            {
+                Require(a.Social.Applications.ContainsKey(bid), 20031005);
+                if (request.IsAccept)
+                {
+                    Require(!a.Social.Blocked.ContainsKey(bid), 20031024);
+                    Require(!a.Social.Friends.ContainsKey(bid), 20031020);
+                    Require(a.Social.Friends.Count < Capacity(a), 20031006);
+                    a.Social.Friends[bid] = now;
+                }
+                else a.Social.Refused[bid] = now;
+                a.Social.Applications.Remove(bid);
+                a.SaveChecked();
+                if (request.IsAccept) P2P.P2PBridge.SendFriendAccept(bid);
+                else P2P.P2PBridge.SendFriendRefuse(bid);
+                return;
+            }
+
+            Player b = localTarget ?? throw new SocialFailure(20031013);
             Require(a.Social.Applications.ContainsKey(bid), 20031005);
             if (request.IsAccept)
             {
@@ -127,7 +167,7 @@ internal static class SocialModule
             List<long> offlineIds = [];
             foreach (uint id in distinctIds)
             {
-                if (id == selfId) continue;
+                if (id == selfId || P2P.P2PBridge.IsSyntheticPeerUid(id)) continue;
                 if (Server.Instance.SessionFromUID(id)?.player is { } online) resolved[id] = online;
                 else offlineIds.Add(id);
             }
@@ -137,19 +177,33 @@ internal static class SocialModule
                     resolved.TryAdd(Id(player), player);
             }
             List<Player> targets = new(distinctIds.Count);
+            List<uint> remoteDeletes = [];
             foreach (uint id in distinctIds)
             {
                 Require(id != selfId, 20031008);
-                targets.Add(resolved.GetValueOrDefault(id) ?? throw new SocialFailure(20031013));
+                if (resolved.TryGetValue(id, out Player? local))
+                    targets.Add(local);
+                else if (P2P.P2PBridge.IsKnownPeerUid(id) || P2P.P2PBridge.IsSyntheticPeerUid(id))
+                    remoteDeletes.Add(id);
+                else
+                    throw new SocialFailure(20031013);
             }
-            Require(targets.All(b => a.Social.Friends.ContainsKey(Id(b))), 20031021);
+            Require(targets.All(b => a.Social.Friends.ContainsKey(Id(b))) && remoteDeletes.All(a.Social.Friends.ContainsKey), 20031021);
             foreach (Player b in targets)
             {
                 RemovePair(a, b); a.Social.Deleted[Id(b)] = Now;
                 b.SaveChecked();
             }
+            foreach (uint rid in remoteDeletes)
+            {
+                a.Social.Friends.Remove(rid);
+                a.Social.Remarks.Remove(rid);
+                a.Social.Applications.Remove(rid);
+                a.Social.Deleted[rid] = Now;
+            }
             a.SaveChecked();
             foreach (Player b in targets) Push(Id(b), new NotifyDeleteFriend { PlayerId = Id(a) });
+            foreach (uint rid in remoteDeletes) P2P.P2PBridge.SendFriendDelete(rid);
         });
         if (response.Code == 0) response.Code = 20031012;
         session.SendResponse(response, packet.Id);
@@ -160,7 +214,8 @@ internal static class SocialModule
         var request = packet.Deserialize<FriendRemarkRequest>();
         var response = new FriendRemarkResponse { Code = Execute(() =>
         {
-            _ = Target(session, request.Id);
+            if (TryLocalTarget(session, request.Id) is null && !P2P.P2PBridge.IsKnownPeerUid(request.Id) && !P2P.P2PBridge.IsSyntheticPeerUid(request.Id))
+                throw new SocialFailure(20031013);
             Require(session.player.Social.Friends.ContainsKey(request.Id), 20031021);
             Require(request.Name is not null && request.Name.EnumerateRunes().Count() <= RemarkLimit.Value && !request.Name.Any(char.IsControl), 20031022);
             if (request.Name!.Length == 0) session.player.Social.Remarks.Remove(request.Id);
@@ -175,7 +230,20 @@ internal static class SocialModule
         var request = packet.Deserialize<BlockPlayerRequest>();
         var response = new BlockPlayerResponse { Code = Execute(() =>
         {
-            Player a = session.player, b = Target(session, request.PlayerId);
+            Player a = session.player;
+            if (P2P.P2PBridge.IsSyntheticPeerUid(request.PlayerId))
+            {
+                Require(!a.Social.Blocked.ContainsKey(request.PlayerId), 20031025);
+                Require(a.Social.Blocked.Count < Setting("FriendMaxBlacklistCount"), 20031026);
+                a.Social.Friends.Remove(request.PlayerId);
+                a.Social.Remarks.Remove(request.PlayerId);
+                a.Social.Applications.Remove(request.PlayerId);
+                a.Social.Blocked[request.PlayerId] = Now;
+                a.SaveChecked();
+                P2P.P2PBridge.SendFriendDelete(request.PlayerId);
+                return;
+            }
+            Player b = Target(session, request.PlayerId);
             Require(!a.Social.Blocked.ContainsKey(Id(b)), 20031025);
             Require(a.Social.Blocked.Count < Setting("FriendMaxBlacklistCount"), 20031026);
             RemovePair(a, b); a.Social.Blocked[Id(b)] = Now;
@@ -190,7 +258,8 @@ internal static class SocialModule
         var request = packet.Deserialize<RemoveBlacklistRequest>();
         var response = new RemoveBlacklistResponse { Code = Execute(() =>
         {
-            _ = Target(session, request.PlayerId);
+            if (!P2P.P2PBridge.IsSyntheticPeerUid(request.PlayerId))
+                _ = Target(session, request.PlayerId);
             Require(session.player.Social.Blocked.Remove(request.PlayerId), 20031028);
             session.player.SaveChecked();
         }) };
@@ -203,9 +272,22 @@ internal static class SocialModule
         var response = new GetSpecifyPlayerInfoResponse();
         response.Code = Execute(() =>
         {
+            if (P2P.P2PBridge.IsSyntheticPeerUid(request.Id))
+            {
+                if (P2P.P2PBridge.TryGetRemotePlayerInfo(request.Id, out var remoteOnly))
+                {
+                    response.PlayerInfo = remoteOnly;
+                    return;
+                }
+                throw new SocialFailure(20031013);
+            }
             Player? p = request.Id == Id(session.player) ? session.player : Server.Instance.SessionFromUID(request.Id)?.player ?? Player.TryFromPlayerId(request.Id);
-            Require(p is not null, 20031013);
-            response.PlayerInfo = PlayerModule.ToPlayerInfo(p!);
+            if (p is not null)
+                response.PlayerInfo = PlayerModule.ToPlayerInfo(p);
+            else if (P2P.P2PBridge.TryGetRemotePlayerInfo(request.Id, out var remoteInfo))
+                response.PlayerInfo = remoteInfo;
+            else
+                throw new SocialFailure(20031013);
         });
         session.SendResponse(response, packet.Id);
     }
@@ -217,14 +299,83 @@ internal static class SocialModule
         {
             Player a = session.player; uint now = Now;
             Require(a.Social.RecommendTime == 0 || (long)a.Social.RecommendTime + Setting("FriendRecommendIntervalTime") <= now, 20031007);
+            int maxRecommend = Setting("FriendMaxRecommendCount");
             // AscNet policy: stable recent-login ordering instead of retail's unavailable ranking algorithm.
-            response.RecommendFriendsList = Player.collection.Find(p => p.PlayerData.Id != a.PlayerData.Id).ToEnumerable()
+            List<GetPlayerInfoListResponse.GetPlayerInfoListResponsePlayerInfo> recommended = Player.collection.Find(p => p.PlayerData.Id != a.PlayerData.Id).ToEnumerable()
                 .Where(p => !a.Social.Friends.ContainsKey(Id(p)) && !a.Social.Blocked.ContainsKey(Id(p)) && !p.Social.Blocked.ContainsKey(Id(a)))
                 .OrderByDescending(p => p.PlayerData.LastLoginTime).ThenBy(p => p.PlayerData.Id)
-                .Take(Setting("FriendMaxRecommendCount")).Select(PlayerModule.ToPlayerInfo).ToList();
+                .Take(maxRecommend).Select(PlayerModule.ToPlayerInfo).ToList();
+            if (recommended.Count < maxRecommend)
+                recommended.AddRange(P2P.P2PBridge.GetRemoteRecommendList(a, maxRecommend - recommended.Count));
+            response.RecommendFriendsList = recommended;
             a.Social.RecommendTime = now; a.SaveChecked();
             response.RefreshTime = checked(now + (uint)Setting("FriendRecommendIntervalTime"));
         });
         session.SendResponse(response, packet.Id);
+    }
+
+    internal static void OnP2PFriendApply(uint fromUid)
+    {
+        uint now = Now;
+        lock (GuildModule.MembershipLock)
+        {
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                if (session.player is null) continue;
+                Player p = session.player;
+                if (p.Social.Blocked.ContainsKey(fromUid) || p.Social.Friends.ContainsKey(fromUid)) continue;
+                if (!p.Social.Applications.ContainsKey(fromUid) && p.Social.Applications.Count >= Setting("FriendMaxAcceptApplyCount")) continue;
+                p.Social.Applications[fromUid] = now;
+                p.Save();
+                session.SendPush(new NotifyAddApply { ApplyId = fromUid, CreateTime = now });
+            }
+        }
+    }
+
+    internal static void OnP2PFriendAccepted(uint fromUid)
+    {
+        uint now = Now;
+        lock (GuildModule.MembershipLock)
+        {
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                if (session.player is null) continue;
+                Player p = session.player;
+                if (!P2P.P2PBridge.ConsumeOutboundFriendApply(p.PlayerData.Id, fromUid)) continue;
+                if (p.Social.Blocked.ContainsKey(fromUid) || p.Social.Friends.ContainsKey(fromUid)) continue;
+                if (p.Social.Friends.Count >= Capacity(p)) continue;
+                p.Social.Friends[fromUid] = now;
+                p.Social.Applications.Remove(fromUid);
+                p.Save();
+                session.SendPush(new NotifyAddFriend { PlayerId = fromUid, CreateTime = now });
+            }
+        }
+    }
+
+    internal static void OnP2PFriendRefused(uint fromUid)
+    {
+        foreach (Session session in Server.Instance.Sessions.Values)
+        {
+            if (session.player is null) continue;
+            if (!P2P.P2PBridge.ConsumeOutboundFriendApply(session.player.PlayerData.Id, fromUid)) continue;
+            session.SendPush(new NotifyRefuseApply());
+        }
+    }
+
+    internal static void OnP2PFriendDeleted(uint fromUid)
+    {
+        lock (GuildModule.MembershipLock)
+        {
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                if (session.player is null) continue;
+                Player p = session.player;
+                if (!p.Social.Friends.Remove(fromUid)) continue;
+                p.Social.Remarks.Remove(fromUid);
+                p.Social.Applications.Remove(fromUid);
+                p.Save();
+                session.SendPush(new NotifyDeleteFriend { PlayerId = fromUid });
+            }
+        }
     }
 }

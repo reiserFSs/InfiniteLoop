@@ -586,12 +586,21 @@ namespace AscNet.GameServer.Handlers
                 if (!emittedPlayerIds.Add(id))
                     continue;
 
+                if (P2P.P2PBridge.IsSyntheticPeerUid(id))
+                {
+                    if (P2P.P2PBridge.TryGetRemotePlayerInfo(id, out var remoteOnly))
+                        response.PlayerInfoList.Add(remoteOnly);
+                    continue;
+                }
+
                 Player? player = (long)id == session.player.PlayerData.Id
                     ? session.player
                     : Server.Instance.SessionFromUID(id)?.player ?? Player.TryFromPlayerId(id);
 
-                if (player is null) continue;
-                response.PlayerInfoList.Add(ToPlayerInfo(player));
+                if (player is not null)
+                    response.PlayerInfoList.Add(ToPlayerInfo(player));
+                else if (P2P.P2PBridge.TryGetRemotePlayerInfo(id, out var remoteInfo))
+                    response.PlayerInfoList.Add(remoteInfo);
             }
 
             session.SendResponse(response, packet.Id);

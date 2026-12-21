@@ -1,0 +1,1358 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use bytes::Bytes;
+use futures_lite::StreamExt;
+use iroh::endpoint::{presets, Connection};
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
+use tokio::sync::{broadcast, RwLock};
+use tokio::task::JoinHandle;
+use tracing::{debug, warn};
+
+use crate::crypto::{
+    CryptoEngine, GossipSealedEnvelope, OpenDirectError, PqDirectEnvelope, PqKeyAnnouncement,
+};
+use crate::identity;
+use crate::protocol::{
+    channel_topic, guild_dorm_topic, leaderboard_topic, synthetic_uid, BridgeEvent, ChatPayload,
+    DirectWireMessage, DormPeerState, GossipWireMessage, PeerProfile, PeerSummary, ScoreEntry,
+    DIRECT_ALPN, MAX_WIRE_BYTES,
+};
+use ml_kem::{EncapsulationKey, MlKem1024};
+use serde::{Deserialize, Serialize};
+
+const MAX_CACHED_PEERS: usize = 2_048;
+const MAX_PENDING_APPLIES: usize = 512;
+const PENDING_APPLY_TTL: Duration = Duration::from_secs(86_400);
+const DIRECT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn write_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    let len = u32::try_from(bytes.len()).context("wire field length exceeds u32")?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+fn read_exact<'a>(cursor: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
+    if cursor.len() < len {
+        bail!("truncated direct frame");
+    }
+    let (head, tail) = cursor.split_at(len);
+    *cursor = tail;
+    Ok(head)
+}
+
+fn read_len_prefixed(cursor: &mut &[u8]) -> Result<Vec<u8>> {
+    let len_bytes: [u8; 4] = read_exact(cursor, 4)?.try_into().unwrap();
+    let len = u32::from_le_bytes(len_bytes) as usize;
+    if len > MAX_WIRE_BYTES {
+        bail!("direct frame field exceeds MAX_WIRE_BYTES");
+    }
+    Ok(read_exact(cursor, len)?.to_vec())
+}
+
+fn encode_key_ann(out: &mut Vec<u8>, ann: &PqKeyAnnouncement) -> Result<()> {
+    out.push(ann.version);
+    out.extend_from_slice(&ann.sender_id);
+    write_len_prefixed(out, &ann.kem_ek)?;
+    write_len_prefixed(out, &ann.signature)?;
+    Ok(())
+}
+
+fn decode_key_ann(cursor: &mut &[u8]) -> Result<PqKeyAnnouncement> {
+    let version = read_exact(cursor, 1)?[0];
+    let sender_id: [u8; 32] = read_exact(cursor, 32)?.try_into().unwrap();
+    let kem_ek = read_len_prefixed(cursor)?;
+    let signature = read_len_prefixed(cursor)?;
+    Ok(PqKeyAnnouncement {
+        version,
+        sender_id,
+        kem_ek,
+        signature,
+    })
+}
+
+/// Babylonia-PQ-v1 outer frame on direct QUIC streams.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+enum DirectFrame {
+    PqKeyExchange {
+        ann: PqKeyAnnouncement,
+    },
+    Sealed {
+        env: PqDirectEnvelope,
+    },
+    RekeyRequired {
+        ann: PqKeyAnnouncement,
+    },
+}
+
+impl DirectFrame {
+    /// Compact binary wire framing so max-bucket 65,536B envelopes stay well below `MAX_WIRE_BYTES`.
+    fn to_wire_bytes(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        match self {
+            Self::PqKeyExchange { ann } => {
+                out.push(1);
+                encode_key_ann(&mut out, ann)?;
+            }
+            Self::RekeyRequired { ann } => {
+                out.push(2);
+                encode_key_ann(&mut out, ann)?;
+            }
+            Self::Sealed { env } => {
+                out.push(3);
+                out.push(env.version);
+                out.extend_from_slice(&env.sender_id);
+                out.extend_from_slice(&env.recipient_id);
+                out.extend_from_slice(&env.timestamp_ms.to_le_bytes());
+                out.extend_from_slice(&env.nonce);
+                write_len_prefixed(&mut out, &env.kem_ct)?;
+                write_len_prefixed(&mut out, &env.ciphertext)?;
+                write_len_prefixed(&mut out, &env.signature)?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn from_wire_bytes(raw: &[u8]) -> Result<Self> {
+        let mut cursor = raw;
+        let tag = read_exact(&mut cursor, 1)?[0];
+        let frame = match tag {
+            1 => Self::PqKeyExchange {
+                ann: decode_key_ann(&mut cursor)?,
+            },
+            2 => Self::RekeyRequired {
+                ann: decode_key_ann(&mut cursor)?,
+            },
+            3 => {
+                let version = read_exact(&mut cursor, 1)?[0];
+                let sender_id: [u8; 32] = read_exact(&mut cursor, 32)?.try_into().unwrap();
+                let recipient_id: [u8; 32] = read_exact(&mut cursor, 32)?.try_into().unwrap();
+                let timestamp_ms = i64::from_le_bytes(read_exact(&mut cursor, 8)?.try_into().unwrap());
+                let nonce: [u8; 12] = read_exact(&mut cursor, 12)?.try_into().unwrap();
+                let kem_ct = read_len_prefixed(&mut cursor)?;
+                let ciphertext = read_len_prefixed(&mut cursor)?;
+                let signature = read_len_prefixed(&mut cursor)?;
+                Self::Sealed {
+                    env: PqDirectEnvelope {
+                        version,
+                        sender_id,
+                        recipient_id,
+                        timestamp_ms,
+                        nonce,
+                        kem_ct,
+                        ciphertext,
+                        signature,
+                    },
+                }
+            }
+            other => bail!("unknown direct frame tag: {other}"),
+        };
+        if !cursor.is_empty() {
+            bail!("trailing bytes in direct frame");
+        }
+        Ok(frame)
+    }
+}
+
+struct ActiveChannel {
+    sender: GossipSender,
+    task: JoinHandle<()>,
+}
+
+struct SharedState {
+    data_dir: Option<PathBuf>,
+    crypto: Arc<CryptoEngine>,
+    peer_kem_keys: RwLock<HashMap<EndpointId, (EncapsulationKey<MlKem1024>, Instant)>>,
+    local_profile: RwLock<PeerProfile>,
+    saved_peers: RwLock<BTreeSet<EndpointId>>,
+    bootstrap_peers: RwLock<BTreeSet<EndpointId>>,
+    peer_profiles: RwLock<BTreeMap<EndpointId, (PeerProfile, Instant)>>,
+    online_peers: RwLock<HashMap<EndpointId, Instant>>,
+    pending_friend_applies: RwLock<HashMap<EndpointId, Instant>>,
+    pending_mentor_applies: RwLock<HashMap<EndpointId, Instant>>,
+    events: broadcast::Sender<BridgeEvent>,
+}
+
+impl SharedState {
+    async fn insert_profile(&self, id: EndpointId, profile: PeerProfile) {
+        let now = Instant::now();
+        let mut profiles = self.peer_profiles.write().await;
+        if profiles.len() >= MAX_CACHED_PEERS && !profiles.contains_key(&id) {
+            if let Some(oldest) = profiles
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| *k)
+            {
+                profiles.remove(&oldest);
+            }
+        }
+        profiles.insert(id, (profile, now));
+    }
+
+    async fn mark_online(&self, id: EndpointId) {
+        let now = Instant::now();
+        let mut online = self.online_peers.write().await;
+        if online.len() >= MAX_CACHED_PEERS && !online.contains_key(&id) {
+            if let Some(oldest) = online.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k) {
+                online.remove(&oldest);
+            }
+        }
+        online.insert(id, now);
+    }
+
+    async fn insert_kem_key(&self, id: EndpointId, ek: EncapsulationKey<MlKem1024>) {
+        let now = Instant::now();
+        let mut keys = self.peer_kem_keys.write().await;
+        if keys.len() >= MAX_CACHED_PEERS && !keys.contains_key(&id) {
+            if let Some(oldest) = keys
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| *k)
+            {
+                keys.remove(&oldest);
+            }
+        }
+        keys.insert(id, (ek, now));
+    }
+
+    async fn record_pending(map: &RwLock<HashMap<EndpointId, Instant>>, id: EndpointId) {
+        let now = Instant::now();
+        let mut guard = map.write().await;
+        guard.retain(|_, ts| now.saturating_duration_since(*ts) <= PENDING_APPLY_TTL);
+        if guard.len() >= MAX_PENDING_APPLIES && !guard.contains_key(&id) {
+            if let Some(oldest) = guard.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k) {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(id, now);
+    }
+
+    async fn consume_pending(map: &RwLock<HashMap<EndpointId, Instant>>, id: &EndpointId) -> bool {
+        let now = Instant::now();
+        let mut guard = map.write().await;
+        guard.retain(|_, ts| now.saturating_duration_since(*ts) <= PENDING_APPLY_TTL);
+        guard.remove(id).is_some()
+    }
+}
+
+impl std::fmt::Debug for SharedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedState")
+            .field("data_dir", &self.data_dir)
+            .field("crypto", &self.crypto)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DirectProtocol {
+    state: Arc<SharedState>,
+}
+
+impl ProtocolHandler for DirectProtocol {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote_id = connection.remote_id();
+        self.state.mark_online(remote_id).await;
+        let (mut send, mut recv) = tokio::time::timeout(
+            DIRECT_RPC_TIMEOUT,
+            connection.accept_bi(),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(std::io::Error::new(std::io::ErrorKind::TimedOut, "accept_bi timeout")))??;
+        let raw = tokio::time::timeout(
+            DIRECT_RPC_TIMEOUT,
+            recv.read_to_end(MAX_WIRE_BYTES),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(std::io::Error::new(std::io::ErrorKind::TimedOut, "read timeout")))?
+        .map_err(AcceptError::from_err)?;
+        let frame = DirectFrame::from_wire_bytes(&raw)
+            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+        let reply_frame = match frame {
+            DirectFrame::PqKeyExchange { ann } => {
+                let ek = CryptoEngine::verify_key_announcement(&remote_id, &ann)
+                    .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+                self.state.insert_kem_key(remote_id, ek).await;
+                DirectFrame::PqKeyExchange {
+                    ann: self.state.crypto.key_announcement(),
+                }
+            }
+            DirectFrame::RekeyRequired { .. } => DirectFrame::PqKeyExchange {
+                ann: self.state.crypto.key_announcement(),
+            },
+            DirectFrame::Sealed { env } => {
+                let remote_ek = self
+                    .state
+                    .peer_kem_keys
+                    .read()
+                    .await
+                    .get(&remote_id)
+                    .map(|(ek, _)| ek.clone());
+                let Some(remote_ek) = remote_ek else {
+                    let encoded = DirectFrame::RekeyRequired {
+                        ann: self.state.crypto.key_announcement(),
+                    }
+                    .to_wire_bytes()
+                    .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+                    send.write_all(&encoded)
+                        .await
+                        .map_err(AcceptError::from_err)?;
+                    send.finish().map_err(AcceptError::from_err)?;
+                    let _ = tokio::time::timeout(Duration::from_secs(5), connection.closed()).await;
+                    return Ok(());
+                };
+                let plaintext = match self.state.crypto.open_direct(&remote_id, &env) {
+                    Ok(pt) => pt,
+                    Err(OpenDirectError::DecryptFailed(_)) => {
+                        let encoded = DirectFrame::RekeyRequired {
+                            ann: self.state.crypto.key_announcement(),
+                        }
+                        .to_wire_bytes()
+                        .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+                        send.write_all(&encoded)
+                            .await
+                            .map_err(AcceptError::from_err)?;
+                        send.finish().map_err(AcceptError::from_err)?;
+                        let _ = tokio::time::timeout(Duration::from_secs(5), connection.closed()).await;
+                        return Ok(());
+                    }
+                    Err(OpenDirectError::Rejected(err)) => {
+                        return Err(AcceptError::from_err(std::io::Error::other(err.to_string())));
+                    }
+                };
+                let msg: DirectWireMessage =
+                    serde_json::from_slice(&plaintext).map_err(AcceptError::from_err)?;
+                let reply = self.handle_direct_message(remote_id, msg).await;
+                let reply_bytes = serde_json::to_vec(&reply).map_err(AcceptError::from_err)?;
+                let reply_env = self
+                    .state
+                    .crypto
+                    .seal_direct(&remote_id, &remote_ek, &reply_bytes)
+                    .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+                DirectFrame::Sealed { env: reply_env }
+            }
+        };
+        let encoded = reply_frame
+            .to_wire_bytes()
+            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+        send.write_all(&encoded)
+            .await
+            .map_err(AcceptError::from_err)?;
+        send.finish().map_err(AcceptError::from_err)?;
+        let _ = tokio::time::timeout(Duration::from_secs(5), connection.closed()).await;
+        Ok(())
+    }
+}
+
+impl DirectProtocol {
+    async fn handle_direct_message(
+        &self,
+        remote_id: EndpointId,
+        msg: DirectWireMessage,
+    ) -> DirectWireMessage {
+        match msg {
+            DirectWireMessage::GetProfile => {
+                let profile = self.state.local_profile.read().await.clone();
+                DirectWireMessage::Profile { profile }
+            }
+            DirectWireMessage::DirectChat { msg } => {
+                if let Some(ref prof) = msg.profile {
+                    self.state.insert_profile(remote_id, prof.clone()).await;
+                }
+                let _ = self.state.events.send(BridgeEvent::DirectChat {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    msg,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::Profile { profile } => {
+                self.state.insert_profile(remote_id, profile.clone()).await;
+                let _ = self.state.events.send(BridgeEvent::PeerProfile {
+                    peer_id: remote_id.to_string(),
+                    uid: synthetic_uid(&remote_id),
+                    online: true,
+                    profile,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::FriendApply { profile } => {
+                self.state.insert_profile(remote_id, profile.clone()).await;
+                let _ = self.state.events.send(BridgeEvent::FriendApply {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    profile,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::FriendAccept { profile } => {
+                if SharedState::consume_pending(&self.state.pending_friend_applies, &remote_id).await {
+                    self.state.insert_profile(remote_id, profile.clone()).await;
+                    let mut peers = self.state.saved_peers.write().await;
+                    peers.insert(remote_id);
+                    if let Some(dir) = &self.state.data_dir {
+                        let _ = identity::save_peers(dir, &peers);
+                    }
+                    drop(peers);
+                    let _ = self.state.events.send(BridgeEvent::FriendAccepted {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        profile,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::FriendRefuse => {
+                let _ = self.state.events.send(BridgeEvent::FriendRefused {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::FriendDelete => {
+                let _ = self.state.events.send(BridgeEvent::FriendDeleted {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::MentorApply {
+                profile,
+                is_teacher_applying,
+            } => {
+                self.state.insert_profile(remote_id, profile.clone()).await;
+                let _ = self.state.events.send(BridgeEvent::MentorApply {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    is_teacher_applying,
+                    profile,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::MentorAccept {
+                profile,
+                is_teacher_accepting,
+            } => {
+                if SharedState::consume_pending(&self.state.pending_mentor_applies, &remote_id).await {
+                    self.state.insert_profile(remote_id, profile.clone()).await;
+                    let mut peers = self.state.saved_peers.write().await;
+                    peers.insert(remote_id);
+                    if let Some(dir) = &self.state.data_dir {
+                        let _ = identity::save_peers(dir, &peers);
+                    }
+                    drop(peers);
+                    let _ = self.state.events.send(BridgeEvent::MentorAccepted {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        is_teacher_accepting,
+                        profile,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::MentorRefuse => {
+                let _ = self.state.events.send(BridgeEvent::MentorRefused {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::MentorDismiss => {
+                let _ = self.state.events.send(BridgeEvent::MentorDismissed {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::MentorChat { msg } => {
+                if let Some(ref prof) = msg.profile {
+                    self.state.insert_profile(remote_id, prof.clone()).await;
+                }
+                let _ = self.state.events.send(BridgeEvent::MentorChat {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    msg,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::Ack => DirectWireMessage::Ack,
+        }
+    }
+}
+
+pub struct P2PNode {
+    endpoint: Endpoint,
+    gossip: Gossip,
+    router: Router,
+    state: Arc<SharedState>,
+    channels: RwLock<HashMap<i32, ActiveChannel>>,
+    leaderboard: RwLock<Option<ActiveChannel>>,
+    dorm_rooms: RwLock<HashMap<(i32, i32), ActiveChannel>>,
+}
+
+impl P2PNode {
+    pub async fn start(data_dir: Option<PathBuf>) -> Result<Self> {
+        let secret_key = match &data_dir {
+            Some(dir) => identity::load_or_create_key(dir)?,
+            None => SecretKey::generate(),
+        };
+        let saved_peers = match &data_dir {
+            Some(dir) => identity::load_peers(dir)?,
+            None => BTreeSet::new(),
+        };
+
+        let endpoint = Endpoint::builder(presets::N0)
+            .secret_key(secret_key.clone())
+            .bind()
+            .await
+            .context("failed to bind iroh endpoint")?;
+
+        Self::from_endpoint(endpoint, secret_key, data_dir, saved_peers)
+    }
+
+    pub fn from_endpoint(
+        endpoint: Endpoint,
+        secret_key: SecretKey,
+        data_dir: Option<PathBuf>,
+        saved_peers: BTreeSet<EndpointId>,
+    ) -> Result<Self> {
+        let (events, _) = broadcast::channel(256);
+        let crypto = Arc::new(CryptoEngine::new(secret_key));
+        let state = Arc::new(SharedState {
+            data_dir,
+            crypto,
+            peer_kem_keys: RwLock::new(HashMap::new()),
+            local_profile: RwLock::new(PeerProfile::default()),
+            saved_peers: RwLock::new(saved_peers),
+            bootstrap_peers: RwLock::new(BTreeSet::new()),
+            peer_profiles: RwLock::new(BTreeMap::new()),
+            online_peers: RwLock::new(HashMap::new()),
+            pending_friend_applies: RwLock::new(HashMap::new()),
+            pending_mentor_applies: RwLock::new(HashMap::new()),
+            events,
+        });
+
+        let gossip = Gossip::builder()
+            .max_message_size(128 * 1024)
+            .spawn(endpoint.clone());
+        let direct = DirectProtocol {
+            state: Arc::clone(&state),
+        };
+        let router = Router::builder(endpoint.clone())
+            .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(DIRECT_ALPN, direct)
+            .spawn();
+
+        Ok(Self {
+            endpoint,
+            gossip,
+            router,
+            state,
+            channels: RwLock::new(HashMap::new()),
+            leaderboard: RwLock::new(None),
+            dorm_rooms: RwLock::new(HashMap::new()),
+        })
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.endpoint.id()
+    }
+
+    pub fn synthetic_uid(&self) -> u32 {
+        synthetic_uid(&self.endpoint.id())
+    }
+
+    pub fn addr(&self) -> EndpointAddr {
+        self.endpoint.addr()
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<BridgeEvent> {
+        self.state.events.subscribe()
+    }
+
+    pub async fn set_local_profile(&self, profile: PeerProfile) {
+        *self.state.local_profile.write().await = profile;
+    }
+
+    /// Registers ephemeral peers discovered from a stateless HTTP bootstrap service
+    /// and seeds World Chat Channel 1 + Leaderboards (including already-joined topics).
+    pub async fn register_bootstrap_peers(&self, peers: Vec<EndpointId>) -> Result<()> {
+        let filtered: Vec<EndpointId> = peers
+            .into_iter()
+            .filter(|peer| *peer != self.id())
+            .collect();
+        if filtered.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut bp = self.state.bootstrap_peers.write().await;
+            for peer in &filtered {
+                if bp.len() >= 256 {
+                    break;
+                }
+                bp.insert(*peer);
+            }
+        }
+        if !self.channels.read().await.contains_key(&1) {
+            let _ = self.join_channel(1, filtered.clone()).await;
+        } else if let Some(active) = self.channels.read().await.get(&1) {
+            let _ = active.sender.join_peers(filtered.clone()).await;
+        }
+        if self.leaderboard.read().await.is_none() {
+            let _ = self.join_leaderboards(filtered.clone()).await;
+        } else if let Some(active) = self.leaderboard.read().await.as_ref() {
+            let _ = active.sender.join_peers(filtered.clone()).await;
+        }
+        for active in self.dorm_rooms.read().await.values() {
+            let _ = active.sender.join_peers(filtered.clone()).await;
+        }
+        Ok(())
+    }
+
+    async fn collect_bootstrap(&self, extra: Vec<EndpointId>) -> Vec<EndpointId> {
+        let mut set: BTreeSet<EndpointId> = self.state.saved_peers.read().await.clone();
+        set.extend(self.state.bootstrap_peers.read().await.iter().copied());
+        set.extend(extra);
+        set.remove(&self.id());
+        set.into_iter().collect()
+    }
+
+    pub async fn add_peer(&self, peer_id: EndpointId) -> Result<Option<PeerProfile>> {
+        if peer_id == self.id() {
+            return Err(anyhow!("cannot add self as peer"));
+        }
+        {
+            let mut peers = self.state.saved_peers.write().await;
+            peers.insert(peer_id);
+            if let Some(dir) = &self.state.data_dir {
+                identity::save_peers(dir, &peers)?;
+            }
+        }
+        // Best-effort live profile exchange; peer may be offline right now.
+        match self.fetch_profile(peer_id).await {
+            Ok(profile) => Ok(Some(profile)),
+            Err(err) => {
+                debug!("peer {peer_id} added (offline or unreachable: {err:#})");
+                Ok(None)
+            }
+        }
+    }
+
+    pub async fn remove_peer(&self, peer_id: EndpointId) -> Result<()> {
+        let mut peers = self.state.saved_peers.write().await;
+        peers.remove(&peer_id);
+        if let Some(dir) = &self.state.data_dir {
+            identity::save_peers(dir, &peers)?;
+        }
+        self.state.online_peers.write().await.remove(&peer_id);
+        Ok(())
+    }
+
+    pub async fn join_channel(
+        &self,
+        channel: i32,
+        extra_bootstrap: Vec<EndpointId>,
+    ) -> Result<()> {
+        if self.channels.read().await.contains_key(&channel) {
+            return Ok(());
+        }
+        let peers = self.collect_bootstrap(extra_bootstrap).await;
+
+        let topic_id = channel_topic(channel);
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let state = Arc::clone(&self.state);
+        let self_id = self.id();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
+                        if let Ok(GossipWireMessage::WorldChat { channel: msg_channel, msg }) =
+                            serde_json::from_slice::<GossipWireMessage>(&plaintext)
+                        {
+                            if msg_channel != channel {
+                                continue;
+                            }
+                            if let Some(ref prof) = msg.profile {
+                                state.insert_profile(from_peer, prof.clone()).await;
+                            }
+                            state.mark_online(from_peer).await;
+                            let _ = state.events.send(BridgeEvent::WorldChat {
+                                channel,
+                                from_peer: from_peer.to_string(),
+                                from_uid: synthetic_uid(&from_peer),
+                                msg,
+                            });
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        state.mark_online(peer).await;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("gossip channel {channel} error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        if let Some(prev) = self
+            .channels
+            .write()
+            .await
+            .insert(channel, ActiveChannel { sender, task })
+        {
+            prev.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn leave_channel(&self, channel: i32) {
+        if let Some(active) = self.channels.write().await.remove(&channel) {
+            active.task.abort();
+        }
+    }
+
+    pub async fn publish_chat(&self, channel: i32, msg: ChatPayload) -> Result<()> {
+        if !self.channels.read().await.contains_key(&channel) {
+            self.join_channel(channel, Vec::new()).await?;
+        }
+        let wire = GossipWireMessage::WorldChat { channel, msg };
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&channel_topic(channel), &serde_json::to_vec(&wire)?)?;
+        let payload = Bytes::from(env.to_wire_bytes()?);
+        let guard = self.channels.read().await;
+        let active = guard
+            .get(&channel)
+            .ok_or_else(|| anyhow!("channel {channel} not joined"))?;
+        active.sender.broadcast(payload).await?;
+        Ok(())
+    }
+
+    pub async fn send_dm(
+        &self,
+        target: impl Into<EndpointAddr>,
+        msg: ChatPayload,
+    ) -> Result<()> {
+        let reply = self
+            .direct_rpc(target, &DirectWireMessage::DirectChat { msg })
+            .await?;
+        match reply {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected DM reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_friend_apply(&self, target: impl Into<EndpointAddr>) -> Result<()> {
+        let addr: EndpointAddr = target.into();
+        let peer_id = addr.id;
+        let profile = self.state.local_profile.read().await.clone();
+        match self.direct_rpc(addr, &DirectWireMessage::FriendApply { profile }).await? {
+            DirectWireMessage::Ack => {
+                SharedState::record_pending(&self.state.pending_friend_applies, peer_id).await;
+                Ok(())
+            }
+            other => Err(anyhow!("unexpected friend_apply reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_friend_accept(&self, target: impl Into<EndpointAddr>) -> Result<()> {
+        let addr: EndpointAddr = target.into();
+        let peer_id = addr.id;
+        let profile = self.state.local_profile.read().await.clone();
+        match self.direct_rpc(addr, &DirectWireMessage::FriendAccept { profile }).await? {
+            DirectWireMessage::Ack => {
+                let mut peers = self.state.saved_peers.write().await;
+                peers.insert(peer_id);
+                if let Some(dir) = &self.state.data_dir {
+                    identity::save_peers(dir, &peers)?;
+                }
+                Ok(())
+            }
+            other => Err(anyhow!("unexpected friend_accept reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_friend_refuse(&self, target: impl Into<EndpointAddr>) -> Result<()> {
+        match self.direct_rpc(target, &DirectWireMessage::FriendRefuse).await? {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected friend_refuse reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_friend_delete(&self, target: impl Into<EndpointAddr>) -> Result<()> {
+        match self.direct_rpc(target, &DirectWireMessage::FriendDelete).await? {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected friend_delete reply: {other:?}")),
+        }
+    }
+
+    pub async fn join_leaderboards(&self, extra_bootstrap: Vec<EndpointId>) -> Result<()> {
+        if self.leaderboard.read().await.is_some() {
+            return Ok(());
+        }
+        let peers = self.collect_bootstrap(extra_bootstrap).await;
+
+        let topic_id = leaderboard_topic();
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let state = Arc::clone(&self.state);
+        let self_id = self.id();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
+                        if let Ok(GossipWireMessage::ScoreUpdate { entry }) =
+                            serde_json::from_slice::<GossipWireMessage>(&plaintext)
+                        {
+                            if let Some(ref prof) = entry.profile {
+                                state.insert_profile(from_peer, prof.clone()).await;
+                            }
+                            state.mark_online(from_peer).await;
+                            let _ = state.events.send(BridgeEvent::ScoreUpdate {
+                                from_peer: from_peer.to_string(),
+                                from_uid: synthetic_uid(&from_peer),
+                                entry,
+                            });
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        state.mark_online(peer).await;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("leaderboard gossip error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        if let Some(prev) = self
+            .leaderboard
+            .write()
+            .await
+            .replace(ActiveChannel { sender, task })
+        {
+            prev.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn publish_score(&self, entry: ScoreEntry) -> Result<()> {
+        if self.leaderboard.read().await.is_none() {
+            self.join_leaderboards(Vec::new()).await?;
+        }
+        let wire = GossipWireMessage::ScoreUpdate { entry };
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&leaderboard_topic(), &serde_json::to_vec(&wire)?)?;
+        let payload = Bytes::from(env.to_wire_bytes()?);
+        let guard = self.leaderboard.read().await;
+        let active = guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("leaderboard topic not joined"))?;
+        active.sender.broadcast(payload).await?;
+        Ok(())
+    }
+
+    pub async fn send_mentor_apply(
+        &self,
+        target: impl Into<EndpointAddr>,
+        is_teacher_applying: bool,
+    ) -> Result<()> {
+        let addr: EndpointAddr = target.into();
+        let peer_id = addr.id;
+        let profile = self.state.local_profile.read().await.clone();
+        match self
+            .direct_rpc(
+                addr,
+                &DirectWireMessage::MentorApply {
+                    profile,
+                    is_teacher_applying,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => {
+                SharedState::record_pending(&self.state.pending_mentor_applies, peer_id).await;
+                Ok(())
+            }
+            other => Err(anyhow!("unexpected mentor_apply reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_mentor_accept(
+        &self,
+        target: impl Into<EndpointAddr>,
+        is_teacher_accepting: bool,
+    ) -> Result<()> {
+        let addr: EndpointAddr = target.into();
+        let peer_id = addr.id;
+        let profile = self.state.local_profile.read().await.clone();
+        match self
+            .direct_rpc(
+                addr,
+                &DirectWireMessage::MentorAccept {
+                    profile,
+                    is_teacher_accepting,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => {
+                let mut peers = self.state.saved_peers.write().await;
+                peers.insert(peer_id);
+                if let Some(dir) = &self.state.data_dir {
+                    identity::save_peers(dir, &peers)?;
+                }
+                Ok(())
+            }
+            other => Err(anyhow!("unexpected mentor_accept reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_mentor_refuse(&self, target: impl Into<EndpointAddr>) -> Result<()> {
+        match self.direct_rpc(target, &DirectWireMessage::MentorRefuse).await? {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected mentor_refuse reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_mentor_dismiss(&self, target: impl Into<EndpointAddr>) -> Result<()> {
+        match self.direct_rpc(target, &DirectWireMessage::MentorDismiss).await? {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected mentor_dismiss reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_mentor_chat(
+        &self,
+        target: impl Into<EndpointAddr>,
+        msg: ChatPayload,
+    ) -> Result<()> {
+        match self
+            .direct_rpc(target, &DirectWireMessage::MentorChat { msg })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected mentor_chat reply: {other:?}")),
+        }
+    }
+
+    pub async fn fetch_profile(
+        &self,
+        target: impl Into<EndpointAddr>,
+    ) -> Result<PeerProfile> {
+        let addr: EndpointAddr = target.into();
+        let peer_id = addr.id;
+        let reply = self
+            .direct_rpc(addr, &DirectWireMessage::GetProfile)
+            .await?;
+        match reply {
+            DirectWireMessage::Profile { profile } => {
+                self.state.insert_profile(peer_id, profile.clone()).await;
+                self.state.mark_online(peer_id).await;
+                let _ = self.state.events.send(BridgeEvent::PeerProfile {
+                    peer_id: peer_id.to_string(),
+                    uid: synthetic_uid(&peer_id),
+                    online: true,
+                    profile: profile.clone(),
+                });
+                Ok(profile)
+            }
+            other => Err(anyhow!("unexpected profile reply: {other:?}")),
+        }
+    }
+
+    async fn direct_frame_rpc(
+        &self,
+        target: EndpointAddr,
+        frame: &DirectFrame,
+    ) -> Result<DirectFrame> {
+        let encoded = frame.to_wire_bytes()?;
+        let conn = tokio::time::timeout(
+            DIRECT_RPC_TIMEOUT,
+            self.endpoint.connect(target, DIRECT_ALPN),
+        )
+        .await
+        .context("direct_frame_rpc connect timeout")??;
+        let (mut send, mut recv) = tokio::time::timeout(DIRECT_RPC_TIMEOUT, conn.open_bi())
+            .await
+            .context("direct_frame_rpc open_bi timeout")??;
+        tokio::time::timeout(DIRECT_RPC_TIMEOUT, send.write_all(&encoded))
+            .await
+            .context("direct_frame_rpc write timeout")??;
+        send.finish()?;
+        let raw = tokio::time::timeout(DIRECT_RPC_TIMEOUT, recv.read_to_end(MAX_WIRE_BYTES))
+            .await
+            .context("direct_frame_rpc read timeout")??;
+        let reply = DirectFrame::from_wire_bytes(&raw)?;
+        conn.close(0u32.into(), b"done");
+        Ok(reply)
+    }
+
+    async fn ensure_peer_kem_key(&self, target: EndpointAddr) -> Result<EncapsulationKey<MlKem1024>> {
+        let peer_id = target.id;
+        if let Some(ek) = self
+            .state
+            .peer_kem_keys
+            .read()
+            .await
+            .get(&peer_id)
+            .map(|(ek, _)| ek.clone())
+        {
+            return Ok(ek);
+        }
+        let reply = self
+            .direct_frame_rpc(
+                target,
+                &DirectFrame::PqKeyExchange {
+                    ann: self.state.crypto.key_announcement(),
+                },
+            )
+            .await?;
+        match reply {
+            DirectFrame::PqKeyExchange { ann } => {
+                let ek = CryptoEngine::verify_key_announcement(&peer_id, &ann)?;
+                self.state.insert_kem_key(peer_id, ek.clone()).await;
+                Ok(ek)
+            }
+            other => Err(anyhow!("unexpected PQ key exchange reply: {other:?}")),
+        }
+    }
+
+    async fn direct_rpc(
+        &self,
+        target: impl Into<EndpointAddr>,
+        req: &DirectWireMessage,
+    ) -> Result<DirectWireMessage> {
+        let addr: EndpointAddr = target.into();
+        let peer_id = addr.id;
+        let plaintext = serde_json::to_vec(req)?;
+        let mut peer_ek = self.ensure_peer_kem_key(addr.clone()).await?;
+
+        for attempt in 0..2 {
+            let env = self
+                .state
+                .crypto
+                .seal_direct(&peer_id, &peer_ek, &plaintext)?;
+            let reply_frame = self
+                .direct_frame_rpc(addr.clone(), &DirectFrame::Sealed { env })
+                .await?;
+            match reply_frame {
+                DirectFrame::Sealed { env: reply_env } => {
+                    let reply_pt = self.state.crypto.open_direct(&peer_id, &reply_env)?;
+                    return Ok(serde_json::from_slice(&reply_pt)?);
+                }
+                DirectFrame::RekeyRequired { ann } if attempt == 0 => {
+                    let ek = CryptoEngine::verify_key_announcement(&peer_id, &ann)?;
+                    self.state.insert_kem_key(peer_id, ek.clone()).await;
+                    let _ = self
+                        .direct_frame_rpc(
+                            addr.clone(),
+                            &DirectFrame::PqKeyExchange {
+                                ann: self.state.crypto.key_announcement(),
+                            },
+                        )
+                        .await?;
+                    peer_ek = ek;
+                }
+                other => return Err(anyhow!("unexpected direct frame reply: {other:?}")),
+            }
+        }
+        Err(anyhow!("direct PQ RPC failed after rekey retry"))
+    }
+
+    pub async fn status(&self) -> BridgeEvent {
+        let channels: Vec<i32> = self.channels.read().await.keys().copied().collect();
+        let saved = self.state.saved_peers.read().await;
+        let profiles = self.state.peer_profiles.read().await;
+        let online = self.state.online_peers.read().await;
+        let mut all_ids: BTreeSet<EndpointId> = saved.clone();
+        all_ids.extend(profiles.keys().copied());
+        let peers = all_ids
+            .into_iter()
+            .map(|id| PeerSummary {
+                peer_id: id.to_string(),
+                uid: synthetic_uid(&id),
+                online: online.contains_key(&id),
+                profile: profiles.get(&id).map(|(p, _)| p.clone()),
+            })
+            .collect();
+        BridgeEvent::Status {
+            node_id: self.id().to_string(),
+            synthetic_uid: self.synthetic_uid(),
+            channels,
+            peers,
+        }
+    }
+
+    pub async fn join_dorm(
+        &self,
+        theme_id: i32,
+        channel_id: i32,
+        extra_bootstrap: Vec<EndpointId>,
+    ) -> Result<()> {
+        let key = (theme_id, channel_id);
+        if self.dorm_rooms.read().await.contains_key(&key) {
+            return Ok(());
+        }
+        let peers = self.collect_bootstrap(extra_bootstrap).await;
+
+        let topic_id = guild_dorm_topic(theme_id, channel_id);
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let state = Arc::clone(&self.state);
+        let self_id = self.id();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
+                        match serde_json::from_slice::<GossipWireMessage>(&plaintext) {
+                            Ok(GossipWireMessage::DormSync { state: dorm_state })
+                                if dorm_state.theme_id == theme_id
+                                    && dorm_state.channel_id == channel_id =>
+                            {
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::DormSync {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    state: dorm_state,
+                                });
+                            }
+                            Ok(GossipWireMessage::DormAction {
+                                theme_id: mt,
+                                channel_id: mc,
+                                action_id,
+                            }) if mt == theme_id && mc == channel_id => {
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::DormAction {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    theme_id,
+                                    channel_id,
+                                    action_id,
+                                });
+                            }
+                            Ok(GossipWireMessage::DormNote {
+                                theme_id: mt,
+                                channel_id: mc,
+                                note,
+                            }) if mt == theme_id && mc == channel_id => {
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::DormNote {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    theme_id,
+                                    channel_id,
+                                    note,
+                                });
+                            }
+                            Ok(GossipWireMessage::DormExit {
+                                theme_id: mt,
+                                channel_id: mc,
+                            }) if mt == theme_id && mc == channel_id => {
+                                let _ = state.events.send(BridgeEvent::DormExit {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    theme_id,
+                                    channel_id,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        state.mark_online(peer).await;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("guild dorm ({theme_id}, {channel_id}) gossip error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        if let Some(prev) = self
+            .dorm_rooms
+            .write()
+            .await
+            .insert(key, ActiveChannel { sender, task })
+        {
+            prev.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn leave_dorm(&self, theme_id: i32, channel_id: i32) {
+        if let Some(active) = self.dorm_rooms.write().await.remove(&(theme_id, channel_id)) {
+            active.task.abort();
+        }
+    }
+
+    async fn publish_dorm_wire(
+        &self,
+        theme_id: i32,
+        channel_id: i32,
+        wire: GossipWireMessage,
+    ) -> Result<()> {
+        let key = (theme_id, channel_id);
+        if !self.dorm_rooms.read().await.contains_key(&key) {
+            self.join_dorm(theme_id, channel_id, Vec::new()).await?;
+        }
+        let env = self.state.crypto.seal_gossip(
+            &guild_dorm_topic(theme_id, channel_id),
+            &serde_json::to_vec(&wire)?,
+        )?;
+        let payload = Bytes::from(env.to_wire_bytes()?);
+        let guard = self.dorm_rooms.read().await;
+        let active = guard
+            .get(&key)
+            .ok_or_else(|| anyhow!("dorm room ({theme_id}, {channel_id}) not joined"))?;
+        active.sender.broadcast(payload).await?;
+        Ok(())
+    }
+
+    pub async fn publish_dorm_sync(&self, state: DormPeerState) -> Result<()> {
+        let (t, c) = (state.theme_id, state.channel_id);
+        self.publish_dorm_wire(t, c, GossipWireMessage::DormSync { state })
+            .await
+    }
+
+    pub async fn publish_dorm_action(
+        &self,
+        theme_id: i32,
+        channel_id: i32,
+        action_id: i32,
+    ) -> Result<()> {
+        self.publish_dorm_wire(
+            theme_id,
+            channel_id,
+            GossipWireMessage::DormAction {
+                theme_id,
+                channel_id,
+                action_id,
+            },
+        )
+        .await
+    }
+
+    pub async fn publish_dorm_note(
+        &self,
+        theme_id: i32,
+        channel_id: i32,
+        note: i32,
+    ) -> Result<()> {
+        self.publish_dorm_wire(
+            theme_id,
+            channel_id,
+            GossipWireMessage::DormNote {
+                theme_id,
+                channel_id,
+                note,
+            },
+        )
+        .await
+    }
+
+    pub async fn publish_dorm_exit(&self, theme_id: i32, channel_id: i32) -> Result<()> {
+        self.publish_dorm_wire(
+            theme_id,
+            channel_id,
+            GossipWireMessage::DormExit {
+                theme_id,
+                channel_id,
+            },
+        )
+        .await
+    }
+
+    pub async fn shutdown(self) -> Result<()> {
+        for (_, active) in self.channels.write().await.drain() {
+            active.task.abort();
+        }
+        if let Some(active) = self.leaderboard.write().await.take() {
+            active.task.abort();
+        }
+        for (_, active) in self.dorm_rooms.write().await.drain() {
+            active.task.abort();
+        }
+        self.router.shutdown().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_bucket_direct_frame_binary_encoding_fits_max_wire_bytes() {
+        let frame = DirectFrame::Sealed {
+            env: PqDirectEnvelope {
+                version: 1,
+                sender_id: [0x11u8; 32],
+                recipient_id: [0x22u8; 32],
+                timestamp_ms: 1_700_000_000_000,
+                nonce: [0x33u8; 12],
+                kem_ct: vec![0x44u8; 1568],
+                ciphertext: vec![0x55u8; 65536 + 16],
+                signature: vec![0x66u8; 64],
+            },
+        };
+        let wire = frame.to_wire_bytes().expect("encode");
+        assert!(wire.len() < MAX_WIRE_BYTES, "wire len {} >= MAX_WIRE_BYTES {}", wire.len(), MAX_WIRE_BYTES);
+        let decoded = DirectFrame::from_wire_bytes(&wire).expect("decode");
+        match decoded {
+            DirectFrame::Sealed { env } => {
+                assert_eq!(env.ciphertext.len(), 65536 + 16);
+                assert_eq!(env.kem_ct.len(), 1568);
+                assert_eq!(env.signature.len(), 64);
+            }
+            _ => panic!("expected Sealed frame"),
+        }
+    }
+}

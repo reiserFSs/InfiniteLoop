@@ -270,6 +270,56 @@ export component App inherits Window {
                     FoundRows { }
                 }
             }
+            // Offline / Online (P2P) mode selector
+            Plate {
+                height: 32px;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 4px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 2px;
+                        background: !S.p2p-online ? #e9ebef : (off-ta.has-hover && S.p2p-editable ? #1c1e24 : transparent);
+                        opacity: S.p2p-editable ? 1.0 : 0.6;
+                        Text {
+                            text: @tr("Offline");
+                            color: !S.p2p-online ? #0b0c0f : #c9cdd4;
+                            font-size: 12px;
+                            font-weight: !S.p2p-online ? 600 : 400;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        off-ta := TouchArea {
+                            enabled: S.p2p-editable;
+                            mouse-cursor: S.p2p-editable ? pointer : default;
+                            clicked => { S.p2p-mode-changed(false); }
+                        }
+                        accessible-role: button;
+                        accessible-label: @tr("Offline");
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 2px;
+                        background: S.p2p-online ? #e9ebef : (on-ta.has-hover && S.p2p-editable ? #1c1e24 : transparent);
+                        opacity: S.p2p-editable ? 1.0 : 0.6;
+                        Text {
+                            text: @tr("Online (P2P)");
+                            color: S.p2p-online ? #0b0c0f : #c9cdd4;
+                            font-size: 12px;
+                            font-weight: S.p2p-online ? 600 : 400;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        on-ta := TouchArea {
+                            enabled: S.p2p-editable;
+                            mouse-cursor: S.p2p-editable ? pointer : default;
+                            clicked => { S.p2p-mode-changed(true); }
+                        }
+                        accessible-role: button;
+                        accessible-label: @tr("Online (P2P)");
+                    }
+                }
+            }
             BigButton {
                 text: S.primary == Primary.select-game ? @tr("Select game")
                     : S.primary == Primary.install-crossover ? @tr("Install CrossOver")

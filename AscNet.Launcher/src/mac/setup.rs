@@ -82,7 +82,9 @@ pub fn run(
     let final_dir = build_root.join(&revision);
     let stage = build_root.join(format!("{revision}.tmp-{}", std::process::id()));
     let complete = final_dir.join("server").join("AscNet.dll").is_file()
-        && crate::package::load_package(&final_dir.join("patch")).is_ok();
+        && crate::package::load_package(&final_dir.join("patch")).is_ok()
+        && (!checkout.join("AscNet.P2P").join("Cargo.toml").is_file()
+            || final_dir.join("server").join("ascnet-p2p").is_file());
     if !complete && final_dir.exists() {
         note(progress, log, &format!("Cached build {revision} is incomplete; rebuilding it"))?;
     }
@@ -96,7 +98,7 @@ pub fn run(
             }
             let (tx, rx) = std::sync::mpsc::channel::<BuildMsg>();
             let (dotnet_ref, tools_ref, checkout_ref, stage_ref, config_ref) = (&dotnet, &tools, &checkout, &stage, &config_path);
-            let (server_res, patch_res, log_res) = thread::scope(|s| {
+            let (server_res, patch_res, p2p_res, log_res) = thread::scope(|s| {
                 let tx_server = tx.clone();
                 let server_handle = s.spawn(move || {
                     let mut p = |msg: &str| {
@@ -108,7 +110,7 @@ pub fn run(
                     };
                     publish_server(dotnet_ref, root, checkout_ref, stage_ref, config_ref, deadline, &mut p, &mut l)
                 });
-                let tx_patch = tx;
+                let tx_patch = tx.clone();
                 let patch_handle = s.spawn(move || {
                     let mut p = |msg: &str| {
                         let _ = tx_patch.send(BuildMsg::Progress(msg.to_owned()));
@@ -118,6 +120,17 @@ pub fn run(
                         Ok(())
                     };
                     build_patch(root, tools_ref, checkout_ref, stage_ref, deadline, &mut p, &mut l)
+                });
+                let tx_p2p = tx;
+                let p2p_handle = s.spawn(move || {
+                    let mut p = |msg: &str| {
+                        let _ = tx_p2p.send(BuildMsg::Progress(msg.to_owned()));
+                    };
+                    let mut l = |msg: &str| -> Result<()> {
+                        let _ = tx_p2p.send(BuildMsg::Log(msg.to_owned()));
+                        Ok(())
+                    };
+                    build_p2p(root, tools_ref, checkout_ref, deadline, &mut p, &mut l)
                 });
                 let mut log_err = Ok(());
                 for msg in rx {
@@ -132,11 +145,17 @@ pub fn run(
                 }
                 let server_res = server_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("publish_server thread panicked")));
                 let patch_res = patch_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("build_patch thread panicked")));
-                (server_res, patch_res, log_err)
+                let p2p_res = p2p_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("build_p2p thread panicked")));
+                (server_res, patch_res, p2p_res, log_err)
             });
             server_res?;
             patch_res?;
+            let p2p_bin = p2p_res?;
             log_res?;
+            if let Some(p2p_bin) = p2p_bin {
+                fs::create_dir_all(stage.join("server"))?;
+                fs::copy(&p2p_bin, stage.join("server").join("ascnet-p2p")).context("copy ascnet-p2p")?;
+            }
             build_version_loader(&tools, &checkout, &stage, launcher_dir, deadline, progress, log)?;
             let _ = fs::remove_dir_all(stage.join("dotnet-artifacts"));
             let _ = fs::remove_dir_all(stage.join("loader"));
@@ -467,6 +486,28 @@ fn build_patch(root: &Path, tools: &Path, checkout: &Path, stage: &Path, deadlin
     Ok(())
 }
 
+/// Native macOS build of the standalone `ascnet-p2p` sidecar binary.
+fn build_p2p(root: &Path, tools: &Path, checkout: &Path, deadline: Instant, progress: Progress, log: Log) -> Result<Option<PathBuf>> {
+    let manifest = checkout.join("AscNet.P2P").join("Cargo.toml");
+    if !manifest.is_file() {
+        return Ok(None);
+    }
+    note(progress, log, "Building P2P sidecar")?;
+    let target = root.join("cargo-target-p2p");
+    let mut command = rust_command(&cargo_home(tools).join("bin").join("cargo"), tools);
+    command
+        .args(["build", "--manifest-path"])
+        .arg(&manifest)
+        .args(["--locked", "--release", "--target-dir"])
+        .arg(&target);
+    run_logged(&mut command, "Building P2P sidecar", deadline, progress, log)?;
+    let built = target.join("release").join("ascnet-p2p");
+    if !built.is_file() {
+        bail!("P2P sidecar build finished without producing {}", built.display());
+    }
+    Ok(Some(built))
+}
+
 /// version.dll: the C loader compiled by Apple clang (cl-compatible driver) against the xwin sysroot
 /// that `build_patch` just populated, linked with the toolchain's rust-lld in link.exe mode.
 fn build_version_loader(tools: &Path, checkout: &Path, stage: &Path, launcher_dir: &Path, deadline: Instant, progress: Progress, log: Log) -> Result<()> {
@@ -546,6 +587,7 @@ fn wait_or_kill(child: &mut Child, timeout: Duration) -> Result<bool> {
 pub struct Runtime {
     server: Option<Owned>,
     mongo: Option<Owned>,
+    p2p: Option<Owned>,
     dotnet: PathBuf,
     server_dll: PathBuf,
     mongo_port: u16,
@@ -554,11 +596,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn start(root: &Path, build: &LocalBuild, plan: &Plan, progress: Progress) -> Result<Self> {
+    pub fn start(root: &Path, build: &LocalBuild, plan: &Plan, p2p_online: bool, progress: Progress) -> Result<Self> {
         fs::create_dir_all(root.join("logs"))?;
         let mut runtime = Runtime {
             server: None,
             mongo: None,
+            p2p: None,
             dotnet: build.dotnet.clone(),
             server_dll: build.server_directory.join("AscNet.dll"),
             mongo_port: build.mongo_port,
@@ -584,6 +627,29 @@ impl Runtime {
             wait_tcp(&mut runtime.mongo.as_mut().expect("just set").0, build.mongo_port, "MongoDB")?;
         }
         if plan.server == ServerPlan::Own {
+            if p2p_online {
+                if let Some(p2p_bin) = crate::local::find_p2p_binary(root, build) {
+                    progress("Starting P2P sidecar");
+                    fs::create_dir_all(root.join("data/p2p"))?;
+                    let p2p_log = RotatingLog::open(root.join("logs/p2p.log"), BACKEND_LOG_LIMIT)?;
+                    let mut p2p_cmd = Command::new(&p2p_bin);
+                    p2p_cmd
+                        .args(["--port", "2336", "--data-dir"])
+                        .arg(root.join("data/p2p"))
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    if let Ok(url) = std::env::var("ASCNET_P2P_BOOTSTRAP_URL") {
+                        if !url.trim().is_empty() {
+                            p2p_cmd.args(["--bootstrap-url", url.trim()]);
+                        }
+                    }
+                    let mut p2p = Owned(runtime.spawn(&mut p2p_cmd).context("start AscNet P2P sidecar")?);
+                    pump_output(&mut p2p.0, &p2p_log);
+                    runtime.p2p = Some(p2p);
+                } else {
+                    let _ = crate::local::launcher_log("Online (P2P) enabled, but ascnet-p2p binary was not found; starting server with P2P bridge enabled anyway");
+                }
+            }
             progress("Starting AscNet server");
             let origin = format!("http://127.0.0.1:{}", build.sdk_port);
             let server_log = RotatingLog::open(root.join("logs/server.log"), BACKEND_LOG_LIMIT)?;
@@ -596,6 +662,7 @@ impl Runtime {
                 .env("ASCNET_PUBLIC_HTTP_ORIGIN", &origin)
                 .env("ASCNET_GAME_BIND_ADDRESS", "127.0.0.1")
                 .env("ASCNET_MANAGED_STDIN", "1")
+                .env("ASCNET_P2P_ENABLED", if p2p_online { "1" } else { "0" })
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -634,6 +701,10 @@ impl Runtime {
                 .context("AscNet server stdin is unavailable")
                 .and_then(|stdin| stdin.write_all(b"shutdown\n").and_then(|()| stdin.flush()).context("request AscNet server shutdown"));
             server_forced = wait_or_kill(&mut server.0, STOP_TIMEOUT);
+        }
+        if let Some(mut p2p) = self.p2p.take() {
+            let _ = p2p.0.kill();
+            let _ = p2p.0.wait();
         }
         let (mut helper_forced, mut mongo_forced) = (Ok(false), Ok(false));
         if let (Some(mongo), Some(group)) = (&mut self.mongo, &self.group) {
@@ -699,7 +770,7 @@ mod tests {
         };
         let plan = Plan { server: ServerPlan::Reuse { sdk: sdk_port, game: game_port }, mongo: MongoPlan::NotNeeded };
         let mut messages = Vec::new();
-        let mut runtime = Runtime::start(&root, &build, &plan, &mut |m| messages.push(m.to_owned())).unwrap();
+        let mut runtime = Runtime::start(&root, &build, &plan, false, &mut |m| messages.push(m.to_owned())).unwrap();
         assert!(runtime.server.is_none() && runtime.mongo.is_none() && runtime.group.is_none());
         assert_eq!(messages, ["Local backend is ready"], "no \"Starting …\" step for anything that already runs");
         runtime.stop().unwrap();
@@ -779,7 +850,7 @@ mod tests {
         let build: LocalBuild = serde_json::from_slice(&fs::read(root.join("build-state.pending.json")).unwrap()).unwrap();
         crate::package::load_package(&build.patch_directory).unwrap();
         let begun = Instant::now();
-        let mut runtime = Runtime::start(&root, &build, &Plan::OWN, &mut |message| eprintln!("{message}")).unwrap();
+        let mut runtime = Runtime::start(&root, &build, &Plan::OWN, false, &mut |message| eprintln!("{message}")).unwrap();
         eprintln!("start took {:?}", begun.elapsed());
         let body = reqwest::blocking::get(format!("http://127.0.0.1:{}/api/launcher/status", build.sdk_port)).unwrap().text().unwrap();
         eprintln!("status: {body}");

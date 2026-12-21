@@ -234,6 +234,11 @@ namespace AscNet.GameServer.Handlers
             int channelId = session.player is null
                 ? DefaultWorldChannelId
                 : SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
+            if (session.player is not null)
+            {
+                P2P.P2PBridge.SyncLocalProfile(session);
+                P2P.P2PBridge.JoinChannel(channelId);
+            }
             session.SendResponse(new EnterWorldChatResponse
             {
                 Code = 0,
@@ -381,7 +386,22 @@ namespace AscNet.GameServer.Handlers
                     return;
                 }
             }
-            else session.SendPush(notifyChatMessage);
+            else
+            {
+                session.SendPush(notifyChatMessage);
+                if (content?.StartsWith('/') != true)
+                {
+                    if (request.ChatData.ChannelType == ChatChannelType.World)
+                    {
+                        int channelId = SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
+                        P2P.P2PBridge.PublishWorldChat(session, channelId, notifyChatMessage);
+                    }
+                    else if (request.ChatData.ChannelType == ChatChannelType.Private)
+                    {
+                        P2P.P2PBridge.TrySendDirectChat(session, request.ChatData.TargetId, notifyChatMessage);
+                    }
+                }
+            }
             session.SendResponse(new SendChatResponse { Code = 0, RefreshTime = 0 }, packet.Id);
             if (commandFeedback is not null)
                 session.SendPush(BuildCommandFeedback(request.ChatData.ChannelType, commandFeedback, FreeNotice.RegionOf(session.player)));
@@ -455,9 +475,58 @@ namespace AscNet.GameServer.Handlers
             }
 
             if (session.player is not null)
+            {
                 SelectedWorldChannels[session.player.PlayerData.Id] = request.ChannelId;
+                P2P.P2PBridge.JoinChannel(request.ChannelId);
+            }
 
             session.SendResponse(new SelectChatChannelResponse { Code = 0 }, packet.Id);
+        }
+
+        internal static void DeliverP2PWorldChat(int channelId, NotifyChatMessage message)
+        {
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                if (session.player is null)
+                    continue;
+                int selected = SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
+                if (selected == channelId)
+                    session.SendPush(message);
+            }
+        }
+
+        internal static void DeliverP2PDirectChat(NotifyChatMessage message)
+        {
+            List<Session> active = Server.Instance.Sessions.Values
+                .Where(s => s.player is not null && !s.player.Social.Blocked.ContainsKey((uint)message.SenderId))
+                .ToList();
+            List<Session> matched = active
+                .Where(s => s.player!.Social.Friends.ContainsKey((uint)message.SenderId)
+                    || s.player.Social.Applications.ContainsKey((uint)message.SenderId))
+                .ToList();
+            List<Session> recipients = matched.Count > 0 ? matched : (active.Count == 1 ? active : []);
+            foreach (Session session in recipients)
+            {
+                NotifyChatMessage copy = new()
+                {
+                    MessageId = message.MessageId,
+                    ChannelType = ChatChannelType.Private,
+                    MsgType = message.MsgType,
+                    SenderId = message.SenderId,
+                    TargetId = session.player.PlayerData.Id,
+                    Icon = message.Icon,
+                    HeadFrameId = message.HeadFrameId,
+                    CreateTime = message.CreateTime,
+                    NickName = message.NickName,
+                    NameplateId = message.NameplateId,
+                    Content = message.Content,
+                    CurrMedalId = message.CurrMedalId,
+                    GuildRankLevel = message.GuildRankLevel,
+                    GuildName = message.GuildName,
+                    ChatBoardId = message.ChatBoardId
+                };
+                session.SendPush(copy);
+            }
         }
 
         public static ChatData MakeLuciaMessage(string content, string? region = null)

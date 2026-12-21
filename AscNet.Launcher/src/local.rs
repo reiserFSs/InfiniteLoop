@@ -888,6 +888,46 @@ mod update_tests {
         let deduped = git_candidates_for_root(Some(fallback), Some(fallback));
         assert_eq!(deduped.iter().filter(|p| *p == &fallback_git).count(), 1);
     }
+
+    #[test]
+    fn find_p2p_binary_locates_sidecar_in_server_directory() {
+        let dir = env::temp_dir().join(format!("ascnet-find-p2p-{}", uuid::Uuid::new_v4()));
+        let server_dir = dir.join("server");
+        fs::create_dir_all(&server_dir).unwrap();
+        let exe_name = if cfg!(windows) { "ascnet-p2p.exe" } else { "ascnet-p2p" };
+        let build = LocalBuild {
+            schema_version: SCHEMA_VERSION,
+            revision: "test".into(),
+            repository: "https://example.invalid/repo.git".into(),
+            dotnet: dir.join("dotnet"),
+            mongod: dir.join("mongod"),
+            server_directory: server_dir.clone(),
+            resource_directory: server_dir.clone(),
+            patch_directory: dir.join("patch"),
+            sdk_port: 8080,
+            game_port: 2335,
+            mongo_port: 27017,
+        };
+        assert_eq!(find_p2p_binary(&dir, &build), None);
+        let sidecar = server_dir.join(exe_name);
+        fs::write(&sidecar, b"stub").unwrap();
+        assert_eq!(find_p2p_binary(&dir, &build), Some(sidecar));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Locates the `ascnet-p2p` sidecar binary if present alongside the server build, launcher, or repo checkout.
+pub fn find_p2p_binary(root: &Path, build: &LocalBuild) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "ascnet-p2p.exe" } else { "ascnet-p2p" };
+    let mut candidates = Vec::new();
+    candidates.push(build.server_directory.join(exe_name));
+    if let Ok(res_dir) = resource_dir() {
+        candidates.push(res_dir.join(exe_name));
+    }
+    candidates.push(root.join("p2p").join(exe_name));
+    candidates.push(build.resource_directory.join("AscNet.P2P/target/release").join(exe_name));
+    candidates.push(build.resource_directory.join("AscNet.P2P/target/debug").join(exe_name));
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 pub struct LocalRuntime {
@@ -895,6 +935,8 @@ pub struct LocalRuntime {
     server: OwnedChild,
     #[cfg(windows)]
     mongo: OwnedChild,
+    #[cfg(windows)]
+    p2p: Option<OwnedChild>,
     #[cfg(windows)]
     dotnet: PathBuf,
     #[cfg(windows)]
@@ -915,20 +957,26 @@ pub struct LocalRuntime {
 impl LocalRuntime {
     /// `use_running_mongo`: macOS only; a server the launcher starts may use the MongoDB already running on the
     /// default port (the player's data) when the build's own MongoDB port is free. Windows always starts its own.
-    pub fn start(build: &LocalBuild, use_running_mongo: bool, progress: &mut dyn FnMut(&str)) -> Result<Self> {
+    /// `p2p_online`: when true, spawns `ascnet-p2p` (if present) and sets `ASCNET_P2P_ENABLED=1` on the server.
+    pub fn start(
+        build: &LocalBuild,
+        use_running_mongo: bool,
+        p2p_online: bool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Self> {
         #[cfg(target_os = "macos")]
         {
             let operation = operation_lock()?;
             let root = root()?;
             validate_build(&root, build)?;
             let plan = crate::backend::plan(crate::backend::Ports { mongo: build.mongo_port, sdk: build.sdk_port, game: build.game_port }, use_running_mongo)?;
-            let native = crate::mac::setup::Runtime::start(&root, build, &plan, progress)?;
+            let native = crate::mac::setup::Runtime::start(&root, build, &plan, p2p_online, progress)?;
             let origin = format!("http://127.0.0.1:{}", plan.sdk_port(build.sdk_port));
             Ok(Self { native, plan, origin, _operation: Some(operation) })
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            let _ = (build, use_running_mongo, progress);
+            let _ = (build, use_running_mongo, p2p_online, progress);
             bail!("the local runtime is supported on Windows and macOS only");
         }
         #[cfg(windows)]
@@ -967,6 +1015,34 @@ impl LocalRuntime {
             assign_to_job(&job, &mongo.0)?;
             wait_tcp(&mut mongo.0, build.mongo_port, "MongoDB")?;
 
+            let p2p = if p2p_online {
+                if let Some(p2p_bin) = find_p2p_binary(&root, build) {
+                    progress("Starting P2P sidecar");
+                    fs::create_dir_all(root.join("data/p2p"))?;
+                    let p2p_log = RotatingLog::open(root.join("logs/p2p.log"), BACKEND_LOG_LIMIT)?;
+                    let mut cmd = Command::new(&p2p_bin);
+                    cmd.args(["--port", "2336", "--data-dir"])
+                        .arg(root.join("data/p2p"))
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .creation_flags(CREATE_NO_WINDOW.0);
+                    if let Ok(url) = std::env::var("ASCNET_P2P_BOOTSTRAP_URL") {
+                        if !url.trim().is_empty() {
+                            cmd.args(["--bootstrap-url", url.trim()]);
+                        }
+                    }
+                    let mut child = OwnedChild(cmd.spawn().context("start AscNet P2P sidecar")?);
+                    pump_output(&mut child.0, &p2p_log);
+                    assign_to_job(&job, &child.0)?;
+                    Some(child)
+                } else {
+                    let _ = launcher_log("Online (P2P) enabled, but ascnet-p2p binary was not found; starting server with P2P bridge enabled anyway");
+                    None
+                }
+            } else {
+                None
+            };
+
             progress("Starting AscNet server");
             let origin = format!("http://127.0.0.1:{}", build.sdk_port);
             let server_log = RotatingLog::open(root.join("logs/server.log"), BACKEND_LOG_LIMIT)?;
@@ -979,6 +1055,7 @@ impl LocalRuntime {
                     .env("ASCNET_PUBLIC_HTTP_ORIGIN", &origin)
                     .env("ASCNET_GAME_BIND_ADDRESS", "127.0.0.1")
                     .env("ASCNET_MANAGED_STDIN", "1")
+                    .env("ASCNET_P2P_ENABLED", if p2p_online { "1" } else { "0" })
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -993,6 +1070,7 @@ impl LocalRuntime {
             Ok(Self {
                 server,
                 mongo,
+                p2p,
                 dotnet: build.dotnet.clone(),
                 server_dll: build.server_directory.join("AscNet.dll"),
                 mongo_port: build.mongo_port,
@@ -1043,6 +1121,10 @@ impl LocalRuntime {
                     .context("flush AscNet server shutdown request")
             })();
             let server_result = wait_or_kill(&mut self.server.0, STOP_TIMEOUT);
+            if let Some(mut p2p) = self.p2p.take() {
+                let _ = p2p.0.kill();
+                let _ = p2p.0.wait();
+            }
 
             let helper_result = if crate::backend::shutdown_mongo(self.mongo_port).is_ok() {
                 Ok(false)

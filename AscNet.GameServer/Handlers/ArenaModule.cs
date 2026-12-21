@@ -140,10 +140,10 @@ namespace AscNet.GameServer.Handlers
         {
             ReconcileLive(session);
             var state = session.player.SimulatedBattlefield!;
-            Dictionary<string, object> info = BuildPlayerInfo(session);
+            List<dynamic> groupPlayers = BuildGroupPlayerList(session);
             session.SendResponse(new ScoreQueryResponse
             {
-                Code = 0, WaveRate = 0, GroupPlayerList = [info], TeamPlayerList = [],
+                Code = 0, WaveRate = 0, GroupPlayerList = groupPlayers, TeamPlayerList = [],
                 ChallengeId = state.ArenaChallengeId, ActivityNo = state.ArenaActivityNo,
                 ArenaLevel = state.ArenaLevel, ContributeScore = state.ArenaContributeScore
             }, packet.Id);
@@ -158,7 +158,8 @@ namespace AscNet.GameServer.Handlers
         {
             ReconcileLive(session);
             Dictionary<string, object> info = BuildPlayerInfo(session);
-            session.SendResponse(new GroupMemberResponse { Code = 0, WaveRate = 0, GroupPlayerList = [info], PlayerInfo = info }, packet.Id);
+            List<dynamic> groupPlayers = BuildGroupPlayerList(session);
+            session.SendResponse(new GroupMemberResponse { Code = 0, WaveRate = 0, GroupPlayerList = groupPlayers, PlayerInfo = info }, packet.Id);
         }
 
         [RequestPacketHandler("ArenaChallengeGetRankRequest")]
@@ -283,6 +284,7 @@ namespace AscNet.GameServer.Handlers
                         .Sum(activeAreaId => state.ArenaAreaMaxPoints.GetValueOrDefault(activeAreaId));
                 state.ArenaLastPointTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 session.player.Save();
+                P2P.P2PBridge.PublishScore("warzone", state.ArenaChallengeId, state.ArenaActivityNo, state.ArenaPoint, [], session);
             }
             int areaPoint = state.ArenaAreaMaxPoints.GetValueOrDefault(areaId);
             return new ArenaResult
@@ -610,6 +612,40 @@ namespace AscNet.GameServer.Handlers
             return info;
         }
 
+        private static List<dynamic> BuildGroupPlayerList(Session session)
+        {
+            var state = session.player.SimulatedBattlefield!;
+            Dictionary<string, object> self = BuildPlayerInfo(session);
+            IReadOnlyList<P2P.P2PScoreRecord> remote = P2P.P2PBridge.GetLeaderboardScores("warzone", state.ArenaChallengeId, state.ArenaActivityNo);
+            if (remote.Count == 0)
+                return [self];
+
+            List<(long Point, long Time, Dictionary<string, object> Entry)> combined =
+            [
+                (state.ArenaPoint, state.ArenaLastPointTime, self)
+            ];
+            foreach (P2P.P2PScoreRecord entry in remote)
+            {
+                P2P.P2PPeerProfile? prof = entry.Profile;
+                combined.Add((entry.Score, entry.Timestamp, new Dictionary<string, object>
+                {
+                    ["Id"] = (long)entry.Uid,
+                    ["Name"] = prof?.Name ?? $"Peer-{entry.PeerId[..Math.Min(8, entry.PeerId.Length)]}",
+                    ["CurrHeadPortraitId"] = (long)(prof?.HeadPortraitId > 0 ? prof.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId),
+                    ["CurrHeadFrameId"] = (long)(prof?.HeadFrameId > 0 ? prof.HeadFrameId : (uint)P2P.P2PBridge.DefaultHeadFrameId),
+                    ["Point"] = (int)Math.Min(int.MaxValue, entry.Score),
+                    ["ContributeScore"] = 0,
+                    ["LastPointTime"] = entry.Timestamp,
+                    ["CurrMedalId"] = (long)(prof?.MedalId ?? 0)
+                }));
+            }
+            return combined
+                .OrderByDescending(x => x.Point)
+                .ThenBy(x => x.Time)
+                .Select(x => (dynamic)x.Entry)
+                .ToList();
+        }
+
         private static Dictionary<string, object> BuildPlayerInfo(Session session)
         {
             var p = session.player.PlayerData;
@@ -643,22 +679,46 @@ namespace AscNet.GameServer.Handlers
                 BeginTime = beginTime,
                 EndTime = checked(beginTime + RequiredLong(Config.Value, "CycleSeconds"))
             };
-            if (!knownChallenge || challengeId != state.ArenaChallengeId || state.ArenaPoint <= 0)
+            if (!knownChallenge)
                 return response;
 
-            PlayerData player = session.player.PlayerData;
-            response.Ranking = 1;
-            response.MemberCount = 1;
-            response.Rank.RankPlayer.Add(new ArenaChallengeRankPlayer
+            List<ArenaChallengeRankPlayer> players = [];
+            if (challengeId == state.ArenaChallengeId && state.ArenaPoint > 0)
             {
-                PlayerId = player.Id,
-                Name = player.Name ?? string.Empty,
-                Head = player.CurrHeadPortraitId,
-                Frame = player.CurrHeadFrameId,
-                Level = player.Level,
-                Sign = player.Sign ?? string.Empty,
-                Score = state.ArenaPoint
-            });
+                PlayerData player = session.player.PlayerData;
+                players.Add(new ArenaChallengeRankPlayer
+                {
+                    PlayerId = player.Id,
+                    Name = player.Name ?? string.Empty,
+                    Head = player.CurrHeadPortraitId,
+                    Frame = player.CurrHeadFrameId,
+                    Level = player.Level,
+                    Sign = player.Sign ?? string.Empty,
+                    Score = state.ArenaPoint
+                });
+            }
+            foreach (P2P.P2PScoreRecord entry in P2P.P2PBridge.GetLeaderboardScores("warzone", challengeId, state.ArenaActivityNo))
+            {
+                P2P.P2PPeerProfile? prof = entry.Profile;
+                players.Add(new ArenaChallengeRankPlayer
+                {
+                    PlayerId = entry.Uid,
+                    Name = prof?.Name ?? $"Peer-{entry.PeerId[..Math.Min(8, entry.PeerId.Length)]}",
+                    Head = prof?.HeadPortraitId > 0 ? prof.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId,
+                    Frame = prof?.HeadFrameId > 0 ? prof.HeadFrameId : P2P.P2PBridge.DefaultHeadFrameId,
+                    Level = Math.Max(1, prof?.Level ?? 1),
+                    Sign = prof?.Sign ?? string.Empty,
+                    Score = (int)Math.Min(int.MaxValue, entry.Score)
+                });
+            }
+            if (players.Count == 0)
+                return response;
+
+            players.Sort((a, b) => b.Score.CompareTo(a.Score));
+            response.MemberCount = players.Count;
+            int selfIdx = players.FindIndex(p => p.PlayerId == session.player.PlayerData.Id);
+            response.Ranking = selfIdx >= 0 ? selfIdx + 1 : 0;
+            response.Rank.RankPlayer.AddRange(players.Take(100));
             return response;
         }
 
