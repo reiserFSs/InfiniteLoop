@@ -206,8 +206,8 @@ namespace AscNet.GameServer.Handlers
             if (pending is null) return null;
             string key = $"purchase:{session.player.PlayerData.Id}:{pending.Id}:{pending.PreviousBuyTimes}";
             List<RewardGoodsTable> rows = ToRewardGoodsTable(pending.Goods);
-            if (!session.inventory.AppliedRewardClaims.Contains(key, StringComparer.Ordinal)
-                && !HasItemCapacity(session, rows))
+            bool alreadyApplied = session.inventory.AppliedRewardClaims.Contains(key, StringComparer.Ordinal);
+            if (!alreadyApplied && !HasItemCapacity(session, rows))
             {
                 session.log.Warn($"Purchase resume deferred: package={pending.Id} exceeds item capacity");
                 code = 20027011;
@@ -216,6 +216,12 @@ namespace AscNet.GameServer.Handlers
             RewardApplicationResult result = RewardHandler.ApplyRewardsOnceAndPersist(
                 [new RewardGrant(key, rows, pending.ConsumeCount > 0
                     ? new Dictionary<int, int> { [pending.ConsumeId] = pending.ConsumeCount } : null)], session);
+            TaskModule.EnsureMissionResets(session, pending.BuyTime);
+            Dictionary<int, int> oldCounters = new(session.player.MissionProgress.ConditionCounters);
+            Dictionary<int, int> oldDayCounters = new(session.player.MissionProgress.DayTaskConditionCounters);
+            bool taskProgressApplied = pending.ConsumeId > 0 && pending.ConsumeCount > 0
+                && TaskModule.ApplyTableDrivenProgressUnsaved(
+                    session, [(11202, pending.ConsumeId, pending.ConsumeCount)], pending.BuyTime);
             bool hadCount = session.player.PurchaseBuyTimes.TryGetValue(pending.Id, out int oldCount);
             bool hadTime = session.player.PurchaseLastBuyTimes.TryGetValue(pending.Id, out long oldTime);
             session.player.PurchaseBuyTimes[pending.Id] = checked(pending.PreviousBuyTimes + pending.Count);
@@ -239,7 +245,14 @@ namespace AscNet.GameServer.Handlers
                 session.player.PurchaseDailyPasses = oldPasses;
                 if (hadPeriod) session.player.PurchasePeriodBuyTimes[pending.Id] = oldPeriod;
                 else session.player.PurchasePeriodBuyTimes.Remove(pending.Id);
+                session.player.MissionProgress.ConditionCounters = oldCounters;
+                session.player.MissionProgress.DayTaskConditionCounters = oldDayCounters;
                 throw;
+            }
+            if (taskProgressApplied)
+            {
+                try { TaskModule.SendConditionTypeSync(session, 11202); }
+                catch (Exception error) { session.log.Error($"Purchase task sync will retry on login: {error}"); }
             }
             return result;
         }

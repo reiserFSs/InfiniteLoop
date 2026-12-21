@@ -141,16 +141,20 @@ internal static class TeamRecommendModule
     {
         TeamRecommendSetTargetRequest request = packet.Deserialize<TeamRecommendSetTargetRequest>();
         TeamRecommendTargetResponse response = new();
+        TeamRecommendTargetState? savedTarget = null;
         if (!Owns(session, request.CharacterId)) response.Code = CharacterMissing;
         else if (request.BaseCfgId is not > 0 || !HasSpace(session, request.CharacterId!.Value)
             || !HasConfiguredCharacter(request.BaseCfgId.Value, request.CharacterId.Value)) response.Code = Invalid;
         else
         {
             int characterId = request.CharacterId!.Value;
-            response.Target = new TeamRecommendTargetState { BaseCharacterId = request.BaseCfgId!.Value };
-            SaveTarget(session, characterId, response.Target);
+            savedTarget = new TeamRecommendTargetState { BaseCharacterId = request.BaseCfgId!.Value };
+            response.Target = savedTarget;
+            SaveTarget(session, characterId, savedTarget);
         }
         Reply(session, packet, response);
+        if (savedTarget is not null)
+            SyncTargetTasks(session, request.CharacterId!.Value, savedTarget);
     }
 
     [RequestPacketHandler("TeamRecommendSetFormationTargetRequest")]
@@ -207,6 +211,8 @@ internal static class TeamRecommendModule
         if (response.Target is not null)
             SaveTarget(session, request.CharacterId!.Value, response.Target);
         Reply(session, packet, response);
+        if (response.Target is not null)
+            SyncTargetTasks(session, request.CharacterId!.Value, response.Target);
     }
 
     [RequestPacketHandler("TeamRecommendGetAllTargetsRequest")]
@@ -333,6 +339,20 @@ internal static class TeamRecommendModule
         a.CharacterDatas.Select(row => Convert.ToBase64String(MessagePackSerializer.Serialize(row))).Order()
             .SequenceEqual(b.CharacterDatas.Select(row => Convert.ToBase64String(MessagePackSerializer.Serialize(row))).Order());
 
+    private static void SyncTargetTasks(Session session, int characterId, TeamRecommendTargetState target)
+    {
+        TaskModule.EnsureFlagConditionType(session, 12208);
+        TaskModule.SendConditionTypeSync(session, 12208);
+        if (TeamRecommendProgress.MeetsFinishThreshold(session, characterId, target))
+            SyncTargetThresholdReached(session);
+    }
+
+    private static void SyncTargetThresholdReached(Session session)
+    {
+        TaskModule.EnsureFlagConditionType(session, 12209);
+        TaskModule.SendConditionTypeSync(session, 12209);
+    }
+
     [RequestPacketHandler("TeamRecommendFinishTargetRequest")]
     public static void FinishTarget(Session session, Packet.Request packet)
     {
@@ -346,6 +366,8 @@ internal static class TeamRecommendModule
             code = 0;
         }
         Reply(session, packet, new TeamRecommendResponse { Code = code });
+        if (code == 0)
+            SyncTargetThresholdReached(session);
     }
 
     [RequestPacketHandler("TeamRecommendFinishTargetEventRequest")]
@@ -371,5 +393,7 @@ internal static class TeamRecommendModule
             }
         }
         Reply(session, packet, new TeamRecommendResponse { Code = code });
+        if (code == 0)
+            SyncTargetThresholdReached(session);
     }
 }

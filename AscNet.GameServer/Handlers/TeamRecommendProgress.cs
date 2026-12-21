@@ -97,6 +97,16 @@ internal static class TeamRecommendProgress
         return progress * 100 >= TargetFinishThreshold.Value;
     }
 
+    internal static bool HasAnyTargetMeetingFinishThreshold(Session session)
+    {
+        if (session.character.TeamRecommendFinishEvents.Count > 0)
+            return true;
+        foreach ((int characterId, TeamRecommendTargetState target) in session.character.TeamRecommendTargets)
+            if (MeetsFinishThreshold(session, characterId, target))
+                return true;
+        return false;
+    }
+
     internal static bool MeetsFinishThresholdForBaseCharacter(Session session, int characterId, int baseCharacterId)
     {
         if (baseCharacterId <= 0 || characterId <= 0)

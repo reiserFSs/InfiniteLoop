@@ -811,6 +811,9 @@ namespace AscNet.GameServer.Handlers
             return CodeSkillCannotUnlock;
         }
 
+        internal static bool CheckCondition(Player player, int conditionId) =>
+            EvaluateCondition(player, new CommanderData(), conditionId, Tables.Value);
+
         private static bool EvaluateCondition(Player player, CommanderData data, int conditionId, CommanderTableCache tables)
         {
             if (conditionId <= 0)
@@ -831,6 +834,9 @@ namespace AscNet.GameServer.Handlers
 
                     case 10101:
                         return player.PlayerData.Level >= P(0);
+
+                    case 10117:
+                        return SessionExtensions.IsHonorLevelOpen(player) && Math.Max(1, player.PlayerData.HonorLevel) >= P(0);
                 }
             }
 

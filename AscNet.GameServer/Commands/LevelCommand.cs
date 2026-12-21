@@ -28,8 +28,10 @@ namespace AscNet.GameServer.Commands
                     Level = (int)session.player.PlayerData.Level
                 };
                 session.SendPush(notifyPlayerLevel);
-                session.player.Save();
                 session.ExpSanityCheck();
+                session.player.Save();
+                session.inventory.Save();
+                session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
             }
             else if (playerLevels.Any(x => x.Level == level))
@@ -52,13 +54,15 @@ namespace AscNet.GameServer.Commands
                     return;
                 }
                 session.player.PlayerData.Level = level;
-                session.player.Save();
                 NotifyPlayerLevel notifyPlayerLevel = new()
                 {
                     Level = (int)session.player.PlayerData.Level
                 };
                 session.SendPush(notifyPlayerLevel);
                 session.ExpSanityCheck();
+                session.player.Save();
+                session.inventory.Save();
+                session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
             }
             else

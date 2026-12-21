@@ -164,7 +164,8 @@ internal partial class PayModule
         if (pending is null) return null;
         string key = $"purchase-combo:{player.PlayerData.Id}:{pending.Id}:{pending.PreviousBuyTimes}";
         List<RewardGoodsTable> rows = ToRewardGoodsTable(pending.Subs.SelectMany(sub => sub.Goods));
-        if (!session.inventory.AppliedRewardClaims.Contains(key, StringComparer.Ordinal) && !HasItemCapacity(session, rows))
+        bool alreadyApplied = session.inventory.AppliedRewardClaims.Contains(key, StringComparer.Ordinal);
+        if (!alreadyApplied && !HasItemCapacity(session, rows))
         {
             code = PayItemCapacityNotEnough;
             return null;
@@ -172,6 +173,12 @@ internal partial class PayModule
         RewardApplicationResult result = RewardHandler.ApplyRewardsOnceAndPersist(
             [new RewardGrant(key, rows, pending.ConsumeCount > 0
                 ? new Dictionary<int, int> { [pending.ConsumeId] = pending.ConsumeCount } : null)], session);
+        TaskModule.EnsureMissionResets(session, pending.BuyTime);
+        Dictionary<int, int> oldCounters = new(player.MissionProgress.ConditionCounters);
+        Dictionary<int, int> oldDayCounters = new(player.MissionProgress.DayTaskConditionCounters);
+        bool taskProgressApplied = pending.ConsumeId > 0 && pending.ConsumeCount > 0
+            && TaskModule.ApplyTableDrivenProgressUnsaved(
+                session, [(11202, pending.ConsumeId, pending.ConsumeCount)], pending.BuyTime);
 
         var buyTimes = new Dictionary<uint, int>(player.PurchaseBuyTimes);
         var lastBuy = new Dictionary<uint, long>(player.PurchaseLastBuyTimes);
@@ -193,7 +200,14 @@ internal partial class PayModule
             player.PurchaseBuyTimes = buyTimes; player.PurchaseLastBuyTimes = lastBuy;
             player.PurchasePeriodBuyTimes = period; player.PurchaseDailyPasses = passes;
             player.PurchaseComboBuyTimes = comboTimes; player.PendingCombo = pending;
+            player.MissionProgress.ConditionCounters = oldCounters;
+            player.MissionProgress.DayTaskConditionCounters = oldDayCounters;
             throw;
+        }
+        if (taskProgressApplied)
+        {
+            try { TaskModule.SendConditionTypeSync(session, 11202); }
+            catch (Exception error) { session.log.Error($"Combo purchase task sync will retry on login: {error}"); }
         }
         return result;
     }

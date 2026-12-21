@@ -71,6 +71,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 // Main-game XConditionManager types used by BigWorldCondition rows.
                 case 10101:
                     return player.PlayerData.Level >= P(0);
+                case 10117:
+                    return SessionExtensions.IsHonorLevelOpen(player) && Math.Max(1, player.PlayerData.HonorLevel) >= P(0);
                 case 10105:
                     return P(0) > 0 && (BigWorldMainlineModule.HasPassedStage(player, P(0))
                         || (Stage.FromUid(player.PlayerData.Id).Stages.TryGetValue((uint)P(0), out var st) && st.Passed));

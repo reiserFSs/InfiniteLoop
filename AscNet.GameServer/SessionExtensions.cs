@@ -1,7 +1,9 @@
 ﻿using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.GameServer.Handlers;
 using AscNet.Table.V2.share.player;
+using AscNet.Table.V2.share.reward;
 
 namespace AscNet.GameServer
 {
@@ -12,11 +14,72 @@ namespace AscNet.GameServer
                 .OrderBy(static playerLevel => playerLevel.Level)
                 .ToArray());
 
+        private static readonly Lazy<HonorLevelTable[]> OrderedHonorLevels = new(
+            static () => TableReaderV2.Parse<HonorLevelTable>()
+                .OrderBy(static honorLevel => honorLevel.HonorLevel)
+                .ToArray());
+
+        [ThreadStatic]
+        private static bool _inExpSanityCheck;
+
+        internal static int MaxPlayerLevel =>
+            OrderedPlayerLevels.Value.Length > 0 ? OrderedPlayerLevels.Value[^1].Level : 0;
+
+        internal static int MaxHonorLevel =>
+            OrderedHonorLevels.Value.Length > 0 ? OrderedHonorLevels.Value[^1].HonorLevel : 1;
+
+        internal static bool IsHonorLevelOpen(Player player)
+        {
+            int maxLevel = MaxPlayerLevel;
+            return maxLevel > 0 && player.PlayerData.Level >= maxLevel;
+        }
+
+        internal static HonorLevelTable? GetHonorLevelRow(long honorLevel)
+        {
+            HonorLevelTable[] rows = OrderedHonorLevels.Value;
+            if (rows.Length == 0)
+                return null;
+            int clamped = (int)Math.Clamp(honorLevel < 1 ? rows[0].HonorLevel : honorLevel, rows[0].HonorLevel, rows[^1].HonorLevel);
+            return rows.FirstOrDefault(r => r.HonorLevel == clamped) ?? rows[0];
+        }
+
+        internal static PlayerTable? GetPlayerLevelRow(long level)
+        {
+            PlayerTable[] rows = OrderedPlayerLevels.Value;
+            if (rows.Length == 0)
+                return null;
+            int clamped = (int)Math.Clamp(level < 1 ? rows[0].Level : level, rows[0].Level, rows[^1].Level);
+            return rows.FirstOrDefault(r => r.Level == clamped) ?? rows[0];
+        }
+
+        internal static int GetMaxFriendCount(Player player)
+        {
+            if (IsHonorLevelOpen(player) && GetHonorLevelRow(player.PlayerData.HonorLevel) is { } honorRow)
+                return honorRow.MaxFriendCount;
+            return GetPlayerLevelRow(player.PlayerData.Level)?.MaxFriendCount ?? 0;
+        }
+
         /// <summary>
         /// Please invoke after messing with TeamExp(commandant exp) count!
         /// </summary>
         /// <param name="session"></param>
         public static void ExpSanityCheck(this Session session)
+        {
+            if (_inExpSanityCheck)
+                return;
+
+            _inExpSanityCheck = true;
+            try
+            {
+                ExpSanityCheckCore(session);
+            }
+            finally
+            {
+                _inExpSanityCheck = false;
+            }
+        }
+
+        private static void ExpSanityCheckCore(Session session)
         {
             PlayerTable[] playerLevels = OrderedPlayerLevels.Value;
             if (playerLevels.Length == 0)
@@ -53,6 +116,7 @@ namespace AscNet.GameServer
 
                 PlayerTable nextPlayerLevel = playerLevels[++playerLevelIndex];
                 expItem.Count -= playerLevel.MaxExp;
+                expItem.RefreshTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 session.player.PlayerData.Level = nextPlayerLevel.Level;
                 leveledUp = true;
 
@@ -69,7 +133,77 @@ namespace AscNet.GameServer
             }
 
             if (leveledUp)
-                Handlers.MentorModule.OnPlayerLevelChanged(session);
+                MentorModule.OnPlayerLevelChanged(session);
+
+            ProcessHonorLevelRollover(session, expItem);
+        }
+
+        private static void ProcessHonorLevelRollover(Session session, Item expItem)
+        {
+            HonorLevelTable[] honorLevels = OrderedHonorLevels.Value;
+            if (honorLevels.Length == 0 || !IsHonorLevelOpen(session.player))
+                return;
+
+            int minHonor = honorLevels[0].HonorLevel;
+            int maxHonor = honorLevels[^1].HonorLevel;
+            if (session.player.PlayerData.HonorLevel < minHonor)
+                session.player.PlayerData.HonorLevel = minHonor;
+            else if (session.player.PlayerData.HonorLevel > maxHonor)
+                session.player.PlayerData.HonorLevel = maxHonor;
+
+            int honorIndex = 0;
+            while (honorIndex < honorLevels.Length && honorLevels[honorIndex].HonorLevel != session.player.PlayerData.HonorLevel)
+                honorIndex++;
+
+            if (honorIndex == honorLevels.Length)
+                return;
+
+            long prevExp = expItem.Count;
+            long prevRefresh = expItem.RefreshTime;
+            long prevHonor = session.player.PlayerData.HonorLevel;
+
+            List<RewardGoodsTable> pendingRewards = [];
+            bool honorLeveledUp = false;
+            while (honorIndex + 1 < honorLevels.Length)
+            {
+                HonorLevelTable current = honorLevels[honorIndex];
+                if (current.MaxExp <= 0 || expItem.Count < current.MaxExp)
+                    break;
+
+                expItem.Count -= current.MaxExp;
+                expItem.RefreshTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                session.player.PlayerData.HonorLevel = honorLevels[++honorIndex].HonorLevel;
+                honorLeveledUp = true;
+
+                if (current.RewardId > 0)
+                    pendingRewards.AddRange(RewardHandler.GetRewardGoods(current.RewardId));
+            }
+
+            if (!honorLeveledUp)
+                return;
+
+            RewardApplicationResult? rewardResult;
+            try
+            {
+                rewardResult = pendingRewards.Count > 0
+                    ? RewardHandler.ApplyRewards(pendingRewards, session)
+                    : null;
+            }
+            catch
+            {
+                expItem.Count = prevExp;
+                expItem.RefreshTime = prevRefresh;
+                session.player.PlayerData.HonorLevel = prevHonor;
+                throw;
+            }
+
+            bool expIncludedInRewards = rewardResult?.ItemData.ItemDataList.Any(item => item.Id == Inventory.TeamExp) == true;
+            if (!expIncludedInRewards)
+                session.SendPush(new NotifyItemDataList { ItemDataList = { expItem } });
+
+            rewardResult?.SendPushes(session);
+            session.SendPush(new NotifyHonorLevel { HonorLevel = (int)session.player.PlayerData.HonorLevel });
+            TaskModule.SendConditionTypeSync(session, 10117);
         }
 
         public static bool ClampPlayerLevelToConfiguredMaximum(this Session session)

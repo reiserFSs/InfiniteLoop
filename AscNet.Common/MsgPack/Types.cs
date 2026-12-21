@@ -3554,6 +3554,13 @@ public sealed class NotifyBfrtProgressInfo
 
 
     [global::MessagePack.MessagePackObject(true)]
+    public class NotifyHonorLevel
+    {
+        public Int32 HonorLevel { get; set; }
+    }
+
+
+    [global::MessagePack.MessagePackObject(true)]
     public class NotifyArchiveEquip
     {
         [global::MessagePack.MessagePackObject(true)]
