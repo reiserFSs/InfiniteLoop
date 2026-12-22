@@ -1046,3 +1046,58 @@ async fn profile_showcase_rpc_and_arena_lineup_gossip() {
 
     node_b.shutdown().await.expect("shutdown b");
 }
+
+#[tokio::test]
+async fn local_profile_persists_across_restart_and_ignores_empty_update() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "ascnet-p2p-profile-restart-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let make_node = |seed: u8, lookup: MemoryLookup, data_dir: Option<std::path::PathBuf>| async move {
+        let secret = SecretKey::from_bytes(&[seed; 32]);
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret.clone())
+            .address_lookup(lookup)
+            .bind()
+            .await
+            .expect("bind loopback endpoint");
+        P2PNode::from_endpoint(endpoint, secret, data_dir, BTreeSet::new()).expect("build node")
+    };
+
+    let lookup_a = MemoryLookup::new();
+    let node_a1 = make_node(71, lookup_a.clone(), Some(temp_dir.clone())).await;
+    let saved = PeerProfile {
+        name: "露西亚".into(),
+        level: 120,
+        guild_name: "GrayRaven".into(),
+        ..Default::default()
+    };
+    let _ = node_a1.update_profile(saved.clone()).await;
+    // Empty profile updates must not overwrite the persisted profile.
+    assert!(!node_a1.update_profile(PeerProfile::default()).await);
+    node_a1.shutdown().await.expect("shutdown a1");
+
+    // Restart a fresh node on the same data_dir with no update_profile call.
+    let lookup_a2 = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+    let node_a2 = make_node(71, lookup_a2.clone(), Some(temp_dir.clone())).await;
+    let node_b = make_node(72, lookup_b.clone(), None).await;
+    lookup_a2.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a2.addr());
+
+    let fetched = node_b
+        .fetch_profile(node_a2.addr())
+        .await
+        .expect("fetch persisted profile");
+    assert_eq!(fetched, saved);
+
+    node_a2.shutdown().await.expect("shutdown a2");
+    node_b.shutdown().await.expect("shutdown b");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

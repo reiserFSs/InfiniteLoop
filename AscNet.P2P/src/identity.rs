@@ -6,9 +6,12 @@ use anyhow::{Context, Result};
 use iroh::{EndpointId, SecretKey};
 use tracing::warn;
 
+use crate::protocol::PeerProfile;
+
 const KEY_FILE: &str = "node.key";
 const PEERS_FILE: &str = "peers.json";
 const CHAT_HISTORY_FILE: &str = "chat_history.json";
+const PROFILE_FILE: &str = "profile.json";
 
 /// Loads a persistent Ed25519 secret key from `<data_dir>/node.key`, generating one on first run.
 pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey> {
@@ -112,6 +115,30 @@ pub fn save_chat_history(data_dir: &Path, history: &BTreeMap<i32, Vec<String>>) 
     Ok(())
 }
 
+pub fn load_local_profile(data_dir: &Path) -> Result<Option<PeerProfile>> {
+    let path = data_dir.join(PROFILE_FILE);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let profile: PeerProfile = serde_json::from_str(&text)
+        .with_context(|| format!("invalid JSON in {}", path.display()))?;
+    if profile.name.trim().is_empty() && profile.level == 0 {
+        return Ok(None);
+    }
+    Ok(Some(profile))
+}
+
+pub fn save_local_profile(data_dir: &Path, profile: &PeerProfile) -> Result<()> {
+    fs::create_dir_all(data_dir)?;
+    let json = serde_json::to_string_pretty(profile)?;
+    let tmp = data_dir.join("profile.json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, data_dir.join(PROFILE_FILE))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +165,33 @@ mod tests {
         fs::write(dir.join(PEERS_FILE), [0u8, 159]).unwrap();
         assert!(load_peers(&dir).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn local_profile_roundtrips_utf8_and_ignores_empty() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-p2p-profile-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let profile = PeerProfile {
+            name: "露西亚".into(),
+            level: 120,
+            guild_name: "GrayRaven".into(),
+            ..Default::default()
+        };
+        assert_eq!(load_local_profile(&temp_dir).expect("load missing profile"), None);
+
+        save_local_profile(&temp_dir, &profile).expect("save profile");
+        assert!(!temp_dir.join("profile.json.tmp").exists());
+        assert_eq!(load_local_profile(&temp_dir).expect("load profile"), Some(profile));
+
+        save_local_profile(&temp_dir, &PeerProfile::default()).expect("save empty profile");
+        assert_eq!(load_local_profile(&temp_dir).expect("load empty profile"), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

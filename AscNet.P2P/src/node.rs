@@ -257,6 +257,7 @@ struct SharedState {
     crypto: Arc<CryptoEngine>,
     peer_kem_keys: RwLock<HashMap<EndpointId, (EncapsulationKey<MlKem1024>, Instant)>>,
     local_profile: RwLock<PeerProfile>,
+    profile_persist_lock: tokio::sync::Mutex<()>,
     last_profile_broadcast: RwLock<HashMap<i32, (PeerProfile, Instant)>>,
     local_hosted_guild: RwLock<Option<GuildSummary>>,
     last_directory_announce: RwLock<Option<Instant>>,
@@ -381,6 +382,23 @@ impl SharedState {
         }
         attempts.insert(key, now);
         true
+    }
+
+    async fn persist_local_profile(&self) {
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        // Snapshot after acquiring the persist lock so concurrent updates cannot overwrite a newer profile.
+        let _persist_guard = self.profile_persist_lock.lock().await;
+        let snapshot = self.local_profile.read().await.clone();
+        if snapshot.name.trim().is_empty() && snapshot.level == 0 {
+            return;
+        }
+        match tokio::task::spawn_blocking(move || identity::save_local_profile(&dir, &snapshot)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => warn!("failed to persist P2P local profile: {err:#}"),
+            Err(err) => warn!("failed to join P2P local profile persist task: {err}"),
+        }
     }
 
     async fn persist_channel_history(&self) {
@@ -1022,11 +1040,24 @@ impl P2PNode {
                 }
             }
         }
+        let initial_profile = if let Some(dir) = &data_dir {
+            match identity::load_local_profile(dir) {
+                Ok(Some(profile)) => profile,
+                Ok(None) => PeerProfile::default(),
+                Err(err) => {
+                    warn!("failed to load P2P local profile: {err:#}");
+                    PeerProfile::default()
+                }
+            }
+        } else {
+            PeerProfile::default()
+        };
         let state = Arc::new(SharedState {
             data_dir,
             crypto,
             peer_kem_keys: RwLock::new(HashMap::new()),
-            local_profile: RwLock::new(PeerProfile::default()),
+            local_profile: RwLock::new(initial_profile),
+            profile_persist_lock: tokio::sync::Mutex::new(()),
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
@@ -1177,14 +1208,36 @@ impl P2PNode {
     }
 
     pub async fn set_local_profile(&self, profile: PeerProfile) {
-        *self.state.local_profile.write().await = profile;
+        if profile.name.trim().is_empty() && profile.level == 0 {
+            return;
+        }
+        let changed = {
+            let mut guard = self.state.local_profile.write().await;
+            if *guard == profile {
+                false
+            } else {
+                *guard = profile;
+                true
+            }
+        };
+        if changed {
+            self.state.persist_local_profile().await;
+        }
     }
 
     pub async fn update_profile(&self, profile: PeerProfile) -> bool {
-        *self.state.local_profile.write().await = profile.clone();
         if profile.name.trim().is_empty() && profile.level == 0 {
             return false;
         }
+        let changed = {
+            let mut guard = self.state.local_profile.write().await;
+            if *guard == profile {
+                false
+            } else {
+                *guard = profile.clone();
+                true
+            }
+        };
         let channels: Vec<(i32, GossipSender)> = self
             .channels
             .read()
@@ -1192,10 +1245,15 @@ impl P2PNode {
             .iter()
             .map(|(&ch, active)| (ch, active.sender.clone()))
             .collect();
-        if channels.is_empty() {
-            return false;
+        let broadcast = if channels.is_empty() {
+            false
+        } else {
+            self.broadcast_profile_to_channels(&channels, &profile).await
+        };
+        if changed {
+            self.state.persist_local_profile().await;
         }
-        self.broadcast_profile_to_channels(&channels, &profile).await
+        broadcast
     }
 
     async fn broadcast_profile_to_channels(
@@ -2889,6 +2947,7 @@ mod tests {
             crypto: Arc::clone(&crypto),
             peer_kem_keys: RwLock::new(HashMap::new()),
             local_profile: RwLock::new(PeerProfile::default()),
+            profile_persist_lock: tokio::sync::Mutex::new(()),
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
