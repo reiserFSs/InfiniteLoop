@@ -18,7 +18,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // Per-session view of the replicated level: uuid of every live actor and the server controller's last sequence.
         private sealed class LevelView
         {
-            public int LevelId;
+            public volatile int LevelId;
             public int LastSequence;
             public readonly Dictionary<(int Type, int PlaceId), int> Uuids = new();
             public List<int>? TeamUuids; // uuid per team index after an in-world team sync; null = the snapshot's PlayerNpcUuid(index)
@@ -35,7 +35,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             LevelView view = Views.GetOrCreateValue(session);
             view.LevelId = levelId;
-            view.LastSequence = lastSequence;
+            Volatile.Write(ref view.LastSequence, lastSequence);
             view.TeamUuids = null;
             view.InitialTeamMembers = [];
             view.Uuids.Clear();
@@ -120,7 +120,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId)
                 return null;
-            int sequence = ++view.LastSequence;
+            int sequence = Interlocked.Increment(ref view.LastSequence);
             return (BigWorldModule.ServerUuid(sequence), sequence);
         }
 
@@ -178,7 +178,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             s.player.Save();
             if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId || view.Uuids.ContainsKey((actorType, placeId)))
                 return; // not in the replicated level (applied on its next enter) or already live
-            int sequence = ++view.LastSequence;
+            int sequence = Interlocked.Increment(ref view.LastSequence);
             int uuid = BigWorldModule.ServerUuid(sequence);
             view.Uuids[(actorType, placeId)] = uuid;
             s.SendPush("XRpcActorReplicate", build(uuid, sequence));
@@ -193,7 +193,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             uuid = 0;
             if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId)
                 return false;
-            int sequence = ++view.LastSequence;
+            int sequence = Interlocked.Increment(ref view.LastSequence);
             uuid = BigWorldModule.ServerUuid(sequence);
             s.SendPush("XRpcActorReplicate", build(uuid, sequence));
             s.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcActorChangeController",
@@ -212,7 +212,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId || view.Groups.ContainsValue((objectiveId, index)))
                 return false;
-            int sequence = ++view.LastSequence;
+            int sequence = Interlocked.Increment(ref view.LastSequence);
             int uuid = BigWorldModule.ServerUuid(sequence);
             view.Groups[uuid] = (objectiveId, index);
             s.SendPush("XRpcActorReplicate", build(uuid, sequence));

@@ -1,6 +1,8 @@
 using AscNet.Common.MsgPack;
+using AscNet.GameServer;
 using AscNet.GameServer.Commands;
 using AscNet.GameServer.Handlers;
+using AscNet.GameServer.Handlers.BigWorld;
 using AscNet.GameServer.P2P;
 
 namespace AscNet.Test;
@@ -332,6 +334,15 @@ internal partial class Program
 
             // 17. WZ player lineups (local + remote P2P) and full remote Profile & showcase sync.
             ValidateWzLineupAndRemoteProfileShowcase(harness, localPlayer, verifiedGmNodeId);
+
+            // 18. P2P guild invites/recruit E2E & Mentor P2P apply/recommend/push fixes.
+            ValidateP2PGuildInvitesAndMentorRecommend(harness, localPlayer, verifiedGmNodeId);
+
+            // 19. Offline persisted peer profiles survive null/empty updates and backfill from history.
+            ValidateOfflinePersistedPeerProfiles();
+
+            // 20. P2P Shared Babylonia public hubs: remote avatar replicate, native move sync, Lucia exclusion, hub chat, and visibility cap.
+            ValidateP2PBigWorldHub(harness, localPlayer, verifiedGmNodeId);
         }
         finally
         {
@@ -934,6 +945,7 @@ internal partial class Program
 
         try
         {
+            while (harness.TryReadAvailablePacket("drain prior test pushes", out _)) { }
             P2PBridge.ResetForTests();
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
             AscNet.Common.Database.Guild.collection = testDb.GetCollection<AscNet.Common.Database.Guild>("guilds");
@@ -1107,6 +1119,7 @@ internal partial class Program
 
         try
         {
+            while (harness.TryReadAvailablePacket("drain prior test pushes", out _)) { }
             P2PBridge.ResetForTests();
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
             AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
@@ -1462,5 +1475,574 @@ internal partial class Program
                 AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
         }
+    }
+
+    private static void ValidateP2PGuildInvitesAndMentorRecommend(
+        LoopbackSessionHarness harness,
+        AscNet.Common.Database.Player localPlayer,
+        string verifiedGmNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        var origHandlers = new Dictionary<string, AscNet.GameServer.RequestPacketHandlerDelegate>(AscNet.GameServer.PacketFactory.ReqHandlers);
+        var origGuildCollection = AscNet.Common.Database.Guild.collection;
+        var origPlayerCollection = AscNet.Common.Database.Player.collection;
+        var origInventoryCollection = AscNet.Common.Database.Inventory.collection;
+        var origCharacterCollection = AscNet.Common.Database.Character.collection;
+        var origStageCollection = AscNet.Common.Database.Stage.collection;
+        var origSessions = AscNet.GameServer.Server.Instance.Sessions;
+        var origLevel = localPlayer.PlayerData.Level;
+        var origMentor = localPlayer.Mentor;
+        var origGuildState = localPlayer.GuildState;
+        string sessionKey = $"p2p-invite-test-{Guid.NewGuid():N}";
+        string testDbName = $"asc_net_test_p2p_invite_{Guid.NewGuid():N}";
+        var client = origGuildCollection.Database.Client;
+        var testDb = client.GetDatabase(testDbName);
+        AscNet.Common.Database.Guild.collection = testDb.GetCollection<AscNet.Common.Database.Guild>("guilds");
+        AscNet.Common.Database.Player.collection = testDb.GetCollection<AscNet.Common.Database.Player>("players");
+        AscNet.Common.Database.Inventory.collection = testDb.GetCollection<AscNet.Common.Database.Inventory>("inventories");
+        AscNet.Common.Database.Character.collection = testDb.GetCollection<AscNet.Common.Database.Character>("characters");
+        AscNet.Common.Database.Stage.collection = testDb.GetCollection<AscNet.Common.Database.Stage>("stages");
+
+        try
+        {
+            while (harness.TryReadAvailablePacket("drain prior test pushes", out _)) { }
+            P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{new string('e', 64)}}","synthetic_uid":1200000700}""");
+            P2PBridge.SetConnectedForTests(true);
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            AscNet.GameServer.PacketFactory.LoadPacketHandlers();
+            origSessions[sessionKey] = harness.Session;
+            localPlayer.PlayerData.Level = 120;
+            localPlayer.GuildState = new();
+            localPlayer.Mentor = new AscNet.Common.Database.MentorState { PlayerType = MentorModule.TypeTeacher };
+            AscNet.Common.Database.Player.collection.InsertOne(localPlayer);
+            AscNet.Common.Database.Inventory.collection.InsertOne(harness.Session.inventory);
+            AscNet.Common.Database.Character.collection.InsertOne(harness.Session.character);
+            AscNet.Common.Database.Stage.collection.InsertOne(harness.Session.stage);
+
+            string localNode = P2PBridge.NodeId!;
+            const uint hostSourceGuildId = 10_000_077u;
+            string hostedKey = $"{localNode}:{hostSourceGuildId}";
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var hostedGuild = new AscNet.Common.Database.Guild
+            {
+                Id = hostSourceGuildId,
+                Name = "HostSquad",
+                IconId = 1,
+                Level = 3,
+                LeaderId = localPlayer.PlayerData.Id,
+                Option = 2,
+                MinLevel = 1,
+                CreatedAt = now,
+                Active = true,
+                MemberIds = [localPlayer.PlayerData.Id],
+                Members = new() { [localPlayer.PlayerData.Id] = new AscNet.Common.Database.GuildMemberState { Rank = 1, JoinedAt = now } }
+            };
+            AscNet.Common.Database.Guild.collection.InsertOne(hostedGuild);
+            GuildModule.SetMembershipCache(localPlayer.PlayerData.Id, hostedGuild.Id);
+
+            string eligiblePeer = new string('a', 64);
+            string guildedPeer = new string('b', 64);
+            string studentPeer = new string('c', 64);
+            const uint eligibleUid = 1300000701u;
+            const uint guildedUid = 1300000702u;
+            const uint studentUid = 1300000703u;
+            P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{eligiblePeer}}","uid":{{eligibleUid}},"online":true,"profile":{"name":"FreePeer","level":120,"guild_name":""} }""");
+            P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{guildedPeer}}","uid":{{guildedUid}},"online":true,"profile":{"name":"TakenPeer","level":120,"guild_name":"OtherGuild"} }""");
+            P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{studentPeer}}","uid":{{studentUid}},"online":true,"profile":{"name":"JuniorPeer","level":45,"guild_name":""} }""");
+
+            // 1. GuildRecruitRecommendRequest surfaces guildless peers and excludes taken peers.
+            InvokeRegisteredRequestHandler("GuildRecruitRecommendRequest", harness.Session, 80_001,
+                new GuildRecruitRecommendRequest { PageNo = 1 });
+            var recRsp = ReadResponsePayload<GuildRecruitRecommendResponse>(
+                harness, 80_001, nameof(GuildRecruitRecommendResponse), "guild recruit recommend", maxPacketsToRead: 8);
+            AssertEqual(0, recRsp.Code, "guild recruit recommend code");
+            AssertEqual(true, recRsp.RecommendData.Any(p => p.PlayerId == eligibleUid), "guildless peer recommended");
+            AssertEqual(false, recRsp.RecommendData.Any(p => p.PlayerId == guildedUid), "guilded peer excluded");
+
+            // 2. GuildRecruitRequest persists P2PInvites, emits send_guild_invite, and hides invited peer from recommend.
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            InvokeRegisteredRequestHandler("GuildRecruitRequest", harness.Session, 80_002,
+                new GuildRecruitRequest { PlayId = eligibleUid });
+            var invRsp = ReadResponsePayload<GuildRecruitResponse>(
+                harness, 80_002, nameof(GuildRecruitResponse), "guild recruit invite", maxPacketsToRead: 8);
+            AssertEqual(0, invRsp.Code, "guild recruit invite code");
+            var savedHost = AscNet.Common.Database.Guild.FindById(hostSourceGuildId)!;
+            AssertEqual(1, savedHost.P2PInvites.Count, "host guild persisted P2PInvite");
+            AssertEqual(eligiblePeer, savedHost.P2PInvites[0].PeerId, "host guild P2PInvite peerId");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string invCmd) && invCmd.Contains("\"send_guild_invite\"", StringComparison.Ordinal),
+                "send_guild_invite command queued");
+
+            InvokeRegisteredRequestHandler("GuildRecruitRecommendRequest", harness.Session, 80_003,
+                new GuildRecruitRecommendRequest { PageNo = 1 });
+            var recAfter = ReadResponsePayload<GuildRecruitRecommendResponse>(
+                harness, 80_003, nameof(GuildRecruitRecommendResponse), "guild recruit recommend after invite", maxPacketsToRead: 8);
+            AssertEqual(false, recAfter.RecommendData.Any(p => p.PlayerId == eligibleUid), "invited peer hidden from recommend");
+
+            // 3. Decline clears host P2PInvites.
+            P2PBridge.HandleEventLine($$"""{"event":"guild_invite_ack","from_peer":"{{eligiblePeer}}","from_uid":{{eligibleUid}},"guild_key":"{{hostedKey}}","accepted":false,"profile":{"name":"FreePeer","level":120} }""");
+            AssertEqual(0, AscNet.Common.Database.Guild.FindById(hostSourceGuildId)!.P2PInvites.Count, "decline clears host P2PInvite");
+
+            // Re-invite so we can test accept + synchronous shadow guild admission.
+            InvokeRegisteredRequestHandler("GuildRecruitRequest", harness.Session, 80_004,
+                new GuildRecruitRequest { PlayId = eligibleUid });
+            ReadResponsePayload<GuildRecruitResponse>(harness, 80_004, nameof(GuildRecruitResponse), "re-invite", maxPacketsToRead: 8);
+
+            // Switch local player out of hosted guild to test inbound guild_invite -> HasRecruit -> list -> synchronous accept.
+            GuildModule.SetMembershipCache(localPlayer.PlayerData.Id, null);
+            hostedGuild.Active = false;
+            AscNet.Common.Database.Guild.collection.ReplaceOne(
+                MongoDB.Driver.Builders<AscNet.Common.Database.Guild>.Filter.Eq(g => g.Id, hostedGuild.Id),
+                hostedGuild);
+
+            const uint remoteFedGuildId = 74_321_098u;
+            const uint remoteSrcGuildId = 10_000_088u;
+            string remoteGuildKey = $"{verifiedGmNodeId}:{remoteSrcGuildId}";
+            const uint remoteLeaderUid = 1300000799u;
+            P2PBridge.HandleEventLine($$"""{"event":"guild_invite","from_peer":"{{verifiedGmNodeId}}","from_uid":{{remoteLeaderUid}},"summary":{"guild_key":"{{remoteGuildKey}}","host_peer_id":"{{verifiedGmNodeId}}","guild_id":{{remoteFedGuildId}},"source_guild_id":{{remoteSrcGuildId}},"name":"RemoteSquad","icon_id":1,"level":3,"option":2,"min_level":1,"member_count":1,"max_members":40,"leader_name":"reiserFS","created_at":1700000000,"active":true},"inviter":{"name":"reiserFS","level":120,"guild_name":"RemoteSquad"} }""");
+            NotifyGuildEvent invitePush = ReadPushPayload<NotifyGuildEvent>(harness, nameof(NotifyGuildEvent), "inbound guild invite NotifyGuildEvent", maxPacketsToRead: 8);
+            AssertEqual(13, invitePush.Type, "inbound guild invite push type 13");
+            AssertEqual(true, GuildModule.BuildLoginData(harness.Session).HasRecruit, "HasRecruit true for inbound P2P invite");
+            localPlayer.Social.Blocked[remoteLeaderUid] = checked((uint)now);
+            AssertEqual(false, GuildModule.BuildLoginData(harness.Session).HasRecruit, "HasRecruit false when inviter is blocked");
+            localPlayer.Social.Blocked.Remove(remoteLeaderUid);
+
+            InvokeRegisteredRequestHandler("GuildListRecruitRequest", harness.Session, 80_005, new GuildEmptyRequest());
+            var listRecRsp = ReadResponsePayload<GuildListRecruitResponse>(
+                harness, 80_005, nameof(GuildListRecruitResponse), "guild list recruit", maxPacketsToRead: 8);
+            AssertEqual(0, listRecRsp.Code, "guild list recruit code");
+            AssertEqual(true, listRecRsp.Data.Any(d => d.GuildId == remoteFedGuildId && d.GuildName == "RemoteSquad"),
+                "GuildListRecruitRequest includes P2P invite");
+
+            // Synchronous accept while holding MembershipLock (mirrors Session.cs locking) must NOT deadlock.
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            using var ackCts = new CancellationTokenSource();
+            Task ackWatcher = Task.Run(async () =>
+            {
+                while (!ackCts.IsCancellationRequested)
+                {
+                    if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd))
+                    {
+                        var j = Newtonsoft.Json.Linq.JObject.Parse(cmd);
+                        if (j.Value<string>("op") == "send_guild_invite_ack" && j.Value<bool>("accepted"))
+                        {
+                            // Interleave an unrelated guild_member_left on the reader path (asyncGuildEvents: true) ahead of guild_apply_ack to prove no deadlock.
+                            P2PBridge.HandleEventLine($$"""{"event":"guild_member_left","from_peer":"{{verifiedGmNodeId}}","from_uid":{{remoteLeaderUid}},"guild_key":"{{remoteGuildKey}}"}""", asyncGuildEvents: true);
+                            P2PBridge.HandleEventLine($$"""{"event":"guild_apply_ack","from_peer":"{{verifiedGmNodeId}}","guild_key":"{{remoteGuildKey}}","approved":true,"snapshot":{"summary":{"guild_key":"{{remoteGuildKey}}","host_peer_id":"{{verifiedGmNodeId}}","guild_id":{{remoteFedGuildId}},"source_guild_id":{{remoteSrcGuildId}},"name":"RemoteSquad","icon_id":1,"level":3,"option":2,"min_level":1,"member_count":2,"max_members":40,"leader_name":"reiserFS","active":true},"members":[{"peer_id":"{{verifiedGmNodeId}}","uid":{{remoteLeaderUid}},"rank":1,"profile":{"name":"reiserFS","level":120} },{"peer_id":"{{localNode}}","uid":1200000700,"rank":4,"profile":{"name":"LocalTest","level":120} }] } }""", asyncGuildEvents: true);
+                        }
+                    }
+                    else
+                    {
+                        await Task.Delay(5, ackCts.Token).ConfigureAwait(false);
+                    }
+                }
+            }, ackCts.Token);
+            try
+            {
+                lock (GuildModule.MembershipLock)
+                {
+                    InvokeRegisteredRequestHandler("GuildAckRecruitRequest", harness.Session, 80_006,
+                        new GuildAckRecruitRequest { GuildId = (int)remoteFedGuildId, IsAgree = true });
+                }
+            }
+            finally
+            {
+                ackCts.Cancel();
+                try { ackWatcher.Wait(500); } catch { }
+            }
+            var ackRecRsp = ReadResponsePayload<GuildAckRecruitResponse>(
+                harness, 80_006, nameof(GuildAckRecruitResponse), "guild ack recruit accept", maxPacketsToRead: 8);
+            AssertEqual(0, ackRecRsp.Code, "guild ack recruit accept code");
+            AssertEqual(remoteFedGuildId, GuildModule.FindMembership(localPlayer.PlayerData.Id)?.Id ?? 0u,
+                "shadow guild admitted before GuildAckRecruitResponse returned");
+            AssertEqual(false, P2PBridge.HasInboundGuildInvite(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+                "accepted invite removed from inbound cache");
+
+            // 6. Mentor P2P: incompatible level rejected, valid student applied once, duplicate rejected, excluded from recommend, OnP2PMentorApply pushes NotifyAddMentorApply.
+            InvokeRegisteredRequestHandler("ApplyMentorRequest", harness.Session, 80_007,
+                new ApplyMentorRequest { TargetPlayerId = [eligibleUid] });
+            var badLevelRsp = ReadResponsePayload<ApplyMentorResponse>(
+                harness, 80_007, nameof(ApplyMentorResponse), "mentor apply incompatible level", maxPacketsToRead: 8);
+            AssertEqual(20106010, badLevelRsp.Code, "teacher applying to level 120 peer rejected");
+
+            InvokeRegisteredRequestHandler("ApplyMentorRequest", harness.Session, 80_008,
+                new ApplyMentorRequest { TargetPlayerId = [studentUid] });
+            var okMentorRsp = ReadResponsePayload<ApplyMentorResponse>(
+                harness, 80_008, nameof(ApplyMentorResponse), "mentor apply valid student", maxPacketsToRead: 8);
+            AssertEqual(0, okMentorRsp.Code, "teacher applying to level 45 student succeeds");
+
+            InvokeRegisteredRequestHandler("ApplyMentorRequest", harness.Session, 80_009,
+                new ApplyMentorRequest { TargetPlayerId = [studentUid] });
+            var dupMentorRsp = ReadResponsePayload<ApplyMentorResponse>(
+                harness, 80_009, nameof(ApplyMentorResponse), "mentor apply duplicate", maxPacketsToRead: 8);
+            AssertEqual(20106011, dupMentorRsp.Code, "duplicate outbound mentor apply rejected");
+
+            InvokeRegisteredRequestHandler("GetMentorRecommendPlayerListRequest", harness.Session, 80_010, new { });
+            var mentorRecRsp = ReadResponsePayload<GetMentorRecommendPlayerListResponse>(
+                harness, 80_010, nameof(GetMentorRecommendPlayerListResponse), "mentor recommend after apply", maxPacketsToRead: 8);
+            AssertEqual(false, mentorRecRsp.RecommendList.Any(p => p.PlayerId == studentUid),
+                "already-applied P2P student excluded from mentor recommend");
+
+            // Verify live NotifyAddMentorApply push on inbound apply.
+            localPlayer.PlayerData.Level = 45;
+            localPlayer.Mentor = new AscNet.Common.Database.MentorState { PlayerType = MentorModule.TypeStudent };
+            MentorModule.OnP2PMentorApply(eligibleUid, isTeacherApplying: true);
+            NotifyAddMentorApply addApplyPush = ReadPushPayload<NotifyAddMentorApply>(harness, nameof(NotifyAddMentorApply), "inbound mentor NotifyAddMentorApply", maxPacketsToRead: 8);
+            AssertEqual((long)eligibleUid, addApplyPush.ApplyId,
+                "NotifyAddMentorApply carries remote teacher UID");
+        }
+        finally
+        {
+            origSessions.TryRemove(sessionKey, out _);
+            GuildModule.SetMembershipCache(localPlayer.PlayerData.Id, null);
+            localPlayer.PlayerData.Level = origLevel;
+            localPlayer.Mentor = origMentor;
+            localPlayer.GuildState = origGuildState;
+            P2PBridge.ResetForTests();
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            foreach (var kvp in origHandlers)
+                AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
+            AscNet.Common.Database.Guild.collection = origGuildCollection;
+            AscNet.Common.Database.Player.collection = origPlayerCollection;
+            AscNet.Common.Database.Inventory.collection = origInventoryCollection;
+            AscNet.Common.Database.Character.collection = origCharacterCollection;
+            AscNet.Common.Database.Stage.collection = origStageCollection;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+            client.DropDatabase(testDbName);
+        }
+    }
+
+    private static void ValidateOfflinePersistedPeerProfiles()
+    {
+        P2PBridge.ResetForTests();
+        try
+        {
+            const string peerId = "6101e87fde8926731a65c5a237ab4eec145d7ccb67889903413c1b1f035a632d";
+            const uint peerUid = 1300000701u;
+            const long lastSeen = 1_766_400_123L;
+
+            // Offline peer delivered in status with persisted profile and updated_at.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"status","node_id":"abcd1234","synthetic_uid":1200000001,"channels":[1],"peers":[
+                    {"peer_id":"{{peerId}}","uid":{{peerUid}},"online":false,"updated_at":{{lastSeen}},"profile":{"name":"离线指挥官","level":112,"head_portrait_id":9000011,"head_frame_id":9000012,"medal_id":7,"sign":"Away"} }
+                ]}
+                """);
+
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(peerUid, out var info), "offline persisted peer resolves");
+            AssertEqual("离线指挥官", info.Name, "offline peer real name");
+            AssertEqual(112, info.Level, "offline peer real level");
+            AssertEqual(9000011u, info.CurrHeadPortraitId, "offline peer portrait");
+            AssertEqual(9000012, info.CurrHeadFrameId, "offline peer frame");
+            AssertEqual(7, info.CurrMedalId, "offline peer medal");
+            AssertEqual("Away", info.Sign, "offline peer sign");
+            AssertEqual(false, info.IsOnline, "offline peer remains offline");
+            AssertEqual((uint)lastSeen, info.LastLoginTime, "offline peer preserves updated_at");
+
+            // Repeat status with null profile & updated_at=0 must not clobber cached profile or timestamp.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"status","node_id":"abcd1234","synthetic_uid":1200000001,"channels":[1],"peers":[
+                    {"peer_id":"{{peerId}}","uid":{{peerUid}},"online":false,"updated_at":0,"profile":null}
+                ]}
+                """);
+            // Empty peer_profile payload must not clobber cached profile or timestamp either.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"peer_profile","peer_id":"{{peerId}}","uid":{{peerUid}},"online":false,"profile":{"name":"  ","level":0} }
+                """);
+
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(peerUid, out var afterNull), "offline peer still resolves after null/empty updates");
+            AssertEqual("离线指挥官", afterNull.Name, "null/empty update keeps name");
+            AssertEqual(112, afterNull.Level, "null/empty update keeps level");
+            AssertEqual(9000011u, afterNull.CurrHeadPortraitId, "null/empty update keeps portrait");
+            AssertEqual((uint)lastSeen, afterNull.LastLoginTime, "null/empty update keeps LastLoginTime");
+
+            // Offline skeleton peer from status (profile: null) gets backfilled from world_chat_history without going online.
+            const string histPeerId = "7701e87fde8926731a65c5a237ab4eec145d7ccb67889903413c1b1f035a9999";
+            const uint histUid = 1300000702u;
+            const long histTs = 1_766_400_500L;
+            P2PBridge.HandleEventLine($$"""
+                {"event":"status","node_id":"abcd1234","synthetic_uid":1200000001,"channels":[1],"peers":[
+                    {"peer_id":"{{histPeerId}}","uid":{{histUid}},"online":false,"updated_at":0,"profile":null}
+                ]}
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{histPeerId}}","from_uid":{{histUid}},"msg_id":"hist-backfill-1","msg":{"msg_type":1,"content":"hi earlier","nick_name":"HistPeer","create_time":{{histTs}},"profile":{"name":"HistPeer","level":98,"head_portrait_id":9000015} } }
+                ]}
+                """);
+
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(histUid, out var backfilled), "skeleton peer resolved after history backfill");
+            AssertEqual("HistPeer", backfilled.Name, "history backfill populates name");
+            AssertEqual(98, backfilled.Level, "history backfill populates level");
+            AssertEqual(9000015u, backfilled.CurrHeadPortraitId, "history backfill populates portrait");
+            AssertEqual(false, backfilled.IsOnline, "history backfill keeps peer offline");
+            AssertEqual((uint)histTs, backfilled.LastLoginTime, "history backfill uses message timestamp");
+
+            // Legacy status omitting updated_at must preserve existing LastLoginTime, and older status must not regress it.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"status","node_id":"abcd1234","synthetic_uid":1200000001,"channels":[1],"peers":[
+                    {"peer_id":"{{peerId}}","uid":{{peerUid}},"online":false,"profile":{"name":"离线指挥官","level":112,"head_portrait_id":9000011} },
+                    {"peer_id":"{{peerId}}","uid":{{peerUid}},"online":false,"updated_at":{{lastSeen - 100}},"profile":{"name":"离线指挥官","level":112,"head_portrait_id":9000011} }
+                ]}
+                """);
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(peerUid, out var afterLegacy), "peer resolves after legacy/older status");
+            AssertEqual((uint)lastSeen, afterLegacy.LastLoginTime, "legacy or older offline status does not regress LastLoginTime");
+
+            // world_chat_history must not overwrite an existing meaningful offline peer even with a newer create_time.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{peerId}}","from_uid":{{peerUid}},"msg_id":"hist-skip-existing","msg":{"msg_type":1,"content":"old","nick_name":"OldName","create_time":{{lastSeen + 500}},"profile":{"name":"OldName","level":10,"head_portrait_id":1} } }
+                ]}
+                """);
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(peerUid, out var afterHistSkip), "peer resolves after history skip");
+            AssertEqual("离线指挥官", afterHistSkip.Name, "history does not overwrite meaningful cached profile");
+            AssertEqual(112, afterHistSkip.Level, "history does not overwrite cached level");
+            AssertEqual((uint)lastSeen, afterHistSkip.LastLoginTime, "history does not bump cached LastLoginTime");
+        }
+        finally
+        {
+            P2PBridge.ResetForTests();
+        }
+    }
+
+    private static void ValidateP2PBigWorldHub(
+        LoopbackSessionHarness harness,
+        AscNet.Common.Database.Player localPlayer,
+        string verifiedGmNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        var origHandlers = new Dictionary<string, AscNet.GameServer.RequestPacketHandlerDelegate>(AscNet.GameServer.PacketFactory.ReqHandlers);
+        int origWorldId = harness.Session.BigWorldWorldId;
+        var origBwState = localPlayer.BigWorldState;
+        var origFriends = new Dictionary<uint, uint>(localPlayer.Social.Friends);
+
+        try
+        {
+            while (harness.TryReadAvailablePacket("drain prior test pushes", out _)) { }
+            P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            AscNet.GameServer.PacketFactory.LoadPacketHandlers();
+
+            localPlayer.BigWorldState = new AscNet.Common.Database.BigWorldPlayerState
+            {
+                LastWorldId = 1001,
+                LastLevelId = 4001,
+                CurNpcPos = 0,
+            };
+            harness.Session.BigWorldWorldId = 1001;
+            int localTeamUuid = BigWorldModule.PlayerNpcUuid(0);
+            int followerLuciaUuid = BigWorldModule.ServerUuid(10);
+            BigWorldActors.OnLevelSnapshot(harness.Session, 4001, 20, [], [(700004, followerLuciaUuid)]);
+
+            // 1. Entering public hub 4001 registers session; non-hub 4003 (Lounge) does not.
+            BigWorldP2PHub.OnLevelEntered(harness.Session, 4003);
+            AssertEqual(false, BigWorldP2PHub.TryGetActiveHubLevel(harness.Session, out _), "non-hub level 4003 does not activate P2P hub");
+
+            BigWorldP2PHub.OnLevelEntered(harness.Session, 4001);
+            AssertEqual(true, BigWorldP2PHub.TryGetActiveHubLevel(harness.Session, out int activeHub) && activeHub == 4001, "public hub 4001 activates P2P hub");
+
+            // 2. Receiving bigworld_sync for a remote peer spawns XNpc (+ weapon XEquip) under ServerControllerId with collision-ignore.
+            const uint peerUid = 1300000801u;
+            int validNpcId = BigWorldModule.BuildNpcList(localPlayer)[0].Id;
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},"state":{
+                    "level_id":4001,"player_name":"reiserFS","npc_id":{{validNpcId}},"character_id":1001,"fashion_id":100101,
+                    "is_player_self":true,"gender":1,"parts":[[101,1],[102,2]],
+                    "x":575.5,"y":144.6,"z":1341.0,"qx":0.0,"qy":0.5,"qz":0.0,"qw":0.866,
+                    "pos_sync_type":1,"rot_sync_type":1,"move_type":1,"on_air_type":0,"is_on_move_platform":false
+                } }
+                """);
+
+            object?[] repArr = ReadPushPayload<object?[]>(harness, "XRpcActorReplicate", "remote player XNpc replicate", maxPacketsToRead: 8);
+            AssertEqual("XNpc", repArr[0]?.ToString(), "replicated actor type is XNpc");
+            AssertEqual((int)BigWorldXRpc.ServerControllerId, BigWorldXRpc.ToInt(repArr[2]), "remote XNpc uses ServerControllerId 15");
+            AssertEqual(4001, BigWorldXRpc.ToInt(repArr[3]), "remote XNpc level is 4001");
+            int spawnedNpcUuid = BigWorldXRpc.ToInt(repArr[5]);
+            AssertEqual(true, spawnedNpcUuid > BigWorldModule.ServerUuid(20), "remote XNpc uses fresh dynamic ServerUuid");
+            byte[] repNpcBytes = (byte[])repArr[1]!;
+            object?[] repNpcFields = MessagePack.MessagePackSerializer.Deserialize<object?[]>(repNpcBytes, AscNet.GameServer.Packet.InboundOptions);
+            AssertEqual(28, repNpcFields.Length, "remote XNpc writes 28-field XRepNpc with SpawnerPlaceId");
+            AssertEqual(false, repNpcFields[5], "remote XNpc IsPlayer is false");
+            AssertEqual(unchecked((int)peerUid), BigWorldXRpc.ToInt(repNpcFields[25]), "remote XNpc tags peer UID in XLua-wrapped SpawnerPlaceId");
+            var repNpcData = MessagePack.MessagePackSerializer.Deserialize<Theatre5WorldNpcData>(
+                MessagePack.MessagePackSerializer.Serialize(repNpcFields[0]), AscNet.GameServer.Packet.InboundOptions);
+            AssertEqual(unchecked((int)peerUid), repNpcData.Character?.CreateTime ?? 0, "remote XNpc tags peer UID in Character.CreateTime");
+            AssertEqual(true, repNpcData.AttribsData is null, "remote XNpcData leaves AttribsData null");
+            // Multi-hop bigworld_sync caches sender name for GetPlayerInfoListRequest nameplates.
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(peerUid, out var syncedPeerInfo), "bigworld_sync caches multi-hop peer profile");
+            AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", syncedPeerInfo.Name, "bigworld_sync cached peer preserves GM tag");
+
+            // Drain any weapon XEquip replicates.
+            int expectedEquips = BigWorldModule.NpcWeaponEquipIds(validNpcId).Count;
+            for (int i = 0; i < expectedEquips; i++)
+            {
+                object?[] eqArr = ReadPushPayload<object?[]>(harness, "XRpcActorReplicate", $"remote player XEquip {i}", maxPacketsToRead: 4);
+                AssertEqual("XEquip", eqArr[0]?.ToString(), "weapon child actor is XEquip");
+                AssertEqual(spawnedNpcUuid, BigWorldXRpc.ToInt(eqArr[6]), "weapon ParentUUID matches remote XNpc");
+            }
+
+            // 3. Subsequent pose update with same avatar sends native XRpcNpcPositionAndRotation (header 10, 15 inline values), not a re-spawn.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},"state":{
+                    "level_id":4001,"player_name":"reiserFS","npc_id":{{validNpcId}},"character_id":1001,"fashion_id":100101,
+                    "is_player_self":true,"gender":1,"parts":[[101,1],[102,2]],
+                    "x":580.0,"y":145.2,"z":1345.0,"qx":0.0,"qy":0.707,"qz":0.0,"qw":0.707,
+                    "pos_sync_type":1,"rot_sync_type":1,"move_type":8,"on_air_type":1,"is_on_move_platform":false
+                } }
+                """);
+            byte[] movePushRaw = ReadRawPush(harness, "XRpcComponentAction", "remote player move sync", maxPacketsToRead: 4);
+            AssertEqual(true, BigWorldXRpc.TryRead(movePushRaw, out string moveRpcName, out byte[] moveArgs, out int moveLevelId, out int moveActorUuid), "move push parses cleanly");
+            AssertEqual("XRpcNpcPositionAndRotation", moveRpcName, "native XRpcNpcPositionAndRotation RPC name");
+            AssertEqual(4001, moveLevelId, "move push levelId");
+            AssertEqual(spawnedNpcUuid, moveActorUuid, "move push targets remote XNpc UUID");
+            AssertEqual(true, BigWorldModule.TryParseNpcPositionAndRotation(moveArgs, out BigWorldNpcPoseUpdate parsedPose), "7.0 wire pose parses back cleanly");
+            AssertEqual(580.0f, parsedPose.X, "parsed X");
+            AssertEqual(8, parsedPose.MoveType, "parsed sprint MoveType");
+            AssertEqual(1, parsedPose.OnAirType, "parsed airborne OnAirType");
+
+            // 4. Invalid NpcId AND non-playable Npc.tsv row without DlcWorldAttrib (e.g. 9001, 105403) are rejected cleanly.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"{{verifiedGmNodeId}}","from_uid":1300000802,"state":{
+                    "level_id":4001,"player_name":"Bad","npc_id":9999999,"x":0,"y":0,"z":0,"qx":0,"qy":0,"qz":0,"qw":1
+                } }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"{{verifiedGmNodeId}}","from_uid":1300000803,"state":{
+                    "level_id":4001,"player_name":"BadAttrib","npc_id":105403,"x":0,"y":0,"z":0,"qx":0,"qy":0,"qz":0,"qw":1
+                } }
+                """);
+            AssertEqual(false, harness.TryReadAvailablePacket("invalid or non-playable npc_id ignored", out _), "invalid/non-playable npc_id emits no replicate");
+
+            // 5. Follower Lucia (LevelNpc) pose report does not overwrite local player pose in BigWorldP2PHub.
+            byte[] luciaMove = BigWorldXRpc.ComponentAction(
+                "XRpcNpcPositionAndRotation",
+                BigWorldModule.BuildNpcPositionAndRotationArgs(10f, 20f, 30f, 0f, 0f, 0f, 1f, 0, 0, 1, 0, false, 1),
+                4001, followerLuciaUuid, target: BigWorldXRpc.ServerControllerId);
+            InvokeRawRequestHandler("XRpcComponentAction", harness.Session, 81_001, luciaMove);
+            ReadResponsePayload<XRpcComponentActionResponse>(harness, 81_001, nameof(XRpcComponentActionResponse), "lucia move resp");
+            AssertEqual(true, localPlayer.BigWorldState.LastPosition is null, "follower Lucia pose never saved as local player pose");
+
+            // Local active player pose (7.0 format with array header 10 + 15 inline values) saves cleanly.
+            byte[] playerMove = BigWorldXRpc.ComponentAction(
+                "XRpcNpcPositionAndRotation",
+                BigWorldModule.BuildNpcPositionAndRotationArgs(574f, 144.6f, 1340f, 0f, 0f, 0f, 1f, 1, 1, 1, 0, false, 2),
+                4001, localTeamUuid, target: BigWorldXRpc.ServerControllerId);
+            InvokeRawRequestHandler("XRpcComponentAction", harness.Session, 81_002, playerMove);
+            ReadResponsePayload<XRpcComponentActionResponse>(harness, 81_002, nameof(XRpcComponentActionResponse), "player move resp");
+            AssertEqual(574.0, localPlayer.BigWorldState.LastPosition?.X ?? -1.0, "local player 7.0 format pose persisted");
+
+            // 6. Babylonia Hub Chat (bigworld_chat) delivers ChatChannelType.Room to hub 4001 only (isolated from 5001).
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_chat","level_id":5001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},"msg":{"msg_type":1,"content":"wrong hub","nick_name":"reiserFS","create_time":1766400900} }
+                """);
+            AssertEqual(false, harness.TryReadAvailablePacket("hub 5001 chat ignored in 4001", out _), "other hub chat not delivered");
+
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_chat","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},"msg":{"msg_type":1,"content":"hello babylonia","nick_name":"reiserFS","create_time":1766400901} }
+                """);
+            NotifyChatMessage hubChat = ReadPushPayload<NotifyChatMessage>(harness, nameof(NotifyChatMessage), "hub 4001 chat", maxPacketsToRead: 4);
+            AssertEqual(ChatChannelType.Room, hubChat.ChannelType, "hub chat uses ChatChannelType.Room");
+            AssertEqual("hello babylonia", hubChat.Content, "hub chat content");
+            AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", hubChat.NickName, "hub chat preserves GM tag");
+
+            // 7. Remote exit despawns remote XNpc + equips cleanly via XRpcRemoveActor.
+            P2PBridge.HandleEventLine($$"""{"event":"bigworld_exit","from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},"level_id":4001}""");
+            HashSet<int> removedUuids = [];
+            for (int i = 0; i < expectedEquips + 1; i++)
+            {
+                byte[] remRaw = ReadRawPush(harness, "XRpcCommon", $"remove actor {i}", maxPacketsToRead: 4);
+                AssertEqual(true, BigWorldXRpc.TryRead(remRaw, out string remRpc, out byte[] remArgs, out int remLevel, out _), "remove push parses");
+                AssertEqual("XRpcRemoveActor", remRpc, "remove RPC name");
+                AssertEqual(4001, remLevel, "remove level");
+                object?[] remVals = MessagePack.MessagePackSerializer.Deserialize<object?[]>(remArgs, AscNet.GameServer.Packet.InboundOptions);
+                removedUuids.Add(BigWorldXRpc.ToInt(remVals[1]));
+            }
+            AssertEqual(true, removedUuids.Contains(spawnedNpcUuid), "remote XNpc removed on bigworld_exit");
+
+            // 8. MaxVisibleRemotePeers (24) prioritizes friends over closer strangers.
+            const uint friendUid = 1300000950u;
+            localPlayer.Social.Friends[friendUid] = 1_766_400_000u;
+            for (int i = 0; i < BigWorldP2PHub.MaxVisibleRemotePeers; i++)
+            {
+                uint uid = 1300000900u + (uint)i;
+                P2PBridge.HandleEventLine($$"""
+                    {"event":"bigworld_sync","from_peer":"peer{{i}}","from_uid":{{uid}},"state":{
+                        "level_id":4001,"player_name":"Stranger{{i}}","npc_id":{{validNpcId}},
+                        "x":{{574 + i}},"y":144.6,"z":1340.0,"qx":0,"qy":0,"qz":0,"qw":1
+                    } }
+                    """);
+            }
+            while (harness.TryReadAvailablePacket("drain 24 spawns", out _)) { }
+
+            // Farther friend (distance 500m) must evict the farthest stranger and spawn.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"friendPeer","from_uid":{{friendUid}},"state":{
+                    "level_id":4001,"player_name":"BestFriend","npc_id":{{validNpcId}},
+                    "x":1074.0,"y":144.6,"z":1340.0,"qx":0,"qy":0,"qz":0,"qw":1
+                } }
+                """);
+            byte[] evictRaw = ReadRawPush(harness, "XRpcCommon", "evict farthest stranger", maxPacketsToRead: 8);
+            AssertEqual(true, BigWorldXRpc.TryRead(evictRaw, out string evictRpc, out _, out _, out _) && evictRpc == "XRpcRemoveActor", "farthest stranger evicted");
+            object?[] friendRep = ReadPushPayload<object?[]>(harness, "XRpcActorReplicate", "friend spawned despite distance", maxPacketsToRead: 8);
+            AssertEqual("XNpc", friendRep[0]?.ToString(), "friend XNpc spawned");
+
+            // 9. Idle timeout sweep & heartbeat via maintenance tick + bridge reconnect re-publish.
+            while (harness.TryReadAvailablePacket("drain before timeout sweep", out _)) { }
+            P2PBridge.SetConnectedForTests(true);
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            BigWorldP2PHub.TickForTests(Environment.TickCount64 + 20_000);
+            byte[] expiredRaw = ReadRawPush(harness, "XRpcCommon", "idle timeout sweep removes expired peer", maxPacketsToRead: 8);
+            AssertEqual(true, BigWorldXRpc.TryRead(expiredRaw, out string expRpc, out _, out _, out _) && expRpc == "XRpcRemoveActor", "maintenance tick despawns timed-out peers");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string heartbeatCmd) && heartbeatCmd.Contains("\"publish_bigworld_sync\"", StringComparison.Ordinal), "maintenance tick publishes idle local heartbeat");
+
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            BigWorldP2PHub.OnBridgeReconnected();
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string reconnectCmd) && reconnectCmd.Contains("\"publish_bigworld_sync\"", StringComparison.Ordinal), "bridge reconnect re-publishes active hub session");
+
+            BigWorldP2PHub.OnLeaveHub(harness.Session, sendDespawns: false);
+            AssertEqual(false, BigWorldP2PHub.TryGetActiveHubLevel(harness.Session, out _), "leaving hub clears session state");
+        }
+        finally
+        {
+            BigWorldP2PHub.OnLeaveHub(harness.Session, sendDespawns: false);
+            localPlayer.Social.Friends.Clear();
+            foreach (var kvp in origFriends) localPlayer.Social.Friends[kvp.Key] = kvp.Value;
+            localPlayer.BigWorldState = origBwState;
+            harness.Session.BigWorldWorldId = origWorldId;
+            P2PBridge.ResetForTests();
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            foreach (var kvp in origHandlers)
+                AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+        }
+    }
+
+    private static void InvokeRawRequestHandler(string requestName, Session session, int packetId, byte[] rawContent)
+    {
+        RequestPacketHandlerDelegate handler = GetRegisteredRequestHandler(requestName);
+        Packet.Request packet = new()
+        {
+            Id = packetId,
+            Name = requestName,
+            Content = rawContent,
+        };
+        handler.Invoke(session, packet);
+    }
+
+    private static byte[] ReadRawPush(LoopbackSessionHarness harness, string expectedPushName, string name, int maxPacketsToRead = 1)
+    {
+        for (int i = 0; i < maxPacketsToRead; i++)
+        {
+            Packet packet = harness.ReadPacket(i == 0 ? name : $"{name} packet {i + 1}");
+            AssertEqual(Packet.ContentType.Push, packet.Type, $"{name} packet type");
+            Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+            if (maxPacketsToRead > 1 && push.Name == nameof(NotifyTask) && expectedPushName != nameof(NotifyTask))
+                continue;
+            AssertEqual(expectedPushName, push.Name, $"{name} packet name");
+            return push.Content;
+        }
+
+        throw new InvalidDataException($"{name}: expected {expectedPushName} push within {maxPacketsToRead} packets.");
     }
 }

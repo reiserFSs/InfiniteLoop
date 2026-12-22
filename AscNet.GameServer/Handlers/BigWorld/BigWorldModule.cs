@@ -178,6 +178,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         [RequestPacketHandler("BigWorldEnterWorldRequest")]
         public static void BigWorldEnterWorldRequestHandler(Session session, Packet.Request packet)
         {
+            BigWorldP2PHub.OnLeaveHub(session, sendDespawns: false);
             BigWorldEnterWorldRequest request = packet.Deserialize<BigWorldEnterWorldRequest>();
             // 7.0 sends UniverseType (1=SkyGarden, 2=Mainline); 0/omitted defaults to SkyGarden for 4.9 compatibility.
             int universeType = request.UniverseType == UniverseTypeNone ? UniverseTypeSkyGarden : request.UniverseType;
@@ -320,6 +321,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // WorldModule LeaveWorldRequest: flush and detach the session from BigWorld.
         internal static void OnLeaveWorld(Session session)
         {
+            BigWorldP2PHub.OnLeaveHub(session, sendDespawns: false);
             BigWorldLevelActions.Reset(session);
             BigWorldBtRuntime.Reset(session);
             if (session.BigWorldWorldId == 0)

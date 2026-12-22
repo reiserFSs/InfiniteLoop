@@ -331,67 +331,11 @@ internal partial class GuildModule
             return;
         if (!approved || snapshot is null)
             return;
-        if (!guildKey.StartsWith(fromPeer + ":", StringComparison.Ordinal))
-            return;
-        if (snapshot.Summary.GuildId is < 50_000_000u or > 99_999_999u)
-            return;
-
-        string? localNodeId = P2PBridge.NodeId;
-        int myRank = snapshot.Members.FirstOrDefault(m =>
-            !string.IsNullOrEmpty(localNodeId) && string.Equals(m.PeerId, localNodeId, StringComparison.Ordinal))?.Rank ?? 4;
-        myRank = Math.Clamp(myRank, 2, 5);
-
-        bool failedCollision = false;
+        bool failedCollision;
         lock (MembershipLock)
         {
-            Guild? existing = FindMembership(applicantUid);
-            if (existing is not null && (!existing.IsP2PShadow || !string.Equals(existing.P2PGuildKey, guildKey, StringComparison.Ordinal)))
+            if (!ApplyP2PShadowGuildLocked(applicantUid, fromPeer, guildKey, snapshot, out failedCollision))
                 return;
-
-            Guild shadow = new()
-            {
-                Id = snapshot.Summary.GuildId,
-                Name = snapshot.Summary.Name,
-                IconId = snapshot.Summary.IconId,
-                Level = Math.Max(1, snapshot.Summary.Level),
-                LeaderId = 0,
-                Declaration = snapshot.Summary.Declaration,
-                Notice = snapshot.Summary.Notice,
-                Option = snapshot.Summary.Option,
-                MinLevel = Math.Max(1, snapshot.Summary.MinLevel),
-                CreatedAt = snapshot.Summary.CreatedAt > 0 ? snapshot.Summary.CreatedAt : Now,
-                MaxMembers = Math.Max(1, snapshot.Summary.MaxMembers),
-                RankNames = snapshot.Summary.RankNames,
-                Active = true,
-                P2PHostPeerId = fromPeer,
-                P2PGuildKey = guildKey,
-                P2PLeaderName = snapshot.Summary.LeaderName,
-                P2PMembers = ToP2PMemberList(snapshot.Members),
-                MemberIds = [applicantUid],
-                Members = new() { [applicantUid] = new GuildMemberState { Rank = myRank, JoinedAt = Now } }
-            };
-
-            Guild persisted;
-            try
-            {
-                persisted = Guild.UpsertP2PShadow(shadow);
-            }
-            catch (Exception ex) when (ex is MongoWriteException or InvalidOperationException)
-            {
-                failedCollision = true;
-                persisted = null!;
-            }
-
-            if (!failedCollision)
-            {
-                SetMembershipCache(applicantUid, persisted.Id);
-                Session? applicantSession = Server.Instance.SessionFromUID(applicantUid);
-                if (applicantSession?.player is not null)
-                {
-                    applicantSession.SendPush(BuildLoginData(persisted, applicantUid, applicantSession.player.GuildState));
-                    P2PBridge.SyncLocalProfile(applicantSession);
-                }
-            }
         }
         if (failedCollision)
         {
@@ -399,6 +343,167 @@ internal partial class GuildModule
             return;
         }
         P2PBridge.JoinGuild(guildKey);
+        if (Server.Instance.SessionFromUID(applicantUid) is { player: not null } applicantSession)
+            P2PBridge.SyncLocalProfile(applicantSession);
+    }
+
+    internal static bool ApplyP2PShadowGuildLocked(
+        long applicantUid,
+        string fromPeer,
+        string guildKey,
+        P2PGuildSnapshot snapshot,
+        out bool failedCollision)
+    {
+        failedCollision = false;
+        if (!guildKey.StartsWith(fromPeer + ":", StringComparison.Ordinal))
+            return false;
+        if (snapshot.Summary.GuildId is < 50_000_000u or > 99_999_999u)
+            return false;
+
+        string? localNodeId = P2PBridge.NodeId;
+        int myRank = snapshot.Members.FirstOrDefault(m =>
+            !string.IsNullOrEmpty(localNodeId) && string.Equals(m.PeerId, localNodeId, StringComparison.Ordinal))?.Rank ?? 4;
+        myRank = Math.Clamp(myRank, 2, 5);
+
+        Guild? existing = FindMembership(applicantUid);
+        if (existing is not null && (!existing.IsP2PShadow || !string.Equals(existing.P2PGuildKey, guildKey, StringComparison.Ordinal)))
+            return false;
+
+        Guild shadow = new()
+        {
+            Id = snapshot.Summary.GuildId,
+            Name = snapshot.Summary.Name,
+            IconId = snapshot.Summary.IconId,
+            Level = Math.Max(1, snapshot.Summary.Level),
+            LeaderId = 0,
+            Declaration = snapshot.Summary.Declaration,
+            Notice = snapshot.Summary.Notice,
+            Option = snapshot.Summary.Option,
+            MinLevel = Math.Max(1, snapshot.Summary.MinLevel),
+            CreatedAt = snapshot.Summary.CreatedAt > 0 ? snapshot.Summary.CreatedAt : Now,
+            MaxMembers = Math.Max(1, snapshot.Summary.MaxMembers),
+            RankNames = snapshot.Summary.RankNames,
+            Active = true,
+            P2PHostPeerId = fromPeer,
+            P2PGuildKey = guildKey,
+            P2PLeaderName = snapshot.Summary.LeaderName,
+            P2PMembers = ToP2PMemberList(snapshot.Members),
+            MemberIds = [applicantUid],
+            Members = new() { [applicantUid] = new GuildMemberState { Rank = myRank, JoinedAt = Now } }
+        };
+
+        Guild persisted;
+        try
+        {
+            persisted = Guild.UpsertP2PShadow(shadow);
+        }
+        catch (Exception ex) when (ex is MongoWriteException or InvalidOperationException)
+        {
+            failedCollision = true;
+            return true;
+        }
+
+        SetMembershipCache(applicantUid, persisted.Id);
+        Session? applicantSession = Server.Instance.SessionFromUID(applicantUid);
+        if (applicantSession?.player is not null)
+            applicantSession.SendPush(BuildLoginData(persisted, applicantUid, applicantSession.player.GuildState));
+        return true;
+    }
+
+    internal static void OnP2PGuildInvite(string fromPeer, uint fromUid, P2PGuildSummary summary, P2PPeerProfile? inviter)
+    {
+        long now = Now;
+        long expiresAt = checked(now + Setting("GuildRecruitTimeout") * 3600L);
+        P2PBridge.CacheInboundGuildInvite(new P2PGuildInviteRecord(
+            fromPeer,
+            fromUid,
+            summary.GuildKey,
+            summary.GuildId,
+            summary.Name,
+            Math.Max(1, summary.MinLevel),
+            inviter,
+            now,
+            expiresAt), now);
+        lock (MembershipLock)
+        {
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                if (session.player is null) continue;
+                long uid = session.player.PlayerData.Id;
+                if (session.player.Social.Blocked.ContainsKey(fromUid)) continue;
+                if (FindMembership(uid) is not null) continue;
+                session.SendPush(new NotifyGuildEvent { Type = 13, Value = 1 });
+            }
+        }
+    }
+
+    internal static void OnP2PGuildInviteAck(string fromPeer, uint fromUid, string guildKey, bool accepted, P2PPeerProfile? profile)
+    {
+        Guild? syncAfter = null;
+        P2PGuildSnapshot? directAck = null;
+        bool rejectAck = false;
+        lock (MembershipLock)
+        {
+            Guild? guild = FindHostedGuildByKey(guildKey);
+            if (guild is null)
+            {
+                if (accepted && P2PBridge.NodeId is { Length: > 0 } localId
+                    && guildKey.StartsWith(localId + ":", StringComparison.Ordinal))
+                    rejectAck = true;
+            }
+            else
+            {
+                long now = Now;
+                bool pruned = guild.P2PInvites.RemoveAll(i => i.ExpiresAt <= now) > 0;
+                bool hadInvite = guild.P2PInvites.RemoveAll(i => string.Equals(i.PeerId, fromPeer, StringComparison.Ordinal)) > 0;
+                if (!accepted)
+                {
+                    if (pruned || hadInvite)
+                        guild.SaveChecked();
+                }
+                else if (guild.P2PMembers.Any(m => string.Equals(m.PeerId, fromPeer, StringComparison.Ordinal)))
+                {
+                    if (pruned || hadInvite)
+                        guild.SaveChecked();
+                    directAck = BuildP2PSnapshot(guild);
+                }
+                else
+                {
+                    int level = Math.Max(1, profile?.Level ?? 1);
+                    if (hadInvite && level >= guild.MinLevel && TotalRegularMemberCount(guild) < Level(guild).Capacity)
+                    {
+                        guild.P2PMembers.Add(new GuildP2PMember
+                        {
+                            PeerId = fromPeer,
+                            Uid = fromUid,
+                            Name = P2PBridge.SanitizeUntrustedText(profile?.Name, 64),
+                            Level = level,
+                            HeadPortraitId = profile?.HeadPortraitId ?? 0,
+                            HeadFrameId = profile?.HeadFrameId ?? 0,
+                            Rank = 4,
+                            JoinedAt = now
+                        });
+                        guild.P2PApplications.RemoveAll(a => string.Equals(a.PeerId, fromPeer, StringComparison.Ordinal));
+                        guild.SaveChecked();
+                        directAck = BuildP2PSnapshot(guild);
+                        syncAfter = guild;
+                        BroadcastToLocalGuildMembers(guild, new NotifyGuildEvent { Type = 12, Value = checked((uint)TotalRegularMemberCount(guild)) });
+                    }
+                    else
+                    {
+                        if (pruned || hadInvite)
+                            guild.SaveChecked();
+                        rejectAck = true;
+                    }
+                }
+            }
+        }
+        if (directAck is not null)
+            P2PBridge.SendGuildApplyAck(fromPeer, guildKey, true, directAck);
+        else if (rejectAck)
+            P2PBridge.SendGuildApplyAck(fromPeer, guildKey, false, null);
+        if (syncAfter is not null)
+            SyncGuildToP2P(syncAfter);
     }
 
     internal static void OnP2PGuildStateSync(string fromPeer, P2PGuildSnapshot snapshot)

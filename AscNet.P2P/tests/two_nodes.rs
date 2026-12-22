@@ -1101,3 +1101,480 @@ async fn local_profile_persists_across_restart_and_ignores_empty_update() {
     node_b.shutdown().await.expect("shutdown b");
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn guild_invite_and_ack_round_trip() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+    let node_a = loopback_node(81, lookup_a.clone()).await;
+    let node_b = loopback_node(82, lookup_b.clone()).await;
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+
+    let mut events_a = node_a.subscribe_events();
+    let mut events_b = node_b.subscribe_events();
+
+    let inviter = PeerProfile {
+        name: "Leader".into(),
+        level: 120,
+        guild_name: "GrayRaven".into(),
+        ..Default::default()
+    };
+    let invitee = PeerProfile {
+        name: "Recruit".into(),
+        level: 95,
+        ..Default::default()
+    };
+    let summary = GuildSummary {
+        source_guild_id: 7,
+        name: "GrayRaven".into(),
+        level: 3,
+        min_level: 20,
+        member_count: 1,
+        max_members: 30,
+        leader_name: "Leader".into(),
+        active: true,
+        ..Default::default()
+    };
+    let expected_key = format!("{}:7", node_a.id());
+    let expected_id = synthetic_guild_id(&node_a.id(), 7);
+
+    node_a
+        .send_guild_invite(node_b.addr(), summary, inviter.clone())
+        .await
+        .expect("send_guild_invite");
+
+    let got_invite = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildInvite {
+                from_peer,
+                from_uid,
+                summary,
+                inviter,
+            } = events_b.recv().await.expect("guild_invite recv")
+            {
+                return (from_peer, from_uid, summary, inviter);
+            }
+        }
+    })
+    .await
+    .expect("guild_invite timeout");
+    assert_eq!(got_invite.0, node_a.id().to_string());
+    assert_eq!(got_invite.1, node_a.synthetic_uid());
+    assert_eq!(got_invite.2.guild_key, expected_key);
+    assert_eq!(got_invite.2.guild_id, expected_id);
+    assert_eq!(got_invite.3.name, inviter.name);
+
+    node_b
+        .send_guild_invite_ack(node_a.addr(), expected_key.clone(), true, invitee.clone())
+        .await
+        .expect("send_guild_invite_ack");
+
+    let got_ack = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildInviteAck {
+                from_peer,
+                from_uid,
+                guild_key,
+                accepted,
+                profile,
+            } = events_a.recv().await.expect("guild_invite_ack recv")
+            {
+                return (from_peer, from_uid, guild_key, accepted, profile);
+            }
+        }
+    })
+    .await
+    .expect("guild_invite_ack timeout");
+    assert_eq!(got_ack.0, node_b.id().to_string());
+    assert_eq!(got_ack.1, node_b.synthetic_uid());
+    assert_eq!(got_ack.2, expected_key);
+    assert!(got_ack.3);
+    assert_eq!(got_ack.4.name, invitee.name);
+
+    node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+}
+
+#[tokio::test]
+async fn peer_profile_persists_across_restart_while_peer_offline() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "ascnet-p2p-peer-profile-restart-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let make_node = |seed: u8, lookup: MemoryLookup, data_dir: Option<std::path::PathBuf>| async move {
+        let secret = SecretKey::from_bytes(&[seed; 32]);
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret.clone())
+            .address_lookup(lookup)
+            .bind()
+            .await
+            .expect("bind loopback endpoint");
+        P2PNode::from_endpoint(endpoint, secret, data_dir, BTreeSet::new()).expect("build node")
+    };
+
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+    let node_a1 = make_node(85, lookup_a.clone(), Some(temp_dir.clone())).await;
+    let node_b1 = make_node(86, lookup_b.clone(), None).await;
+    lookup_a.add_endpoint_info(node_b1.addr());
+    lookup_b.add_endpoint_info(node_a1.addr());
+
+    let peer_b_id = node_b1.id();
+    let peer_b_str = peer_b_id.to_string();
+    let original_profile = PeerProfile {
+        name: "露西亚·深红".into(),
+        level: 108,
+        head_portrait_id: 9000007,
+        head_frame_id: 9000008,
+        medal_id: 42,
+        sign: "Offline test".into(),
+        ..Default::default()
+    };
+    node_b1.set_local_profile(original_profile.clone()).await;
+    node_a1.add_peer(peer_b_id).await.expect("add peer b");
+    let fetched = node_a1
+        .fetch_profile(node_b1.addr())
+        .await
+        .expect("fetch initial profile");
+    assert_eq!(fetched, original_profile);
+    assert!(temp_dir.join("peer_profiles.json").exists());
+
+    // Empty profile updates must not overwrite cached remote profile.
+    node_b1.set_local_profile(PeerProfile::default()).await;
+    let _ = node_a1
+        .fetch_profile(node_b1.addr())
+        .await
+        .expect("fetch empty profile");
+    let BridgeEvent::Status { peers, .. } = node_a1.status().await else {
+        panic!("expected status event");
+    };
+    let before_restart = peers
+        .into_iter()
+        .find(|p| p.peer_id == peer_b_str)
+        .expect("peer b before restart");
+    assert_eq!(before_restart.profile, Some(original_profile.clone()));
+    assert!(before_restart.updated_at > 0);
+
+    // Shut down both nodes; restart only A while B stays offline.
+    node_b1.shutdown().await.expect("shutdown b1");
+    node_a1.shutdown().await.expect("shutdown a1");
+
+    let lookup_a2 = MemoryLookup::new();
+    let node_a2 = make_node(85, lookup_a2.clone(), Some(temp_dir.clone())).await;
+    let BridgeEvent::Status { peers, .. } = node_a2.status().await else {
+        panic!("expected status event after restart");
+    };
+    let offline_summary = peers
+        .into_iter()
+        .find(|p| p.peer_id == peer_b_str)
+        .expect("peer b after restart");
+    assert!(!offline_summary.online);
+    assert_eq!(offline_summary.profile, Some(original_profile));
+    assert_eq!(offline_summary.updated_at, before_restart.updated_at);
+
+    // When B comes back online with an updated profile, A must refresh it (probed_at was None).
+    let lookup_b2 = MemoryLookup::new();
+    let node_b2 = make_node(86, lookup_b2.clone(), None).await;
+    let updated_profile = PeerProfile {
+        name: "LuciaUpdated".into(),
+        level: 120,
+        head_portrait_id: 9000009,
+        head_frame_id: 9000010,
+        ..Default::default()
+    };
+    node_b2.set_local_profile(updated_profile.clone()).await;
+    lookup_a2.add_endpoint_info(node_b2.addr());
+    lookup_b2.add_endpoint_info(node_a2.addr());
+
+    let mut events_a2 = node_a2.subscribe_events();
+    node_a2
+        .join_channel(1, vec![node_b2.id()])
+        .await
+        .expect("a2 join ch1");
+    node_b2
+        .join_channel(1, vec![node_a2.id()])
+        .await
+        .expect("b2 join ch1");
+
+    let refreshed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::PeerProfile {
+                peer_id, profile, ..
+            } = events_a2.recv().await.expect("refresh event")
+            {
+                if peer_id == peer_b_str && profile.name == "LuciaUpdated" {
+                    return profile;
+                }
+            }
+        }
+    })
+    .await
+    .expect("refreshed profile timeout");
+    assert_eq!(refreshed, updated_profile);
+
+    node_a2.shutdown().await.expect("shutdown a2");
+    node_b2.shutdown().await.expect("shutdown b2");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn history_seeding_preserves_disk_peer_profile_even_when_updated_at_zero() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "ascnet-p2p-history-disk-precedence-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let secret_a = SecretKey::from_bytes(&[95u8; 32]);
+    let secret_b = SecretKey::from_bytes(&[96u8; 32]);
+    let peer_b_id = secret_b.public();
+    let peer_b_str = peer_b_id.to_string();
+
+    let disk_profile = PeerProfile {
+        name: "DiskWins".into(),
+        level: 120,
+        ..Default::default()
+    };
+    let mut disk_map = std::collections::BTreeMap::new();
+    disk_map.insert(
+        peer_b_id,
+        ascnet_p2p::identity::StoredPeerProfile {
+            profile: disk_profile.clone(),
+            updated_at: 0,
+        },
+    );
+    ascnet_p2p::identity::save_peer_profiles(&temp_dir, &disk_map).expect("save disk profiles");
+
+    // Seed a signed chat history entry from B carrying an older/different profile and newer timestamp.
+    let crypto_b = ascnet_p2p::crypto::CryptoEngine::new(secret_b);
+    let wire = ascnet_p2p::protocol::GossipWireMessage::WorldChat {
+        channel: 1,
+        msg: ChatPayload {
+            msg_type: 1,
+            content: "hello from history".into(),
+            nick_name: "StaleHistory".into(),
+            create_time: 1_766_400_000,
+            profile: Some(PeerProfile {
+                name: "StaleHistory".into(),
+                level: 10,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    };
+    let env = crypto_b
+        .seal_gossip(
+            &ascnet_p2p::protocol::channel_topic(1),
+            &serde_json::to_vec(&wire).expect("encode wire"),
+        )
+        .expect("seal gossip");
+    let mut history_map = std::collections::BTreeMap::new();
+    history_map.insert(
+        1,
+        vec![hex::encode(env.to_wire_bytes().expect("encode env"))],
+    );
+    ascnet_p2p::identity::save_chat_history(&temp_dir, &history_map).expect("save history");
+
+    let lookup_a = MemoryLookup::new();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(secret_a.clone())
+        .address_lookup(lookup_a)
+        .bind()
+        .await
+        .expect("bind loopback endpoint");
+    let node_a =
+        P2PNode::from_endpoint(endpoint, secret_a, Some(temp_dir.clone()), BTreeSet::new())
+            .expect("build node");
+
+    let BridgeEvent::Status { peers, .. } = node_a.status().await else {
+        panic!("expected status event");
+    };
+    let summary = peers
+        .into_iter()
+        .find(|p| p.peer_id == peer_b_str)
+        .expect("peer b in status");
+    assert_eq!(summary.profile, Some(disk_profile));
+    assert_eq!(summary.updated_at, 0);
+
+    node_a.shutdown().await.expect("shutdown a");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn bigworld_hub_sync_chat_and_exit_isolation() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+    let lookup_c = MemoryLookup::new();
+
+    let node_a = loopback_node(101, lookup_a.clone()).await;
+    let node_b = loopback_node(102, lookup_b.clone()).await;
+    let node_c = loopback_node(103, lookup_c.clone()).await;
+
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_a.add_endpoint_info(node_c.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+    lookup_b.add_endpoint_info(node_c.addr());
+    lookup_c.add_endpoint_info(node_a.addr());
+    lookup_c.add_endpoint_info(node_b.addr());
+
+    // Private/instanced level 4003 (Lounge) must be rejected.
+    assert!(node_a.join_bigworld(4003, vec![]).await.is_err());
+
+    let mut events_b = node_b.subscribe_events();
+    let mut events_c = node_c.subscribe_events();
+
+    node_a
+        .join_bigworld(4001, vec![node_b.id()])
+        .await
+        .expect("a join 4001");
+    node_b
+        .join_bigworld(4001, vec![node_a.id()])
+        .await
+        .expect("b join 4001");
+    node_c
+        .join_bigworld(5001, vec![node_a.id()])
+        .await
+        .expect("c join 5001");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let sync_state = ascnet_p2p::protocol::BigWorldPeerState {
+        level_id: 4001,
+        player_name: "CommandantA".into(),
+        npc_id: 3004,
+        character_id: 1001,
+        fashion_id: 100101,
+        is_player_self: true,
+        gender: 1,
+        parts: vec![(101, 1), (102, 2)],
+        x: 573.1,
+        y: 144.6,
+        z: 1340.2,
+        qx: 0.0,
+        qy: 0.5,
+        qz: 0.0,
+        qw: 0.866,
+        move_type: 1,
+        on_air_type: 0,
+        ..Default::default()
+    };
+    node_a
+        .publish_bigworld_sync(sync_state.clone())
+        .await
+        .expect("publish sync");
+
+    let got_sync = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::BigWorldSync {
+                from_peer,
+                from_uid,
+                state,
+            } = events_b.recv().await.expect("b recv sync")
+            {
+                return (from_peer, from_uid, state);
+            }
+        }
+    })
+    .await
+    .expect("bigworld sync timeout");
+    assert_eq!(got_sync.0, node_a.id().to_string());
+    assert_eq!(got_sync.1, node_a.synthetic_uid());
+    assert_eq!(got_sync.2, sync_state);
+
+    // Slash command in Babylonia hub chat must be dropped; normal message must arrive.
+    node_a
+        .publish_bigworld_chat(
+            4001,
+            ChatPayload {
+                msg_type: 1,
+                content: "/help".into(),
+                nick_name: "CommandantA".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("publish slash chat");
+    node_a
+        .publish_bigworld_chat(
+            4001,
+            ChatPayload {
+                msg_type: 1,
+                content: "Meet at Commercial District A!".into(),
+                nick_name: "CommandantA".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("publish hub chat");
+
+    let got_chat = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::BigWorldChat {
+                level_id,
+                from_peer,
+                msg,
+                ..
+            } = events_b.recv().await.expect("b recv chat")
+            {
+                return (level_id, from_peer, msg);
+            }
+        }
+    })
+    .await
+    .expect("bigworld chat timeout");
+    assert_eq!(got_chat.0, 4001);
+    assert_eq!(got_chat.1, node_a.id().to_string());
+    assert_eq!(got_chat.2.content, "Meet at Commercial District A!");
+
+    node_a
+        .publish_bigworld_exit(4001)
+        .await
+        .expect("publish exit");
+    let got_exit = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::BigWorldExit {
+                from_peer,
+                level_id,
+                ..
+            } = events_b.recv().await.expect("b recv exit")
+            {
+                return (from_peer, level_id);
+            }
+        }
+    })
+    .await
+    .expect("bigworld exit timeout");
+    assert_eq!(got_exit.0, node_a.id().to_string());
+    assert_eq!(got_exit.1, 4001);
+
+    // Node C in hub 5001 must not receive any 4001 BigWorld events.
+    let c_got_anything = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            match events_c.recv().await {
+                Ok(
+                    BridgeEvent::BigWorldSync { .. }
+                    | BridgeEvent::BigWorldChat { .. }
+                    | BridgeEvent::BigWorldExit { .. },
+                ) => return true,
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
+        }
+    })
+    .await;
+    assert!(c_got_anything.is_err(), "hub 5001 must not receive hub 4001 traffic");
+
+    node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+    node_c.shutdown().await.expect("shutdown c");
+}

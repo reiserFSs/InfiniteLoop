@@ -603,6 +603,7 @@ namespace AscNet.GameServer.Handlers
                         if (remote.Profile is null || (string.IsNullOrWhiteSpace(remote.Profile.Name) && remote.Profile.Level <= 0)) continue;
                         if (caller.Social.Blocked.ContainsKey(remote.Uid)) continue;
                         if (callerState.TeacherId == remote.Uid || callerState.Students.Any(s => s.PlayerId == remote.Uid)) continue;
+                        if (P2P.P2PBridge.HasOutboundMentorApply(callerId, remote.Uid, Cfg("ApplyTimeout") * 60L)) continue;
                         int remoteLevel = Math.Max(1, remote.Profile.Level);
                         bool remoteEligible = callerState.PlayerType == TypeStudent
                             ? remoteLevel >= beMentorLv
@@ -757,11 +758,30 @@ namespace AscNet.GameServer.Handlers
                         Player? target = LoadPlayer(targetId, session);
                         if (target is null)
                         {
-                            if (targetId > 0 && targetId <= uint.MaxValue && P2P.P2PBridge.IsKnownPeerUid((uint)targetId))
+                            if (targetId > 0 && targetId <= uint.MaxValue && P2P.P2PBridge.TryGetPeerRecord((uint)targetId, out P2P.P2PPeerRecord? remotePeer))
                             {
                                 if (caller.Social.Blocked.ContainsKey((uint)targetId))
                                 {
                                     code = callerState.PlayerType == TypeStudent ? CodeBlockByMentor : CodeBlockByStudent;
+                                    continue;
+                                }
+                                int remoteLevel = Math.Max(1, remotePeer.Profile?.Level ?? 1);
+                                if (callerState.PlayerType == TypeStudent)
+                                {
+                                    if (remoteLevel < Cfg("BeMentorLv"))
+                                    {
+                                        code = CodeCannotApplyIsNotMentor;
+                                        continue;
+                                    }
+                                }
+                                else if (remoteLevel < Cfg("BeStudentLv") || remoteLevel >= graduateLv)
+                                {
+                                    code = CodeAckApplyStudentLevelError;
+                                    continue;
+                                }
+                                if (P2P.P2PBridge.HasOutboundMentorApply(callerId, (uint)targetId, applyTimeoutSec))
+                                {
+                                    code = CodeRepeatApply;
                                     continue;
                                 }
                                 callerState.DailyApplyCount++;
@@ -2316,6 +2336,7 @@ namespace AscNet.GameServer.Handlers
         internal static void OnP2PMentorApply(uint fromUid, bool isTeacherApplying)
         {
             long now = NowUnix();
+            long applyTimeoutSec = Cfg("ApplyTimeout") * 60L;
             lock (MentorLock)
             {
                 foreach (Session session in Server.Instance.Sessions.Values)
@@ -2324,12 +2345,18 @@ namespace AscNet.GameServer.Handlers
                     Player p = session.player;
                     MentorState state = EnsureState(p);
                     if (p.Social.Blocked.ContainsKey(fromUid)) continue;
-                    bool compatible = isTeacherApplying ? state.PlayerType == TypeStudent : state.PlayerType == TypeTeacher;
+                    int playerType = ComputePlayerType(p);
+                    bool compatible = isTeacherApplying ? playerType == TypeStudent : playerType == TypeTeacher;
                     if (!compatible) continue;
+                    if (playerType == TypeStudent && state.TeacherId != 0) continue;
+                    if (playerType == TypeTeacher && (CountActiveStudents(state) >= Cfg("MaxStudentCount") || state.MonthlyStudentCount >= Cfg("MonthlyStudentCount"))) continue;
+                    state.ApplyList.RemoveAll(a => now - a.CreateTime > applyTimeoutSec);
+                    if (state.RejectedApplyCooldowns.TryGetValue(fromUid, out long cdUntil) && cdUntil > now) continue;
                     if (state.ApplyList.Any(a => a.ApplyId == fromUid)) continue;
                     if (state.ApplyList.Count >= Cfg("MaxApplyCount")) continue;
                     state.ApplyList.Add(new MentorApply { ApplyId = fromUid, CreateTime = now });
                     p.Save();
+                    session.SendPush(new NotifyAddMentorApply { ApplyId = fromUid, CreateTime = now });
                     session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
                 }
             }

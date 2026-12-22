@@ -431,6 +431,45 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 message: format!("publish_dorm_exit failed: {err:#}"),
             }),
         },
+        BridgeCommand::JoinBigWorld {
+            level_id,
+            bootstrap_peers,
+        } => {
+            let parsed: Vec<EndpointId> = bootstrap_peers
+                .iter()
+                .filter_map(|s| s.parse::<EndpointId>().ok())
+                .collect();
+            match node.join_bigworld(level_id, parsed).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("join_bigworld ({level_id}) failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::LeaveBigWorld { level_id } => {
+            node.leave_bigworld(level_id).await;
+            None
+        }
+        BridgeCommand::PublishBigWorldSync { state } => match node.publish_bigworld_sync(state).await {
+            Ok(()) => None,
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("publish_bigworld_sync failed: {err:#}"),
+            }),
+        },
+        BridgeCommand::PublishBigWorldExit { level_id } => match node.publish_bigworld_exit(level_id).await {
+            Ok(()) => None,
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("publish_bigworld_exit failed: {err:#}"),
+            }),
+        },
+        BridgeCommand::PublishBigWorldChat { level_id, msg } => {
+            match node.publish_bigworld_chat(level_id, msg).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_bigworld_chat failed: {err:#}"),
+                }),
+            }
+        }
         BridgeCommand::PublishGuildAnnounce { summary } => {
             match node.publish_guild_announce(summary).await {
                 Ok(()) => None,
@@ -530,6 +569,40 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 Ok(()) => None,
                 Err(err) => Some(BridgeEvent::Error {
                     message: format!("send_guild_kick '{peer_id}' failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendGuildInvite {
+            peer_id,
+            summary,
+            inviter,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node.send_guild_invite(id, summary, inviter).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_guild_invite '{peer_id}' failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendGuildInviteAck {
+            peer_id,
+            guild_key,
+            accepted,
+            profile,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_guild_invite_ack(id, guild_key, accepted, profile)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_guild_invite_ack '{peer_id}' failed: {err:#}"),
                 }),
             },
             Err(err) => Some(BridgeEvent::Error {

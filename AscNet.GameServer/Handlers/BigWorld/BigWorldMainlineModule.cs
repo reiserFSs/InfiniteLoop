@@ -298,6 +298,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         internal static void HandleEnterWorld(Session session, BigWorldEnterWorldRequest request, int packetId)
         {
+            BigWorldP2PHub.OnLeaveHub(session, sendDespawns: false);
             int worldId = request.WorldId > 0 ? request.WorldId : DefaultMainlineWorldId();
             if (!IsMainlineWorld(worldId) || !BigWorldModule.IsBigWorld(worldId))
             {
