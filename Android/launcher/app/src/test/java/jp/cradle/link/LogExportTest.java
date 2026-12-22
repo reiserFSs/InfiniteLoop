@@ -85,10 +85,30 @@ public final class LogExportTest {
             new LogExport.Section("Server log", bytes("line a")),
             new LogExport.Section("Relay log", null),
             new LogExport.Section("MongoDB log", bytes("line b\n")))), StandardCharsets.UTF_8);
-        assertTrue(text.startsWith("Infinite Loop diagnostics\n\nApp events\nevent one\n"));
+        assertTrue(text, text.startsWith("Infinite Loop diagnostics\n\nDigest\n=== Digest"));
+        assertTrue(text, text.contains("=== End of digest ===\n\nApp events\nevent one\n"));
         assertTrue(text.contains("\nServer log\nline a\n"));
         assertTrue(text.contains("\nRelay log\nUnavailable.\n"));
         assertTrue(text.endsWith("\nMongoDB log\nline b\n"));
+    }
+
+    @Test
+    public void theDigestReadsTheLauncherLogAndTheRuntimeSections() {
+        String launcher = "diagnostics" + LogRedaction.LAUNCHER_LOG_MARKER
+            + "2026-12-17 10:00:00.000+0900 +5ms pid=7 [main] #1 net: probe failed: connection refused\n";
+        String install = "2026-12-17T10:00:01.000+0900 [termux/step] begins: Installing Ubuntu (running); 'start' took 1000 ms;"
+            + " 1000 ms since the command started\n2026-12-17T10:00:09.000+0900 [guest/fail] exit 1 at line 9\n";
+        String text = new String(LogExport.compose(launcher, Arrays.asList(
+            new LogExport.Section("Server install log", bytes(install), "install.log"),
+            new LogExport.Section("Relay log", bytes("relay failed\n"), "relay.log"))), StandardCharsets.UTF_8);
+        int digest = text.indexOf("\nDigest\n");
+        int events = text.indexOf("\nApp events\n");
+        assertTrue(text, digest > 0 && events > digest);
+        String head = text.substring(digest, events);
+        assertTrue(head, head.contains("net: 1 of 1"));
+        assertTrue(head, head.contains("--- Runtime log install.log"));
+        assertTrue(head, head.contains("last step begun: Installing Ubuntu (running)"));
+        assertTrue(head, !head.contains("Runtime log relay.log"));
     }
 
     @Test
@@ -178,5 +198,27 @@ public final class LogExportTest {
         assertEquals("phase=C status=running", LogExport.lastLine("phase=B status=ok\n##### 40%\r##### 100%\rphase=C status=running\nmore", "phase="));
         assertEquals(java.util.Arrays.asList("phase=A status=ok", "phase=B status=ok"),
                 LogExport.matchingLines("phase=A status=ok\nnoise\n  phase=B status=ok  \n", "phase="));
+    }
+
+    @Test
+    public void launcherAndRuntimeTraceRecordsEndAFollowOnRedaction() {
+        String input = "password:\n    hunter2-continued\n"
+            + "2026-12-17 23:34:45.123+0900 +12ms pid=42 [main] #7 nav: Opened play screen\n"
+            + "token=abc\n"
+            + "2026-12-17T23:34:46.007+0900 [guest/relay] started pid 99\n";
+        String safe = LogRedaction.text(input, "start-cradle.log");
+        assertTrue(!safe.contains("hunter2-continued"));
+        assertTrue(safe.contains("nav: Opened play screen"));
+        assertTrue(safe.contains("[guest/relay] started pid 99"));
+        assertTrue(!safe.contains("abc"));
+    }
+
+    @Test
+    public void appTextLeavesTheAlreadyRedactedLauncherLogAlone() {
+        String launcher = "2026-12-17 23:34:45.123+0900 +12ms pid=42 [main] #7 accounts: Account edit failed\n"
+            + "2026-12-17 23:34:45.200+0900 +89ms pid=42 [main] #8 state: runtime ready mongo=locked\n";
+        String safe = LogRedaction.appText("Device: test\npassword: hunter2\n" + LogRedaction.LAUNCHER_LOG_MARKER + launcher);
+        assertTrue(!safe.contains("hunter2"));
+        assertTrue(safe.endsWith(LogRedaction.LAUNCHER_LOG_MARKER + launcher));
     }
 }

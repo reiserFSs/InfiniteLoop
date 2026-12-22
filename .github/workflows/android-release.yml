@@ -7,9 +7,11 @@ name: Android release
 # runtime content): the app keeps the runtime half and downloads it again only when that id changes. Older apps still
 # use the full zip, so it stays.
 #
-# Triggers automatically on push to the default branch whenever versionName in Android/launcher/app/build.gradle.kts has
-# no android-v<versionName> release yet (otherwise the check job skips build and release). Can also be run manually
-# via workflow_dispatch from the default branch.
+# Android-related pushes to the default branch run the shared Android tests. When versionName in
+# Android/launcher/app/build.gradle.kts has no android-v<versionName> release yet, the same run also publishes it.
+# The release can also be run manually
+# via workflow_dispatch from the default branch. With prepare_only ticked it publishes nothing and may run from any
+# branch: the signed files, the APK among them, are kept as the run's android-release-candidate artifact.
 #
 # Repository secrets (Settings > Secrets and variables > Actions) — the SAME signing key as earlier releases, because
 # Android refuses to update an app that is signed with a different key:
@@ -22,6 +24,15 @@ on:
     branches:
       - main
       - master
+    paths:
+      - "Android/**"
+      - "Scripts/pgr_*.py"
+      - "Mods/**"
+      - "AscNet.Launcher/src/bundle.rs"
+      - "AscNet.P2P/**"
+      - ".github/workflows/android-ci.yml"
+      - ".github/workflows/android-release.yml"
+      - ".github/workflows/android-server.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -29,6 +40,11 @@ on:
         required: false
         type: string
         default: ""
+      prepare_only:
+        description: "Build signed Android artifacts for device verification without publishing"
+        required: false
+        type: boolean
+        default: false
       notes:
         description: "Release notes (optional)"
         required: false
@@ -61,6 +77,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          PREPARE_ONLY: ${{ inputs.prepare_only }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           KEYSTORE_BASE64: ${{ secrets.ASCNET_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ASCNET_KEYSTORE_PASSWORD }}
@@ -68,13 +85,17 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ASCNET_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || { echo "run from $DEFAULT_BRANCH, not $GITHUB_REF_NAME"; exit 1; }
+          # A prepare-only run publishes nothing, so it may build any branch: a signed APK of the branch to try on a phone.
+          prepare_only=false
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PREPARE_ONLY" = "true" ]; then prepare_only=true; fi
+          [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] || [ "$prepare_only" = true ] \
+            || { echo "run from $DEFAULT_BRANCH, not $GITHUB_REF_NAME (or tick prepare_only)"; exit 1; }
           name="$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' Android/launcher/app/build.gradle.kts | head -n 1)"
           version="${INPUT_VERSION:-$name}"
           echo "event=$EVENT_NAME version=$version versionName=$name"
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "version must look like 1.0.0"; exit 1; }
           [ "$name" = "$version" ] || { echo "versionName is $name: bump build.gradle.kts in a commit first"; exit 1; }
-          if gh release view "android-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$prepare_only" != true ] && gh release view "android-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if [ "$EVENT_NAME" = "push" ]; then
               echo "release android-v$version already exists; skipping automatic release"
               echo "should_release=false" >> "$GITHUB_OUTPUT"
@@ -109,7 +130,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime
-          key: arm-runtime-${{ hashFiles('.github/workflows/android-release.yml', 'Android/moddetect/Cargo.toml', 'Android/moddetect/Cargo.lock', 'Android/moddetect/src/**', 'AscNet.Launcher/src/bundle.rs', 'Android/runtime/requirements.txt', 'Android/wheelhouse.py', 'Android/debbundle.py') }}
+          key: arm-runtime-${{ hashFiles('.github/workflows/android-release.yml', 'Android/moddetect/Cargo.toml', 'Android/moddetect/Cargo.lock', 'Android/moddetect/src/**', 'AscNet.Launcher/src/bundle.rs', 'Android/runtime/requirements.txt', 'Android/wheelhouse.py', 'Android/debbundle.py', 'Android/termuxbundle.py') }}
 
       - name: Cache Cargo dependencies
         if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
@@ -156,6 +177,43 @@ jobs:
               /tmp/mongo/usr/bin/mongod --version
               dotnet --list-runtimes | grep Microsoft.AspNetCore.App
               python3 -m venv /tmp/venv
+              # Storage the guest packages add to Ubuntu, for the free-space check.
+              du -smx / | sed "s/^/storage MB: guest system /"
+            '
+
+      - name: Bundle Termux packages and the Ubuntu image
+        if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # The same ubuntu:24.04 the guest packages were resolved against above, saved as an OCI archive that
+          # proot-distro installs from a local path.
+          docker pull --platform linux/arm64 ubuntu:24.04
+          docker image inspect ubuntu:24.04 --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
+          docker save ubuntu:24.04 | gzip -9n > "$RUNNER_TEMP/ubuntu-24.04.oci.tar.gz"
+          python Android/termuxbundle.py build --out runtime/termux --image "$RUNNER_TEMP/ubuntu-24.04.oci.tar.gz"
+          python Android/termuxbundle.py check --out runtime/termux
+
+      # The bundle installs in a real Termux with no network, the way setup.sh installs it on a fresh phone.
+      - name: Install the Termux bundle offline
+        if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --privileged -v "$PWD/runtime/termux:/repo:ro" termux/termux-docker:aarch64 \
+            bash -ec '
+              state=$(mktemp -d); mkdir -p "$state/lists/partial"
+              printf "%s\n" "deb [trusted=yes] file:/repo ./" >"$state/sources.list"
+              apt=(-o Dir::Etc::sourcelist="$state/sources.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$state/lists" -o Acquire::Languages=none)
+              apt-get "${apt[@]}" update
+              read -r -a roots </repo/install-roots.txt
+              DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --no-install-recommends "${roots[@]}"
+              command -v proot-distro flock python3
+              python3 -c "import ssl, sqlite3, venv; print(\"python ok\")"
+              proot-distro --version || true
+              proot-distro install /repo/rootfs/ubuntu-24.04.oci.tar.gz --name il-test
+              proot-distro login il-test -- /bin/sh -c ". /etc/os-release; echo guest \$PRETTY_NAME"
+              # Storage a first install takes in Termux (packages and the bare Ubuntu container), for the free-space check.
+              du -sm "$PREFIX" "$PREFIX/var/lib/proot-distro" | sed "s/^/storage MB: /"
             '
 
       - uses: actions/upload-artifact@v4
@@ -164,30 +222,71 @@ jobs:
           path: runtime
           if-no-files-found: error
 
-  python-tests:
+  # Online play (AscNet.P2P) as a static ARM64 Linux program. A job and a cache of its own: a change here must not rebuild the
+  # runtime above, which every phone would then download again.
+  p2p-runtime:
     needs: check
     if: needs.check.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CC_aarch64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          filter: blob:none
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Run Android Python tests
-        run: |
-          python -m pip install PyYAML==6.0.2 lz4==4.4.5
-          python -m unittest discover -s Android/tests
 
+      - name: Cache the built program
+        id: cache-p2p
+        uses: actions/cache@v4
+        with:
+          path: p2p
+          key: arm-p2p-${{ hashFiles('.github/workflows/android-release.yml', 'AscNet.P2P/Cargo.toml', 'AscNet.P2P/Cargo.lock', 'AscNet.P2P/src/**', 'AscNet.P2P/tests/**') }}
+
+      - name: Cache Cargo dependencies
+        if: steps.cache-p2p.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            AscNet.P2P/target
+          key: arm-p2p-cargo-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
+          restore-keys: arm-p2p-cargo-
+
+      - name: Test and build
+        if: steps.cache-p2p.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add aarch64-unknown-linux-musl
+          cargo test --locked --manifest-path AscNet.P2P/Cargo.toml
+          cargo build --release --locked --manifest-path AscNet.P2P/Cargo.toml --target aarch64-unknown-linux-musl
+          mkdir -p p2p
+          cp AscNet.P2P/target/aarch64-unknown-linux-musl/release/ascnet-p2p p2p/ascnet-p2p-aarch64
+          # Static: no dynamic loader, so it does not depend on the guest's libraries.
+          ! readelf -l p2p/ascnet-p2p-aarch64 | grep -q INTERP
+          ls -l p2p
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-p2p
+          path: p2p
+          if-no-files-found: error
+
+  tests:
+    needs: check
+    uses: ./.github/workflows/android-ci.yml
+
+  # Builds and signs while the tests run; nothing is published until publish below, which waits for both.
   release:
-    needs: [check, arm-runtime, python-tests]
+    needs: [check, arm-runtime, p2p-runtime]
     if: needs.check.outputs.should_release == 'true'
     # pack.ps1 finds apksigner.bat, so it needs a Windows runner.
     runs-on: windows-latest
     permissions:
-      contents: write
+      contents: read
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -196,6 +295,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: android-runtime
+          path: Android/runtime
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-p2p
           path: Android/runtime
 
       - uses: actions/setup-java@v5
@@ -222,9 +326,10 @@ jobs:
           restore-keys: |
             android-release-${{ runner.os }}-
 
-      - name: Run Android Java tests
-        shell: pwsh
-        run: ./Android/gradle.ps1 @('-p', './Android/launcher', ':app:testDebugUnitTest', '--console=plain', '--no-daemon')
+      - name: Set up Android native build tools
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
       - name: Build, sign and package
         shell: pwsh
@@ -250,18 +355,96 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in Infinite-Loop.apk SHA256SUMS Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
+          for f in Infinite-Loop.apk SHA256SUMS Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Setup.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
             [ -s "dist/$f" ] || { echo "dist/$f is missing"; exit 1; }
           done
           # pack.ps1 writes the manifest with CRLF on Windows; the app and update-runtime.sh both accept that.
           tr -d '\r' < dist/SHA256SUMS > sums.txt
-          for f in Infinite-Loop.apk Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
+          for f in Infinite-Loop.apk Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Setup.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
             grep -q "  $f\$" sums.txt || { echo "SHA256SUMS does not list $f"; exit 1; }
           done
           grep -Eq '^[0-9a-f]{64}$' dist/Infinite-Loop-Runtime.id || { echo "Infinite-Loop-Runtime.id is not a SHA-256 id"; exit 1; }
           (cd dist && sha256sum -c ../sums.txt)
+          # The server parts add up to the server archive byte for byte: the app checks them against its checksum.
+          grep -q '  Infinite-Loop-Server.parts$' sums.txt || { echo "SHA256SUMS does not list Infinite-Loop-Server.parts"; exit 1; }
+          tr -d '\r' < dist/Infinite-Loop-Server.parts | awk '{ print "dist/" $3 }' | xargs cat | sha256sum | cut -d' ' -f1 > parts.sum
+          [ "$(cat parts.sum)" = "$(awk '$2 == "server-arm64.tar.gz" { print $1 }' sums.txt)" ] \
+            || { echo "server parts do not add up to server-arm64.tar.gz"; exit 1; }
+
+      # The APK alone, so a phone can fetch it without the whole candidate.
+      - name: Save the signed APK
+        if: inputs.prepare_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: Infinite-Loop-apk
+          if-no-files-found: error
+          compression-level: 0
+          path: dist/Infinite-Loop.apk
+
+      - name: Save the signed release candidate
+        if: inputs.prepare_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-candidate
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/Infinite-Loop.apk
+            dist/SHA256SUMS
+            dist/Infinite-Loop-Android.zip
+            dist/Infinite-Loop-Server.zip
+            dist/Infinite-Loop-Setup.zip
+            dist/Infinite-Loop-Runtime.zip
+            dist/Infinite-Loop-Runtime.id
+            dist/Infinite-Loop-Server.parts
+            dist/server-part-*.tar.gz
+
+      # The same files, for the publish job: it starts once both this build and the tests have passed.
+      - name: Keep the signed files for publishing
+        if: ${{ !inputs.prepare_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-files
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          path: |
+            dist/Infinite-Loop.apk
+            dist/SHA256SUMS
+            dist/Infinite-Loop-Android.zip
+            dist/Infinite-Loop-Server.zip
+            dist/Infinite-Loop-Setup.zip
+            dist/Infinite-Loop-Runtime.zip
+            dist/Infinite-Loop-Runtime.id
+            dist/Infinite-Loop-Server.parts
+            dist/server-part-*.tar.gz
+
+  # The only job that can write: it publishes the files the release job signed, after the shared Android tests passed.
+  publish:
+    needs: [check, release, tests]
+    if: needs.check.outputs.should_release == 'true' && !inputs.prepare_only
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-files
+          path: dist
+
+      - name: Check the files are the ones the release job signed
+        run: |
+          set -euo pipefail
+          tr -d '\r' < dist/SHA256SUMS > sums.txt
+          for f in Infinite-Loop.apk Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Setup.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id Infinite-Loop-Server.parts; do
+            grep -q "  $f\$" sums.txt || { echo "SHA256SUMS does not list $f"; exit 1; }
+          done
+          (cd dist && sha256sum --ignore-missing -c ../sums.txt)
 
       - name: Create the release
+        if: ${{ !inputs.prepare_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -269,13 +452,14 @@ jobs:
         run: |
           set -euo pipefail
           notes="${NOTES:-Infinite Loop for Android $VERSION}"
-          # Not "latest": the desktop launcher's release check reads releases/latest.
           gh release create "android-v$VERSION" dist/Infinite-Loop.apk dist/SHA256SUMS dist/Infinite-Loop-Android.zip \
-            dist/Infinite-Loop-Server.zip dist/Infinite-Loop-Runtime.zip dist/Infinite-Loop-Runtime.id \
+            dist/Infinite-Loop-Server.zip dist/Infinite-Loop-Setup.zip dist/Infinite-Loop-Runtime.zip dist/Infinite-Loop-Runtime.id \
+            dist/Infinite-Loop-Server.parts dist/server-part-*.tar.gz \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Infinite Loop for Android $VERSION" \
             --notes "$notes" --latest=false
 
       - name: Verify the release is what the updater expects
+        if: ${{ !inputs.prepare_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -284,6 +468,344 @@ jobs:
           sleep 5
           gh release view "android-v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > release.json
           jq -e --arg tag "android-v$VERSION" '.tagName == $tag and .isDraft == false and .isPrerelease == false' release.json
-          for f in Infinite-Loop.apk SHA256SUMS Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
+          for f in Infinite-Loop.apk SHA256SUMS Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Setup.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
             jq -e --arg f "$f" '[.assets[] | select(.name == $f)] | length == 1' release.json
           done
+
+  # What the app does on a phone, end to end, in a real Termux (an ARM64 Linux kernel, not Android) with no network: the
+  # release candidate is unpacked as update-runtime.sh unpacks it, installed with setup.sh, started until the server is
+  # online, and stopped. Only for prepare_only runs, the ones that keep the candidate.
+  termux-smoke:
+    needs: release
+    if: inputs.prepare_only
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: Android/ci
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-candidate
+          path: dist
+
+      - name: Install, start and stop the server offline in Termux
+        run: |
+          set -euo pipefail
+          mkdir pkg
+          unzip -q dist/Infinite-Loop-Server.zip -d pkg
+          unzip -q -o dist/Infinite-Loop-Runtime.zip -d pkg
+          chmod -R a+rX pkg
+          docker run --rm --network none --privileged -v "$PWD/pkg:/pkg:ro" -v "$PWD/Android/ci:/ci:ro" termux/termux-docker:aarch64 bash -ec '
+            cp -a /pkg "$HOME/pkg"
+            mkdir -p "$HOME/p2p"; cp /ci/p2p_smoke.py "$HOME/p2p/"
+            read -r version < "$HOME/pkg/runtime-version.txt"
+            logs=$HOME/.cache/infinite-loop-logs
+            show_logs() {
+              for f in "$HOME"/install.log "$HOME"/start.log "$logs"/*.log; do
+                [[ -f $f ]] || continue
+                echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"
+              done
+            }
+            trap show_logs EXIT
+            begin=$SECONDS
+            if ! timeout 3000 bash "$HOME/pkg/setup.sh" install "$HOME/pkg/server-arm64.tar.gz" "$version" > "$HOME/install.log" 2>&1; then
+              echo "install failed"; exit 1
+            fi
+            echo "install seconds: $((SECONDS - begin))"
+            il=$HOME/.local/share/infinite-loop/setup.sh
+            bash "$il" status --json | tee "$HOME/status.json"
+            grep -q "\"installed\":true" "$HOME/status.json"
+            start_server() {
+              begin=$SECONDS
+              bash "$il" start >> "$HOME/start.log" 2>&1 &
+              runner=$!
+              state=
+              for _ in $(seq 1 600); do
+                state=$(bash "$il" runtime-state | head -n 1)
+                [[ $state == local ]] && break
+                kill -0 "$runner" 2>/dev/null || { echo "start ended before the server was online ($1)"; exit 1; }
+                sleep 1
+              done
+              [[ $state == local ]] || { echo "server not online after 10 minutes ($1): $state"; exit 1; }
+              kill -0 "$runner" 2>/dev/null || { echo "start ended although the server is online ($1)"; exit 1; }
+              echo "start seconds ($1): $((SECONDS - begin))"
+            }
+            stop_server() {
+              bash "$il" stop
+              for _ in $(seq 1 120); do kill -0 "$runner" 2>/dev/null || break; sleep 1; done
+              ! kill -0 "$runner" 2>/dev/null || { echo "server still running 2 minutes after stop ($1)"; exit 1; }
+              [[ $(bash "$il" runtime-state | head -n 1) == stopped ]]
+              ! bash "$il" status >/dev/null || { echo "a service is still listening after stop ($1)"; exit 1; }
+            }
+            start_server first
+            bash "$il" status
+            # Android 12 and later stop the child processes of an app beyond 32 (the phantom process limit); count ours.
+            echo "::group::processes while the server runs"
+            count=0
+            for entry in /proc/[0-9]*; do
+              command=$(tr "\0" " " < "$entry/cmdline" 2>/dev/null) || continue
+              [[ -n $command ]] || continue
+              count=$((count + 1))
+              echo "${command:0:160}"
+            done
+            echo "::endgroup::"
+            echo "processes while the server runs (the shells of this test included): $count"
+            # What the idle server costs: the CPU time of proot (which traces every guest process) and of the guest
+            # supervisor with the processes it started and reaped, over one idle minute, in clock ticks of 10 ms.
+            proot_pid= guest_pid=
+            for entry in /proc/[0-9]*; do
+              command=$(tr "\0" " " < "$entry/cmdline" 2>/dev/null) || continue
+              case $command in
+                *"/usr/bin/proot "*) proot_pid=${entry#/proc/} ;;
+                "/bin/bash -s -- --guest start"*) guest_pid=${entry#/proc/} ;;
+              esac
+            done
+            cpu_ticks() {
+              local stat
+              stat=$(< "/proc/$1/stat")
+              set -- ${stat##*) }
+              echo $(( ${12} + ${13} + ${14} + ${15} ))
+            }
+            before=$(( $(cpu_ticks "$proot_pid") + $(cpu_ticks "$guest_pid") ))
+            sleep 60
+            after=$(( $(cpu_ticks "$proot_pid") + $(cpu_ticks "$guest_pid") ))
+            echo "idle CPU ticks in one minute (proot and the guest supervisor): $((after - before))"
+            # The same 30 seconds of waiting in the guest, once with sleep (as the supervisor waited before) and once
+            # with a read that times out (as it waits now), with the CPU time of proot and everything under it.
+            TIMEFORMAT="%U s user, %S s system"
+            echo "30 s of half-second waits in the guest with sleep:"
+            time proot-distro login infinite-loop -- /bin/bash -c "for i in {1..60}; do sleep .5; done"
+            echo "30 s of half-second waits in the guest with a timed read:"
+            time proot-distro login infinite-loop -- /bin/bash -c "mkfifo /tmp/nap.\$\$; exec {nap}<> /tmp/nap.\$\$; rm /tmp/nap.\$\$; for i in {1..60}; do read -t .5 -u \$nap _ || true; done"
+            # The relay is restarted when it dies while the server runs.
+            relay=
+            for entry in /proc/[0-9]*; do
+              command=$(tr "\0" " " < "$entry/cmdline" 2>/dev/null) || continue
+              [[ $command == *relay.py*18084* || $command == *18084*relay.py* ]] && relay=${entry#/proc/}
+            done
+            [[ -n $relay ]] || { echo "relay process not found"; exit 1; }
+            kill -KILL "$relay"
+            begin=$SECONDS
+            sleep 1
+            for _ in $(seq 1 120); do timeout 1 bash -c ": </dev/tcp/127.0.0.1/18084" 2>/dev/null && break; sleep 1; done
+            timeout 1 bash -c ": </dev/tcp/127.0.0.1/18084" 2>/dev/null || { echo "relay not restarted"; exit 1; }
+            kill -0 "$runner" 2>/dev/null || { echo "the server stopped when the relay died"; exit 1; }
+            echo "relay back after seconds: $((SECONDS - begin))"
+            # Adding a player account, as the launcher does, while the server runs.
+            begin=$SECONDS
+            bash "$il" account-create smoketest > "$HOME/account.log" 2>&1 || { cat "$HOME/account.log"; echo "account-create failed"; exit 1; }
+            echo "account-create seconds: $((SECONDS - begin))"
+            tail -n 3 "$HOME/account.log"
+            stop_server first
+            # Online play is off unless the launcher asks for it.
+            python3 "$HOME/p2p/p2p_smoke.py" absent
+            export INFINITE_LOOP_ONLINE=1
+            start_server "with online play"
+            identity=$(python3 "$HOME/p2p/p2p_smoke.py" identity)
+            echo "online play answers with no network: ${identity:0:8}"
+            # The program ends: it comes back by itself, with the same identity, and the server goes on.
+            program="ascnet-p2p-aarch64"" --port 2336"
+            for entry in /proc/[0-9]*; do
+              command=$(tr "\0" " " < "$entry/cmdline" 2>/dev/null) || continue
+              [[ $command != *"$program"* ]] || kill -KILL "${entry#/proc/}" 2>/dev/null || true
+            done
+            sleep 2
+            [[ $(python3 "$HOME/p2p/p2p_smoke.py" identity) == "$identity" ]] || { echo "online play did not come back as the same player"; exit 1; }
+            # Switched off while the server runs.
+            bash "$il" offline
+            sleep 3
+            python3 "$HOME/p2p/p2p_smoke.py" absent
+            kill -0 "$runner" 2>/dev/null || { echo "the server stopped with online play"; exit 1; }
+            bash "$il" status
+            stop_server "with online play"
+            start_server "with online play again"
+            [[ $(python3 "$HOME/p2p/p2p_smoke.py" identity) == "$identity" ]] || { echo "the online identity changed with a restart"; exit 1; }
+            stop_server "with online play again"
+            unset INFINITE_LOOP_ONLINE
+            start_server again
+            stop_server again
+            # Android can kill the Termux session while the server runs; the next start must clear what was left behind.
+            start_server "before the session is killed"
+            # Everything on the Termux side goes (the shells and the log pipe); what runs under proot is left behind.
+            pattern="setup.sh"" start"
+            for entry in /proc/[0-9]*; do
+              command=$(tr "\0" " " < "$entry/cmdline" 2>/dev/null) || continue
+              case $command in
+                *"$pattern"*|"tee "*start-cradle.log*) kill -KILL "${entry#/proc/}" 2>/dev/null || true ;;
+              esac
+            done
+            sleep 2
+            [[ $(bash "$il" runtime-state | head -n 1) == stopped ]] || { echo "the closed session still holds the runtime"; exit 1; }
+            start_server "after the session was killed"
+            stop_server "after the session was killed"
+            grep -Eq "closed Termux session|left from an earlier run" "$HOME/start.log" || { echo "the next start did not clear what was left behind"; exit 1; }
+            begin=$SECONDS
+            if ! timeout 3000 bash "$HOME/pkg/setup.sh" install "$HOME/pkg/server-arm64.tar.gz" "$version" > "$HOME/install.log" 2>&1; then
+              echo "installing over an existing install failed"; exit 1
+            fi
+            echo "reinstall seconds: $((SECONDS - begin))"
+            bash "$il" status --json | grep -q "\"installed\":true"
+            du -sm "$PREFIX" "$HOME" | sed "s/^/storage MB: /"
+          '
+
+  # Two players over the real network: one in Ubuntu inside Termux, as on a phone, one on this machine. They find each other by
+  # id through iroh's public discovery and exchange a profile and a message. The meeting server is not used, so no test player
+  # shows up among real ones. The network can fail for its own reasons, so this one only warns.
+  online-play-smoke:
+    needs: release
+    if: inputs.prepare_only
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: Android/ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-p2p
+          path: p2p
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-runtime
+          path: runtime
+      - name: Two players find each other
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          chmod +x p2p/ascnet-p2p-aarch64
+          cp Android/ci/p2p_smoke.py p2p/
+          chmod -R a+rX p2p runtime
+          ./p2p/ascnet-p2p-aarch64 --port 2338 --data-dir "$RUNNER_TEMP/pc" --bootstrap-url none > pc.log 2>&1 &
+          docker run -d --name phone --network host --privileged -v "$PWD/p2p:/p2p:ro" -v "$PWD/runtime:/runtime:ro" \
+            termux/termux-docker:aarch64 bash -ec '
+              state=$(mktemp -d); mkdir -p "$state/lists/partial"
+              printf "%s\n" "deb [trusted=yes] file:/runtime/termux ./" >"$state/sources.list"
+              apt=(-o Dir::Etc::sourcelist="$state/sources.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$state/lists" -o Acquire::Languages=none)
+              apt-get "${apt[@]}" update
+              read -r -a roots </runtime/termux/install-roots.txt
+              DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --no-install-recommends "${roots[@]}"
+              proot-distro install /runtime/termux/rootfs/ubuntu-24.04.oci.tar.gz --name phone
+              cp /p2p/ascnet-p2p-aarch64 "$HOME/"; mkdir -p "$HOME/data"
+              proot-distro login phone --bind "$HOME:/mnt/p2p" -- /bin/bash -c "
+                echo resolv.conf:; cat /etc/resolv.conf; ls /etc/ssl/certs 2>/dev/null | wc -l
+                NO_COLOR=1 exec /mnt/p2p/ascnet-p2p-aarch64 --port 2337 --data-dir /mnt/p2p/data --bootstrap-url none"
+            '
+          code=0
+          python3 p2p/p2p_smoke.py pair 2337 2338 || code=$?
+          echo "::group::phone"; docker logs phone 2>&1 | tail -n 60; echo "::endgroup::"
+          echo "::group::computer"; tail -n 60 pc.log; echo "::endgroup::"
+          (( code == 0 )) || echo "::warning::Online play did not connect two players over the network."
+          exit "$code"
+
+  termux-upgrade-smoke:
+    needs: release
+    if: inputs.prepare_only
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-candidate
+          path: dist
+
+      - name: Install the published release, then update to this build offline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern Infinite-Loop-Server.zip --pattern Infinite-Loop-Runtime.zip --dir published
+          for name in published dist; do
+            mkdir "$name-pkg"
+            unzip -q "$name/Infinite-Loop-Server.zip" -d "$name-pkg"
+            unzip -q -o "$name/Infinite-Loop-Runtime.zip" -d "$name-pkg"
+            chmod -R a+rX "$name-pkg"
+          done
+          docker volume create termux-data
+          # A phone that installed the published release, with the network it had then.
+          if ! docker run --rm --privileged -v termux-data:/data -v "$PWD/published-pkg:/pkg:ro" termux/termux-docker:aarch64 bash -ec '
+            cp -a /pkg "$HOME/published"
+            version=$(head -n 1 "$HOME/published/runtime-version.txt" 2>/dev/null || true)
+            bash "$HOME/published/setup.sh" install "$HOME/published/server-arm64.tar.gz" ${version:+"$version"} > "$HOME/published-install.log" 2>&1 \
+              || { tail -n 80 "$HOME/published-install.log"; exit 1; }
+            il=$HOME/.local/share/infinite-loop/setup.sh
+            bash "$il" status --json | grep -q "\"installed\":true"
+            bash "$il" start > "$HOME/published-start.log" 2>&1 &
+            for _ in $(seq 1 600); do [[ $(bash "$il" runtime-state | head -n 1) == local ]] && break; sleep 1; done
+            [[ $(bash "$il" runtime-state | head -n 1) == local ]] || { tail -n 80 "$HOME/published-start.log"; exit 1; }
+            bash "$il" stop
+            wait || true
+          '; then
+            echo "::warning::The published release does not install on current Termux, so the update path was not checked."
+            exit 0
+          fi
+          # The same phone updates to this build with no network at all.
+          docker run --rm --network none --privileged -v termux-data:/data -v "$PWD/dist-pkg:/pkg:ro" termux/termux-docker:aarch64 bash -ec '
+            rm -rf "$HOME/pkg"; cp -a /pkg "$HOME/pkg"
+            read -r version < "$HOME/pkg/runtime-version.txt"
+            begin=$SECONDS
+            if ! timeout 3000 bash "$HOME/pkg/setup.sh" install "$HOME/pkg/server-arm64.tar.gz" "$version" > "$HOME/update.log" 2>&1; then
+              tail -n 200 "$HOME/update.log"; echo "update failed"; exit 1
+            fi
+            echo "update seconds: $((SECONDS - begin))"
+            il=$HOME/.local/share/infinite-loop/setup.sh
+            bash "$il" status --json | tee "$HOME/status.json"
+            grep -q "\"version\":\"$version\"" "$HOME/status.json"
+            bash "$il" start > "$HOME/start.log" 2>&1 &
+            runner=$!
+            for _ in $(seq 1 600); do [[ $(bash "$il" runtime-state | head -n 1) == local ]] && break; sleep 1; done
+            [[ $(bash "$il" runtime-state | head -n 1) == local ]] || { tail -n 200 "$HOME/start.log"; echo "server not online after the update"; exit 1; }
+            bash "$il" stop
+            wait "$runner" || true
+            du -sm "$PREFIX" "$HOME" | sed "s/^/storage MB: /"
+          '
+
+  launcher-emulator:
+    needs: release
+    if: inputs.prepare_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: Android/ci
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Infinite-Loop-apk
+          path: apk
+
+      - name: Download Termux for the emulator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name=$(gh release view --repo termux/termux-app --json assets --jq '.assets[].name' \
+            | grep -E 'github-debug_x86_64\.apk$' | grep -v 'apt-android-5' | head -n 1)
+          echo "Termux: $name"
+          gh release download --repo termux/termux-app --pattern "$name" --output termux.apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Open, turn and restore the launcher on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash Android/ci/emulator-smoke.sh apk/Infinite-Loop.apk emulator-out termux.apk
+
+      - name: Keep the screenshots and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-emulator
+          path: emulator-out
+          if-no-files-found: ignore

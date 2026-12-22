@@ -561,7 +561,7 @@ internal static partial class Theatre4Module
                 IsRobot = robotId != 0, RobotId = robotId, IsNpc = false,
                 CharacterCareer = (Rows<CharacterTable>().FirstOrDefault(row => row.Id == character.Id)
                     ?? throw new ServerCodeException("Theatre4 character career is missing.", TeamError)).Career,
-                CharacterSkillPlus = robotId != 0 ? new Dictionary<int, int>() : FightModule.BuildCharacterSkillPlus(session, character),
+                CharacterSkillPlus = robotId != 0 ? new Dictionary<int, int>() : FightModule.BuildBattleSkillPlus(session, character),
                 MagicIds = projection.PlayerMagicIds.ToDictionary(pair => pair.Key, pair => pair.Value)
             };
         }

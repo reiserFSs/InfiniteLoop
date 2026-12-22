@@ -1,5 +1,8 @@
 name: Android server
 
+# The server on its own, always the newest build from main (release android-server-latest): installed apps update their
+# server from it (see Android/publish-server.py). Only server sources trigger it, and server_source.py skips the build
+# when the published one was made from the same sources, so other pushes never offer the apps a new server.
 on:
   push:
     branches: [main, master]
@@ -9,43 +12,97 @@ on:
       - 'AscNet.GameServer/**'
       - 'AscNet.SDKServer/**'
       - 'AscNet.Logging/**'
+      - 'AscNet.Table/**'
       - 'Resources/**'
+      - '!AscNet*/**/*.md'
       - 'Android/relay.py'
+      - 'Android/outbound_proxy.py'
       - 'Android/pack-server.ps1'
       - 'Android/publish-server.py'
-      - 'Android/tests/test_rolling_server.py'
+      - 'Android/server_parts.py'
+      - 'Android/server_source.py'
       - '.github/workflows/android-server.yml'
       - 'global.json'
       - 'NuGet.Config'
       - 'Directory.Build.*'
       - 'Directory.Packages.props'
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Build and publish even when the published build has the same server sources"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  # Whether these server sources are already the published build (then there is nothing to build or publish).
+  plan:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compare the server sources with the published build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(plan --repository "$GITHUB_REPOSITORY")
+          [[ "$FORCE" != true ]] || args+=(--force)
+          python3 Android/server_source.py "${args[@]}"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
-          filter: blob:none
+          fetch-depth: 1
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Packages.props', 'NuGet.Config') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            AscNet.Table/bin
+            AscNet.Table/obj
+          key: ${{ runner.os }}-${{ runner.arch }}-table-${{ hashFiles('AscNet.Table/**', 'Resources/table/**/*.tsv') }}
       - name: Test Android server packaging
-        run: python3 -m unittest discover -s Android/tests -p test_rolling_server.py
+        run: |
+          python3 -m unittest discover -s Android/tests -p test_rolling_server.py
+          python3 -m unittest discover -s Android/tests -p test_server_parts.py
+      - name: Record the server sources
+        run: |
+          python3 Android/server_source.py fingerprint > "$RUNNER_TEMP/source"
       - name: Package Android server
         run: |
           out="$PWD/dist/$GITHUB_SHA"
           mkdir -p "$out"
           payload="$out/server-$GITHUB_SHA.tar.gz"
-          pwsh -NoProfile -File Android/pack-server.ps1 -Archive "$payload" -Revision "$GITHUB_SHA"
+          pwsh -NoProfile -File Android/pack-server.ps1 -Archive "$payload" -Revision "$GITHUB_SHA" \
+            -PartsDirectory "$out" -Manifest "$out/server-$GITHUB_SHA.parts"
           digest=$(sha256sum "$payload" | cut -d' ' -f1)
-          jq -n --arg commit "$GITHUB_SHA" --arg sha256 "$digest" '{commit:$commit,sha256:$sha256}' > "$out/android-server.json"
+          jq -n --arg commit "$GITHUB_SHA" --arg sha256 "$digest" --arg source "$(cat "$RUNNER_TEMP/source")" \
+            '{commit:$commit,sha256:$sha256,source:$source}' > "$out/android-server.json"
       - uses: actions/upload-artifact@v4
         with:
           name: android-server-${{ github.sha }}
@@ -54,27 +111,13 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 2
-  check-head:
+
+  publish:
     needs: build
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    outputs:
-      current: ${{ steps.head.outputs.current }}
-    steps:
-      - name: Check default branch head
-        id: head
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)
-          if [[ $head == "$GITHUB_SHA" ]]; then echo 'current=true' >> "$GITHUB_OUTPUT"; fi
-
-  publish:
-    needs: check-head
-    if: needs.check-head.outputs.current == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     concurrency:
       group: android-server-publish
@@ -82,6 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -91,4 +135,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FORCE_PUBLISH: ${{ inputs.force && 'true' || 'false' }}
         run: python3 Android/publish-server.py "dist/$GITHUB_SHA"

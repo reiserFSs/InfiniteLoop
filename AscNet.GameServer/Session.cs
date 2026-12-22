@@ -1926,8 +1926,15 @@ namespace AscNet.GameServer
             return $"equipCount={equips.Count} minId={minId} maxId={maxId} recycled={recycledCount} templates={templates}";
         }
 
+        /// <summary>
+        /// Sees every typed response before it is sent. Set only on a session that is never connected (the database tool
+        /// runs the game's own request handlers on a player's saved data and reads their result code from here).
+        /// </summary>
+        internal Action<object>? ResponseObserver;
+
         public void SendResponse<T>(T response, int clientSeq = 0) where T : new()
         {
+            ResponseObserver?.Invoke(response!);
             string name = typeof(T).Name;
             byte[] envBuf;
             int envLen;

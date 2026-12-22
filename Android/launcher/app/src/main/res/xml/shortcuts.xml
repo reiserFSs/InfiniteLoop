@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon: PLAY, open the database tool, or go straight to exporting the logs. MainActivity reads the
+     extra through LauncherShortcuts; nothing else in these intents is trusted. PLAY goes through QuickPlayActivity, which
+     brings the launcher forward instead of clearing its task (and with it a start already under way). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/shortcut_play"
+        android:shortcutId="play"
+        android:shortcutLongLabel="@string/quick_play_long"
+        android:shortcutShortLabel="@string/quick_play_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="jp.cradle.link.QuickPlayActivity"
+            android:targetPackage="jp.cradle.link">
+            <extra android:name="jp.cradle.link.SHORTCUT" android:value="play" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/shortcut_data"
+        android:shortcutId="dbtool"
+        android:shortcutLongLabel="@string/dbtool_title"
+        android:shortcutShortLabel="@string/dbtool_title">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="jp.cradle.link.MainActivity"
+            android:targetPackage="jp.cradle.link">
+            <extra android:name="jp.cradle.link.SHORTCUT" android:value="dbtool" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/shortcut_logs"
+        android:shortcutId="logs"
+        android:shortcutLongLabel="@string/export_logs"
+        android:shortcutShortLabel="@string/export_logs">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="jp.cradle.link.MainActivity"
+            android:targetPackage="jp.cradle.link">
+            <extra android:name="jp.cradle.link.SHORTCUT" android:value="logs" />
+        </intent>
+    </shortcut>
+</shortcuts>

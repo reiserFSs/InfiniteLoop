@@ -95,4 +95,16 @@ public class ProgressStepsTest {
         assertEquals(-1, ProgressSteps.furthestInstallPhase(java.util.Arrays.asList("phase=Checking network status=running")));
         assertEquals(-1, ProgressSteps.furthestInstallPhase(new java.util.ArrayList<>()));
     }
+
+    @Test
+    public void eachStepIsDescribedInWordsNotOnlyByColour() {
+        // UiKit STATE_* values: 0 off, 1 up, 2 boot, 3 bad, 4 now.
+        assertEquals(R.string.progress_waiting, ProgressSteps.stateWord(0));
+        assertEquals(R.string.progress_done, ProgressSteps.stateWord(1));
+        assertEquals(R.string.progress_active, ProgressSteps.stateWord(2));
+        assertEquals(R.string.progress_failed, ProgressSteps.stateWord(3));
+        assertEquals(R.string.progress_active, ProgressSteps.stateWord(4));
+        assertEquals(R.string.progress_waiting, ProgressSteps.stateWord(99));
+        assertEquals("Installing Ubuntu: In progress", ProgressSteps.describe("Installing Ubuntu", "In progress"));
+    }
 }

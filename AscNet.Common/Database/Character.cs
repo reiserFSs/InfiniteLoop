@@ -1692,11 +1692,15 @@ namespace AscNet.Common.Database
 
         public void Save()
         {
+            if (DryRun.Active)
+                return;
             collection.ReplaceOne(Builders<Character>.Filter.Eq(x => x.Id, Id), this);
         }
 
         public void SaveChecked()
         {
+            if (DryRun.Active)
+                return;
             ReplaceOneResult result = collection.ReplaceOne(
                 Builders<Character>.Filter.Eq(x => x.Id, Id),
                 this);

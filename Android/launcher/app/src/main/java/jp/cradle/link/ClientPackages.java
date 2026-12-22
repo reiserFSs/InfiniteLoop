@@ -34,6 +34,11 @@ final class ClientPackages {
 
     private ClientPackages() { }
 
+    /** Whether {@code packageName} is a build of the game (any region or store); a change to it changes the installed games. */
+    static boolean isClient(String packageName) {
+        return region(packageName) != null;
+    }
+
     /** "EN", "JP", "TW", "KR" or "CN", or null when the id is not a PGR client. */
     static String region(String packageName) {
         if (packageName == null) return null;
@@ -45,12 +50,28 @@ final class ClientPackages {
 
     /** The installed build to use for a region: the canonical id when installed, else the first other build, else the canonical id. */
     static String choose(String region, Collection<String> installed, String canonical) {
+        String chosen = pick(region, installed, canonical);
+        LogDetail.changed("region", "choose:" + region, chosen + "|" + new java.util.TreeSet<>(installed), "region " + region + ": using " + chosen
+            + (installed.contains(chosen) ? "" : " (not installed)") + (chosen.equals(canonical) ? "" : " instead of " + canonical)
+            + "; installed clients " + new java.util.TreeSet<>(installed));
+        return chosen;
+    }
+
+    private static String pick(String region, Collection<String> installed, String canonical) {
         if (installed.contains(canonical)) return canonical;
         String best = null;
         for (String candidate : installed) {
             if (region.equals(region(candidate)) && (best == null || candidate.compareTo(best) < 0)) best = candidate;
         }
         return best != null ? best : canonical;
+    }
+
+    /** Whether any build of {@code region} is installed. */
+    static boolean installedFor(String region, Collection<String> installed) {
+        for (String candidate : installed) {
+            if (region != null && region.equals(region(candidate))) return true;
+        }
+        return false;
     }
 
     /** Index of the first region in {@code regions} that has an installed build, or -1. */
@@ -61,5 +82,28 @@ final class ClientPackages {
             }
         }
         return -1;
+    }
+
+    /**
+     * The region to use once the installed games are known: the selected one while any build of it is installed (or
+     * when no game is installed at all), else the first region that has a game. A game of another region installed
+     * after the choice would otherwise never satisfy "game installed".
+     */
+    static int reconcileRegion(String[] regions, Collection<String> installed, int selected) {
+        if (selected >= 0 && selected < regions.length) {
+            for (String candidate : installed) {
+                if (regions[selected].equals(region(candidate))) return selected;
+            }
+        }
+        int detected = detect(regions, installed);
+        return detected >= 0 ? detected : selected;
+    }
+
+    static int startupRegion(String[] regions, Collection<String> installed, int saved) {
+        int region = saved >= 0 && saved < regions.length ? saved : detect(regions, installed);
+        LogDetail.event("region", "startup region: " + (region >= 0 ? regions[region] : "none") + " ("
+            + (saved >= 0 && saved < regions.length ? "saved choice" : "detected from installed clients" + (saved >= 0 ? ", saved index " + saved + " is out of range" : ""))
+            + "; installed clients " + new java.util.TreeSet<>(installed) + ")");
+        return region;
     }
 }

@@ -39,6 +39,26 @@ namespace AscNet.Common.Database
         public static int SkillUpgradeTerminalLevel(int skillId) =>
             skillUpgradeTerminalLevels.Value.GetValueOrDefault(skillId, int.MaxValue);
 
+        /// <summary>Highest effective level any skill may reach (base + every bonus): the client's battle limit.</summary>
+        public const int SkillLevelLimit = 35;
+
+        /// <summary>
+        /// Highest effective level (base + bonuses) the skill may reach: <see cref="SkillLevelLimit"/>, or the end of the
+        /// skill's CharacterSkillLevelEffect rows when they stop earlier (the battle hangs loading above the last row).
+        /// 0 when the client has no effect rows for the skill.
+        /// </summary>
+        public static int SkillLevelCeiling(int skillId)
+        {
+            int effectMax = SkillEffectMaxLevel(skillId);
+            return effectMax <= 0 ? 0 : Math.Min(SkillLevelLimit, effectMax);
+        }
+
+        /// <summary>What adds to one skill's base level in battle, by source.</summary>
+        public readonly record struct SkillBonus(int Resonance, int Overrun, int BorderPact)
+        {
+            public int Total => Resonance + Overrun + BorderPact;
+        }
+
         /// <summary>
         /// Levels the client adds on top of a base skill level (XFightCharacterManager.GetCharSkillLevelMap):
         /// one per awareness CharacterSkill resonance bound to this character whose skill group contains
@@ -47,17 +67,22 @@ namespace AscNet.Common.Database
         /// the character count, as in NpcData.Equips.
         /// </summary>
         public static int SkillBonusLevels(IEnumerable<EquipData> equips, CharacterData character, int skillId,
+            IReadOnlyDictionary<int, int>? skillPlus = null) => SkillBonusParts(equips, character, skillId, skillPlus).Total;
+
+        /// <summary><see cref="SkillBonusLevels"/>, split by source.</summary>
+        public static SkillBonus SkillBonusParts(IEnumerable<EquipData> equips, CharacterData character, int skillId,
             IReadOnlyDictionary<int, int>? skillPlus = null)
         {
             Dictionary<int, IReadOnlyList<uint>> groups = SkillGroupsById.Value;
-            int bonus = skillPlus?.GetValueOrDefault(skillId) ?? 0;
+            int resonanceBonus = 0, overrunBonus = 0;
+            int borderPact = skillPlus?.GetValueOrDefault(skillId) ?? 0;
             foreach (EquipData equip in equips.Where(equip => equip.CharacterId == character.Id))
             {
                 foreach (ResonanceInfo resonance in equip.ResonanceInfo ?? [])
                 {
                     if (resonance.Type == EquipResonanceType.CharacterSkill && resonance.CharacterId == character.Id
                         && groups.Values.Any(skills => skills.Contains((uint)resonance.TemplateId) && skills.Contains((uint)skillId)))
-                        bonus++;
+                        resonanceBonus++;
                 }
 
                 int overrunLevel = equip.WeaponOverrunData?.Level ?? 0;
@@ -71,29 +96,64 @@ namespace AscNet.Common.Database
                     if (row is { UpSkillGroupId: > 0, UpSkillGroupLevel: > 0 }
                         && groups.TryGetValue(row.UpSkillGroupId, out IReadOnlyList<uint>? skills)
                         && skills.Contains((uint)skillId))
-                        bonus += row.UpSkillGroupLevel;
+                        overrunBonus += row.UpSkillGroupLevel;
                 }
             }
-            return bonus;
+            return new SkillBonus(resonanceBonus, overrunBonus, borderPact);
         }
 
         private static readonly Lazy<Dictionary<int, IReadOnlyList<uint>>> SkillGroupsById = new(() =>
             BuildCharacterSkillIdsByGroupId(TableReaderV2.Parse<AscNet.Table.V2.share.character.skill.CharacterSkillGroupTable>()));
 
         /// <summary>
-        /// Highest base level for the skill such that base + resonance + overrun + Border Pact never exceeds
-        /// the client's CharacterSkillLevelEffect maximum (the battle hangs above it), also bounded by
-        /// <see cref="SkillUpgradeTerminalLevel"/>. May be below 1 when bonuses alone already reach the maximum:
-        /// callers adding a bonus must reject when the skill's current base level exceeds the result.
+        /// Highest base level allowed by the normal character and account commands. The upgrade table is the authority
+        /// for those commands; effect rows may contain higher client data for tools and battle reconstruction.
         /// </summary>
         public static int EffectiveSkillCap(IEnumerable<EquipData> equips, CharacterData character, int skillId,
             IReadOnlyDictionary<int, int>? skillPlus = null)
         {
-            int effectMax = SkillEffectMaxLevel(skillId);
-            if (effectMax <= 0)
-                return SkillUpgradeTerminalLevel(skillId);
-            return Math.Min(SkillUpgradeTerminalLevel(skillId),
-                effectMax - SkillBonusLevels(equips, character, skillId, skillPlus));
+            int terminal = SkillUpgradeTerminalLevel(skillId);
+            int ceiling = SkillLevelCeiling(skillId);
+            return ceiling <= 0 ? terminal : Math.Min(terminal, ceiling - SkillBonusLevels(equips, character, skillId, skillPlus));
+        }
+
+        /// Highest base level accepted by DbTool editing, bounded by the client's effect table rather than the normal
+        /// upgrade terminal. Normal gameplay and GM commands must use <see cref="EffectiveSkillCap"/>.
+        public static int EditingSkillCap(IEnumerable<EquipData> equips, CharacterData character, int skillId,
+            IReadOnlyDictionary<int, int>? skillPlus = null)
+        {
+            int ceiling = SkillLevelCeiling(skillId);
+            return (ceiling <= 0 ? SkillUpgradeTerminalLevel(skillId) : ceiling)
+                - SkillBonusLevels(equips, character, skillId, skillPlus);
+        }
+
+        /// <summary>
+        /// Border Pact levels as sent to battle (NpcData.CharacterSkillPlus), lowered where a skill's base level plus its
+        /// gear bonuses plus Border Pact would pass <see cref="SkillLevelCeiling"/>: a garrison made after the skill was
+        /// raised must not take the battle past the client's last effect row.
+        /// </summary>
+        public static Dictionary<int, int> ClampSkillPlus(IEnumerable<EquipData> equips, CharacterData character,
+            Dictionary<int, int> skillPlus)
+        {
+            if (skillPlus.Count == 0)
+                return skillPlus;
+            List<EquipData> carried = equips.Where(equip => equip.CharacterId == character.Id).ToList();
+            Dictionary<int, int> clamped = new(skillPlus.Count);
+            foreach ((int skillId, int plus) in skillPlus)
+            {
+                int ceiling = SkillLevelCeiling(skillId);
+                CharacterSkill? skill = character.SkillList?.Find(row => row.Id == (uint)skillId);
+                if (ceiling <= 0 || skill is null)
+                {
+                    clamped[skillId] = plus;
+                    continue;
+                }
+                int room = ceiling - skill.Level - SkillBonusLevels(carried, character, skillId);
+                int kept = Math.Clamp(plus, 0, Math.Max(0, room));
+                if (kept > 0 || plus <= 0)
+                    clamped[skillId] = plus <= 0 ? plus : kept;
+            }
+            return clamped;
         }
     }
 }

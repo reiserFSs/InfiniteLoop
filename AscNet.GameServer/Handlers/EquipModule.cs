@@ -1317,40 +1317,64 @@ namespace AscNet.GameServer.Handlers
         public static void EquipPutOnRequestHandler(Session session, Packet.Request packet)
         {
             EquipPutOnRequest request = packet.Deserialize<EquipPutOnRequest>();
-
-            EquipData? toEquip = session.character.Equips.Find(x => x.Id == request.EquipId);
-            if (toEquip is null)
+            int code = PutOnCore(session, request.EquipId, request.CharacterId, request.Site, out EquipData? toEquip,
+                out List<EquipData> previousEquips, out bool changed);
+            if (code != 0)
             {
-                // EquipManagerGetCharEquipBySiteNotFound
-                session.SendResponse(new EquipPutOnResponse() { Code = 20021012 }, packet.Id);
+                session.SendResponse(new EquipPutOnResponse() { Code = code }, packet.Id);
                 return;
             }
+            if (changed)
+                session.character.Save();
+
+            // The client rebuilds each affected slot solely from this push, before the response callback.
+            NotifyEquipDataList notifyEquipData = new();
+            notifyEquipData.EquipDataList.AddRange(previousEquips);
+            notifyEquipData.EquipDataList.Add(toEquip!);
+            session.SendPush(notifyEquipData);
+
+            session.SendResponse(new EquipPutOnResponse(), packet.Id);
+        }
+
+        /// <summary>
+        /// The rules and the in-memory assignment of EquipPutOnRequest, without saving or sending anything: the handler and
+        /// the database tool's recommended-gear step share them. Returns the response code (0 = worn); on 0,
+        /// <paramref name="previousEquips"/> are the pieces the character wore in that slot (a weapon goes to the previous
+        /// owner of the new one, or to the bag; a memory goes to the bag).
+        /// </summary>
+        internal static int TryPutOn(Session session, long equipId, long characterId, long site, out EquipData? toEquip,
+            out List<EquipData> previousEquips, out bool changed)
+            => PutOnCore(session, equipId, characterId, site, out toEquip, out previousEquips, out changed);
+
+        // Private so the handler's call to it counts as the handler's own rule check (see the structural invariants).
+        private static int PutOnCore(Session session, long equipId, long characterId, long site, out EquipData? toEquip,
+            out List<EquipData> previousEquips, out bool changed)
+        {
+            previousEquips = [];
+            changed = false;
+            toEquip = session.character.Equips.Find(x => x.Id == equipId);
+            if (toEquip is null)
+                return 20021012; // EquipManagerGetCharEquipBySiteNotFound
 
             List<EquipTable> equipTables = TableReaderV2.Parse<EquipTable>();
-            EquipTable? toEquipTable = equipTables.FirstOrDefault(x => x.Id == toEquip.TemplateId);
+            uint templateId = toEquip.TemplateId;
+            EquipTable? toEquipTable = equipTables.FirstOrDefault(x => x.Id == templateId);
             if (toEquipTable is null)
-            {
-                // EquipBreakthroughTemplateNotFound
-                session.SendResponse(new EquipPutOnResponse() { Code = 20021002 }, packet.Id);
-                return;
-            }
+                return 20021002; // EquipBreakthroughTemplateNotFound
             CharacterData? targetCharacter = session.character.Characters
-                .Find(character => character.Id == request.CharacterId);
+                .Find(character => character.Id == characterId);
             CharacterTable? targetCharacterTable = targetCharacter is null
                 ? null
-                : TableReaderV2.Parse<CharacterTable>().FirstOrDefault(character => character.Id == request.CharacterId);
+                : TableReaderV2.Parse<CharacterTable>().FirstOrDefault(character => character.Id == characterId);
             if (targetCharacterTable is null
                 || (toEquipTable.Site == 0 && toEquipTable.Type != targetCharacterTable.EquipType)
-                || (toEquipTable.CharacterId != 0 && toEquipTable.CharacterId != request.CharacterId)
-                || toEquipTable.Site != request.Site)
-            {
-                // EquipManagerGetCharEquipBySiteNotFound
-                session.SendResponse(new EquipPutOnResponse() { Code = 20021012 }, packet.Id);
-                return;
-            }
+                || (toEquipTable.CharacterId != 0 && toEquipTable.CharacterId != characterId)
+                || toEquipTable.Site != site)
+                return 20021012; // EquipManagerGetCharEquipBySiteNotFound
 
-            List<EquipData> previousEquips = session.character.Equips
-                .Where(equip => equip.Id != toEquip.Id && equip.CharacterId == request.CharacterId)
+            uint toEquipId = toEquip.Id;
+            previousEquips = session.character.Equips
+                .Where(equip => equip.Id != toEquipId && equip.CharacterId == characterId)
                 .Where(equip =>
                 {
                     EquipTable? equippedTable = equipTables.FirstOrDefault(table => table.Id == equip.TemplateId);
@@ -1364,58 +1388,40 @@ namespace AscNet.GameServer.Handlers
             // any assignment is saved, even when the previous owner still holds a spare weapon.
             if (toEquipTable.Site == 0
                 && toEquip.CharacterId > 0
-                && toEquip.CharacterId != request.CharacterId)
+                && toEquip.CharacterId != characterId)
             {
                 if (!previousEquips.Any(equip =>
                     equipTables.FirstOrDefault(table => table.Id == equip.TemplateId)?.Site == 0))
-                {
-                    // EquipManagerGetCharEquipBySiteNotFound
-                    session.SendResponse(new EquipPutOnResponse() { Code = 20021012 }, packet.Id);
-                    return;
-                }
+                    return 20021012; // EquipManagerGetCharEquipBySiteNotFound
 
+                int ownerId = toEquip.CharacterId;
                 CharacterTable? previousCharacterTable = TableReaderV2.Parse<CharacterTable>()
-                    .FirstOrDefault(character => character.Id == toEquip.CharacterId);
+                    .FirstOrDefault(character => character.Id == ownerId);
                 bool canSwapToPreviousOwner = previousCharacterTable is not null
                     && previousEquips.All(equip =>
                     {
                         EquipTable? previousEquipTable = equipTables.FirstOrDefault(table => table.Id == equip.TemplateId);
                         return previousEquipTable is not null
                             && (previousEquipTable.Site != 0 || previousEquipTable.Type == previousCharacterTable.EquipType)
-                            && (previousEquipTable.CharacterId == 0 || previousEquipTable.CharacterId == toEquip.CharacterId);
+                            && (previousEquipTable.CharacterId == 0 || previousEquipTable.CharacterId == ownerId);
                     });
                 if (!canSwapToPreviousOwner)
-                {
-                    // EquipCanNotPutOnByThisCharacter
-                    session.SendResponse(new EquipPutOnResponse() { Code = 20021027 }, packet.Id);
-                    return;
-                }
+                    return 20021027; // EquipCanNotPutOnByThisCharacter
             }
 
-            bool changed = toEquip.CharacterId != request.CharacterId || previousEquips.Count > 0;
+            changed = toEquip.CharacterId != characterId || previousEquips.Count > 0;
             int previousCharacterId = toEquip.CharacterId;
-
 
             foreach (EquipData previousEquip in previousEquips)
             {
                 previousEquip.CharacterId = toEquipTable.Site == 0 ? previousCharacterId : 0;
             }
 
-            toEquip.CharacterId = request.CharacterId;
+            toEquip.CharacterId = (int)characterId;
             // XEquip:PutOn clears the recycle mark on the client.
             changed |= toEquip.IsRecycle;
             toEquip.IsRecycle = false;
-            if (changed)
-                session.character.Save();
-
-
-            // The client rebuilds each affected slot solely from this push, before the response callback.
-            NotifyEquipDataList notifyEquipData = new();
-            notifyEquipData.EquipDataList.AddRange(previousEquips);
-            notifyEquipData.EquipDataList.Add(toEquip);
-            session.SendPush(notifyEquipData);
-
-            session.SendResponse(new EquipPutOnResponse(), packet.Id);
+            return 0;
         }
 
         [RequestPacketHandler("EquipTakeOffRequest")]
@@ -2204,7 +2210,7 @@ namespace AscNet.GameServer.Handlers
             return true;
         }
 
-        private static bool CanAwakeEquipSlot(EquipData equip, int slot)
+        internal static bool CanAwakeEquipSlot(EquipData equip, int slot)
         {
             if (slot is not (1 or 2)
                 || equip.ResonanceInfo?.Any(info => info.Slot == slot) != true)
@@ -2218,7 +2224,7 @@ namespace AscNet.GameServer.Handlers
                 && Character.ResolveEquipBreakThrough(equip.TemplateId, equip.Breakthrough + 1) is null;
         }
 
-        private static bool HasAwakeSlot(EquipData equip, int slot)
+        internal static bool HasAwakeSlot(EquipData equip, int slot)
         {
             return equip.AwakeSlotList?.Any(value =>
                 Convert.ToInt32(value, CultureInfo.InvariantCulture) == slot) == true;

@@ -88,6 +88,8 @@ namespace AscNet.Common.Database.Models
 
         public void Save()
         {
+            if (AscNet.Common.Database.DryRun.Active)
+                return;
             NormalizeContainers();
             collection.ReplaceOne(
                 Builders<CommanderData>.Filter.Eq(x => x.PlayerId, PlayerId),

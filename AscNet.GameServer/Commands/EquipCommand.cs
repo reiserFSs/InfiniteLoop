@@ -71,19 +71,7 @@ namespace AscNet.GameServer.Commands
                 case "add":
                     if (Target.Equals("all", StringComparison.OrdinalIgnoreCase))
                     {
-                        HashSet<uint> ownedTemplateIds = session.character.Equips
-                            .Select(equip => equip.TemplateId)
-                            .ToHashSet();
-                        foreach (EquipTable equip in TableReaderV2.Parse<EquipTable>()
-                                     .Where(equip => !ownedTemplateIds.Contains((uint)equip.Id)))
-                        {
-                            EquipData? newEquip = session.character.AddEquip((uint)equip.Id);
-                            if (newEquip is not null)
-                            {
-                                ownedTemplateIds.Add(newEquip.TemplateId);
-                                notifyEquipData.EquipDataList.Add(newEquip);
-                            }
-                        }
+                        notifyEquipData.EquipDataList.AddRange(Game.PlayerBuild.AddMissingEquips(session));
                     }
                     else
                     {

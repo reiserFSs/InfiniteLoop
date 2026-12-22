@@ -22,4 +22,26 @@
     <Folder Include="Properties\" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="DbTool\index.html" LogicalName="AscNet.SDKServer.DbTool.index.html" />
+    <EmbeddedResource Include="DbTool\app.css" LogicalName="AscNet.SDKServer.DbTool.app.css" />
+    <EmbeddedResource Include="DbTool\i18n.js" LogicalName="AscNet.SDKServer.DbTool.i18n.js" />
+    <EmbeddedResource Include="DbTool\app.js" LogicalName="AscNet.SDKServer.DbTool.app.js" />
+    <EmbeddedResource Include="DbTool\player.js" LogicalName="AscNet.SDKServer.DbTool.player.js" />
+    <EmbeddedResource Include="DbTool\character.js" LogicalName="AscNet.SDKServer.DbTool.character.js" />
+    <EmbeddedResource Include="DbTool\recommend.js" LogicalName="AscNet.SDKServer.DbTool.recommend.js" />
+    <EmbeddedResource Include="DbTool\bulk.js" LogicalName="AscNet.SDKServer.DbTool.bulk.js" />
+    <EmbeddedResource Include="DbTool\gear.js" LogicalName="AscNet.SDKServer.DbTool.gear.js" />
+    <EmbeddedResource Include="DbTool\notes.js" LogicalName="AscNet.SDKServer.DbTool.notes.js" />
+    <EmbeddedResource Include="DbTool\extras.js" LogicalName="AscNet.SDKServer.DbTool.extras.js" />
+    <EmbeddedResource Include="DbTool\more.js" LogicalName="AscNet.SDKServer.DbTool.more.js" />
+    <EmbeddedResource Include="DbTool\rest.js" LogicalName="AscNet.SDKServer.DbTool.rest.js" />
+    <EmbeddedResource Include="DbTool\handy.js" LogicalName="AscNet.SDKServer.DbTool.handy.js" />
+    <EmbeddedResource Include="DbTool\content.js" LogicalName="AscNet.SDKServer.DbTool.content.js" />
+    <EmbeddedResource Include="DbTool\modes.js" LogicalName="AscNet.SDKServer.DbTool.modes.js" />
+    <EmbeddedResource Include="DbTool\events.js" LogicalName="AscNet.SDKServer.DbTool.events.js" />
+    <EmbeddedResource Include="DbTool\tree.js" LogicalName="AscNet.SDKServer.DbTool.tree.js" />
+    <EmbeddedResource Include="DbTool\admin.js" LogicalName="AscNet.SDKServer.DbTool.admin.js" />
+  </ItemGroup>
+
 </Project>

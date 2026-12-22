@@ -40,7 +40,7 @@ namespace AscNet.GameServer.Commands
             50005, // Event Construct R&D Ticket
             50006, // Event Weapon R&D Ticket
             50009, // CUB R&D Ticket
-            62738  // Simulation Score
+            62738
         ];
 
         public AccountCommand(Session session, string[] args, bool validate = true) : base(session, args, validate) { }

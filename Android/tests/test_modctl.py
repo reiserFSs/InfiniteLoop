@@ -1,14 +1,17 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "runtime"))
 
@@ -33,7 +36,209 @@ from modctl import (
 )
 
 
+@contextlib.contextmanager
+def stamped(root: Path, bundle: str, index: bytes = b"index v1"):
+    """A game folder whose index matches the staged original's stamp, as after a successful stage."""
+    (root / "index").write_bytes(index)
+    source = root / "source"
+    source.mkdir(exist_ok=True)
+    (source / f"{bundle}.index-sha1").write_text(hashlib.sha1(index).hexdigest() + "\n")
+    with patch.object(modctl, "SOURCE_STAGING", str(source)):
+        yield source
+
+
 class ModControlTests(unittest.TestCase):
+    def test_mod_list_names_every_choosable_mod_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundled, own = root / "bundled", root / "own"
+
+            def mod(base, name, metadata):
+                (base / name).mkdir(parents=True)
+                (base / name / "mod.json").write_text(metadata if isinstance(metadata, str) else json.dumps(metadata), encoding="utf-8")
+
+            mod(bundled, "core", {"name": "Core", "core": True})
+            mod(bundled, "gm-menu", {"name": "GM Menu", "description": "The game's own GM menu."})
+            mod(own, "gm-menu", {"name": "Player copy"})
+            mod(own, "my-mod", {"name": "My\tMOD\n", "description": "Line one\nline two"})
+            mod(own, "_disabled", {"name": "Hidden"})
+            mod(own, "bad name", {"name": "Bad"})
+            mod(own, "broken", "{not json")
+            (own / "no-metadata").mkdir()
+            listing = modctl.mod_list(bundled, own).splitlines()
+            self.assertEqual("cradle-mod-list 1", listing[0])
+            self.assertEqual([
+                "mod\tgm-menu\tbundled\tGM Menu\tThe game's own GM menu.",
+                "mod\tmy-mod\town\tMy MOD\tLine one line two",
+                "skip\tbad name\tname",
+                "skip\tbroken\tmod.json",
+            ], [line for line in listing[1:] if not line.startswith("fp")])
+            # Content fingerprints follow the MODs (the bundled gm-menu wins over the player's copy, as in the build).
+            fingerprints = dict(line.split("\t")[-2:] for line in listing if line.startswith("fp"))
+            self.assertEqual({"gm-menu", "my-mod", "fp-core"}, set(fingerprints))
+            self.assertEqual(modctl.folder_fingerprint(bundled / "gm-menu"), fingerprints["gm-menu"])
+            self.assertEqual(modctl.folder_fingerprint(bundled / "core"), fingerprints["fp-core"])
+            # Nothing installed yet: an empty list, not a failure.
+            self.assertEqual("cradle-mod-list 1\n", modctl.mod_list(None, root / "missing"))
+
+    def test_a_mod_fingerprint_follows_every_file_it_holds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mod = root / "Mods/my-mod"
+            (mod / "Lua").mkdir(parents=True)
+            (mod / "mod.json").write_text('{"name": "Mine"}')
+            (mod / "Lua/main.lua").write_text("return 1\n")
+            first = modctl.folder_fingerprint(mod)
+            self.assertRegex(first, r"^[0-9a-f]{24}$")
+            self.assertEqual(first, modctl.folder_fingerprint(mod))
+            # The same content elsewhere has the same fingerprint: nothing about where it lies or when it was written.
+            shutil.copytree(mod, root / "copy")
+            self.assertEqual(first, modctl.folder_fingerprint(root / "copy"))
+            (mod / "Lua/main.lua").write_text("return 2\n")
+            changed = modctl.folder_fingerprint(mod)
+            self.assertNotEqual(first, changed)
+            (mod / "Lua/extra.lua").write_text("")
+            self.assertNotEqual(changed, modctl.folder_fingerprint(mod))
+            (mod / "Lua/extra.lua").unlink()
+            (mod / "Lua/main.lua").rename(mod / "Lua/renamed.lua")
+            self.assertNotEqual(changed, modctl.folder_fingerprint(mod))
+
+    def test_the_builder_fingerprint_covers_the_scripts_that_shape_a_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            builder = Path(directory)
+            self.assertIsNone(modctl.builder_fingerprint(builder))
+            for name in modctl.BUILDER_FILES:
+                (builder / name).write_text(f"# {name}\n")
+            (builder / "pgr_prerelease.py").write_text("# not part of a MOD build\n")
+            first = modctl.builder_fingerprint(builder)
+            self.assertRegex(first, r"^[0-9a-f]{24}$")
+            (builder / "pgr_prerelease.py").write_text("# changed\n")
+            self.assertEqual(first, modctl.builder_fingerprint(builder))
+            (builder / "pgr_bundles.py").write_text("# changed\n")
+            self.assertNotEqual(first, modctl.builder_fingerprint(builder))
+            listing = modctl.mod_list(None, None, builder).splitlines()
+            self.assertEqual(["cradle-mod-list 1", "fp-builder\t" + modctl.builder_fingerprint(builder)], listing)
+
+    def test_every_layer_accepts_the_same_mod_ids(self):
+        # A MOD id goes from this list through the launcher (ModCatalog), setup.sh and the builder: one pattern for all.
+        android = Path(__file__).parents[1]
+        java = (android / "launcher/app/src/main/java/jp/cradle/link/ModCatalog.java").read_text(encoding="utf-8")
+        java_pattern = re.search(r'ID = Pattern\.compile\("([^"]+)"\)', java).group(1).replace("\\\\", "\\")
+        self.assertEqual(modctl.MOD_ID.pattern, java_pattern)
+        sys.path.insert(0, str(android.parent))
+        from Scripts.pgr_gm_bundle import MOD_ID as builder_id
+        self.assertEqual(modctl.MOD_ID.pattern, builder_id.pattern)
+        setup = (android / "setup.sh").read_text(encoding="utf-8")
+        self.assertIn("[[ $selected =~ ^" + modctl.MOD_ID.pattern + "(," + modctl.MOD_ID.pattern + ")*$ ]]", setup)
+
+    def test_mod_list_runs_without_shizuku(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, str(Path(modctl.__file__)), "--rish", "/nonexistent", "mod-list",
+                                     "--bundled", str(Path(__file__).parents[2] / "Mods"), "--own", directory],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, result.returncode, result.stderr)
+            ids = [line.split("\t")[1] for line in result.stdout.splitlines() if line.startswith("mod\t")]
+            self.assertEqual(["arena-forge", "ascnet-menu", "babylonia-social", "classic-lobby", "gm-menu", "hidden-coatings"], ids)
+
+    def test_rish_returns_when_descendant_keeps_output_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rish = Path(directory) / "rish"
+            rish.write_text('#!/bin/sh\n(sleep 8) &\nif [ "$2" = id ]; then echo "uid=2000(shell)"; else echo done; fi\n')
+            rish.chmod(0o755)
+            client = RishClient(str(rish))
+            start = time.monotonic()
+            client.connect(attempts=1)
+            self.assertEqual("done", client.run("test", timeout=4))
+            self.assertLess(time.monotonic() - start, 5)
+
+    def test_rish_timeout_preserves_partial_file_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rish = Path(directory) / "rish"
+            rish.write_text('#!/bin/sh\nprintf before; printf problem >&2; exec sleep 3\n')
+            rish.chmod(0o755)
+            with self.assertRaises(RuntimeError) as failure:
+                RishClient(str(rish)).run("test", timeout=0.2)
+            self.assertIn("before", str(failure.exception))
+            self.assertIn("problem", str(failure.exception))
+
+    def test_classic_selection_keeps_regular_mods_available(self):
+        setup = (Path(__file__).parents[1] / "setup.sh").read_text()
+        apply = setup[setup.index("apply_mods() {"):setup.index("\nprune_releases() {")]
+        shell = r'''
+phase() { :; }
+mkdir() { :; }
+python3() {
+    if [[ $1 == -c ]]; then command python3 "$@"; return; fi
+    printf '%s\n' "$*" >> "$TRACE"
+    case " $* " in
+        *" discover "*) printf '%s\n' e6b53fac297abd1a.uab ;;
+        *" classic-lobby "*)
+            case "$CLASSIC_RESULT" in
+                success) printf '%s\n' '{"available":true}' ;;
+                mismatch) printf '%s\n' '{"available":false}' ;;
+                failure) return 1 ;;
+            esac ;;
+    esac
+}
+proot-distro() { printf 'proot %s\n' "$*" >> "$TRACE"; }
+active=/test/runtime
+termux_dir=/test/runtime
+guest_app=/test/app
+release_bind=()
+system_bind=()
+''' + apply + '\napply_mods "$TEST_PACKAGE" 1 1 off\n'
+        jp = modctl.CLASSIC_PACKAGE
+        for package, outcome, selected in (
+            (jp, "success", True), (jp, "failure", False),
+            (jp, "mismatch", False), ("com.kurogame.gplay.punishing.grayraven.en", "success", False),
+        ):
+            with self.subTest(package=package, outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                trace = Path(directory) / "trace"
+                env = dict(os.environ, TRACE=str(trace), TEST_PACKAGE=package, CLASSIC_RESULT=outcome)
+                result = subprocess.run(["bash", "-c", shell], env=env, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                calls = trace.read_text()
+                self.assertIn(" stage --package ", calls)
+                self.assertIn(" install --package ", calls)
+                self.assertIn(f"ASCNET_CLASSIC={int(selected)}", calls)
+                self.assertEqual(selected, "--classic-verified" in calls)
+                self.assertEqual(package == jp, " classic-lobby --package " in calls)
+
+    def test_classic_lobby_rejects_matrix_mismatch_before_asset_access(self):
+        partner = Mock()
+        partner.run.return_value = "0000000000000000000000000000000000000000"
+        self.assertFalse(modctl.prepare_classic_lobby(partner, modctl.CLASSIC_PACKAGE))
+        self.assertEqual(1, partner.run.call_count)
+
+    def test_classic_lobby_rechecks_matrix_after_cached_asset_verification(self):
+        class Partner:
+            def __init__(self):
+                self.calls = 0
+
+            def run(self, script, **kwargs):
+                self.calls += 1
+                return (modctl.CLASSIC_MATRIX, "ready", "changed")[self.calls - 1]
+
+        self.assertFalse(modctl.prepare_classic_lobby(Partner(), modctl.CLASSIC_PACKAGE))
+
+    def test_classic_lobby_rejects_other_packages_without_access(self):
+        self.assertFalse(modctl.prepare_classic_lobby(None, "com.example.game"))
+
+    def test_classic_install_rechecks_matrix_and_keeps_normal_backup(self):
+        script = modctl.install_bundle_script(modctl.CLASSIC_PACKAGE, "e6b53fac297abd1a.uab", classic_verified=True)
+        self.assertEqual(2, script.count(modctl.CLASSIC_MATRIX))
+        self.assertIn("--prepare-backup", script)
+
+    def test_client_audit_requires_live_shizuku_before_staging_the_detector(self):
+        argv = ["modctl", "--verified", "cdn-audit", "com.herogame.gplay.punishing.grayraven.jp", "jp", "4.9.1"]
+        with patch.object(sys, "argv", argv), \
+                patch.object(modctl, "connected_client", side_effect=ShizukuUnavailable("unavailable")) as connect, \
+                patch.object(modctl.shutil, "copyfile") as copyfile, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(1, modctl.main())
+        connect.assert_called_once_with(os.path.expanduser("~/.local/share/infinite-loop/rish/rish"))
+        copyfile.assert_not_called()
+        self.assertIn("CRADLE_AUDIT_SHIZUKU_UNAVAILABLE", output.getvalue())
+
     def test_logcat_follows_the_game_process_or_filters_by_package(self):
         script = logcat_script("com.kurogame.punishing.grayraven.en")
         self.assertIn('package=com.kurogame.punishing.grayraven.en', script)
@@ -382,7 +587,7 @@ class ModControlTests(unittest.TestCase):
             self.assertEqual(1, modctl.main())
         lines = combined.getvalue().splitlines()
         self.assertEqual("Close PGR before changing MODs.", lines[0])
-        self.assertEqual("rish command failed with exit 20", json.loads(lines[1])["error"])
+        self.assertEqual("Close PGR before changing MODs. (rish command failed with exit 20)", json.loads(lines[1])["error"])
 
     def test_verified_rish_completion_on_stderr(self):
         marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
@@ -452,6 +657,270 @@ class ModControlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             detected_bundle("../bad.uab\n")
 
+    @unittest.skipUnless(os.name == "posix" and Path("/bin/sleep").is_file() and Path("/proc/self/exe").exists(), "Requires Linux process inspection")
+    def test_detector_replaces_a_running_binary_without_truncating_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix"
+            matrix.mkdir()
+            (matrix / "index").write_bytes(b"index")
+            shared = root / "detector-source"
+            shared.write_text("#!/bin/sh\nprintf 'e6b53fac297abd1a.uab\\n'\n")
+            executable = root / "sleep"
+            executable.write_bytes(Path("/bin/sleep").read_bytes())
+            executable.chmod(0o755)
+            process = subprocess.Popen(["sleep", "30"], executable=str(executable))
+            try:
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    try:
+                        if os.path.samefile(f"/proc/{process.pid}/exe", executable):
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(0.01)
+                else:
+                    self.fail("Detector process did not start")
+                package = "com.herogame.gplay.punishing.grayraven.jp"
+                with patch.object(modctl, "DETECTOR_SHARED", str(shared)), \
+                        patch.object(modctl, "DETECTOR_EXECUTABLE", str(executable)):
+                    script = detector_script(package, hashlib.sha256(shared.read_bytes()).hexdigest())
+                script = script.replace(f"/sdcard/Android/data/{package}/files/document/matrix", str(matrix))
+                result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+                self.assertEqual(0, result.returncode)
+                self.assertEqual("e6b53fac297abd1a.uab", detected_bundle(result.stdout))
+                self.assertIsNone(process.poll())
+            finally:
+                process.terminate()
+                process.wait()
+
+    def test_detector_failure_reports_stderr_and_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix"
+            matrix.mkdir()
+            (matrix / "index").write_bytes(b"index")
+            shared = root / "detector-source"
+            shared.write_text("#!/bin/sh\nprintf 'index scan denied\\n' >&2\nexit 42\n")
+            executable = root / "detector"
+            package = "com.herogame.gplay.punishing.grayraven.jp"
+            with patch.object(modctl, "DETECTOR_SHARED", str(shared)), \
+                    patch.object(modctl, "DETECTOR_EXECUTABLE", str(executable)):
+                script = detector_script(package, hashlib.sha256(shared.read_bytes()).hexdigest())
+            script = script.replace(f"/sdcard/Android/data/{package}/files/document/matrix", str(matrix))
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode)
+            with self.assertRaisesRegex(RuntimeError, r"exit 42[\s\S]*index scan denied"):
+                detected_bundle(result.stdout)
+            self.assertEqual([], list(root.glob("detector.*")))
+
+    def test_detector_failure_survives_verified_rish_transport(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix"
+            matrix.mkdir()
+            (matrix / "index").write_bytes(b"index")
+            shared = root / "detector-source"
+            shared.write_text("#!/bin/sh\nprintf 'bad index\\n' >&2\nexit 42\n")
+            executable = root / "detector"
+            rish = root / "rish"
+            rish.write_text("#!/bin/sh\nexec sh -c \"$2\"\n")
+            rish.chmod(0o755)
+            package = "com.herogame.gplay.punishing.grayraven.jp"
+            with patch.object(modctl, "DETECTOR_SHARED", str(shared)), \
+                    patch.object(modctl, "DETECTOR_EXECUTABLE", str(executable)):
+                script = detector_script(package, hashlib.sha256(shared.read_bytes()).hexdigest())
+            script = script.replace(f"/sdcard/Android/data/{package}/files/document/matrix", str(matrix))
+            with self.assertRaisesRegex(RuntimeError, r"exit 42[\s\S]*bad index"):
+                modctl.discover_bundle(RishClient(str(rish)), script)
+
+    def test_detector_reports_missing_game_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = "com.herogame.gplay.punishing.grayraven.jp"
+            script = detector_script(package, "a" * 64)
+            script = script.replace(f"/sdcard/Android/data/{package}/files/document/matrix", directory)
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode)
+            with self.assertRaisesRegex(RuntimeError, "game resource index is missing"):
+                detected_bundle(result.stdout)
+
+    def test_detector_accepts_in_package_index_without_downloaded_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix"
+            matrix.mkdir()
+            (matrix / "InPkgIndex").write_bytes(b"index")
+            shared = root / "detector-source"
+            shared.write_text("#!/bin/sh\nprintf 'e6b53fac297abd1a.uab\\n'\n")
+            executable = root / "detector"
+            package = "com.herogame.gplay.punishing.grayraven.jp"
+            with (patch.object(modctl, "DETECTOR_SHARED", str(shared)),
+                  patch.object(modctl, "DETECTOR_EXECUTABLE", str(executable))):
+                script = detector_script(package, hashlib.sha256(shared.read_bytes()).hexdigest())
+            script = script.replace(f"/sdcard/Android/data/{package}/files/document/matrix", str(matrix))
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode)
+            self.assertEqual("e6b53fac297abd1a.uab", detected_bundle(result.stdout))
+
+    def test_detector_accepts_the_48_and_49_bundle_name_forms_only(self):
+        sha1_name = "0123456789abcdef0123456789abcdef01234567.uab"
+        self.assertEqual(sha1_name, detected_bundle(f"Scanning 3 bundle candidates\n{sha1_name}\n"))
+        self.assertTrue(bundle_target(PACKAGE, sha1_name).endswith("/document/matrix/" + sha1_name))
+        for name in ("0123456789ABCDEF.uab", "0123456789abcdef0.uab", "0123456789abcdef.ab", "0123456789abcdef.uab.ascnet-backup"):
+            with self.assertRaises(ValueError):
+                bundle_target(PACKAGE, name)
+            with self.assertRaises(ValueError):
+                detected_bundle(name + "\n")
+
+    def test_detector_reason_survives_a_long_scan(self):
+        progress = "".join(f"Scanning {n}/90000\n" for n in range(1, 90000, 1000)) * 3
+        output = ("DETECTOR_ERROR: detector failed (exit 1)\nScanning 90000 bundle candidates\n" + progress
+                  + "moddetect: the Lua bundle is only inside the game app (in-package, no copy in its data folder); "
+                  + "open the game once and try again, and export the logs if this stays (84873 game files are only in the app)\n")
+        with self.assertRaises(RuntimeError) as raised:
+            detected_bundle(output)
+        message = str(raised.exception)
+        self.assertTrue(message.startswith("DETECTOR_ERROR: detector failed (exit 1)"))
+        self.assertIn("only inside the game app", message)
+        self.assertNotIn("Scanning", message)
+        self.assertLessEqual(len(message), 4096)
+        long_reason = "DETECTOR_ERROR: detector failed (exit 1)\n" + "moddetect: " + "x" * 6000 + " the end\n"
+        with self.assertRaises(RuntimeError) as raised:
+            detected_bundle(long_reason)
+        self.assertTrue(str(raised.exception).startswith("DETECTOR_ERROR"))
+        self.assertTrue(str(raised.exception).endswith("the end"))
+        self.assertLessEqual(len(str(raised.exception)), 4096)
+
+    def test_detector_is_given_the_game_app_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix"
+            matrix.mkdir()
+            (matrix / "index").write_bytes(b"index")
+            tools = root / "bin"
+            tools.mkdir()
+            (tools / "pm").write_text("#!/bin/sh\n[ \"$1 $2\" = 'path com.herogame.gplay.punishing.grayraven.jp' ] || exit 1\n"
+                                      "printf 'package:/data/app/~~a==/game-b==/base.apk\\npackage:/data/app/~~a==/game-b==/split_config.arm64_v8a.apk\\n"
+                                      "WARNING: linker noise\\n'\n")
+            (tools / "pm").chmod(0o755)
+            shared = root / "detector-source"
+            shared.write_text("#!/bin/sh\necho \"CRADLE_DIAG args $*\" >&2\nprintf 'e6b53fac297abd1a.uab\\n'\n")
+            executable = root / "detector"
+            with (patch.object(modctl, "DETECTOR_SHARED", str(shared)),
+                  patch.object(modctl, "DETECTOR_EXECUTABLE", str(executable))):
+                script = detector_script(PACKAGE, hashlib.sha256(shared.read_bytes()).hexdigest())
+            script = script.replace(f"/sdcard/Android/data/{PACKAGE}/files/document/matrix", str(matrix))
+            env = dict(os.environ, PATH=f"{tools}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn(f"CRADLE_DIAG args {matrix} /sdcard/Download/InfiniteLoop/moddetect-{PACKAGE}.txt "
+                          "/data/app/~~a==/game-b==/base.apk /data/app/~~a==/game-b==/split_config.arm64_v8a.apk\n", result.stdout)
+            self.assertNotIn("linker", result.stdout)
+            self.assertEqual("e6b53fac297abd1a.uab", detected_bundle(result.stdout))
+            # Without pm (or when it fails) the detector still runs, only without the app's files.
+            (tools / "pm").write_text("#!/bin/sh\nexit 1\n")
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, env=env)
+            self.assertIn(f"CRADLE_DIAG args {matrix} /sdcard/Download/InfiniteLoop/moddetect-{PACKAGE}.txt\n", result.stdout)
+            self.assertEqual("e6b53fac297abd1a.uab", detected_bundle(result.stdout))
+
+    def test_detector_retries_completed_empty_output_once(self):
+        name = "e6b53fac297abd1a.uab"
+        client = Mock()
+        client.run.side_effect = ["", name]
+        self.assertEqual(name, modctl.discover_bundle(client, "detect"))
+        client.connect.assert_called_once_with()
+        self.assertEqual(2, client.run.call_count)
+        self.assertTrue(all(call.kwargs["verify_exit"] for call in client.run.call_args_list))
+
+    def test_detector_does_not_repeat_an_unverified_command(self):
+        client = Mock()
+        client.run.side_effect = RuntimeError("rish command completion could not be verified")
+        with self.assertRaisesRegex(RuntimeError, "completion could not be verified"):
+            modctl.discover_bundle(client, "detect")
+        self.assertEqual(1, client.run.call_count)
+        client.connect.assert_not_called()
+
+    def test_detector_fails_clearly_after_two_empty_replies(self):
+        client = Mock()
+        client.run.return_value = ""
+        with self.assertRaisesRegex(RuntimeError, "MOD detector returned no result"):
+            modctl.discover_bundle(client, "detect")
+        self.assertEqual(2, client.run.call_count)
+        client.connect.assert_called_once_with()
+
+    def test_discover_checks_shizuku_before_publishing_detector(self):
+        args = ["modctl.py", "discover", "--plain", "--package", "com.herogame.gplay.punishing.grayraven.jp"]
+        with patch.object(sys, "argv", args), patch.object(Path, "is_file", return_value=True), \
+                patch.object(modctl, "connected_client", side_effect=ShizukuUnavailable("unavailable")), \
+                patch.object(modctl, "publish_detector") as publish, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(1, modctl.main())
+        publish.assert_not_called()
+
+    def test_discover_command_runs_detector_and_formats_results(self):
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        name = "e6b53fac297abd1a.uab"
+        for flags, detector_output, expected in (
+            (["--plain"], name, name),
+            ([], name, {"ok": True, "package": package, "bundle": name}),
+            (["--plain", "--allow-in-package"], "in-package " + name, "in-package " + name),
+            (["--allow-in-package"], "in-package " + name,
+             {"ok": True, "package": package, "bundle": name, "inPackage": True}),
+        ):
+            with self.subTest(flags=flags):
+                client = Mock()
+                client.run.return_value = detector_output
+                output = io.StringIO()
+                with (patch.object(sys, "argv", ["modctl.py", "discover", "--package", package, *flags]),
+                      patch.object(Path, "is_file", return_value=True),
+                      patch.object(modctl, "connected_client", return_value=client),
+                      patch.object(modctl, "publish_detector", return_value="0" * 64),
+                      patch.object(modctl, "detector_script", return_value="detector"),
+                      contextlib.redirect_stdout(output)):
+                    self.assertEqual(0, modctl.main())
+                actual = output.getvalue().strip()
+                self.assertEqual(expected, actual if "--plain" in flags else json.loads(actual))
+                client.run.assert_called_once()
+
+    def test_detector_publishes_complete_binary_atomically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            destination = root / "shared" / "detector"
+            destination.parent.mkdir()
+            source.write_bytes(b"new binary")
+            destination.write_bytes(b"old binary")
+            self.assertEqual(hashlib.sha256(b"new binary").hexdigest(), modctl.publish_detector(source, destination))
+            self.assertEqual(b"new binary", destination.read_bytes())
+            self.assertEqual(["detector"], [p.name for p in destination.parent.iterdir()])
+
+    @unittest.skipUnless(os.name == "posix", "Requires symbolic links")
+    def test_detector_refuses_a_symbolic_link_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            protected = root / "protected"
+            destination = root / "detector"
+            source.write_bytes(b"new")
+            protected.write_bytes(b"keep")
+            destination.symlink_to(protected)
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                modctl.publish_detector(source, destination)
+            self.assertEqual(b"keep", protected.read_bytes())
+
+    def test_detector_publication_failure_keeps_existing_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            destination = root / "shared" / "detector"
+            destination.parent.mkdir()
+            source.write_bytes(b"new binary")
+            destination.write_bytes(b"old binary")
+            with patch.object(modctl.os, "replace", side_effect=PermissionError("denied")):
+                with self.assertRaises(PermissionError):
+                    modctl.publish_detector(source, destination)
+            self.assertEqual(b"old binary", destination.read_bytes())
+            self.assertEqual(["detector"], [p.name for p in destination.parent.iterdir()])
+
     def test_stop_package_script_checks_pidof_and_force_stops(self):
         package_name = "com.herogame.gplay.punishing.grayraven.jp"
         script = stop_package_script(package_name)
@@ -464,7 +933,7 @@ class ModControlTests(unittest.TestCase):
         package_name = "com.herogame.gplay.punishing.grayraven.jp"
         calls = []
         with patch.object(modctl.RishClient, "connect", lambda self: calls.append("connect")), \
-             patch.object(modctl.RishClient, "run", lambda self, script, verify_exit=False: calls.append(("run", script, verify_exit)) or ""), \
+             patch.object(modctl.RishClient, "run", lambda self, script, verify_exit=False, label="command": calls.append(("run", script, verify_exit)) or ""), \
              patch.object(sys, "argv", ["modctl.py", "--rish", "/tmp/rish", "stop", "--package", package_name]):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -484,7 +953,7 @@ class ModControlTests(unittest.TestCase):
     def test_detector_hash_failure_is_reported_and_invalid_hash_rejected(self):
         package = "com.kurogame.punishing.grayraven.en"
         script = detector_script(package, "a" * 64)
-        self.assertLess(script.index("sha256sum '"), script.index("chmod 0755"))
+        self.assertLess(script.index("sha256sum \"$tmp\""), script.index("chmod 0755"))
         self.assertIn("DETECTOR_ERROR: detector SHA-256 mismatch", script)
         self.assertIn("DETECTOR_ERROR: sha256sum unavailable", script)
         with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
@@ -639,6 +1108,29 @@ class ModControlTests(unittest.TestCase):
             rish.chmod(0o755)
             self.assertEqual("log\ufffdline", RishClient(str(rish)).run("ignored", redact=True))
 
+    def test_mod_source_uses_only_the_compatibility_profile_for_the_installed_build(self):
+        package = "com.herogame.gplay.punishing.grayraven.jp"
+        bundle = "e6b53fac297abd1a.uab"
+        matrix = "a" * 40
+        content = b"compatible bundle"
+        digest = hashlib.sha1(content).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / "preload-compatibility" / package / "55"
+            payload = entry / "matrix" / bundle
+            payload.parent.mkdir(parents=True)
+            payload.write_bytes(content)
+            (entry / "profile.json").write_text(json.dumps({
+                "apkVersionCode": "101",
+                "matrixIndex": matrix,
+                "files": {f"matrix/{bundle}": {"patched": digest, "originals": ["b" * 40]}},
+            }), encoding="utf-8")
+            partner = Mock()
+            with patch.dict(os.environ, {"CRADLE_CLIENT_RUNTIME": directory}):
+                partner.run.side_effect = [f"{matrix}  index\n", "102\n"]
+                self.assertIsNone(modctl.preload_mod_source(partner, package, bundle))
+                partner.run.side_effect = [f"{matrix}  index\n", "", "101\n"]
+                self.assertEqual((payload, matrix), modctl.preload_mod_source(partner, package, bundle))
+
     def test_install_validates_temporary_bundle_before_rename(self):
         script = install_bundle_script("com.herogame.gplay.punishing.grayraven.jp", "e6b53fac297abd1a.uab")
         self.assertIn("--verify", script)
@@ -646,6 +1138,8 @@ class ModControlTests(unittest.TestCase):
         self.assertIn(".ascnet-rollback", script)
         self.assertIn("code=\\$?", script)
         self.assertIn("mv -f", script)
+        self.assertLess(script.index("chmod o+r"), script.index("--verify"))
+        self.assertLess(script.index("stat -c %a"), script.index("--verify"))
         self.assertLess(script.index("--verify"), script.rindex("mv "))
 
     def test_remove_restores_backup_with_one_atomic_rename(self):
@@ -684,7 +1178,7 @@ class ModControlTests(unittest.TestCase):
             detector = root / "detector"
             detector.write_text("#!/bin/sh\nexit 0\n")
             detector.chmod(0o755)
-            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)), stamped(root, bundle):
                 result = subprocess.run(["sh", "-c", install_bundle_script(package, bundle)], capture_output=True, text=True)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual("new", target.read_text())
@@ -722,7 +1216,7 @@ class ModControlTests(unittest.TestCase):
             detector = root / "detector"
             detector.write_text("#!/bin/sh\nexit 0\n")
             detector.chmod(0o755)
-            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)), stamped(root, bundle):
                 script = install_bundle_script(package, bundle)
                 broken_copy = 'cp() { case "$*" in *ascnet-rollback.tmp*) printf partial > "${3}"; return 1;; esac; command cp "$@"; }; '
                 result = subprocess.run(["sh", "-c", broken_copy + script], capture_output=True, text=True)
@@ -746,12 +1240,780 @@ class ModControlTests(unittest.TestCase):
             detector = root / "detector"
             detector.write_text('#!/bin/sh\n[ "$1" != --record ]\n')
             detector.chmod(0o755)
-            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)):
+            with patch.object(modctl, "BUNDLE_STAGING", str(staging)), patch.object(modctl, "DETECTOR_EXECUTABLE", str(detector)), patch.object(modctl, "bundle_target", return_value=str(target)), stamped(root, bundle):
                 result = subprocess.run(["sh", "-c", install_bundle_script(package, bundle)], capture_output=True, text=True)
             self.assertNotEqual(0, result.returncode)
             self.assertEqual("previous", target.read_text())
             self.assertFalse((root / (bundle + ".ascnet-rollback")).exists())
 
+
+PACKAGE = "com.herogame.gplay.punishing.grayraven.jp"
+BUNDLE = "e6b53fac297abd1a.uab"
+# A detector stand-in: --prepare-backup keeps the first original, --restore-backup puts it back, everything else passes.
+FAKE_DETECTOR = """#!/bin/sh
+set -eu
+case "$1" in
+--prepare-backup) [ -f "$2/$3.ascnet-backup" ] || cp "$2/$3" "$2/$3.ascnet-backup" ;;
+--restore-backup) if [ -f "$2/$3.ascnet-backup" ]; then mv "$2/$3.ascnet-backup" "$2/$3"; elif [ "$(cat "$2/$3")" != original ]; then echo 'moddetect: backup does not match current index' >&2; exit 1; fi ;;
+--stage-original) if [ -f "$2/$3.ascnet-backup" ]; then cp "$2/$3.ascnet-backup" "$4"; else cp "$2/$3" "$4"; fi ;;
+--prune-preserved) if [ "$(cat "$2/$3")" = original ] || { [ -f "$2/$3.ascnet-backup" ] && [ "$(cat "$2/$3.ascnet-backup")" = original ]; }; then
+    for copy in "$2/$3.ascnet-rollback.ascnet-preserved."*; do [ -f "$copy" ] || continue
+        echo "CRADLE_DIAG prune removed ${copy##*/} ($(wc -c < "$copy") bytes)" >&2; rm -f "$copy"; done
+  else echo "CRADLE_DIAG prune kept preserved copies of $3: no other copy matches the game index" >&2; fi ;;
+esac
+"""
+
+
+class ModFailureRouteTests(unittest.TestCase):
+    """Applying or restoring MODs must leave the game whole on every failure, and a re-run must recover."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.matrix = self.root / "matrix"
+        self.matrix.mkdir()
+        self.target = self.matrix / BUNDLE
+        self.target.write_text("original")
+        (self.matrix / "index").write_text("index v1")
+        self.source = self.root / "source"
+        self.bundles = self.root / "bundles"
+        self.source.mkdir()
+        self.bundles.mkdir()
+        self.detector = self.root / "detector"
+        self.detector.write_text(FAKE_DETECTOR)
+        self.detector.chmod(0o755)
+        for patcher in (patch.object(modctl, "bundle_target", return_value=str(self.target)),
+                        patch.object(modctl, "SOURCE_STAGING", str(self.source)),
+                        patch.object(modctl, "BUNDLE_STAGING", str(self.bundles)),
+                        patch.object(modctl, "DETECTOR_EXECUTABLE", str(self.detector))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def sh(self, script, prefix=""):
+        return subprocess.run(["sh", "-c", prefix + script], capture_output=True, text=True)
+
+    def stage(self):
+        result = self.sh(stage_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def build(self, content="modded"):
+        (self.bundles / BUNDLE).write_text(content)
+
+    def leftovers(self):
+        return sorted(p.name for p in self.matrix.iterdir() if p.name not in (BUNDLE, "index", BUNDLE + ".ascnet-backup"))
+
+    def test_stage_build_install_and_restore_round_trip(self):
+        self.stage()
+        self.assertEqual("original", (self.source / BUNDLE).read_text())
+        self.build()
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("modded", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+
+    def test_build_from_before_a_game_update_is_refused(self):
+        self.stage()
+        self.build()
+        (self.matrix / "index").write_text("index v2")
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(1, result.returncode)
+        self.assertIn(modctl.STALE_BUILD, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_build_without_a_stage_record_is_refused(self):
+        self.build()
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(1, result.returncode)
+        self.assertIn(modctl.STALE_BUILD, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+
+    def test_stage_discards_the_previous_build_and_leftovers(self):
+        self.build("stale build")
+        (self.bundles / f".{BUNDLE}.abc.tmp").write_text("partial build")
+        (self.source / ".ascnet-copy-1.tmp").write_text("partial copy")
+        self.stage()
+        self.assertEqual([], sorted(p.name for p in self.bundles.iterdir()))
+        self.assertEqual(sorted([BUNDLE, BUNDLE + ".index-sha1"]), sorted(p.name for p in self.source.iterdir()))
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(1, result.returncode)
+        self.assertIn(modctl.MISSING_BUILD, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+
+    def test_missing_or_empty_build_is_refused(self):
+        self.stage()
+        for content in (None, ""):
+            with self.subTest(content=content):
+                if content is not None:
+                    self.build(content)
+                result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+                self.assertEqual(1, result.returncode)
+                self.assertIn(modctl.MISSING_BUILD, result.stderr)
+                self.assertEqual("original", self.target.read_text())
+
+    def test_missing_game_file_and_detector_have_their_own_messages(self):
+        self.stage()
+        self.build()
+        self.detector.unlink()
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertIn(modctl.MISSING_DETECTOR, result.stderr)
+        self.target.unlink()
+        for script in (install_bundle_script(PACKAGE, BUNDLE), stage_bundle_script(PACKAGE, BUNDLE)):
+            result = self.sh(script)
+            self.assertEqual(1, result.returncode)
+            self.assertIn(modctl.MISSING_GAME_FILE, result.stderr)
+
+    def test_low_storage_stops_before_anything_is_written(self):
+        self.stage()
+        self.build()
+        tight = "stat() { if [ \"$1\" = -f ]; then echo '10 4096'; else command stat \"$@\"; fi; }; "
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE), tight)
+        self.assertEqual(28, result.returncode)
+        self.assertRegex(result.stderr, r"No space left for MODs: free up at least [0-9]+ MB of storage and try again\.")
+        self.assertEqual("original", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE), tight)
+        self.assertEqual(28, result.returncode)
+        (self.bundles / BUNDLE).unlink()
+        result = self.sh(stage_bundle_script(PACKAGE, BUNDLE), tight)
+        self.assertEqual(28, result.returncode)
+        self.assertIn("No space left for MODs", result.stderr)
+        self.assertFalse((self.source / (BUNDLE + ".index-sha1")).exists())
+
+    def test_free_space_is_counted_without_overflow_and_unknown_space_does_not_block(self):
+        self.stage()
+        self.build()
+        for answer in ("999999999 4096", "4000000000 512", "268000000 4096", "60000000 512", "", "unknown output"):
+            with self.subTest(answer=answer):
+                plenty = f"stat() {{ if [ \"$1\" = -f ]; then echo '{answer}'; else command stat \"$@\"; fi; }}; "
+                result = self.sh(install_bundle_script(PACKAGE, BUNDLE), plenty)
+                self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_free_space_boundary(self):
+        self.stage()
+        self.build()
+        # modded (1 KiB counted) + 2 x original (1 KiB each) + 64 MiB margin = 65539 KiB.
+        for blocks, size, code in (("16385", "4096", 0), ("16384", "4096", 28), ("131078", "512", 0), ("131077", "512", 28)):
+            with self.subTest(blocks=blocks, size=size):
+                answer = f"stat() {{ if [ \"$1\" = -f ]; then echo '{blocks} {size}'; else command stat \"$@\"; fi; }}; "
+                self.target.write_text("original")
+                result = self.sh(install_bundle_script(PACKAGE, BUNDLE), answer)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertEqual("original" if code else "modded", self.target.read_text())
+                if code:
+                    self.assertIn("free up at least 1 MB", result.stderr)
+
+    def test_failed_copy_leaves_no_partial_file_and_the_game_file_untouched(self):
+        self.stage()
+        self.build()
+        full = 'cp() { case "$*" in *ascnet-tmp*) printf partial > "$3"; echo "cp: No space left on device" >&2; return 1;; esac; command cp "$@"; }; '
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE), full)
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("original", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_short_copy_is_caught_before_it_can_replace_the_game_file(self):
+        self.stage()
+        self.build()
+        short = 'cp() { case "$*" in *ascnet-tmp*) printf mod > "$3"; return 0;; esac; command cp "$@"; }; '
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE), short)
+        self.assertEqual(1, result.returncode)
+        self.assertIn(modctl.COPY_FAILED, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_rerun_after_a_kill_cleans_every_temporary_file(self):
+        self.stage()
+        self.build()
+        for name in (BUNDLE + ".ascnet-tmp", BUNDLE + ".ascnet-rollback.tmp", ".ascnet-copy-0f.tmp", BUNDLE + ".ascnet-backup.meta.0f.tmp"):
+            (self.matrix / name).write_text("partial")
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("modded", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+        for name in (BUNDLE + ".ascnet-tmp", ".ascnet-copy-0f.tmp"):
+            (self.matrix / name).write_text("partial")
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_restore_without_any_applied_mod_succeeds(self):
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+
+    def test_restore_without_a_usable_backup_says_what_to_do(self):
+        self.target.write_text("modded")
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(modctl.RESTORE_FAILED, result.stderr.strip().splitlines()[-1])
+        self.assertEqual("modded", self.target.read_text())
+
+
+    def preserved(self, number):
+        return self.matrix / f"{BUNDLE}.ascnet-rollback.ascnet-preserved.{number}"
+
+    def test_repeated_kills_at_the_end_of_an_install_do_not_pile_up_copies(self):
+        self.stage()
+        self.build()
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        # Two earlier kills each kept a full copy; a third one left its rollback copy behind.
+        for number in (0, 1):
+            self.preserved(number).write_text("an older MOD build")
+        (self.matrix / (BUNDLE + ".ascnet-rollback")).write_text("the previous MOD build")
+        self.build("modded again")
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("modded again", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+        self.assertEqual("original", (self.matrix / (BUNDLE + ".ascnet-backup")).read_text())
+        self.assertEqual(3, result.stderr.count("CRADLE_DIAG prune removed"))
+        self.assertIn("ascnet-preserved.2 (22 bytes)", result.stderr)
+
+    def test_restore_also_drops_copies_once_the_original_is_safe(self):
+        self.stage()
+        self.build()
+        self.assertEqual(0, self.sh(install_bundle_script(PACKAGE, BUNDLE)).returncode)
+        self.preserved(0).write_text("an older MOD build")
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("original", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_a_preserved_copy_that_may_be_the_only_original_stays(self):
+        self.target.write_text("modded")
+        self.preserved(0).write_text("original")
+        result = self.sh(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(modctl.RESTORE_FAILED, result.stderr.strip().splitlines()[-1])
+        self.assertEqual("original", self.preserved(0).read_text())
+        self.assertIn("prune kept", result.stderr)
+
+    def test_pruning_runs_before_the_space_check_and_never_fails_the_operation(self):
+        for script in (install_bundle_script(PACKAGE, BUNDLE), remove_bundle_script(PACKAGE, BUNDLE)):
+            self.assertLess(script.index("--prune-preserved"), script.index("mod_space $(("))
+            self.assertIn("--prune-preserved '" + str(self.matrix) + "' '" + BUNDLE + "' || true", script)
+        self.stage()
+        self.build()
+        self.detector.write_text(FAKE_DETECTOR.replace("case \"$1\" in", "case \"$1\" in\n--prune-preserved) echo 'moddetect: broken' >&2; exit 1 ;;", 1))
+        self.preserved(0).write_text("an older MOD build")
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("modded", self.target.read_text())
+        self.assertTrue(self.preserved(0).exists())
+
+
+# The detector stand-in for a game folder whose Lua bundle is only inside the game app: the absent marker stands for the
+# backup, and an original is copied out of the app's files (a "SHA-1 check": only the content "original" passes).
+FAKE_PACKAGED_DETECTOR = """#!/bin/sh
+set -eu
+action=$1; root=${2:-}; name=${3:-}; file=$root/$name; marker=$file.ascnet-absent
+case "$action" in
+--entry-size) echo 8 ;;
+--mark-absent) if [ -n "${APPEAR:-}" ]; then printf original > "$file"; fi
+    if [ -e "$file" ]; then echo 'moddetect: the game folder already has it' >&2; exit 1; fi
+    printf 'cradle-absent 1\\n' > "$marker" ;;
+--record) if [ -n "${FAIL_RECORD:-}" ]; then echo 'moddetect: record failed' >&2; exit 1; fi ;;
+--prepare-backup) if [ -e "$marker" ] && [ ! -f "$file.ascnet-backup" ]; then :; elif [ ! -f "$file.ascnet-backup" ]; then cp "$file" "$file.ascnet-backup"; fi ;;
+--restore-backup) if [ -e "$marker" ] && [ ! -f "$file.ascnet-backup" ]; then
+        if [ -e "$file" ] && [ "$(cat "$file")" != original ]; then rm -f "$file"; fi; rm -f "$marker"
+    elif [ -f "$file.ascnet-backup" ]; then mv "$file.ascnet-backup" "$file"
+    elif [ "$(cat "$file")" != original ]; then echo 'moddetect: backup does not match current index' >&2; exit 1; fi ;;
+--stage-original) destination=$4; shift 4
+    echo "CRADLE_DIAG stage-original apks: $*" >&2
+    if [ -f "$file" ] && [ "$(cat "$file")" = original ]; then cp "$file" "$destination"; exit 0; fi
+    if [ -f "$file.ascnet-backup" ]; then cp "$file.ascnet-backup" "$destination"; exit 0; fi
+    [ "$#" -gt 0 ] || { echo 'moddetect: the original Lua file is inside the game app, but the game app files could not be read' >&2; exit 1; }
+    for apk; do
+        if unzip -p "$apk" "assets/resource/matrix/$name" > "$destination.part" 2>/dev/null && [ "$(cat "$destination.part")" = original ]; then
+            mv "$destination.part" "$destination"; exit 0; fi
+    done
+    rm -f "$destination.part"
+    echo 'moddetect: the copy of the Lua file inside the game app does not match the game index' >&2; exit 1 ;;
+--prune-preserved) if [ -e "$marker" ]; then for copy in "$file.ascnet-rollback.ascnet-preserved."*; do rm -f "$copy"; done; fi ;;
+esac
+"""
+
+
+class InPackageRouteTests(unittest.TestCase):
+    """The game folder has no Lua bundle (the game app holds it): the original comes out of the app, the MOD build goes where
+    the folder had no file, and restoring removes it again."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.matrix = self.root / "matrix"
+        self.matrix.mkdir()
+        self.target = self.matrix / BUNDLE
+        self.marker = self.matrix / (BUNDLE + ".ascnet-absent")
+        (self.matrix / "index").write_text("index v1")
+        self.source = self.root / "source"
+        self.bundles = self.root / "bundles"
+        self.source.mkdir()
+        self.bundles.mkdir()
+        self.detector = self.root / "detector"
+        self.detector.write_text(FAKE_PACKAGED_DETECTOR)
+        self.detector.chmod(0o755)
+        self.apk = self.root / "app" / "base.apk"
+        self.apk.parent.mkdir()
+        self.write_apk("original")
+        tools = self.root / "bin"
+        tools.mkdir()
+        (tools / "pm").write_text(f"#!/bin/sh\n[ \"$1 $2\" = 'path {PACKAGE}' ] || exit 1\nprintf 'package:{self.apk}\\n'\n")
+        (tools / "pm").chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{tools}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+        for patcher in (patch.object(modctl, "bundle_target", return_value=str(self.target)),
+                        patch.object(modctl, "SOURCE_STAGING", str(self.source)),
+                        patch.object(modctl, "BUNDLE_STAGING", str(self.bundles)),
+                        patch.object(modctl, "DETECTOR_EXECUTABLE", str(self.detector))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write_apk(self, content):
+        import zipfile
+        with zipfile.ZipFile(self.apk, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(f"assets/resource/matrix/{BUNDLE}", content)
+
+    def sh(self, script, prefix="", **env):
+        return subprocess.run(["sh", "-c", prefix + script], capture_output=True, text=True, env=dict(self.env, **env))
+
+    def ok(self, script, **env):
+        result = self.sh(script, **env)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result
+
+    def build(self, content="modded"):
+        (self.bundles / BUNDLE).write_text(content)
+
+    def leftovers(self):
+        return sorted(p.name for p in self.matrix.iterdir() if p.name not in (BUNDLE, "index", BUNDLE + ".ascnet-absent"))
+
+    def test_stage_from_the_app_install_and_restore_round_trip(self):
+        result = self.ok(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertEqual("original", (self.source / BUNDLE).read_text())
+        self.assertEqual(hashlib.sha1(b"index v1").hexdigest() + "\n", (self.source / (BUNDLE + ".index-sha1")).read_text())
+        self.assertIn(f"stage-original apks: {self.apk}", result.stderr)
+        self.build()
+        result = self.ok(install_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertIn("absent marker", result.stdout)
+        self.assertEqual("modded", self.target.read_text())
+        self.assertTrue(self.marker.exists())
+        self.assertFalse((self.matrix / (BUNDLE + ".ascnet-backup")).exists())
+        self.assertEqual([], self.leftovers())
+        # The next apply finds the MOD build in the folder (a plain name): the original still comes out of the app.
+        (self.matrix / (BUNDLE + ".ascnet-rollback.ascnet-preserved.0")).write_text("an older MOD build")
+        result = self.ok(stage_bundle_script(PACKAGE, BUNDLE))
+        self.assertIn(f"stage-original apks: {self.apk}", result.stderr)
+        self.assertEqual("original", (self.source / BUNDLE).read_text())
+        self.build("modded again")
+        self.ok(install_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual("modded again", self.target.read_text())
+        self.assertTrue(self.marker.exists())
+        self.assertEqual([], self.leftovers())
+        # Restoring removes the installed file and the marker: the folder is as the game left it.
+        self.ok(remove_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+        # A restore when nothing is installed and the detector says the original is only in the app: nothing to do.
+        result = self.ok(remove_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertIn("no MOD installed", result.stdout)
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+
+    def test_a_copy_in_the_app_that_does_not_match_is_refused(self):
+        self.write_apk("tampered")
+        result = self.sh(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("does not match the game index", result.stderr)
+        self.assertEqual([], sorted(p.name for p in self.source.iterdir()))
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+
+    def test_without_the_flag_a_missing_game_file_is_still_refused(self):
+        self.build()
+        for script in (stage_bundle_script(PACKAGE, BUNDLE), install_bundle_script(PACKAGE, BUNDLE)):
+            result = self.sh(script)
+            self.assertEqual(1, result.returncode)
+            self.assertIn(modctl.MISSING_GAME_FILE, result.stderr)
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+
+    def test_unreadable_game_app_files_have_their_own_message(self):
+        (self.root / "bin" / "pm").write_text("#!/bin/sh\nexit 1\n")
+        result = self.sh(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("the game app files could not be read", result.stderr)
+        self.assertNotIn("Lua bundle is only inside the game app", result.stderr)
+
+    def test_a_failed_install_takes_the_marker_and_the_file_back(self):
+        self.ok(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.build()
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE, in_package=True), FAIL_RECORD="1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+
+    def test_an_install_killed_before_its_file_was_moved_in_is_recovered(self):
+        self.ok(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.build()
+        # Killed after the marker was written: the marker, the temporary copy and a marker's temporary file are left.
+        self.marker.write_text("cradle-absent 1\n")
+        (self.matrix / (BUNDLE + ".ascnet-tmp")).write_text("partial")
+        (self.matrix / (BUNDLE + ".ascnet-absent.1234.tmp")).write_text("partial marker")
+        restored = self.root / "restored"
+        shutil_copy = ["cp", "-R", str(self.matrix), str(restored)]
+        subprocess.run(shutil_copy, check=True)
+        # Restoring drops all of it.
+        self.ok(remove_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+        # Applying again over the same leftovers installs normally.
+        for item in restored.iterdir():
+            (self.matrix / item.name).write_bytes(item.read_bytes())
+        self.ok(install_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.assertEqual("modded", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+        self.assertTrue(self.marker.exists())
+
+    def test_low_storage_stops_before_the_marker_is_written(self):
+        self.ok(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.build()
+        tight = "stat() { if [ \"$1\" = -f ]; then echo '10 4096'; else command stat \"$@\"; fi; }; "
+        for script in (install_bundle_script(PACKAGE, BUNDLE, in_package=True), stage_bundle_script(PACKAGE, BUNDLE, in_package=True)):
+            result = self.sh(script, tight)
+            self.assertEqual(28, result.returncode, result.stderr)
+            self.assertRegex(result.stderr, r"No space left for MODs: free up at least [0-9]+ MB")
+        self.assertEqual(["index"], sorted(p.name for p in self.matrix.iterdir()))
+
+    def test_a_refused_marker_leaves_a_file_that_appeared_meanwhile(self):
+        self.ok(stage_bundle_script(PACKAGE, BUNDLE, in_package=True))
+        self.build()
+        # The game put its file there after the install looked: --mark-absent refuses, and that file must stay.
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE, in_package=True), APPEAR="1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("original", self.target.read_text())
+        self.assertFalse(self.marker.exists())
+        self.assertEqual([], self.leftovers())
+
+    def test_an_in_package_remove_never_puts_a_preload_original_in(self):
+        partner = Mock()
+        argv = ["modctl", "--rish", "rish", "--verified", "remove", "--package", PACKAGE, "--bundle", BUNDLE, "--in-package"]
+        with patch.object(modctl, "connected_client", return_value=partner), \
+                patch.object(modctl, "preload_mod_source", return_value=(Path("/preload") / BUNDLE, "a" * 40)) as preload, \
+                patch.object(modctl, "stage_preload_mod_source") as staged, patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, modctl.main())
+        preload.assert_not_called()
+        staged.assert_not_called()
+        script = partner.run.call_args[0][0]
+        self.assertEqual(remove_bundle_script(PACKAGE, BUNDLE, in_package=True), script)
+
+    def test_the_in_package_answer_is_parsed_only_when_allowed(self):
+        self.assertEqual((BUNDLE, True), modctl.detected(f"CRADLE_DIAG x\nin-package {BUNDLE}\n", allow_in_package=True))
+        self.assertEqual((BUNDLE, False), modctl.detected(f"{BUNDLE}\n", allow_in_package=True))
+        with self.assertRaises(ValueError):
+            detected_bundle(f"in-package {BUNDLE}\n")
+        for output in (f"in-package {BUNDLE}\n{BUNDLE}\n", "in-package ../x.uab\n", f"in-package  {BUNDLE} extra\n"):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                modctl.detected(output, allow_in_package=True)
+        script = detector_script(PACKAGE, "a" * 64, allow_in_package=True)
+        self.assertIn("' --allow-in-package '/sdcard/Android/data/", script)
+        self.assertNotIn("--allow-in-package", detector_script(PACKAGE, "a" * 64))
+
+    def test_apply_mods_passes_the_in_package_answer_through(self):
+        setup = (Path(__file__).parents[1] / "setup.sh").read_text()
+        body = setup[setup.index("apply_mods() {"):setup.index("prune_releases() {")]
+        self.assertIn("discover --plain --allow-in-package --package", body)
+        self.assertLess(body.index("bundle=${bundle#in-package }"), body.index("[[ $bundle =~ ^[A-Za-z0-9_-]"))
+        for command in ("remove --package \"$package\" --bundle \"$bundle\" \"${in_package[@]}\"",
+                        "stage --package \"$package\" --bundle \"$bundle\" \"${in_package[@]}\"",
+                        "\"${classic_install[@]}\" \"${in_package[@]}\""):
+            self.assertIn(command, body)
+
+
+class LegacyLuaFolderTests(unittest.TestCase):
+    def test_second_install_never_takes_the_mod_for_the_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            (staging / "a.lua").write_text("mod")
+            game = root / "Matrix"
+            with patch.object(modctl, "STAGING", str(staging)), patch.object(modctl, "target_root", return_value=str(game)):
+                for _ in range(2):
+                    result = subprocess.run(["sh", "-c", install_script(PACKAGE)], capture_output=True, text=True)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("mod", (game / "a.lua").read_text())
+                self.assertFalse(Path(str(game) + ".ascnet-backup").exists())
+                result = subprocess.run(["sh", "-c", remove_script(PACKAGE)], capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertFalse(game.exists())
+                self.assertEqual(["staging"], sorted(p.name for p in root.iterdir()))
+
+    def test_original_folder_comes_back_after_repeated_installs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging = root / "staging"
+            staging.mkdir()
+            (staging / "a.lua").write_text("mod")
+            game = root / "Matrix"
+            game.mkdir()
+            (game / "a.lua").write_text("original")
+            with patch.object(modctl, "STAGING", str(staging)), patch.object(modctl, "target_root", return_value=str(game)):
+                for _ in range(2):
+                    subprocess.run(["sh", "-c", install_script(PACKAGE)], check=True)
+                subprocess.run(["sh", "-c", remove_script(PACKAGE)], check=True)
+            self.assertEqual("original", (game / "a.lua").read_text())
+
+
+class StopAndShizukuTests(unittest.TestCase):
+    def test_stop_waits_for_a_slow_game_and_asks_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            count = Path(directory) / "count"
+            count.write_text("0")
+            fakes = (f"pidof() {{ n=$(cat '{count}'); echo $((n + 1)) > '{count}'; [ \"$n\" -lt 35 ]; }}; "
+                     f"am() {{ echo \"$*\" >> '{directory}/am'; }}; sleep() {{ :; }}; ")
+            result = subprocess.run(["sh", "-c", fakes + stop_package_script(PACKAGE)], capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(2, len((Path(directory) / "am").read_text().splitlines()))
+            count.write_text("-1000")
+            result = subprocess.run(["sh", "-c", fakes + stop_package_script(PACKAGE)], capture_output=True, text=True)
+            self.assertEqual(20, result.returncode)
+            self.assertIn("Close PGR before changing MODs.", result.stderr)
+
+    def test_shizuku_refusal_before_the_command_started_is_retried_once(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        refused = subprocess.CompletedProcess([], 1, "", "Server is not running\n")
+        done = subprocess.CompletedProcess([], 0, "ok\n" + marker + "0\n", "")
+        client = RishClient("rish")
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), \
+             patch.object(RishClient, "_invoke", side_effect=[refused, done]) as invoke, \
+             patch.object(RishClient, "connect") as connect:
+            self.assertEqual("ok", client.run("install", verify_exit=True))
+        self.assertEqual(1, connect.call_count)
+        self.assertEqual(2, invoke.call_count)
+
+    def test_shizuku_gone_mid_command_names_shizuku_and_does_not_repeat_the_command(self):
+        lost = subprocess.CompletedProcess([], 1, "partial output\n", "binder died\n")
+        client = RishClient("rish")
+        with patch.object(RishClient, "_invoke", return_value=lost) as invoke, \
+             patch.object(RishClient, "connect", side_effect=ShizukuUnavailable("Shizuku is not running; open Shizuku and start it")):
+            with self.assertRaisesRegex(ShizukuUnavailable, "Shizuku is not running"):
+                client.run("install", verify_exit=True)
+        self.assertEqual(1, invoke.call_count)
+        with patch.object(RishClient, "_invoke", return_value=lost) as invoke, patch.object(RishClient, "connect"), \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "rish exit 1"):
+                client.run("install", verify_exit=True)
+        self.assertEqual(1, invoke.call_count)
+
+    def test_script_failure_reason_reaches_the_error(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        failed = subprocess.CompletedProcess([], 0, marker + "28\n", "detail\n" + modctl.NO_SPACE.format(12) + "\n")
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch.object(RishClient, "_invoke", return_value=failed), \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError) as raised:
+                RishClient("rish").run("install", verify_exit=True)
+        self.assertEqual(modctl.NO_SPACE.format(12) + " (rish command failed with exit 28)", str(raised.exception))
+
+    def test_preload_stage_checks_space_discards_the_old_build_and_records_the_index(self):
+        matrix = "b" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            official = root / "preload" / BUNDLE
+            official.parent.mkdir()
+            official.write_bytes(b"official")
+            staging = root / "source"
+            partner = Mock()
+            with patch.object(modctl, "SOURCE_STAGING", str(staging)):
+                with patch("modctl.shutil.disk_usage", return_value=Mock(free=1024)):
+                    with self.assertRaisesRegex(RuntimeError, "No space left for MODs"):
+                        modctl.stage_preload_mod_source(partner, PACKAGE, official, matrix)
+                self.assertIn(f"/bundles/{BUNDLE}'", partner.run.call_args[0][0])
+                self.assertFalse((staging / BUNDLE).exists())
+                staged = modctl.stage_preload_mod_source(partner, PACKAGE, official, matrix)
+                self.assertEqual(b"official", Path(staged).read_bytes())
+                self.assertEqual(matrix + "\n", (staging / (BUNDLE + ".index-sha1")).read_text())
+                self.assertEqual(sorted([BUNDLE, BUNDLE + ".index-sha1"]), sorted(p.name for p in staging.iterdir()))
+                with self.assertRaises(ValueError):
+                    modctl.stage_preload_mod_source(partner, PACKAGE, official, "not-a-sha")
+
+    def test_damaged_classic_lobby_copy_is_removed_and_rebuilt(self):
+        partner = Mock()
+        partner.run.side_effect = [modctl.CLASSIC_MATRIX, "", RuntimeError("stop here")]
+        with patch.dict(os.environ, {"CRADLE_CLIENT_SETUP": ""}):
+            with self.assertRaisesRegex(RuntimeError, "launcher runtime"):
+                modctl.prepare_classic_lobby(partner, modctl.CLASSIC_PACKAGE)
+        status = partner.run.call_args_list[1][0][0]
+        self.assertIn("else rm -rf", status)
+        self.assertIn("/.classic-lobby-*", status)
+
+
+
+class RealDeviceRouteTests(unittest.TestCase):
+    """The plain apply path as a phone runs it: rish's own notices, root-run Shizuku, and the diagnostics in the logs."""
+
+    setUp = ModFailureRouteTests.setUp
+    sh = ModFailureRouteTests.sh
+    stage = ModFailureRouteTests.stage
+    build = ModFailureRouteTests.build
+    leftovers = ModFailureRouteTests.leftovers
+
+    def test_rish_runs_through_android_shell_without_input_or_termux_preload(self):
+        client = RishClient("/data/data/com.termux/files/usr/var/rish/rish")
+        with patch("modctl.os.path.isfile", side_effect=lambda path: path == modctl.SYSTEM_SHELL), \
+             patch.dict(os.environ, {"LD_PRELOAD": "/data/data/com.termux/files/usr/lib/libtermux-exec.so",
+                                     "RISH_PRESERVE_ENV": "1"}), \
+             patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "ok\n"
+            run.return_value.stderr = ""
+            self.assertEqual("ok", client.run("id"))
+        args, kwargs = run.call_args
+        self.assertEqual([modctl.SYSTEM_SHELL, client.executable, "-c", "id"], args[0])
+        self.assertIs(subprocess.DEVNULL, kwargs["stdin"])
+        self.assertNotIn("LD_PRELOAD", kwargs["env"])
+        self.assertEqual("0", kwargs["env"]["RISH_PRESERVE_ENV"])
+        self.assertEqual("com.termux", kwargs["env"]["RISH_APPLICATION_ID"])
+
+    def test_writable_dex_is_made_read_only_before_rish_runs(self):
+        folder = self.root / "rish"
+        folder.mkdir()
+        dex = folder / "rish_shizuku.dex"
+        dex.write_bytes(b"dex")
+        dex.chmod(0o600)
+        RishClient(str(folder / "rish"))
+        self.assertEqual(0o400, dex.stat().st_mode & 0o777)
+
+    def test_rish_refusing_its_dex_is_reported_as_incomplete_files_not_shizuku(self):
+        self.assertEqual("rish cannot run: rish_shizuku.dex is missing",
+                         modctl.shizuku_reason("Cannot find /x/rish_shizuku.dex, please check the tutorial in Shizuku app"))
+        self.assertEqual("rish cannot run: rish_shizuku.dex is writable",
+                         modctl.shizuku_reason("On Android 14+, app_process cannot load writable dex.\nCannot remove the write permission of x."))
+        self.assertEqual("Shizuku is not running; open Shizuku and start it", modctl.shizuku_reason("Server is not running"))
+
+    def test_sha1_is_found_after_a_notice_rish_printed_first(self):
+        sha = "7e5a9a41ff89fb348c6af6b6fb2b98e98fee3159"
+        self.assertEqual(sha, modctl.device_sha1(f"On Android 14+, app_process cannot load writable dex.\n{sha}  /sdcard/index\n"))
+        self.assertIsNone(modctl.device_sha1("sha1sum: /sdcard/index: No such file or directory"))
+
+    def test_device_diagnostics_go_to_the_log_not_into_the_result(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        log = io.StringIO()
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run, \
+             patch.dict(os.environ, {"CRADLE_MODCTL_TRACE": "1"}), contextlib.redirect_stderr(log):
+            run.return_value.returncode = 0
+            run.return_value.stdout = "CRADLE_DIAG discover: shell uid 2000\ne6b53fac297abd1a.uab\n" + marker + "0\n"
+            run.return_value.stderr = "CRADLE_DIAG note on stderr\n"
+            output = RishClient("rish").run("ignored", verify_exit=True, label="discover")
+        self.assertEqual("e6b53fac297abd1a.uab", output)
+        lines = log.getvalue().splitlines()
+        trace = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[^ ]* \[[A-Za-z0-9._:/-]+\] "
+        self.assertTrue(lines and all(re.match(trace, line) for line in lines), lines)
+        self.assertTrue(any("[modctl/device] discover: shell uid 2000" in line for line in lines), lines)
+        self.assertTrue(any("[modctl/rish] discover: rish exit 0" in line for line in lines), lines)
+
+    def test_no_trace_lines_outside_a_logged_command(self):
+        log = io.StringIO()
+        with patch.dict(os.environ, {"CRADLE_MODCTL_TRACE": "0"}), contextlib.redirect_stderr(log):
+            modctl.trace("rish", "hidden")
+        self.assertEqual("", log.getvalue())
+
+    def test_install_keeps_working_when_cp_cannot_keep_the_owner(self):
+        # toybox cp -p run as root fails where the owner cannot be kept (shared storage): the rollback copy goes without it.
+        self.stage()
+        self.build()
+        fake_cp = 'cp() { if [ "$1" = -p ]; then echo "cp: chown: Operation not permitted" >&2; return 1; fi; command cp "$@"; }; '
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE), prefix=fake_cp)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("modded", self.target.read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_install_names_a_file_the_game_could_not_read(self):
+        self.stage()
+        self.build()
+        fake_stat = 'stat() { if [ "$1" = -c ] && [ "$2" = %a ]; then echo 660; else command stat "$@"; fi; }; '
+        result = self.sh(install_bundle_script(PACKAGE, BUNDLE), prefix=fake_stat)
+        self.assertEqual(1, result.returncode)
+        self.assertIn(modctl.UNREADABLE + " (mode 660)", result.stderr)
+        self.assertEqual("original", self.target.read_text())
+
+    def test_scripts_print_one_diagnostic_line_per_step(self):
+        self.assertIn(modctl.DIAG + "discover:", detector_script(PACKAGE, "0" * 64))
+        self.assertIn(modctl.DIAG + "stage:", stage_bundle_script(PACKAGE, BUNDLE))
+        self.assertEqual(2, install_bundle_script(PACKAGE, BUNDLE).count(modctl.DIAG + "install:"))
+        result = self.sh(modctl.shell_diag("step", str(self.target), str(self.root / "missing")))
+        self.assertEqual(0, result.returncode)
+        self.assertRegex(result.stdout, r"^CRADLE_DIAG step: shell uid [0-9]+ .*" + str(self.target) + r"=[0-9]+:[0-9]+/[0-7]+/8 .*missing=absent")
+
+    def test_discover_names_a_scan_that_outlasts_rish_and_bounds_the_detector(self):
+        client = Mock()
+        client.run.side_effect = RuntimeError("rish timed out after 900s; stdout: ''; stderr: ''")
+        with self.assertRaises(RuntimeError) as raised:
+            modctl.discover_bundle(client, "script")
+        # Not "rish timed out", which the launcher reads as Shizuku not running.
+        self.assertEqual(modctl.SCAN_TIMEOUT, str(raised.exception))
+        self.assertNotIn("rish", str(raised.exception))
+        self.assertIn("apply MODs again", str(raised.exception))
+        script = detector_script(PACKAGE, "0" * 64)
+        self.assertIn(f"CRADLE_DETECT_BUDGET={modctl.DETECT_BUDGET} '", script)
+        self.assertLess(modctl.DETECT_BUDGET + 120, modctl.DISCOVER_TIMEOUT)
+
+    def missing_index(self, package: str, *, data: dict | None = None, pm: str | None = None, ls: str | None = None) -> str:
+        """Runs the detector script for `package` against a fake shared storage with no index for it: `data` names the other
+        builds that have one; `pm` and `ls` replace those commands. Returns the detector's reason."""
+        with tempfile.TemporaryDirectory() as directory:
+            storage = Path(directory) / "data"
+            for build in data or ():
+                matrix = storage / build / "files" / "document" / "matrix"
+                matrix.mkdir(parents=True)
+                (matrix / "index").write_bytes(b"index")
+            tools = Path(directory) / "bin"
+            tools.mkdir()
+            for name, body in (("pm", pm), ("ls", ls)):
+                if body is not None:
+                    (tools / name).write_text("#!/bin/sh\n" + body)
+                    (tools / name).chmod(0o755)
+            script = detector_script(package, "0" * 64).replace("/sdcard/Android/data/", f"{storage}/")
+            env = dict(os.environ, PATH=f"{tools}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn(modctl.DIAG + "discover: ", result.stdout)
+            with self.assertRaises(RuntimeError) as raised:
+                detected_bundle(result.stdout)
+            return str(raised.exception)
+
+    def test_a_missing_index_says_where_the_game_data_is(self):
+        jp, play_jp, en = "com.kurogame.punishing.grayraven.jp", "com.herogame.gplay.punishing.grayraven.jp", "com.kurogame.punishing.grayraven.en"
+        self.assertIn(modctl.NO_INDEX, self.missing_index(jp))
+        # Another build of the same region holds the data: name it.
+        reason = self.missing_index(jp, data={play_jp, en})
+        self.assertIn(modctl.NO_INDEX_OTHER_COPY + ": " + play_jp, reason)
+        # Only another region's game has data.
+        self.assertIn(modctl.NO_INDEX_OTHER_REGION + ": " + en, self.missing_index(jp, data={en}))
+        # The game is installed for another Android user (work profile, second space, app clone), which this shell cannot see.
+        users = ("if [ \"$1 $2\" = 'list users' ]; then printf 'Users:\\n\\tUserInfo{0:Owner:c13} running\\n"
+                 "\\tUserInfo{999:XSpace:801010}\\n'; exit 0; fi\n"
+                 f"if [ \"$1 $2 $3 $4\" = 'path --user 999 {jp}' ]; then echo package:/data/app/x/base.apk; exit 0; fi\nexit 1\n")
+        reason = self.missing_index(jp, data={en}, pm=users)
+        self.assertIn(modctl.NO_INDEX_OTHER_USER + " (user 999)", reason)
+        # Every one of them still starts with the reason the launcher already knows (nothing changed in the game).
+        for text in (modctl.NO_INDEX_OTHER_COPY, modctl.NO_INDEX_OTHER_USER, modctl.NO_INDEX_OTHER_REGION):
+            self.assertTrue(text.startswith("game resource index is missing; "), text)
+        self.assertTrue(all(modctl.PACKAGE.fullmatch(build) for build in modctl.GAME_BUILDS))
+        self.assertEqual(24, len(set(modctl.GAME_BUILDS)))
+
+    def test_a_refused_game_folder_is_not_called_a_missing_download(self):
+        reason = self.missing_index(PACKAGE, ls="echo \"ls: $3: Permission denied\" >&2; exit 1\n")
+        self.assertIn(modctl.NO_INDEX_ACCESS, reason)
+        self.assertNotIn("finish the game download", reason)
+
+    def test_discover_allows_a_slow_first_scan(self):
+        client = Mock()
+        client.run.return_value = "e6b53fac297abd1a.uab"
+        self.assertEqual("e6b53fac297abd1a.uab", modctl.discover_bundle(client, "script"))
+        self.assertGreaterEqual(client.run.call_args.kwargs["timeout"], 900)
 
 if __name__ == "__main__":
     unittest.main()

@@ -224,5 +224,158 @@ class SdkForwardTests(unittest.TestCase):
             self.assertEqual("sdkapi.kurogame.com", flow.request.host)
 
 
+class JpPreloadTests(unittest.TestCase):
+    def make_response(self, content: bytes, status_code: int = 200):
+        resp = SimpleNamespace(status_code=status_code, content=content)
+        resp.get_content = lambda strict=True: resp.content
+        return resp
+
+    def test_jp_preload_config_promotes_to_target_svn_and_clears_preload_sha(self):
+        body = (
+            "Key\tType\tValue\n"
+            "ApplicationVersion\tstring\t4.9.0\n"
+            "DocumentVersion\tstring\t4.9.12\n"
+            "PrimaryCdns\tstring\thttp://prod-jpcdn-ak.pgr-game.com/prod\n"
+            "SecondaryCdns\tstring\thttp://prod-jpcdn-aliyun.kurogame.net/prod\n"
+            "ServerListStr\tstring\tJP#http://8.209.200.222:2333/api/Login/Login\n"
+            "IndexSha1\tstring\toldsha\n"
+            "LeastVersionFile\tstring\t1824259\n"
+            "PreloadEnable\tint\t1\n"
+            "PreloadMoveCount\tint\t1\n"
+            "PreloadVersion\tstring\t7.0.3\n"
+            "PreloadSha\tstring\t7e5a9a41ff89fb348c6af6b6fb2b98e98fee3159\n"
+            "PreloadSize\tint\t9708725\n"
+            "PreloadSvnVersion\tstring\t1829549\n"
+        ).encode("utf-8")
+        req = request("com.kurogame.punishing.grayraven.jp", host="prod-jpcdn-ak.pgr-game.com", cdn_key="jp-test-key")
+        flow = SimpleNamespace(request=req, response=self.make_response(body))
+        with unittest.mock.patch.object(relay, "_preload_server", SimpleNamespace(server_port=18086)), \
+             unittest.mock.patch.object(relay, "_load_jp_preload", return_value={"LastBuildVersion.json": b"{}"}), \
+             unittest.mock.patch.dict(relay._preload_routes, clear=True):
+            relay.response(flow)
+            self.assertIn("/prod/client/patch/jp-test-key/com.kurogame.punishing.grayraven.jp/4.9.0/android/Release",
+                          relay._preload_routes)
+        rows = {
+            line.split("\t")[0]: line.split("\t")[2]
+            for line in flow.response.content.decode("utf-8").splitlines()
+            if "\t" in line
+        }
+        self.assertEqual("7.0.3", rows["DocumentVersion"])
+        self.assertEqual("1829549", rows["LeastVersionFile"])
+        self.assertEqual("7e5a9a41ff89fb348c6af6b6fb2b98e98fee3159", rows["IndexSha1"])
+        self.assertEqual("9708725", rows["IndexSize"])
+        self.assertNotIn("PreloadSha", rows)
+        self.assertEqual("http://127.0.0.1:18086/prod", rows["PrimaryCdns"])
+        self.assertEqual("http://prod-jpcdn-aliyun.kurogame.net/prod", rows["SecondaryCdns"])
+        self.assertIn("/api/Login/Login-jp-android", rows["ServerListStr"])
+
+    def test_live_or_inactive_preload_keeps_official_update_settings(self):
+        req = request("com.kurogame.punishing.grayraven.jp", host="prod-jpcdn-ak.pgr-game.com")
+        for base, moves in (("240", "1"), ("200", "0")):
+            fields = {"LeastVersionFile": base, "PreloadSvnVersion": "240",
+                      "PreloadVersion": "7.2.0", "PreloadSha": "a" * 40,
+                      "PreloadSize": "1200", "PreloadEnable": "1", "PreloadMoveCount": moves}
+            lines = [f"{key}\tstring\t{value}\n" for key, value in fields.items()]
+            with unittest.mock.patch.object(relay, "_preload_server", SimpleNamespace(server_port=18086)), \
+                 unittest.mock.patch.object(relay, "_load_jp_preload") as load:
+                self.assertEqual((lines, False), relay._apply_jp_preload_config(lines, req))
+                load.assert_not_called()
+
+    def test_native_downloader_can_read_metadata_directly_from_loopback(self):
+        from urllib.request import ProxyHandler, build_opener
+
+        release = "/prod/client/patch/jpkey/com.kurogame.punishing.grayraven.jp/5.1.0/android/Release"
+        body = b'{"LeastVersionFile":"240"}'
+        with unittest.mock.patch.dict(relay.os.environ, {"CRADLE_RELAY_MODE": "local"}):
+            relay.running()
+            try:
+                relay._preload_routes[release] = {"LastBuildVersion.json": body}
+                base = f"http://127.0.0.1:{relay._preload_server.server_port}"
+                with build_opener(ProxyHandler({})).open(base + release + "/LastBuildVersion.json", timeout=2) as result:
+                    self.assertEqual(200, result.status)
+                    self.assertEqual(body, result.read())
+            finally:
+                relay.done()
+
+    def test_jp_prerelease_checks_downloaded_index_before_promoting(self):
+        import hashlib
+        import json
+        last = b'{"LeastVersionFile":"200","LeastLaunchVersion":"199","VersionOrder":["200"],"VersionPath":{"200":{"key":"jpkey","version":"5.1.0"}}}'
+        cdn = b'{"200":{"SvnVersion":"200","PatchVersion":"7.1.0","GameVersion":"5.1.0"}}'
+        index = b"matrix index fixture"
+        release = "/prod/client/patch/jpkey/com.kurogame.punishing.grayraven.jp/5.1.0/android/Release"
+        with unittest.mock.patch.object(relay, "_get_jp_cdn", side_effect=[last, cdn, index]), \
+             unittest.mock.patch.object(relay, "_preload_versions") as parse:
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                relay._load_jp_preload(release, "200", "240", "7.2.0", len(index), "0" * 40)
+            parse.assert_not_called()
+        with unittest.mock.patch.object(relay, "_get_jp_cdn", side_effect=[last, cdn, index]), \
+             unittest.mock.patch.object(relay, "_preload_versions", return_value={230, 240}):
+            metadata = relay._load_jp_preload(release, "200", "240", "7.2.0", len(index), hashlib.sha1(index).hexdigest())
+            self.assertEqual("240", json.loads(metadata["LastBuildVersion.json"])["LeastVersionFile"])
+            self.assertIn("230", json.loads(metadata["Client2Cdn.json"]))
+
+
+    def test_prerelease_metadata_uses_index_versions_without_updating_launch(self):
+        last = {"LeastVersionFile": "200", "LeastLaunchVersion": "199",
+                "VersionOrder": ["100", "200"],
+                "VersionPath": {"100": {"version": "4.9.0", "key": "old"},
+                                "200": {"version": "5.1.0", "key": "jpkey"}}}
+        cdn = {"200": {"SvnVersion": "200", "PatchVersion": "7.1.0", "GameVersion": "5.1.0"}}
+        updated, routes = relay._jp_preload_metadata(last, cdn, "200", "240", "7.2.0",
+                                                       {100, 180, 200, 230, 240})
+        self.assertEqual(["100", "180", "200", "230", "240"], updated["VersionOrder"])
+        self.assertEqual("199", updated["LeastLaunchVersion"])
+        self.assertEqual("240", updated["LeastVersionFile"])
+        self.assertEqual("jpkey", updated["VersionPath"]["230"]["key"])
+        self.assertEqual("7.2.0", routes["240"]["PatchVersion"])
+        self.assertEqual("200", cdn["200"]["SvnVersion"])
+        self.assertNotIn("240", cdn)
+        self.assertNotIn("240", last["VersionPath"])
+
+
+class HttpsRelayTests(unittest.TestCase):
+    def make_sdk_flow(self, scheme="https", port=443, host="sdkapi.kurogame.com", package="com.kurogame.haru.hero"):
+        req = SimpleNamespace(
+            scheme=scheme, method="POST", host=host, port=port, path="/sdkcom/v2/sys/conf.lg",
+            raw_content=f"pkg={package}&os=AND".encode(),
+            headers={"content-type": "application/x-www-form-urlencoded", "kr-projectid": "G148"},
+        )
+        return SimpleNamespace(request=req, response=None)
+
+    def test_cn_https_config_is_rewritten_only_when_opted_in(self):
+        for host in ("prod-zspns-txcdn.kurogame.com", "prod-zspns-volccdn.kurogame.com"):
+            with self.subTest(host=host):
+                case = request("com.kurogame.haru.kuro", host=host, version="7.0.0", cdn_key="5gzSUOFaooIZ6Qmd", scheme="https")
+                self.assertIsNone(relay.region(case))
+                body = b"ServerListStr\tstring\thttps://haru-gf-login.kurogame.com/api/Login/Login;http://39.108.0.187/api/Login/Login\n"
+                response = SimpleNamespace(status_code=200, content=body, get_content=lambda strict=True: body)
+                with unittest.mock.patch.dict(os.environ, {"CRADLE_RELAY_HTTPS": "1"}):
+                    self.assertEqual("cn", relay.region(case))
+                    relay.response(SimpleNamespace(request=case, response=response))
+                self.assertIn("http://127.0.0.1:8080/api/Login/Login-cn-android", response.content.decode("utf-8"))
+
+    def test_cn_https_sdk_is_forwarded_as_http_loopback_when_opted_in(self):
+        flow = self.make_sdk_flow()
+        with unittest.mock.patch.dict(os.environ, {"CRADLE_RELAY_MODE": "local", "CRADLE_PUBLIC_SERVER": ""}, clear=False):
+            os.environ.pop("CRADLE_RELAY_HTTPS", None)
+            relay.request(flow)
+            self.assertEqual("sdkapi.kurogame.com", flow.request.host)
+        with unittest.mock.patch.dict(os.environ, {"CRADLE_RELAY_MODE": "local", "CRADLE_PUBLIC_SERVER": "", "CRADLE_RELAY_HTTPS": "1"}):
+            relay.request(flow)
+        self.assertEqual("http", flow.request.scheme)
+        self.assertEqual("127.0.0.1", flow.request.host)
+        self.assertEqual(8080, flow.request.port)
+        self.assertEqual("127.0.0.1:8080", flow.request.headers["host"])
+
+    def test_mismatched_scheme_and_port_are_not_forwarded(self):
+        for scheme, port in (("https", 80), ("http", 443)):
+            with self.subTest(scheme=scheme, port=port):
+                flow = self.make_sdk_flow(scheme=scheme, port=port)
+                with unittest.mock.patch.dict(os.environ, {"CRADLE_RELAY_MODE": "local", "CRADLE_PUBLIC_SERVER": "", "CRADLE_RELAY_HTTPS": "1"}):
+                    relay.request(flow)
+                self.assertEqual("sdkapi.kurogame.com", flow.request.host)
+
+
 if __name__ == "__main__":
     unittest.main()

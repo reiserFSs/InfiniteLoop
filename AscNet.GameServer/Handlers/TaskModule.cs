@@ -3656,6 +3656,18 @@ namespace AscNet.GameServer.Handlers
             return code == 0 ? new(taskId, kind, key, goods) : null;
         }
 
+        /// <summary>
+        /// The receipt key that claiming the mission writes, and whether the claim is kept with the story records
+        /// (<c>stage.FinishedTasks</c>) rather than the player's claimed missions. The key is null when the mission
+        /// has no reward to claim or is not achieved. Used by the database tool to make a claim undone.
+        /// </summary>
+        internal static string? TaskClaimKeyFor(Session session, int taskId, out bool story)
+        {
+            PreparedTaskClaim? plan = PrepareTaskClaim(session, taskId, out _, _ => false, _ => false);
+            story = plan?.Kind == TaskClaimKind.Story || StoryTasksById.ContainsKey(taskId);
+            return plan?.ClaimKey;
+        }
+
         private static FinishTaskResponse ClaimTaskReward(Session session, int taskId, bool pushSync,
             out RewardApplicationResult? transfiniteApplication, out RewardApplicationResult? passportApplication, out TaskClaimKind? claimedKind)
         {

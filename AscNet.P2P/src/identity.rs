@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::protocol::PeerProfile;
 
@@ -27,14 +28,24 @@ pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey> {
         .with_context(|| format!("failed to create P2P data dir {}", data_dir.display()))?;
     let path = data_dir.join(KEY_FILE);
     if path.exists() {
-        let hex_key = fs::read_to_string(&path)
+        let hex_key = fs::read(&path)
             .with_context(|| format!("failed to read {}", path.display()))?;
-        let bytes = hex::decode(hex_key.trim())
-            .with_context(|| format!("invalid hex key in {}", path.display()))?;
-        let arr: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("{} must contain 32-byte key", path.display()))?;
-        return Ok(SecretKey::from_bytes(&arr));
+        let parsed = hex::decode(hex_key.trim_ascii())
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
+        if let Some(arr) = parsed {
+            return Ok(SecretKey::from_bytes(&arr));
+        }
+        // A power cut can leave the file empty. The old identity is gone either way; without a new one this node would
+        // never start again.
+        let aside = data_dir.join("node.key.invalid");
+        warn!("{} is not a key: set aside, a new identity is made", path.display());
+        if aside.exists() {
+            fs::remove_file(&aside)
+                .with_context(|| format!("failed to remove stale {}", aside.display()))?;
+        }
+        fs::rename(&path, &aside)
+            .with_context(|| format!("failed to set aside {}", path.display()))?;
     }
     let key = SecretKey::generate();
     let tmp = data_dir.join("node.key.tmp");
@@ -52,6 +63,8 @@ pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey> {
             .with_context(|| format!("failed to create {}", tmp.display()))?;
         file.write_all(key_hex.as_bytes())
             .with_context(|| format!("failed to write {}", tmp.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
     }
     #[cfg(not(unix))]
     {
@@ -68,10 +81,13 @@ pub fn load_peers(data_dir: &Path) -> Result<BTreeSet<EndpointId>> {
     if !path.exists() {
         return Ok(BTreeSet::new());
     }
-    let text = fs::read_to_string(&path)
+    let text = fs::read(&path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let raw: Vec<String> = serde_json::from_str(&text)
-        .with_context(|| format!("invalid JSON in {}", path.display()))?;
+    let raw: Vec<String> = serde_json::from_str(&text).unwrap_or_else(|err| {
+        warn!("{} is damaged and starts empty again: {err}", path.display());
+        Vec::new()
+    });
     let mut out = BTreeSet::new();
     for item in raw {
         if let Ok(id) = item.parse::<EndpointId>() {
@@ -186,6 +202,30 @@ pub fn save_peer_profiles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ascnet-p2p-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn identity_survives_restarts_and_a_damaged_file_does_not_stop_the_node() {
+        let dir = temp_dir("identity");
+        let first = load_or_create_key(&dir).unwrap().public();
+        assert_eq!(load_or_create_key(&dir).unwrap().public(), first);
+
+        fs::write(dir.join(KEY_FILE), b"").unwrap();
+        let second = load_or_create_key(&dir).unwrap().public();
+        assert_ne!(second, first);
+        assert_eq!(load_or_create_key(&dir).unwrap().public(), second);
+
+        save_peers(&dir, &BTreeSet::from([first])).unwrap();
+        assert_eq!(load_peers(&dir).unwrap(), BTreeSet::from([first]));
+        fs::write(dir.join(PEERS_FILE), [0u8, 159]).unwrap();
+        assert!(load_peers(&dir).unwrap().is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn local_profile_roundtrips_utf8_and_ignores_empty() {

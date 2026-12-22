@@ -23,11 +23,15 @@ final class LogExport {
     private static final String[][] SOURCES = {
         {"Server log", "start-cradle.log", "start-cradle.log.tmp"},
         {"Relay log", "relay.log"},
+        {"Outbound proxy log", "outbound-proxy.log"},
+        {"Online play log", "p2p.log"},
         {"MongoDB log", "mongodb.log"},
         {"Client log (logcat)", "client.log"},
         {"Client log command output", "client-log.log"},
         {"Server install log", "install.log", "install.log.tmp"},
         {"MOD apply log", "mod-apply.log"},
+        {"CDN apply log", "cdn-apply.log"},
+        {"Game file check log", "cdn-audit.log"},
     };
 
     private LogExport() { }
@@ -36,10 +40,17 @@ final class LogExport {
         final String title;
         /** Null when the log does not exist. */
         final byte[] body;
+        /** The file it was read from, or null; runtime logs among them go into the digest. */
+        final String name;
 
         Section(String title, byte[] body) {
+            this(title, body, null);
+        }
+
+        Section(String title, byte[] body, String name) {
             this.title = title;
             this.body = body;
+            this.name = name;
         }
     }
 
@@ -75,9 +86,16 @@ final class LogExport {
             Document nested = documents.get("InfiniteLoop");
             if (!documents.containsKey(name) && nested != null && nested.directory) documents = list(resolver, folder, nested.id);
             Document document = documents.get(name);
-            if (document == null) return null;
-            return new String(readProgress(resolver, folder, document, tailBytes), StandardCharsets.UTF_8);
+            if (document == null) {
+                LogDetail.repeated("export", "read:" + name, "missing", "log folder has no " + name + " (" + documents.size() + " entries)");
+                return null;
+            }
+            String text = new String(readProgress(resolver, folder, document, tailBytes), StandardCharsets.UTF_8);
+            LogDetail.recovered("export", "read:" + name, "reading " + name + " from the log folder works again");
+            return text;
         } catch (Exception ignored) {
+            LogDetail.repeated("export", "read:" + name, ignored.getClass().getName(),
+                "reading " + name + " from the log folder failed: " + LogDetail.brief(ignored));
             return null;
         }
     }
@@ -104,6 +122,7 @@ final class LogExport {
 
     /** {@code clientLogcat}, when not null, is the client section: it was read just now, unlike a client.log left by Termux. */
     static String write(ContentResolver resolver, Uri destination, Uri folder, String appEvents, byte[] clientLogcat) {
+        long started = LogDetail.now();
         List<Section> sections = new ArrayList<>();
         Map<String, Document> documents = new HashMap<>();
         String folderNote = "Log folder: not selected";
@@ -117,8 +136,11 @@ final class LogExport {
                 folderNote = "Log folder: " + (documents.isEmpty() ? "empty" : String.join(", ", new java.util.TreeSet<>(documents.keySet())));
             } catch (Exception error) {
                 folderNote = "Log folder: unreadable (" + error.getClass().getSimpleName() + ")";
+                LogDetail.event("export", "text export: log folder unreadable: " + LogDetail.throwable(error));
             }
         }
+        LogDetail.event("export", "text export: " + folderNote + "; app events " + appEvents.length() + " chars"
+            + (clientLogcat == null ? "" : ", fresh client logcat " + LogDetail.bytes(clientLogcat.length)));
         appEvents = appEvents + "\n" + folderNote;
         for (String[] source : SOURCES) {
             Document chosen = null;
@@ -130,21 +152,37 @@ final class LogExport {
             if (chosen != null) {
                 try {
                     body = read(resolver, folder, chosen, MAX_BYTES);
-                } catch (Exception ignored) { }
+                } catch (Exception ignored) {
+                    LogDetail.event("export", "text export: reading " + source[0] + " failed: " + LogDetail.brief(ignored));
+                }
             }
             if (clientLogcat != null && source[0].startsWith("Client log (logcat)")) body = clientLogcat;
-            sections.add(new Section(source[0], body));
+            LogDetail.event("export", "text export: " + source[0] + " -> " + (chosen == null && body == null ? "not found"
+                : (body == null ? "unreadable" : LogDetail.bytes(body.length)) + (chosen == null ? "" : " of " + LogDetail.bytes(chosen.size)
+                    + (chosen.size > MAX_BYTES ? " (tail kept)" : ""))));
+            sections.add(new Section(source[0], body, chosen == null ? null : source[chosenIndex(source, chosen, documents)]));
         }
 
         try (OutputStream out = resolver.openOutputStream(destination, "wt")) {
-            if (out == null) return "Log export failed";
-            out.write(compose(appEvents, sections));
+            if (out == null) {
+                LogDetail.event("export", "text export failed: the destination could not be opened");
+                return "Log export failed";
+            }
+            byte[] composed = compose(appEvents, sections);
+            out.write(composed);
             boolean any = false;
             for (Section section : sections) any |= section.body != null;
+            LogDetail.event("export", "text export written: " + LogDetail.bytes(composed.length) + " in " + (LogDetail.now() - started) + " ms");
             return any ? "Logs exported" : "App log exported";
         } catch (Exception ignored) {
+            LogDetail.event("export", "text export failed after " + (LogDetail.now() - started) + " ms: " + LogDetail.throwable(ignored));
             return "Log export failed";
         }
+    }
+
+    private static int chosenIndex(String[] source, Document chosen, Map<String, Document> documents) {
+        for (int index = 1; index < source.length; index++) if (documents.get(source[index]) == chosen) return index;
+        return 0;
     }
 
     private static boolean hasAny(Map<String, Document> documents) {
@@ -155,15 +193,25 @@ final class LogExport {
         return false;
     }
 
+    /** The text export: the {@link LogDigest} first, then the app events and each log section. */
     static byte[] compose(String appEvents, List<Section> sections) {
+        Map<String, String> runtime = new java.util.LinkedHashMap<>();
+        for (Section section : sections) {
+            if (section.body != null && LogDigest.isRuntimeLog(section.name)) {
+                // The digest reads the end of each log, as the zip export does.
+                int from = Math.max(0, section.body.length - LogZip.DIGEST_RUNTIME_BYTES);
+                runtime.put(section.name, new String(section.body, from, section.body.length - from, StandardCharsets.UTF_8));
+            }
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        write(out, "Infinite Loop diagnostics\n\nApp events\n" + LogRedaction.text(appEvents) + "\n");
+        write(out, "Infinite Loop diagnostics\n\nDigest\n" + LogDigest.build(appEvents, runtime) + "\nApp events\n"
+            + LogRedaction.appText(appEvents) + "\n");
         for (Section section : sections) {
             write(out, "\n" + section.title + "\n");
             if (section.body == null) {
                 write(out, "Unavailable.\n");
             } else {
-                byte[] body = LogRedaction.bytes(section.body);
+                byte[] body = LogRedaction.bytes(section.body, section.name != null && section.name.startsWith("p2p.log") ? section.name : "");
                 out.write(body, 0, body.length);
                 if (section.body.length == 0 || section.body[section.body.length - 1] != '\n') write(out, "\n");
             }

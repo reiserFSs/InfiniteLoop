@@ -929,18 +929,7 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            int previousCharacterId = partner.CharacterId;
-            PartnerData? displaced = request.CharacterId == 0
-                ? null
-                : session.character.Partners?
-                    .FirstOrDefault(candidate => candidate.Id != partner.Id
-                        && candidate.CharacterId == request.CharacterId);
-            if (displaced is not null)
-                displaced.CharacterId = previousCharacterId;
-            partner.CharacterId = request.CharacterId;
-            if (displaced is not null)
-                session.character.NormalizePartnerMainSkillForCarrier(displaced);
-            session.character.NormalizePartnerMainSkillForCarrier(partner);
+            PartnerData? displaced = Carry(session, partner, request.CharacterId);
 
             session.SendPush(new NotifyPartnerDataList
             {
@@ -949,6 +938,27 @@ namespace AscNet.GameServer.Handlers
             });
             session.character.Save();
             session.SendResponse(new PartnerCarryResponse(), packet.Id);
+        }
+
+        /// <summary>
+        /// The in-memory part of PartnerCarryRequest (no save, nothing sent), shared with the database tool: the CUB goes
+        /// with <paramref name="characterId"/> (0 = back), and a CUB that character had takes the moved CUB's place.
+        /// </summary>
+        internal static PartnerData? Carry(Session session, PartnerData partner, int characterId)
+        {
+            int previousCharacterId = partner.CharacterId;
+            PartnerData? displaced = characterId == 0
+                ? null
+                : session.character.Partners?
+                    .FirstOrDefault(candidate => candidate.Id != partner.Id
+                        && candidate.CharacterId == characterId);
+            if (displaced is not null)
+                displaced.CharacterId = previousCharacterId;
+            partner.CharacterId = characterId;
+            if (displaced is not null)
+                session.character.NormalizePartnerMainSkillForCarrier(displaced);
+            session.character.NormalizePartnerMainSkillForCarrier(partner);
+            return displaced;
         }
 
         private static List<int> ReadMaterialPartnerIds(byte[] content)

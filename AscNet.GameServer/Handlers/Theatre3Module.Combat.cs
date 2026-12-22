@@ -210,7 +210,7 @@ internal static partial class Theatre3Module
                 Partner = robotId == 0 ? mutation.Session.character.Partners.FirstOrDefault(partner => partner.CharacterId == character.Id) : null,
                 IsRobot = robotId != 0, RobotId = robotId, IsNpc = false,
                 CharacterCareer = Rows<CharacterTable>().Single(row => row.Id == character.Id).Career,
-                CharacterSkillPlus = robotId != 0 ? new Dictionary<int, int>() : FightModule.BuildCharacterSkillPlus(mutation.Session, character),
+                CharacterSkillPlus = robotId != 0 ? new Dictionary<int, int>() : FightModule.BuildBattleSkillPlus(mutation.Session, character),
                 MagicIds = new Dictionary<int, int>()
             };
         }

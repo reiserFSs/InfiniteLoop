@@ -43,13 +43,26 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
     private DataInputStream in;
     private OutputStream out;
     private int requestId = 1;
+    private final String server;
+    private final long openedAt = LogDetail.now();
+    private int commands;
 
     MongoClient(String host, int port, String database, int timeoutMs) throws IOException {
         this.database = database;
-        socket.connect(new InetSocketAddress(host, port), timeoutMs);
+        this.server = host + ":" + port;
+        long started = LogDetail.now();
+        try {
+            socket.connect(new InetSocketAddress(host, port), timeoutMs);
+        } catch (IOException | RuntimeException failure) {
+            LogDetail.event("mongo", "connect " + server + " (timeout " + timeoutMs + " ms) failed after " + (LogDetail.now() - started)
+                + " ms: " + LogDetail.brief(failure));
+            throw failure;
+        }
         socket.setSoTimeout(timeoutMs);
         in = new DataInputStream(socket.getInputStream());
         out = socket.getOutputStream();
+        LogDetail.event("mongo", "connected to " + server + " database " + database + " in " + (LogDetail.now() - started)
+            + " ms (read timeout " + timeoutMs + " ms)");
     }
 
     void authenticateLocal(String password) throws IOException {
@@ -58,6 +71,8 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
         Base64.Encoder encoder = Base64.getEncoder();
         String nonce = encoder.encodeToString(random);
         String bare = "n=cradle_local,r=" + nonce;
+        long started = LogDetail.now();
+        LogDetail.event("mongo", "authenticating to " + server + " with SCRAM-SHA-256 (local user)");
         try {
             Map<String, Object> first = command(Bson.doc("saslStart", 1, "mechanism", "SCRAM-SHA-256",
                 "payload", binary("n,," + bare), "options", Bson.doc("skipEmptyExchange", true)));
@@ -92,8 +107,16 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
                 last = command(Bson.doc("saslContinue", 1, "conversationId", conversation.intValue(), "payload", binary("")));
                 if (!Boolean.TRUE.equals(last.get("done"))) throw new IOException("MongoDB authentication did not complete");
             }
+            LogDetail.event("mongo", "authenticated to " + server + " in " + (LogDetail.now() - started) + " ms (" + rounds + " iterations)");
         } catch (GeneralSecurityException | IllegalArgumentException error) {
+            LogDetail.event("mongo", "authentication to " + server + " failed after " + (LogDetail.now() - started) + " ms: "
+                + error.getClass().getName());
             throw new IOException("MongoDB authentication failed", error);
+        } catch (IOException | RuntimeException error) {
+            LogDetail.event("mongo", "authentication to " + server + " failed after " + (LogDetail.now() - started) + " ms: "
+                + error.getClass().getName() + (error instanceof CommandException ? " code " + ((CommandException) error).code : "")
+                + (error instanceof CommandException ? "" : ": " + error.getMessage()));
+            throw error;
         }
     }
 
@@ -128,6 +151,8 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
 
     @Override
     public void close() {
+        LogDetail.event("mongo", "closing connection to " + server + " after " + commands + " command(s), "
+            + (LogDetail.now() - openedAt) + " ms open");
         try {
             socket.close();
         } catch (IOException ignored) {
@@ -140,12 +165,93 @@ final class MongoClient implements Closeable, PlayerAccounts.Db {
         if (body.containsKey("update") || body.containsKey("delete"))
             body.put("writeConcern", Bson.doc("w", 1, "j", true));
         body.put("$db", database);
-        byte[] payload = Bson.encode(body);
-        ByteBuffer request = ByteBuffer.allocate(16 + 4 + 1 + payload.length).order(ByteOrder.LITTLE_ENDIAN);
-        request.putInt(request.capacity()).putInt(requestId++).putInt(0).putInt(OP_MSG).putInt(0).put((byte) 0).put(payload);
-        out.write(request.array());
-        out.flush();
-        return checked(readReply());
+        String described = describe(body);
+        int id = requestId;
+        long started = LogDetail.now();
+        commands++;
+        try {
+            byte[] payload = Bson.encode(body);
+            ByteBuffer request = ByteBuffer.allocate(16 + 4 + 1 + payload.length).order(ByteOrder.LITTLE_ENDIAN);
+            request.putInt(request.capacity()).putInt(requestId++).putInt(0).putInt(OP_MSG).putInt(0).put((byte) 0).put(payload);
+            out.write(request.array());
+            out.flush();
+            Map<String, Object> reply = checked(readReply());
+            LogDetail.event("mongo", "#" + id + " " + described + " (" + payload.length + " bytes) -> ok in " + (LogDetail.now() - started)
+                + " ms" + summary(reply));
+            return reply;
+        } catch (CommandException error) {
+            LogDetail.event("mongo", "#" + id + " " + described + " -> error code " + error.code + " after " + (LogDetail.now() - started) + " ms");
+            throw error;
+        } catch (IOException | RuntimeException error) {
+            LogDetail.event("mongo", "#" + id + " " + described + " -> failed after " + (LogDetail.now() - started) + " ms: "
+                + error.getClass().getName() + (error.getMessage() == null ? "" : ": " + error.getMessage()));
+            throw error;
+        }
+    }
+
+    /** The command's name, its collection and the field names it filters, sorts and projects on: never a value. */
+    static String describe(Map<String, Object> body) {
+        if (body.isEmpty()) return "(empty command)";
+        String name = body.keySet().iterator().next();
+        StringBuilder text = new StringBuilder(name);
+        Object target = body.get(name);
+        if (name.equals("getMore")) target = body.get("collection");
+        if (target instanceof String && !name.startsWith("sasl")) text.append(' ').append(target);
+        appendFields(text, "filter", body.get("filter"));
+        appendFields(text, "sort", body.get("sort"));
+        appendFields(text, "projection", body.get("projection"));
+        for (String batch : new String[] {"updates", "deletes"}) {
+            Object items = body.get(batch);
+            if (!(items instanceof List)) continue;
+            text.append(' ').append(((List<?>) items).size()).append(' ').append(batch);
+            for (Object item : (List<?>) items) {
+                if (!(item instanceof Map)) continue;
+                Map<?, ?> entry = (Map<?, ?>) item;
+                appendFields(text, "q", entry.get("q"));
+                appendFields(text, "u", entry.get("u"));
+                for (String flag : new String[] {"multi", "upsert", "limit"}) if (entry.containsKey(flag)) text.append(' ').append(flag).append('=').append(entry.get(flag));
+            }
+        }
+        return text.toString();
+    }
+
+    private static void appendFields(StringBuilder text, String label, Object document) {
+        if (!(document instanceof Map)) return;
+        text.append(' ').append(label).append('{');
+        boolean first = true;
+        for (Map.Entry<?, ?> field : ((Map<?, ?>) document).entrySet()) {
+            if (!first) text.append(',');
+            first = false;
+            text.append(field.getKey());
+            // Operators such as $set or $pull name the fields they change; their values stay out of the log.
+            if (String.valueOf(field.getKey()).startsWith("$") && field.getValue() instanceof Map) {
+                text.append('(').append(String.join(",", keys((Map<?, ?>) field.getValue()))).append(')');
+            }
+        }
+        text.append('}');
+    }
+
+    private static List<String> keys(Map<?, ?> document) {
+        List<String> names = new ArrayList<>();
+        for (Object key : document.keySet()) names.add(String.valueOf(key));
+        return names;
+    }
+
+    private static String summary(Map<String, Object> reply) {
+        StringBuilder text = new StringBuilder();
+        if (reply.containsKey("n")) text.append(", n=").append(Bson.asLong(reply.get("n")));
+        if (reply.containsKey("nModified")) text.append(", modified=").append(Bson.asLong(reply.get("nModified")));
+        Object cursor = reply.get("cursor");
+        if (cursor instanceof Map) {
+            for (String batch : new String[] {"firstBatch", "nextBatch"}) {
+                Object rows = ((Map<?, ?>) cursor).get(batch);
+                if (rows instanceof List) text.append(", ").append(((List<?>) rows).size()).append(" document(s)");
+            }
+            Long more = Bson.asLong(((Map<?, ?>) cursor).get("id"));
+            if (more != null && more != 0) text.append(", more to fetch");
+        }
+        if (reply.containsKey("done")) text.append(", done=").append(reply.get("done"));
+        return text.toString();
     }
 
     private Map<String, Object> readReply() throws IOException {

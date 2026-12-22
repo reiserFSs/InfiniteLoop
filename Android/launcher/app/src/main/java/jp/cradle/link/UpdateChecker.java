@@ -103,18 +103,43 @@ final class UpdateChecker {
 
     /** The tag of the newest published release that is newer than {@code current}, or null. */
     static String newest(String repository, String current, List<ReleaseInfo> releases) {
-        if (!validRepository(repository) || !VERSION.matcher(current).matches()) return null;
+        if (!validRepository(repository) || !VERSION.matcher(current).matches()) {
+            LogDetail.event("net", "release selection: skipped, invalid repository or installed version " + current);
+            return null;
+        }
         String bestVersion = current;
         String bestTag = null;
+        int unpublished = 0, otherTags = 0, notNewer = 0, missingApk = 0, missingSums = 0;
         for (ReleaseInfo release : releases) {
-            if (release.draft || release.prerelease) continue;
+            if (release.draft || release.prerelease) {
+                unpublished++;
+                continue;
+            }
             String version = versionOfTag(release.tag);
-            if (version == null || compare(version, bestVersion) <= 0) continue;
-            if (!hasAsset(release, APK, assetUrl(repository, release.tag, APK))) continue;
-            if (!hasAsset(release, SUMS, assetUrl(repository, release.tag, SUMS))) continue;
+            if (version == null) {
+                otherTags++;
+                continue;
+            }
+            if (compare(version, bestVersion) <= 0) {
+                notNewer++;
+                continue;
+            }
+            if (!hasAsset(release, APK, assetUrl(repository, release.tag, APK))) {
+                missingApk++;
+                LogDetail.event("net", "release selection: " + release.tag + " is newer but has no " + APK + " at its expected address");
+                continue;
+            }
+            if (!hasAsset(release, SUMS, assetUrl(repository, release.tag, SUMS))) {
+                missingSums++;
+                LogDetail.event("net", "release selection: " + release.tag + " is newer but has no " + SUMS + " at its expected address");
+                continue;
+            }
             bestVersion = version;
             bestTag = release.tag;
         }
+        LogDetail.event("net", "release selection: " + releases.size() + " releases, installed " + current + "; skipped " + unpublished
+            + " draft/prerelease, " + otherTags + " other tags, " + notNewer + " not newer, " + missingApk + " without APK, "
+            + missingSums + " without checksums -> " + (bestTag == null ? "none" : bestTag));
         return bestTag;
     }
 

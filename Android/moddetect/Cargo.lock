@@ -26,6 +26,7 @@ dependencies = [
  "aes",
  "anyhow",
  "ctr",
+ "libc",
  "lz4_flex",
  "serde_json",
  "sha1",

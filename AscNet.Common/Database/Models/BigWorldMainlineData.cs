@@ -101,6 +101,8 @@ namespace AscNet.Common.Database
 
         public void Save()
         {
+            if (DryRun.Active)
+                return;
             Normalize();
             collection.ReplaceOne(
                 Builders<BigWorldMainlineData>.Filter.Eq(x => x.PlayerId, PlayerId),

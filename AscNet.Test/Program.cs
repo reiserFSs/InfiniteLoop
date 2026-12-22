@@ -437,6 +437,12 @@ namespace AscNet.Test
                     ValidateSecurityValidationConcurrency();
                     return;
                 }
+                if (args.Contains("--dbtool-demo-seed")) { SeedDbToolDemo(); return; }
+                if (args.Contains("--dbtool-only"))
+                {
+                    ValidateDbTool();
+                    return;
+                }
                 if (args.Contains("--public-hosting-only"))
                 {
                     ValidatePublicHostingHardening();
@@ -609,6 +615,16 @@ namespace AscNet.Test
                 {
                     ValidateTeamRecommendCompatibility();
                     ValidateTeamRecommendGlobalStandings();
+                    return;
+                }
+                if (args.Contains("--honor-level-only"))
+                {
+                    ValidateHonorLevelCompatibility();
+                    return;
+                }
+                if (args.Contains("--account-command-only"))
+                {
+                    ValidateAccountCommandCompatibility();
                     return;
                 }
                 if (args.Contains("--fangkuai-only"))
@@ -1794,6 +1810,8 @@ namespace AscNet.Test
                 Step("ValidateCharacterTowerCompatibility", () => ValidateCharacterTowerCompatibility());
                 Step("ValidateShopCompatibility", () => ValidateShopCompatibility());
                 Step("ValidateShopRefreshCompatibility", () => ValidateShopRefreshCompatibility());
+                Step("ValidateHonorLevelCompatibility", () => ValidateHonorLevelCompatibility());
+                Step("ValidateAccountCommandCompatibility", () => ValidateAccountCommandCompatibility());
                 Step("ValidatePurchasesCompatibility", () => ValidatePurchasesCompatibility());
                 Step("ValidateCnFirstPayCompatibility", () => ValidateCnFirstPayCompatibility());
                 Step("ValidateChatSocialCompatibility", () => ValidateChatSocialCompatibility());
@@ -11129,17 +11147,18 @@ namespace AscNet.Test
             inventory.Do(basicWeaponTicket.Id, int.MinValue);
             AssertEqual(0L, grantedTicket.Count, "Basic Weapon R&D Ticket zero floor");
 
-            Type itemCommandType = RequiredAscNetGameServerType("AscNet.GameServer.Commands.ItemCommand");
+            // The bulk target lives in the build-up steps shared by /item and the database tool.
+            Type playerBuildType = RequiredAscNetGameServerType("AscNet.GameServer.Game.PlayerBuild");
             MethodInfo getBatchAddMaxTargetCount = RequiredMethod(
-                itemCommandType,
-                "GetBatchAddMaxTargetCount",
-                BindingFlags.Static | BindingFlags.NonPublic,
+                playerBuildType,
+                "BatchAddMaxTargetCount",
+                BindingFlags.Static | BindingFlags.Public,
                 [typeof(ItemTable)]);
             long batchTargetCount = (long)(getBatchAddMaxTargetCount.Invoke(null, [basicWeaponTicket])
-                ?? throw new InvalidDataException("ItemCommand.GetBatchAddMaxTargetCount returned null."));
+                ?? throw new InvalidDataException("PlayerBuild.BatchAddMaxTargetCount returned null."));
             AssertEqual(Inventory.GlobalItemMaxCount, batchTargetCount, "ItemCommand bulk add safe maximum");
             long giftBatchTargetCount = (long)(getBatchAddMaxTargetCount.Invoke(null, [gift])
-                ?? throw new InvalidDataException("ItemCommand.GetBatchAddMaxTargetCount returned null for a Gift template."));
+                ?? throw new InvalidDataException("PlayerBuild.BatchAddMaxTargetCount returned null for a Gift template."));
             AssertEqual(1L, giftBatchTargetCount, $"ItemCommand Gift bulk add safe maximum for {gift.Id} {gift.Name}");
         }
 
@@ -21502,6 +21521,7 @@ namespace AscNet.Test
 
             AscNet.Common.Database.Player aboveMaximumPlayer = CreateDrawCompatibilityPlayer(commandantPlayerId + 3);
             aboveMaximumPlayer.PlayerData.Level = terminalPlayerLevel.Level + 1;
+            aboveMaximumPlayer.PlayerData.HonorLevel = SessionExtensions.MaxHonorLevel;
             using (LoopbackSessionHarness aboveMaximumHarness = new(
                 CreateDrawCompatibilityCharacter(commandantPlayerId + 3),
                 aboveMaximumPlayer,

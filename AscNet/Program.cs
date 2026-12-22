@@ -28,6 +28,8 @@ namespace AscNet
 
             if (args.Length > 0 && args[0] == "--shutdown-local-mongo")
                 return ShutdownLocalMongo(args);
+            if (DbCommandLine.Handles(args))
+                return DbCommandLine.Run(args, UseResourceWorkingDirectory);
 
             if (Environment.GetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE") == "1")
             {
@@ -56,6 +58,7 @@ namespace AscNet
 
             SDKServer.SDKServer.Main(args);
             new Thread(Server.Instance.Start) { IsBackground = true }.Start();
+            SDKServer.Controllers.DbToolController.Announce(args);
 
             RegisterShutdownHandlers();
 
@@ -159,6 +162,7 @@ namespace AscNet
                     LoggerFactory.Info("Shutting down...", memberName: "");
                     Server.Instance.Stop();
                     SDKServer.SDKServer.Stop();
+                    try { Common.Database.Transfer.DbToolAccess.Stop(Common.Common.db); } catch { }
                     try { accountMaintenanceGuard?.Stop(); } catch { }
                     try { sigTermRegistration?.Dispose(); } catch { }
                 }

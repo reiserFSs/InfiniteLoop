@@ -2,6 +2,7 @@
 using AscNet.Common.MsgPack;
 using AscNet.Common.Database;
 using AscNet.Common.Util;
+using AscNet.GameServer.Game;
 using AscNet.GameServer.Handlers;
 using AscNet.Table.V2.share.item;
 using Newtonsoft.Json;
@@ -54,19 +55,12 @@ namespace AscNet.GameServer.Commands
                 bool useMaxCount = Amount.Equals("max", StringComparison.OrdinalIgnoreCase);
                 int amount = useMaxCount ? 0 : Miscs.ParseIntOr(Amount);
 
-                foreach (ItemTable itemTable in TableReaderV2.Parse<ItemTable>())
+                PlayerBuild.ItemGrant grant = PlayerBuild.AddAllItems(session, amount, useMaxCount, neverLower: false, changed =>
                 {
-                    if (UnlockWeaponCoating(itemTable.Id, amount != 0 || useMaxCount))
-                        continue;
-                    Item? existingItem = session.inventory.Items.FirstOrDefault(x => x.Id == itemTable.Id);
-                    long currentCount = existingItem?.Count ?? 0;
-                    long targetCount = GetBatchAddMaxTargetCount(itemTable);
-                    long grantAmount = useMaxCount
-                        ? targetCount - currentCount
-                        : Math.Min(amount, targetCount - currentCount);
-                    notifyItemData.ItemDataList.Add(
-                        session.inventory.Do(itemTable.Id, (int)Math.Clamp(grantAmount, int.MinValue, int.MaxValue)));
-                }
+                    session.character.Save();
+                    session.SendPush(new NotifyWeaponFashionInfo { WeaponFashionDataList = changed });
+                });
+                notifyItemData.ItemDataList.AddRange(grant.Items);
             }
             else
             {
@@ -91,10 +85,11 @@ namespace AscNet.GameServer.Commands
         // holds it in the bag, so a grant unlocks the fashion instead (same as RewardHandler).
         private bool UnlockWeaponCoating(int itemId, bool grant)
         {
-            if (!RewardHandler.TryResolveWeaponFashionReward(itemId, out int weaponFashionId))
-                return false;
             List<WeaponFashionData> changed = [];
-            if (grant && RewardHandler.UnlockWeaponFashionReward(weaponFashionId, session, changed))
+            bool? unlocked = PlayerBuild.UnlockWeaponCoating(session, itemId, grant, changed);
+            if (unlocked is null)
+                return false;
+            if (unlocked == true)
             {
                 session.character.Save();
                 session.SendPush(new NotifyWeaponFashionInfo { WeaponFashionDataList = changed });
@@ -209,14 +204,5 @@ namespace AscNet.GameServer.Commands
             session.SendPush(notifyItemData);
         }
 
-        private static long GetBatchAddMaxTargetCount(ItemTable itemTable)
-        {
-            // Gift and selection boxes are rendered as individual entries by the client.
-            // Keep one copy during a bulk grant to avoid expanding the inventory excessively.
-            if (itemTable.ItemType == (int)ItemType.Gift)
-                return 1;
-
-            return Math.Min(Inventory.GetMaxCount(itemTable), Inventory.GlobalItemMaxCount);
-        }
     }
 }

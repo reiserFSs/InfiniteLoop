@@ -72,6 +72,32 @@ final class UiKit {
         }
     }
 
+    /**
+     * A thin outline just inside a slanted bar (the shape Progress and Chain fill): idle markers keep a 3:1 edge against
+     * the ground even where their fill is close to it.
+     */
+    static void outline(Canvas canvas, Paint paint, Path path, float left, float right, float height, float lean,
+                        float stroke, int color) {
+        float half = stroke / 2;
+        float shift = height <= 0 ? 0 : 2 * lean * half / height;
+        path.reset();
+        path.moveTo(left + lean - shift + half, half);
+        path.lineTo(right + lean - shift - half, half);
+        path.lineTo(right - lean + shift - half, height - half);
+        path.lineTo(left - lean + shift + half, height - half);
+        path.close();
+        Paint.Style style = paint.getStyle();
+        int color0 = paint.getColor();
+        float width0 = paint.getStrokeWidth();
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(stroke);
+        paint.setColor(color);
+        canvas.drawPath(path, paint);
+        paint.setStyle(style);
+        paint.setColor(color0);
+        paint.setStrokeWidth(width0);
+    }
+
     static TextView text(Context context, CharSequence value, float sp, int color) {
         TextView view = new TextView(context);
         view.setText(value);
@@ -332,7 +358,7 @@ final class UiKit {
         }
 
         private void startFrames() {
-            if (running || !isAttachedToWindow() || !animationsEnabled(getContext())) return;
+            if (running || !isAttachedToWindow() || getWindowVisibility() != VISIBLE || !animationsEnabled(getContext())) return;
             running = true;
             postOnAnimation(frame);
         }
@@ -356,6 +382,17 @@ final class UiKit {
             removeCallbacks(frame);
             running = false;
             super.onDetachedFromWindow();
+        }
+
+        /** No frames while the launcher is in the background (a server update can run there for minutes). */
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) {
+                startFrames();
+            } else {
+                removeCallbacks(frame);
+                running = false;
+            }
         }
 
         @Override
@@ -384,6 +421,7 @@ final class UiKit {
             paint.setColor(palette.off);
             parallelogram(left, right, lean);
             canvas.drawPath(path, paint);
+            outline(canvas, paint, path, left, right, thickness, lean, density, palette.sub);
             float fillRight;
             if (target < 0) {
                 float cycle = animated ? (now % 1400) / 1400f : 0.3f;
@@ -425,7 +463,7 @@ final class UiKit {
     static final class Chain extends View {
         private final Palette palette;
         private final Paint segment = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.text.TextPaint label = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private String[] names = new String[0];
         private int[] states = new int[0];
@@ -437,6 +475,10 @@ final class UiKit {
         private static float lastShown;
         private int active = -1;
         private float shown;
+        /** The labels laid out on up to two lines, for the slot width and line count they were made for. */
+        private android.text.StaticLayout[] layouts;
+        private float layoutSlot = -1f;
+        private int layoutLines;
 
         Chain(Context context, Palette palette) {
             super(context);
@@ -451,6 +493,10 @@ final class UiKit {
         }
 
         void set(String[] names, int[] states, float[] fills) {
+            if (!java.util.Arrays.equals(this.names, names)) {
+                layouts = null;
+                requestLayout();
+            }
             this.names = names;
             this.states = states;
             this.fills = fills == null ? new float[states.length] : fills;
@@ -458,8 +504,7 @@ final class UiKit {
             StringBuilder description = new StringBuilder();
             for (int index = 0; index < Math.min(names.length, states.length); index++) {
                 if (description.length() > 0) description.append(", ");
-                int status = states[index] == STATE_UP ? R.string.progress_done : states[index] == STATE_BOOT || states[index] == STATE_NOW ? R.string.progress_active : states[index] == STATE_BAD ? R.string.progress_failed : R.string.progress_waiting;
-                description.append(names[index]).append(": ").append(getContext().getString(status));
+                description.append(ProgressSteps.describe(names[index], getContext().getString(ProgressSteps.stateWord(states[index]))));
                 if (states[index] == STATE_BOOT && this.fills[index] >= 0) description.append(" ").append(Math.round(this.fills[index] * 100)).append("%");
             }
             setContentDescription(description.toString());
@@ -476,7 +521,8 @@ final class UiKit {
         }
 
         private void startFrames() {
-            if (framing || active < 0 || !isAttachedToWindow() || !animationsEnabled(getContext())) return;
+            if (framing || active < 0 || !isAttachedToWindow() || getWindowVisibility() != VISIBLE
+                    || !animationsEnabled(getContext())) return;
             framing = true;
             postOnAnimation(frame);
         }
@@ -491,7 +537,7 @@ final class UiKit {
         };
 
         private void startTick() {
-            if (ticking || !isAttachedToWindow() || !animationsEnabled(getContext())) return;
+            if (ticking || !isAttachedToWindow() || getWindowVisibility() != VISIBLE || !animationsEnabled(getContext())) return;
             for (int index = 0; index < states.length; index++) {
                 if (states[index] == STATE_BOOT && fills[index] < 0) {
                     ticking = true;
@@ -523,11 +569,58 @@ final class UiKit {
             super.onDetachedFromWindow();
         }
 
+        /** No frames or blink ticks while the launcher is in the background; they start again when it shows. */
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE) {
+                startTick();
+                startFrames();
+            } else {
+                removeCallbacks(tick);
+                removeCallbacks(frame);
+                ticking = false;
+                framing = false;
+            }
+        }
+
+        /** The width a label may use: its segment and half the gap to the next one. */
+        private float labelSlot(float viewWidth) {
+            float gap = 8 * density;
+            float lean = 5 * density * 0.364f;
+            return ScreenRefresh.slotWidth(viewWidth, names.length, gap, lean) + gap * 0.5f;
+        }
+
+        /** One line, or two when a label does not fit (a large font or a long translation): see ScreenRefresh. */
+        private int labelLines(float slot) {
+            float[] widths = new float[names.length];
+            for (int index = 0; index < names.length; index++) widths[index] = label.measureText(names[index]);
+            return ScreenRefresh.labelLines(widths, slot, 2);
+        }
+
         @Override
         protected void onMeasure(int widthSpec, int heightSpec) {
             Paint.FontMetrics metrics = label.getFontMetrics();
-            int height = Math.round(10 * density + 8 * density + (metrics.descent - metrics.ascent));
-            setMeasuredDimension(resolveSize(0, widthSpec), height);
+            int width = resolveSize(0, widthSpec);
+            int lines = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED ? 1 : labelLines(labelSlot(width));
+            int height = Math.round(10 * density + 8 * density + lines * (metrics.descent - metrics.ascent));
+            setMeasuredDimension(width, height);
+        }
+
+        private android.text.StaticLayout labelLayout(int index, float slot, int lines) {
+            if (layouts == null || layouts.length != names.length || layoutSlot != slot || layoutLines != lines) {
+                layouts = new android.text.StaticLayout[names.length];
+                layoutSlot = slot;
+                layoutLines = lines;
+            }
+            if (layouts[index] == null) {
+                String name = names[index];
+                layouts[index] = android.text.StaticLayout.Builder.obtain(name, 0, name.length(), label, Math.max(1, (int) slot))
+                    .setMaxLines(lines)
+                    .setEllipsize(android.text.TextUtils.TruncateAt.END)
+                    .setIncludePad(false)
+                    .build();
+            }
+            return layouts[index];
         }
 
         @Override
@@ -540,6 +633,8 @@ final class UiKit {
             float height = 10 * density;
             boolean on = (SystemClock.uptimeMillis() / 500) % 2 == 0;
             Paint.FontMetrics metrics = label.getFontMetrics();
+            float slot = labelSlot(getWidth());
+            int lines = labelLines(slot);
             for (int index = 0; index < count; index++) {
                 float x = lean + index * (width + gap);
                 int state = states[index];
@@ -572,8 +667,21 @@ final class UiKit {
                     }
                     canvas.restore();
                 }
+                // A step not reached yet keeps a 3:1 edge against the band even where its fill is close to it.
+                if (state == STATE_OFF || partial) outline(canvas, segment, path, x, x + width, height, lean, density, palette.sub);
                 label.setColor(state == STATE_UP || state == STATE_NOW ? palette.ink : palette.sub);
-                canvas.drawText(names[index], x - lean, height + 8 * density - metrics.ascent, label);
+                if (lines > 1) {
+                    // A large font or a long translation wraps to a second line (the view measured itself for it).
+                    canvas.save();
+                    canvas.translate(x - lean, height + 8 * density);
+                    labelLayout(index, slot, lines).draw(canvas);
+                    canvas.restore();
+                    continue;
+                }
+                // A long translation or a large font must not run into the next step's name: cut it with "…".
+                CharSequence name = android.text.TextUtils.ellipsize(names[index], label, Math.max(0f, slot),
+                    android.text.TextUtils.TruncateAt.END);
+                canvas.drawText(name, 0, name.length(), x - lean, height + 8 * density - metrics.ascent, label);
             }
         }
     }
@@ -641,6 +749,14 @@ final class UiKit {
             float radius = palette.asc ? 3 * density : trackHeight / 2;
             paint.setColor(blend(palette.off, palette.brand, progress));
             canvas.drawRoundRect(new RectF(left, top, left + trackWidth, top + trackHeight), radius, radius, paint);
+            // The off track keeps a 3:1 edge against the ground; it turns into the brand colour as the switch turns on.
+            float stroke = density;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(stroke);
+            paint.setColor(blend(palette.sub, palette.brand, progress));
+            canvas.drawRoundRect(new RectF(left + stroke / 2, top + stroke / 2, left + trackWidth - stroke / 2,
+                top + trackHeight - stroke / 2), radius, radius, paint);
+            paint.setStyle(Paint.Style.FILL);
             float knob = 20 * density;
             float travel = trackWidth - knob - 8 * density;
             float knobLeft = left + 4 * density + travel * progress;

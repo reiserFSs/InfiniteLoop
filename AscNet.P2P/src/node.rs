@@ -1340,6 +1340,20 @@ impl P2PNode {
         synthetic_uid(&self.endpoint.id())
     }
 
+    pub fn dns_resolver(&self) -> Result<iroh::dns::DnsResolver> {
+        Ok(self.endpoint.dns_resolver()?.clone())
+    }
+
+    /// Whether other players can reach this node now: it has a home relay.
+    pub fn network_ready(&self) -> bool {
+        self.endpoint.addr().relay_urls().next().is_some()
+    }
+
+    /// Waits until this node has a home relay, however long the network stays away.
+    pub async fn wait_network(&self) {
+        self.endpoint.online().await;
+    }
+
     pub fn addr(&self) -> EndpointAddr {
         self.endpoint.addr()
     }
@@ -1654,6 +1668,69 @@ impl P2PNode {
                 debug!("peer {peer_id} added (offline or unreachable: {err:#})");
                 Ok(None)
             }
+        }
+    }
+
+    /// Looks again for saved friends that are offline or have not yet been live-probed in this session.
+    /// Active gossip topics are re-joined with those peers so they are offered again when they come online.
+    pub async fn reach_saved_peers(&self) {
+        let saved = self.state.saved_peers.read().await.clone();
+        let missing: Vec<EndpointId> = {
+            let known = self.state.peer_profiles.read().await;
+            let online = self.state.online_peers.read().await;
+            saved
+                .iter()
+                .filter(|id| {
+                    !online.contains_key(*id)
+                        || !known
+                            .get(*id)
+                            .is_some_and(|c| c.profile.is_meaningful() && c.probed_at.is_some())
+                })
+                .copied()
+                .collect()
+        };
+        if missing.is_empty() || !self.network_ready() {
+            return;
+        }
+        let mut senders: Vec<GossipSender> = self
+            .channels
+            .read()
+            .await
+            .values()
+            .map(|active| active.sender.clone())
+            .collect();
+        if let Some(active) = self.leaderboard.read().await.as_ref() {
+            senders.push(active.sender.clone());
+        }
+        if let Some(active) = self.guild_directory.read().await.as_ref() {
+            senders.push(active.sender.clone());
+        }
+        senders.extend(
+            self.guild_topics
+                .read()
+                .await
+                .values()
+                .map(|active| active.sender.clone()),
+        );
+        senders.extend(
+            self.dorm_rooms
+                .read()
+                .await
+                .values()
+                .map(|active| active.sender.clone()),
+        );
+        senders.extend(
+            self.bigworld_hubs
+                .read()
+                .await
+                .values()
+                .map(|active| active.sender.clone()),
+        );
+        for sender in senders {
+            let _ = sender.join_peers(missing.clone()).await;
+        }
+        for peer in missing {
+            spawn_profile_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await;
         }
     }
 
@@ -2110,6 +2187,7 @@ impl P2PNode {
         BridgeEvent::Status {
             node_id: self.id().to_string(),
             synthetic_uid: self.synthetic_uid(),
+            network: self.network_ready(),
             channels,
             peers,
         }

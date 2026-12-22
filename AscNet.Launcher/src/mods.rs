@@ -135,7 +135,9 @@ fn scan(root: &Path) -> Result<Vec<ModInfo>> {
 }
 /// Mods the user can toggle; core mods are always installed and never offered.
 pub fn discover(root: &Path) -> Result<Vec<ModInfo>> {
-    Ok(scan(root)?.into_iter().filter(|m| !m.core).collect())
+    // classic-lobby is an Android JP-only compatibility mod. It is staged by the Android runtime and must not be
+    // offered by the desktop launcher, whose persistent-data layout does not provide its isolated lobby state.
+    Ok(scan(root)?.into_iter().filter(|m| !m.core && m.id != "classic-lobby").collect())
 }
 fn lua_string(value: &str) -> String {
     let mut out = String::from("\"");
@@ -538,7 +540,7 @@ fn apply_stopped(game_dir: &Path, persistent_dir: &Path, mods_root: &Path, confi
     // Core mods are mandatory: other mods depend on them, so a failed core aborts instead of skipping.
     let mut seen = BTreeSet::new();
     let ids: Vec<&String> = all.iter().filter(|m| m.core).map(|m| &m.id)
-        .chain(selected.iter().filter(|id| !all.iter().any(|m| &m.id == *id && m.core)))
+        .chain(selected.iter().filter(|id| *id != "classic-lobby" && !all.iter().any(|m| &m.id == *id && m.core)))
         .filter(|id| seen.insert(*id)).collect();
 
     // Collect mod file lists & stamps once; used both for fingerprint short-circuit and staging.

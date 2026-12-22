@@ -201,7 +201,15 @@ namespace AscNet.GameServer
                         {
                             session = new Session(id, tcpClient, remoteAddress);
                             session.MarkConnectionSlotAcquired();
-                            if (!isStopping && Sessions.TryAdd(id, session))
+                            // Added first, then checked: the database tool closes the game before it counts sessions, so either it
+                            // sees this session and refuses its write, or this check sees the write and the session is removed.
+                            bool admitted = !isStopping && Sessions.TryAdd(id, session);
+                            if (admitted && global::AscNet.Common.Database.Transfer.DbMaintenance.BlocksGame)
+                            {
+                                Sessions.TryRemove(KeyValuePair.Create(id, session));
+                                admitted = false;
+                            }
+                            if (admitted)
                             {
                                 session.Start();
                             }

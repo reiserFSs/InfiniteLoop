@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.READ_LOGS" />
 
     <queries>
@@ -29,25 +31,53 @@
     </queries>
 
     <application
+        android:name=".CradleApp"
         android:allowBackup="false"
         android:icon="@drawable/infinite_loop_icon"
         android:label="Infinite Loop"
+        android:networkSecurityConfig="@xml/network_security"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+        <!-- One-tap PLAY: the PLAY shortcut and the Quick Settings tile open this (only this app can), and it brings the
+             launcher to the front with PLAY instead of clearing its task. No window of its own. -->
+        <activity
+            android:name=".QuickPlayActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+        <!-- The database tool: the local server's own page, reachable only from the launcher's home screen. -->
+        <activity
+            android:name=".DbToolActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:exported="false" />
         <receiver
             android:name=".InstallResultReceiver"
             android:exported="false" />
         <receiver
             android:name=".TermuxResultReceiver"
             android:exported="false" />
+        <!-- Posts "updated, tap to open" after the launcher is replaced: Android does not reopen it. Sent by the system only. -->
+        <receiver
+            android:name=".AppReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".GameProxyVpnService"
             android:exported="false"
@@ -59,6 +89,17 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Routes only the selected game through the local Cradle relay." />
+        </service>
+        <!-- The Quick Settings PLAY tile: idle, a tap opens the launcher and runs PLAY; running, it opens the home screen. -->
+        <service
+            android:name=".PlayTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_notify_link"
+            android:label="@string/quick_play_short"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
     </application>
 </manifest>
