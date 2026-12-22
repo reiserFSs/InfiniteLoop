@@ -242,6 +242,7 @@ internal partial class Program
             // 12. Cryptographically verified GM tag & anti-spoof sanitization.
             const string verifiedGmNodeId = "79c2b698bd97a48723a312e54795574b5b36da3c46320c374b0d3c134f2acaf2";
             P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{verifiedGmNodeId}}","uid":1300000020,"online":true,"profile":{"name":"reiserFS","level":120} }""");
+            AssertEqual("[GM] ", P2PBridge.GmTagPrefix, "GM tag stays plain text because PGR name labels disable rich text");
             AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(1300000020u, out var gmInfo), "verified GM peer resolves");
             AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", gmInfo.Name, "verified GM peer gets GM tag in PlayerInfo");
 

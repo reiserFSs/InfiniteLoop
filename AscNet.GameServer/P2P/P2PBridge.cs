@@ -106,7 +106,8 @@ internal static class P2PBridge
         "79c2b698bd97a48723a312e54795574b5b36da3c46320c374b0d3c134f2acaf2"
     ];
     private static volatile HashSet<string> _verifiedGmNodeIds = new(DefaultVerifiedGmNodeIds, StringComparer.OrdinalIgnoreCase);
-    internal const string GmTagPrefix = "<color=#FF4D4F>[GM]</color> ";
+    // PGR name labels disable Unity rich text, so keep the GM prefix plain text.
+    internal const string GmTagPrefix = "[GM] ";
     private static readonly Regex RichTextTagRegex = new("<[^>]*>", RegexOptions.Compiled);
     private static readonly Regex LeadingGmPrefixRegex = new(
         @"^(?:\[\s*GM\s*\]|【\s*GM\s*】|\(\s*GM\s*\))\s*",
