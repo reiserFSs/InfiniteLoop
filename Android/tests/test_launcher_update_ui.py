@@ -44,10 +44,17 @@ class UpdateScreenTests(unittest.TestCase):
         # The server manifest request starts first and runs beside the launcher release list.
         self.assertLess(server, apk)
         self.assertIn('new Thread(serverCheck, "server-update-check").start()', check[server:apk])
-        self.assertIn("AppUpdater.check(repository, current)", check[apk:result])
+        self.assertIn("AppUpdater.check(repository, current, includePrereleases)", check[apk:result])
         self.assertIn("\n            }\n            boolean serverFailed", check[apk:result])
         self.assertIn("boolean success = !appFailure && !serverFailed", check)
         self.assertIn("updateCheckFailed = !success;", check)
+
+    def test_prerelease_toggle_invalidates_cached_update_and_rechecks(self):
+        updates = method(ACTIVITY, "renderUpdates")
+        for text in ('getBoolean("includePrereleases", false)', 'putBoolean("includePrereleases", enabled)',
+                     'remove("availableTag")', 'remove("lastAppCheck")', 'lastUpdateCheckAt = 0',
+                     'checkUpdates(true)', 'prereleaseRow.setEnabled(!updateChecking'):
+            self.assertIn(text, updates)
 
     def test_server_metadata_failure_keeps_the_verified_cached_candidate(self):
         select = method(ACTIVITY, "selectRuntimeUpdate")

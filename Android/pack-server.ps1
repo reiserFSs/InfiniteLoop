@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string] $Archive, [string] $Revision, [string] $SourceDirectory = (Split-Path $PSScriptRoot -Parent),
-    [string] $PartsDirectory, [string] $Manifest)
+    [string] $PartsDirectory, [string] $Manifest, [string] $P2pBinary)
 $ErrorActionPreference = 'Stop'
 if ($Revision -and $Revision -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid server revision.' }
 $publish = Join-Path ([IO.Path]::GetTempPath()) ('infinite-loop-server-' + [guid]::NewGuid())
@@ -12,6 +12,14 @@ try {
     Copy-Item -LiteralPath $relay -Destination (Join-Path $publish 'relay.py')
     $outbound = Join-Path $SourceDirectory 'Android/outbound_proxy.py'
     if (Test-Path -LiteralPath $outbound) { Copy-Item -LiteralPath $outbound -Destination (Join-Path $publish 'outbound_proxy.py') }
+    if ($P2pBinary) {
+        if (-not (Test-Path -LiteralPath $P2pBinary -PathType Leaf)) { throw 'P2P binary is missing.' }
+        Copy-Item -LiteralPath $P2pBinary -Destination (Join-Path $publish 'ascnet-p2p-aarch64')
+        if (-not $IsWindows) {
+            & chmod 755 (Join-Path $publish 'ascnet-p2p-aarch64')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not mark P2P binary executable.' }
+        }
+    }
     if ($Revision) { [IO.File]::WriteAllText((Join-Path $publish 'server-revision'), $Revision + "`n", [Text.UTF8Encoding]::new($false)) }
     if (Get-ChildItem -LiteralPath $publish -Recurse -Force -File | Where-Object {
         $_.Extension -in '.pcap','.pcapng','.wt','.bson','.log','.apk'

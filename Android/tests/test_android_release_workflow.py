@@ -125,7 +125,7 @@ class AndroidReleaseWorkflowTests(unittest.TestCase):
 
     def test_the_version_check_reads_the_same_field_as_gradle(self):
         gradle = GRADLE.read_text(encoding="utf-8")
-        self.assertRegex(gradle, r'(?m)^\s*versionName = "[0-9.]+"$', "build.gradle.kts must keep versionName on its own line")
+        self.assertRegex(gradle, r'(?m)^\s*versionName = "(?:[A-Za-z]{1,16})?[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}(?:-[0-9]{1,6}|-[A-Za-z]{1,16}(?:[.-]?[0-9]{1,6})?)?"$', "build.gradle.kts must keep versionName on its own line")
         sed = re.search(r"sed -n '([^']+)' Android/launcher/app/build.gradle.kts", self.text).group(1)
         self.assertEqual("s/^ *versionName = \"\\(.*\\)\"$/\\1/p", sed)
 

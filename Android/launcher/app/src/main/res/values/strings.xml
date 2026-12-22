@@ -440,6 +440,8 @@
     <string name="home_game">Game: %1$s</string>
     <string name="home_vpn_on">Game connection is on</string>
     <string name="settings_check_updates">Check for updates</string>
+    <string name="update_prereleases">Receive prerelease updates</string>
+    <string name="update_prereleases_note">Include test releases when checking for app updates.</string>
     <string name="client_manage_title">Game management</string>
     <string name="client_manage_version">%1$s · Version %2$s</string>
     <string name="client_manage_region_game">%1$s game</string>

@@ -58,6 +58,14 @@ class OnlinePlayTests(unittest.TestCase):
         self.assertEqual("wanted=0 pid=\n", self.run_script(
             'listening() { return 0; }; p2p_spawn 2>/dev/null; echo "wanted=$p2p_wanted pid=$p2p_pid"'))
 
+    def test_rolling_server_binary_takes_precedence_over_runtime(self):
+        self.helper('echo old\n')
+        path = self.root / "release/server/ascnet-p2p-aarch64"
+        path.write_text('#!/bin/bash\necho updated\n', encoding="utf-8")
+        path.chmod(0o755)
+        self.run_script('p2p_spawn; wait "$p2p_pid"')
+        self.assertEqual("updated\n", (self.root / "logs/p2p.log").read_text())
+
     def test_the_identity_is_kept_beside_the_database_and_private(self):
         self.helper('printf "%s\\n" "$@"\n')
         self.run_script('p2p_spawn; wait "$p2p_pid"')

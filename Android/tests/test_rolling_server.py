@@ -32,6 +32,8 @@ class RollingPackageTests(unittest.TestCase):
             outbound = root / "Android/outbound_proxy.py"
             outbound.parent.mkdir(parents=True)
             outbound.write_bytes(b"selected commit outbound proxy")
+            p2p = root / "ascnet-p2p"
+            p2p.write_bytes(b"new p2p binary")
             script = r"""
                 function dotnet {
                     if ($args[0] -ne 'publish' -or $args[1] -ne (Join-Path $env:FIXTURE 'AscNet/AscNet.csproj') -or
@@ -45,7 +47,7 @@ class RollingPackageTests(unittest.TestCase):
                     if ($env:INVALID_FILE) { [IO.File]::WriteAllText((Join-Path $out 'player.wt'), 'fixture') }
                     $global:LASTEXITCODE = 0
                 }
-                & $env:PACK_SCRIPT -Revision $env:REVISION -Archive (Join-Path $env:FIXTURE 'server.tar.gz') -SourceDirectory $env:FIXTURE
+                & $env:PACK_SCRIPT -Revision $env:REVISION -Archive (Join-Path $env:FIXTURE 'server.tar.gz') -SourceDirectory $env:FIXTURE -P2pBinary (Join-Path $env:FIXTURE 'ascnet-p2p')
             """
             env = dict(os.environ, FIXTURE=str(root), PACK_SCRIPT=str(ANDROID / "pack-server.ps1"), REVISION="a" * 40)
             command = ["pwsh", "-NoProfile", "-Command", script]
@@ -54,6 +56,9 @@ class RollingPackageTests(unittest.TestCase):
                 self.assertEqual(b"a" * 40 + b"\n", archive.extractfile("./server-revision").read())
                 self.assertEqual(relay.read_bytes(), archive.extractfile("./relay.py").read())
                 self.assertEqual(outbound.read_bytes(), archive.extractfile("./outbound_proxy.py").read())
+                self.assertEqual(p2p.read_bytes(), archive.extractfile("./ascnet-p2p-aarch64").read())
+                if os.name != "nt":
+                    self.assertTrue(archive.getmember("./ascnet-p2p-aarch64").mode & 0o111)
                 self.assertTrue(archive.getmember("./table").isdir())
             result = subprocess.run(command, env=dict(env, INVALID_FILE="yes"), capture_output=True, text=True)
             self.assertNotEqual(0, result.returncode)

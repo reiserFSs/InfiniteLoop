@@ -732,6 +732,7 @@ guest_install() (
             || die 'Server build is incomplete.'
         mv "$stage/mongo" "$stage/server/mongo"
     fi
+    [[ ! -f $stage/server/ascnet-p2p-aarch64 ]] || chmod 0700 "$stage/server/ascnet-p2p-aarch64"
     # The Python runtime depends only on the dependency lock (it holds the hash of every bundled wheel): an update that
     # did not change it keeps the existing runtime instead of reinstalling it.
     local lock_hash old_venv=
@@ -1091,7 +1092,8 @@ relay_start() {
 # Online switch is on, and it is never needed to play: whatever goes wrong with it is logged and the game goes on offline.
 p2p_port=2336
 p2p_spawn() {
-    p2p_helper=${app%/*}/runtime/ascnet-p2p-aarch64
+    p2p_helper=$app/ascnet-p2p-aarch64
+    [[ -x $p2p_helper ]] || p2p_helper=${app%/*}/runtime/ascnet-p2p-aarch64
     if [[ ! -x $p2p_helper ]]; then
         printf 'Online play is not in this runtime: playing offline.\n' >&2
         return 0
@@ -2182,6 +2184,7 @@ case ${1:-} in
             mkdir "$stage/server" "$stage/mongo" || return 1
             dpkg-deb -x "$deb" "$stage/mongo" || return 1
             tar -xzpf "$payload" --no-same-owner -C "$stage/server" || return 1
+            [[ ! -f $stage/server/ascnet-p2p-aarch64 ]] || chmod 0700 "$stage/server/ascnet-p2p-aarch64" || return 1
             [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table \
                 && -x $stage/mongo/usr/bin/mongod ]] || return 1
             mv "$stage/mongo" "$stage/server/mongo" || return 1
@@ -2236,7 +2239,7 @@ case ${1:-} in
         [[ -s $stage/server/.runtime-verified ]] || die 'Staged runtime verification did not complete.'
         version=${3:-unknown}
         if [[ $# == 2 && -s $script_dir/runtime-version.txt ]]; then read -r version < "$script_dir/runtime-version.txt"; fi
-        [[ $version =~ ^[A-Za-z0-9.]+$ ]] || die 'Invalid runtime version.'
+        [[ $version =~ ^[A-Za-z0-9.-]+$ ]] || die 'Invalid runtime version.'
         printf '%s\n' "$version" > "$stage/version"
         if [[ $active != "$termux_dir" || ! -e $termux_dir/setup.sh ]]; then
             ln -s current/setup.sh "$next"
@@ -2320,7 +2323,7 @@ case ${1:-} in
                 [[ -s $active/server/.runtime-verified ]] || { printf '{"installed":false}\n'; exit; }
                 read -r version < "$active/version"
             fi
-            [[ $version =~ ^[A-Za-z0-9.]+$ ]] || version=unknown
+            [[ $version =~ ^[A-Za-z0-9.-]+$ ]] || version=unknown
             if command -v proot-distro >/dev/null && timeout -k 5 25 \
                 proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" -- env INFINITE_LOOP_APP="$guest_app" \
                 /bin/bash -s -- --guest verify < "$0" >/dev/null 2>&1; then

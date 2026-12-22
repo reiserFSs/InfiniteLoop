@@ -100,7 +100,7 @@ Invoke-Checked $signer @('verify', '--verbose', (Join-Path $package 'Infinite-Lo
 $setup = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup.sh')).Replace("`r`n", "`n")
 [IO.File]::WriteAllText((Join-Path $package 'setup.sh'), $setup, [Text.UTF8Encoding]::new($false))
 $appConfig = Get-Content -LiteralPath (Join-Path $launcher 'app/build.gradle.kts') -Raw
-if ($appConfig -notmatch '(?m)^\s*versionName = "([0-9.]+)"') { throw 'Cannot determine the Android runtime version.' }
+if ($appConfig -notmatch '(?m)^\s*versionName = "((?:[A-Za-z]{1,16})?[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}(?:-[0-9]{1,6}|-[A-Za-z]{1,16}(?:[.-]?[0-9]{1,6})?)?)"') { throw 'Cannot determine the Android runtime version.' }
 [IO.File]::WriteAllText((Join-Path $package 'runtime-version.txt'), $Matches[1] + "`n", [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $package
 Copy-Runtime (Join-Path $PSScriptRoot 'runtime') (Join-Path $package 'runtime')

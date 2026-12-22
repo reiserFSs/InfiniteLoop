@@ -13,6 +13,7 @@ on:
       - 'AscNet.SDKServer/**'
       - 'AscNet.Logging/**'
       - 'AscNet.Table/**'
+      - 'AscNet.P2P/**'
       - 'Resources/**'
       - '!AscNet*/**/*.md'
       - 'Android/relay.py'
@@ -76,6 +77,29 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            AscNet.P2P/target
+          key: ${{ runner.os }}-${{ runner.arch }}-p2p-cargo-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-p2p-cargo-
+      - name: Build P2P
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add aarch64-unknown-linux-musl
+          cargo test --locked --manifest-path AscNet.P2P/Cargo.toml
+          cargo build --release --locked --manifest-path AscNet.P2P/Cargo.toml --target aarch64-unknown-linux-musl
+          ! readelf -l AscNet.P2P/target/aarch64-unknown-linux-musl/release/ascnet-p2p | grep -q INTERP
+      - uses: actions/cache@v4
+        with:
+          path: |
             ~/.nuget/packages
           key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Packages.props', 'NuGet.Config') }}
           restore-keys: |
@@ -99,7 +123,8 @@ jobs:
           mkdir -p "$out"
           payload="$out/server-$GITHUB_SHA.tar.gz"
           pwsh -NoProfile -File Android/pack-server.ps1 -Archive "$payload" -Revision "$GITHUB_SHA" \
-            -PartsDirectory "$out" -Manifest "$out/server-$GITHUB_SHA.parts"
+            -PartsDirectory "$out" -Manifest "$out/server-$GITHUB_SHA.parts" \
+            -P2pBinary "$PWD/AscNet.P2P/target/aarch64-unknown-linux-musl/release/ascnet-p2p"
           digest=$(sha256sum "$payload" | cut -d' ' -f1)
           jq -n --arg commit "$GITHUB_SHA" --arg sha256 "$digest" --arg source "$(cat "$RUNNER_TEMP/source")" \
             '{commit:$commit,sha256:$sha256,source:$source}' > "$out/android-server.json"

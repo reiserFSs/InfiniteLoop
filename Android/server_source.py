@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Everything the server archive is built and packed from (AscNet.csproj and the projects it references, the content it
 # copies from Resources, the Android helpers pack-server.ps1 adds, and the packers themselves).
 INPUTS = (
-    "AscNet", "AscNet.Common", "AscNet.GameServer", "AscNet.SDKServer", "AscNet.Logging", "AscNet.Table", "Resources",
+    "AscNet", "AscNet.Common", "AscNet.GameServer", "AscNet.SDKServer", "AscNet.Logging", "AscNet.Table", "AscNet.P2P", "Resources",
     "Android/relay.py", "Android/outbound_proxy.py", "Android/pack-server.ps1", "Android/server_parts.py",
     "global.json", "NuGet.Config", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
 )

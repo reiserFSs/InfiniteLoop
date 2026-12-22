@@ -51,7 +51,7 @@ final class AppUpdater {
     private AppUpdater() { }
 
     /** The tag of a newer release of {@code repository}, or null when the installed version is current. */
-    static String check(String repository, String currentVersion) throws IOException, JSONException {
+    static String check(String repository, String currentVersion, boolean includePrereleases) throws IOException, JSONException {
         if (!UpdateChecker.validRepository(repository)) {
             LogDetail.event("net", "app update check: invalid repository setting (" + (repository == null ? "null" : repository.length() + " chars") + ")");
             throw new IOException("Invalid update repository");
@@ -67,7 +67,7 @@ final class AppUpdater {
             releases.addAll(found);
             if (found.size() < APP_RELEASES_PER_PAGE) break;
         }
-        String newest = UpdateChecker.newest(repository, currentVersion, releases);
+        String newest = UpdateChecker.newest(repository, currentVersion, releases, includePrereleases);
         LogDetail.event("net", "app update check: " + releases.size() + " releases on " + pages + " page(s) in "
             + (LogDetail.now() - started) + " ms -> " + (newest == null ? "no newer release" : "newer release " + newest));
         return newest;
