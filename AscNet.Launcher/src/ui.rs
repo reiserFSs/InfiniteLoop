@@ -791,6 +791,8 @@ pub fn show_fatal(message: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// A `MsgId` with no branch in `Tx.text` renders an empty line; the compiler can't see that.
     #[test]
     fn every_message_id_has_wording() {
@@ -801,6 +803,204 @@ mod tests {
         let text_fn = source.split("pure public function text(").nth(1).unwrap().split("pure public function dialog-title").next().unwrap();
         for id in ids {
             assert!(text_fn.contains(&format!("MsgId.{id})")), "Tx.text has no branch for MsgId.{id}");
+        }
+    }
+
+    /// Writes an RGBA buffer as a PNG using `flate2` (no extra image-encoding crate).
+    fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c: u32 = 0xffff_ffff;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend_from_slice(tag);
+            out.extend_from_slice(data);
+            let crc = crc32(&out[start..]);
+            out.extend_from_slice(&crc.to_be_bytes());
+        }
+
+        let mut raw = Vec::with_capacity(((width * 4) + 1) as usize * height as usize);
+        for y in 0..height as usize {
+            raw.push(0);
+            let row_start = y * width as usize * 4;
+            raw.extend_from_slice(&rgba[row_start..row_start + width as usize * 4]);
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&raw).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &compressed);
+        chunk(&mut png, b"IEND", &[]);
+        std::fs::write(path, png).unwrap();
+    }
+
+    struct HeadlessPlatform {
+        window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    }
+
+    impl slint::platform::Platform for HeadlessPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.window.clone())
+        }
+    }
+
+    fn render_rgba(window: &slint::platform::software_renderer::MinimalSoftwareWindow, w: u32, h: u32) -> Vec<u8> {
+        use slint::platform::software_renderer::PremultipliedRgbaColor;
+        let mut buf = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
+        window.request_redraw();
+        slint::platform::update_timers_and_animations();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut buf, w as usize);
+        });
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for p in buf {
+            rgba.extend_from_slice(&[p.red, p.green, p.blue, 255]);
+        }
+        rgba
+    }
+
+    /// Detects the vertical scrollbar thumb inside the centred 560px SettingsPlate.
+    /// `VScrollBar` is 6px wide at the right edge of the plate inner area (`x = plate_right - 20 - 6`).
+    fn scrollbar_visible(rgba: &[u8], w: u32, h: u32) -> bool {
+        let plate_right = (w as i32 + 560) / 2;
+        let bar_x = (plate_right - 20 - 3) as usize;
+        // Scan the full possible body vertical range so short thumbs at the top aren't missed.
+        let y_start = 102usize.min(h as usize);
+        let y_end = (h as usize).saturating_sub(40);
+        let mut thumb_pixels = 0;
+        for y in y_start..y_end {
+            let idx = (y * w as usize + bar_x) * 4;
+            let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+            // VScrollBar thumb is #7d838e (r=125,g=131,b=142); plate background is #0b0c0f (r~11).
+            if r > 90 && g > 95 && b > 105 {
+                thumb_pixels += 1;
+            }
+        }
+        thumb_pixels >= 20
+    }
+
+    fn setup_settings(s: &S, mac: bool, mods: &[(&str, &str, bool)]) {
+        s.set_ui_font("Noto Sans".into());
+        s.set_language(0);
+        s.set_screen(Screen::Settings);
+        s.set_mac(mac);
+        s.set_folder(
+            if mac {
+                "/Users/player/Library/Application Support/Steam/steamapps/common/Punishing Gray Raven/PGR"
+            } else {
+                r"D:\Punishing Gray Raven\PGR"
+            }
+            .into(),
+        );
+        s.set_server_folder(
+            if mac {
+                "/Users/player/Library/Application Support/AscNetLauncher/local"
+            } else {
+                r"C:\Users\Player\AppData\Local\AscNetLauncher\local"
+            }
+            .into(),
+        );
+        s.set_server_folder_custom(false);
+        s.set_can_check(true);
+        s.set_can_change_server_folder(true);
+        s.set_can_setup(true);
+        s.set_can_restore(true);
+        s.set_use_running_mongo(true);
+        s.set_music_on(true);
+        s.set_mods_on(false);
+        s.set_mods_editable(true);
+        s.set_mods(ModelRc::new(VecModel::from(
+            mods.iter()
+                .map(|(n, d, on)| ModRow { name: (*n).into(), description: (*d).into(), on: *on })
+                .collect::<Vec<_>>(),
+        )));
+        s.set_mods_status(msg(&c::Text::ModsHint));
+        s.set_launcher_version(c::LAUNCHER_VERSION.into());
+        s.set_build(BuildLabel::Official);
+    }
+
+    #[test]
+    fn settings_plate_layout_and_scroll() {
+        use slint::platform::{software_renderer::MinimalSoftwareWindow, WindowEvent};
+        use slint::{LogicalPosition, PhysicalSize};
+
+        let window = MinimalSoftwareWindow::new(slint::platform::software_renderer::RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(HeadlessPlatform { window: window.clone() })).unwrap();
+        let app = App::new().unwrap();
+        let s = app.global::<S>();
+        let out_dir = env::var_os("ASCNET_RENDER_UI_DIR").map(PathBuf::from);
+        if let Some(dir) = &out_dir {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        let two_mods = [
+            ("AscNet Menu", "AscNet chat commands as forms: Ctrl+Shift+M, or AscNet Menu in the second menu.", false),
+            ("GM Menu", "The game's own GM menu. Ctrl+Shift+D or the second menu.", false),
+        ];
+        let four_mods = [
+            ("Arena Forge", "Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu.", false),
+            ("AscNet Menu", "Server commands as forms. Ctrl+Shift+M or the second menu.", false),
+            ("GM Menu", "The game's own GM menu. Ctrl+Shift+D or the second menu.", false),
+            ("Hidden Coatings", "Unhides region-gated coatings, weapons, portraits, and chat board.", false),
+        ];
+
+        let cases = [
+            ("mac_2mods_1280x720", true, &two_mods[..], 1280u32, 720u32),
+            ("mac_4mods_1280x720", true, &four_mods[..], 1280, 720),
+            ("win_4mods_1280x720", false, &four_mods[..], 1280, 720),
+            ("win_4mods_1024x640", false, &four_mods[..], 1024, 640),
+        ];
+
+        for (name, mac, mods, w, h) in cases {
+            window.set_size(PhysicalSize::new(w, h));
+            setup_settings(&s, mac, mods);
+            let top = render_rgba(&window, w, h);
+            let has_bar = scrollbar_visible(&top, w, h);
+            if let Some(dir) = &out_dir {
+                write_png(&dir.join(format!("{name}_top.png")), w, h, &top);
+            }
+
+            // Scroll to the bottom of the Settings body.
+            let center = LogicalPosition::new(w as f32 / 2.0, h as f32 / 2.0);
+            window.dispatch_event(WindowEvent::PointerMoved { position: center });
+            window.dispatch_event(WindowEvent::PointerScrolled { position: center, delta_x: 0.0, delta_y: -4000.0 });
+            let bottom = render_rgba(&window, w, h);
+            if let Some(dir) = &out_dir {
+                write_png(&dir.join(format!("{name}_bottom.png")), w, h, &bottom);
+            }
+
+            // Reset scroll back to top before the next scenario.
+            window.dispatch_event(WindowEvent::PointerScrolled { position: center, delta_x: 0.0, delta_y: 4000.0 });
+            let _ = render_rgba(&window, w, h);
+
+            let changed = top != bottom;
+            eprintln!("[settings_layout] {name}: scrollbar_visible={has_bar}, scrolled_changed={changed}");
+            if has_bar {
+                assert!(changed, "{name}: scrollbar is visible but scrolling did not change rendered pixels");
+            }
+            if name == "mac_4mods_1280x720" || name == "win_4mods_1024x640" {
+                assert!(has_bar, "{name}: expected visible scrollbar when Settings overflows");
+                assert!(changed, "{name}: expected scrolling to reveal bottom content");
+            }
         }
     }
 }
