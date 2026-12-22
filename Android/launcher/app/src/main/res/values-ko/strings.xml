@@ -439,6 +439,8 @@
     <string name="home_game">게임: %1$s</string>
     <string name="home_vpn_on">게임 연결이 켜져 있습니다</string>
     <string name="settings_check_updates">업데이트 확인</string>
+    <string name="update_prereleases">시험판 업데이트 받기</string>
+    <string name="update_prereleases_note">앱 업데이트 확인에 시험판을 포함합니다.</string>
     <string name="client_manage_title">게임 관리</string>
     <string name="client_manage_version">%1$s · 버전 %2$s</string>
     <string name="client_manage_region_game">%1$s 게임</string>

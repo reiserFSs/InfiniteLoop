@@ -75,7 +75,7 @@ die() {
 
 repo=${1:-} tag=${2:-} operation=${3:-}
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && $repo != *..* && $repo != ./* && $repo != */. ]] || die 'Invalid update repository.'
-[[ $tag =~ ^android-v[0-9]{1,6}(\.[0-9]{1,6}){0,3}$ ]] || die 'Invalid update release.'
+[[ $tag =~ ^android-v([A-Za-z]{1,16})?[0-9]{1,6}(\.[0-9]{1,6}){0,3}(-[0-9]{1,6}|-[A-Za-z]{1,16}([.-]?[0-9]{1,6})?)?$ ]] || die 'Invalid update release.'
 [[ -z $operation || $operation =~ ^[0-9a-f-]{36}$ ]] || die 'Invalid update operation.'
 revision=${4:-} digest=${5:-}
 trace start "update-runtime.sh: repository $repo, release $tag, operation ${operation:-none}, server build ${revision:-none}${digest:+ (sha256 $digest)};" \

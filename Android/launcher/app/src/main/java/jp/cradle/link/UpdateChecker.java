@@ -23,7 +23,7 @@ final class UpdateChecker {
     static final String SUMS = "SHA256SUMS";
 
     private static final Pattern REPOSITORY = Pattern.compile("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+");
-    private static final Pattern VERSION = Pattern.compile("\\d{1,6}(?:\\.\\d{1,6}){0,3}");
+    private static final Pattern VERSION = Pattern.compile("([A-Za-z]{1,16})?(\\d{1,6}(?:\\.\\d{1,6}){0,3})(?:-(\\d{1,6})|-([A-Za-z]{1,16})(?:[.-]?(\\d{1,6}))?)?");
     private static final Pattern SUM_LINE = Pattern.compile("([0-9a-fA-F]{64}) {2}(\\S.*)");
     private static final Set<String> HOSTS = new HashSet<>(Arrays.asList(
         "api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"));
@@ -85,16 +85,27 @@ final class UpdateChecker {
         return VERSION.matcher(version).matches() ? version : null;
     }
 
-    /** Numeric, dot-separated comparison; missing parts count as 0, so "0.2" equals "0.2.0". */
+    /** Numeric components followed by development status and sequence. */
     static int compare(String left, String right) {
-        String[] a = left.split("\\.");
-        String[] b = right.split("\\.");
+        Matcher lm = VERSION.matcher(left), rm = VERSION.matcher(right);
+        if (!lm.matches() || !rm.matches()) throw new IllegalArgumentException("Invalid version");
+        String[] a = (lm.group(2) + (lm.group(3) == null ? "" : "." + lm.group(3))).split("\\.");
+        String[] b = (rm.group(2) + (rm.group(3) == null ? "" : "." + rm.group(3))).split("\\.");
         for (int index = 0; index < Math.max(a.length, b.length); index++) {
             int x = index < a.length ? Integer.parseInt(a[index]) : 0;
             int y = index < b.length ? Integer.parseInt(b[index]) : 0;
             if (x != y) return Integer.compare(x, y);
         }
-        return 0;
+        String aLabel = lm.group(4) != null ? lm.group(4) : lm.group(1);
+        String bLabel = rm.group(4) != null ? rm.group(4) : rm.group(1);
+        if ((aLabel == null) != (bLabel == null)) return aLabel == null ? 1 : -1;
+        if (aLabel != null) {
+            int label = aLabel.compareToIgnoreCase(bLabel);
+            if (label != 0) return label;
+        }
+        int aSeq = lm.group(5) == null ? 0 : Integer.parseInt(lm.group(5));
+        int bSeq = rm.group(5) == null ? 0 : Integer.parseInt(rm.group(5));
+        return Integer.compare(aSeq, bSeq);
     }
 
     static String assetUrl(String repository, String tag, String name) {
@@ -103,6 +114,10 @@ final class UpdateChecker {
 
     /** The tag of the newest published release that is newer than {@code current}, or null. */
     static String newest(String repository, String current, List<ReleaseInfo> releases) {
+        return newest(repository, current, releases, false);
+    }
+
+    static String newest(String repository, String current, List<ReleaseInfo> releases, boolean includePrereleases) {
         if (!validRepository(repository) || !VERSION.matcher(current).matches()) {
             LogDetail.event("net", "release selection: skipped, invalid repository or installed version " + current);
             return null;
@@ -111,7 +126,7 @@ final class UpdateChecker {
         String bestTag = null;
         int unpublished = 0, otherTags = 0, notNewer = 0, missingApk = 0, missingSums = 0;
         for (ReleaseInfo release : releases) {
-            if (release.draft || release.prerelease) {
+            if (release.draft || (release.prerelease && !includePrereleases)) {
                 unpublished++;
                 continue;
             }

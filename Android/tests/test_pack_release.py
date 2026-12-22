@@ -12,7 +12,7 @@ class ReleasePackagingTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         path = 'Android/launcher/app/build.gradle.kts'
         gradle = (root / path).read_text(encoding='utf-8')
-        version_pattern = r'\d{1,6}(?:\.\d{1,6}){1,3}'
+        version_pattern = r'(?:[A-Za-z]{1,16})?\d{1,6}(?:\.\d{1,6}){0,3}(?:-\d{1,6}|-[A-Za-z]{1,16}(?:[.-]?\d{1,6})?)?'
         name = re.search(rf'(?m)^\s*versionName = "({version_pattern})"$', gradle).group(1)
         code_pattern = r'(?m)^\s*versionCode = (\d+)$'
         code = int(re.search(code_pattern, gradle).group(1))
@@ -22,8 +22,11 @@ class ReleasePackagingTest(unittest.TestCase):
             return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
 
         def version(value):
-            parts = tuple(map(int, value.split('.')))
-            return parts + (0,) * (4 - len(parts))
+            match = re.fullmatch(r'([A-Za-z]{1,16})?(\d{1,6}(?:\.\d{1,6}){0,3})(?:-(\d{1,6})|-([A-Za-z]{1,16})(?:[.-]?(\d{1,6}))?)?', value)
+            prefix, base, revision, suffix, sequence = match.groups()
+            parts = tuple(map(int, (base + ('.' + revision if revision else '')).split('.')))
+            label = suffix or prefix
+            return parts + (0,) * (5 - len(parts)) + (not bool(label), (label or '').lower(), int(sequence or 0))
 
         tags = git('tag', '--merged', 'HEAD', '--list', 'android-v*').splitlines()
         releases = [tag for tag in tags if re.fullmatch('android-v' + version_pattern, tag)]

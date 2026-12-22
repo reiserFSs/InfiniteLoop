@@ -58,7 +58,7 @@ class ServerSourceTests(unittest.TestCase):
             self.assertEqual(first, self.current(), path)
         self.commit()
         self.assertEqual(first, self.current(), "an empty commit")
-        for path in ("AscNet.SDKServer/DbTool/app.js", "Resources/Configs/rules.md", "Android/relay.py", "Android/server_parts.py"):
+        for path in ("AscNet.SDKServer/DbTool/app.js", "Resources/Configs/rules.md", "Android/relay.py", "Android/server_parts.py", "AscNet.P2P/src/node.rs"):
             self.write(path, "changed " + path)
             self.commit()
             changed = self.current()

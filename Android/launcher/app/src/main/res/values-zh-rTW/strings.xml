@@ -439,6 +439,8 @@
     <string name="home_game">遊戲：%1$s</string>
     <string name="home_vpn_on">遊戲連線已開啟</string>
     <string name="settings_check_updates">檢查更新</string>
+    <string name="update_prereleases">接收預先發行更新</string>
+    <string name="update_prereleases_note">檢查應用程式更新時包含測試版。</string>
     <string name="client_manage_title">遊戲管理</string>
     <string name="client_manage_version">%1$s · 版本 %2$s</string>
     <string name="client_manage_region_game">%1$s 版遊戲</string>

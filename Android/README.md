@@ -82,6 +82,7 @@ bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> mods -    # resto
 ## Online play
 
 Turn it on in **Settings › Online play**, then tap **PLAY**. To add a friend, exchange friend codes on the same screen.
+The rolling server update includes the online-play program. Existing installations need a runtime release containing this support before server-only updates can replace it.
 
 ```sh
 INFINITE_LOOP_ONLINE=1 bash ~/.local/share/infinite-loop/setup.sh start   # start with online play
@@ -94,7 +95,7 @@ bash ~/.local/share/infinite-loop/setup.sh offline                        # disc
 
 ## Updates
 
-**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.5.2`), it is not a draft or pre-release, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
+**App.** The app checks GitHub Releases each time it is opened. When a newer version exists, a banner appears and **Download and install** fetches the APK, verifies its SHA-256 and opens the Android installer. A release counts when its tag is `android-v<versionName>` (for example `android-v1.5.2`), it is not a draft, and it has `Infinite-Loop.apk` and `SHA256SUMS` attached. Enable **Receive prerelease updates** on the update screen to include prereleases. `versionName` must increase. The APK must be signed with the same key as the installed app, otherwise Android refuses it and you must uninstall first. The repository to read is `updateRepository` in `Android/launcher/gradle.properties` (override with `-PupdateRepository=owner/name`).
 
 While Android is handling an APK install, the launcher keeps the install buttons reserved without waiting for the package installer on its UI thread. If the installer loses its result, the launcher reconciles the session automatically when it is open again.
 

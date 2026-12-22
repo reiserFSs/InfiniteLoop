@@ -1053,6 +1053,7 @@ public final class MainActivity extends Activity {
             .add(playerNames).add(playerLabels).add(playerCurrent)
             .add(runtimeState.mode).add(runtimeState.address).add(runtimeState.databasePassword != null).add(vpnConnected)
             .add(appUpdating).add(availableTag).add(updateChecking).add(updateCheckFailed).add(appCheckFailed)
+            .add(getSharedPreferences("app-update", MODE_PRIVATE).getBoolean("includePrereleases", false))
             .add(dependencyBusy).add(dependencyStatus).add(setupFailed).add(setupFinished).add(noClientDismissed)
             .add(selectedRegionIndex).add(modBusy).add(modRestoring).add(modTermuxSilent()).add(unBusy).add(unFilesDone)
             .add(modListState).add(modCatalog == null ? null : modCatalog.describe())
@@ -1767,6 +1768,19 @@ public final class MainActivity extends Activity {
         if (lastSuccess > 0) w.statusDetail(lines, getString(R.string.update_last_success,
             java.text.DateFormat.getDateTimeInstance().format(new Date(lastSuccess))), pal.sub);
         content.addView(card, w.cardParams());
+
+        SharedPreferences updatePreferences = getSharedPreferences("app-update", MODE_PRIVATE);
+        LinearLayout prereleaseRow = w.toggleRow(getString(R.string.update_prereleases), getString(R.string.update_prereleases_note),
+            updatePreferences.getBoolean("includePrereleases", false), enabled -> {
+                updatePreferences.edit().putBoolean("includePrereleases", enabled)
+                    .remove("availableTag").remove("lastAppCheck").remove("lastSuccess").apply();
+                availableTag = null;
+                lastUpdateCheckAt = 0;
+                updateChecked = false;
+                checkUpdates(true);
+            });
+        prereleaseRow.setEnabled(!updateChecking && !appUpdating && !InstallResultReceiver.pending(this));
+        content.addView(prereleaseRow);
 
         // The one main button: the launcher's update, else the server's, else a check; the check stays as a quiet link.
         LinearLayout actions = w.actions();
@@ -5618,6 +5632,7 @@ public final class MainActivity extends Activity {
         render();
         String repository = getString(R.string.update_repository);
         String current = currentVersion();
+        boolean includePrereleases = preferences.getBoolean("includePrereleases", false);
         executeIfActive(updateExecutor, () -> {
             // The server manifest and the release list are independent requests: fetch them side by side.
             FutureTask<UpdateChecker.ServerBuild> serverCheck = new FutureTask<>(() -> AppUpdater.checkServer(repository));
@@ -5626,7 +5641,7 @@ public final class MainActivity extends Activity {
             boolean appFailed = previousAppFailure;
             if (checkApp) {
                 try {
-                    String tag = AppUpdater.check(repository, current);
+                    String tag = AppUpdater.check(repository, current, includePrereleases);
                     preferences.edit().putString("availableTag", tag).putLong("lastAppCheck", System.currentTimeMillis()).apply();
                     appFailed = false;
                 } catch (Exception error) {

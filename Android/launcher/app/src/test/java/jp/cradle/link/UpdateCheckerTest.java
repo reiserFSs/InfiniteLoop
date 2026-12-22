@@ -46,14 +46,25 @@ public final class UpdateCheckerTest {
         assertTrue(UpdateChecker.compare("0.2.1", "0.2.0") > 0);
         assertEquals(0, UpdateChecker.compare("0.2", "0.2.0"));
         assertTrue(UpdateChecker.compare("0.2.0", "1") < 0);
+        assertTrue(UpdateChecker.compare("1.1.0-1", "1.1.0") > 0);
+        assertEquals(0, UpdateChecker.compare("1.1.0-1", "1.1.0.1"));
+        assertTrue(UpdateChecker.compare("1.1.1", "1.1.0-1") > 0);
+        assertTrue(UpdateChecker.compare("dev1.1.1", "1.1.1") < 0);
+        assertTrue(UpdateChecker.compare("1.12.0-dev.7", "1.12.0-dev.6") > 0);
+        assertTrue(UpdateChecker.compare("1.12.0-dev.7", "1.12.0") < 0);
+        assertTrue(UpdateChecker.compare("1.12.0-beta.2", "1.12.0-beta.1") > 0);
+        assertTrue(UpdateChecker.compare("1.12.0-rc10", "1.12.0-rc2") > 0);
     }
 
     @Test
     public void onlyAndroidTagsCarryAVersion() {
         assertEquals("0.3.0", UpdateChecker.versionOfTag("android-v0.3.0"));
+        assertEquals("1.1.0-1", UpdateChecker.versionOfTag("android-v1.1.0-1"));
+        assertEquals("dev1.1.1", UpdateChecker.versionOfTag("android-vdev1.1.1"));
+        assertEquals("1.12.0-dev.7", UpdateChecker.versionOfTag("android-v1.12.0-dev.7"));
         assertNull(UpdateChecker.versionOfTag("4.9.1"));
         assertNull(UpdateChecker.versionOfTag("android-v"));
-        assertNull(UpdateChecker.versionOfTag("android-v0.3.0-rc1"));
+        assertEquals("0.3.0-rc1", UpdateChecker.versionOfTag("android-v0.3.0-rc1"));
         assertNull(UpdateChecker.versionOfTag("android-v0.3.0/../x"));
         assertNull(UpdateChecker.versionOfTag(null));
     }
@@ -81,6 +92,20 @@ public final class UpdateCheckerTest {
             release("5.0.0", false, false, UpdateChecker.APK, UpdateChecker.SUMS),
             good("android-v0.3.0"));
         assertEquals("android-v0.3.0", UpdateChecker.newest(REPO, "0.2.0", releases));
+    }
+
+    @Test
+    public void prereleasesRequireOptInAndDraftsRemainExcluded() {
+        List<UpdateChecker.ReleaseInfo> releases = Arrays.asList(
+            good("android-v1.9.0"),
+            release("android-v2.0.0-beta.2", false, true, UpdateChecker.APK, UpdateChecker.SUMS),
+            release("android-v3.0.0", true, false, UpdateChecker.APK, UpdateChecker.SUMS));
+        assertEquals("android-v1.9.0", UpdateChecker.newest(REPO, "1.8.3", releases));
+        assertEquals("android-v1.9.0", UpdateChecker.newest(REPO, "1.8.3", releases, false));
+        assertEquals("android-v2.0.0-beta.2", UpdateChecker.newest(REPO, "1.8.3", releases, true));
+        assertNull(UpdateChecker.newest(REPO, "2.0.0", releases, true));
+        assertNull(UpdateChecker.newest(REPO, "1.8.3", Collections.singletonList(
+            release("android-v2.0.0-beta.2", false, true, UpdateChecker.APK)), true));
     }
 
     @Test

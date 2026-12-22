@@ -439,6 +439,8 @@
     <string name="home_game">ゲーム: %1$s</string>
     <string name="home_vpn_on">ゲーム接続はオンです</string>
     <string name="settings_check_updates">更新を確認</string>
+    <string name="update_prereleases">プレリリースを受け取る</string>
+    <string name="update_prereleases_note">アプリの更新確認にテスト版を含めます。</string>
     <string name="client_manage_title">ゲーム管理</string>
     <string name="client_manage_version">%1$s · バージョン %2$s</string>
     <string name="client_manage_region_game">%1$s 版ゲーム</string>

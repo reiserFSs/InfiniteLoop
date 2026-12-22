@@ -93,7 +93,7 @@ jobs:
           name="$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' Android/launcher/app/build.gradle.kts | head -n 1)"
           version="${INPUT_VERSION:-$name}"
           echo "event=$EVENT_NAME version=$version versionName=$name"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "version must look like 1.0.0"; exit 1; }
+          [[ "$version" =~ ^([A-Za-z]{1,16})?[0-9]{1,6}(\.[0-9]{1,6}){0,3}(-[0-9]{1,6}|-[A-Za-z]{1,16}([.-]?[0-9]{1,6})?)?$ ]] || { echo "invalid version"; exit 1; }
           [ "$name" = "$version" ] || { echo "versionName is $name: bump build.gradle.kts in a commit first"; exit 1; }
           if [ "$prepare_only" != true ] && gh release view "android-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if [ "$EVENT_NAME" = "push" ]; then
