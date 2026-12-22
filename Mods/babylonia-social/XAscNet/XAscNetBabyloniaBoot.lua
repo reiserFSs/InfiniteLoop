@@ -12,6 +12,7 @@ local SYNTHETIC_UID_MAX = 0x7FFFFFFF
 local MAX_NAMEPLATE_DIST = 45.0
 local SCAN_INTERVAL = 0.5
 local NAME_RETRY_INTERVAL = 10.0
+local OVERLAY_VERSION = 2
 
 local Boot = {}
 local state = rawget(_G, "XAscNetBabyloniaBootState")
@@ -24,44 +25,154 @@ if not state then
         lastScan = 0,
         lastHubLevel = 0,
         chatOpenedByMod = false,
+        chatSeenOpen = false,
+        chatOpenedFrame = 0,
+        chatClosedFrame = 0,
+        focusChatInput = false,
+        cameraDisabled = false,
+        fightUiHidden = false,
+        inputSwitched = false,
+        overlayVersion = 0,
     }
     rawset(_G, "XAscNetBabyloniaBootState", state)
 end
 
+local function isUnityNil(obj)
+    if obj == nil then return true end
+    if XTool and XTool.UObjIsNil then
+        local ok, res = pcall(XTool.UObjIsNil, obj)
+        if ok then return res end
+    end
+    local ok, eq = pcall(function() return obj:Equals(nil) end)
+    return (not ok) or eq
+end
+
 local function isInputFocused()
-    local es = EventSystems and EventSystems.EventSystem and EventSystems.EventSystem.current
-    if not es then return false end
-    local sel = es.currentSelectedGameObject
-    if not sel then return false end
-    if sel:GetComponent(typeof(UI.InputField)) ~= nil then return true end
-    local okTmp, tmpType = pcall(function() return typeof(CS.TMPro.TMP_InputField) end)
-    if okTmp and tmpType and sel:GetComponent(tmpType) ~= nil then return true end
-    return false
+    local ok, focused = pcall(function()
+        local es = EventSystems and EventSystems.EventSystem and EventSystems.EventSystem.current
+        if isUnityNil(es) then return false end
+        local sel = es.currentSelectedGameObject
+        if isUnityNil(sel) then return false end
+        if not isUnityNil(sel:GetComponent(typeof(UI.InputField))) then return true end
+        local okTmp, tmpType = pcall(function() return typeof(CS.TMPro.TMP_InputField) end)
+        if okTmp and tmpType and not isUnityNil(sel:GetComponent(tmpType)) then return true end
+        return false
+    end)
+    return ok and focused or false
 end
 
 local function getDefaultFont()
-    if state.font then return state.font end
+    if not isUnityNil(state.font) then return state.font end
+    -- Grab the game's active UI font (same approach as XAscNetPanel); built-in fonts are stripped in IL2CPP builds.
+    local okFind, found = pcall(function()
+        local texts = U.Resources.FindObjectsOfTypeAll(typeof(UI.Text))
+        if texts then
+            for i = 0, texts.Length - 1 do
+                local f = texts[i].font
+                if not isUnityNil(f) then return f end
+            end
+        end
+        return nil
+    end)
+    if okFind and not isUnityNil(found) then
+        state.font = found
+        return found
+    end
     local ok, font = pcall(function() return U.Resources.GetBuiltinResource(typeof(U.Font), "LegacyRuntime.ttf") end)
-    if not ok or not font then
+    if not ok or isUnityNil(font) then
         ok, font = pcall(function() return U.Resources.GetBuiltinResource(typeof(U.Font), "Arial.ttf") end)
     end
-    state.font = font
-    return font
+    if ok and not isUnityNil(font) then
+        state.font = font
+        return font
+    end
+    return nil
+end
+
+local function newUiObject(name, parent)
+    local go = U.GameObject(name)
+    local rt = go:AddComponent(typeof(U.RectTransform))
+    if parent then rt:SetParent(parent, false) end
+    return go, rt
+end
+
+local function restoreBigWorldControls()
+    if state.cameraDisabled then
+        state.cameraDisabled = false
+        pcall(function()
+            if XFightUtil and XFightUtil.SetCameraOpEnabled then
+                XFightUtil.SetCameraOpEnabled(true)
+            end
+        end)
+    end
+    if state.fightUiHidden then
+        state.fightUiHidden = false
+        pcall(function()
+            if XMVCA and XMVCA.XBigWorldGamePlay and XMVCA.XBigWorldGamePlay.SetFightUiActive then
+                XMVCA.XBigWorldGamePlay:SetFightUiActive(true)
+            end
+        end)
+    end
+    if state.inputSwitched then
+        state.inputSwitched = false
+        pcall(function()
+            if XMVCA and XMVCA.XBigWorldGamePlay and XMVCA.XBigWorldGamePlay.ChangeFightInput then
+                XMVCA.XBigWorldGamePlay:ChangeFightInput()
+            elseif CS.StatusSyncFight and CS.StatusSyncFight.XFightClient then
+                CS.StatusSyncFight.XFightClient.SetControlCameraByDrag(false)
+            end
+        end)
+    end
 end
 
 local function openBabyloniaChat()
     if not XLuaUiManager then return end
-    if XLuaUiManager.IsUiShow("UiChatServeMain") then return end
-    pcall(function()
-        if CS.StatusSyncFight and CS.StatusSyncFight.XFightClient then
-            CS.StatusSyncFight.XFightClient.SetControlCameraByDrag(false)
-        end
-    end)
+    if state.chatOpenedByMod
+        or XLuaUiManager.IsUiShow("UiChatServeMain")
+        or (XLuaUiManager.IsUiPushing and XLuaUiManager.IsUiPushing("UiChatServeMain")) then
+        return
+    end
+    if not state.inputSwitched then
+        local ok, applied = pcall(function()
+            if XMVCA and XMVCA.XBigWorldGamePlay and XMVCA.XBigWorldGamePlay.ChangeSystemInput then
+                XMVCA.XBigWorldGamePlay:ChangeSystemInput()
+                return true
+            elseif CS.StatusSyncFight and CS.StatusSyncFight.XFightClient then
+                CS.StatusSyncFight.XFightClient.SetControlCameraByDrag(true)
+                return true
+            end
+            return false
+        end)
+        if ok and applied then state.inputSwitched = true end
+    end
+    if not state.cameraDisabled then
+        local ok, applied = pcall(function()
+            if XFightUtil and XFightUtil.SetCameraOpEnabled then
+                XFightUtil.SetCameraOpEnabled(false)
+                return true
+            end
+            return false
+        end)
+        if ok and applied then state.cameraDisabled = true end
+    end
+    if not state.fightUiHidden then
+        local ok, applied = pcall(function()
+            if XMVCA and XMVCA.XBigWorldGamePlay and XMVCA.XBigWorldGamePlay.SetFightUiActive then
+                XMVCA.XBigWorldGamePlay:SetFightUiActive(false)
+                return true
+            end
+            return false
+        end)
+        if ok and applied then state.fightUiHidden = true end
+    end
     pcall(function()
         U.Cursor.visible = true
         U.Cursor.lockState = U.CursorLockMode.None
     end)
     state.chatOpenedByMod = true
+    state.chatSeenOpen = false
+    state.chatOpenedFrame = U.Time.frameCount
+    state.focusChatInput = true
     local roomType = (ChatChannelType and ChatChannelType.Room) or 4
     local worldType = (ChatChannelType and ChatChannelType.World) or 2
     if XUiHelper and XUiHelper.OpenUiChatServeMain then
@@ -71,31 +182,83 @@ local function openBabyloniaChat()
     end
 end
 
+local function handleOpenChatKeys()
+    local topUi = XLuaUiManager.GetTopUiName and XLuaUiManager.GetTopUiName() or ""
+    if topUi ~= "UiChatServeMain" then
+        return
+    end
+    local xui = XLuaUiManager.FindTopUi and XLuaUiManager.FindTopUi("UiChatServeMain")
+    local proxy = xui and not isUnityNil(xui.UiProxy) and xui.UiProxy or nil
+    local luaUi = proxy and proxy.UiLuaTable or nil
+    if state.focusChatInput and luaUi and not isUnityNil(luaUi.InputField) then
+        state.focusChatInput = false
+        if luaUi.InputField.interactable then
+            pcall(function()
+                luaUi.InputField:ActivateInputField()
+                luaUi.InputField:Select()
+            end)
+        end
+    end
+    if U.Time.frameCount <= (state.chatOpenedFrame or 0) then
+        return
+    end
+    local input, key = U.Input, U.KeyCode
+    if input.GetKeyDown(key.Escape) then
+        pcall(XLuaUiManager.Close, "UiChatServeMain")
+        return
+    end
+    if input.GetKeyDown(key.Return) or input.GetKeyDown(key.KeypadEnter) then
+        if luaUi and not isUnityNil(luaUi.InputField) and luaUi.InputField.interactable then
+            local canSend = isUnityNil(luaUi.BtnSend) or luaUi.BtnSend.interactable
+            local text = luaUi.InputField.text
+            if canSend and type(text) == "string" and text:match("%S") then
+                if luaUi.OnBtnSendClick then
+                    pcall(luaUi.OnBtnSendClick, luaUi)
+                elseif not isUnityNil(luaUi.BtnSend) then
+                    pcall(function() luaUi.BtnSend.onClick:Invoke() end)
+                end
+            end
+            if luaUi.InputField.interactable then
+                pcall(function()
+                    luaUi.InputField:ActivateInputField()
+                end)
+            end
+        end
+    end
+end
+
 local function ensureOverlay()
-    if state.canvasGo and pcall(function() return state.canvasGo.activeSelf end) then
+    if state.overlayVersion == OVERLAY_VERSION and not isUnityNil(state.canvasGo) then
         return state.canvasGo
     end
-    local go = U.GameObject("AscNetBabyloniaOverlay")
+    if not isUnityNil(state.canvasGo) then
+        pcall(U.Object.Destroy, state.canvasGo)
+    end
+    state.canvasGo = nil
+    state.chatBtnGo = nil
+    state.labels = {}
+
+    local go, rootRt = newUiObject("AscNetBabyloniaOverlay")
     U.Object.DontDestroyOnLoad(go)
     local canvas = go:AddComponent(typeof(U.Canvas))
     canvas.renderMode = U.RenderMode.ScreenSpaceOverlay
-    canvas.sortingOrder = 50
+    -- Above PGR's HUD canvases (which use sortingOrder 1000+), below XAscNetPanel (32760).
+    canvas.sortingOrder = 25000
     local scaler = go:AddComponent(typeof(UI.CanvasScaler))
     scaler.uiScaleMode = UI.CanvasScaler.ScaleMode.ScaleWithScreenSize
     scaler.referenceResolution = U.Vector2(1920, 1080)
+    scaler.matchWidthOrHeight = 0.5
     go:AddComponent(typeof(UI.GraphicRaycaster))
 
     -- Unobtrusive bottom-left Chat button (Enter hotkey).
-    local btnGo = U.GameObject("ChatButton")
-    btnGo.transform:SetParent(go.transform, false)
-    local rt = btnGo:AddComponent(typeof(U.RectTransform))
+    local btnGo, rt = newUiObject("ChatButton", rootRt)
     rt.anchorMin = U.Vector2(0, 0)
     rt.anchorMax = U.Vector2(0, 0)
     rt.pivot = U.Vector2(0, 0)
-    rt.anchoredPosition = U.Vector2(28, 24)
-    rt.sizeDelta = U.Vector2(148, 36)
+    rt.anchoredPosition = U.Vector2(28, 28)
+    rt.sizeDelta = U.Vector2(156, 40)
     local bg = btnGo:AddComponent(typeof(UI.Image))
-    bg.color = U.Color(0.06, 0.08, 0.12, 0.72)
+    bg.color = U.Color(0.06, 0.08, 0.12, 0.78)
     local btn = btnGo:AddComponent(typeof(UI.Button))
     btn.targetGraphic = bg
     btn.onClick:AddListener(function()
@@ -103,53 +266,50 @@ local function ensureOverlay()
         if not ok then XLog.Error("Babylonia Social chat button: " .. tostring(err)) end
     end)
 
-    local txtGo = U.GameObject("Label")
-    txtGo.transform:SetParent(btnGo.transform, false)
-    local trt = txtGo:AddComponent(typeof(U.RectTransform))
+    local txtGo, trt = newUiObject("Label", rt)
     trt.anchorMin = U.Vector2(0, 0)
     trt.anchorMax = U.Vector2(1, 1)
     trt.offsetMin = U.Vector2(8, 0)
     trt.offsetMax = U.Vector2(-8, 0)
     local txt = txtGo:AddComponent(typeof(UI.Text))
-    txt.font = getDefaultFont()
-    txt.fontSize = 18
+    local font = getDefaultFont()
+    if font then txt.font = font end
+    txt.fontSize = 19
     txt.alignment = U.TextAnchor.MiddleCenter
-    txt.color = U.Color(0.92, 0.95, 1.0, 0.95)
+    txt.color = U.Color(0.92, 0.95, 1.0, 0.96)
+    txt.raycastTarget = false
     txt.text = "Chat [Enter]"
 
     state.canvasGo = go
     state.chatBtnGo = btnGo
-    state.labels = {}
+    state.overlayVersion = OVERLAY_VERSION
     return go
 end
 
 local function acquireLabel(index)
     local entry = state.labels[index]
-    if entry and pcall(function() return entry.go.activeSelf end) then
+    if entry and not isUnityNil(entry.go) then
         return entry
     end
     local root = ensureOverlay()
-    local go = U.GameObject("PeerName_" .. tostring(index))
-    go.transform:SetParent(root.transform, false)
-    local rt = go:AddComponent(typeof(U.RectTransform))
+    local go, rt = newUiObject("PeerName_" .. tostring(index), root.transform)
     rt.anchorMin = U.Vector2(0, 0)
     rt.anchorMax = U.Vector2(0, 0)
     rt.pivot = U.Vector2(0.5, 0.5)
-    rt.sizeDelta = U.Vector2(260, 26)
+    rt.sizeDelta = U.Vector2(260, 28)
     local bg = go:AddComponent(typeof(UI.Image))
-    bg.color = U.Color(0.05, 0.07, 0.11, 0.58)
+    bg.color = U.Color(0.05, 0.07, 0.11, 0.62)
     bg.raycastTarget = false
 
-    local txtGo = U.GameObject("Text")
-    txtGo.transform:SetParent(go.transform, false)
-    local trt = txtGo:AddComponent(typeof(U.RectTransform))
+    local txtGo, trt = newUiObject("Text", rt)
     trt.anchorMin = U.Vector2(0, 0)
     trt.anchorMax = U.Vector2(1, 1)
     trt.offsetMin = U.Vector2(6, 0)
     trt.offsetMax = U.Vector2(-6, 0)
     local txt = txtGo:AddComponent(typeof(UI.Text))
-    txt.font = getDefaultFont()
-    txt.fontSize = 16
+    local font = getDefaultFont()
+    if font then txt.font = font end
+    txt.fontSize = 17
     txt.alignment = U.TextAnchor.MiddleCenter
     txt.color = U.Color(1, 1, 1, 0.96)
     txt.raycastTarget = false
@@ -305,26 +465,56 @@ local function updateNameplates(fight)
     end
 end
 
+local function isFreeRoamTopUi(topUi)
+    if topUi == "" or topUi == "UiFightDLC" or topUi == "UiBigWorldHud" then
+        return true
+    end
+    if topUi:find("Drama", 1, true) then
+        return false
+    end
+    return topUi:sub(1, 10) == "UiFightDlc"
+        or topUi:sub(1, 10) == "UiFightDLC"
+        or (topUi:sub(1, 7) == "UiFight" and topUi:sub(-3) == "DLC")
+        or topUi:sub(1, 15) == "UiBigWorldFight"
+end
+
 local function poll()
     local fight = CS.StatusSyncFight and CS.StatusSyncFight.XFightClient and CS.StatusSyncFight.XFightClient.FightInstance
     local level = fight and fight.CurrentLevel
     local levelId = level and level.LevelId or 0
     local inHub = level ~= nil and HUB_LEVELS[levelId] == true
     local hudShown = XLuaUiManager and XLuaUiManager.IsUiShow("UiBigWorldHud")
+    local chatOpen = XLuaUiManager and XLuaUiManager.IsUiShow("UiChatServeMain")
 
-    if state.chatOpenedByMod and (not XLuaUiManager or not XLuaUiManager.IsUiShow("UiChatServeMain")) then
-        state.chatOpenedByMod = false
-        if inHub then
+    if state.chatOpenedByMod then
+        local stillLoading = (not state.chatSeenOpen) and inHub
+            and (U.Time.frameCount - (state.chatOpenedFrame or 0)) < 120
+        if (chatOpen and inHub) or stillLoading then
+            if chatOpen then
+                state.chatSeenOpen = true
+            end
+            if not isUnityNil(state.canvasGo) and state.canvasGo.activeSelf then
+                hideAllLabels()
+                state.canvasGo:SetActive(false)
+            end
             pcall(function()
-                if CS.StatusSyncFight and CS.StatusSyncFight.XFightClient then
-                    CS.StatusSyncFight.XFightClient.SetControlCameraByDrag(true)
-                end
+                U.Cursor.visible = true
+                U.Cursor.lockState = U.CursorLockMode.None
             end)
+            if chatOpen then
+                handleOpenChatKeys()
+            end
+            return
         end
+        state.chatOpenedByMod = false
+        state.chatSeenOpen = false
+        state.focusChatInput = false
+        state.chatClosedFrame = U.Time.frameCount
+        restoreBigWorldControls()
     end
 
     if not inHub or not hudShown then
-        if state.canvasGo and pcall(function() return state.canvasGo.activeSelf end) and state.canvasGo.activeSelf then
+        if not isUnityNil(state.canvasGo) and state.canvasGo.activeSelf then
             hideAllLabels()
             state.canvasGo:SetActive(false)
         end
@@ -345,19 +535,22 @@ local function poll()
     end
 
     local overlay = ensureOverlay()
-    local chatOpen = XLuaUiManager.IsUiShow("UiChatServeMain")
     local topUi = XLuaUiManager.GetTopUiName and XLuaUiManager.GetTopUiName() or ""
-    local canInteract = (not chatOpen) and (topUi == "UiBigWorldHud" or topUi == "")
+    local stackTop = XLuaUiManager.GetUIStackTopUiName and XLuaUiManager.GetUIStackTopUiName() or ""
+    local canInteract = (not chatOpen)
+        and (stackTop == "" or stackTop == "UiFightDLC" or stackTop == "UiBigWorldHud")
+        and isFreeRoamTopUi(topUi)
 
     overlay:SetActive(true)
-    if state.chatBtnGo then
+    if not isUnityNil(state.chatBtnGo) then
         state.chatBtnGo:SetActive(canInteract)
     end
 
-    if canInteract and not isInputFocused() then
+    if canInteract and U.Time.frameCount > (state.chatClosedFrame or 0) and not isInputFocused() then
         local input, key = U.Input, U.KeyCode
         if input.GetKeyDown(key.Return) or input.GetKeyDown(key.KeypadEnter) then
             openBabyloniaChat()
+            return
         end
     end
 

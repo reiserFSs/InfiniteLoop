@@ -530,20 +530,25 @@ pub enum BridgeCommand {
         theme_id: i32,
         channel_id: i32,
     },
+    #[serde(rename = "join_bigworld", alias = "join_big_world")]
     JoinBigWorld {
         level_id: i32,
         #[serde(default)]
         bootstrap_peers: Vec<String>,
     },
+    #[serde(rename = "leave_bigworld", alias = "leave_big_world")]
     LeaveBigWorld {
         level_id: i32,
     },
+    #[serde(rename = "publish_bigworld_sync", alias = "publish_big_world_sync")]
     PublishBigWorldSync {
         state: BigWorldPeerState,
     },
+    #[serde(rename = "publish_bigworld_exit", alias = "publish_big_world_exit")]
     PublishBigWorldExit {
         level_id: i32,
     },
+    #[serde(rename = "publish_bigworld_chat", alias = "publish_big_world_chat")]
     PublishBigWorldChat {
         level_id: i32,
         msg: ChatPayload,
@@ -738,16 +743,19 @@ pub enum BridgeEvent {
         theme_id: i32,
         channel_id: i32,
     },
+    #[serde(rename = "bigworld_sync")]
     BigWorldSync {
         from_peer: String,
         from_uid: u32,
         state: BigWorldPeerState,
     },
+    #[serde(rename = "bigworld_exit")]
     BigWorldExit {
         from_peer: String,
         from_uid: u32,
         level_id: i32,
     },
+    #[serde(rename = "bigworld_chat")]
     BigWorldChat {
         level_id: i32,
         from_peer: String,
@@ -896,5 +904,47 @@ mod tests {
         assert!(!is_public_bigworld_hub(4004));
         assert_ne!(bigworld_hub_topic(4001), bigworld_hub_topic(5001));
         assert_ne!(bigworld_hub_topic(5001), bigworld_hub_topic(6001));
+    }
+
+    #[test]
+    fn bigworld_bridge_json_names_match_gameserver() {
+        let join: BridgeCommand = serde_json::from_str(r#"{"op":"join_bigworld","level_id":4001}"#).unwrap();
+        assert!(matches!(join, BridgeCommand::JoinBigWorld { level_id: 4001, .. }));
+        let leave: BridgeCommand = serde_json::from_str(r#"{"op":"leave_bigworld","level_id":4001}"#).unwrap();
+        assert!(matches!(leave, BridgeCommand::LeaveBigWorld { level_id: 4001 }));
+        let exit: BridgeCommand = serde_json::from_str(r#"{"op":"publish_bigworld_exit","level_id":4001}"#).unwrap();
+        assert!(matches!(exit, BridgeCommand::PublishBigWorldExit { level_id: 4001 }));
+        let sync: BridgeCommand = serde_json::from_str(
+            r#"{"op":"publish_bigworld_sync","state":{"level_id":4001,"npc_id":3004,"x":1.0,"y":2.0,"z":3.0,"qx":0.0,"qy":0.0,"qz":0.0,"qw":1.0}}"#,
+        )
+        .unwrap();
+        assert!(matches!(sync, BridgeCommand::PublishBigWorldSync { .. }));
+        let chat_json = serde_json::json!({
+            "op": "publish_bigworld_chat",
+            "level_id": 4001,
+            "msg": ChatPayload::default(),
+        });
+        let chat: BridgeCommand = serde_json::from_value(chat_json).unwrap();
+        assert!(matches!(chat, BridgeCommand::PublishBigWorldChat { level_id: 4001, .. }));
+
+        let ev_sync = serde_json::to_string(&BridgeEvent::BigWorldSync {
+            from_peer: "p".into(),
+            from_uid: 1300000001,
+            state: BigWorldPeerState::default(),
+        }).unwrap();
+        assert!(ev_sync.contains(r#""event":"bigworld_sync""#));
+        let ev_exit = serde_json::to_string(&BridgeEvent::BigWorldExit {
+            from_peer: "p".into(),
+            from_uid: 1300000001,
+            level_id: 4001,
+        }).unwrap();
+        assert!(ev_exit.contains(r#""event":"bigworld_exit""#));
+        let ev_chat = serde_json::to_string(&BridgeEvent::BigWorldChat {
+            level_id: 4001,
+            from_peer: "p".into(),
+            from_uid: 1300000001,
+            msg: ChatPayload::default(),
+        }).unwrap();
+        assert!(ev_chat.contains(r#""event":"bigworld_chat""#));
     }
 }

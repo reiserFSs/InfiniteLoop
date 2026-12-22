@@ -67,9 +67,9 @@ public static class OfflinePlayerMore
                 && PlayerModule.IsHeadEntryValid(row, owned, unix))
             .Select(owned => new Option((int)owned.Id, Text(heads[(int)owned.Id].Name, (int)owned.Id)))
             .DistinctBy(option => option.Id).OrderBy(option => option.Id).ToList();
-        Dictionary<int, string?> backgroundNames = TableReaderV2.Parse<BackgroundTable>().GroupBy(row => row.Id)
+        Dictionary<int, string> backgroundNames = TableReaderV2.Parse<BackgroundTable>().GroupBy(row => row.Id)
             .ToDictionary(group => group.Key, group => group.First().Name);
-        Dictionary<int, string?> skinNames = TableReaderV2.Parse<MainUiSkinTable>().GroupBy(row => row.Id)
+        Dictionary<int, string> skinNames = TableReaderV2.Parse<MainUiSkinTable>().GroupBy(row => row.Id)
             .ToDictionary(group => group.Key, group => group.First().Name);
         return new LookView(data.CurrHeadPortraitId, data.CurrHeadFrameId, data.CurrMedalId, data.CurrentChatBoardId,
             player.AssistCharacterId, (int)(data.Birthday?.Mon ?? 0), (int)(data.Birthday?.Day ?? 0), data.Gender,
