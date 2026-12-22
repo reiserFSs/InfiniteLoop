@@ -212,7 +212,7 @@ namespace AscNet.GameServer.Handlers
 #pragma warning restore CS8618
     #endregion
 
-    internal class BossModule
+    internal partial class BossModule
     {
         private const int FightFramesPerSecond = 20;
         private static int CurrentAfreshId => Grades.Value.Max(row => row.AfreshId);

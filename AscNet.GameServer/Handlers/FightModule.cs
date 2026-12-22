@@ -865,7 +865,7 @@ namespace AscNet.GameServer.Handlers
                     RobotId = 0,
                     IsNpc = false,
                     CharacterCareer = ResolveCharacterCareer((int)characterData.Id),
-                    CharacterSkillPlus = BuildCharacterSkillPlus(session, characterData),
+                    CharacterSkillPlus = BuildBattleSkillPlus(session, characterData),
                     FightEventsWithLevel = AwarenessModule.LeveledEvents(session.player, equips),
                     AwarenessSetPositions = AwarenessModule.SetPositions(session.player),
                     MagicIds = new Dictionary<int, int>()
@@ -1191,6 +1191,11 @@ namespace AscNet.GameServer.Handlers
 
         internal static Dictionary<int, int> BuildCharacterSkillPlus(Player player, CharacterData character) =>
             AscNet.GameServer.Game.CharacterPower.GetAssignmentLevels(player, character);
+
+        // What battle gets: Border Pact levels, lowered where base + gear bonuses + Border Pact would pass the skill's
+        // ceiling (35 or its last effect row). Caps for editing use the raw BuildCharacterSkillPlus.
+        internal static Dictionary<int, int> BuildBattleSkillPlus(Session session, CharacterData character) =>
+            AscNet.Common.Database.Character.ClampSkillPlus(session.character.Equips, character, BuildCharacterSkillPlus(session, character));
 
         // Server-side MagicIds retail sends beside observation effects: the persisted liberation-ball
         // MagicList (Config HigherLiberateLvMagicId 199954|199956|199955), every capture matches it.

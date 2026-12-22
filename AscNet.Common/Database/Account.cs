@@ -99,7 +99,8 @@ namespace AscNet.Common.Database
             }
         }
 
-        private static long AllocateUid()
+        /// <summary>The next free player uid (also used when the database tool brings in a player from another install).</summary>
+        public static long AllocateUid()
         {
             FilterDefinition<BsonDocument> filter = Builders<BsonDocument>.Filter.Eq("_id", "account_uid");
             BsonDocument? counter = counters.FindOneAndUpdate(

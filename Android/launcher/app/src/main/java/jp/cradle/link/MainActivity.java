@@ -1242,6 +1242,16 @@ public final class MainActivity extends Activity {
         content.addView(w.row(getString(R.string.set_account), account, pal.sub, w.chevronBox(),
             () -> go(Screen.ACCOUNT)));
         content.addView(w.divider());
+        // The database tool needs this phone's server up and answering; until then the row says what to do.
+        boolean dbTool = dbToolReady();
+        LinearLayout data = w.row(getString(R.string.dbtool_title), dbTool ? null : getString(R.string.dbtool_needs_server), pal.sub,
+            w.chevronBox(), !dbTool ? null : () -> DbToolAccess.open(this, runtimeState.databasePassword, DB_TOOL_REQUEST, () -> {
+                errorText = getString(R.string.dbtool_unavailable);
+                render();
+            }));
+        if (!dbTool) w.disabled(data);
+        content.addView(data);
+        content.addView(w.divider());
         content.addView(w.row(getString(R.string.export_logs), null, pal.sub, w.iconBox(UiKit.Icon.TRAY, pal.sub),
             () -> go(Screen.EXPORT)));
         content.addView(w.divider());

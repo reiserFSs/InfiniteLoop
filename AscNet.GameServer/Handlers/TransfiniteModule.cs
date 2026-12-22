@@ -62,6 +62,8 @@ internal static class TransfiniteModule
     private static readonly Lazy<HashSet<int>> GeneralSkills = new(() => TableReaderV2.Parse<CharacterGeneralSkillTable>().Select(x => x.Id).ToHashSet());
     private static readonly Lazy<Dictionary<int, ItemTable>> Items = new(() => TableReaderV2.Parse<ItemTable>().ToDictionary(x => x.Id));
     internal static bool IsStage(uint id) => id <= int.MaxValue && Stages.Value.ContainsKey((int)id);
+    /// <summary>Whether the saved Clash Reflection state belongs to an activity that is open (the database tool reads this).</summary>
+    internal static bool ToolAuthorized([NotNullWhen(true)] TransfiniteState? x) => Authorized(x);
     private static bool Authorized([NotNullWhen(true)] TransfiniteState? x) => x is not null && x.ActivityAuthorizedUntil > DateTimeOffset.UtcNow.ToUnixTimeSeconds() && Activities.Value.ContainsKey(x.ActivityId);
 
     internal static void PrepareLogin(Session session, long now)

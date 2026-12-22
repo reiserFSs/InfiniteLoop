@@ -1,6 +1,7 @@
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.GameServer.Game;
 using AscNet.GameServer.Handlers;
 using AscNet.Table.V2.share.partner;
 
@@ -80,8 +81,7 @@ namespace AscNet.GameServer.Commands
 
         // ---- listing ----
 
-        static string Name(int templateId) =>
-            TableReaderV2.Parse<PartnerTable>().Find(row => row.Id == templateId)?.Name ?? "?";
+        static string Name(int templateId) => PartnerBuild.Name(templateId);
 
         string ListOwned()
         {
@@ -106,9 +106,7 @@ namespace AscNet.GameServer.Commands
 
         void Add()
         {
-            HashSet<int> addable = TableReaderV2.Parse<PartnerTable>().Select(row => row.Id)
-                .Intersect(TableReaderV2.Parse<PartnerSkillTable>().Select(row => row.PartnerId))
-                .ToHashSet();
+            HashSet<int> addable = PartnerBuild.AddableTemplates();
             List<int> templates;
             if (Target == "all")
             {
@@ -128,9 +126,7 @@ namespace AscNet.GameServer.Commands
             List<PartnerData> added = [];
             foreach (int templateId in templates)
             {
-                PartnerData partner = PartnerModule.CreatePartner(PartnerModule.AllocatePartnerId(session.character), templateId);
-                session.character.Partners!.Add(partner);
-                added.Add(partner);
+                added.Add(PartnerBuild.Add(session, templateId));
             }
             session.character.SaveChecked();
             session.SendPush(new NotifyPartnerDataList
@@ -142,20 +138,9 @@ namespace AscNet.GameServer.Commands
             throw Fail($"Added {added.Count} partner(s): {string.Join(", ", added.Select(p => $"{p.Id}={Name(p.TemplateId)}"))}.");
         }
 
-        // ---- table lookups ----
+        // ---- table lookups (shared with the database tool) ----
 
-        static PartnerBreakThroughTable? BreakThrough(int templateId, int breakTimes) =>
-            TableReaderV2.Parse<PartnerBreakThroughTable>().Find(row => row.PartnerId == templateId && row.BreakTimes == breakTimes);
-
-        static List<PartnerQualityTable> Qualities(int templateId) =>
-            TableReaderV2.Parse<PartnerQualityTable>().Where(row => row.PartnerId == templateId).OrderBy(row => row.Quality).ToList();
-
-        static int SkillMax(int skillId) =>
-            TableReaderV2.Parse<PartnerSkillEffectTable>().Where(row => row.SkillId == skillId).Select(row => row.Level).DefaultIfEmpty(0).Max();
-
-        // Cumulative chip count that fills the quality (the top quality has no star costs: it keeps the previous count).
-        static int FullStars(List<PartnerQualityTable> rows, int quality) =>
-            rows.Where(r => r.Quality <= quality).Select(r => r.StarCostChipCount.LastOrDefault(v => v > 0)).LastOrDefault(v => v > 0);
+        static PartnerBreakThroughTable? BreakThrough(int templateId, int breakTimes) => PartnerBuild.BreakThrough(templateId, breakTimes);
 
         // ---- mutations (each returns the feedback text) ----
 
@@ -190,73 +175,24 @@ namespace AscNet.GameServer.Commands
             throw Fail(all ? $"Maxed {targets.Count} partner(s)." : messages[0]);
         }
 
-        static string SetLevel(PartnerData partner, int level, int? breakTimes)
+        static string Shared(Func<string> step)
         {
-            int bt = breakTimes ?? partner.BreakThrough;
-            PartnerBreakThroughTable row = BreakThrough(partner.TemplateId, bt)
-                ?? throw Fail($"Overclock {bt} does not exist for partner {partner.TemplateId} ({string.Join(", ", TableReaderV2.Parse<PartnerBreakThroughTable>().Where(r => r.PartnerId == partner.TemplateId).Select(r => r.BreakTimes))}).");
-            if (level < 1 || level > row.LevelLimit || !PartnerModule.GetLevelTemplate(row.LevelUpTemplateId).Any(l => l.Level == level))
-                throw Fail($"Level must be 1-{row.LevelLimit} at overclock {bt}.");
-            partner.BreakThrough = bt;
-            partner.Level = level;
-            partner.Exp = 0;
-            return $"Partner {partner.Id}: level {level}/{row.LevelLimit}, overclock {bt}.";
-        }
-
-        static string SetQuality(PartnerData partner, int quality)
-        {
-            List<PartnerQualityTable> rows = Qualities(partner.TemplateId);
-            PartnerQualityTable row = rows.Find(r => r.Quality == quality)
-                ?? throw Fail($"Quality must be one of {string.Join(", ", rows.Select(r => r.Quality))} for partner {partner.TemplateId}.");
-            ApplyQuality(partner, rows, row, atFullStars: false);
-            return $"Partner {partner.Id}: quality {quality}, stars {partner.StarSchedule}.";
-        }
-
-        // Evolution keeps the cumulative chip count (PartnerEvolutionRequest), so a quality starts at the previous quality's full count.
-        static void ApplyQuality(PartnerData partner, List<PartnerQualityTable> rows, PartnerQualityTable row, bool atFullStars)
-        {
-            partner.Quality = row.Quality;
-            partner.StarSchedule = FullStars(rows, atFullStars ? row.Quality : row.Quality - 1);
-            // Passive wear slots are limited by the quality's SkillColumnCount (PartnerSkillWearRequest).
-            int excess = partner.SkillList.Count(s => s.Type == 2 && s.IsWear) - row.SkillColumnCount;
-            foreach (PartnerSkillData skill in Enumerable.Reverse(partner.SkillList).Where(s => s.Type == 2 && s.IsWear).Take(Math.Max(0, excess)))
-                skill.IsWear = false;
-        }
-
-        static string SetSkill(PartnerData partner, int skillId, int level)
-        {
-            PartnerSkillData? skill = partner.SkillList.Find(s => s.Id == skillId);
-            if (skill is null)
+            try
             {
-                // Main skills change id with the carrier element; accept any sibling of the partner's current main skill.
-                PartnerSkillData? main = partner.SkillList.Find(s => s.Type == 1);
-                if (main is not null && TableReaderV2.Parse<PartnerMainSkillGroupTable>().Any(group =>
-                        partner.UnlockSkillGroup.Contains(group.Id) && group.SkillId.Contains(skillId) && group.SkillId.Contains(main.Id)))
-                    skill = main;
+                return step();
             }
-            if (skill is null)
-                throw Fail($"Partner {partner.Id} has no skill {skillId} (has {string.Join(", ", partner.SkillList.Select(s => s.Id))}).");
-            int max = SkillMax(skill.Id);
-            if (max == 0 || level < 1 || level > max)
-                throw Fail($"Skill level must be 1-{max}.");
-            skill.Level = level;
-            return $"Partner {partner.Id}: skill {skill.Id} level {level}/{max}.";
+            catch (PlayerBuildException ex)
+            {
+                throw Fail(ex.Message);
+            }
         }
 
-        internal static string MaxOut(PartnerData partner)
-        {
-            List<PartnerQualityTable> rows = Qualities(partner.TemplateId);
-            PartnerBreakThroughTable? top = TableReaderV2.Parse<PartnerBreakThroughTable>()
-                .Where(r => r.PartnerId == partner.TemplateId).OrderBy(r => r.BreakTimes).LastOrDefault();
-            if (rows.Count == 0 || top is null || partner.SkillList.Any(s => SkillMax(s.Id) == 0))
-                throw Fail($"Partner {partner.Id} ({partner.TemplateId}) has incomplete partner tables.");
-            ApplyQuality(partner, rows, rows[^1], atFullStars: true);
-            partner.BreakThrough = top.BreakTimes;
-            partner.Level = top.LevelLimit;
-            partner.Exp = 0;
-            foreach (PartnerSkillData skill in partner.SkillList)
-                skill.Level = SkillMax(skill.Id);
-            return $"Partner {partner.Id} maxed.";
-        }
+        static string SetLevel(PartnerData partner, int level, int? breakTimes) => Shared(() => PartnerBuild.SetLevel(partner, level, breakTimes));
+
+        static string SetQuality(PartnerData partner, int quality) => Shared(() => PartnerBuild.SetQuality(partner, quality));
+
+        static string SetSkill(PartnerData partner, int skillId, int level) => Shared(() => PartnerBuild.SetSkill(partner, skillId, level));
+
+        internal static string MaxOut(PartnerData partner) => Shared(() => PartnerBuild.MaxOut(partner));
     }
 }

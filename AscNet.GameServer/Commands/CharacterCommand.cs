@@ -1,6 +1,7 @@
 ﻿using AscNet.Common.Database;
 using AscNet.Common.Util;
 using AscNet.Common.MsgPack;
+using AscNet.GameServer.Game;
 using AscNet.GameServer.Handlers;
 using AscNet.Table.V2.share.character;
 using AscNet.Table.V2.share.character.enhanceskill;
@@ -48,6 +49,18 @@ namespace AscNet.GameServer.Commands
 
         public override void Execute()
         {
+            try
+            {
+                Run();
+            }
+            catch (PlayerBuildException ex)
+            {
+                throw Fail(ex.Message);
+            }
+        }
+
+        void Run()
+        {
             Target = Target.ToLowerInvariant();
             switch (Op.ToLowerInvariant())
             {
@@ -75,15 +88,7 @@ namespace AscNet.GameServer.Commands
             RewardApplicationResult result;
             if (Target == "all")
             {
-                HashSet<uint> ownedCharacterIds = session.character.Characters
-                    .Select(character => character.Id)
-                    .ToHashSet();
-                IEnumerable<Reward> rewards = TableReaderV2.Parse<CharacterTable>()
-                    .Where(character => Character.IsOwnableCharacter((uint)character.Id)
-                        && !ownedCharacterIds.Contains((uint)character.Id))
-                    .Select(character => new Reward { Id = character.Id, Type = RewardType.Character });
-
-                result = RewardHandler.ApplyRewards(rewards, session);
+                result = PlayerBuild.AddMissingCharacters(session);
             }
             else
             {
@@ -96,49 +101,21 @@ namespace AscNet.GameServer.Commands
             result.SendPushes(session);
         }
 
-        // ---- table limits (authoritative: Resources/table/share) ----
+        // ---- table limits (authoritative: Resources/table/share; shared with the database tool) ----
 
-        static CharacterTable Template(CharacterData character) =>
-            TableReaderV2.Parse<CharacterTable>().Find(row => row.Id == character.Id)
-                ?? throw Fail($"Character {character.Id} is not in the character table.");
+        static CharacterTable Template(CharacterData character) => PlayerBuild.Template(character);
+        static int MaxLevel(CharacterData character) => PlayerBuild.MaxLevel(character);
+        static List<int> Grades(CharacterData character) => PlayerBuild.Grades(character);
+        static List<int> Qualities(CharacterData character) => PlayerBuild.Qualities(character);
+        static int MaxStar(CharacterData character, int quality) => PlayerBuild.MaxStar(character, quality);
+        static List<int> TrustLevels(CharacterData character) => PlayerBuild.TrustLevels(character);
+        int SkillCap(CharacterData character, int skillId) => PlayerBuild.SkillCap(session, character, skillId);
 
-        static int MaxLevel(CharacterData character) =>
-            Character.characterLevelUpTemplates
-                .Where(row => row.Type == Template(character).LevelUpTemplateId)
-                .Select(row => row.Level)
-                .DefaultIfEmpty()
-                .Max();
+        internal static void MaxProgress(Session session, CharacterData character, List<int> newGatherIds) =>
+            PlayerBuild.MaxProgress(session, character, newGatherIds);
 
-        static List<int> Grades(CharacterData character) =>
-            TableReaderV2.Parse<CharacterGradeTable>().Where(row => row.CharacterId == character.Id)
-                .Select(row => row.Grade).Order().ToList();
-
-        static List<int> Qualities(CharacterData character) =>
-            TableReaderV2.Parse<CharacterQualityTable>().Where(row => row.CharacterId == character.Id)
-                .Select(row => row.Quality).Order().ToList();
-
-        // CharacterActivateStarRequest: Star counts up to StarUseCount.Count of the (Type, Quality) fragment row.
-        static int MaxStar(CharacterData character, int quality) =>
-            TableReaderV2.Parse<CharacterQualityFragmentTable>()
-                .Find(row => row.Type == Template(character).Type && row.Quality == quality)?.StarUseCount.Count ?? 0;
-
-        static List<int> TrustLevels(CharacterData character) =>
-            TableReaderV2.Parse<CharacterTrustExpTable>().Where(row => row.CharacterId == character.Id)
-                .Select(row => row.TrustLv).Order().ToList();
-
-        IReadOnlyDictionary<int, int> SkillPlus(CharacterData character) =>
-            FightModule.BuildCharacterSkillPlus(session, character);
-
-        int SkillCap(CharacterData character, int skillId) =>
-            Character.EffectiveSkillCap(session.character.Equips, character, skillId, SkillPlus(character));
-
-        static IEnumerable<EnhanceSkillGroupTable> EnhanceGroups(CharacterData character)
-        {
-            EnhanceSkillTable? row = TableReaderV2.Parse<EnhanceSkillTable>().Find(candidate => candidate.CharacterId == character.Id);
-            return row is null ? [] : row.SkillGroupId.Where(id => id > 0).Distinct()
-                .Select(id => TableReaderV2.Parse<EnhanceSkillGroupTable>().Find(group => group.Id == id))
-                .OfType<EnhanceSkillGroupTable>().Where(group => group.SkillId.Any(skill => skill > 0));
-        }
+        internal static void MaxSkills(Session session, CharacterData character) =>
+            PlayerBuild.MaxSkills(session, character);
 
         // ---- set ----
 
@@ -205,49 +182,9 @@ namespace AscNet.GameServer.Commands
             SaveAndPush([character], [], [], false);
         }
 
-        void SetSkill(CharacterData character, int skillId, int level)
-        {
-            CharacterSkill skill = character.SkillList.Find(row => row.Id == (uint)skillId)
-                ?? throw Fail($"Character {character.Id} has no unlocked skill {skillId}. Skills: " +
-                    string.Join(",", character.SkillList.Select(row => row.Id)));
-            int cap = SkillCap(character, skillId);
-            if (level < 1 || level > cap)
-                throw Fail($"Skill {skillId} level must be 1-{Math.Max(cap, 0)} (battle cap {Character.SkillEffectMaxLevel(skillId)} " +
-                    $"minus resonance, overrun and Border Pact levels, upgrade terminal {Character.SkillUpgradeTerminalLevel(skillId)}).");
-            skill.Level = level;
-        }
+        void SetSkill(CharacterData character, int skillId, int level) => PlayerBuild.SetSkillLevel(session, character, skillId, level);
 
-        // Enhance (awakening) groups already unlocked, plus groups whose unlock condition is met.
-        void SetAwaken(CharacterData character, int? requested) => SetAwaken(session, character, requested);
-
-        internal static void SetAwaken(Session session, CharacterData character, int? requested)
-        {
-            List<(EnhanceSkillGroupTable Group, int SkillId)> targets = [];
-            foreach (EnhanceSkillGroupTable group in EnhanceGroups(character))
-            {
-                CharacterSkill? current = character.EnhanceSkillList.Find(row => group.SkillId.Contains((int)row.Id));
-                int skillId = current is null ? group.SkillId.First(id => id > 0) : (int)current.Id;
-                List<EnhanceSkillUpgradeTable> rows = Character.OrderedEnhanceSkillUpgrades(skillId);
-                if (current is null && (rows.Count == 0 || !Character.MeetsCharacterSkillCondition(character,
-                        rows[0].ConditionId, session.player.GatherRewards, session.player.PlayerData.Level)))
-                    continue;
-                targets.Add((group, skillId));
-            }
-            if (targets.Count == 0)
-                throw Fail($"Character {character.Id} has no unlocked or unlockable awaken skill group.");
-            int limit = targets.Min(target => Character.EnhanceSkillMaxLevel(target.SkillId));
-            int level = requested ?? limit;
-            if (level < 1 || level > limit)
-                throw Fail($"Awaken level must be 1-{limit}.");
-            foreach ((EnhanceSkillGroupTable group, int skillId) in targets)
-            {
-                CharacterSkill? current = character.EnhanceSkillList.Find(row => group.SkillId.Contains((int)row.Id));
-                if (current is null)
-                    character.EnhanceSkillList.Add(new CharacterSkill { Id = (uint)skillId, Level = level });
-                else
-                    current.Level = level;
-            }
-        }
+        void SetAwaken(CharacterData character, int? requested) => PlayerBuild.SetAwaken(session, character, requested);
 
         // ---- max ----
 
@@ -272,64 +209,9 @@ namespace AscNet.GameServer.Commands
                 throw Fail(string.Join(" ", notes));
         }
 
-        void MaxProgress(CharacterData character, List<int> newGatherIds) => MaxProgress(session, character, newGatherIds);
+        void MaxProgress(CharacterData character, List<int> newGatherIds) => PlayerBuild.MaxProgress(session, character, newGatherIds);
 
-        internal static void MaxProgress(Session session, CharacterData character, List<int> newGatherIds)
-        {
-            character.Level = MaxLevel(character);
-            character.Exp = 0;
-            character.Quality = Qualities(character).DefaultIfEmpty(character.Quality).Max();
-            character.Star = MaxStar(character, character.Quality);
-            character.Grade = Grades(character).DefaultIfEmpty(character.Grade).Max();
-            List<int> trust = TrustLevels(character);
-            character.TrustLv = trust.DefaultIfEmpty(character.TrustLv).Max();
-            character.TrustExp = 0;
-
-            // Liberation is the claimed Exhibition milestones (conditions read GatherRewards, not LiberateLv);
-            // the milestone reward goods are not granted.
-            foreach (ExhibitionRewardTable reward in TableReaderV2.Parse<ExhibitionRewardTable>()
-                         .Where(row => row.CharacterId == character.Id))
-            {
-                if (session.player.AddGatherReward(reward.Id))
-                    newGatherIds.Add(reward.Id);
-                character.LiberateLv = Math.Max(character.LiberateLv, reward.LevelId);
-            }
-            Character.EnsureLiberateBallMagic(character);
-
-            session.character.UnlockQualityGatedSkills(character, session.player.GatherRewards);
-            UnlockEligibleSkillGroups(session, character);
-            if (EnhanceGroups(character).Any())
-            {
-                try { SetAwaken(session, character, null); }
-                catch (CommandMessageCallbackException) { /* no group unlocked/unlockable: nothing to raise */ }
-            }
-        }
-
-        // Liberation-gated groups (e.g. Ultima) are never auto-added at login; max performs the unlock request.
-        internal static void UnlockEligibleSkillGroups(Session session, CharacterData character)
-        {
-            CharacterSkillTable? skills = TableReaderV2.Parse<CharacterSkillTable>().Find(row => row.CharacterId == character.Id);
-            foreach (int groupId in skills?.SkillGroupId.Where(id => id > 0).Distinct() ?? [])
-            {
-                IReadOnlyList<uint> groupSkills = Character.ResolveCharacterSkillIdsForGroupId(groupId);
-                if (groupSkills.Count == 0 || character.SkillList.Any(skill => groupSkills.Contains(skill.Id)))
-                    continue;
-                CharacterSkillUpgradeTable? initial = TableReaderV2.Parse<CharacterSkillUpgradeTable>()
-                    .Find(row => row.SkillId == (int)groupSkills[0] && row.Level == 0);
-                if (initial is null || Character.MeetsCharacterSkillCondition(character, initial.ConditionId,
-                        session.player.GatherRewards, session.player.PlayerData.Level))
-                    character.SkillList.Add(new CharacterSkill { Id = groupSkills[0], Level = 1 });
-            }
-        }
-
-        void MaxSkills(CharacterData character) => MaxSkills(session, character);
-
-        internal static void MaxSkills(Session session, CharacterData character)
-        {
-            IReadOnlyDictionary<int, int> plus = FightModule.BuildCharacterSkillPlus(session, character);
-            foreach (CharacterSkill skill in character.SkillList)
-                skill.Level = Math.Max(1, Character.EffectiveSkillCap(session.character.Equips, character, (int)skill.Id, plus));
-        }
+        void MaxSkills(CharacterData character) => PlayerBuild.MaxSkills(session, character);
 
         // TeamRecommendBaseCharacter: the highest-investment authored loadout for the character.
         string WearRecommendedGear(CharacterData character, List<EquipData> changed)

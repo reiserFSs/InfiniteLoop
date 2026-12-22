@@ -301,6 +301,22 @@ namespace AscNet.GameServer.Handlers
             return result;
         }
 
+        /// <summary>
+        /// Like <see cref="ApplyRewards(IEnumerable{Reward}, Session)"/>, and also records what the rewards became after
+        /// resolution (a coating becomes its weapon fashion, an owned character becomes shards) in
+        /// <see cref="RewardApplicationResult.ResolvedRewards"/>.
+        /// </summary>
+        internal static RewardApplicationResult ApplyRewardsResolved(
+            IEnumerable<Reward> rewards,
+            Session session)
+        {
+            RewardApplicationResult result = new();
+            List<Reward> resolved = ResolveRewards(rewards, session);
+            result.ResolvedRewards.AddRange(resolved);
+            ApplyResolvedRewards(resolved, session, result);
+            return result;
+        }
+
         public static RewardApplicationResult ApplyRewardsOnceAndPersist(
             IReadOnlyList<RewardGrant> grants,
             Session session)

@@ -92,6 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           for sw in \
+            --dbtool-only \
             --security-validation-only \
             --public-hosting-only \
             --hot-path-perf-only \

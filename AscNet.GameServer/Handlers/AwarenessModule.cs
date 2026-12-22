@@ -56,16 +56,26 @@ internal static class AwarenessModule
         }).ToList();
     }
 
+    /// <summary>The chapters in the order the game shows them.</summary>
+    internal static IReadOnlyList<AwarenessChapterTable> ChapterRows => Runtime.Value.Chapters;
+
+    /// <summary>
+    /// Marks one chapter cleared the way a finished challenge leaves it: at least one clear, no stage of a new run done
+    /// yet, and the chapter open for a garrison. Unsaved; the caller saves.
+    /// </summary>
+    internal static void MarkCleared(Player player, int chapterId)
+    {
+        AwarenessState state = player.Awareness ??= new();
+        AwarenessChallengeState challenge = Challenge(state, chapterId);
+        if (challenge.Count < 1) challenge.Count = 1;
+        challenge.FinishStageIds.Clear();
+        Chapter(state, chapterId);
+    }
+
     internal static int ClearAll(Session session)
     {
-        AwarenessState state = session.player.Awareness ??= new();
         foreach (AwarenessChapterTable chapter in Runtime.Value.Chapters)
-        {
-            AwarenessChallengeState challenge = Challenge(state, chapter.Id);
-            if (challenge.Count < 1) challenge.Count = 1;
-            challenge.FinishStageIds.Clear();
-            Chapter(state, chapter.Id);
-        }
+            MarkCleared(session.player, chapter.Id);
         session.player.Save();
         session.SendPush(BuildLoginData(session.player));
         return Runtime.Value.Chapters.Count;

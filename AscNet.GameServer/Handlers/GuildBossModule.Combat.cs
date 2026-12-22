@@ -197,7 +197,7 @@ internal static partial class GuildBossModule
                 Partner = robotId == 0 ? session.character.Partners.FirstOrDefault(row => row.CharacterId == character.Id) : null,
                 IsRobot = robotId != 0, RobotId = robotId, IsNpc = false,
                 CharacterCareer = Rows<CharacterTable>().Single(row => row.Id == character.Id).Career,
-                CharacterSkillPlus = robotId != 0 ? new Dictionary<int, int>() : FightModule.BuildCharacterSkillPlus(session, character),
+                CharacterSkillPlus = robotId != 0 ? new Dictionary<int, int>() : FightModule.BuildBattleSkillPlus(session, character),
                 MagicIds = new Dictionary<int, int>()
             };
         }

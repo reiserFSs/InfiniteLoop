@@ -168,7 +168,7 @@ internal static partial class GuildWarModule
                 : Player.collection.Find(x => x.PlayerData.Id == member.PlayerId).FirstOrDefault();
             Dictionary<int, int> skillPlus = member.RobotId > 0 || owner is null
                 ? new Dictionary<int, int>()
-                : FightModule.BuildCharacterSkillPlus(owner, npc.Character);
+                : AscNet.Common.Database.Character.ClampSkillPlus(npc.Equips, npc.Character, FightModule.BuildCharacterSkillPlus(owner, npc.Character));
             role.NpcData.Add(member.Pos - 1, new
             {
                 npc.Character, npc.Equips, npc.Partner, IsRobot = member.RobotId > 0, member.RobotId, IsNpc = false,

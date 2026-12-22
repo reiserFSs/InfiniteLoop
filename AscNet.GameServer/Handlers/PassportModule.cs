@@ -66,7 +66,7 @@ public sealed class PassportBuyExpResponse
 
 internal static class PassportModule
 {
-    private sealed record PlannedGood(RewardGoodsTable Table, RewardType Type);
+    internal sealed record PlannedGood(RewardGoodsTable Table, RewardType Type);
 
     [RequestPacketHandler("PassportGetSupplyRewardRequest")]
     public static void GetSupplyReward(Session session, Packet.Request packet)
@@ -564,7 +564,7 @@ internal static class PassportModule
     private static IReadOnlyDictionary<int, IReadOnlyList<PassportTaskGroupTable>> TaskGroupsByGroup =>
         TableReaderV2.GetOrBuildLookup<PassportTaskGroupTable, int>("Group", static g => g.Group);
 
-    private static PassportActivityTable? ResolveOpenActivity(DateTimeOffset now)
+    internal static PassportActivityTable? ResolveOpenActivity(DateTimeOffset now)
     {
         long unix = now.ToUnixTimeSeconds();
         List<PassportActivityTable> rows = TableReaderV2.Parse<PassportActivityTable>();
@@ -745,11 +745,11 @@ internal static class PassportModule
         return level > 0;
     }
 
-    private static int ResolveLevel(int activityId, long exp) => TableReaderV2.Parse<PassportLevelTable>()
+    internal static int ResolveLevel(int activityId, long exp) => TableReaderV2.Parse<PassportLevelTable>()
         .Where(row => row.ActivityId == activityId && (row.TotalExp ?? 0) <= exp)
         .Select(row => row.Level).DefaultIfEmpty(0).Max();
 
-    private static bool TryPlan(IEnumerable<int> rewardIds, out List<PlannedGood> plan)
+    internal static bool TryPlan(IEnumerable<int> rewardIds, out List<PlannedGood> plan)
     {
         plan = new();
         foreach (int rewardId in rewardIds)
@@ -779,7 +779,7 @@ internal static class PassportModule
         return true;
     }
 
-    private static bool CanApplyItems(Session session, IEnumerable<PlannedGood> plan)
+    internal static bool CanApplyItems(Session session, IEnumerable<PlannedGood> plan)
     {
         foreach (IGrouping<int, PlannedGood> group in plan
                      .Where(entry => entry.Type == RewardType.Item)

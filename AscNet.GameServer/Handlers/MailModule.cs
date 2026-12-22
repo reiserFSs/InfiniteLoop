@@ -352,7 +352,7 @@ namespace AscNet.GameServer.Handlers
             return snapshot.Count == 0 ? null : snapshot;
         }
 
-        private static bool TryProjectReward(PlayerMailRewardGoods snapshot, out RewardGoodsTable? table)
+        internal static bool TryProjectReward(PlayerMailRewardGoods snapshot, out RewardGoodsTable? table)
         {
             table = null;
             if (snapshot.Count <= 0 || snapshot.TemplateId > int.MaxValue)

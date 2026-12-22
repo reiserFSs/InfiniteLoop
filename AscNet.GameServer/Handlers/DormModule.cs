@@ -575,7 +575,7 @@ internal partial class DormModule
         }).ToList()
     });
 
-    private static bool SettleRecovery(Session session, uint now)
+    internal static bool SettleRecovery(Session session, uint now)
     {
         bool changed = false;
         foreach (PlayerDormCharacter character in session.player.Dorm.Characters)

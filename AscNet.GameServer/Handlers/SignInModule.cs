@@ -132,7 +132,7 @@ namespace AscNet.GameServer.Handlers
             return GetOrCreateSignInState(player, signId).ClaimCount >= TotalDays(sign);
         }
 
-        private static int TotalDays(SignInTable sign)
+        internal static int TotalDays(SignInTable sign)
             => sign.RoundDays.Count > 0 ? sign.RoundDays.Sum() : 1;
         /// <summary>Wire Round/Day. Events never roll past their last day; Got=false surfaces the next claimable day.</summary>
         private static void GetSignProgress(SignInTable sign, Player player, int signId, bool got, out int round, out int day)
@@ -174,7 +174,7 @@ namespace AscNet.GameServer.Handlers
             return RewardsBySignRoundDay.Value.TryGetValue((signId, round, day), out reward);
         }
 
-        private static bool HasSignedToday(Player player, int signId, DateTimeOffset now)
+        internal static bool HasSignedToday(Player player, int signId, DateTimeOffset now)
         {
             long lastSignInTime = GetOrCreateSignInState(player, signId).LastSignInTime;
             return lastSignInTime > 0
