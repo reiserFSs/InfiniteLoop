@@ -186,6 +186,18 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
+        internal static Dictionary<string, object> BuildRemoteProfileDetail(int level)
+        {
+            int type = level >= Cfg("BeMentorLv") ? TypeTeacher
+                : level >= Cfg("BeStudentLv") ? TypeStudent
+                : TypeNone;
+            return new Dictionary<string, object>
+            {
+                ["MentorType"] = type,
+                ["MentorId"] = 0L
+            };
+        }
+
         internal static int GetChatMentorType(Player player) => ComputePlayerType(player);
 
         internal static void SendLoginPushes(Session session)
@@ -581,63 +593,67 @@ namespace AscNet.GameServer.Handlers
                     long callerId = caller.PlayerData.Id;
                     uint callerUid = checked((uint)callerId);
 
-                    List<Player> candidates = Player.collection
-                        .Find(Builders<Player>.Filter.Ne(p => p.PlayerData.Id, callerId))
-                        .Limit(maxScan)
-                        .ToList();
-
-                    List<Player> eligible = [];
-                    foreach (Player candidate in candidates)
+                    // AscNet policy: surface live P2P peers with known profiles first, then fill remaining slots locally.
+                    int beMentorLv = Cfg("BeMentorLv");
+                    int beStudentLv = Cfg("BeStudentLv");
+                    foreach (P2P.P2PPeerRecord remote in P2P.P2PBridge.SnapshotPeers())
                     {
-                        uint candUid = checked((uint)candidate.PlayerData.Id);
-                        if (caller.Social.Blocked.ContainsKey(candUid) || candidate.Social.Blocked.ContainsKey(callerUid))
-                            continue;
-                        MentorState cState = EnsureState(candidate);
-                        int cType = ComputePlayerType(candidate);
-                        if (callerState.PlayerType == TypeStudent)
-                        {
-                            if (cType != TypeTeacher)
-                                continue;
-                            if (CountActiveStudents(cState) >= maxStudents || cState.MonthlyStudentCount >= monthlyLimit)
-                                continue;
-                            if (cState.ApplyList.Any(a => a.ApplyId == callerId))
-                                continue;
-                        }
-                        else
-                        {
-                            if (cType != TypeStudent || cState.HasGraduated || candidate.PlayerData.Level >= graduateLv)
-                                continue;
-                            if (cState.TeacherId != 0)
-                                continue;
-                            if (cState.ApplyList.Any(a => a.ApplyId == callerId))
-                                continue;
-                        }
-                        eligible.Add(candidate);
-                    }
-
-                    foreach (Player candidate in eligible
-                                 .OrderByDescending(p => EnsureState(p).HasPublishedAnnouncement)
-                                 .ThenByDescending(p => IsOnline(p.PlayerData.Id))
-                                 .ThenByDescending(p => p.PlayerData.LastLoginTime)
-                                 .Take(maxRecommend))
-                    {
-                        list.Add(BuildPlayerInfoLocked(candidate, studentRecord: null, session));
+                        if (list.Count >= maxRecommend) break;
+                        if (!remote.Online) continue;
+                        if (remote.Profile is null || (string.IsNullOrWhiteSpace(remote.Profile.Name) && remote.Profile.Level <= 0)) continue;
+                        if (caller.Social.Blocked.ContainsKey(remote.Uid)) continue;
+                        if (callerState.TeacherId == remote.Uid || callerState.Students.Any(s => s.PlayerId == remote.Uid)) continue;
+                        int remoteLevel = Math.Max(1, remote.Profile.Level);
+                        bool remoteEligible = callerState.PlayerType == TypeStudent
+                            ? remoteLevel >= beMentorLv
+                            : remoteLevel >= beStudentLv && remoteLevel < graduateLv;
+                        if (!remoteEligible) continue;
+                        list.Add(BuildRemoteMentorPlayerInfo(remote, studentRecord: null));
                     }
 
                     if (list.Count < maxRecommend)
                     {
-                        int beMentorLv = Cfg("BeMentorLv");
-                        foreach (P2P.P2PPeerRecord remote in P2P.P2PBridge.SnapshotPeers())
+                        List<Player> candidates = Player.collection
+                            .Find(Builders<Player>.Filter.Ne(p => p.PlayerData.Id, callerId))
+                            .Limit(maxScan)
+                            .ToList();
+
+                        List<Player> eligible = [];
+                        foreach (Player candidate in candidates)
                         {
-                            if (list.Count >= maxRecommend) break;
-                            if (caller.Social.Blocked.ContainsKey(remote.Uid)) continue;
-                            if (callerState.TeacherId == remote.Uid || callerState.Students.Any(s => s.PlayerId == remote.Uid)) continue;
-                            int remoteLevel = Math.Max(1, remote.Profile?.Level ?? 1);
-                            bool remoteEligible = callerState.PlayerType == TypeStudent
-                                ? remoteLevel >= beMentorLv
-                                : remoteLevel < graduateLv;
-                            if (!remoteEligible) continue;
-                            list.Add(BuildRemoteMentorPlayerInfo(remote, studentRecord: null));
+                            uint candUid = checked((uint)candidate.PlayerData.Id);
+                            if (caller.Social.Blocked.ContainsKey(candUid) || candidate.Social.Blocked.ContainsKey(callerUid))
+                                continue;
+                            MentorState cState = EnsureState(candidate);
+                            int cType = ComputePlayerType(candidate);
+                            if (callerState.PlayerType == TypeStudent)
+                            {
+                                if (cType != TypeTeacher)
+                                    continue;
+                                if (CountActiveStudents(cState) >= maxStudents || cState.MonthlyStudentCount >= monthlyLimit)
+                                    continue;
+                                if (cState.ApplyList.Any(a => a.ApplyId == callerId))
+                                    continue;
+                            }
+                            else
+                            {
+                                if (cType != TypeStudent || cState.HasGraduated || candidate.PlayerData.Level >= graduateLv)
+                                    continue;
+                                if (cState.TeacherId != 0)
+                                    continue;
+                                if (cState.ApplyList.Any(a => a.ApplyId == callerId))
+                                    continue;
+                            }
+                            eligible.Add(candidate);
+                        }
+
+                        foreach (Player candidate in eligible
+                                     .OrderByDescending(p => EnsureState(p).HasPublishedAnnouncement)
+                                     .ThenByDescending(p => IsOnline(p.PlayerData.Id))
+                                     .ThenByDescending(p => p.PlayerData.LastLoginTime)
+                                     .Take(maxRecommend - list.Count))
+                        {
+                            list.Add(BuildPlayerInfoLocked(candidate, studentRecord: null, session));
                         }
                     }
                 }
@@ -2285,7 +2301,7 @@ namespace AscNet.GameServer.Handlers
             return new MentorPlayerInfo
             {
                 PlayerId = peer.Uid,
-                PlayerName = prof?.Name ?? $"Peer-{peer.PeerId[..Math.Min(8, peer.PeerId.Length)]}",
+                PlayerName = P2P.P2PBridge.DisplayName(peer.PeerId, prof),
                 Level = Math.Max(1, prof?.Level ?? 1),
                 HeadPortraitId = (int)(prof?.HeadPortraitId > 0 ? prof.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId),
                 HeadFrameId = (int)(prof?.HeadFrameId > 0 ? prof.HeadFrameId : (uint)P2P.P2PBridge.DefaultHeadFrameId),

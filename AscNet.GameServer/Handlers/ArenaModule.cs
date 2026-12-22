@@ -249,7 +249,7 @@ namespace AscNet.GameServer.Handlers
                 return null;
             int selectedAreaId = session.fight.PreFight.PreFightData.SelectAreaId;
             List<int> activeAreas = SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id,
-                ResolveChallenge(state.ArenaLevel, (int)session.player.PlayerData.Level), state.ArenaZoneOverrideAreaId);
+                ResolveChallenge(state.ArenaLevel, (int)session.player.PlayerData.Level), EffectiveZoneOverride(state));
             if (!activeAreas.Contains(selectedAreaId)
                 || !AreaStages.Value.TryGetValue(selectedAreaId, out AreaStageTable? areaStage)
                 || ResolveConfiguredStageId(areaStage) != checked((int)result.StageId)
@@ -277,14 +277,17 @@ namespace AscNet.GameServer.Handlers
                 RecordStageBestRecords(state, areaId, result);
                 state.ArenaStageMaxPoints[result.StageId] = Math.Max(point, state.ArenaStageMaxPoints.GetValueOrDefault(result.StageId));
                 state.ArenaAreaMaxPoints[areaId] = point;
-                state.ArenaPoint = state.ArenaAreaMaxPoints.Values.Sum();
+                if (HasActiveScoreModifier(state, mark.MarkId))
+                    state.ArenaTaintedActivityNo = state.ArenaActivityNo;
+                state.ArenaPoint = activeAreas.Sum(activeAreaId => state.ArenaAreaMaxPoints.GetValueOrDefault(activeAreaId));
                 foreach (int type in activeAreas.SelectMany(activeAreaId => AreaStages.Value[activeAreaId].DistributeTypes).Distinct())
                     state.ArenaDistributeMaxPoints[type] = activeAreas
                         .Where(activeAreaId => AreaStages.Value[activeAreaId].DistributeTypes.Contains(type))
                         .Sum(activeAreaId => state.ArenaAreaMaxPoints.GetValueOrDefault(activeAreaId));
                 state.ArenaLastPointTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 session.player.Save();
-                P2P.P2PBridge.PublishScore("warzone", state.ArenaChallengeId, state.ArenaActivityNo, state.ArenaPoint, [], session);
+                if (CanPublishP2PScore(state, mark.MarkId))
+                    P2P.P2PBridge.PublishScore("warzone", state.ArenaChallengeId, state.ArenaActivityNo, state.ArenaPoint, [], session, state.ArenaLastPointTime);
             }
             int areaPoint = state.ArenaAreaMaxPoints.GetValueOrDefault(areaId);
             return new ArenaResult
@@ -413,7 +416,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             ChallengeAreaTable challenge = ResolveChallenge(state.ArenaLevel, (int)session.player.PlayerData.Level);
-            List<int> selectedAreas = SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id, challenge, state.ArenaZoneOverrideAreaId);
+            List<int> selectedAreas = SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id, challenge, EffectiveZoneOverride(state));
             int selectedAreaIndex = selectedAreas.IndexOf(request.SelectAreaId);
             if (selectedAreaIndex < 0)
                 return false;
@@ -490,7 +493,7 @@ namespace AscNet.GameServer.Handlers
             if (!state.ArenaJoined || state.ArenaJoinActivity != state.ArenaActivityNo)
                 return new AreaDataResponse { Code = 20044029, TotalPoint = 0, AreaList = null, AreaDistributeMaxPointDict = null, GroupFightEvents = null };
             ChallengeAreaTable challenge = ResolveChallenge(state.ArenaLevel, (int)session.player.PlayerData.Level);
-            List<int> selected = SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id, challenge, state.ArenaZoneOverrideAreaId);
+            List<int> selected = SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id, challenge, EffectiveZoneOverride(state));
             List<dynamic> areas = selected.Select(areaId => (dynamic)new Dictionary<string, object?>
             {
                 ["AreaId"] = areaId, ["Lock"] = 0, ["Point"] = state.ArenaAreaMaxPoints.GetValueOrDefault(areaId),
@@ -559,6 +562,7 @@ namespace AscNet.GameServer.Handlers
 
         private static List<int> SelectedGroupFightEventIds(int activityNo, long playerId, IReadOnlyList<int> selectedAreas)
         {
+            playerId = EffectiveRotationSeed(playerId);
             if (FightEventGroups.Value.Count == 0)
                 return [];
 
@@ -620,17 +624,20 @@ namespace AscNet.GameServer.Handlers
             if (remote.Count == 0)
                 return [self];
 
-            List<(long Point, long Time, Dictionary<string, object> Entry)> combined =
+            long selfId = session.player.PlayerData.Id;
+            List<(long Id, long Point, long Time, Dictionary<string, object> Entry)> combined =
             [
-                (state.ArenaPoint, state.ArenaLastPointTime, self)
+                (selfId, state.ArenaPoint, state.ArenaLastPointTime, self)
             ];
             foreach (P2P.P2PScoreRecord entry in remote)
             {
+                if (entry.Uid == selfId)
+                    continue;
                 P2P.P2PPeerProfile? prof = entry.Profile;
-                combined.Add((entry.Score, entry.Timestamp, new Dictionary<string, object>
+                combined.Add((entry.Uid, entry.Score, entry.Timestamp, new Dictionary<string, object>
                 {
                     ["Id"] = (long)entry.Uid,
-                    ["Name"] = prof?.Name ?? $"Peer-{entry.PeerId[..Math.Min(8, entry.PeerId.Length)]}",
+                    ["Name"] = P2P.P2PBridge.DisplayName(entry.PeerId, prof),
                     ["CurrHeadPortraitId"] = (long)(prof?.HeadPortraitId > 0 ? prof.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId),
                     ["CurrHeadFrameId"] = (long)(prof?.HeadFrameId > 0 ? prof.HeadFrameId : (uint)P2P.P2PBridge.DefaultHeadFrameId),
                     ["Point"] = (int)Math.Min(int.MaxValue, entry.Score),
@@ -642,6 +649,7 @@ namespace AscNet.GameServer.Handlers
             return combined
                 .OrderByDescending(x => x.Point)
                 .ThenBy(x => x.Time)
+                .ThenBy(x => x.Id)
                 .Select(x => (dynamic)x.Entry)
                 .ToList();
         }
@@ -682,11 +690,14 @@ namespace AscNet.GameServer.Handlers
             if (!knownChallenge)
                 return response;
 
-            List<ArenaChallengeRankPlayer> players = [];
+            List<(long Time, ArenaChallengeRankPlayer Row)> players = [];
+            long selfId = session.player.PlayerData.Id;
+            HashSet<long> seenIds = [];
             if (challengeId == state.ArenaChallengeId && state.ArenaPoint > 0)
             {
                 PlayerData player = session.player.PlayerData;
-                players.Add(new ArenaChallengeRankPlayer
+                seenIds.Add(player.Id);
+                players.Add((state.ArenaLastPointTime, new ArenaChallengeRankPlayer
                 {
                     PlayerId = player.Id,
                     Name = player.Name ?? string.Empty,
@@ -695,30 +706,39 @@ namespace AscNet.GameServer.Handlers
                     Level = player.Level,
                     Sign = player.Sign ?? string.Empty,
                     Score = state.ArenaPoint
-                });
+                }));
             }
             foreach (P2P.P2PScoreRecord entry in P2P.P2PBridge.GetLeaderboardScores("warzone", challengeId, state.ArenaActivityNo))
             {
+                if (!seenIds.Add(entry.Uid))
+                    continue;
                 P2P.P2PPeerProfile? prof = entry.Profile;
-                players.Add(new ArenaChallengeRankPlayer
+                players.Add((entry.Timestamp, new ArenaChallengeRankPlayer
                 {
                     PlayerId = entry.Uid,
-                    Name = prof?.Name ?? $"Peer-{entry.PeerId[..Math.Min(8, entry.PeerId.Length)]}",
+                    Name = P2P.P2PBridge.DisplayName(entry.PeerId, prof),
                     Head = prof?.HeadPortraitId > 0 ? prof.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId,
                     Frame = prof?.HeadFrameId > 0 ? prof.HeadFrameId : P2P.P2PBridge.DefaultHeadFrameId,
                     Level = Math.Max(1, prof?.Level ?? 1),
                     Sign = prof?.Sign ?? string.Empty,
+                    GuildName = prof?.GuildName ?? string.Empty,
                     Score = (int)Math.Min(int.MaxValue, entry.Score)
-                });
+                }));
             }
             if (players.Count == 0)
                 return response;
 
-            players.Sort((a, b) => b.Score.CompareTo(a.Score));
+            players.Sort((a, b) =>
+            {
+                int cmp = b.Row.Score.CompareTo(a.Row.Score);
+                if (cmp != 0) return cmp;
+                cmp = a.Time.CompareTo(b.Time);
+                return cmp != 0 ? cmp : a.Row.PlayerId.CompareTo(b.Row.PlayerId);
+            });
             response.MemberCount = players.Count;
-            int selfIdx = players.FindIndex(p => p.PlayerId == session.player.PlayerData.Id);
+            int selfIdx = players.FindIndex(p => p.Row.PlayerId == selfId);
             response.Ranking = selfIdx >= 0 ? selfIdx + 1 : 0;
-            response.Rank.RankPlayer.AddRange(players.Take(100));
+            response.Rank.RankPlayer.AddRange(players.Take(100).Select(p => p.Row));
             return response;
         }
 
@@ -753,8 +773,25 @@ namespace AscNet.GameServer.Handlers
                 : waveRatio;
         }
 
+        // AscNet P2P policy: when P2P is enabled, all peers share one deterministic weekly zone/buff rotation seed (1)
+        // regardless of local database UID so leaderboard scores are directly comparable.
+        private const long SharedP2PRotationSeed = 1L;
+        private static long EffectiveRotationSeed(long playerId) => P2P.P2PBridge.IsEnabled ? SharedP2PRotationSeed : playerId;
+        private static int EffectiveZoneOverride(SimulatedBattlefieldState state) =>
+            P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked ? 0 : state.ArenaZoneOverrideAreaId;
+        private static bool HasActiveScoreModifier(SimulatedBattlefieldState state, int markId) =>
+            EffectiveZoneOverride(state) != 0
+            || FluctuationFactor(state) != 1.0
+            || (!P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
+                && ArenaLocalScoreSettings.DamagePercent(markId) is int percent && percent != 100);
+        private static bool CanPublishP2PScore(SimulatedBattlefieldState state, int markId) =>
+            state.ArenaActivityNo > 0
+            && state.ArenaTaintedActivityNo != state.ArenaActivityNo
+            && !HasActiveScoreModifier(state, markId);
+
         private static double FluctuationFactor(SimulatedBattlefieldState state) =>
-            state.ArenaFluctuationLevel is > 0 and <= MaxFluctuationLevel
+            !P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
+            && state.ArenaFluctuationLevel is > 0 and <= MaxFluctuationLevel
                 ? state.ArenaFluctuationLevel / (double)BaselineFluctuationLevel
                 : 1;
 
@@ -886,6 +923,7 @@ namespace AscNet.GameServer.Handlers
 
         private static List<int> SelectedAreas(int activityNo, long playerId, ChallengeAreaTable challenge, int preferredAreaId)
         {
+            playerId = EffectiveRotationSeed(playerId);
             HashSet<int> groupedAreaIds = GroupedAreaIds(challenge);
             List<(string Key, List<int> Areas)> allGroups = challenge.AreaIdGroup
                 .Where(group => !string.IsNullOrWhiteSpace(group))
@@ -1081,6 +1119,7 @@ namespace AscNet.GameServer.Handlers
         private static string? MarkExpression(int markId, string field, string? tableExpression)
         {
             if (field == "EnemyHpPoint" && !string.IsNullOrWhiteSpace(tableExpression)
+                && !P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
                 && ArenaLocalScoreSettings.DamagePercent(markId) is int percent && percent != 100)
                 return $"{tableExpression}*{percent}/100";
             return tableExpression;
@@ -1104,7 +1143,7 @@ namespace AscNet.GameServer.Handlers
 
         private static void ResetPoints(SimulatedBattlefieldState s)
         {
-            s.ArenaPoint = 0; s.ArenaLastPointTime = 0; s.ArenaAreaMaxPoints.Clear(); s.ArenaStageMaxPoints.Clear(); s.ArenaDistributeMaxPoints.Clear();
+            s.ArenaPoint = 0; s.ArenaLastPointTime = 0; s.ArenaTaintedActivityNo = 0; s.ArenaAreaMaxPoints.Clear(); s.ArenaStageMaxPoints.Clear(); s.ArenaDistributeMaxPoints.Clear();
             s.ArenaAreaStageBestRecords?.Clear();
         }
         private static JObject ActivityConfig => Config.Value["ArenaActivity"] as JObject ?? throw new InvalidDataException($"{ConfigPath}: ArenaActivity missing.");

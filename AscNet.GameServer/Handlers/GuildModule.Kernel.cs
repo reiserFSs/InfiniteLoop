@@ -439,6 +439,7 @@ internal partial class GuildModule
             {
                 RecoverMembershipProgress(online);
                 online.SendPush(BuildLoginData(online));
+                P2P.P2PBridge.SyncLocalProfile(online);
             }
             UpdateResult acknowledged = Guild.collection.UpdateOne(value => value.Id == guild.Id,
                 Builders<Guild>.Update.Pull(value => value.PendingMembershipChanges, uid).Inc(value => value.Version, 1));
@@ -554,6 +555,29 @@ internal partial class GuildModule
             DirtyParticipants.TryRemove(participant.Uid, out _);
         foreach (long uid in outcome.PendingMembershipChanges)
             DirtyParticipants.TryRemove(uid, out _);
+        if (!string.Equals(current.Name, outcome.Name, StringComparison.Ordinal))
+        {
+            foreach (long memberId in outcome.MemberIds)
+            {
+                Session? memberSession = memberId == actor.player.PlayerData.Id ? actor : Server.Instance.SessionFromUID(memberId);
+                if (memberSession?.player is not null)
+                    P2P.P2PBridge.SyncLocalProfile(memberSession);
+            }
+        }
+        bool p2pStateChanged = current.Active != outcome.Active
+            || current.IconId != outcome.IconId
+            || current.Level != outcome.Level
+            || current.Option != outcome.Option
+            || current.MinLevel != outcome.MinLevel
+            || current.MemberIds.Count != outcome.MemberIds.Count
+            || !string.Equals(current.Name, outcome.Name, StringComparison.Ordinal)
+            || !string.Equals(current.Declaration, outcome.Declaration, StringComparison.Ordinal)
+            || !string.Equals(current.Notice, outcome.Notice, StringComparison.Ordinal)
+            || !string.Equals(current.RankNames, outcome.RankNames, StringComparison.Ordinal)
+            || current.LeaderId != outcome.LeaderId
+            || current.MemberIds.Intersect(outcome.MemberIds).Any(uid => Rank(current, uid) != Rank(outcome, uid));
+        if (notify && p2pStateChanged && outcome.Active && !outcome.IsP2PShadow)
+            SyncGuildToP2P(outcome);
         if (!notify) return;
         foreach ((Session session, RewardApplicationResult result) in rewards) result.SendPushes(session);
         foreach (GuildPendingPush push in pending.Pushes)

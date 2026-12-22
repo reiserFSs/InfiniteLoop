@@ -205,3 +205,65 @@ export component ValueBox inherits Rectangle {
         overflow: elide;
     }
 }
+
+/// Vertical scrollbar paired with a Flickable via one-way `content-y` and `scrolled`.
+export component VScrollBar inherits Rectangle {
+    in property <length> view-height;
+    in property <length> content-height;
+    in property <length> content-y;
+    callback scrolled(length);
+
+    property <length> max-scroll: Math.max(0px, root.content-height - root.view-height);
+    property <length> thumb-height: root.content-height > 0px
+        ? Math.min(root.height, Math.max(24px, root.height * (root.view-height / root.content-height)))
+        : root.height;
+    property <length> track-travel: Math.max(0px, root.height - root.thumb-height);
+    property <float> progress: root.max-scroll > 0px ? Math.clamp(-root.content-y / root.max-scroll, 0, 1) : 0;
+    property <length> drag-offset: 0px;
+
+    width: 6px;
+    border-radius: 3px;
+    background: #ffffff14;
+
+    function scroll-to(pos: length) {
+        if (root.track-travel > 0px && root.max-scroll > 0px) {
+            root.scrolled(-root.max-scroll * Math.clamp((pos - root.drag-offset) / root.track-travel, 0, 1));
+        }
+    }
+
+    thumb := Rectangle {
+        x: 0px;
+        y: root.track-travel * root.progress;
+        width: parent.width;
+        height: root.thumb-height;
+        border-radius: 3px;
+        background: ta.pressed ? #eef0f3 : (ta.has-hover ? #9aa0aa : #7d838e);
+    }
+
+    ta := TouchArea {
+        x: -3px;
+        width: parent.width + 6px;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                if (self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height) {
+                    root.drag-offset = self.mouse-y - thumb.y;
+                } else {
+                    root.drag-offset = root.thumb-height / 2;
+                    root.scroll-to(self.mouse-y);
+                }
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(self.mouse-y);
+            }
+        }
+        scroll-event(event) => {
+            if (root.max-scroll > 0px) {
+                root.scrolled(Math.clamp(root.content-y + event.delta-y, -root.max-scroll, 0px));
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

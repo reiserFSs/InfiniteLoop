@@ -18,6 +18,23 @@ pub fn synthetic_uid(endpoint_id: &EndpointId) -> u32 {
     0x4000_0000 | (raw & 0x3FFF_FFFF)
 }
 
+/// Deterministic 8-digit synthetic PGR GuildId in [50_000_000, 99_999_999] so federated guilds
+/// satisfy the client's 8-digit search check without colliding with local IDs starting at 10_000_000.
+pub fn synthetic_guild_id(host_peer: &EndpointId, source_guild_id: u32) -> u32 {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"ascnet/v1/guild-id/");
+    hasher.update(host_peer.as_bytes());
+    hasher.update(&source_guild_id.to_le_bytes());
+    let hash = hasher.finalize();
+    let raw = u32::from_le_bytes([
+        hash.as_bytes()[0],
+        hash.as_bytes()[1],
+        hash.as_bytes()[2],
+        hash.as_bytes()[3],
+    ]);
+    50_000_000 + (raw % 50_000_000)
+}
+
 /// Deterministic gossip topic per World Chat channel.
 pub fn channel_topic(channel: i32) -> TopicId {
     let label = format!("ascnet/v1/world-chat/{channel}");
@@ -29,14 +46,31 @@ pub fn leaderboard_topic() -> TopicId {
     TopicId::from_bytes(*blake3::hash(b"ascnet/v1/leaderboards").as_bytes())
 }
 
-/// Deterministic gossip topic for federated Guild Dorm presence & movement.
-pub fn guild_dorm_topic(theme_id: i32, channel_id: i32) -> TopicId {
-    let label = format!("ascnet/v1/guild-dorm/{theme_id}/{channel_id}");
+/// Deterministic gossip topic for federated guild directory announcements.
+pub fn guild_directory_topic() -> TopicId {
+    TopicId::from_bytes(*blake3::hash(b"ascnet/v1/guild-directory").as_bytes())
+}
+
+/// Deterministic gossip topic for a single federated guild (chat, state sync, leave, disband).
+pub fn guild_topic(guild_key: &str) -> TopicId {
+    let label = format!("ascnet/v1/guild/{guild_key}");
+    TopicId::from_bytes(*blake3::hash(label.as_bytes()).as_bytes())
+}
+
+/// Deterministic gossip topic for federated Guild Dorm presence & movement, isolated per guild.
+pub fn guild_dorm_topic(guild_key: &str, theme_id: i32, channel_id: i32) -> TopicId {
+    let label = if guild_key.is_empty() {
+        format!("ascnet/v1/guild-dorm/{theme_id}/{channel_id}")
+    } else {
+        format!("ascnet/v1/guild-dorm/{guild_key}/{theme_id}/{channel_id}")
+    };
     TopicId::from_bytes(*blake3::hash(label.as_bytes()).as_bytes())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DormPeerState {
+    #[serde(default)]
+    pub guild_key: String,
     pub theme_id: i32,
     pub channel_id: i32,
     pub player_name: String,
@@ -46,6 +80,59 @@ pub struct DormPeerState {
     pub z: f32,
     pub angle: f32,
     pub state: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GuildMemberSummary {
+    pub peer_id: String,
+    pub uid: u32,
+    pub rank: i32,
+    #[serde(default)]
+    pub joined_at: i64,
+    #[serde(default)]
+    pub profile: PeerProfile,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GuildSummary {
+    pub guild_key: String,
+    pub host_peer_id: String,
+    pub guild_id: u32,
+    pub source_guild_id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub icon_id: i32,
+    #[serde(default)]
+    pub level: i32,
+    #[serde(default)]
+    pub declaration: String,
+    #[serde(default)]
+    pub notice: String,
+    #[serde(default)]
+    pub option: i32,
+    #[serde(default)]
+    pub min_level: i32,
+    #[serde(default)]
+    pub member_count: i32,
+    #[serde(default)]
+    pub max_members: i32,
+    #[serde(default)]
+    pub contribute_in_7_days: i32,
+    #[serde(default)]
+    pub leader_name: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub rank_names: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GuildSnapshot {
+    pub summary: GuildSummary,
+    #[serde(default)]
+    pub members: Vec<GuildMemberSummary>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -74,6 +161,8 @@ pub struct PeerProfile {
     pub head_frame_id: u32,
     #[serde(default)]
     pub medal_id: u32,
+    #[serde(default)]
+    pub nameplate_id: i32,
     #[serde(default)]
     pub sign: String,
     #[serde(default)]
@@ -121,6 +210,25 @@ pub enum DirectWireMessage {
     MentorRefuse,
     MentorDismiss,
     MentorChat { msg: ChatPayload },
+    GuildApply {
+        guild_key: String,
+        profile: PeerProfile,
+    },
+    GuildApplyAck {
+        guild_key: String,
+        approved: bool,
+        #[serde(default)]
+        snapshot: Option<GuildSnapshot>,
+    },
+    GuildMemberLeave {
+        guild_key: String,
+    },
+    GuildMemberKick {
+        guild_key: String,
+    },
+    GuildStateSync {
+        snapshot: GuildSnapshot,
+    },
     Ack,
 }
 
@@ -139,18 +247,45 @@ pub enum GossipWireMessage {
         state: DormPeerState,
     },
     DormAction {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         action_id: i32,
     },
     DormNote {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         note: i32,
     },
     DormExit {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
+    },
+    ProfileUpdate {
+        profile: PeerProfile,
+    },
+    GuildAnnounce {
+        summary: GuildSummary,
+    },
+    GuildStateSync {
+        snapshot: GuildSnapshot,
+    },
+    GuildChat {
+        guild_key: String,
+        msg: ChatPayload,
+        #[serde(default)]
+        guild_rank_level: i32,
+    },
+    GuildMemberLeft {
+        guild_key: String,
+    },
+    GuildDisbanded {
+        guild_key: String,
     },
 }
 
@@ -223,12 +358,16 @@ pub enum BridgeCommand {
         msg: ChatPayload,
     },
     JoinDorm {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         #[serde(default)]
         bootstrap_peers: Vec<String>,
     },
     LeaveDorm {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
     },
@@ -236,18 +375,66 @@ pub enum BridgeCommand {
         state: DormPeerState,
     },
     PublishDormAction {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         action_id: i32,
     },
     PublishDormNote {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         note: i32,
     },
     PublishDormExit {
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
+    },
+    PublishGuildAnnounce {
+        summary: GuildSummary,
+    },
+    JoinGuild {
+        guild_key: String,
+        #[serde(default)]
+        bootstrap_peers: Vec<String>,
+    },
+    LeaveGuild {
+        guild_key: String,
+    },
+    PublishGuildState {
+        snapshot: GuildSnapshot,
+    },
+    PublishGuildDisband {
+        guild_key: String,
+    },
+    PublishGuildChat {
+        guild_key: String,
+        msg: ChatPayload,
+        #[serde(default)]
+        guild_rank_level: i32,
+    },
+    SendGuildApply {
+        peer_id: String,
+        guild_key: String,
+    },
+    SendGuildApplyAck {
+        peer_id: String,
+        guild_key: String,
+        approved: bool,
+        #[serde(default)]
+        snapshot: Option<GuildSnapshot>,
+    },
+    SendGuildLeave {
+        peer_id: String,
+        guild_key: String,
+    },
+    SendGuildKick {
+        peer_id: String,
+        guild_key: String,
     },
     Status,
 }
@@ -342,6 +529,8 @@ pub enum BridgeEvent {
     DormAction {
         from_peer: String,
         from_uid: u32,
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         action_id: i32,
@@ -349,6 +538,8 @@ pub enum BridgeEvent {
     DormNote {
         from_peer: String,
         from_uid: u32,
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         note: i32,
@@ -356,8 +547,50 @@ pub enum BridgeEvent {
     DormExit {
         from_peer: String,
         from_uid: u32,
+        #[serde(default)]
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
+    },
+    GuildAnnounce {
+        from_peer: String,
+        summary: GuildSummary,
+    },
+    GuildApply {
+        from_peer: String,
+        from_uid: u32,
+        guild_key: String,
+        profile: PeerProfile,
+    },
+    GuildApplyAck {
+        from_peer: String,
+        guild_key: String,
+        approved: bool,
+        snapshot: Option<GuildSnapshot>,
+    },
+    GuildStateSync {
+        from_peer: String,
+        snapshot: GuildSnapshot,
+    },
+    GuildChat {
+        guild_key: String,
+        from_peer: String,
+        from_uid: u32,
+        msg: ChatPayload,
+        guild_rank_level: i32,
+    },
+    GuildMemberLeft {
+        from_peer: String,
+        from_uid: u32,
+        guild_key: String,
+    },
+    GuildMemberKicked {
+        from_peer: String,
+        guild_key: String,
+    },
+    GuildDisbanded {
+        from_peer: String,
+        guild_key: String,
     },
     Status {
         node_id: String,
@@ -390,5 +623,30 @@ mod tests {
     fn channel_topics_are_distinct_and_deterministic() {
         assert_eq!(channel_topic(1), channel_topic(1));
         assert_ne!(channel_topic(1), channel_topic(2));
+    }
+
+    #[test]
+    fn synthetic_guild_id_is_deterministic_and_eight_digits() {
+        let key = SecretKey::from_bytes(&[9u8; 32]);
+        let id = key.public();
+        let gid1 = synthetic_guild_id(&id, 10_000_001);
+        let gid2 = synthetic_guild_id(&id, 10_000_001);
+        let gid3 = synthetic_guild_id(&id, 10_000_002);
+        assert_eq!(gid1, gid2);
+        assert_ne!(gid1, gid3);
+        assert!((50_000_000..=99_999_999).contains(&gid1));
+        assert!((50_000_000..=99_999_999).contains(&gid3));
+    }
+
+    #[test]
+    fn guild_dorm_topics_isolate_by_guild_key() {
+        assert_ne!(
+            guild_dorm_topic("peerA:10000001", 1, 1),
+            guild_dorm_topic("peerB:10000001", 1, 1)
+        );
+        assert_ne!(
+            guild_dorm_topic("peerA:10000001", 1, 1),
+            guild_dorm_topic("", 1, 1)
+        );
     }
 }

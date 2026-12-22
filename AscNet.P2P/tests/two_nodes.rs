@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ascnet_p2p::node::P2PNode;
-use ascnet_p2p::protocol::{BridgeEvent, ChatPayload, DormPeerState, PeerProfile, ScoreEntry};
+use ascnet_p2p::protocol::{
+    synthetic_guild_id, BridgeEvent, ChatPayload, DormPeerState, GuildMemberSummary,
+    GuildSnapshot, GuildSummary, PeerProfile, ScoreEntry,
+};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, SecretKey};
@@ -39,6 +42,7 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
         sign: "Gray Raven".into(),
         likes: 42,
         guild_name: "Babylonia".into(),
+        ..Default::default()
     };
     node_a.set_local_profile(profile_a.clone()).await;
 
@@ -284,18 +288,20 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
     assert_eq!(ev_m_dismiss, node_a.synthetic_uid());
 
     // 7. Guild Dorm gossip sync, action, note, and exit (signed, replay-checked gossip over QUIC TLS 1.3).
+    let dorm_guild_key = format!("{}:10000001", node_a.id());
     node_a
-        .join_dorm(1, 1, vec![node_b.id()])
+        .join_dorm(dorm_guild_key.clone(), 1, 1, vec![node_b.id()])
         .await
         .expect("a join dorm");
     node_b
-        .join_dorm(1, 1, vec![node_a.id()])
+        .join_dorm(dorm_guild_key.clone(), 1, 1, vec![node_a.id()])
         .await
         .expect("b join dorm");
     tokio::time::sleep(Duration::from_millis(250)).await;
 
     node_a
         .publish_dorm_sync(DormPeerState {
+            guild_key: dorm_guild_key.clone(),
             theme_id: 1,
             channel_id: 1,
             player_name: "Lucia".into(),
@@ -318,10 +324,14 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
     .await
     .expect("dorm_sync timeout");
     assert_eq!(ev_dorm_sync.0, node_a.synthetic_uid());
+    assert_eq!(ev_dorm_sync.1.guild_key, dorm_guild_key);
     assert_eq!(ev_dorm_sync.1.character_id, 1021001);
     assert!((ev_dorm_sync.1.x - 3.5).abs() < 0.001);
 
-    node_a.publish_dorm_action(1, 1, 101).await.expect("publish_dorm_action");
+    node_a
+        .publish_dorm_action(dorm_guild_key.clone(), 1, 1, 101)
+        .await
+        .expect("publish_dorm_action");
     let ev_dorm_act = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let BridgeEvent::DormAction { from_uid, action_id, .. } = events_b.recv().await.expect("dorm_act") {
@@ -333,7 +343,10 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
     .expect("dorm_action timeout");
     assert_eq!(ev_dorm_act, (node_a.synthetic_uid(), 101));
 
-    node_a.publish_dorm_note(1, 1, 7).await.expect("publish_dorm_note");
+    node_a
+        .publish_dorm_note(dorm_guild_key.clone(), 1, 1, 7)
+        .await
+        .expect("publish_dorm_note");
     let ev_dorm_note = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let BridgeEvent::DormNote { from_uid, note, .. } = events_b.recv().await.expect("dorm_note") {
@@ -345,7 +358,10 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
     .expect("dorm_note timeout");
     assert_eq!(ev_dorm_note, (node_a.synthetic_uid(), 7));
 
-    node_a.publish_dorm_exit(1, 1).await.expect("publish_dorm_exit");
+    node_a
+        .publish_dorm_exit(dorm_guild_key.clone(), 1, 1)
+        .await
+        .expect("publish_dorm_exit");
     let ev_dorm_exit = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let BridgeEvent::DormExit { from_uid, .. } = events_b.recv().await.expect("dorm_exit") {
@@ -408,6 +424,402 @@ async fn auto_fetches_profile_on_bootstrap_peer_discovery() {
     assert_eq!(uid, node_b.synthetic_uid());
     assert_eq!(name, "Liv");
     assert!(online);
+
+    node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+}
+
+#[tokio::test]
+async fn live_profile_update_gossips_without_chat() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+
+    let node_a = loopback_node(55, lookup_a.clone()).await;
+    let node_b = loopback_node(66, lookup_b.clone()).await;
+
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+
+    node_a.join_channel(1, vec![]).await.expect("a join ch1");
+    node_b
+        .join_channel(1, vec![node_a.id()])
+        .await
+        .expect("b join ch1");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut events_b = node_b.subscribe_events();
+    let updated = PeerProfile {
+        name: "AlphaUpdated".into(),
+        level: 120,
+        honor_level: 15,
+        head_portrait_id: 9_010_203,
+        head_frame_id: 9_020_304,
+        medal_id: 7,
+        nameplate_id: 17_050_101,
+        sign: "Crimson".into(),
+        likes: 99,
+        guild_name: "Ascendants".into(),
+    };
+
+    assert!(node_a.update_profile(updated.clone()).await);
+    // Identical consecutive update is deduplicated.
+    assert!(!node_a.update_profile(updated.clone()).await);
+
+    let target_peer = node_a.id().to_string();
+    let got_profile = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::PeerProfile {
+                peer_id,
+                uid,
+                online,
+                profile,
+            } = events_b.recv().await.expect("profile update event")
+            {
+                if peer_id == target_peer && profile.name == "AlphaUpdated" {
+                    return (uid, online, profile);
+                }
+            }
+        }
+    })
+    .await
+    .expect("live profile update timeout");
+
+    assert_eq!(got_profile.0, node_a.synthetic_uid());
+    assert!(got_profile.1);
+    assert_eq!(got_profile.2, updated);
+
+    let BridgeEvent::Status { peers, .. } = node_b.status().await else {
+        panic!("expected status event");
+    };
+    let summary = peers
+        .into_iter()
+        .find(|p| p.peer_id == target_peer)
+        .expect("node_a in status peers");
+    assert_eq!(summary.profile, Some(updated));
+
+    // Blank ProfileUpdate must not overwrite a valid cached profile.
+    node_a
+        .set_local_profile(PeerProfile {
+            name: "   ".into(),
+            level: 0,
+            ..Default::default()
+        })
+        .await;
+    assert!(!node_a.update_profile(PeerProfile::default()).await);
+
+    node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+}
+
+#[tokio::test]
+async fn hello_before_join_channel_broadcasts_on_join() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+
+    let node_a = loopback_node(77, lookup_a.clone()).await;
+    let node_b = loopback_node(88, lookup_b.clone()).await;
+
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+
+    node_b
+        .join_channel(1, vec![node_a.id()])
+        .await
+        .expect("b join ch1");
+    let mut events_b = node_b.subscribe_events();
+
+    let pre_join_profile = PeerProfile {
+        name: "PreJoinVera".into(),
+        level: 118,
+        nameplate_id: 17_050_103,
+        ..Default::default()
+    };
+    // Called before node_a joins Channel 1: returns false (not sent yet) but persists local_profile.
+    assert!(!node_a.update_profile(pre_join_profile.clone()).await);
+
+    node_a
+        .join_channel(1, vec![node_b.id()])
+        .await
+        .expect("a join ch1");
+
+    let target_peer = node_a.id().to_string();
+    let got = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::PeerProfile {
+                peer_id,
+                profile,
+                ..
+            } = events_b.recv().await.expect("pre-join profile event")
+            {
+                if peer_id == target_peer && profile.name == "PreJoinVera" {
+                    return profile;
+                }
+            }
+        }
+    })
+    .await
+    .expect("pre-join profile broadcast timeout");
+
+    assert_eq!(got, pre_join_profile);
+
+    node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+}
+
+#[tokio::test]
+async fn federated_guild_directory_lifecycle_and_dorm_isolation() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+
+    let node_a = loopback_node(91, lookup_a.clone()).await;
+    let node_b = loopback_node(92, lookup_b.clone()).await;
+
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+
+    let mut events_a = node_a.subscribe_events();
+    let mut events_b = node_b.subscribe_events();
+
+    let profile_a = PeerProfile {
+        name: "AlphaHost".into(),
+        level: 120,
+        ..Default::default()
+    };
+    let profile_b = PeerProfile {
+        name: "BetaMember".into(),
+        level: 100,
+        ..Default::default()
+    };
+    node_a.set_local_profile(profile_a.clone()).await;
+    node_b.set_local_profile(profile_b.clone()).await;
+
+    // 1. Directory discovery.
+    node_a
+        .join_guild_directory(vec![node_b.id()])
+        .await
+        .expect("a join dir");
+    node_b
+        .join_guild_directory(vec![node_a.id()])
+        .await
+        .expect("b join dir");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let expected_gid = synthetic_guild_id(&node_a.id(), 10_000_001);
+    let expected_key = format!("{}:10000001", node_a.id());
+    let summary = GuildSummary {
+        source_guild_id: 10_000_001,
+        name: "GrayRaven".into(),
+        icon_id: 1,
+        level: 3,
+        option: 1,
+        min_level: 1,
+        member_count: 1,
+        max_members: 40,
+        leader_name: "AlphaHost".into(),
+        active: true,
+        ..Default::default()
+    };
+    node_a
+        .publish_guild_announce(summary.clone())
+        .await
+        .expect("announce guild");
+
+    let got_ann = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildAnnounce { from_peer, summary } =
+                events_b.recv().await.expect("dir recv")
+            {
+                return (from_peer, summary);
+            }
+        }
+    })
+    .await
+    .expect("guild announce timeout");
+    assert_eq!(got_ann.0, node_a.id().to_string());
+    assert_eq!(got_ann.1.guild_key, expected_key);
+    assert_eq!(got_ann.1.guild_id, expected_gid);
+    assert!((50_000_000..=99_999_999).contains(&got_ann.1.guild_id));
+
+    // 2. Apply -> Ack with snapshot.
+    node_b
+        .send_guild_apply(node_a.addr(), expected_key.clone())
+        .await
+        .expect("send_guild_apply");
+    let got_apply = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildApply {
+                from_peer,
+                guild_key,
+                profile,
+                ..
+            } = events_a.recv().await.expect("apply recv")
+            {
+                return (from_peer, guild_key, profile);
+            }
+        }
+    })
+    .await
+    .expect("guild apply timeout");
+    assert_eq!(got_apply.0, node_b.id().to_string());
+    assert_eq!(got_apply.1, expected_key);
+    assert_eq!(got_apply.2.name, "BetaMember");
+
+    let mut snap_summary = got_ann.1.clone();
+    snap_summary.member_count = 2;
+    let snapshot = GuildSnapshot {
+        summary: snap_summary,
+        members: vec![
+            GuildMemberSummary {
+                peer_id: node_a.id().to_string(),
+                uid: node_a.synthetic_uid(),
+                rank: 1,
+                profile: profile_a,
+                ..Default::default()
+            },
+            GuildMemberSummary {
+                peer_id: node_b.id().to_string(),
+                uid: node_b.synthetic_uid(),
+                rank: 4,
+                profile: profile_b,
+                ..Default::default()
+            },
+        ],
+    };
+    node_a
+        .send_guild_apply_ack(node_b.addr(), expected_key.clone(), true, Some(snapshot))
+        .await
+        .expect("send_guild_apply_ack");
+    let got_ack = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildApplyAck {
+                guild_key,
+                approved,
+                snapshot,
+                ..
+            } = events_b.recv().await.expect("ack recv")
+            {
+                return (guild_key, approved, snapshot);
+            }
+        }
+    })
+    .await
+    .expect("guild ack timeout");
+    assert_eq!(got_ack.0, expected_key);
+    assert!(got_ack.1);
+    assert_eq!(got_ack.2.unwrap().members.len(), 2);
+
+    // 3. Per-guild chat.
+    node_a
+        .join_guild(expected_key.clone(), vec![node_b.id()])
+        .await
+        .expect("a join guild");
+    node_b
+        .join_guild(expected_key.clone(), vec![node_a.id()])
+        .await
+        .expect("b join guild");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    node_a
+        .publish_guild_chat(
+            expected_key.clone(),
+            ChatPayload {
+                msg_type: 1,
+                content: "welcome to GrayRaven".into(),
+                nick_name: "AlphaHost".into(),
+                ..Default::default()
+            },
+            1,
+        )
+        .await
+        .expect("guild chat");
+    let got_chat = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildChat {
+                guild_key,
+                msg,
+                guild_rank_level,
+                ..
+            } = events_b.recv().await.expect("guild chat recv")
+            {
+                return (guild_key, msg.content, guild_rank_level);
+            }
+        }
+    })
+    .await
+    .expect("guild chat timeout");
+    assert_eq!(got_chat, (expected_key.clone(), "welcome to GrayRaven".into(), 1));
+
+    // 4. Per-guild dorm isolation: node_b listens on a DIFFERENT guild_key on same (theme=1, channel=1).
+    let other_guild_key = format!("{}:99999999", node_b.id());
+    node_a
+        .join_dorm(expected_key.clone(), 1, 1, vec![node_b.id()])
+        .await
+        .expect("a join dorm");
+    node_b
+        .join_dorm(other_guild_key, 1, 1, vec![node_a.id()])
+        .await
+        .expect("b join other dorm");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    node_a
+        .publish_dorm_sync(DormPeerState {
+            guild_key: expected_key.clone(),
+            theme_id: 1,
+            channel_id: 1,
+            player_name: "AlphaHost".into(),
+            character_id: 1021001,
+            ..Default::default()
+        })
+        .await
+        .expect("a publish dorm");
+    let leaked = tokio::time::timeout(Duration::from_millis(450), async {
+        loop {
+            if let BridgeEvent::DormSync { .. } = events_b.recv().await.expect("recv") {
+                return true;
+            }
+        }
+    })
+    .await;
+    assert!(leaked.is_err(), "dorm sync must not leak across different guild_keys");
+
+    // 5. Leave & kick.
+    node_b
+        .send_guild_leave(node_a.addr(), expected_key.clone())
+        .await
+        .expect("send_guild_leave");
+    let got_leave = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildMemberLeft {
+                from_peer,
+                guild_key,
+                ..
+            } = events_a.recv().await.expect("leave recv")
+            {
+                return (from_peer, guild_key);
+            }
+        }
+    })
+    .await
+    .expect("guild leave timeout");
+    assert_eq!(got_leave, (node_b.id().to_string(), expected_key.clone()));
+
+    node_a
+        .send_guild_kick(node_b.addr(), expected_key.clone())
+        .await
+        .expect("send_guild_kick");
+    let got_kick = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildMemberKicked {
+                from_peer,
+                guild_key,
+            } = events_b.recv().await.expect("kick recv")
+            {
+                return (from_peer, guild_key);
+            }
+        }
+    })
+    .await
+    .expect("guild kick timeout");
+    assert_eq!(got_kick, (node_a.id().to_string(), expected_key));
 
     node_a.shutdown().await.expect("shutdown a");
     node_b.shutdown().await.expect("shutdown b");

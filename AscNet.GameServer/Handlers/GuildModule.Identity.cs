@@ -84,6 +84,7 @@ internal partial class GuildModule
     public static void GuildChangeIconRequestHandler(Session session, Packet.Request packet) =>
         Handle<GuildChangeIconRequest, GuildChangeIconResponse>(session, packet, (tx, request, response) =>
         {
+            Require(!tx.Guild.IsP2PShadow, 20063048);
             IdentityAdmin(tx, 20063048);
             Require(OwnsGuildPortrait(tx.Guild, request.IconId), 20063049);
             tx.Guild.IconId = request.IconId;
@@ -96,6 +97,7 @@ internal partial class GuildModule
         {
             response.Name = request.Name ?? string.Empty;
             long uid = session.player.PlayerData.Id;
+            Require(!tx.Guild.IsP2PShadow, 20063246);
             Require(Rank(tx.Guild, uid) == 1, 20063246);
             Require(!string.IsNullOrWhiteSpace(request.Name), 20063239);
             Require(IdentityLength(request.Name) >= Setting("GuildNameMinLen")
@@ -128,6 +130,7 @@ internal partial class GuildModule
         Handle<GuildChangeDeclarationRequest, GuildChangeDeclarationResponse>(session, packet, (tx, request, response) =>
         {
             response.Delaration = request.Delaration ?? string.Empty;
+            Require(!tx.Guild.IsP2PShadow, 20063056);
             IdentityAdmin(tx, 20063056);
             Require(request.Delaration is not null && IdentityLength(request.Delaration) <= Setting("GuildDeclarationMaxLen"), 20063052);
             Require(IdentityTextValid(request.Delaration), 20063053);
@@ -141,6 +144,7 @@ internal partial class GuildModule
         {
             response.Notice = request.Notice ?? string.Empty;
             // EN has no separate Notice CodeText family; internal comms shares declaration validation.
+            Require(!tx.Guild.IsP2PShadow, 20063056);
             IdentityAdmin(tx, 20063056);
             int limit = Convert.ToInt32(TableReaderV2.Parse<ClientConfigTable>().Single(row => row.Key == "GuildInterComMaxLen").Value, CultureInfo.InvariantCulture);
             Require(request.Notice is not null && IdentityLength(request.Notice) <= limit, 20063052);
@@ -153,6 +157,7 @@ internal partial class GuildModule
     public static void GuildChangeApplyOptionRequestHandler(Session session, Packet.Request packet) =>
         Handle<GuildChangeApplyOptionRequest, GuildChangeApplyOptionResponse>(session, packet, (tx, request, response) =>
         {
+            Require(!tx.Guild.IsP2PShadow, 20063220);
             IdentityAdmin(tx, 20063220);
             Require(request.Option is DirectAdmission or NeedsApproval or ForbiddenAdmission
                 && request.MinLevel >= Setting("PlayerMinLevel") && request.MinLevel <= Setting("PlayerMaxLevel"), 20063217);
@@ -180,6 +185,7 @@ internal partial class GuildModule
     public static void GuildChangeRankNameRequestHandler(Session session, Packet.Request packet) =>
         Handle<GuildChangeRankNameRequest, GuildChangeRankNameResponse>(session, packet, (tx, request, response) =>
         {
+            Require(!tx.Guild.IsP2PShadow, 20063063);
             IdentityAdmin(tx, 20063063);
             List<IdentityRankName>? requested;
             try { requested = JsonSerializer.Deserialize<List<IdentityRankName>>(request.AllRankName ?? string.Empty); }

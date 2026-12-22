@@ -25,6 +25,9 @@ namespace AscNet.GameServer.Commands
 
         public override void Execute()
         {
+            if (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked)
+                throw new CommandMessageCallbackException("War Zone commands are restricted to verified GMs while P2P is enabled.");
+
             if (Operation.Equals("set", StringComparison.OrdinalIgnoreCase))
                 throw new CommandMessageCallbackException(ArenaModule.SetZoneByQueryFromCommand(session, Terms));
 

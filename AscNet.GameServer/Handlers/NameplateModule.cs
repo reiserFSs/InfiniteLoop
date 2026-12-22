@@ -37,6 +37,7 @@ internal static class NameplateModule
                 session.character.CurrentWearNameplate = previous;
                 throw;
             }
+            P2P.P2PBridge.SyncLocalProfile(session);
         }
         session.SendResponse(new WearNameplateResponse(), packet.Id);
     }

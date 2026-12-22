@@ -146,6 +146,9 @@ namespace AscNet.Common.Database
         [BsonElement("arena_zone_override_area_id")]
         public int ArenaZoneOverrideAreaId { get; set; }
 
+        [BsonElement("arena_tainted_activity_no")]
+        public int ArenaTaintedActivityNo { get; set; }
+
         [BsonElement("arena_join_activity")]
         public int ArenaJoinActivity { get; set; }
 
@@ -184,6 +187,9 @@ namespace AscNet.Common.Database
 
         [BsonElement("boss_rank_platform")]
         public int BossRankPlatform { get; set; }
+
+        [BsonElement("boss_challenge_tainted_activity_no")]
+        public int BossChallengeTaintedActivityNo { get; set; }
 
         [BsonElement("boss_old_level_type")]
         public int BossOldLevelType { get; set; }

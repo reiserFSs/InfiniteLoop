@@ -51,7 +51,7 @@ namespace AscNet.GameServer.Handlers
             string filter = query is null ? "" : $" matching {(query.Type is null ? query.Label : $"{query.Label} {query.Type}")}";
             StringBuilder message = new($"Warzone zones for tier {TierName(challenge.ArenaLv)}{filter} (AreaId Name [Element] Type):");
             foreach (AreaStageTable area in listed.Take(MaxListedZones))
-                message.Append('\n').Append(FormatZone(area, state.ArenaZoneOverrideAreaId));
+                message.Append('\n').Append(FormatZone(area, EffectiveZoneOverride(state)));
             if (listed.Count > MaxListedZones)
                 message.Append($"\n... {listed.Count - MaxListedZones} more; narrow with /warzone zones <element> [{TypeChoices()}].");
             int specialCount = zones.Count - listed.Count;
@@ -159,7 +159,7 @@ namespace AscNet.GameServer.Handlers
         private static List<int> ActiveZones(Session session, ChallengeAreaTable challenge)
         {
             SimulatedBattlefieldState state = session.player.SimulatedBattlefield!;
-            return SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id, challenge, state.ArenaZoneOverrideAreaId);
+            return SelectedAreas(state.ArenaActivityNo, session.player.PlayerData.Id, challenge, EffectiveZoneOverride(state));
         }
 
         private static string FormatZone(AreaStageTable area, int forcedAreaId) =>

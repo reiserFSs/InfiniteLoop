@@ -127,6 +127,24 @@ public sealed partial class Guild
     [BsonElement("max_tourists")]
     public int MaxTourists { get; set; }
 
+    [BsonElement("p2p_host_peer_id")]
+    public string P2PHostPeerId { get; set; } = string.Empty;
+
+    [BsonElement("p2p_guild_key")]
+    public string P2PGuildKey { get; set; } = string.Empty;
+
+    [BsonElement("p2p_leader_name")]
+    public string P2PLeaderName { get; set; } = string.Empty;
+
+    [BsonElement("p2p_members")]
+    public List<GuildP2PMember> P2PMembers { get; set; } = [];
+
+    [BsonElement("p2p_applications")]
+    public List<GuildP2PApplication> P2PApplications { get; set; } = [];
+
+    [BsonIgnore]
+    public bool IsP2PShadow => !string.IsNullOrEmpty(P2PHostPeerId);
+
     public void Normalize()
     {
         foreach (long uid in MemberIds)
@@ -287,8 +305,9 @@ public sealed partial class Guild
     private static uint AllocateId()
     {
         // EN XUiGuildRecommendation.lua:182-185 accepts exactly eight digits.
+        // Reserve [50_000_000, 99_999_999] for federated P2P guilds.
         const long minimum = 10_000_000;
-        const long maximum = 99_999_999;
+        const long maximum = 49_999_999;
         var filter = Builders<BsonDocument>.Filter.Eq("_id", "guild");
         try
         {
@@ -410,6 +429,81 @@ public sealed partial class Guild
             Builders<Guild>.Update.PullFilter(guild => guild.Applications, application => application.PlayerId == playerId).Inc(guild => guild.Version, 1),
             new FindOneAndUpdateOptions<Guild> { ReturnDocument = ReturnDocument.After });
     }
+
+    public static Guild UpsertP2PShadow(Guild shadow)
+    {
+        ArgumentNullException.ThrowIfNull(shadow);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shadow.P2PHostPeerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(shadow.P2PGuildKey);
+        EnsureIndexes();
+        shadow.Active = true;
+        shadow.CreationReserved = false;
+        shadow.Normalize();
+
+        Guild? existing = FindById(shadow.Id);
+        if (existing is not null)
+        {
+            if (existing.Active && !string.Equals(existing.P2PGuildKey, shadow.P2PGuildKey, StringComparison.Ordinal))
+                throw new InvalidOperationException("Guild ID collides with a different active guild.");
+            if (!existing.IsP2PShadow)
+                throw new InvalidOperationException("Guild ID collides with a local guild.");
+
+            // Merge incoming members into existing shadow state without wiping offline members or local dorm/chat/news state.
+            existing.Active = true;
+            existing.CreationReserved = false;
+            existing.Name = shadow.Name;
+            existing.IconId = shadow.IconId;
+            existing.Level = shadow.Level;
+            existing.Declaration = shadow.Declaration;
+            existing.Notice = shadow.Notice;
+            existing.Option = shadow.Option;
+            existing.MinLevel = shadow.MinLevel;
+            existing.MaxMembers = shadow.MaxMembers;
+            existing.RankNames = shadow.RankNames;
+            existing.P2PHostPeerId = shadow.P2PHostPeerId;
+            existing.P2PGuildKey = shadow.P2PGuildKey;
+            existing.P2PLeaderName = shadow.P2PLeaderName;
+            existing.P2PMembers = shadow.P2PMembers;
+            foreach (long uid in shadow.MemberIds)
+            {
+                if (!existing.MemberIds.Contains(uid))
+                    existing.MemberIds.Add(uid);
+                if (!existing.Members.ContainsKey(uid))
+                    existing.Members[uid] = shadow.Members.TryGetValue(uid, out GuildMemberState? ms)
+                        ? ms
+                        : new GuildMemberState { Rank = 4, JoinedAt = shadow.CreatedAt };
+            }
+            existing.SaveChecked();
+            return existing;
+        }
+
+        shadow.Version = 1;
+        collection.InsertOne(shadow);
+        return shadow;
+    }
+}
+
+public sealed class GuildP2PMember
+{
+    public string PeerId { get; set; } = string.Empty;
+    public uint Uid { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Level { get; set; }
+    public uint HeadPortraitId { get; set; }
+    public uint HeadFrameId { get; set; }
+    public int Rank { get; set; } = 4;
+    public long JoinedAt { get; set; }
+}
+
+public sealed class GuildP2PApplication
+{
+    public string PeerId { get; set; } = string.Empty;
+    public uint Uid { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Level { get; set; }
+    public uint HeadPortraitId { get; set; }
+    public uint HeadFrameId { get; set; }
+    public long CreatedAt { get; set; }
 }
 
 public sealed class GuildApplication

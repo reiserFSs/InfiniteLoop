@@ -19,21 +19,41 @@ use crate::crypto::{
 };
 use crate::identity;
 use crate::protocol::{
-    channel_topic, guild_dorm_topic, leaderboard_topic, synthetic_uid, BridgeEvent, ChatPayload,
-    DirectWireMessage, DormPeerState, GossipWireMessage, PeerProfile, PeerSummary, ScoreEntry,
+    channel_topic, guild_directory_topic, guild_dorm_topic, guild_topic, leaderboard_topic,
+    synthetic_guild_id, synthetic_uid, BridgeEvent, ChatPayload, DirectWireMessage, DormPeerState,
+    GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile, PeerSummary, ScoreEntry,
     DIRECT_ALPN, MAX_WIRE_BYTES,
 };
 use ml_kem::{EncapsulationKey, MlKem1024};
 use serde::{Deserialize, Serialize};
 
 const MAX_CACHED_PEERS: usize = 2_048;
+const MAX_JOINED_GUILD_TOPICS: usize = 16;
 const MAX_PENDING_APPLIES: usize = 512;
 const PENDING_APPLY_TTL: Duration = Duration::from_secs(86_400);
 const DIRECT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const PROFILE_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const PROFILE_PROBE_COOLDOWN: Duration = Duration::from_secs(300);
+const PROFILE_STALE_REFRESH: Duration = Duration::from_secs(600);
+const PROFILE_DUPLICATE_BROADCAST_TTL: Duration = Duration::from_secs(300);
+const DIRECTORY_REANNOUNCE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_BOOTSTRAP_PROBES_PER_CYCLE: usize = 16;
 const MAX_CONCURRENT_PROFILE_PROBES: usize = 4;
+
+fn guild_key_owned_by(guild_key: &str, peer: &EndpointId) -> bool {
+    let Some((host_str, source_str)) = guild_key.split_once(':') else {
+        return false;
+    };
+    host_str == peer.to_string() && source_str.parse::<u32>().is_ok_and(|id| id > 0)
+}
+
+fn validate_guild_summary(from_peer: &EndpointId, summary: &GuildSummary) -> bool {
+    let host = from_peer.to_string();
+    summary.source_guild_id > 0
+        && summary.host_peer_id == host
+        && summary.guild_key == format!("{host}:{}", summary.source_guild_id)
+        && summary.guild_id == synthetic_guild_id(from_peer, summary.source_guild_id)
+}
 
 fn sanitize_log_name(name: &str) -> String {
     name.chars()
@@ -182,6 +202,10 @@ struct SharedState {
     crypto: Arc<CryptoEngine>,
     peer_kem_keys: RwLock<HashMap<EndpointId, (EncapsulationKey<MlKem1024>, Instant)>>,
     local_profile: RwLock<PeerProfile>,
+    last_profile_broadcast: RwLock<HashMap<i32, (PeerProfile, Instant)>>,
+    local_hosted_guild: RwLock<Option<GuildSummary>>,
+    last_directory_announce: RwLock<Option<Instant>>,
+    known_guilds: RwLock<HashMap<String, (GuildSummary, Instant)>>,
     saved_peers: RwLock<BTreeSet<EndpointId>>,
     bootstrap_peers: RwLock<BTreeSet<EndpointId>>,
     peer_profiles: RwLock<BTreeMap<EndpointId, (PeerProfile, Instant)>>,
@@ -223,10 +247,19 @@ impl SharedState {
     }
 
     async fn try_claim_profile_probe(&self, id: EndpointId) -> bool {
-        if self.peer_profiles.read().await.contains_key(&id) {
+        let now = Instant::now();
+        if self
+            .peer_profiles
+            .read()
+            .await
+            .get(&id)
+            .is_some_and(|(p, cached_ts)| {
+                (!p.name.trim().is_empty() || p.level > 0)
+                    && now.saturating_duration_since(*cached_ts) < PROFILE_STALE_REFRESH
+            })
+        {
             return false;
         }
-        let now = Instant::now();
         let mut attempts = self.profile_probe_attempts.write().await;
         if attempts
             .get(&id)
@@ -242,6 +275,25 @@ impl SharedState {
         }
         attempts.insert(id, now);
         true
+    }
+
+    async fn update_known_guild(&self, summary: GuildSummary) {
+        let now = Instant::now();
+        let mut guilds = self.known_guilds.write().await;
+        if !summary.active {
+            guilds.remove(&summary.guild_key);
+            return;
+        }
+        if guilds.len() >= MAX_CACHED_PEERS && !guilds.contains_key(&summary.guild_key) {
+            if let Some(oldest) = guilds
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                guilds.remove(&oldest);
+            }
+        }
+        guilds.insert(summary.guild_key.clone(), (summary, now));
     }
 
     async fn insert_kem_key(&self, id: EndpointId, ek: EncapsulationKey<MlKem1024>) {
@@ -519,6 +571,65 @@ impl DirectProtocol {
                 });
                 DirectWireMessage::Ack
             }
+            DirectWireMessage::GuildApply { guild_key, profile } => {
+                self.state.insert_profile(remote_id, profile.clone()).await;
+                let _ = self.state.events.send(BridgeEvent::GuildApply {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    guild_key,
+                    profile,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::GuildApplyAck {
+                guild_key,
+                approved,
+                snapshot,
+            } => {
+                let valid_key = guild_key_owned_by(&guild_key, &remote_id);
+                let valid_snap = snapshot
+                    .as_ref()
+                    .is_none_or(|s| {
+                        s.summary.guild_key == guild_key
+                            && validate_guild_summary(&remote_id, &s.summary)
+                    });
+                if valid_key && valid_snap {
+                    let _ = self.state.events.send(BridgeEvent::GuildApplyAck {
+                        from_peer: remote_id.to_string(),
+                        guild_key,
+                        approved,
+                        snapshot,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::GuildMemberLeave { guild_key } => {
+                let _ = self.state.events.send(BridgeEvent::GuildMemberLeft {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    guild_key,
+                });
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::GuildMemberKick { guild_key } => {
+                if guild_key_owned_by(&guild_key, &remote_id) {
+                    let _ = self.state.events.send(BridgeEvent::GuildMemberKicked {
+                        from_peer: remote_id.to_string(),
+                        guild_key,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::GuildStateSync { snapshot } => {
+                if validate_guild_summary(&remote_id, &snapshot.summary) {
+                    self.state.update_known_guild(snapshot.summary.clone()).await;
+                    let _ = self.state.events.send(BridgeEvent::GuildStateSync {
+                        from_peer: remote_id.to_string(),
+                        snapshot,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
             DirectWireMessage::Ack => DirectWireMessage::Ack,
         }
     }
@@ -531,7 +642,9 @@ pub struct P2PNode {
     state: Arc<SharedState>,
     channels: RwLock<HashMap<i32, ActiveChannel>>,
     leaderboard: RwLock<Option<ActiveChannel>>,
-    dorm_rooms: RwLock<HashMap<(i32, i32), ActiveChannel>>,
+    guild_directory: RwLock<Option<ActiveChannel>>,
+    guild_topics: RwLock<HashMap<String, ActiveChannel>>,
+    dorm_rooms: RwLock<HashMap<(String, i32, i32), ActiveChannel>>,
 }
 
 impl P2PNode {
@@ -567,6 +680,10 @@ impl P2PNode {
             crypto,
             peer_kem_keys: RwLock::new(HashMap::new()),
             local_profile: RwLock::new(PeerProfile::default()),
+            last_profile_broadcast: RwLock::new(HashMap::new()),
+            local_hosted_guild: RwLock::new(None),
+            last_directory_announce: RwLock::new(None),
+            known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(saved_peers),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
             peer_profiles: RwLock::new(BTreeMap::new()),
@@ -596,6 +713,8 @@ impl P2PNode {
             state,
             channels: RwLock::new(HashMap::new()),
             leaderboard: RwLock::new(None),
+            guild_directory: RwLock::new(None),
+            guild_topics: RwLock::new(HashMap::new()),
             dorm_rooms: RwLock::new(HashMap::new()),
         })
     }
@@ -618,6 +737,85 @@ impl P2PNode {
 
     pub async fn set_local_profile(&self, profile: PeerProfile) {
         *self.state.local_profile.write().await = profile;
+    }
+
+    pub async fn update_profile(&self, profile: PeerProfile) -> bool {
+        *self.state.local_profile.write().await = profile.clone();
+        if profile.name.trim().is_empty() && profile.level == 0 {
+            return false;
+        }
+        let channels: Vec<(i32, GossipSender)> = self
+            .channels
+            .read()
+            .await
+            .iter()
+            .map(|(&ch, active)| (ch, active.sender.clone()))
+            .collect();
+        if channels.is_empty() {
+            return false;
+        }
+        self.broadcast_profile_to_channels(&channels, &profile).await
+    }
+
+    async fn broadcast_profile_to_channels(
+        &self,
+        channels: &[(i32, GossipSender)],
+        profile: &PeerProfile,
+    ) -> bool {
+        if profile.name.trim().is_empty() && profile.level == 0 {
+            return false;
+        }
+        let now = Instant::now();
+        let targets: Vec<(i32, GossipSender)> = {
+            let last = self.state.last_profile_broadcast.read().await;
+            channels
+                .iter()
+                .filter(|(ch, _)| {
+                    !last.get(ch).is_some_and(|(prev, ts)| {
+                        prev == profile
+                            && now.saturating_duration_since(*ts) < PROFILE_DUPLICATE_BROADCAST_TTL
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        if targets.is_empty() {
+            return false;
+        }
+
+        let wire = GossipWireMessage::ProfileUpdate {
+            profile: profile.clone(),
+        };
+        let Ok(plaintext) = serde_json::to_vec(&wire) else {
+            return false;
+        };
+
+        let mut sent_channels = Vec::new();
+        for (channel, sender) in targets {
+            let Ok(env) = self
+                .state
+                .crypto
+                .seal_gossip(&channel_topic(channel), &plaintext)
+            else {
+                continue;
+            };
+            let Ok(wire_bytes) = env.to_wire_bytes() else {
+                continue;
+            };
+            if sender.broadcast(Bytes::from(wire_bytes)).await.is_ok() {
+                sent_channels.push(channel);
+            }
+        }
+
+        if !sent_channels.is_empty() {
+            let mut last = self.state.last_profile_broadcast.write().await;
+            for channel in sent_channels {
+                last.insert(channel, (profile.clone(), now));
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// Registers ephemeral peers discovered from a stateless HTTP bootstrap service
@@ -654,13 +852,37 @@ impl P2PNode {
         } else if let Some(active) = self.channels.read().await.get(&1) {
             let _ = active.sender.join_peers(filtered.clone()).await;
         }
-        if self.leaderboard.read().await.is_none() {
+        let lb_sender = self.leaderboard.read().await.as_ref().map(|a| a.sender.clone());
+        if let Some(sender) = lb_sender {
+            let _ = sender.join_peers(filtered.clone()).await;
+        } else {
             let _ = self.join_leaderboards(filtered.clone()).await;
-        } else if let Some(active) = self.leaderboard.read().await.as_ref() {
-            let _ = active.sender.join_peers(filtered.clone()).await;
         }
-        for active in self.dorm_rooms.read().await.values() {
-            let _ = active.sender.join_peers(filtered.clone()).await;
+        let dir_sender = self.guild_directory.read().await.as_ref().map(|a| a.sender.clone());
+        if let Some(sender) = dir_sender {
+            let _ = sender.join_peers(filtered.clone()).await;
+        } else {
+            let _ = self.join_guild_directory(filtered.clone()).await;
+        }
+        let guild_senders: Vec<GossipSender> = self
+            .guild_topics
+            .read()
+            .await
+            .values()
+            .map(|a| a.sender.clone())
+            .collect();
+        for sender in guild_senders {
+            let _ = sender.join_peers(filtered.clone()).await;
+        }
+        let dorm_senders: Vec<GossipSender> = self
+            .dorm_rooms
+            .read()
+            .await
+            .values()
+            .map(|a| a.sender.clone())
+            .collect();
+        for sender in dorm_senders {
+            let _ = sender.join_peers(filtered.clone()).await;
         }
         let mut seen = BTreeSet::new();
         let mut unique_peers = Vec::new();
@@ -750,22 +972,36 @@ impl P2PNode {
                         if from_peer == self_id {
                             continue;
                         }
-                        if let Ok(GossipWireMessage::WorldChat { channel: msg_channel, msg }) =
-                            serde_json::from_slice::<GossipWireMessage>(&plaintext)
-                        {
-                            if msg_channel != channel {
-                                continue;
-                            }
-                            if let Some(ref prof) = msg.profile {
-                                state.insert_profile(from_peer, prof.clone()).await;
-                            }
-                            state.mark_online(from_peer).await;
-                            let _ = state.events.send(BridgeEvent::WorldChat {
-                                channel,
-                                from_peer: from_peer.to_string(),
-                                from_uid: synthetic_uid(&from_peer),
+                        match serde_json::from_slice::<GossipWireMessage>(&plaintext) {
+                            Ok(GossipWireMessage::WorldChat {
+                                channel: msg_channel,
                                 msg,
-                            });
+                            }) if msg_channel == channel => {
+                                if let Some(ref prof) = msg.profile {
+                                    state.insert_profile(from_peer, prof.clone()).await;
+                                }
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::WorldChat {
+                                    channel,
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    msg,
+                                });
+                            }
+                            Ok(GossipWireMessage::ProfileUpdate { profile }) => {
+                                if profile.name.trim().is_empty() && profile.level == 0 {
+                                    continue;
+                                }
+                                state.insert_profile(from_peer, profile.clone()).await;
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::PeerProfile {
+                                    peer_id: from_peer.to_string(),
+                                    uid: synthetic_uid(&from_peer),
+                                    online: true,
+                                    profile,
+                                });
+                            }
+                            _ => {}
                         }
                     }
                     Ok(GossipEvent::NeighborUp(peer)) => {
@@ -786,6 +1022,7 @@ impl P2PNode {
             }
         });
 
+        let sender_for_profile = sender.clone();
         if let Some(prev) = self
             .channels
             .write()
@@ -794,6 +1031,11 @@ impl P2PNode {
         {
             prev.task.abort();
         }
+        // Broadcast current local profile once the channel is registered so pre-join Hello/UpdateProfile isn't dropped.
+        let local_profile = self.state.local_profile.read().await.clone();
+        let _ = self
+            .broadcast_profile_to_channels(&[(channel, sender_for_profile)], &local_profile)
+            .await;
         Ok(())
     }
 
@@ -1089,21 +1331,15 @@ impl P2PNode {
         }
     }
 
-    pub async fn join_dorm(
-        &self,
-        theme_id: i32,
-        channel_id: i32,
-        extra_bootstrap: Vec<EndpointId>,
-    ) -> Result<()> {
-        let key = (theme_id, channel_id);
-        if self.dorm_rooms.read().await.contains_key(&key) {
+    pub async fn join_guild_directory(&self, extra_bootstrap: Vec<EndpointId>) -> Result<()> {
+        if self.guild_directory.read().await.is_some() {
             return Ok(());
         }
         let peers = self.collect_bootstrap(extra_bootstrap).await;
-
-        let topic_id = guild_dorm_topic(theme_id, channel_id);
+        let topic_id = guild_directory_topic();
         let topic = self.gossip.subscribe(topic_id, peers).await?;
         let (sender, mut receiver) = topic.split();
+        let dir_sender_for_task = sender.clone();
         let state = Arc::clone(&self.state);
         let endpoint = self.endpoint.clone();
         let self_id = self.id();
@@ -1121,9 +1357,447 @@ impl P2PNode {
                         if from_peer == self_id {
                             continue;
                         }
+                        if let Ok(GossipWireMessage::GuildAnnounce { summary }) =
+                            serde_json::from_slice::<GossipWireMessage>(&plaintext)
+                        {
+                            if !validate_guild_summary(&from_peer, &summary) {
+                                continue;
+                            }
+                            state.update_known_guild(summary.clone()).await;
+                            state.mark_online(from_peer).await;
+                            let _ = state.events.send(BridgeEvent::GuildAnnounce {
+                                from_peer: from_peer.to_string(),
+                                summary,
+                            });
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                        let hosted = state.local_hosted_guild.read().await.clone();
+                        if let Some(summary) = hosted {
+                            let now = Instant::now();
+                            let should_send = {
+                                let mut last = state.last_directory_announce.write().await;
+                                let due = last.is_none_or(|ts| {
+                                    now.saturating_duration_since(ts) >= DIRECTORY_REANNOUNCE_COOLDOWN
+                                });
+                                if due {
+                                    *last = Some(now);
+                                }
+                                due
+                            };
+                            if should_send {
+                                if let Ok(pt) = serde_json::to_vec(&GossipWireMessage::GuildAnnounce { summary }) {
+                                    if let Ok(env) = state.crypto.seal_gossip(&topic_id, &pt) {
+                                        if let Ok(bytes) = env.to_wire_bytes() {
+                                            let _ = dir_sender_for_task.broadcast(Bytes::from(bytes)).await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left gossip mesh: {peer}");
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("guild directory gossip error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        let prev = self
+            .guild_directory
+            .write()
+            .await
+            .replace(ActiveChannel { sender, task });
+        if let Some(old) = prev {
+            old.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn publish_guild_announce(&self, mut summary: GuildSummary) -> Result<()> {
+        if summary.source_guild_id == 0 {
+            return Err(anyhow!("source_guild_id must be non-zero"));
+        }
+        let self_id = self.id();
+        summary.host_peer_id = self_id.to_string();
+        summary.guild_key = format!("{self_id}:{}", summary.source_guild_id);
+        summary.guild_id = synthetic_guild_id(&self_id, summary.source_guild_id);
+
+        if summary.active {
+            *self.state.local_hosted_guild.write().await = Some(summary.clone());
+        } else {
+            let mut hosted = self.state.local_hosted_guild.write().await;
+            if hosted
+                .as_ref()
+                .is_some_and(|g| g.guild_key == summary.guild_key)
+            {
+                *hosted = None;
+            }
+        }
+        if self.guild_directory.read().await.is_none() {
+            self.join_guild_directory(Vec::new()).await?;
+        }
+        let sender = self
+            .guild_directory
+            .read()
+            .await
+            .as_ref()
+            .map(|a| a.sender.clone())
+            .ok_or_else(|| anyhow!("guild directory topic not joined"))?;
+        let wire = GossipWireMessage::GuildAnnounce { summary };
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&guild_directory_topic(), &serde_json::to_vec(&wire)?)?;
+        sender.broadcast(Bytes::from(env.to_wire_bytes()?)).await?;
+        *self.state.last_directory_announce.write().await = Some(Instant::now());
+        Ok(())
+    }
+
+    pub async fn join_guild(
+        &self,
+        guild_key: String,
+        extra_bootstrap: Vec<EndpointId>,
+    ) -> Result<()> {
+        if guild_key.trim().is_empty() {
+            return Err(anyhow!("guild_key cannot be empty"));
+        }
+        if self.guild_topics.read().await.contains_key(&guild_key) {
+            return Ok(());
+        }
+        if self.guild_topics.read().await.len() >= MAX_JOINED_GUILD_TOPICS {
+            return Err(anyhow!("too many joined guild topics"));
+        }
+        let mut extra = extra_bootstrap;
+        if let Some((host_str, _)) = guild_key.split_once(':') {
+            if let Ok(host_id) = host_str.parse::<EndpointId>() {
+                if host_id != self.id() {
+                    extra.push(host_id);
+                }
+            }
+        }
+        let peers = self.collect_bootstrap(extra).await;
+        let topic_id = guild_topic(&guild_key);
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
+        let self_id = self.id();
+        let gk = guild_key.clone();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
+                        match serde_json::from_slice::<GossipWireMessage>(&plaintext) {
+                            Ok(GossipWireMessage::GuildStateSync { snapshot })
+                                if guild_key_owned_by(&gk, &from_peer)
+                                    && snapshot.summary.guild_key == gk
+                                    && validate_guild_summary(&from_peer, &snapshot.summary) =>
+                            {
+                                state.update_known_guild(snapshot.summary.clone()).await;
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::GuildStateSync {
+                                    from_peer: from_peer.to_string(),
+                                    snapshot,
+                                });
+                            }
+                            Ok(GossipWireMessage::GuildDisbanded { guild_key: mgk })
+                                if mgk == gk && guild_key_owned_by(&gk, &from_peer) =>
+                            {
+                                state.known_guilds.write().await.remove(&gk);
+                                let _ = state.events.send(BridgeEvent::GuildDisbanded {
+                                    from_peer: from_peer.to_string(),
+                                    guild_key: gk.clone(),
+                                });
+                            }
+                            Ok(GossipWireMessage::GuildMemberLeft { guild_key: mgk })
+                                if mgk == gk =>
+                            {
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::GuildMemberLeft {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    guild_key: gk.clone(),
+                                });
+                            }
+                            Ok(GossipWireMessage::GuildChat {
+                                guild_key: mgk,
+                                msg,
+                                guild_rank_level,
+                            }) if mgk == gk => {
+                                if let Some(ref prof) = msg.profile {
+                                    state.insert_profile(from_peer, prof.clone()).await;
+                                }
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::GuildChat {
+                                    guild_key: gk.clone(),
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    msg,
+                                    guild_rank_level,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left gossip mesh: {peer}");
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("guild topic {gk} gossip error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        let prev = self
+            .guild_topics
+            .write()
+            .await
+            .insert(guild_key, ActiveChannel { sender, task });
+        if let Some(old) = prev {
+            old.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn leave_guild(&self, guild_key: String) {
+        if let Some(active) = self.guild_topics.write().await.remove(&guild_key) {
+            active.task.abort();
+        }
+    }
+
+    async fn publish_guild_wire(&self, guild_key: &str, wire: GossipWireMessage) -> Result<()> {
+        if !self.guild_topics.read().await.contains_key(guild_key) {
+            self.join_guild(guild_key.to_string(), Vec::new()).await?;
+        }
+        let sender = self
+            .guild_topics
+            .read()
+            .await
+            .get(guild_key)
+            .map(|a| a.sender.clone())
+            .ok_or_else(|| anyhow!("guild topic {guild_key} not joined"))?;
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&guild_topic(guild_key), &serde_json::to_vec(&wire)?)?;
+        sender.broadcast(Bytes::from(env.to_wire_bytes()?)).await?;
+        Ok(())
+    }
+
+    pub async fn publish_guild_state(&self, mut snapshot: GuildSnapshot) -> Result<()> {
+        if snapshot.summary.source_guild_id == 0 {
+            return Err(anyhow!("source_guild_id must be non-zero"));
+        }
+        let self_id = self.id();
+        snapshot.summary.host_peer_id = self_id.to_string();
+        snapshot.summary.guild_key = format!("{self_id}:{}", snapshot.summary.source_guild_id);
+        snapshot.summary.guild_id = synthetic_guild_id(&self_id, snapshot.summary.source_guild_id);
+        let gk = snapshot.summary.guild_key.clone();
+        if snapshot.summary.active {
+            *self.state.local_hosted_guild.write().await = Some(snapshot.summary.clone());
+        }
+        self.publish_guild_wire(&gk, GossipWireMessage::GuildStateSync { snapshot })
+            .await
+    }
+
+    pub async fn publish_guild_disband(&self, guild_key: String) -> Result<()> {
+        let self_id = self.id();
+        if !guild_key_owned_by(&guild_key, &self_id) {
+            return Err(anyhow!("cannot disband guild not owned by this node"));
+        }
+        let source_id: u32 = guild_key
+            .split_once(':')
+            .and_then(|(_, s)| s.parse().ok())
+            .ok_or_else(|| anyhow!("invalid guild_key"))?;
+        let inactive = GuildSummary {
+            guild_key: guild_key.clone(),
+            host_peer_id: self_id.to_string(),
+            guild_id: synthetic_guild_id(&self_id, source_id),
+            source_guild_id: source_id,
+            active: false,
+            ..Default::default()
+        };
+        let _ = self.publish_guild_announce(inactive).await;
+        if self.guild_topics.read().await.contains_key(&guild_key) {
+            let _ = self
+                .publish_guild_wire(
+                    &guild_key,
+                    GossipWireMessage::GuildDisbanded {
+                        guild_key: guild_key.clone(),
+                    },
+                )
+                .await;
+            self.leave_guild(guild_key).await;
+        }
+        Ok(())
+    }
+
+    pub async fn publish_guild_chat(
+        &self,
+        guild_key: String,
+        msg: ChatPayload,
+        guild_rank_level: i32,
+    ) -> Result<()> {
+        self.publish_guild_wire(
+            &guild_key,
+            GossipWireMessage::GuildChat {
+                guild_key: guild_key.clone(),
+                msg,
+                guild_rank_level,
+            },
+        )
+        .await
+    }
+
+    pub async fn send_guild_apply(
+        &self,
+        target: impl Into<EndpointAddr>,
+        guild_key: String,
+    ) -> Result<()> {
+        let profile = self.state.local_profile.read().await.clone();
+        match self
+            .direct_rpc(target, &DirectWireMessage::GuildApply { guild_key, profile })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected guild_apply reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_guild_apply_ack(
+        &self,
+        target: impl Into<EndpointAddr>,
+        guild_key: String,
+        approved: bool,
+        mut snapshot: Option<GuildSnapshot>,
+    ) -> Result<()> {
+        let self_id = self.id();
+        if let Some(ref mut snap) = snapshot {
+            snap.summary.host_peer_id = self_id.to_string();
+            snap.summary.guild_key = guild_key.clone();
+            snap.summary.guild_id = synthetic_guild_id(&self_id, snap.summary.source_guild_id);
+        }
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::GuildApplyAck {
+                    guild_key,
+                    approved,
+                    snapshot,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected guild_apply_ack reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_guild_leave(
+        &self,
+        target: impl Into<EndpointAddr>,
+        guild_key: String,
+    ) -> Result<()> {
+        if self.guild_topics.read().await.contains_key(&guild_key) {
+            let _ = self
+                .publish_guild_wire(
+                    &guild_key,
+                    GossipWireMessage::GuildMemberLeft {
+                        guild_key: guild_key.clone(),
+                    },
+                )
+                .await;
+        }
+        match self
+            .direct_rpc(target, &DirectWireMessage::GuildMemberLeave { guild_key })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected guild_leave reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_guild_kick(
+        &self,
+        target: impl Into<EndpointAddr>,
+        guild_key: String,
+    ) -> Result<()> {
+        match self
+            .direct_rpc(target, &DirectWireMessage::GuildMemberKick { guild_key })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected guild_kick reply: {other:?}")),
+        }
+    }
+
+    pub async fn join_dorm(
+        &self,
+        guild_key: String,
+        theme_id: i32,
+        channel_id: i32,
+        extra_bootstrap: Vec<EndpointId>,
+    ) -> Result<()> {
+        let key = (guild_key.clone(), theme_id, channel_id);
+        if self.dorm_rooms.read().await.contains_key(&key) {
+            return Ok(());
+        }
+        let peers = self.collect_bootstrap(extra_bootstrap).await;
+
+        let topic_id = guild_dorm_topic(&guild_key, theme_id, channel_id);
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
+        let self_id = self.id();
+        let gk = guild_key.clone();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
                         match serde_json::from_slice::<GossipWireMessage>(&plaintext) {
                             Ok(GossipWireMessage::DormSync { state: dorm_state })
-                                if dorm_state.theme_id == theme_id
+                                if dorm_state.guild_key == gk
+                                    && dorm_state.theme_id == theme_id
                                     && dorm_state.channel_id == channel_id =>
                             {
                                 state.mark_online(from_peer).await;
@@ -1134,40 +1808,46 @@ impl P2PNode {
                                 });
                             }
                             Ok(GossipWireMessage::DormAction {
+                                guild_key: mgk,
                                 theme_id: mt,
                                 channel_id: mc,
                                 action_id,
-                            }) if mt == theme_id && mc == channel_id => {
+                            }) if mgk == gk && mt == theme_id && mc == channel_id => {
                                 state.mark_online(from_peer).await;
                                 let _ = state.events.send(BridgeEvent::DormAction {
                                     from_peer: from_peer.to_string(),
                                     from_uid: synthetic_uid(&from_peer),
+                                    guild_key: gk.clone(),
                                     theme_id,
                                     channel_id,
                                     action_id,
                                 });
                             }
                             Ok(GossipWireMessage::DormNote {
+                                guild_key: mgk,
                                 theme_id: mt,
                                 channel_id: mc,
                                 note,
-                            }) if mt == theme_id && mc == channel_id => {
+                            }) if mgk == gk && mt == theme_id && mc == channel_id => {
                                 state.mark_online(from_peer).await;
                                 let _ = state.events.send(BridgeEvent::DormNote {
                                     from_peer: from_peer.to_string(),
                                     from_uid: synthetic_uid(&from_peer),
+                                    guild_key: gk.clone(),
                                     theme_id,
                                     channel_id,
                                     note,
                                 });
                             }
                             Ok(GossipWireMessage::DormExit {
+                                guild_key: mgk,
                                 theme_id: mt,
                                 channel_id: mc,
-                            }) if mt == theme_id && mc == channel_id => {
+                            }) if mgk == gk && mt == theme_id && mc == channel_id => {
                                 let _ = state.events.send(BridgeEvent::DormExit {
                                     from_peer: from_peer.to_string(),
                                     from_uid: synthetic_uid(&from_peer),
+                                    guild_key: gk.clone(),
                                     theme_id,
                                     channel_id,
                                 });
@@ -1186,69 +1866,81 @@ impl P2PNode {
                     }
                     Ok(_) => {}
                     Err(err) => {
-                        warn!("guild dorm ({theme_id}, {channel_id}) gossip error: {err:#}");
+                        warn!("guild dorm ({gk}, {theme_id}, {channel_id}) gossip error: {err:#}");
                         break;
                     }
                 }
             }
         });
 
-        if let Some(prev) = self
+        let prev = self
             .dorm_rooms
             .write()
             .await
-            .insert(key, ActiveChannel { sender, task })
-        {
-            prev.task.abort();
+            .insert(key, ActiveChannel { sender, task });
+        if let Some(old) = prev {
+            old.task.abort();
         }
         Ok(())
     }
 
-    pub async fn leave_dorm(&self, theme_id: i32, channel_id: i32) {
-        if let Some(active) = self.dorm_rooms.write().await.remove(&(theme_id, channel_id)) {
+    pub async fn leave_dorm(&self, guild_key: String, theme_id: i32, channel_id: i32) {
+        if let Some(active) = self
+            .dorm_rooms
+            .write()
+            .await
+            .remove(&(guild_key, theme_id, channel_id))
+        {
             active.task.abort();
         }
     }
 
     async fn publish_dorm_wire(
         &self,
+        guild_key: &str,
         theme_id: i32,
         channel_id: i32,
         wire: GossipWireMessage,
     ) -> Result<()> {
-        let key = (theme_id, channel_id);
+        let key = (guild_key.to_string(), theme_id, channel_id);
         if !self.dorm_rooms.read().await.contains_key(&key) {
-            self.join_dorm(theme_id, channel_id, Vec::new()).await?;
+            self.join_dorm(guild_key.to_string(), theme_id, channel_id, Vec::new())
+                .await?;
         }
+        let sender = self
+            .dorm_rooms
+            .read()
+            .await
+            .get(&key)
+            .map(|a| a.sender.clone())
+            .ok_or_else(|| anyhow!("dorm room ({guild_key}, {theme_id}, {channel_id}) not joined"))?;
         let env = self.state.crypto.seal_gossip(
-            &guild_dorm_topic(theme_id, channel_id),
+            &guild_dorm_topic(guild_key, theme_id, channel_id),
             &serde_json::to_vec(&wire)?,
         )?;
-        let payload = Bytes::from(env.to_wire_bytes()?);
-        let guard = self.dorm_rooms.read().await;
-        let active = guard
-            .get(&key)
-            .ok_or_else(|| anyhow!("dorm room ({theme_id}, {channel_id}) not joined"))?;
-        active.sender.broadcast(payload).await?;
+        sender.broadcast(Bytes::from(env.to_wire_bytes()?)).await?;
         Ok(())
     }
 
     pub async fn publish_dorm_sync(&self, state: DormPeerState) -> Result<()> {
-        let (t, c) = (state.theme_id, state.channel_id);
-        self.publish_dorm_wire(t, c, GossipWireMessage::DormSync { state })
+        let (gk, t, c) = (state.guild_key.clone(), state.theme_id, state.channel_id);
+        self.publish_dorm_wire(&gk, t, c, GossipWireMessage::DormSync { state })
             .await
     }
 
     pub async fn publish_dorm_action(
         &self,
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         action_id: i32,
     ) -> Result<()> {
         self.publish_dorm_wire(
+            &guild_key,
             theme_id,
             channel_id,
             GossipWireMessage::DormAction {
+                guild_key: guild_key.clone(),
                 theme_id,
                 channel_id,
                 action_id,
@@ -1259,14 +1951,17 @@ impl P2PNode {
 
     pub async fn publish_dorm_note(
         &self,
+        guild_key: String,
         theme_id: i32,
         channel_id: i32,
         note: i32,
     ) -> Result<()> {
         self.publish_dorm_wire(
+            &guild_key,
             theme_id,
             channel_id,
             GossipWireMessage::DormNote {
+                guild_key: guild_key.clone(),
                 theme_id,
                 channel_id,
                 note,
@@ -1275,11 +1970,18 @@ impl P2PNode {
         .await
     }
 
-    pub async fn publish_dorm_exit(&self, theme_id: i32, channel_id: i32) -> Result<()> {
+    pub async fn publish_dorm_exit(
+        &self,
+        guild_key: String,
+        theme_id: i32,
+        channel_id: i32,
+    ) -> Result<()> {
         self.publish_dorm_wire(
+            &guild_key,
             theme_id,
             channel_id,
             GossipWireMessage::DormExit {
+                guild_key: guild_key.clone(),
                 theme_id,
                 channel_id,
             },
@@ -1293,6 +1995,12 @@ impl P2PNode {
             active.task.abort();
         }
         if let Some(active) = self.leaderboard.write().await.take() {
+            active.task.abort();
+        }
+        if let Some(active) = self.guild_directory.write().await.take() {
+            active.task.abort();
+        }
+        for (_, active) in self.guild_topics.write().await.drain() {
             active.task.abort();
         }
         for (_, active) in self.dorm_rooms.write().await.drain() {

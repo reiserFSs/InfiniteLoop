@@ -236,8 +236,8 @@ namespace AscNet.GameServer.Handlers
                 : SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
             if (session.player is not null)
             {
-                P2P.P2PBridge.SyncLocalProfile(session);
                 P2P.P2PBridge.JoinChannel(channelId);
+                P2P.P2PBridge.SyncLocalProfile(session);
             }
             session.SendResponse(new EnterWorldChatResponse
             {
@@ -421,7 +421,7 @@ namespace AscNet.GameServer.Handlers
                 Icon = (int)session.player.PlayerData.CurrHeadPortraitId,
                 HeadFrameId = (int)session.player.PlayerData.CurrHeadFrameId,
                 CreateTime = DateTimeOffset.Now.ToUnixTimeSeconds(),
-                NickName = session.player.PlayerData.Name,
+                NickName = P2P.P2PBridge.FormatLocalChatName(session.player.PlayerData.Name),
                 NameplateId = session.character.GetCurrentWearNameplate(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
                 Content = chatData.Content?.TrimStart('\r', '\n'),
                 CustomContent = null,

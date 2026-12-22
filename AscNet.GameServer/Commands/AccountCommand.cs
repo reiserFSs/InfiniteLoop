@@ -160,6 +160,7 @@ namespace AscNet.GameServer.Commands
             // 7. Send consolidated pushes
             session.SendPush(new NotifyPlayerLevel { Level = (int)session.player.PlayerData.Level });
             MentorModule.OnPlayerLevelChanged(session);
+            P2P.P2PBridge.SyncLocalProfile(session);
             if (changedItems.Count > 0)
                 session.SendPush(new NotifyItemDataList { ItemDataList = changedItems });
             addCharResult?.SendPushes(session);

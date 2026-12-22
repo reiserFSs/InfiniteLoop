@@ -133,7 +133,10 @@ namespace AscNet.GameServer
             }
 
             if (leveledUp)
+            {
                 MentorModule.OnPlayerLevelChanged(session);
+                P2P.P2PBridge.SyncLocalProfile(session);
+            }
 
             ProcessHonorLevelRollover(session, expItem);
         }
@@ -204,6 +207,7 @@ namespace AscNet.GameServer
             rewardResult?.SendPushes(session);
             session.SendPush(new NotifyHonorLevel { HonorLevel = (int)session.player.PlayerData.HonorLevel });
             TaskModule.SendConditionTypeSync(session, 10117);
+            P2P.P2PBridge.SyncLocalProfile(session);
         }
 
         public static bool ClampPlayerLevelToConfiguredMaximum(this Session session)

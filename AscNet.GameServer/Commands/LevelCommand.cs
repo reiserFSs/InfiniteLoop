@@ -33,6 +33,7 @@ namespace AscNet.GameServer.Commands
                 session.inventory.Save();
                 session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
+                P2P.P2PBridge.SyncLocalProfile(session);
             }
             else if (playerLevels.Any(x => x.Level == level))
             {
@@ -40,6 +41,7 @@ namespace AscNet.GameServer.Commands
                 {
                     session.player.PlayerData.Level = level;
                     session.player.Save();
+                    P2P.P2PBridge.SyncLocalProfile(session);
                     // Waiting for SendChatResponse, pls fix later
                     Task.Run(() =>
                     {
@@ -64,6 +66,7 @@ namespace AscNet.GameServer.Commands
                 session.inventory.Save();
                 session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
+                P2P.P2PBridge.SyncLocalProfile(session);
             }
             else
             {

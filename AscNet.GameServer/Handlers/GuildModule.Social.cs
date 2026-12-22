@@ -63,6 +63,9 @@ internal partial class GuildModule
             message.GuildRankLevel = Rank(mutation.Guild, session.player.PlayerData.Id);
             AppendGuildChat(mutation, message);
         }, requireMembership: true, allowTourist: true);
+        string guildKey = GetP2PGuildKey(guild);
+        if (!string.IsNullOrEmpty(guildKey))
+            P2P.P2PBridge.PublishGuildChat(session, guildKey, message);
     }
 
     [RequestPacketHandler("GuildListChatRequest")]

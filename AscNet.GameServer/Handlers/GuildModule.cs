@@ -290,7 +290,7 @@ internal partial class GuildModule
     internal static object Summary(Guild guild) => new
     {
         Id = guild.Id, Name = guild.Name, IconId = guild.IconId, Level = guild.Level,
-        MemberCount = guild.MemberIds.Count(uid => Rank(guild, uid) != 5),
+        MemberCount = TotalRegularMemberCount(guild),
         ContributeIn7Days = RecentContribution(guild)
     };
 
@@ -305,12 +305,30 @@ internal partial class GuildModule
             return;
         }
         int pageSize = Setting("GuildRecommendCountPage");
+        List<object> merged = [];
+        if (request.PageNo > 0)
+        {
+            HashSet<uint> seenIds = [];
+            foreach (P2P.P2PGuildSummary remote in P2P.P2PBridge.SnapshotRemoteGuilds())
+            {
+                if (remote.Option == ForbiddenAdmission || remote.MemberCount >= remote.MaxMembers)
+                    continue;
+                if (seenIds.Add(remote.GuildId))
+                    merged.Add(RemoteGuildSummaryDto(remote));
+            }
+            foreach (Guild guild in Guild.AllActive()
+                .Where(g => !g.IsP2PShadow && g.Option != ForbiddenAdmission && TotalRegularMemberCount(g) < Level(g).Capacity)
+                .OrderByDescending(RecentContribution).ThenBy(g => g.Id))
+            {
+                if (seenIds.Add(guild.Id))
+                    merged.Add(Summary(guild));
+            }
+        }
         session.SendResponse(new GuildListRecommendResponse
         {
             JoinCdEnd = session.player.GuildState.JoinCdEnd,
-            Datas = request.PageNo <= 0 ? [] : Guild.AllActive().Where(guild => guild.Option != ForbiddenAdmission && guild.MemberIds.Count(uid => Rank(guild, uid) != 5) < Level(guild).Capacity)
-                .OrderByDescending(RecentContribution).ThenBy(guild => guild.Id)
-                .Skip((int)Math.Min(int.MaxValue, (long)(request.PageNo - 1) * pageSize)).Take(pageSize).Select(Summary).ToList()
+            Datas = request.PageNo <= 0 ? [] : merged
+                .Skip((int)Math.Min(int.MaxValue, (long)(request.PageNo - 1) * pageSize)).Take(pageSize).ToList()
         }, packet.Id);
     }
 
@@ -319,6 +337,11 @@ internal partial class GuildModule
     {
         GuildFindRequest request = packet.Deserialize<GuildFindRequest>();
         Guild? guild = request.GuildId > 0 ? Resolve(session, request.GuildId) : null;
+        if (guild is null && request.GuildId > 0 && P2P.P2PBridge.TryFindRemoteGuild((uint)request.GuildId, out P2P.P2PGuildSummary remote))
+        {
+            session.SendResponse(new GuildFindResponse { GuildList = [RemoteGuildSummaryDto(remote)] }, packet.Id);
+            return;
+        }
         session.SendResponse(new GuildFindResponse { GuildList = guild is null ? [] : [Summary(guild)] }, packet.Id);
     }
 
@@ -327,9 +350,40 @@ internal partial class GuildModule
     {
         GuildApplyRequest request = packet.Deserialize<GuildApplyRequest>();
         if (request.GuildId <= 0) { session.SendResponse(new GuildApplyResponse { Code = 20063026 }, packet.Id); return; }
+        if (Resolve(session, request.GuildId) is { IsP2PShadow: false } localTarget)
+        {
+            // Fall through to standard local HandleTarget below.
+        }
+        else if (Resolve(session, request.GuildId) is { IsP2PShadow: true } shadowTarget)
+        {
+            long uid = session.player.PlayerData.Id;
+            Guild? membership = FindMembership(uid);
+            int code = membership is not null ? 20063022
+                : !GuildOpen(session) || session.player.PlayerData.Level < shadowTarget.MinLevel ? 20063038
+                : session.player.GuildState.JoinCdEnd > Now ? 20063021
+                : shadowTarget.Option == ForbiddenAdmission ? 20063037
+                : TotalRegularMemberCount(shadowTarget) >= Math.Max(shadowTarget.MaxMembers, 1) ? 20063028
+                : P2P.P2PBridge.SendGuildApply(uid, shadowTarget.P2PHostPeerId, shadowTarget.P2PGuildKey) ? 0 : 20063025;
+            session.SendResponse(new GuildApplyResponse { Code = code, IsPass = false }, packet.Id);
+            return;
+        }
+        else if (P2P.P2PBridge.TryFindRemoteGuild((uint)request.GuildId, out P2P.P2PGuildSummary remote))
+        {
+            long uid = session.player.PlayerData.Id;
+            Guild? membership = FindMembership(uid);
+            int code = membership is not null ? 20063022
+                : !GuildOpen(session) || session.player.PlayerData.Level < remote.MinLevel ? 20063038
+                : session.player.GuildState.JoinCdEnd > Now ? 20063021
+                : remote.Option == ForbiddenAdmission ? 20063037
+                : remote.MemberCount >= remote.MaxMembers ? 20063028
+                : P2P.P2PBridge.SendGuildApply(uid, remote.HostPeerId, remote.GuildKey) ? 0 : 20063025;
+            session.SendResponse(new GuildApplyResponse { Code = code, IsPass = false }, packet.Id);
+            return;
+        }
         HandleTarget<GuildApplyRequest, GuildApplyResponse>(session, packet, (uint)request.GuildId, (mutation, input, response) =>
         {
             Guild guild = mutation.Guild;
+            Require(!guild.IsP2PShadow, 20063026);
             long uid = session.player.PlayerData.Id;
             Guild? membership = FindMembership(uid);
             Require(membership is null || membership.Id == guild.Id, 20063022);
@@ -337,7 +391,7 @@ internal partial class GuildModule
             Require(GuildOpen(session) && session.player.PlayerData.Level >= guild.MinLevel, 20063038);
             Require(mutation.Player(uid).JoinCdEnd <= Now, 20063021);
             Require(guild.Option != ForbiddenAdmission, 20063037);
-            Require(guild.MemberIds.Count(id => Rank(guild, id) != 5) < Level(guild).Capacity, 20063028);
+            Require(TotalRegularMemberCount(guild) < Level(guild).Capacity, 20063028);
             if (guild.Option == DirectAdmission)
             {
                 Admit(mutation, uid);
@@ -360,11 +414,51 @@ internal partial class GuildModule
     }
 
     [RequestPacketHandler("GuildAckApplyRequest")]
-    public static void GuildAckApplyRequestHandler(Session session, Packet.Request packet) =>
+    public static void GuildAckApplyRequestHandler(Session session, Packet.Request packet)
+    {
+        (string PeerId, string GuildKey, bool Approved, P2P.P2PGuildSnapshot? Snapshot)? pendingAck = null;
+        Guild? syncAfter = null;
         Handle<GuildAckApplyRequest, GuildAckApplyResponse>(session, packet, (mutation, request, response) =>
         {
             Guild guild = mutation.Guild;
             RequirePermission(guild, session.player.PlayerData.Id, GuildPermission.ManageApplications);
+            if (request.PlayId is > 0 and <= uint.MaxValue
+                && P2P.P2PBridge.IsSyntheticPeerUid((uint)request.PlayId)
+                && !guild.MemberIds.Contains(request.PlayId)
+                && !guild.Applications.Any(a => a.PlayerId == request.PlayId)
+                && (guild.P2PApplications.Any(a => a.Uid == (uint)request.PlayId) || guild.P2PMembers.Any(m => m.Uid == (uint)request.PlayId)))
+            {
+                long cutoff = Now - Setting("GuildApplyTimeoutSec");
+                GuildP2PApplication? remoteApp = guild.P2PApplications.FirstOrDefault(a => a.Uid == (uint)request.PlayId && a.CreatedAt > cutoff);
+                bool remoteAdmitted = guild.P2PMembers.Any(m => m.Uid == (uint)request.PlayId);
+                Require(remoteAdmitted || remoteApp is not null, 20063034);
+                string targetPeerId = remoteApp?.PeerId ?? guild.P2PMembers.First(m => m.Uid == (uint)request.PlayId).PeerId;
+                if (request.IsAgree && !remoteAdmitted)
+                {
+                    Require(TotalRegularMemberCount(guild) < Level(guild).Capacity, 20063035);
+                    guild.P2PMembers.Add(new GuildP2PMember
+                    {
+                        PeerId = remoteApp!.PeerId,
+                        Uid = remoteApp.Uid,
+                        Name = remoteApp.Name,
+                        Level = remoteApp.Level,
+                        HeadPortraitId = remoteApp.HeadPortraitId,
+                        HeadFrameId = remoteApp.HeadFrameId,
+                        Rank = 4,
+                        JoinedAt = Now
+                    });
+                }
+                guild.P2PApplications.RemoveAll(a => a.Uid == (uint)request.PlayId);
+                mutation.Broadcast(new NotifyGuildEvent { Type = 5, Value = checked((uint)request.PlayId) });
+                string gk = GetP2PGuildKey(guild);
+                if (!string.IsNullOrEmpty(gk))
+                {
+                    pendingAck = (targetPeerId, gk, request.IsAgree, request.IsAgree ? BuildP2PSnapshot(guild) : null);
+                    if (request.IsAgree)
+                        syncAfter = guild;
+                }
+                return;
+            }
             bool admitted = guild.MemberIds.Contains(request.PlayId) && Rank(guild, request.PlayId) != 5;
             Require(admitted || guild.Applications.Any(application => application.PlayerId == request.PlayId
                 && application.CreatedAt > Now - Setting("GuildApplyTimeoutSec")), 20063034);
@@ -376,6 +470,11 @@ internal partial class GuildModule
             else guild.Applications.RemoveAll(application => application.PlayerId == request.PlayId);
             mutation.Broadcast(new NotifyGuildEvent { Type = 5, Value = checked((uint)request.PlayId) });
         }, fallbackCode: 20063036);
+        if (pendingAck is { } ack)
+            P2P.P2PBridge.SendGuildApplyAck(ack.PeerId, ack.GuildKey, ack.Approved, ack.Snapshot);
+        if (syncAfter is not null)
+            SyncGuildToP2P(syncAfter);
+    }
 
     private static Dictionary<long, Player> FetchPlayersByIds(IReadOnlyCollection<long> ids)
     {
@@ -437,6 +536,21 @@ internal partial class GuildModule
                     LastLoginTime = player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(player.PlayerData.Id) ? 1 : 0
                 });
             }
+            foreach (GuildP2PApplication app in guild.P2PApplications.Where(a => a.CreatedAt > cutoff))
+            {
+                bool online = P2P.P2PBridge.TryGetPeerRecord(app.Uid, out var rec) && rec.Online;
+                response.Data.Add(new
+                {
+                    PlayerId = (long)app.Uid,
+                    PlayerName = P2P.P2PBridge.FormatPeerDisplayName(app.PeerId, app.Name),
+                    Level = (long)Math.Max(1, app.Level),
+                    HeadPortraitId = (long)(app.HeadPortraitId > 0 ? app.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId),
+                    HeadFrameId = (int)app.HeadFrameId,
+                    GuildCoin = 0L,
+                    LastLoginTime = app.CreatedAt,
+                    OnlineFlag = online ? 1 : 0
+                });
+            }
         }
         session.SendResponse(response, packet.Id);
     }
@@ -447,6 +561,26 @@ internal partial class GuildModule
         PrepareManagement(session);
         int requestedId = packet.Deserialize<GuildListDetailRequest>().GuildId;
         Guild? guild = Resolve(session, requestedId);
+        if (guild is null && requestedId > 0 && P2P.P2PBridge.TryFindRemoteGuild((uint)requestedId, out P2P.P2PGuildSummary remote))
+        {
+            session.SendResponse(new GuildListDetailResponse
+            {
+                Code = 0,
+                GuildId = remote.GuildId,
+                GuildName = remote.Name,
+                GuildIconId = remote.IconId,
+                GuildLevel = remote.Level,
+                GuildMemberCount = remote.MemberCount,
+                GuildMemberMaxCount = remote.MaxMembers,
+                GuildLeaderName = P2P.P2PBridge.FormatPeerDisplayName(remote.HostPeerId, remote.LeaderName),
+                GuildDeclaration = remote.Declaration,
+                Option = remote.Option,
+                MinLevel = remote.MinLevel,
+                RankNames = remote.RankNames,
+                Notice = remote.Notice
+            }, packet.Id);
+            return;
+        }
         GuildListDetailResponse response = new() { Code = guild is null ? requestedId == 0 ? 20063043 : 20063042 : 0,
             GuildName = string.Empty, GuildLeaderName = string.Empty, GuildDeclaration = string.Empty, RankNames = string.Empty };
         if (guild is not null)
@@ -454,9 +588,11 @@ internal partial class GuildModule
             guild.Normalize();
             GuildLevelTable level = Level(guild);
             response.GuildId = guild.Id; response.GuildName = guild.Name; response.GuildIconId = guild.IconId; response.GuildLevel = guild.Level;
-            response.GuildMemberCount = guild.MemberIds.Count(uid => Rank(guild, uid) != 5); response.GuildMemberMaxCount = level.Capacity;
+            response.GuildMemberCount = TotalRegularMemberCount(guild); response.GuildMemberMaxCount = guild.IsP2PShadow ? Math.Max(guild.MaxMembers, response.GuildMemberCount) : level.Capacity;
             response.GuildTouristCount = guild.MemberIds.Count(uid => Rank(guild, uid) == 5); response.GuildTouristMaxCount = level.PositionNum[2];
-            response.GuildLeaderName = Player.TryFromPlayerId(guild.LeaderId)?.PlayerData.Name ?? string.Empty;
+            response.GuildLeaderName = guild.IsP2PShadow
+                ? P2P.P2PBridge.FormatPeerDisplayName(guild.P2PHostPeerId, guild.P2PLeaderName)
+                : Player.TryFromPlayerId(guild.LeaderId)?.PlayerData.Name ?? string.Empty;
             response.GuildDeclaration = guild.Declaration; response.Option = guild.Option; response.MinLevel = guild.MinLevel;
             response.RankNames = guild.RankNames; response.Notice = guild.Notice;
             ProjectEconomyDetail(guild, guild.MemberIds.Contains(session.player.PlayerData.Id) ? session.player.GuildState : new(), response);
@@ -493,6 +629,24 @@ internal partial class GuildModule
                     ContributeAct = guild.Members[id].ActiveContribute, ContributeHistory = guild.Members[id].TotalContribute,
                     Popularity = guild.Members[id].Popularity,
                     LastLoginTime = (uint)player.PlayerData.LastLoginTime, OnlineFlag = IsOnline(id) ? 1 : 0
+                });
+            }
+            string? localNodeId = P2P.P2PBridge.NodeId;
+            foreach (GuildP2PMember remote in guild.P2PMembers)
+            {
+                if (!string.IsNullOrEmpty(localNodeId) && string.Equals(remote.PeerId, localNodeId, StringComparison.Ordinal))
+                    continue;
+                bool online = P2P.P2PBridge.TryGetPeerRecord(remote.Uid, out var rec) && rec.Online;
+                response.MembersData.Add(new()
+                {
+                    Id = remote.Uid,
+                    Name = P2P.P2PBridge.FormatPeerDisplayName(remote.PeerId, remote.Name),
+                    HeadPortraitId = remote.HeadPortraitId > 0 ? remote.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId,
+                    HeadFrameId = (int)remote.HeadFrameId,
+                    Level = Math.Max(1, remote.Level),
+                    RankLevel = remote.Rank,
+                    LastLoginTime = (uint)Math.Max(0, rec?.UpdatedAt ?? remote.JoinedAt),
+                    OnlineFlag = online ? 1 : 0
                 });
             }
         }

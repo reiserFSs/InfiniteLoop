@@ -124,14 +124,14 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
 async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEvent> {
     match cmd {
         BridgeCommand::Hello { profile } => {
-            node.set_local_profile(profile).await;
+            node.update_profile(profile).await;
             Some(BridgeEvent::Ready {
                 node_id: node.id().to_string(),
                 synthetic_uid: node.synthetic_uid(),
             })
         }
         BridgeCommand::UpdateProfile { profile } => {
-            node.set_local_profile(profile).await;
+            node.update_profile(profile).await;
             None
         }
         BridgeCommand::JoinChannel {
@@ -317,6 +317,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             }),
         },
         BridgeCommand::JoinDorm {
+            guild_key,
             theme_id,
             channel_id,
             bootstrap_peers,
@@ -325,7 +326,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 .iter()
                 .filter_map(|s| s.parse::<EndpointId>().ok())
                 .collect();
-            match node.join_dorm(theme_id, channel_id, parsed).await {
+            match node.join_dorm(guild_key, theme_id, channel_id, parsed).await {
                 Ok(()) => None,
                 Err(err) => Some(BridgeEvent::Error {
                     message: format!("join_dorm ({theme_id}, {channel_id}) failed: {err:#}"),
@@ -333,10 +334,11 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             }
         }
         BridgeCommand::LeaveDorm {
+            guild_key,
             theme_id,
             channel_id,
         } => {
-            node.leave_dorm(theme_id, channel_id).await;
+            node.leave_dorm(guild_key, theme_id, channel_id).await;
             None
         }
         BridgeCommand::PublishDormSync { state } => match node.publish_dorm_sync(state).await {
@@ -346,32 +348,146 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             }),
         },
         BridgeCommand::PublishDormAction {
+            guild_key,
             theme_id,
             channel_id,
             action_id,
-        } => match node.publish_dorm_action(theme_id, channel_id, action_id).await {
+        } => match node
+            .publish_dorm_action(guild_key, theme_id, channel_id, action_id)
+            .await
+        {
             Ok(()) => None,
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("publish_dorm_action failed: {err:#}"),
             }),
         },
         BridgeCommand::PublishDormNote {
+            guild_key,
             theme_id,
             channel_id,
             note,
-        } => match node.publish_dorm_note(theme_id, channel_id, note).await {
+        } => match node
+            .publish_dorm_note(guild_key, theme_id, channel_id, note)
+            .await
+        {
             Ok(()) => None,
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("publish_dorm_note failed: {err:#}"),
             }),
         },
         BridgeCommand::PublishDormExit {
+            guild_key,
             theme_id,
             channel_id,
-        } => match node.publish_dorm_exit(theme_id, channel_id).await {
+        } => match node.publish_dorm_exit(guild_key, theme_id, channel_id).await {
             Ok(()) => None,
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("publish_dorm_exit failed: {err:#}"),
+            }),
+        },
+        BridgeCommand::PublishGuildAnnounce { summary } => {
+            match node.publish_guild_announce(summary).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_guild_announce failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::JoinGuild {
+            guild_key,
+            bootstrap_peers,
+        } => {
+            let parsed: Vec<EndpointId> = bootstrap_peers
+                .iter()
+                .filter_map(|s| s.parse::<EndpointId>().ok())
+                .collect();
+            match node.join_guild(guild_key, parsed).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("join_guild failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::LeaveGuild { guild_key } => {
+            node.leave_guild(guild_key).await;
+            None
+        }
+        BridgeCommand::PublishGuildState { snapshot } => {
+            match node.publish_guild_state(snapshot).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_guild_state failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::PublishGuildDisband { guild_key } => {
+            match node.publish_guild_disband(guild_key).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_guild_disband failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::PublishGuildChat {
+            guild_key,
+            msg,
+            guild_rank_level,
+        } => match node.publish_guild_chat(guild_key, msg, guild_rank_level).await {
+            Ok(()) => None,
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("publish_guild_chat failed: {err:#}"),
+            }),
+        },
+        BridgeCommand::SendGuildApply { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node.send_guild_apply(id, guild_key).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_guild_apply '{peer_id}' failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendGuildApplyAck {
+            peer_id,
+            guild_key,
+            approved,
+            snapshot,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_guild_apply_ack(id, guild_key, approved, snapshot)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_guild_apply_ack '{peer_id}' failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendGuildLeave { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node.send_guild_leave(id, guild_key).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_guild_leave '{peer_id}' failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendGuildKick { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node.send_guild_kick(id, guild_key).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_guild_kick '{peer_id}' failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
             }),
         },
         BridgeCommand::Status => Some(node.status().await),

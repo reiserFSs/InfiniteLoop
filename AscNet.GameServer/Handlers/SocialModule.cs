@@ -300,13 +300,15 @@ internal static class SocialModule
             Player a = session.player; uint now = Now;
             Require(a.Social.RecommendTime == 0 || (long)a.Social.RecommendTime + Setting("FriendRecommendIntervalTime") <= now, 20031007);
             int maxRecommend = Setting("FriendMaxRecommendCount");
-            // AscNet policy: stable recent-login ordering instead of retail's unavailable ranking algorithm.
-            List<GetPlayerInfoListResponse.GetPlayerInfoListResponsePlayerInfo> recommended = Player.collection.Find(p => p.PlayerData.Id != a.PlayerData.Id).ToEnumerable()
-                .Where(p => !a.Social.Friends.ContainsKey(Id(p)) && !a.Social.Blocked.ContainsKey(Id(p)) && !p.Social.Blocked.ContainsKey(Id(a)))
-                .OrderByDescending(p => p.PlayerData.LastLoginTime).ThenBy(p => p.PlayerData.Id)
-                .Take(maxRecommend).Select(PlayerModule.ToPlayerInfo).ToList();
+            // AscNet policy: surface live P2P peers first, then fill remaining slots with recent local accounts.
+            List<GetPlayerInfoListResponse.GetPlayerInfoListResponsePlayerInfo> recommended = P2P.P2PBridge.GetRemoteRecommendList(a, maxRecommend);
             if (recommended.Count < maxRecommend)
-                recommended.AddRange(P2P.P2PBridge.GetRemoteRecommendList(a, maxRecommend - recommended.Count));
+            {
+                recommended.AddRange(Player.collection.Find(p => p.PlayerData.Id != a.PlayerData.Id).ToEnumerable()
+                    .Where(p => !a.Social.Friends.ContainsKey(Id(p)) && !a.Social.Blocked.ContainsKey(Id(p)) && !p.Social.Blocked.ContainsKey(Id(a)))
+                    .OrderByDescending(p => p.PlayerData.LastLoginTime).ThenBy(p => p.PlayerData.Id)
+                    .Take(maxRecommend - recommended.Count).Select(PlayerModule.ToPlayerInfo));
+            }
             response.RecommendFriendsList = recommended;
             a.Social.RecommendTime = now; a.SaveChecked();
             response.RefreshTime = checked(now + (uint)Setting("FriendRecommendIntervalTime"));

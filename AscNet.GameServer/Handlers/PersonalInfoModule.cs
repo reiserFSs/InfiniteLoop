@@ -53,7 +53,14 @@ internal static class PersonalInfoModule
     [RequestPacketHandler("ViewPersonalInfoRequest")]
     public static void ViewHandler(Session s, Packet.Request p)
     {
-        var target = ProfileModule.Target(s, p.Deserialize<PersonalInfoRequest>().viewId);
+        long viewId = p.Deserialize<PersonalInfoRequest>().viewId;
+        var target = ProfileModule.Target(s, viewId);
+        if (target is null && ProfileModule.TryRemotePeer(viewId, out var remote))
+        {
+            P2P.P2PBridge.RequestPeerProfileRefresh(remote.Uid);
+            s.SendResponse(new ViewPersonalInfoResponse { Code = 0, data = ProfileModule.RemoteDetail(remote) }, p.Id);
+            return;
+        }
         s.SendResponse(new ViewPersonalInfoResponse { Code = target is null ? 20037001 : 0, data = target is null ? null : ProfileModule.Detail(target, ProfileModule.Characters(s, target), s.player) }, p.Id);
     }
     [RequestPacketHandler("WriteDailyRequest")]
@@ -63,6 +70,12 @@ internal static class PersonalInfoModule
     {
         var request = p.Deserialize<PersonalInfoRequest>(); var target = ProfileModule.Target(s, request.PlayerId);
         int size = ProfileShowcaseModule.Policy("PageSize");
+        if (target is null && ProfileModule.TryRemotePeer(request.PlayerId, out _))
+        {
+            int remoteCode = request.PageNum < 1 || request.PageNum > int.MaxValue / size ? 5 : s.player.Social.Blocked.ContainsKey(checked((uint)request.PlayerId)) ? 20037002 : 0;
+            s.SendResponse(new GetDailysResponse { Code = remoteCode, DailyList = [] }, p.Id);
+            return;
+        }
         int code = target is null ? 20037001 : request.PageNum < 1 || request.PageNum > int.MaxValue / size ? 5 : !Allowed(s.player, target) ? 20037002 : 0;
         s.SendResponse(new GetDailysResponse { Code = code, DailyList = code == 0 ? target!.Profile.Diaries.OrderByDescending(d => d.Id).Skip((request.PageNum - 1) * size).Take(size).ToList() : [] }, p.Id);
     }

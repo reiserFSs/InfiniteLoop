@@ -377,6 +377,8 @@ namespace AscNet.GameServer.Handlers
                 }, packet.Id);
 
                 DoLogin(session);
+                P2P.P2PBridge.SyncLocalProfile(session);
+                GuildModule.SyncSessionGuildToP2P(session);
             }
             finally
             {
@@ -497,6 +499,8 @@ namespace AscNet.GameServer.Handlers
                 session.GuildIdentityReady = true;
                 BossModule.ReconcileReconnect(session);
                 PartnerModule.SyncArchive(session);
+                P2P.P2PBridge.SyncLocalProfile(session);
+                GuildModule.SyncSessionGuildToP2P(session);
                 TaskModule.SeedTaskSnapshot(session);
                 session.MarkCleanReconnectState();
             }
