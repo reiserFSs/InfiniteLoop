@@ -56,6 +56,19 @@ public sealed class P2PBigWorldPeerState
     [JsonProperty("move_type")] public int MoveType { get; set; }
     [JsonProperty("on_air_type")] public int OnAirType { get; set; }
     [JsonProperty("is_on_move_platform")] public bool IsOnMovePlatform { get; set; }
+    [JsonProperty("is_sitting")] public bool IsSitting { get; set; }
+    [JsonProperty("sit_pos")] public float[]? SitPos { get; set; }
+    [JsonProperty("sit_rot")] public float[]? SitRot { get; set; }
+    [JsonProperty("pose_action_id")] public int PoseActionId { get; set; }
+}
+
+public sealed class P2PBigWorldBehavior
+{
+    [JsonProperty("behavior_type")] public int BehaviorType { get; set; }
+    [JsonProperty("float3")] public List<float[]> Float3 { get; set; } = [];
+    [JsonProperty("ints")] public List<int> Ints { get; set; } = [];
+    [JsonProperty("floats")] public List<float> Floats { get; set; } = [];
+    [JsonProperty("strings")] public List<string> Strings { get; set; } = [];
 }
 
 public sealed class P2PArenaAreaRecord
@@ -1272,6 +1285,18 @@ internal static class P2PBridge
         });
     }
 
+    public static void PublishBigWorldBehavior(int levelId, P2PBigWorldBehavior behavior)
+    {
+        if (!IsEnabled || !_connected || !Handlers.BigWorld.BigWorldP2PHub.IsPublicHubLevel(levelId))
+            return;
+        SendCommandFireAndForget(new
+        {
+            op = "publish_bigworld_behavior",
+            level_id = levelId,
+            behavior
+        });
+    }
+
     internal static bool TryGetPeerRecord(uint uid, out P2PPeerRecord record) =>
         PeersByUid.TryGetValue(uid, out record!);
 
@@ -1842,6 +1867,18 @@ internal static class P2PBridge
                     CachePeerProfile(fromPeer, fromUid, true, ExtractChatProfile(msgObj), now);
                     NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.Room, fromPeer, fromUid, 0, msgObj, now);
                     Handlers.BigWorld.BigWorldP2PHub.OnRemoteChat(levelId, chat);
+                    break;
+                }
+
+                case "bigworld_behavior":
+                {
+                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
+                    uint fromUid = root.Value<uint>("from_uid");
+                    int levelId = root.Value<int>("level_id");
+                    P2PBigWorldBehavior? behavior = root["behavior"]?.ToObject<P2PBigWorldBehavior>();
+                    if (behavior is null || string.IsNullOrEmpty(fromPeer) || !IsSyntheticPeerUid(fromUid))
+                        break;
+                    Handlers.BigWorld.BigWorldP2PHub.OnRemoteBehavior(fromPeer, fromUid, levelId, behavior);
                     break;
                 }
 

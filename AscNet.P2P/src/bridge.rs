@@ -470,6 +470,14 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 }),
             }
         }
+        BridgeCommand::PublishBigWorldBehavior { level_id, behavior } => {
+            match node.publish_bigworld_behavior(level_id, behavior).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_bigworld_behavior failed: {err:#}"),
+                }),
+            }
+        }
         BridgeCommand::PublishGuildAnnounce { summary } => {
             match node.publish_guild_announce(summary).await {
                 Ok(()) => None,

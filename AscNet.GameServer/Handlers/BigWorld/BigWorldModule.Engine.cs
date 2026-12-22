@@ -2,6 +2,8 @@ using System.Buffers;
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.GameServer.P2P;
+using AscNet.Table.V2.share.bigworld.common.photograph;
 using AscNet.Table.V2.share.statussyncfight;
 using AscNet.Table.V2.share.statussyncfight.level.sceneconfig;
 using MessagePack;
@@ -31,6 +33,24 @@ namespace AscNet.GameServer.Handlers.BigWorld
         }
 
         private static readonly Lazy<List<FightConfigTable>> FightConfig = new(() => TableReaderV2.Parse<FightConfigTable>());
+
+        internal static readonly Lazy<Dictionary<int, string>> PhotographPoseActions = new(() =>
+        {
+            Dictionary<int, string> map = new();
+            foreach (BigWorldPhotographActionsTable row in TableReaderV2.Parse<BigWorldPhotographActionsTable>())
+            {
+                if (row.Id > 0 && !string.IsNullOrWhiteSpace(row.AnimationName))
+                    map[row.Id] = row.AnimationName;
+            }
+            return map;
+        });
+
+        internal static readonly Lazy<int> DefaultPhotographIdleActionId = new(() =>
+            PhotographPoseActions.Value
+                .Where(kv => string.Equals(kv.Value, "Stand1", StringComparison.Ordinal))
+                .OrderBy(kv => kv.Key)
+                .Select(kv => kv.Key)
+                .FirstOrDefault());
 
         #region EnterResultData
 
@@ -399,7 +419,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             byte[] repNpc = BuildRepNpc(
                 npcData, npcData.Id, 0, 0, camp: 1,
                 isPlayer: false, isBackstage: false, rolePartModels: null, actorSignificance: 1,
-                spawnerPlaceId: unchecked((int)peerUid));
+                damageAttribSourceNpcUuid: unchecked((int)peerUid));
             byte[] components = BuildLevelNpcComponents(
                 uuid, at, fightNpc, interactable: false, idle: true,
                 aiEnabled: false, ignoreAllNpcCollisions: true);
@@ -1488,11 +1508,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 levelBase.RolePartModelIds, npc.ActorSignificance, tipIconQuestId);
 
         private static byte[] BuildRepNpc(Theatre5WorldNpcData? npcData, int templateId, int levelBaseId, int levelInstId, int camp,
-            bool isPlayer, bool isBackstage, IReadOnlyList<string>? rolePartModels, int actorSignificance, int tipIconQuestId = 0, int spawnerPlaceId = 0)
+            bool isPlayer, bool isBackstage, IReadOnlyList<string>? rolePartModels, int actorSignificance, int tipIconQuestId = 0, int damageAttribSourceNpcUuid = 0)
         {
             ArrayBufferWriter<byte> buffer = new();
             MessagePackWriter writer = new(buffer);
-            writer.WriteArrayHeader(spawnerPlaceId != 0 ? 28 : 23);
+            writer.WriteArrayHeader(damageAttribSourceNpcUuid != 0 ? 28 : 23);
             if (npcData is null) writer.WriteNil(); else writer.WriteRaw(MessagePackSerializer.Serialize(npcData)); // NpcData
             BigWorldXRpc.WriteInt(ref writer, templateId); // TemplateId
             writer.Write(levelBaseId); // LevelBaseTableId
@@ -1532,11 +1552,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
             writer.Write(0); // KillerNpcUUID
             writer.Write(0); // KillerMagicId
             writer.WriteArrayHeader(0); // SpecialStates
-            if (spawnerPlaceId != 0)
+            if (damageAttribSourceNpcUuid != 0)
             {
                 writer.Write(0); // TranslateDamageMagicTarget
-                writer.Write(0); // DamageAttribSourceNpcUUID
-                BigWorldXRpc.WriteInt(ref writer, spawnerPlaceId); // SpawnerPlaceId (XLua-wrapped tag for P2P peer UID)
+                BigWorldXRpc.WriteInt(ref writer, damageAttribSourceNpcUuid); // DamageAttribSourceNpcUUID (XLua-wrapped int tag for P2P peer UID)
+                writer.Write(0); // SpawnerPlaceId (must stay 0 or XNpc.SetSpawner logs a missing spawner error)
                 writer.Write(0); // SpawnerGroupId
                 writer.Write(0); // SpawnerWaveNumber
             }
@@ -1718,10 +1738,170 @@ namespace AscNet.GameServer.Handlers.BigWorld
             else
             {
                 BigWorldQuestRuntime.HandleNpcDeath(session, rpcName, args, actorUuid);
+                if (rpcName == "XRpcNpcSyncBehavior")
+                {
+                    int behaviorLevelId = envLevelId > 0 ? envLevelId : ActiveLevelId(session);
+                    if (BigWorldP2PHub.IsPublicHubLevel(behaviorLevelId))
+                    {
+                        int curNpcPos;
+                        lock (Session.GetPlayerOperationLock(session.player.PlayerData.Id))
+                            curNpcPos = session.player.BigWorldState.CurNpcPos;
+                        if (actorUuid > 0
+                            && actorUuid == BigWorldActors.TeamNpcUuid(session, behaviorLevelId, curNpcPos)
+                            && TryParseNpcSyncBehavior(args, out P2PBigWorldBehavior behavior))
+                        {
+                            BigWorldP2PHub.OnLocalBehavior(session, behaviorLevelId, behavior);
+                        }
+                    }
+                }
             }
             AcknowledgeEngineRpc(session, rpcName);
             session.SendResponse(new XRpcActorActionResponse(), packet.Id);
         }
+
+        // 7.0 XRpcNpcSyncBehavior [BehaviorType, Float3?, Int?, Float?, String?]
+        // (XRpcNpcSyncBehaviorFormatter 0x180bb3c80; each XFloat3 is a 3-float array via XFloat3Formatter 0x180bbfdc0).
+        internal static bool TryParseNpcSyncBehavior(byte[] argsPayload, out P2PBigWorldBehavior behavior)
+        {
+            behavior = null!;
+            if (argsPayload is not { Length: > 0 })
+                return false;
+            try
+            {
+                MessagePackReader reader = new(argsPayload);
+                int count = reader.ReadArrayHeader();
+                if (count < 1 || count > 8)
+                    return false;
+                int behaviorType = reader.ReadInt32();
+
+                List<float[]> float3 = [];
+                if (count >= 2 && !reader.TryReadNil())
+                {
+                    int n = reader.ReadArrayHeader();
+                    if (n < 0 || n > 4)
+                        return false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (reader.ReadArrayHeader() != 3)
+                            return false;
+                        float x = reader.ReadSingle();
+                        float y = reader.ReadSingle();
+                        float z = reader.ReadSingle();
+                        if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
+                            return false;
+                        float3.Add([x, y, z]);
+                    }
+                }
+
+                List<int> ints = [];
+                if (count >= 3 && !reader.TryReadNil())
+                {
+                    int n = reader.ReadArrayHeader();
+                    if (n < 0 || n > 8)
+                        return false;
+                    for (int i = 0; i < n; i++)
+                        ints.Add(reader.ReadInt32());
+                }
+
+                List<float> floats = [];
+                if (count >= 4 && !reader.TryReadNil())
+                {
+                    int n = reader.ReadArrayHeader();
+                    if (n < 0 || n > 8)
+                        return false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float f = reader.ReadSingle();
+                        if (!float.IsFinite(f))
+                            return false;
+                        floats.Add(f);
+                    }
+                }
+
+                List<string> strings = [];
+                if (count >= 5 && !reader.TryReadNil())
+                {
+                    int n = reader.ReadArrayHeader();
+                    if (n < 0 || n > 4)
+                        return false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        string s = reader.ReadString() ?? string.Empty;
+                        if (s.Length > 64)
+                            return false;
+                        strings.Add(s);
+                    }
+                }
+
+                behavior = new P2PBigWorldBehavior
+                {
+                    BehaviorType = behaviorType,
+                    Float3 = float3,
+                    Ints = ints,
+                    Floats = floats,
+                    Strings = strings,
+                };
+                return true;
+            }
+            catch (Exception ex) when (ex is MessagePackSerializationException or InvalidOperationException or EndOfStreamException)
+            {
+                return false;
+            }
+        }
+
+        internal static byte[] BuildNpcSyncBehaviorArgs(P2PBigWorldBehavior behavior) => Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(5);
+            BigWorldXRpc.WriteInt(ref w, behavior.BehaviorType);
+            if (behavior.Float3 is { Count: > 0 } float3)
+            {
+                w.WriteArrayHeader(float3.Count);
+                foreach (float[] v in float3)
+                {
+                    w.WriteArrayHeader(3);
+                    w.Write(v[0]);
+                    w.Write(v[1]);
+                    w.Write(v[2]);
+                }
+            }
+            else
+            {
+                w.WriteNil();
+            }
+
+            if (behavior.Ints is { Count: > 0 } ints)
+            {
+                w.WriteArrayHeader(ints.Count);
+                foreach (int v in ints)
+                    BigWorldXRpc.WriteInt(ref w, v);
+            }
+            else
+            {
+                w.WriteNil();
+            }
+
+            if (behavior.Floats is { Count: > 0 } floats)
+            {
+                w.WriteArrayHeader(floats.Count);
+                foreach (float v in floats)
+                    w.Write(v);
+            }
+            else
+            {
+                w.WriteNil();
+            }
+
+            if (behavior.Strings is { Count: > 0 } strings)
+            {
+                w.WriteArrayHeader(strings.Count);
+                foreach (string s in strings)
+                    w.Write(s);
+            }
+            else
+            {
+                w.WriteNil();
+            }
+        });
 
         // Client-created actors (7.0 XRpcActorReplicate [Type, Rep, ControllerId, LevelId, IsAI, UUID, ParentUUID, Components,
         // ControllerIncId, PlayerId]): the controlling client replicates actors it spawns itself,

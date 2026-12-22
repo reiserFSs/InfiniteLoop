@@ -1862,9 +1862,10 @@ internal partial class Program
             AssertEqual(true, spawnedNpcUuid > BigWorldModule.ServerUuid(20), "remote XNpc uses fresh dynamic ServerUuid");
             byte[] repNpcBytes = (byte[])repArr[1]!;
             object?[] repNpcFields = MessagePack.MessagePackSerializer.Deserialize<object?[]>(repNpcBytes, AscNet.GameServer.Packet.InboundOptions);
-            AssertEqual(28, repNpcFields.Length, "remote XNpc writes 28-field XRepNpc with SpawnerPlaceId");
+            AssertEqual(28, repNpcFields.Length, "remote XNpc writes 28-field XRepNpc with DamageAttribSourceNpcUUID");
             AssertEqual(false, repNpcFields[5], "remote XNpc IsPlayer is false");
-            AssertEqual(unchecked((int)peerUid), BigWorldXRpc.ToInt(repNpcFields[25]), "remote XNpc tags peer UID in XLua-wrapped SpawnerPlaceId");
+            AssertEqual(unchecked((int)peerUid), BigWorldXRpc.ToInt(repNpcFields[24]), "remote XNpc tags peer UID in XLua-wrapped DamageAttribSourceNpcUUID");
+            AssertEqual(0, BigWorldXRpc.ToInt(repNpcFields[25]), "remote XNpc keeps SpawnerPlaceId 0 so SetSpawner does not error");
             var repNpcData = MessagePack.MessagePackSerializer.Deserialize<Theatre5WorldNpcData>(
                 MessagePack.MessagePackSerializer.Serialize(repNpcFields[0]), AscNet.GameServer.Packet.InboundOptions);
             AssertEqual(unchecked((int)peerUid), repNpcData.Character?.CreateTime ?? 0, "remote XNpc tags peer UID in Character.CreateTime");
@@ -1900,6 +1901,135 @@ internal partial class Program
             AssertEqual(580.0f, parsedPose.X, "parsed X");
             AssertEqual(8, parsedPose.MoveType, "parsed sprint MoveType");
             AssertEqual(1, parsedPose.OnAirType, "parsed airborne OnAirType");
+
+            // 3b. Native XRpcNpcSyncBehavior relay (DoSitDown=36, DoSitUp=37, photo pose=33) + forbidden behavior rejection (13, 14, 41).
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":41,"ints":[999]} }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":13,"ints":[-1]} }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":14,"ints":[999,0,-1]} }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":33,"ints":[999999,{{BigWorldP2PHub.PhotoPoseBehaviorMsgType}},0]} }
+                """);
+            AssertEqual(false, harness.TryReadAvailablePacket("forbidden behaviors 13/14/41 and invalid photo pose rejected", out _), "forbidden/invalid behaviors emit no push");
+
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":36,"float3":[[581.5,144.6,1346.0],[0.0,180.0,0.0]]} }
+                """);
+            byte[] sitPushRaw = ReadRawPush(harness, "XRpcActorAction", "remote peer DoSitDown behavior", maxPacketsToRead: 4);
+            AssertEqual(true, BigWorldXRpc.TryRead(sitPushRaw, out string sitRpc, out byte[] sitArgs, out int sitLvl, out int sitTarget), "DoSitDown push parses");
+            AssertEqual("XRpcNpcSyncBehavior", sitRpc, "DoSitDown RPC name");
+            AssertEqual(4001, sitLvl, "DoSitDown level");
+            AssertEqual(spawnedNpcUuid, sitTarget, "DoSitDown targets spawned remote XNpc");
+            AssertEqual(true, BigWorldModule.TryParseNpcSyncBehavior(sitArgs, out P2PBigWorldBehavior parsedSit), "DoSitDown 7.0 wire payload round-trips");
+            AssertEqual(BigWorldP2PHub.BehaviorDoSitDown, parsedSit.BehaviorType, "DoSitDown behavior type");
+            AssertEqual(2, parsedSit.Float3.Count, "DoSitDown Float3 count");
+            AssertEqual(581.5f, parsedSit.Float3[0][0], "DoSitDown pos X");
+            AssertEqual(180.0f, parsedSit.Float3[1][1], "DoSitDown rot Y");
+
+            // Stale in-flight bigworld_sync (is_sitting=false) right after DoSitDown must not immediately pop peer back up.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},"state":{
+                    "level_id":4001,"player_name":"reiserFS","npc_id":{{validNpcId}},"character_id":1001,"fashion_id":100101,
+                    "is_player_self":true,"gender":1,"parts":[[101,1],[102,2]],
+                    "x":581.5,"y":144.6,"z":1346.0,"qx":0.0,"qy":1.0,"qz":0.0,"qw":0.0,
+                    "is_sitting":false
+                } }
+                """);
+            AssertEqual(false, harness.TryReadAvailablePacket("stale sync during sit grace must not send DoSitUp or move", out _), "gossip reordering grace preserves fresh DoSitDown");
+
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":37} }
+                """);
+            byte[] standPushRaw = ReadRawPush(harness, "XRpcActorAction", "remote peer DoSitUp behavior", maxPacketsToRead: 4);
+            AssertEqual(true, BigWorldXRpc.TryRead(standPushRaw, out string standRpc, out byte[] standArgs, out _, out int standTarget), "DoSitUp push parses");
+            AssertEqual("XRpcNpcSyncBehavior", standRpc, "DoSitUp RPC name");
+            AssertEqual(spawnedNpcUuid, standTarget, "DoSitUp targets spawned remote XNpc");
+            AssertEqual(true, BigWorldModule.TryParseNpcSyncBehavior(standArgs, out P2PBigWorldBehavior parsedStand), "DoSitUp payload round-trips");
+            AssertEqual(BigWorldP2PHub.BehaviorDoSitUp, parsedStand.BehaviorType, "DoSitUp behavior type");
+
+            // Authoritative photo pose from BigWorldPhotographActions.tsv (non-Stand1) rewrites Ints[2] to spawnedNpcUuid.
+            int samplePoseActionId = BigWorldModule.PhotographPoseActions.Value
+                .Where(kv => !string.Equals(kv.Value, "Stand1", StringComparison.Ordinal))
+                .OrderBy(kv => kv.Key)
+                .Select(kv => kv.Key)
+                .First();
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_behavior","level_id":4001,"from_peer":"{{verifiedGmNodeId}}","from_uid":{{peerUid}},
+                 "behavior":{"behavior_type":33,"ints":[{{samplePoseActionId}},{{BigWorldP2PHub.PhotoPoseBehaviorMsgType}},0]} }
+                """);
+            byte[] posePushRaw = ReadRawPush(harness, "XRpcActorAction", "remote peer photo pose behavior", maxPacketsToRead: 4);
+            AssertEqual(true, BigWorldXRpc.TryRead(posePushRaw, out string poseRpc, out byte[] poseArgs, out _, out int poseTarget), "photo pose push parses");
+            AssertEqual("XRpcNpcSyncBehavior", poseRpc, "photo pose RPC name");
+            AssertEqual(spawnedNpcUuid, poseTarget, "photo pose targets spawned remote XNpc");
+            AssertEqual(true, BigWorldModule.TryParseNpcSyncBehavior(poseArgs, out P2PBigWorldBehavior parsedPhoto), "photo pose wire payload round-trips");
+            AssertEqual(BigWorldP2PHub.BehaviorDoBehavior2ScriptEvent, parsedPhoto.BehaviorType, "photo pose behavior type 33");
+            AssertEqual(3, parsedPhoto.Ints.Count, "photo pose Ints count");
+            AssertEqual(samplePoseActionId, parsedPhoto.Ints[0], "photo pose action id preserved");
+            AssertEqual(BigWorldP2PHub.PhotoPoseBehaviorMsgType, parsedPhoto.Ints[1], "photo pose msgType preserved");
+            AssertEqual(spawnedNpcUuid, parsedPhoto.Ints[2], "photo pose rewrites tail UUID to local spawnedNpcUuid");
+
+            // Local XRpcActorAction("XRpcNpcSyncBehavior") from active player publishes; follower Lucia & forbidden type 41 do not.
+            P2PBridge.SetConnectedForTests(true);
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            byte[] luciaSitReq = BigWorldXRpc.ActorAction("XRpcNpcSyncBehavior",
+                BigWorldModule.BuildNpcSyncBehaviorArgs(new P2PBigWorldBehavior { BehaviorType = 36, Float3 = [[1f, 2f, 3f], [0f, 90f, 0f]] }),
+                4001, followerLuciaUuid, target: BigWorldXRpc.ServerControllerId);
+            InvokeRawRequestHandler("XRpcActorAction", harness.Session, 81_003, luciaSitReq);
+            ReadResponsePayload<XRpcActorActionResponse>(harness, 81_003, nameof(XRpcActorActionResponse), "lucia sit resp");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "follower Lucia behavior is never published");
+
+            byte[] forbiddenReq = BigWorldXRpc.ActorAction("XRpcNpcSyncBehavior",
+                BigWorldModule.BuildNpcSyncBehaviorArgs(new P2PBigWorldBehavior { BehaviorType = 41, Ints = [12345] }),
+                4001, localTeamUuid, target: BigWorldXRpc.ServerControllerId);
+            InvokeRawRequestHandler("XRpcActorAction", harness.Session, 81_004, forbiddenReq);
+            ReadResponsePayload<XRpcActorActionResponse>(harness, 81_004, nameof(XRpcActorActionResponse), "forbidden behavior resp");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "forbidden behavior 41 is never published");
+
+            byte[] localSitReq = BigWorldXRpc.ActorAction("XRpcNpcSyncBehavior",
+                BigWorldModule.BuildNpcSyncBehaviorArgs(new P2PBigWorldBehavior { BehaviorType = 36, Float3 = [[574f, 144.6f, 1340f], [0f, 45f, 0f]] }),
+                4001, localTeamUuid, target: BigWorldXRpc.ServerControllerId);
+            InvokeRawRequestHandler("XRpcActorAction", harness.Session, 81_005, localSitReq);
+            ReadResponsePayload<XRpcActorActionResponse>(harness, 81_005, nameof(XRpcActorActionResponse), "local sit resp");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string sitCmd)
+                && sitCmd.Contains("\"publish_bigworld_behavior\"", StringComparison.Ordinal)
+                && sitCmd.Contains("\"behavior_type\":36", StringComparison.Ordinal), "local player DoSitDown publishes bigworld_behavior");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string sitSyncCmd)
+                && sitSyncCmd.Contains("\"publish_bigworld_sync\"", StringComparison.Ordinal)
+                && sitSyncCmd.Contains("\"is_sitting\":true", StringComparison.Ordinal), "local player DoSitDown immediately publishes updated bigworld_sync");
+            P2PBridge.SetConnectedForTests(false);
+
+            // Late-joiner spawn while already seated immediately sends follow-up DoSitDown after XRpcActorReplicate.
+            const uint seatedPeerUid = 1300000809u;
+            P2PBridge.HandleEventLine($$"""
+                {"event":"bigworld_sync","from_peer":"seatedPeer","from_uid":{{seatedPeerUid}},"state":{
+                    "level_id":4001,"player_name":"SeatedPeer","npc_id":{{validNpcId}},
+                    "x":576.0,"y":144.6,"z":1342.0,"qx":0.0,"qy":0.0,"qz":0.0,"qw":1.0,
+                    "is_sitting":true,"sit_pos":[576.0,144.6,1342.0],"sit_rot":[0.0,90.0,0.0]
+                } }
+                """);
+            object?[] seatedRep = ReadPushPayload<object?[]>(harness, "XRpcActorReplicate", "seated late-join peer XNpc", maxPacketsToRead: 4);
+            int seatedNpcUuid = BigWorldXRpc.ToInt(seatedRep[5]);
+            for (int i = 0; i < expectedEquips; i++)
+                ReadPushPayload<object?[]>(harness, "XRpcActorReplicate", $"seated peer equip {i}", maxPacketsToRead: 4);
+            byte[] lateSitPush = ReadRawPush(harness, "XRpcActorAction", "late-join seated DoSitDown follow-up", maxPacketsToRead: 4);
+            AssertEqual(true, BigWorldXRpc.TryRead(lateSitPush, out string lateSitRpc, out byte[] lateSitArgs, out _, out int lateSitUuid), "late-join DoSitDown parses");
+            AssertEqual("XRpcNpcSyncBehavior", lateSitRpc, "late-join DoSitDown RPC");
+            AssertEqual(seatedNpcUuid, lateSitUuid, "late-join DoSitDown targets seated peer");
+            AssertEqual(true, BigWorldModule.TryParseNpcSyncBehavior(lateSitArgs, out P2PBigWorldBehavior lateSitBeh) && lateSitBeh.BehaviorType == 36, "late-join follow-up is DoSitDown");
+            P2PBridge.HandleEventLine($$"""{"event":"bigworld_exit","from_peer":"seatedPeer","from_uid":{{seatedPeerUid}},"level_id":4001}""");
+            for (int i = 0; i < expectedEquips + 1; i++)
+                ReadRawPush(harness, "XRpcCommon", $"seated peer remove actor {i}", maxPacketsToRead: 4);
 
             // 4. Invalid NpcId AND non-playable Npc.tsv row without DlcWorldAttrib (e.g. 9001, 105403) are rejected cleanly.
             P2PBridge.HandleEventLine($$"""

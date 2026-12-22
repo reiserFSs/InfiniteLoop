@@ -132,6 +132,27 @@ pub struct BigWorldPeerState {
     pub on_air_type: i32,
     #[serde(default)]
     pub is_on_move_platform: bool,
+    #[serde(default)]
+    pub is_sitting: bool,
+    #[serde(default)]
+    pub sit_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub sit_rot: Option<[f32; 3]>,
+    #[serde(default)]
+    pub pose_action_id: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BigWorldBehaviorPayload {
+    pub behavior_type: i32,
+    #[serde(default)]
+    pub float3: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub ints: Vec<i32>,
+    #[serde(default)]
+    pub floats: Vec<f32>,
+    #[serde(default)]
+    pub strings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -423,6 +444,10 @@ pub enum GossipWireMessage {
         level_id: i32,
         msg: ChatPayload,
     },
+    BigWorldBehavior {
+        level_id: i32,
+        behavior: BigWorldBehaviorPayload,
+    },
 }
 
 /// NDJSON commands sent by `AscNet.GameServer` to `ascnet-p2p` over loopback TCP.
@@ -552,6 +577,11 @@ pub enum BridgeCommand {
     PublishBigWorldChat {
         level_id: i32,
         msg: ChatPayload,
+    },
+    #[serde(rename = "publish_bigworld_behavior", alias = "publish_big_world_behavior")]
+    PublishBigWorldBehavior {
+        level_id: i32,
+        behavior: BigWorldBehaviorPayload,
     },
     PublishGuildAnnounce {
         summary: GuildSummary,
@@ -762,6 +792,13 @@ pub enum BridgeEvent {
         from_uid: u32,
         msg: ChatPayload,
     },
+    #[serde(rename = "bigworld_behavior")]
+    BigWorldBehavior {
+        level_id: i32,
+        from_peer: String,
+        from_uid: u32,
+        behavior: BigWorldBehaviorPayload,
+    },
     GuildAnnounce {
         from_peer: String,
         summary: GuildSummary,
@@ -926,6 +963,11 @@ mod tests {
         });
         let chat: BridgeCommand = serde_json::from_value(chat_json).unwrap();
         assert!(matches!(chat, BridgeCommand::PublishBigWorldChat { level_id: 4001, .. }));
+        let beh: BridgeCommand = serde_json::from_str(
+            r#"{"op":"publish_bigworld_behavior","level_id":4001,"behavior":{"behavior_type":36,"float3":[[1.0,2.0,3.0],[0.0,90.0,0.0]]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(beh, BridgeCommand::PublishBigWorldBehavior { level_id: 4001, .. }));
 
         let ev_sync = serde_json::to_string(&BridgeEvent::BigWorldSync {
             from_peer: "p".into(),
@@ -946,5 +988,15 @@ mod tests {
             msg: ChatPayload::default(),
         }).unwrap();
         assert!(ev_chat.contains(r#""event":"bigworld_chat""#));
+        let ev_beh = serde_json::to_string(&BridgeEvent::BigWorldBehavior {
+            level_id: 4001,
+            from_peer: "p".into(),
+            from_uid: 1300000001,
+            behavior: BigWorldBehaviorPayload {
+                behavior_type: 37,
+                ..Default::default()
+            },
+        }).unwrap();
+        assert!(ev_beh.contains(r#""event":"bigworld_behavior""#));
     }
 }

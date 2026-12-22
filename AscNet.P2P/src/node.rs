@@ -23,7 +23,7 @@ use crate::identity;
 use crate::protocol::{
     bigworld_hub_topic, channel_topic, gossip_msg_id, guild_directory_topic, guild_dorm_topic,
     guild_topic, is_public_bigworld_hub, leaderboard_topic, synthetic_guild_id, synthetic_uid,
-    BigWorldPeerState, BridgeEvent, ChatPayload, DirectWireMessage, DormPeerState,
+    BigWorldBehaviorPayload, BigWorldPeerState, BridgeEvent, ChatPayload, DirectWireMessage, DormPeerState,
     GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile, PeerSummary, ScoreEntry,
     WorldChatHistoryItem, DIRECT_ALPN, MAX_WIRE_BYTES,
 };
@@ -82,6 +82,15 @@ const SHOWCASE_LOCAL_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_SHOWCASE_PAYLOAD_BYTES: usize = 60_000;
 const SHOWCASE_ERROR_TRANSIENT: i32 = -1;
 const MAX_BIGWORLD_PARTS: usize = 32;
+const MAX_BIGWORLD_BEHAVIOR_FLOAT3: usize = 4;
+const MAX_BIGWORLD_BEHAVIOR_INTS: usize = 8;
+const MAX_BIGWORLD_BEHAVIOR_FLOATS: usize = 8;
+const MAX_BIGWORLD_BEHAVIOR_STRINGS: usize = 4;
+const MAX_BIGWORLD_BEHAVIOR_STRING_LEN: usize = 64;
+
+fn is_finite_vec3(v: &[f32; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
 
 fn is_valid_bigworld_pose(state: &BigWorldPeerState) -> bool {
     state.x.is_finite()
@@ -91,6 +100,45 @@ fn is_valid_bigworld_pose(state: &BigWorldPeerState) -> bool {
         && state.qy.is_finite()
         && state.qz.is_finite()
         && state.qw.is_finite()
+        && state.pose_action_id >= 0
+        && state.sit_pos.as_ref().is_none_or(is_finite_vec3)
+        && state.sit_rot.as_ref().is_none_or(is_finite_vec3)
+}
+
+fn is_allowed_bigworld_behavior_type(behavior_type: i32) -> bool {
+    // Allowlisted crash-safe visual ENpcBehaviorType values only: DoRideEnd(10), DoJump(11),
+    // DoBehavior2ScriptEvent(33), DoSitDown(36), DoSitUp(37).
+    // Excludes SetAnimatorLayer(13)/SetEquipAnimatorLayer(14) (unbounded client indexing),
+    // SetDamageAttribSource(41), and all combat/camera/material/link behaviors.
+    matches!(behavior_type, 10 | 11 | 33 | 36 | 37)
+}
+
+const BIGWORLD_PHOTO_POSE_MSG_TYPE: i32 = 9001;
+
+fn is_valid_bigworld_behavior(b: &BigWorldBehaviorPayload) -> bool {
+    if !is_allowed_bigworld_behavior_type(b.behavior_type) {
+        return false;
+    }
+    if b.float3.len() > MAX_BIGWORLD_BEHAVIOR_FLOAT3
+        || b.ints.len() > MAX_BIGWORLD_BEHAVIOR_INTS
+        || b.floats.len() > MAX_BIGWORLD_BEHAVIOR_FLOATS
+        || b.strings.len() > MAX_BIGWORLD_BEHAVIOR_STRINGS
+    {
+        return false;
+    }
+    let shape_ok = match b.behavior_type {
+        10 | 37 => true,
+        11 => !b.ints.is_empty(),
+        33 => b.ints.len() == 3 && b.ints[0] > 0 && b.ints[1] == BIGWORLD_PHOTO_POSE_MSG_TYPE,
+        36 => b.float3.len() >= 2,
+        _ => false,
+    };
+    if !shape_ok {
+        return false;
+    }
+    b.float3.iter().all(is_finite_vec3)
+        && b.floats.iter().all(|f| f.is_finite())
+        && b.strings.iter().all(|s| s.len() <= MAX_BIGWORLD_BEHAVIOR_STRING_LEN)
 }
 
 fn is_valid_showcase_section(section: &str) -> bool {
@@ -2966,6 +3014,18 @@ impl P2PNode {
                                     msg,
                                 });
                             }
+                            Ok(GossipWireMessage::BigWorldBehavior {
+                                level_id: msg_level,
+                                behavior,
+                            }) if msg_level == level_id && is_valid_bigworld_behavior(&behavior) => {
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::BigWorldBehavior {
+                                    level_id,
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    behavior,
+                                });
+                            }
                             _ => {}
                         }
                     }
@@ -3072,6 +3132,24 @@ impl P2PNode {
         }
         self.publish_bigworld_wire(level_id, GossipWireMessage::BigWorldChat { level_id, msg })
             .await
+    }
+
+    pub async fn publish_bigworld_behavior(
+        &self,
+        level_id: i32,
+        behavior: BigWorldBehaviorPayload,
+    ) -> Result<()> {
+        if !is_public_bigworld_hub(level_id) {
+            bail!("level {level_id} is not a public Babylonia hub");
+        }
+        if !is_valid_bigworld_behavior(&behavior) {
+            bail!("invalid bigworld behavior payload");
+        }
+        self.publish_bigworld_wire(
+            level_id,
+            GossipWireMessage::BigWorldBehavior { level_id, behavior },
+        )
+        .await
     }
 
     pub async fn shutdown(self) -> Result<()> {

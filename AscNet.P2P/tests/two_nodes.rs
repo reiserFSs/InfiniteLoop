@@ -1536,6 +1536,69 @@ async fn bigworld_hub_sync_chat_and_exit_isolation() {
     assert_eq!(got_chat.1, node_a.id().to_string());
     assert_eq!(got_chat.2.content, "Meet at Commercial District A!");
 
+    // Forbidden behaviors (SetAnimatorLayer=13, SetEquipAnimatorLayer=14, SetDamageAttribSource=41),
+    // malformed shapes (DoJump=11 empty ints, DoBehavior2ScriptEvent=33 wrong msgType), and NaN float3 must be rejected.
+    for bad in [
+        ascnet_p2p::protocol::BigWorldBehaviorPayload {
+            behavior_type: 41,
+            ints: vec![123],
+            ..Default::default()
+        },
+        ascnet_p2p::protocol::BigWorldBehaviorPayload {
+            behavior_type: 13,
+            ints: vec![-1],
+            ..Default::default()
+        },
+        ascnet_p2p::protocol::BigWorldBehaviorPayload {
+            behavior_type: 14,
+            ints: vec![999, 0, -1],
+            ..Default::default()
+        },
+        ascnet_p2p::protocol::BigWorldBehaviorPayload {
+            behavior_type: 11,
+            ..Default::default()
+        },
+        ascnet_p2p::protocol::BigWorldBehaviorPayload {
+            behavior_type: 33,
+            ints: vec![31000101, 1234, 0],
+            ..Default::default()
+        },
+        ascnet_p2p::protocol::BigWorldBehaviorPayload {
+            behavior_type: 36,
+            float3: vec![[f32::NAN, 0.0, 0.0], [0.0, 90.0, 0.0]],
+            ..Default::default()
+        },
+    ] {
+        assert!(node_a.publish_bigworld_behavior(4001, bad).await.is_err());
+    }
+    let sit_behavior = ascnet_p2p::protocol::BigWorldBehaviorPayload {
+        behavior_type: 36,
+        float3: vec![[573.1, 144.6, 1340.2], [0.0, 180.0, 0.0]],
+        ..Default::default()
+    };
+    node_a
+        .publish_bigworld_behavior(4001, sit_behavior.clone())
+        .await
+        .expect("publish sit behavior");
+    let got_behavior = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::BigWorldBehavior {
+                level_id,
+                from_peer,
+                behavior,
+                ..
+            } = events_b.recv().await.expect("b recv behavior")
+            {
+                return (level_id, from_peer, behavior);
+            }
+        }
+    })
+    .await
+    .expect("bigworld behavior timeout");
+    assert_eq!(got_behavior.0, 4001);
+    assert_eq!(got_behavior.1, node_a.id().to_string());
+    assert_eq!(got_behavior.2, sit_behavior);
+
     node_a
         .publish_bigworld_exit(4001)
         .await
@@ -1564,6 +1627,7 @@ async fn bigworld_hub_sync_chat_and_exit_isolation() {
                 Ok(
                     BridgeEvent::BigWorldSync { .. }
                     | BridgeEvent::BigWorldChat { .. }
+                    | BridgeEvent::BigWorldBehavior { .. }
                     | BridgeEvent::BigWorldExit { .. },
                 ) => return true,
                 Ok(_) => continue,

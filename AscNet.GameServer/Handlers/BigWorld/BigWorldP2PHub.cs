@@ -25,11 +25,21 @@ internal readonly record struct BigWorldNpcPoseUpdate(
 internal static class BigWorldP2PHub
 {
     internal const int MaxVisibleRemotePeers = 24;
+    // AscNet P2P policy: reserved Behavior2ScriptEvent msgType for Babylonia photo pose sync.
+    internal const int PhotoPoseBehaviorMsgType = 9001;
+    internal const int BehaviorDoRideEnd = 10;
+    internal const int BehaviorDoJump = 11;
+    internal const int BehaviorDoBehavior2ScriptEvent = 33;
+    internal const int BehaviorDoSitDown = 36;
+    internal const int BehaviorDoSitUp = 37;
     private const int MaxTrackedPeersPerLevel = 256;
     private const long PublishThrottleMs = 100;
     private const long ReconcileIntervalMs = 500;
     private const long HeartbeatIntervalMs = 5_000;
     private const long PeerTimeoutMs = 15_000;
+    private const long PoseLateJoinRefreshDelayMs = 1_000;
+    private const long BehaviorSyncGraceMs = 1_500;
+    private const float SitSnapIgnoreDistSq = 0.35f * 0.35f;
     private const int TickIntervalMs = 2_000;
     private const float DistanceSwapHysteresisMeters = 5f;
     private const int DefaultPosSyncType = 1; // EPosSyncType.Normal
@@ -41,6 +51,10 @@ internal static class BigWorldP2PHub
         public List<int> EquipUuids = [];
         public string AvatarSignature = string.Empty;
         public int MsgId;
+        public bool IsSitting;
+        public int AppliedPoseActionId;
+        public bool NeedsPoseLateJoinRefresh;
+        public long SpawnedAtMs;
     }
 
     private sealed class HubSessionState
@@ -56,6 +70,11 @@ internal static class BigWorldP2PHub
         public float LocalQw = 1f;
         public int LastMoveType;
         public int LastOnAirType;
+        public bool IsSitting;
+        public float[]? SitPos;
+        public float[]? SitRot;
+        public int PoseActionId;
+        public long LastSitDownMs;
         public long LastPublishMs;
         public long LastReconcileMs;
         public string LastAvatarSignature = string.Empty;
@@ -69,6 +88,7 @@ internal static class BigWorldP2PHub
         public required P2PBigWorldPeerState State;
         public required string AvatarSignature;
         public long LastSeenMs;
+        public long LastBehaviorActivityMs;
     }
 
     private static readonly Logger Log = new(typeof(BigWorldP2PHub), LogLevel.INFO, LogLevel.DEBUG);
@@ -112,7 +132,7 @@ internal static class BigWorldP2PHub
         if (!P2PBridge.IsEnabled)
             return;
 
-        List<(Session Session, int LevelId, BigWorldNpcPoseUpdate Pose)> active;
+        List<(Session Session, int LevelId, BigWorldNpcPoseUpdate Pose, bool IsSitting, float[]? SitPos, float[]? SitRot, int PoseActionId)> active;
         lock (HubLock)
         {
             if (Sessions.Count == 0)
@@ -122,14 +142,15 @@ internal static class BigWorldP2PHub
                 .Select(s => (s.Session, s.LevelId, new BigWorldNpcPoseUpdate(
                     s.LocalX, s.LocalY, s.LocalZ,
                     s.LocalQx, s.LocalQy, s.LocalQz, s.LocalQw,
-                    DefaultPosSyncType, DefaultRotSyncType, s.LastMoveType, s.LastOnAirType, false)))
+                    DefaultPosSyncType, DefaultRotSyncType, s.LastMoveType, s.LastOnAirType, false),
+                    s.IsSitting, CloneVec3(s.SitPos), CloneVec3(s.SitRot), s.PoseActionId))
                 .ToList();
         }
 
         long nowMs = Environment.TickCount64;
-        foreach (var (session, levelId, pose) in active)
+        foreach (var (session, levelId, pose, isSitting, sitPos, sitRot, poseActionId) in active)
         {
-            (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, pose);
+            (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, pose, isSitting, sitPos, sitRot, poseActionId);
             if (syncState is null)
                 continue;
             bool stillActive = false;
@@ -180,7 +201,7 @@ internal static class BigWorldP2PHub
         try
         {
             long nowMs = nowOverrideMs ?? Environment.TickCount64;
-            List<(Session Session, int LevelId, bool NeedHeartbeat, BigWorldNpcPoseUpdate Pose)> snapshot;
+            List<(Session Session, int LevelId, bool NeedHeartbeat, BigWorldNpcPoseUpdate Pose, bool IsSitting, float[]? SitPos, float[]? SitRot, int PoseActionId)> snapshot;
             lock (HubLock)
             {
                 if (Sessions.Count == 0)
@@ -194,18 +215,22 @@ internal static class BigWorldP2PHub
                         new BigWorldNpcPoseUpdate(
                             s.LocalX, s.LocalY, s.LocalZ,
                             s.LocalQx, s.LocalQy, s.LocalQz, s.LocalQw,
-                            DefaultPosSyncType, DefaultRotSyncType, s.LastMoveType, s.LastOnAirType, false)))
+                            DefaultPosSyncType, DefaultRotSyncType, s.LastMoveType, s.LastOnAirType, false),
+                        s.IsSitting,
+                        CloneVec3(s.SitPos),
+                        CloneVec3(s.SitRot),
+                        s.PoseActionId))
                     .ToList();
             }
 
             List<(Session Session, int LevelId, P2PBigWorldPeerState State, string Sig)> heartbeats = [];
             Dictionary<Session, HashSet<uint>> priorityBySession = new(snapshot.Count);
-            foreach (var (session, levelId, needHeartbeat, pose) in snapshot)
+            foreach (var (session, levelId, needHeartbeat, pose, isSitting, sitPos, sitRot, poseActionId) in snapshot)
             {
                 priorityBySession[session] = SnapshotPriorityUids(session);
                 if (needHeartbeat && P2PBridge.IsEnabled)
                 {
-                    (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, pose);
+                    (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, pose, isSitting, sitPos, sitRot, poseActionId);
                     if (syncState is not null)
                         heartbeats.Add((session, levelId, syncState, sig));
                 }
@@ -235,7 +260,7 @@ internal static class BigWorldP2PHub
                 {
                     hubSession.LastReconcileMs = nowMs;
                     HashSet<uint> priority = priorityBySession.TryGetValue(hubSession.Session, out var set) ? set : [];
-                    ReconcileSessionLocked(hubSession, priority, updatedPeerUid: null, actions);
+                    ReconcileSessionLocked(hubSession, priority, updatedPeerUid: null, nowMs, actions);
                 }
             }
 
@@ -298,7 +323,7 @@ internal static class BigWorldP2PHub
             Sessions[session] = hubSession;
             EnsureTimerLocked();
             SweepExpiredPeersLocked(levelId, nowMs, actions);
-            ReconcileSessionLocked(hubSession, priorityUids, updatedPeerUid: null, actions);
+            ReconcileSessionLocked(hubSession, priorityUids, updatedPeerUid: null, nowMs, actions);
         }
 
         if (shouldJoinTopic)
@@ -357,6 +382,10 @@ internal static class BigWorldP2PHub
         long nowMs = Environment.TickCount64;
         bool shouldPublish = false;
         bool shouldReconcile = false;
+        bool isSitting = false;
+        float[]? sitPos = null;
+        float[]? sitRot = null;
+        int poseActionId = 0;
 
         lock (HubLock)
         {
@@ -366,8 +395,25 @@ internal static class BigWorldP2PHub
             float dx = pose.X - hubSession.LocalX;
             float dy = pose.Y - hubSession.LocalY;
             float dz = pose.Z - hubSession.LocalZ;
-            bool moved = dx * dx + dy * dy + dz * dz >= 0.0001f;
-            bool stateChanged = pose.MoveType != hubSession.LastMoveType || pose.OnAirType != hubSession.LastOnAirType;
+            float distSq = dx * dx + dy * dy + dz * dz;
+            bool moved = distSq >= 0.0001f;
+            bool clearedActivity = false;
+            if (moved && pose.MoveType != 0)
+            {
+                // Ignore the brief seat-snap pose update right after DoSitDown so sitting isn't immediately cleared.
+                bool inSitSnapGrace = hubSession.IsSitting
+                    && (nowMs - hubSession.LastSitDownMs) < BehaviorSyncGraceMs
+                    && distSq < SitSnapIgnoreDistSq;
+                if (!inSitSnapGrace && (hubSession.IsSitting || hubSession.PoseActionId != 0))
+                {
+                    hubSession.IsSitting = false;
+                    hubSession.SitPos = null;
+                    hubSession.SitRot = null;
+                    hubSession.PoseActionId = 0;
+                    clearedActivity = true;
+                }
+            }
+            bool stateChanged = clearedActivity || pose.MoveType != hubSession.LastMoveType || pose.OnAirType != hubSession.LastOnAirType;
             long publishElapsed = nowMs - hubSession.LastPublishMs;
             long reconcileElapsed = nowMs - hubSession.LastReconcileMs;
 
@@ -386,6 +432,10 @@ internal static class BigWorldP2PHub
                 hubSession.LastOnAirType = pose.OnAirType;
                 hubSession.LastPublishMs = nowMs;
                 shouldPublish = true;
+                isSitting = hubSession.IsSitting;
+                sitPos = CloneVec3(hubSession.SitPos);
+                sitRot = CloneVec3(hubSession.SitRot);
+                poseActionId = hubSession.PoseActionId;
             }
 
             if (RemotePeersByLevel.TryGetValue(levelId, out var peers) && peers.Count > 0
@@ -398,7 +448,7 @@ internal static class BigWorldP2PHub
 
         if (shouldPublish)
         {
-            (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, pose);
+            (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, pose, isSitting, sitPos, sitRot, poseActionId);
             if (syncState is not null)
             {
                 lock (HubLock)
@@ -419,10 +469,99 @@ internal static class BigWorldP2PHub
                 if (Sessions.TryGetValue(session, out HubSessionState? hubSession) && hubSession.LevelId == levelId)
                 {
                     SweepExpiredPeersLocked(levelId, nowMs, actions);
-                    ReconcileSessionLocked(hubSession, priorityUids, updatedPeerUid: null, actions);
+                    ReconcileSessionLocked(hubSession, priorityUids, updatedPeerUid: null, nowMs, actions);
                 }
             }
             RunActions(actions);
+        }
+    }
+
+    internal static void OnLocalBehavior(Session session, int levelId, P2PBigWorldBehavior behavior)
+    {
+        if (!P2PBridge.IsEnabled || !IsPublicHubLevel(levelId))
+            return;
+        if (!TrySanitizeBehavior(behavior, out P2PBigWorldBehavior sanitized, out int? photoPoseActionId))
+            return;
+
+        long nowMs = Environment.TickCount64;
+        bool activityChanged = false;
+        BigWorldNpcPoseUpdate currentPose = default;
+        bool isSitting = false;
+        float[]? sitPos = null;
+        float[]? sitRot = null;
+        int poseActionId = 0;
+
+        lock (HubLock)
+        {
+            if (!Sessions.TryGetValue(session, out HubSessionState? hubSession) || hubSession.LevelId != levelId)
+                return;
+
+            switch (sanitized.BehaviorType)
+            {
+                case BehaviorDoSitDown:
+                    hubSession.IsSitting = true;
+                    hubSession.SitPos = CloneVec3(sanitized.Float3[0]);
+                    hubSession.SitRot = CloneVec3(sanitized.Float3[1]);
+                    hubSession.LocalX = sanitized.Float3[0][0];
+                    hubSession.LocalY = sanitized.Float3[0][1];
+                    hubSession.LocalZ = sanitized.Float3[0][2];
+                    hubSession.LastSitDownMs = nowMs;
+                    hubSession.PoseActionId = 0;
+                    activityChanged = true;
+                    break;
+                case BehaviorDoSitUp:
+                    hubSession.IsSitting = false;
+                    hubSession.SitPos = null;
+                    hubSession.SitRot = null;
+                    activityChanged = true;
+                    break;
+                case BehaviorDoJump:
+                    if (hubSession.IsSitting || hubSession.PoseActionId != 0)
+                        activityChanged = true;
+                    hubSession.IsSitting = false;
+                    hubSession.SitPos = null;
+                    hubSession.SitRot = null;
+                    hubSession.PoseActionId = 0;
+                    break;
+                case BehaviorDoBehavior2ScriptEvent:
+                    hubSession.PoseActionId = photoPoseActionId ?? 0;
+                    if (hubSession.PoseActionId > 0)
+                    {
+                        hubSession.IsSitting = false;
+                        hubSession.SitPos = null;
+                        hubSession.SitRot = null;
+                    }
+                    activityChanged = true;
+                    break;
+            }
+
+            if (activityChanged)
+            {
+                hubSession.LastPublishMs = nowMs;
+                currentPose = new BigWorldNpcPoseUpdate(
+                    hubSession.LocalX, hubSession.LocalY, hubSession.LocalZ,
+                    hubSession.LocalQx, hubSession.LocalQy, hubSession.LocalQz, hubSession.LocalQw,
+                    DefaultPosSyncType, DefaultRotSyncType, hubSession.LastMoveType, hubSession.LastOnAirType, false);
+                isSitting = hubSession.IsSitting;
+                sitPos = CloneVec3(hubSession.SitPos);
+                sitRot = CloneVec3(hubSession.SitRot);
+                poseActionId = hubSession.PoseActionId;
+            }
+        }
+
+        P2PBridge.PublishBigWorldBehavior(levelId, sanitized);
+        if (activityChanged)
+        {
+            (P2PBigWorldPeerState? syncState, string sig) = BuildLocalSyncState(session, levelId, currentPose, isSitting, sitPos, sitRot, poseActionId);
+            if (syncState is not null)
+            {
+                lock (HubLock)
+                {
+                    if (Sessions.TryGetValue(session, out HubSessionState? hubSession) && hubSession.LevelId == levelId)
+                        hubSession.LastAvatarSignature = sig;
+                }
+                P2PBridge.PublishBigWorldSync(syncState);
+            }
         }
     }
 
@@ -438,6 +577,10 @@ internal static class BigWorldP2PHub
             if (!Sessions.TryGetValue(session, out HubSessionState? hubSession))
                 return;
             levelId = hubSession.LevelId;
+            hubSession.IsSitting = false;
+            hubSession.SitPos = null;
+            hubSession.SitRot = null;
+            hubSession.PoseActionId = 0;
             currentPose = new BigWorldNpcPoseUpdate(
                 hubSession.LocalX, hubSession.LocalY, hubSession.LocalZ,
                 hubSession.LocalQx, hubSession.LocalQy, hubSession.LocalQz, hubSession.LocalQw,
@@ -467,6 +610,7 @@ internal static class BigWorldP2PHub
             return;
 
         (state.Qx, state.Qy, state.Qz, state.Qw) = SanitizeQuaternion(state.Qx, state.Qy, state.Qz, state.Qw);
+        SanitizePeerActivityState(state);
         long nowMs = Environment.TickCount64;
         string avatarSig = BuildAvatarSignature(state);
         List<Session> targetSessions;
@@ -514,6 +658,21 @@ internal static class BigWorldP2PHub
                 }
             }
 
+            long prevBehaviorActivityMs = 0;
+            if (peers.TryGetValue(peerUid, out RemotePeerEntry? prevEntry))
+            {
+                prevBehaviorActivityMs = prevEntry.LastBehaviorActivityMs;
+                // Guard against gossip reordering: do not let a slightly older in-flight BigWorldSync revert a fresh
+                // BigWorldBehavior (DoSitDown / DoSitUp / photo pose) within BehaviorSyncGraceMs.
+                if (prevBehaviorActivityMs > 0 && nowMs - prevBehaviorActivityMs < BehaviorSyncGraceMs)
+                {
+                    state.IsSitting = prevEntry.State.IsSitting;
+                    state.SitPos = CloneVec3(prevEntry.State.SitPos);
+                    state.SitRot = CloneVec3(prevEntry.State.SitRot);
+                    state.PoseActionId = prevEntry.State.PoseActionId;
+                }
+            }
+
             peers[peerUid] = new RemotePeerEntry
             {
                 PeerId = peerId,
@@ -521,6 +680,7 @@ internal static class BigWorldP2PHub
                 State = state,
                 AvatarSignature = avatarSig,
                 LastSeenMs = nowMs,
+                LastBehaviorActivityMs = prevBehaviorActivityMs,
             };
 
             foreach (HubSessionState hubSession in Sessions.Values)
@@ -528,7 +688,93 @@ internal static class BigWorldP2PHub
                 if (hubSession.LevelId != state.LevelId)
                     continue;
                 HashSet<uint> priority = priorityBySession.TryGetValue(hubSession.Session, out var set) ? set : [];
-                ReconcileSessionLocked(hubSession, priority, updatedPeerUid: peerUid, actions);
+                ReconcileSessionLocked(hubSession, priority, updatedPeerUid: peerUid, nowMs, actions);
+            }
+        }
+        RunActions(actions);
+    }
+
+    internal static void OnRemoteBehavior(string peerId, uint peerUid, int levelId, P2PBigWorldBehavior behavior)
+    {
+        if (!IsPublicHubLevel(levelId))
+            return;
+        if (!TrySanitizeBehavior(behavior, out P2PBigWorldBehavior sanitized, out int? photoPoseActionId))
+            return;
+
+        long nowMs = Environment.TickCount64;
+        List<Action> actions = [];
+        lock (HubLock)
+        {
+            if (RemotePeersByLevel.TryGetValue(levelId, out Dictionary<uint, RemotePeerEntry>? peers)
+                && peers.TryGetValue(peerUid, out RemotePeerEntry? entry))
+            {
+                entry.LastSeenMs = nowMs;
+                switch (sanitized.BehaviorType)
+                {
+                    case BehaviorDoSitDown:
+                        entry.State.IsSitting = true;
+                        entry.State.SitPos = CloneVec3(sanitized.Float3[0]);
+                        entry.State.SitRot = CloneVec3(sanitized.Float3[1]);
+                        entry.State.PoseActionId = 0;
+                        entry.LastBehaviorActivityMs = nowMs;
+                        break;
+                    case BehaviorDoSitUp:
+                        entry.State.IsSitting = false;
+                        entry.State.SitPos = null;
+                        entry.State.SitRot = null;
+                        entry.LastBehaviorActivityMs = nowMs;
+                        break;
+                    case BehaviorDoJump:
+                        entry.State.IsSitting = false;
+                        entry.State.SitPos = null;
+                        entry.State.SitRot = null;
+                        entry.State.PoseActionId = 0;
+                        entry.LastBehaviorActivityMs = nowMs;
+                        break;
+                    case BehaviorDoBehavior2ScriptEvent:
+                        entry.State.PoseActionId = photoPoseActionId ?? 0;
+                        if (entry.State.PoseActionId > 0)
+                        {
+                            entry.State.IsSitting = false;
+                            entry.State.SitPos = null;
+                            entry.State.SitRot = null;
+                        }
+                        entry.LastBehaviorActivityMs = nowMs;
+                        break;
+                }
+            }
+
+            foreach (HubSessionState hubSession in Sessions.Values)
+            {
+                if (hubSession.LevelId != levelId || hubSession.Session.State is SessionState.Disconnected)
+                    continue;
+                if (!hubSession.Spawned.TryGetValue(peerUid, out SpawnedRemotePeer? spawned))
+                    continue;
+
+                switch (sanitized.BehaviorType)
+                {
+                    case BehaviorDoSitDown:
+                        spawned.IsSitting = true;
+                        spawned.AppliedPoseActionId = 0;
+                        spawned.NeedsPoseLateJoinRefresh = false;
+                        break;
+                    case BehaviorDoSitUp:
+                        spawned.IsSitting = false;
+                        break;
+                    case BehaviorDoJump:
+                        spawned.IsSitting = false;
+                        spawned.AppliedPoseActionId = 0;
+                        spawned.NeedsPoseLateJoinRefresh = false;
+                        break;
+                    case BehaviorDoBehavior2ScriptEvent:
+                        spawned.AppliedPoseActionId = photoPoseActionId ?? 0;
+                        spawned.NeedsPoseLateJoinRefresh = false;
+                        if (spawned.AppliedPoseActionId > 0)
+                            spawned.IsSitting = false;
+                        break;
+                }
+
+                EnqueueBehaviorPush(hubSession.Session, levelId, spawned.NpcUuid, sanitized, actions);
             }
         }
         RunActions(actions);
@@ -565,7 +811,7 @@ internal static class BigWorldP2PHub
                 if (hubSession.Spawned.Remove(peerUid, out SpawnedRemotePeer? spawned))
                     EnqueueDespawn(hubSession.Session, levelId, spawned, actions);
                 HashSet<uint> priority = priorityBySession.TryGetValue(hubSession.Session, out var set) ? set : [];
-                ReconcileSessionLocked(hubSession, priority, updatedPeerUid: null, actions);
+                ReconcileSessionLocked(hubSession, priority, updatedPeerUid: null, Environment.TickCount64, actions);
             }
         }
         RunActions(actions);
@@ -628,6 +874,7 @@ internal static class BigWorldP2PHub
         HubSessionState hubSession,
         HashSet<uint> priorityUids,
         uint? updatedPeerUid,
+        long nowMs,
         List<Action> actions)
     {
         if (hubSession.Session.State is SessionState.Disconnected)
@@ -662,7 +909,7 @@ internal static class BigWorldP2PHub
             }
         }
 
-        // Spawn newly visible peers, re-spawn on avatar change, or push live pose update.
+        // Spawn newly visible peers, re-spawn on avatar change, or push live pose/state updates.
         foreach (uint uid in desired)
         {
             if (!peers.TryGetValue(uid, out RemotePeerEntry? entry))
@@ -676,13 +923,58 @@ internal static class BigWorldP2PHub
                     EnqueueDespawn(hubSession.Session, hubSession.LevelId, existing, actions);
                     hubSession.Spawned.Remove(uid);
                 }
-                if (TryEnqueueSpawn(hubSession.Session, hubSession.LevelId, entry, actions, out SpawnedRemotePeer spawned))
+                if (TryEnqueueSpawn(hubSession.Session, hubSession.LevelId, entry, nowMs, actions, out SpawnedRemotePeer spawned))
                     hubSession.Spawned[uid] = spawned;
+                continue;
             }
-            else if (updatedPeerUid == uid)
+
+            P2PBigWorldPeerState s = entry.State;
+            // Reconcile sit state transitions (recovers if a DoSitDown/DoSitUp gossip packet was missed).
+            if (!existing.IsSitting && s.IsSitting && IsValidVec3(s.SitPos) && IsValidVec3(s.SitRot))
+            {
+                existing.IsSitting = true;
+                existing.AppliedPoseActionId = 0;
+                existing.NeedsPoseLateJoinRefresh = false;
+                EnqueueBehaviorPush(hubSession.Session, hubSession.LevelId, existing.NpcUuid,
+                    BuildSitDownBehavior(s.SitPos!, s.SitRot!), actions);
+            }
+            else if (existing.IsSitting && !s.IsSitting)
+            {
+                existing.IsSitting = false;
+                EnqueueBehaviorPush(hubSession.Session, hubSession.LevelId, existing.NpcUuid,
+                    new P2PBigWorldBehavior { BehaviorType = BehaviorDoSitUp }, actions);
+            }
+
+            // Reconcile photo pose (including one delayed late-joiner refresh once client Lua hooks the new XNpc).
+            if (!s.IsSitting)
+            {
+                if (s.PoseActionId > 0 && IsActivePhotoPoseAction(s.PoseActionId))
+                {
+                    if (existing.AppliedPoseActionId != s.PoseActionId
+                        || (existing.NeedsPoseLateJoinRefresh && nowMs - existing.SpawnedAtMs >= PoseLateJoinRefreshDelayMs))
+                    {
+                        existing.AppliedPoseActionId = s.PoseActionId;
+                        existing.NeedsPoseLateJoinRefresh = false;
+                        EnqueueBehaviorPush(hubSession.Session, hubSession.LevelId, existing.NpcUuid,
+                            BuildPhotoPoseBehavior(s.PoseActionId), actions);
+                    }
+                }
+                else if (existing.AppliedPoseActionId != 0)
+                {
+                    existing.AppliedPoseActionId = 0;
+                    existing.NeedsPoseLateJoinRefresh = false;
+                    int idleActionId = BigWorldModule.DefaultPhotographIdleActionId.Value;
+                    if (idleActionId > 0)
+                    {
+                        EnqueueBehaviorPush(hubSession.Session, hubSession.LevelId, existing.NpcUuid,
+                            BuildPhotoPoseBehavior(idleActionId), actions);
+                    }
+                }
+            }
+
+            if (updatedPeerUid == uid && !(existing.IsSitting && s.IsSitting))
             {
                 int msgId = ++existing.MsgId;
-                P2PBigWorldPeerState s = entry.State;
                 byte[] args = BigWorldModule.BuildNpcPositionAndRotationArgs(
                     s.X, s.Y, s.Z, s.Qx, s.Qy, s.Qz, s.Qw,
                     s.PosSyncType, s.RotSyncType, s.MoveType, s.OnAirType, s.IsOnMovePlatform, msgId);
@@ -726,6 +1018,7 @@ internal static class BigWorldP2PHub
         Session session,
         int levelId,
         RemotePeerEntry entry,
+        long nowMs,
         List<Action> actions,
         out SpawnedRemotePeer spawned)
     {
@@ -750,12 +1043,18 @@ internal static class BigWorldP2PHub
                 levelId, equipId, npcUuid, eqUuid, BigWorldXRpc.ServerControllerId, eqSeq, playerId: 0));
         }
 
+        bool initialSitting = s.IsSitting && IsValidVec3(s.SitPos) && IsValidVec3(s.SitRot);
+        bool initialPose = !initialSitting && IsActivePhotoPoseAction(s.PoseActionId);
         spawned = new SpawnedRemotePeer
         {
             NpcUuid = npcUuid,
             EquipUuids = equipUuids,
             AvatarSignature = entry.AvatarSignature,
             MsgId = 0,
+            IsSitting = initialSitting,
+            AppliedPoseActionId = initialPose ? s.PoseActionId : 0,
+            NeedsPoseLateJoinRefresh = initialPose,
+            SpawnedAtMs = nowMs,
         };
 
         actions.Add(() =>
@@ -766,7 +1065,39 @@ internal static class BigWorldP2PHub
             foreach (byte[] eqRep in equipReps)
                 session.SendPush("XRpcActorReplicate", eqRep);
         });
+
+        if (initialSitting)
+            EnqueueBehaviorPush(session, levelId, npcUuid, BuildSitDownBehavior(s.SitPos!, s.SitRot!), actions);
+        else if (initialPose)
+            EnqueueBehaviorPush(session, levelId, npcUuid, BuildPhotoPoseBehavior(s.PoseActionId), actions);
+
         return true;
+    }
+
+    private static void EnqueueBehaviorPush(
+        Session session,
+        int levelId,
+        int npcUuid,
+        P2PBigWorldBehavior behavior,
+        List<Action> actions)
+    {
+        P2PBigWorldBehavior perSession = behavior;
+        if (behavior.BehaviorType == BehaviorDoBehavior2ScriptEvent && behavior.Ints.Count >= 3)
+        {
+            perSession = new P2PBigWorldBehavior
+            {
+                BehaviorType = behavior.BehaviorType,
+                Ints = [behavior.Ints[0], behavior.Ints[1], npcUuid],
+            };
+        }
+        byte[] args = BigWorldModule.BuildNpcSyncBehaviorArgs(perSession);
+        byte[] packet = BigWorldXRpc.ActorAction("XRpcNpcSyncBehavior", args, levelId, npcUuid, target: 0);
+        actions.Add(() =>
+        {
+            if (session.State is SessionState.Disconnected)
+                return;
+            session.SendPush("XRpcActorAction", packet);
+        });
     }
 
     private static void EnqueueDespawn(Session session, int levelId, SpawnedRemotePeer spawned, List<Action> actions)
@@ -793,7 +1124,11 @@ internal static class BigWorldP2PHub
     private static (P2PBigWorldPeerState? State, string Signature) BuildLocalSyncState(
         Session session,
         int levelId,
-        BigWorldNpcPoseUpdate? poseOverride)
+        BigWorldNpcPoseUpdate? poseOverride,
+        bool isSitting = false,
+        float[]? sitPos = null,
+        float[]? sitRot = null,
+        int poseActionId = 0)
     {
         Player player = session.player;
         lock (Session.GetPlayerOperationLock(player.PlayerData.Id))
@@ -876,6 +1211,10 @@ internal static class BigWorldP2PHub
                 MoveType = moveType,
                 OnAirType = onAirType,
                 IsOnMovePlatform = onPlatform,
+                IsSitting = isSitting && IsValidVec3(sitPos) && IsValidVec3(sitRot),
+                SitPos = isSitting && IsValidVec3(sitPos) ? CloneVec3(sitPos) : null,
+                SitRot = isSitting && IsValidVec3(sitRot) ? CloneVec3(sitRot) : null,
+                PoseActionId = !isSitting && IsActivePhotoPoseAction(poseActionId) ? poseActionId : 0,
             };
             return (state, BuildAvatarSignature(state));
         }
@@ -954,6 +1293,94 @@ internal static class BigWorldP2PHub
     private static bool IsFinitePose(P2PBigWorldPeerState s) =>
         float.IsFinite(s.X) && float.IsFinite(s.Y) && float.IsFinite(s.Z)
         && float.IsFinite(s.Qx) && float.IsFinite(s.Qy) && float.IsFinite(s.Qz) && float.IsFinite(s.Qw);
+
+    private static bool IsValidVec3(float[]? v) =>
+        v is { Length: 3 } && float.IsFinite(v[0]) && float.IsFinite(v[1]) && float.IsFinite(v[2]);
+
+    private static float[]? CloneVec3(float[]? v) =>
+        IsValidVec3(v) ? [v![0], v[1], v[2]] : null;
+
+    private static bool IsActivePhotoPoseAction(int actionId) =>
+        actionId > 0
+        && BigWorldModule.PhotographPoseActions.Value.TryGetValue(actionId, out string? anim)
+        && !string.Equals(anim, "Stand1", StringComparison.Ordinal);
+
+    private static P2PBigWorldBehavior BuildSitDownBehavior(float[] sitPos, float[] sitRot) => new()
+    {
+        BehaviorType = BehaviorDoSitDown,
+        Float3 = [[sitPos[0], sitPos[1], sitPos[2]], [sitRot[0], sitRot[1], sitRot[2]]],
+    };
+
+    private static P2PBigWorldBehavior BuildPhotoPoseBehavior(int actionId) => new()
+    {
+        BehaviorType = BehaviorDoBehavior2ScriptEvent,
+        Ints = [actionId, PhotoPoseBehaviorMsgType, 0],
+    };
+
+    private static void SanitizePeerActivityState(P2PBigWorldPeerState state)
+    {
+        if (state.IsSitting && IsValidVec3(state.SitPos) && IsValidVec3(state.SitRot))
+        {
+            state.SitPos = CloneVec3(state.SitPos);
+            state.SitRot = CloneVec3(state.SitRot);
+            state.PoseActionId = 0;
+        }
+        else
+        {
+            state.IsSitting = false;
+            state.SitPos = null;
+            state.SitRot = null;
+            if (!IsActivePhotoPoseAction(state.PoseActionId))
+                state.PoseActionId = 0;
+        }
+    }
+
+    internal static bool TrySanitizeBehavior(
+        P2PBigWorldBehavior raw,
+        out P2PBigWorldBehavior sanitized,
+        out int? photoPoseActionId)
+    {
+        sanitized = null!;
+        photoPoseActionId = null;
+
+        switch (raw.BehaviorType)
+        {
+            case BehaviorDoSitDown:
+                if (raw.Float3 is not { Count: >= 2 } || !IsValidVec3(raw.Float3[0]) || !IsValidVec3(raw.Float3[1]))
+                    return false;
+                sanitized = BuildSitDownBehavior(raw.Float3[0], raw.Float3[1]);
+                return true;
+
+            case BehaviorDoSitUp:
+            case BehaviorDoRideEnd:
+                sanitized = new P2PBigWorldBehavior { BehaviorType = raw.BehaviorType };
+                return true;
+
+            case BehaviorDoJump:
+                if (raw.Ints is not { Count: >= 1 })
+                    return false;
+                sanitized = new P2PBigWorldBehavior
+                {
+                    BehaviorType = BehaviorDoJump,
+                    Ints = [raw.Ints[0] != 0 ? 1 : 0],
+                };
+                return true;
+
+            case BehaviorDoBehavior2ScriptEvent:
+                // Only allow Babylonia photo poses validated against authoritative BigWorldPhotographActions.tsv.
+                if (raw.Ints is not { Count: 3 } || raw.Ints[1] != PhotoPoseBehaviorMsgType)
+                    return false;
+                int actionId = raw.Ints[0];
+                if (!BigWorldModule.PhotographPoseActions.Value.TryGetValue(actionId, out string? animName))
+                    return false;
+                photoPoseActionId = string.Equals(animName, "Stand1", StringComparison.Ordinal) ? 0 : actionId;
+                sanitized = BuildPhotoPoseBehavior(actionId);
+                return true;
+
+            default:
+                return false;
+        }
+    }
 
     private static (float Qx, float Qy, float Qz, float Qw) SanitizeQuaternion(float qx, float qy, float qz, float qw)
     {
