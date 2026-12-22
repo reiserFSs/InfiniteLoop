@@ -31,6 +31,10 @@ pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey> {
         // never start again.
         let aside = data_dir.join("node.key.invalid");
         warn!("{} is not a key: set aside, a new identity is made", path.display());
+        if aside.exists() {
+            fs::remove_file(&aside)
+                .with_context(|| format!("failed to remove stale {}", aside.display()))?;
+        }
         fs::rename(&path, &aside)
             .with_context(|| format!("failed to set aside {}", path.display()))?;
     }

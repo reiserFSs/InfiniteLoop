@@ -1434,12 +1434,9 @@ impl P2PNode {
     /// Looks again for saved friends whose profile has not come yet: they were offline when they were added or when this
     /// node started. Topics are joined with the friends known at that moment, so they are offered here again.
     pub async fn reach_saved_peers(&self) {
+        let saved = self.state.saved_peers.read().await.clone();
         let known = self.state.peer_profiles.read().await;
-        let missing: Vec<EndpointId> = self
-            .state
-            .saved_peers
-            .read()
-            .await
+        let missing: Vec<EndpointId> = saved
             .iter()
             .filter(|id| !known.contains_key(*id))
             .copied()
@@ -1448,14 +1445,14 @@ impl P2PNode {
         if missing.is_empty() || !self.network_ready() {
             return;
         }
-        for active in self.channels.read().await.values() {
-            let _ = active.sender.join_peers(missing.clone()).await;
-        }
+        let mut senders: Vec<GossipSender> = self.channels.read().await.values()
+            .map(|active| active.sender.clone()).collect();
         if let Some(active) = self.leaderboard.read().await.as_ref() {
-            let _ = active.sender.join_peers(missing.clone()).await;
+            senders.push(active.sender.clone());
         }
-        for active in self.dorm_rooms.read().await.values() {
-            let _ = active.sender.join_peers(missing.clone()).await;
+        senders.extend(self.dorm_rooms.read().await.values().map(|active| active.sender.clone()));
+        for sender in senders {
+            let _ = sender.join_peers(missing.clone()).await;
         }
         for peer in missing {
             spawn_profile_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await;

@@ -34,7 +34,7 @@ namespace AscNet.Common.Database.Transfer.P2P
         public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(60);
         /// <summary>How long the sender waits for the receiving user to agree.</summary>
         public static readonly TimeSpan DecisionTimeout = TimeSpan.FromMinutes(5);
-        private const int MaxHeaderBytes = 1024 * 1024;
+        private const int MaxHeaderBytes = SecureChannel.MaxPlaintext - 1;
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
@@ -106,6 +106,7 @@ namespace AscNet.Common.Database.Transfer.P2P
             TransferHeader? header = Deserialize<TransferHeader>(first.Payload);
             if (header is null || header.Bytes <= 0 || header.Sha256 is null || header.Sha256.Length != 64
                 || !header.Sha256.All(Uri.IsHexDigit) || header.Manifest?.Collections is null || header.Manifest.Collections.Any(c => c?.Name is null)
+                || header.Manifest.Collections.GroupBy(c => c.Name, StringComparer.Ordinal).Any(group => group.Count() != 1)
                 || !PairingCode.IsValidLabel(header.Sender, PairingCode.MaxNameBytes))
                 throw await Refuse(channel, "the description is malformed", ct);
             if (header.Bytes > maxBytes)
@@ -120,7 +121,7 @@ namespace AscNet.Common.Database.Transfer.P2P
             {
                 using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 long received = 0;
-                await using (FileStream output = new(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await using (FileStream output = DatabaseBackups.CreatePrivateFile(temp))
                 {
                     while (true)
                     {

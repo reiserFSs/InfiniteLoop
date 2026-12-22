@@ -106,7 +106,7 @@ namespace AscNet.Test
                     int ceiling = Character.SkillLevelCeiling((int)skill.Id);
                     if (ceiling <= 0)
                         continue;
-                    int cap = Character.EffectiveSkillCap(built.Equips, data, (int)skill.Id);
+                    int cap = Character.EditingSkillCap(built.Equips, data, (int)skill.Id);
                     AssertEqual(true, skill.Level <= Math.Max(cap, 1), $"character {data.Id} skill {skill.Id} level {skill.Level} within its cap {cap}");
                     if (skill.Level == Math.Max(cap, 1)) atCap++;
                 }

@@ -119,7 +119,7 @@ namespace AscNet.Test
                     int ceiling = Character.SkillLevelCeiling((int)skill.Id);
                     if (ceiling <= 0)
                         continue;
-                    int cap = Character.EffectiveSkillCap(now.Equips, data, (int)skill.Id);
+                    int cap = Character.EditingSkillCap(now.Equips, data, (int)skill.Id);
                     AssertEqual(true, skill.Level <= Math.Max(cap, 1), $"{who}: skill {skill.Id} level {skill.Level} within its cap {cap}");
                 }
             }
@@ -162,7 +162,7 @@ namespace AscNet.Test
                     int skillId = clamp["skillId"]!.GetValue<int>();
                     int level = data.SkillList.First(s => s.Id == (uint)skillId).Level;
                     AssertEqual(clamp["to"]!.GetValue<int>(), level, $"skill {skillId} is saved at the lowered level");
-                    AssertEqual(Character.EffectiveSkillCap(now.Equips, data, skillId), level, $"skill {skillId}: base + bonuses is exactly its limit, so battle level is unchanged");
+                    AssertEqual(Character.EditingSkillCap(now.Equips, data, skillId), level, $"skill {skillId}: base + bonuses is exactly its limit, so battle level is unchanged");
                 }
             }
             (HttpStatusCode badSkills, _) = await t.Send(HttpMethod.Get, $"/character/recommend?uid={uid}&id={b.Id}&skills=more");

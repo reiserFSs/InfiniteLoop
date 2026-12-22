@@ -490,8 +490,6 @@
     <string name="official_apk_package_changed">インストール済みのゲームが変わりました。公式APKを選び直してください。</string>
     <string name="local_apk_patch">ローカル接続用にパッチ</string>
     <string name="local_apk_preparing">パッチ・署名中…</string>
-    <string name="debug_mode_enabled">ローカルデバッグモードを有効にしました</string>
-    <string name="debug_mode_disabled">ローカルデバッグモードを無効にしました</string>
     <string name="client_manage_app">ゲームアプリ</string>
     <string name="client_manage_app_wait">今の処理が終わると使えるようになります。</string>
     <string name="client_manage_download_hint">ゲームの入手や更新ができる公式ページ</string>
@@ -532,8 +530,6 @@
     <string name="dbtool_busy">いまの処理が終わるまでお待ちください。</string>
     <string name="dbtool_retry">もう一度</string>
     <string name="dbtool_close">閉じる</string>
-    <string name="diagnostic_sign_saved">署名済み APK を保存しました</string>
-    <string name="diagnostic_sign_failed">APK の署名または保存に失敗しました</string>
     <string name="set_online">オンラインプレイ</string>
     <string name="online_setting_on">オン</string>
     <string name="online_setting_off">オフ</string>

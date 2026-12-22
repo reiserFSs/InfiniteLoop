@@ -106,20 +106,25 @@ namespace AscNet.Common.Database
             BuildCharacterSkillIdsByGroupId(TableReaderV2.Parse<AscNet.Table.V2.share.character.skill.CharacterSkillGroupTable>()));
 
         /// <summary>
-        /// Highest base level for the skill such that base + resonance + overrun + Border Pact never exceeds
-        /// <see cref="SkillLevelCeiling"/> (35, or the end of the skill's CharacterSkillLevelEffect rows). Normal play's
-        /// upgrade table stops earlier (<see cref="SkillUpgradeTerminalLevel"/>, 18 for most skills); editing may go past
-        /// it up to what the client's effect table holds. Skills without effect rows keep the upgrade terminal.
-        /// May be below 1 when bonuses alone already reach the ceiling: callers adding a bonus must reject when the
-        /// skill's current base level exceeds the result.
+        /// Highest base level allowed by the normal character and account commands. The upgrade table is the authority
+        /// for those commands; effect rows may contain higher client data for tools and battle reconstruction.
         /// </summary>
         public static int EffectiveSkillCap(IEnumerable<EquipData> equips, CharacterData character, int skillId,
             IReadOnlyDictionary<int, int>? skillPlus = null)
         {
+            int terminal = SkillUpgradeTerminalLevel(skillId);
             int ceiling = SkillLevelCeiling(skillId);
-            if (ceiling <= 0)
-                return SkillUpgradeTerminalLevel(skillId);
-            return ceiling - SkillBonusLevels(equips, character, skillId, skillPlus);
+            return ceiling <= 0 ? terminal : Math.Min(terminal, ceiling - SkillBonusLevels(equips, character, skillId, skillPlus));
+        }
+
+        /// Highest base level accepted by DbTool editing, bounded by the client's effect table rather than the normal
+        /// upgrade terminal. Normal gameplay and GM commands must use <see cref="EffectiveSkillCap"/>.
+        public static int EditingSkillCap(IEnumerable<EquipData> equips, CharacterData character, int skillId,
+            IReadOnlyDictionary<int, int>? skillPlus = null)
+        {
+            int ceiling = SkillLevelCeiling(skillId);
+            return (ceiling <= 0 ? SkillUpgradeTerminalLevel(skillId) : ceiling)
+                - SkillBonusLevels(equips, character, skillId, skillPlus);
         }
 
         /// <summary>

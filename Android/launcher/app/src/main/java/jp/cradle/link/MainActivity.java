@@ -2066,28 +2066,12 @@ public final class MainActivity extends Activity {
         if (name == null || name.toString().trim().isEmpty()) name = getString(R.string.client_manage_region_game, region.name);
         texts.addView(w.cardTitle(name));
         TextView line = w.caption(gameLine(region, game));
-        line.setOnClickListener(v -> onVersionLineTapped());
         texts.addView(line, w.params(Widgets.MATCH, Widgets.WRAP, 4, 0));
         LinearLayout.LayoutParams textParams = w.params(0, Widgets.WRAP);
         textParams.weight = 1;
         textParams.leftMargin = w.dp(14);
         head.addView(texts, textParams);
         return head;
-    }
-
-    private int debugTapCount;
-    private long debugTapWindowStart;
-
-    private void onVersionLineTapped() {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - debugTapWindowStart > 3000) {
-            debugTapCount = 0;
-            debugTapWindowStart = now;
-        }
-        if (++debugTapCount < 7) return;
-        debugTapCount = 0;
-        boolean enabled = LocalSdkApk.toggleDebugMode(this);
-        Toast.makeText(this, enabled ? R.string.debug_mode_enabled : R.string.debug_mode_disabled, Toast.LENGTH_LONG).show();
     }
 
     /**
@@ -2322,16 +2306,6 @@ public final class MainActivity extends Activity {
         // or when this phone already prepared that game with a certificate the user gave once.
         if (signer.isEmpty()) signer = OfficialApkInstaller.storeSigner(this, packageName);
         if (signer.isEmpty()) signer = officialSigners().getString(packageName, "");
-        if (localPatch) {
-            String installedSigner = OfficialApkInstaller.installedSigner(this, packageName);
-            if (OfficialApkInstaller.matchesLocalSigner(installedSigner)) {
-                List<Uri> own = installedOfficialApks(packageName, installedSigner);
-                if (!own.isEmpty()) {
-                    stageGameApks(packageName, installedSigner, true, own, false);
-                    return;
-                }
-            }
-        }
         if (!signer.isEmpty()) {
             // The official game is already on the phone: patch its own APK files, nothing to find or pick.
             List<Uri> own = localPatch ? installedOfficialApks(packageName, signer) : List.of();
@@ -2342,18 +2316,6 @@ public final class MainActivity extends Activity {
             }
             openOfficialApkPicker(packageName, signer, localPatch);
             return;
-        }
-        if (localPatch) {
-            // A game installed from outside Google Play (an APK site, another store) has no certificate the launcher
-            // knows, and nobody can be expected to type one. Patching it in place adds nothing the phone does not
-            // already run, so its own certificate is the reference; it is not remembered for official APKs.
-            String own = OfficialApkInstaller.installedSigner(this, packageName);
-            List<Uri> files = own.isEmpty() ? List.of() : installedOfficialApks(packageName, own);
-            if (!files.isEmpty()) {
-                record("Local APK from the installed game (not from Google Play): " + files.size() + " file(s)");
-                stageGameApks(packageName, own, true, files, false);
-                return;
-            }
         }
         LogFlow.step(apkFlow, "no known certificate: asking for its fingerprint");
         EditText fingerprint = accountField(getString(R.string.official_apk_fingerprint));

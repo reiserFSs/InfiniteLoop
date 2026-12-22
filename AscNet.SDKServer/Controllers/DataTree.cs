@@ -149,7 +149,8 @@ namespace AscNet.SDKServer.Controllers
         }
 
         /// <summary>True for an account's password and sign-in token, which this tool never shows or changes.</summary>
-        public static bool IsSecretField(string collection, string field) => collection == "accounts" && SecretAccountFields.Contains(field);
+        public static bool IsSecretField(string collection, string field) =>
+            (collection == "accounts" && SecretAccountFields.Contains(field)) || (collection == "players" && field == "token");
 
         // ---- reading ----
 
@@ -196,10 +197,11 @@ namespace AscNet.SDKServer.Controllers
         public static (BsonDocument Shown, List<string> Hidden) Redact(string collection, BsonDocument doc)
         {
             List<string> hidden = new();
-            if (collection != "accounts")
+            if (collection != "accounts" && collection != "players")
                 return (doc, hidden);
             BsonDocument shown = doc.DeepClone().AsBsonDocument;
-            foreach (string name in SecretAccountFields)
+            IEnumerable<string> secretFields = collection == "accounts" ? SecretAccountFields : ["token"];
+            foreach (string name in secretFields)
                 if (shown.Contains(name))
                 {
                     shown.Remove(name);
@@ -308,7 +310,7 @@ namespace AscNet.SDKServer.Controllers
                     node.Label ??= LabelFor(type, member.MemberName, node);
                     if (node.Kind == "array" && node.Item is { } item && IsNumber(item))
                         item.Label ??= LabelFromName(ListElementName(member.MemberName));
-                    bool secret = collection == "accounts" && SecretAccountFields.Contains(member.ElementName) && type == root;
+                    bool secret = IsSecretField(collection, member.ElementName) && type == root;
                     described.Fields.Add(new SchemaField
                     {
                         Name = member.ElementName,
@@ -602,7 +604,7 @@ namespace AscNet.SDKServer.Controllers
                 throw new EditRejected("bad-path", "A change needs a field.");
             if (op.Path[0] is string first && first == "_id")
                 throw new EditRejected("id-changed", "_id cannot be changed.");
-            if (collection == "accounts" && op.Path[0] is string field && SecretAccountFields.Contains(field))
+            if (op.Path[0] is string field && IsSecretField(collection, field))
                 throw new EditRejected("secret-field", "Passwords and sign-in tokens are not changed here.");
             BsonValue container = doc;
             SchemaNode? node = rootNode;

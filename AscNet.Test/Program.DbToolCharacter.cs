@@ -132,7 +132,7 @@ namespace AscNet.Test
                     int shortMax = Character.SkillEffectMaxLevel(shortSkill);
                     AssertEqual(shortMax, Character.SkillLevelCeiling(shortSkill), "a table ending below 35 is that skill's ceiling");
                     CharacterData bare = new() { Id = 1, SkillList = [new CharacterSkill { Id = (uint)shortSkill, Level = 1 }] };
-                    AssertEqual(shortMax, Character.EffectiveSkillCap([], bare, shortSkill), "with no bonus the cap is the table's end");
+                    AssertEqual(shortMax, Character.EditingSkillCap([], bare, shortSkill), "with no bonus the cap is the table's end");
 
                     AscNet.Table.V2.share.equip.WeaponOverrunTable lift = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.equip.WeaponOverrunTable>()
                         .First(r => r.UpSkillGroupId > 0 && r.UpSkillGroupLevel > 0 && Character.ResolveCharacterSkillIdsForGroupId(r.UpSkillGroupId).Count > 0
@@ -151,7 +151,7 @@ namespace AscNet.Test
                     AssertEqual(1, parts.Resonance, "a character-skill resonance adds 1");
                     AssertEqual(true, parts.Overrun >= lift.UpSkillGroupLevel, "the weapon overclock adds its UpSkillGroupLevel");
                     AssertEqual(2, parts.BorderPact, "Border Pact adds its CharacterSkillPlus");
-                    AssertEqual(35 - parts.Total, Character.EffectiveSkillCap(gear, probe, liftSkill, new Dictionary<int, int> { [liftSkill] = 2 }),
+                    AssertEqual(35 - parts.Total, Character.EditingSkillCap(gear, probe, liftSkill, new Dictionary<int, int> { [liftSkill] = 2 }),
                         "the cap is 35 minus every source");
 
                     // A Border Pact garrison made after the skill was raised: battle gets only what still fits under 35.

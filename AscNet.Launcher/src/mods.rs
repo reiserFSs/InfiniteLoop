@@ -135,7 +135,9 @@ fn scan(root: &Path) -> Result<Vec<ModInfo>> {
 }
 /// Mods the user can toggle; core mods are always installed and never offered.
 pub fn discover(root: &Path) -> Result<Vec<ModInfo>> {
-    Ok(scan(root)?.into_iter().filter(|m| !m.core).collect())
+    // classic-lobby is an Android JP-only compatibility mod. It is staged by the Android runtime and must not be
+    // offered by the desktop launcher, whose persistent-data layout does not provide its isolated lobby state.
+    Ok(scan(root)?.into_iter().filter(|m| !m.core && m.id != "classic-lobby").collect())
 }
 fn lua_string(value: &str) -> String {
     let mut out = String::from("\"");

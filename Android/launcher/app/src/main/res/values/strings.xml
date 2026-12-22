@@ -491,8 +491,6 @@
     <string name="official_apk_package_changed">The installed game changed. Select the official APKs again.</string>
     <string name="local_apk_patch">Patch for local play</string>
     <string name="local_apk_preparing">Patching and signing…</string>
-    <string name="debug_mode_enabled">Local debug mode enabled</string>
-    <string name="debug_mode_disabled">Local debug mode disabled</string>
     <string name="client_manage_app">Game app</string>
     <string name="client_manage_app_wait">Available again when the current task finishes.</string>
     <string name="client_manage_download_hint">Official page to download or update the game</string>
@@ -533,8 +531,6 @@
     <string name="dbtool_busy">Wait for the current step to finish.</string>
     <string name="dbtool_retry">Try again</string>
     <string name="dbtool_close">Close</string>
-    <string name="diagnostic_sign_saved">Signed APK saved</string>
-    <string name="diagnostic_sign_failed">Could not sign or save APK</string>
     <string name="set_online">Online play</string>
     <string name="online_setting_on">On</string>
     <string name="online_setting_off">Off</string>

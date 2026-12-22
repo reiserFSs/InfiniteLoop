@@ -154,7 +154,8 @@ public static class OfflineContent
     /// <summary>
     /// Runs a command step on the saved data. The commands report what they did by throwing a message; each input is
     /// checked here first against the same lists the command uses, so the message is the game's report, not a refusal.
-    /// <paramref name="stages"/> also journals the player's stage records, which Pain Cage steps can rewrite.
+    /// <paramref name="stages"/> is retained for command descriptions; the session runner journals the stage record
+    /// exactly once when it exists.
     /// </summary>
     private static Result Step(long uid, string note, bool stages, Action<Session> step)
     {
@@ -173,14 +174,8 @@ public static class OfflineContent
             return 1;
         });
 
-        int stageDocuments = 0;
-        Stage? stage = stages ? Stage.collection.Find(Builders<Stage>.Filter.Eq(x => x.Uid, uid)).FirstOrDefault() : null;
-        if (stage is not null)
-            stageDocuments = PlayerEditor.JournalDocuments(note, [("stages", stage.Id)], Run);
-        else
-            Run();
-
-        int documents = outcome!.Documents + stageDocuments;
+        Run();
+        int documents = outcome!.Documents;
         return new Result(documents > 0 ? 1 : 0, documents, message);
     }
 }

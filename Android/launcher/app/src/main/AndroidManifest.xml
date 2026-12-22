@@ -59,13 +59,6 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
-        <activity
-            android:name=".DiagnosticSignerActivity"
-            android:exported="true"
-            android:permission="android.permission.DUMP"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
         <!-- The database tool: the local server's own page, reachable only from the launcher's home screen. -->
         <activity
             android:name=".DbToolActivity"

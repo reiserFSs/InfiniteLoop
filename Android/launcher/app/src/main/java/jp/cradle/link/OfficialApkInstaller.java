@@ -51,15 +51,6 @@ final class OfficialApkInstaller {
 
     private OfficialApkInstaller() { }
 
-    static boolean matchesLocalSigner(String signer) {
-        if (signer == null || !signer.matches("[a-fA-F0-9]{64}")) return false;
-        try {
-            return signer.equalsIgnoreCase(hexDigest(LocalSdkApk.certificate(LocalSdkApk.key()).getEncoded()));
-        } catch (IOException | GeneralSecurityException error) {
-            return false;
-        }
-    }
-
     static String knownSigner(String packageName) {
         return "com.herogame.gplay.punishing.grayraven.jp".equals(packageName) ? JAPAN_PLAY_SIGNER : "";
     }
@@ -114,17 +105,8 @@ final class OfficialApkInstaller {
 
         int sessionId = -1;
         try {
-            var localKey = localPatch ? LocalSdkApk.key() : null;
-            byte[] router = localPatch ? LocalSdkApk.router(context) : null;
-            byte[] shield = localPatch ? LocalSdkApk.shield(context) : null;
-            byte[] gadget = localPatch && "JP".equals(ClientPackages.region(packageName))
-                ? LocalSdkApk.gadget(context) : null;
-            if (localPatch) LocalSdkApk.loadOptionalWrap(context);
-            boolean debugMode = localPatch && LocalSdkApk.debugModeEnabled(context);
-            boolean nativePatched = false;
-            String installSigner = localKey == null ? expectedSigner : hexDigest(LocalSdkApk.certificate(localKey).getEncoded());
-            boolean refresh = localKey != null && installSigner.equalsIgnoreCase(expectedSigner);
-            if (!trust.isEmpty() && !trust.equalsIgnoreCase(expectedSigner) && !refresh) {
+            String installSigner = expectedSigner;
+            if (!trust.isEmpty() && !trust.equalsIgnoreCase(expectedSigner)) {
                 throw new IOException("Certificate does not match the official package");
             }
             PackageInfo current = installed(context, packageName);
@@ -159,8 +141,6 @@ final class OfficialApkInstaller {
                                 source = File.createTempFile("official-part-", ".apk", context.getCacheDir());
                                 extractEntry(selected, bundled.get(index), source);
                             }
-                            File signed = null;
-                            File patchedBase = null;
                             try {
                                 Part part = inspect(source, expectedSigner, Build.VERSION.SDK_INT);
                                 // Any build of the same region is accepted (e.g. CN ships as both haru.kuro and
@@ -173,56 +153,9 @@ final class OfficialApkInstaller {
                                     throw new IOException("Package or split mismatch");
                                 }
                                 parts.add(part);
-                                if (localKey == null) {
-                                    writePart(session, part);
-                                    continue;
-                                }
-                                boolean nativeMain = LocalSdkApk.hasNativeMain(source);
-                                if (nativeMain && nativePatched) throw new IOException("Multiple ARM64 game loaders found");
-                                nativePatched |= nativeMain;
-                                if (nativeMain && gadget != null) {
-                                    FreeSpace.require(source.length() + 2L * gadget.length,
-                                        context.getCacheDir().getUsableSpace());
-                                }
-                                File input = source;
-                                if (part.split().isEmpty() || nativeMain) {
-                                    FreeSpace.require(source.length(), context.getCacheDir().getUsableSpace());
-                                    patchedBase = File.createTempFile("local-patched-", ".apk", context.getCacheDir());
-                                    if (nativeMain) {
-                                        if (refresh) {
-                                            LocalSdkApk.refresh(source, patchedBase, router, shield, gadget);
-                                        } else {
-                                            LocalSdkApk.patch(source, patchedBase, false, router, shield, gadget);
-                                        }
-                                    } else if (refresh) {
-                                        // refresh() only rewrites native-loader splits; sync the base split's debug flag here.
-                                        LocalSdkApk.setDebugMode(source, patchedBase, debugMode);
-                                    } else {
-                                        File prePatched = File.createTempFile("local-prepatch-", ".apk", context.getCacheDir());
-                                        try {
-                                            LocalSdkApk.patch(source, prePatched, true, null, null, null);
-                                            LocalSdkApk.setDebugMode(prePatched, patchedBase, debugMode);
-                                        } finally {
-                                            deleteWorkFile(prePatched);
-                                        }
-                                    }
-                                    if (!(borrowed && source == selected)) deleteWorkFile(source);
-                                    input = patchedBase;
-                                }
-                                FreeSpace.require(input.length(), context.getCacheDir().getUsableSpace());
-                                signed = File.createTempFile("local-signed-", ".apk", context.getCacheDir());
-                                LocalSdkApk.sign(input, signed, localKey);
-                                if (!(borrowed && input == selected)) deleteWorkFile(input);
-                                Part verified = inspect(signed, installSigner, Build.VERSION.SDK_INT);
-                                if (!part.packageName().equals(verified.packageName()) ||
-                                        !part.split().equals(verified.split()) || part.version() != verified.version()) {
-                                    throw new IOException("APK identity changed during local signing");
-                                }
-                                writePart(session, verified);
+                                writePart(session, part);
                             } finally {
                                 if (!(borrowed && source == selected)) source.delete();
-                                if (patchedBase != null) patchedBase.delete();
-                                if (signed != null) signed.delete();
                             }
                         }
                     } finally {
@@ -232,12 +165,6 @@ final class OfficialApkInstaller {
             }
 
             Part base = verifySet(parts, parts.isEmpty() ? packageName : parts.get(0).packageName());
-            if (localPatch && !nativePatched) {
-                String other = otherAbiSplit(seenSplits);
-                // APK sites sometimes hand out the 32-bit build even when arm64 was asked for: say so, not "missing".
-                if (other != null) throw new IOException("Not the ARM64 build: only " + other + " was selected");
-                throw new IOException("Include the APK containing the ARM64 game loader");
-            }
             if (current != null && base.version() == current.getLongVersionCode() && current.splitNames != null &&
                     !seenSplits.containsAll(java.util.Arrays.asList(current.splitNames))) {
                 throw new IOException("Some installed split APKs are missing");
@@ -247,10 +174,7 @@ final class OfficialApkInstaller {
                 throw new IOException("APK is older than the current installation");
             }
             return new Plan(sessionId, base.packageName(), current == null ? 0 : current.firstInstallTime,
-                current == null ? 0 : current.lastUpdateTime, uninstall, localPatch);
-        } catch (GeneralSecurityException error) {
-            abandon(context, sessionId);
-            throw new IOException("Local APK signing failed", error);
+                current == null ? 0 : current.lastUpdateTime, uninstall, false);
         } catch (IOException | RuntimeException error) {
             abandon(context, sessionId);
             throw error;
@@ -309,10 +233,6 @@ final class OfficialApkInstaller {
         } catch (IOException | RuntimeException unknown) {
             return 0;
         }
-    }
-
-    private static void deleteWorkFile(File file) throws IOException {
-        if (!file.delete()) throw new IOException("Could not remove APK work file");
     }
 
     private static void writePart(PackageInstaller.Session session, Part part) throws IOException {

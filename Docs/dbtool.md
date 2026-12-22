@@ -60,10 +60,8 @@ Served by the SDK server at `http://127.0.0.1:<http port>/dbtool/`. Off in publi
   `<tool dir>/dbtool-token` (line 1 token, line 2 HTTP port; mode 600) for the PC launcher and to the `dbtool_access`
   record for the Android launcher, which already signs in to MongoDB. The launcher opens `/dbtool/#t=<token>`.
 
-PC launcher: while the local server runs, Home shows **Data management** next to Game files. It reads the token file
-(only one written after it started that server, for that server's port; 64 lowercase hex characters), opens the
-address in the default browser and logs only the outcome, never the address. The server deletes the file when it
-stops cleanly. Code and tests: `AscNet.Launcher/src/dbtool.rs`.
+The launcher reads the token file only after the current server has written it for the current port, opens the address
+in the default browser and logs only the outcome, never the address. The server deletes the file when it stops cleanly.
 
 No CORS headers are sent, and the page has a strict Content-Security-Policy.
 

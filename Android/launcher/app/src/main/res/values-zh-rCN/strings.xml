@@ -490,8 +490,6 @@
     <string name="official_apk_package_changed">已安装的游戏发生变化。请重新选择官方 APK。</string>
     <string name="local_apk_patch">应用本地连接补丁</string>
     <string name="local_apk_preparing">正在修补和签名…</string>
-    <string name="debug_mode_enabled">已启用本地调试模式</string>
-    <string name="debug_mode_disabled">已关闭本地调试模式</string>
     <string name="client_manage_app">游戏应用</string>
     <string name="client_manage_app_wait">当前操作完成后即可使用。</string>
     <string name="client_manage_download_hint">下载或更新游戏的官方页面</string>
@@ -532,8 +530,6 @@
     <string name="dbtool_busy">请等待当前步骤完成。</string>
     <string name="dbtool_retry">重试</string>
     <string name="dbtool_close">关闭</string>
-    <string name="diagnostic_sign_saved">已保存签名后的 APK</string>
-    <string name="diagnostic_sign_failed">无法签名或保存 APK</string>
     <string name="set_online">联机</string>
     <string name="online_setting_on">已开启</string>
     <string name="online_setting_off">已关闭</string>

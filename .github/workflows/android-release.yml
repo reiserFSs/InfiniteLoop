@@ -329,7 +329,7 @@ jobs:
       - name: Set up Android native build tools
         uses: android-actions/setup-android@v4.0.4
         with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1"
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
       - name: Build, sign and package
         shell: pwsh

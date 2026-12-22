@@ -256,7 +256,8 @@ namespace AscNet.Common.Database.Transfer
             try
             {
                 using Stream stream = entry.Open();
-                manifest = JsonSerializer.Deserialize<ArchiveManifest>(stream, JsonOptions);
+                byte[] bytes = ReadBounded(stream, 4 * 1024 * 1024);
+                manifest = JsonSerializer.Deserialize<ArchiveManifest>(bytes, JsonOptions);
             }
             catch (JsonException ex)
             {
@@ -290,6 +291,21 @@ namespace AscNet.Common.Database.Transfer
                     throw new ArchiveException($"Collection '{collection.Name}' is missing or has the wrong size.");
             }
             return manifest;
+        }
+
+        private static byte[] ReadBounded(Stream stream, int maxBytes)
+        {
+            using MemoryStream buffer = new();
+            byte[] chunk = new byte[64 * 1024];
+            while (true)
+            {
+                int read = stream.Read(chunk, 0, chunk.Length);
+                if (read == 0)
+                    return buffer.ToArray();
+                if (buffer.Length + read > maxBytes)
+                    throw new ArchiveException("The archive manifest is too large.");
+                buffer.Write(chunk, 0, read);
+            }
         }
 
         /// <summary>Peeks at an archive's manifest only; use <see cref="Verify(string, CancellationToken)"/> before trusting its data.</summary>

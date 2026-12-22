@@ -490,8 +490,6 @@
     <string name="official_apk_package_changed">已安裝的遊戲發生變更。請重新選擇官方 APK。</string>
     <string name="local_apk_patch">套用本機連線修補</string>
     <string name="local_apk_preparing">正在修補及簽署…</string>
-    <string name="debug_mode_enabled">已啟用本機偵錯模式</string>
-    <string name="debug_mode_disabled">已關閉本機偵錯模式</string>
     <string name="client_manage_app">遊戲應用程式</string>
     <string name="client_manage_app_wait">目前的操作完成後即可使用。</string>
     <string name="client_manage_download_hint">下載或更新遊戲的官方頁面</string>
@@ -532,8 +530,6 @@
     <string name="dbtool_busy">請等待目前步驟完成。</string>
     <string name="dbtool_retry">再試一次</string>
     <string name="dbtool_close">關閉</string>
-    <string name="diagnostic_sign_saved">已儲存簽署後的 APK</string>
-    <string name="diagnostic_sign_failed">無法簽署或儲存 APK</string>
     <string name="set_online">連線遊玩</string>
     <string name="online_setting_on">已開啟</string>
     <string name="online_setting_off">已關閉</string>

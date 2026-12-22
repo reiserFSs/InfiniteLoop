@@ -65,6 +65,11 @@ namespace AscNet.SDKServer.Controllers
             // Routing treats /dbtool and /dbtool/ alike; the page's relative links need the slash.
             app.MapGet(Prefix + "/", (HttpContext ctx) =>
             {
+                if (!LocalOnly(ctx, out int status))
+                {
+                    ctx.Response.StatusCode = status;
+                    return Task.CompletedTask;
+                }
                 if (!ctx.Request.Path.Value!.EndsWith('/'))
                 {
                     ctx.Response.Redirect(Prefix + "/");
@@ -155,17 +160,9 @@ namespace AscNet.SDKServer.Controllers
 
         internal static bool Allowed(HttpContext ctx, out int status)
         {
-            status = 404;
-            if (PublicHostingPolicy.IsPublicMode || DbToolAccess.CurrentToken is null)
+            if (!LocalOnly(ctx, out status) || DbToolAccess.CurrentToken is null)
                 return false;
             status = 403;
-            IPAddress? remote = ctx.Connection.RemoteIpAddress;
-            if (remote is null || !IPAddress.IsLoopback(remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote))
-                return false;
-            // A page on another site cannot point its own name at 127.0.0.1 and talk to the tool.
-            string host = ctx.Request.Host.Host;
-            if (host is not ("127.0.0.1" or "localhost" or "[::1]" or "::1"))
-                return false;
             string? header = ctx.Request.Headers.Authorization;
             const string Bearer = "Bearer ";
             string? token = header is not null && header.StartsWith(Bearer, StringComparison.Ordinal) ? header[Bearer.Length..].Trim() : null;
@@ -174,6 +171,11 @@ namespace AscNet.SDKServer.Controllers
 
         private static async Task Asset(HttpContext ctx, string name, string contentType)
         {
+            if (!LocalOnly(ctx, out int status))
+            {
+                ctx.Response.StatusCode = status;
+                return;
+            }
             using Stream? stream = typeof(DbToolController).Assembly.GetManifestResourceStream("AscNet.SDKServer.DbTool." + name);
             if (stream is null || PublicHostingPolicy.IsPublicMode)
             {
@@ -187,6 +189,19 @@ namespace AscNet.SDKServer.Controllers
             ctx.Response.Headers["Content-Security-Policy"] =
                 "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
             await stream.CopyToAsync(ctx.Response.Body);
+        }
+
+        private static bool LocalOnly(HttpContext ctx, out int status)
+        {
+            status = 404;
+            if (PublicHostingPolicy.IsPublicMode)
+                return false;
+            status = 403;
+            IPAddress? remote = ctx.Connection.RemoteIpAddress;
+            if (remote is null || !IPAddress.IsLoopback(remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote))
+                return false;
+            string host = ctx.Request.Host.Host;
+            return host is "127.0.0.1" or "localhost" or "[::1]" or "::1";
         }
 
         private static int ActiveSessions() => Server.Instance.Sessions.Count;
