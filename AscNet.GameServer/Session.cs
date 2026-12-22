@@ -99,6 +99,7 @@ namespace AscNet.GameServer
 
         public readonly string id;
         public readonly TcpClient client;
+        internal readonly SemaphoreSlim StateGate = new(1, 1);
         // Peer address captured at accept time (the socket is unusable after disconnect); settable so tests can simulate a remote peer.
         internal System.Net.IPAddress? RemoteAddress { get; set; }
         // A non-loopback peer is on someone else's server (FreeNotice.IsHosted); an unknown address counts as hosted.
@@ -1025,6 +1026,14 @@ namespace AscNet.GameServer
             }
         }
 
+        private static bool IsRemoteCapableProfileQuery(string? name) => name is
+            "QueryPlayerDetailRequest"
+            or "QueryPlayerCharacterListRequest"
+            or "QueryPlayerFashionRequest"
+            or "QueryPlayerWeaponFashionRequest"
+            or "QueryPlayerTitleRequest"
+            or "QueryCharacterInfoRequest";
+
         private static bool IsReadOnlyRequest(string? requestName) =>
             requestName is "HeartbeatRequest"
                 or "Ping"
@@ -1186,7 +1195,14 @@ namespace AscNet.GameServer
                     }
                     long levelBeforeHandler = player.PlayerData.Level;
                     int passedStageCountBeforeHandler = CountPassedStages(stage);
-                    requestPacketHandler.Invoke(this, request);
+                    if (IsRemoteCapableProfileQuery(request.Name))
+                        requestPacketHandler.Invoke(this, request);
+                    else
+                    {
+                        StateGate.Wait();
+                        try { requestPacketHandler.Invoke(this, request); }
+                        finally { StateGate.Release(); }
+                    }
                     if (State is SessionState.Authenticated)
                     {
                         if (player.MaintainerAction.ConfigId == 0

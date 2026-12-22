@@ -124,6 +124,36 @@ namespace AscNet.Common.Database
     }
 
     [BsonIgnoreExtraElements]
+    public class ArenaAreaLineupRecord
+    {
+        [BsonElement("area_id")]
+        public int AreaId { get; set; }
+
+        [BsonElement("point")]
+        public int Point { get; set; }
+
+        [BsonElement("select_environment")]
+        public int SelectEnvironment { get; set; }
+
+        [BsonElement("character_list")]
+        public List<int> CharacterList { get; set; } = new();
+
+        [BsonElement("head_fashion_ids")]
+        public List<int> HeadFashionIds { get; set; } = new();
+
+        [BsonElement("head_fashion_types")]
+        public List<int> HeadFashionTypes { get; set; } = new();
+
+        [BsonElement("ability_list")]
+        public List<int> AbilityList { get; set; } = new();
+
+        [BsonElement("partner_list")]
+        public List<int> PartnerList { get; set; } = new();
+
+        [BsonElement("quality_list")]
+        public List<int> QualityList { get; set; } = new();
+    }
+
     public class SimulatedBattlefieldState
     {
         [BsonElement("arena_joined")]
@@ -171,6 +201,10 @@ namespace AscNet.Common.Database
         [BsonElement("arena_area_stage_best_records")]
         [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
         public Dictionary<string, Dictionary<string, List<int>>> ArenaAreaStageBestRecords { get; set; } = new();
+
+        [BsonElement("arena_area_lineups")]
+        [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]
+        public Dictionary<int, ArenaAreaLineupRecord> ArenaAreaLineups { get; set; } = new();
 
         [BsonElement("arena_distribute_max_points")]
         [BsonDictionaryOptions(DictionaryRepresentation.ArrayOfDocuments)]

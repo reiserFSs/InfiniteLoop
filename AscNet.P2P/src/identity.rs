@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -7,6 +7,7 @@ use iroh::{EndpointId, SecretKey};
 
 const KEY_FILE: &str = "node.key";
 const PEERS_FILE: &str = "peers.json";
+const CHAT_HISTORY_FILE: &str = "chat_history.json";
 
 /// Loads a persistent Ed25519 secret key from `<data_dir>/node.key`, generating one on first run.
 pub fn load_or_create_key(data_dir: &Path) -> Result<SecretKey> {
@@ -75,5 +76,26 @@ pub fn save_peers(data_dir: &Path, peers: &BTreeSet<EndpointId>) -> Result<()> {
     let tmp = data_dir.join("peers.json.tmp");
     fs::write(&tmp, json)?;
     fs::rename(&tmp, data_dir.join(PEERS_FILE))?;
+    Ok(())
+}
+
+pub fn load_chat_history(data_dir: &Path) -> Result<BTreeMap<i32, Vec<String>>> {
+    let path = data_dir.join(CHAT_HISTORY_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let raw: BTreeMap<i32, Vec<String>> = serde_json::from_str(&text)
+        .with_context(|| format!("invalid JSON in {}", path.display()))?;
+    Ok(raw)
+}
+
+pub fn save_chat_history(data_dir: &Path, history: &BTreeMap<i32, Vec<String>>) -> Result<()> {
+    fs::create_dir_all(data_dir)?;
+    let json = serde_json::to_string(history)?;
+    let tmp = data_dir.join("chat_history.json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, data_dir.join(CHAT_HISTORY_FILE))?;
     Ok(())
 }

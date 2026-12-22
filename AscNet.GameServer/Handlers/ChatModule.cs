@@ -106,6 +106,7 @@ namespace AscNet.GameServer.Handlers
         public ChatMsgType MsgType { get; set; }
         public long SenderId { get; set; }
         public int Icon { get; set; }
+        public int HeadFrameId { get; set; }
         public string NickName { get; set; }
         public long TargetId { get; set; }
         public long CreateTime { get; set; }
@@ -121,6 +122,7 @@ namespace AscNet.GameServer.Handlers
         public string? GuildName { get; set; }
         public int CollectWordId { get; set; }
         public int NameplateId { get; set; }
+        public int ChatBoardId { get; set; }
     }
 
     public enum ChatChannelType
@@ -160,10 +162,165 @@ namespace AscNet.GameServer.Handlers
         private const int DefaultWorldChannelId = 1;
         private const int MinWorldChannelId = 1;
         private const int MaxWorldChannelId = 7;
+        private const int MaxWorldHistoryPerChannel = 50;
         private const int ChatChannelNotExist = 20033013;
-        private static readonly ConcurrentDictionary<long, int> SelectedWorldChannels = new();
+        private sealed record WorldChatHistoryEntry(string Key, bool IsLocalSelf, long LocalSenderId, NotifyChatMessage Message);
 
-        internal static void ClearChannelSelection(long playerId) => SelectedWorldChannels.TryRemove(playerId, out _);
+        private static readonly ConcurrentDictionary<long, int> SelectedWorldChannels = new();
+        private static readonly object WorldHistoryLock = new();
+        private static readonly Dictionary<int, List<WorldChatHistoryEntry>> WorldChatHistory = new();
+        private static readonly Dictionary<long, HashSet<string>> DeliveredWorldHistoryKeys = new();
+
+        internal static void ClearChannelSelection(long playerId)
+        {
+            SelectedWorldChannels.TryRemove(playerId, out _);
+            lock (WorldHistoryLock)
+                DeliveredWorldHistoryKeys.Remove(playerId);
+        }
+
+        internal static void ClearWorldChatHistoryForTests()
+        {
+            lock (WorldHistoryLock)
+            {
+                WorldChatHistory.Clear();
+                DeliveredWorldHistoryKeys.Clear();
+            }
+        }
+
+        private static bool IsSlashCommandMessage(ChatMsgType msgType, string? content) =>
+            msgType == ChatMsgType.Normal && content?.TrimStart('\r', '\n').StartsWith('/') == true;
+
+        private static ChatData ToChatData(NotifyChatMessage msg, long senderId) => new()
+        {
+            MessageId = msg.MessageId,
+            ChannelType = ChatChannelType.World,
+            MsgType = msg.MsgType,
+            SenderId = senderId,
+            Icon = msg.Icon,
+            HeadFrameId = msg.HeadFrameId,
+            NickName = msg.NickName ?? string.Empty,
+            TargetId = msg.TargetId,
+            CreateTime = msg.CreateTime,
+            Content = msg.Content,
+            GiftId = msg.GiftId,
+            GiftCount = msg.GiftCount,
+            GiftStatus = msg.GiftStatus,
+            CurrMedalId = msg.CurrMedalId,
+            GuildRankLevel = msg.GuildRankLevel,
+            GuildName = msg.GuildName,
+            CollectWordId = msg.CollectWordId,
+            NameplateId = msg.NameplateId,
+            ChatBoardId = msg.ChatBoardId
+        };
+
+        private static bool UpsertWorldHistoryLocked(
+            int channelId,
+            string key,
+            bool isLocalSelf,
+            long localSenderId,
+            NotifyChatMessage message)
+        {
+            if (channelId < MinWorldChannelId || channelId > MaxWorldChannelId)
+                return false;
+            if (IsSlashCommandMessage(message.MsgType, message.Content))
+                return false;
+            if (!WorldChatHistory.TryGetValue(channelId, out List<WorldChatHistoryEntry>? list))
+            {
+                list = [];
+                WorldChatHistory[channelId] = list;
+            }
+            if (list.Any(e => e.Key == key))
+                return false;
+            if (isLocalSelf && key.StartsWith("p2p:", StringComparison.Ordinal))
+            {
+                int matchIdx = list.FindIndex(e =>
+                    e.Key.StartsWith("local:", StringComparison.Ordinal)
+                    && e.IsLocalSelf
+                    && e.Message.MsgType == message.MsgType
+                    && string.Equals(e.Message.Content, message.Content, StringComparison.Ordinal)
+                    && Math.Abs(e.Message.CreateTime - message.CreateTime) <= 5);
+                if (matchIdx >= 0)
+                    return false;
+            }
+            list.Add(new WorldChatHistoryEntry(key, isLocalSelf, localSenderId, message));
+            list.Sort((a, b) =>
+            {
+                int cmp = a.Message.CreateTime.CompareTo(b.Message.CreateTime);
+                return cmp != 0 ? cmp : string.CompareOrdinal(a.Key, b.Key);
+            });
+            if (list.Count > MaxWorldHistoryPerChannel)
+                list.RemoveRange(0, list.Count - MaxWorldHistoryPerChannel);
+            return list.Any(e => e.Key == key);
+        }
+
+        private static void PruneDeliveredKeysLocked(long playerId, HashSet<string> delivered)
+        {
+            if (delivered.Count <= MaxWorldHistoryPerChannel * 8)
+                return;
+            HashSet<string> active = new(StringComparer.Ordinal);
+            foreach (List<WorldChatHistoryEntry> list in WorldChatHistory.Values)
+            {
+                foreach (WorldChatHistoryEntry entry in list)
+                    active.Add(entry.Key);
+            }
+            delivered.IntersectWith(active);
+        }
+
+        private static List<ChatData> TakeUndeliveredHistoryLocked(long playerId, int channelId)
+        {
+            if (!WorldChatHistory.TryGetValue(channelId, out List<WorldChatHistoryEntry>? list) || list.Count == 0)
+                return [];
+            if (!DeliveredWorldHistoryKeys.TryGetValue(playerId, out HashSet<string>? delivered))
+            {
+                delivered = new HashSet<string>(StringComparer.Ordinal);
+                DeliveredWorldHistoryKeys[playerId] = delivered;
+            }
+            PruneDeliveredKeysLocked(playerId, delivered);
+            List<ChatData> results = [];
+            foreach (WorldChatHistoryEntry entry in list)
+            {
+                if (!delivered.Add(entry.Key))
+                    continue;
+                long senderId = entry.IsLocalSelf || entry.LocalSenderId == playerId
+                    ? playerId
+                    : entry.Message.SenderId;
+                results.Add(ToChatData(entry.Message, senderId));
+            }
+            return results;
+        }
+
+        internal static void RecordLocalWorldChat(Session session, int channelId, NotifyChatMessage message)
+        {
+            if (session.player is null || IsSlashCommandMessage(message.MsgType, message.Content))
+                return;
+            long playerId = session.player.PlayerData.Id;
+            string key = $"local:{playerId}:{message.CreateTime}:{Guid.NewGuid():N}";
+            lock (WorldHistoryLock)
+            {
+                if (UpsertWorldHistoryLocked(channelId, key, true, playerId, message))
+                {
+                    if (!DeliveredWorldHistoryKeys.TryGetValue(playerId, out HashSet<string>? delivered))
+                    {
+                        delivered = new HashSet<string>(StringComparer.Ordinal);
+                        DeliveredWorldHistoryKeys[playerId] = delivered;
+                    }
+                    delivered.Add(key);
+                }
+            }
+        }
+
+        internal static List<ChatData> BuildLoginWorldChatHistory(Session session)
+        {
+            if (session.player is null)
+                return [];
+            long playerId = session.player.PlayerData.Id;
+            int channelId = SelectedWorldChannels.GetValueOrDefault(playerId, DefaultWorldChannelId);
+            lock (WorldHistoryLock)
+            {
+                DeliveredWorldHistoryKeys.Remove(playerId);
+                return TakeUndeliveredHistoryLocked(playerId, channelId);
+            }
+        }
 
         [RequestPacketHandler("ReportBanChatRequest")]
         public static void ReportBanChatRequestHandler(Session session, Packet.Request packet)
@@ -356,7 +513,13 @@ namespace AscNet.GameServer.Handlers
                 }
             }
 
-            if (request.ChatData.ChannelType == ChatChannelType.Guild)
+            bool isCommand = content?.StartsWith('/') == true;
+            if (isCommand)
+            {
+                // Keep slash commands and their feedback local-only across every chat channel.
+                session.SendPush(notifyChatMessage);
+            }
+            else if (request.ChatData.ChannelType == ChatChannelType.Guild)
             {
                 try { GuildModule.SendGuildChat(session, notifyChatMessage); }
                 catch (ServerCodeException exception)
@@ -389,17 +552,15 @@ namespace AscNet.GameServer.Handlers
             else
             {
                 session.SendPush(notifyChatMessage);
-                if (content?.StartsWith('/') != true)
+                if (request.ChatData.ChannelType == ChatChannelType.World)
                 {
-                    if (request.ChatData.ChannelType == ChatChannelType.World)
-                    {
-                        int channelId = SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
-                        P2P.P2PBridge.PublishWorldChat(session, channelId, notifyChatMessage);
-                    }
-                    else if (request.ChatData.ChannelType == ChatChannelType.Private)
-                    {
-                        P2P.P2PBridge.TrySendDirectChat(session, request.ChatData.TargetId, notifyChatMessage);
-                    }
+                    int channelId = SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
+                    RecordLocalWorldChat(session, channelId, notifyChatMessage);
+                    P2P.P2PBridge.PublishWorldChat(session, channelId, notifyChatMessage);
+                }
+                else if (request.ChatData.ChannelType == ChatChannelType.Private)
+                {
+                    P2P.P2PBridge.TrySendDirectChat(session, request.ChatData.TargetId, notifyChatMessage);
                 }
             }
             session.SendResponse(new SendChatResponse { Code = 0, RefreshTime = 0 }, packet.Id);
@@ -481,17 +642,84 @@ namespace AscNet.GameServer.Handlers
             }
 
             session.SendResponse(new SelectChatChannelResponse { Code = 0 }, packet.Id);
+            if (session.player is not null)
+            {
+                List<ChatData> unseen;
+                lock (WorldHistoryLock)
+                    unseen = TakeUndeliveredHistoryLocked(session.player.PlayerData.Id, request.ChannelId);
+                if (unseen.Count > 0)
+                    session.SendPush(new NotifyWorldChat { ChatMessages = unseen });
+            }
         }
 
-        internal static void DeliverP2PWorldChat(int channelId, NotifyChatMessage message)
+        internal static void DeliverP2PWorldChat(int channelId, NotifyChatMessage message, string? msgId = null, bool isLocalSelf = false)
         {
+            if (IsSlashCommandMessage(message.MsgType, message.Content))
+                return;
+            string key = string.IsNullOrWhiteSpace(msgId)
+                ? $"p2p:{message.SenderId}:{message.CreateTime}:{message.Content}"
+                : $"p2p:{msgId}";
+            lock (WorldHistoryLock)
+                UpsertWorldHistoryLocked(channelId, key, isLocalSelf, 0, message);
+
             foreach (Session session in Server.Instance.Sessions.Values)
             {
                 if (session.player is null)
                     continue;
-                int selected = SelectedWorldChannels.GetValueOrDefault(session.player.PlayerData.Id, DefaultWorldChannelId);
-                if (selected == channelId)
+                long playerId = session.player.PlayerData.Id;
+                int selected = SelectedWorldChannels.GetValueOrDefault(playerId, DefaultWorldChannelId);
+                if (selected != channelId || isLocalSelf)
+                    continue;
+                bool shouldSend;
+                lock (WorldHistoryLock)
+                {
+                    if (!DeliveredWorldHistoryKeys.TryGetValue(playerId, out HashSet<string>? delivered))
+                    {
+                        delivered = new HashSet<string>(StringComparer.Ordinal);
+                        DeliveredWorldHistoryKeys[playerId] = delivered;
+                    }
+                    shouldSend = delivered.Add(key);
+                }
+                if (shouldSend)
                     session.SendPush(message);
+            }
+        }
+
+        internal static void IngestP2PWorldChatHistory(
+            int channelId,
+            IReadOnlyList<(string MsgId, bool IsLocalSelf, NotifyChatMessage Message)> items)
+        {
+            if (items.Count == 0)
+                return;
+            bool anyAdded = false;
+            lock (WorldHistoryLock)
+            {
+                foreach ((string msgId, bool isLocalSelf, NotifyChatMessage message) in items)
+                {
+                    if (IsSlashCommandMessage(message.MsgType, message.Content))
+                        continue;
+                    string key = string.IsNullOrWhiteSpace(msgId)
+                        ? $"p2p:{message.SenderId}:{message.CreateTime}:{message.Content}"
+                        : $"p2p:{msgId}";
+                    if (UpsertWorldHistoryLocked(channelId, key, isLocalSelf, 0, message))
+                        anyAdded = true;
+                }
+            }
+            if (!anyAdded)
+                return;
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                if (session.player is null)
+                    continue;
+                long playerId = session.player.PlayerData.Id;
+                int selected = SelectedWorldChannels.GetValueOrDefault(playerId, DefaultWorldChannelId);
+                if (selected != channelId)
+                    continue;
+                List<ChatData> unseen;
+                lock (WorldHistoryLock)
+                    unseen = TakeUndeliveredHistoryLocked(playerId, channelId);
+                if (unseen.Count > 0)
+                    session.SendPush(new NotifyWorldChat { ChatMessages = unseen });
             }
         }
 

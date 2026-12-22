@@ -32,6 +32,19 @@ public sealed class P2PPeerProfile
 
 public sealed record P2PPeerRecord(string PeerId, uint Uid, bool Online, P2PPeerProfile? Profile, long UpdatedAt);
 
+public sealed class P2PArenaAreaRecord
+{
+    [JsonProperty("area_id")] public int AreaId { get; set; }
+    [JsonProperty("point")] public int Point { get; set; }
+    [JsonProperty("select_environment")] public int SelectEnvironment { get; set; }
+    [JsonProperty("character_list")] public List<int> CharacterList { get; set; } = [];
+    [JsonProperty("head_fashion_ids")] public List<int> HeadFashionIds { get; set; } = [];
+    [JsonProperty("head_fashion_types")] public List<int> HeadFashionTypes { get; set; } = [];
+    [JsonProperty("ability_list")] public List<int> AbilityList { get; set; } = [];
+    [JsonProperty("partner_list")] public List<int> PartnerList { get; set; } = [];
+    [JsonProperty("quality_list")] public List<int> QualityList { get; set; } = [];
+}
+
 public sealed record P2PScoreRecord(
     string Board,
     int Bracket,
@@ -41,7 +54,8 @@ public sealed record P2PScoreRecord(
     long Score,
     IReadOnlyList<int> CharacterIds,
     long Timestamp,
-    P2PPeerProfile? Profile);
+    P2PPeerProfile? Profile,
+    IReadOnlyList<P2PArenaAreaRecord>? ArenaRecords = null);
 
 public sealed class P2PGuildMemberSummary
 {
@@ -89,6 +103,7 @@ internal static class P2PBridge
     private static readonly Logger Log = new(typeof(P2PBridge), LogLevel.INFO, LogLevel.DEBUG);
     private static readonly object StartGate = new();
     private static readonly SemaphoreSlim WriteLock = new(1, 1);
+    private static readonly SemaphoreSlim InboundShowcaseGate = new(4, 4);
 
     private const int MaxCachedPeers = 4096;
     private const int MaxCachedScores = 4096;
@@ -98,6 +113,14 @@ internal static class P2PBridge
     private const int MaxDisplayNameLength = 64;
     private const int MaxScoreCharIds = 16;
     private const long ProfileRefreshCooldownSeconds = 15;
+    private const int MaxArenaRecords = 8;
+    private const int MaxShowcaseCacheEntries = 512;
+    private const long ShowcaseCacheTtlSeconds = 60;
+    private const int MaxPendingShowcaseRequests = 64;
+    private static readonly HashSet<string> ValidShowcaseSections = new(StringComparer.Ordinal)
+    {
+        "detail", "characters", "fashions", "weapon_fashions", "titles", "character_info"
+    };
 
     // AscNet P2P policy (not retail protocol): Ed25519 NodeIds cryptographically verified as GM/maintainers.
     // Verified receiver-side against iroh-authenticated from_peer so no unverified peer can spoof the tag.
@@ -134,6 +157,9 @@ internal static class P2PBridge
     private static readonly ConcurrentDictionary<(long LocalPlayerId, uint RemoteUid), long> OutboundMentorApplies = new();
     private static readonly ConcurrentDictionary<(string HostPeerId, string GuildKey), (long LocalPlayerId, long CreatedAt)> OutboundGuildApplies = new();
     private static readonly ConcurrentDictionary<uint, long> LastProfileRefreshRequestedAt = new();
+    private static readonly ConcurrentDictionary<(uint Uid, string Section, long CharacterId), (int Code, string PayloadJson, long CachedAt)> ShowcaseCache = new();
+    private static readonly ConcurrentDictionary<string, TaskCompletionSource<(int Code, string PayloadJson)>> PendingShowcaseRequests = new(StringComparer.Ordinal);
+    private static long _showcaseReqSeq;
     private static readonly Channel<string> OutboundCommandQueue = Channel.CreateBounded<string>(
         new BoundedChannelOptions(1024) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
 
@@ -214,6 +240,12 @@ internal static class P2PBridge
         OutboundMentorApplies.Clear();
         OutboundGuildApplies.Clear();
         LastProfileRefreshRequestedAt.Clear();
+        ShowcaseCache.Clear();
+        foreach (var kvp in PendingShowcaseRequests)
+            kvp.Value.TrySetCanceled();
+        PendingShowcaseRequests.Clear();
+        while (OutboundCommandQueue.Reader.TryRead(out _)) { }
+        ChatModule.ClearWorldChatHistoryForTests();
         _verifiedGmNodeIds = new(DefaultVerifiedGmNodeIds, StringComparer.OrdinalIgnoreCase);
         _nodeId = null;
         _lastLocalProfile = null;
@@ -266,6 +298,11 @@ internal static class P2PBridge
 
     internal static void SetVerifiedGmNodeIdsForTests(IEnumerable<string> nodeIds) =>
         _verifiedGmNodeIds = new(nodeIds, StringComparer.OrdinalIgnoreCase);
+
+    internal static void SetConnectedForTests(bool connected) => _connected = connected;
+
+    internal static bool TryDequeueOutboundCommandForTests(out string line) =>
+        OutboundCommandQueue.Reader.TryRead(out line!);
 
     internal static bool IsVerifiedGmPeer(string? peerId) =>
         !string.IsNullOrWhiteSpace(peerId) && _verifiedGmNodeIds.Contains(peerId.Trim());
@@ -461,22 +498,33 @@ internal static class P2PBridge
         return true;
     }
 
+    internal static bool IsValidNodeId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+        string trimmed = value.Trim();
+        return trimmed.Length == 64 && trimmed.All(char.IsAsciiHexDigit);
+    }
+
     internal static bool AddPeer(string peerId)
     {
-        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(peerId))
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId))
             return false;
-        SendCommandFireAndForget(new { op = "add_peer", peer_id = peerId.Trim() });
+        string normalized = peerId.Trim().ToLowerInvariant();
+        if (string.Equals(normalized, _nodeId, StringComparison.OrdinalIgnoreCase))
+            return false;
+        SendCommandFireAndForget(new { op = "add_peer", peer_id = normalized });
         return true;
     }
 
     internal static bool RemovePeer(string peerId)
     {
-        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(peerId))
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId))
             return false;
-        string trimmed = peerId.Trim();
-        if (UidsByPeerId.TryRemove(trimmed, out uint uid))
+        string normalized = peerId.Trim().ToLowerInvariant();
+        if (UidsByPeerId.TryRemove(normalized, out uint uid))
             PeersByUid.TryRemove(uid, out _);
-        SendCommandFireAndForget(new { op = "remove_peer", peer_id = trimmed });
+        SendCommandFireAndForget(new { op = "remove_peer", peer_id = normalized });
         return true;
     }
 
@@ -507,7 +555,15 @@ internal static class P2PBridge
     internal static bool SendFriendRefuse(uint targetUid) => SendFriendOp("send_friend_refuse", targetUid);
     internal static bool SendFriendDelete(uint targetUid) => SendFriendOp("send_friend_delete", targetUid);
 
-    internal static void PublishScore(string board, int bracket, int subKey, long score, IReadOnlyList<int> characterIds, Session session, long? timestamp = null)
+    internal static void PublishScore(
+        string board,
+        int bracket,
+        int subKey,
+        long score,
+        IReadOnlyList<int> characterIds,
+        Session session,
+        long? timestamp = null,
+        IReadOnlyList<P2PArenaAreaRecord>? arenaRecords = null)
     {
         if (!IsEnabled || !_connected || score <= 0)
             return;
@@ -521,10 +577,139 @@ internal static class P2PBridge
                 sub_key = subKey,
                 score,
                 character_ids = characterIds,
+                arena_records = arenaRecords ?? Array.Empty<P2PArenaAreaRecord>(),
                 timestamp = timestamp is > 0 ? timestamp.Value : DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 profile = BuildLocalProfile(session)
             }
         });
+    }
+
+    private static List<int> NormalizeThreeSlots(IReadOnlyList<int>? src)
+    {
+        List<int> result = new(3);
+        for (int i = 0; i < 3; i++)
+            result.Add(src is not null && i < src.Count && src[i] > 0 ? src[i] : 0);
+        return result;
+    }
+
+    private static IReadOnlyList<P2PArenaAreaRecord> SanitizeArenaRecords(JToken? token)
+    {
+        if (token is not JArray arr || arr.Count == 0)
+            return Array.Empty<P2PArenaAreaRecord>();
+        List<P2PArenaAreaRecord> list = [];
+        foreach (JToken item in arr.Take(MaxArenaRecords))
+        {
+            if (item is not JObject obj)
+                continue;
+            int areaId = obj.Value<int>("area_id");
+            if (areaId <= 0)
+                continue;
+            list.Add(new P2PArenaAreaRecord
+            {
+                AreaId = areaId,
+                Point = Math.Max(0, obj.Value<int>("point")),
+                SelectEnvironment = Math.Max(0, obj.Value<int>("select_environment")),
+                CharacterList = NormalizeThreeSlots(obj["character_list"]?.ToObject<List<int>>()),
+                HeadFashionIds = NormalizeThreeSlots(obj["head_fashion_ids"]?.ToObject<List<int>>()),
+                HeadFashionTypes = NormalizeThreeSlots(obj["head_fashion_types"]?.ToObject<List<int>>()),
+                AbilityList = NormalizeThreeSlots(obj["ability_list"]?.ToObject<List<int>>()),
+                PartnerList = NormalizeThreeSlots(obj["partner_list"]?.ToObject<List<int>>()),
+                QualityList = NormalizeThreeSlots(obj["quality_list"]?.ToObject<List<int>>())
+            });
+        }
+        return list;
+    }
+
+    internal static void ReplyProfileShowcase(string requestId, int code, string payloadJson)
+    {
+        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(requestId))
+            return;
+        SendCommandFireAndForget(new
+        {
+            op = "reply_profile_showcase",
+            request_id = requestId,
+            code,
+            payload_json = payloadJson ?? string.Empty
+        });
+    }
+
+    internal static bool TryFetchRemoteShowcase(
+        uint peerUid,
+        string section,
+        long characterId,
+        out int code,
+        out string payloadJson,
+        int timeoutMs = 2500)
+    {
+        code = 20037002;
+        payloadJson = string.Empty;
+        if (!ValidShowcaseSections.Contains(section))
+            return false;
+
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var cacheKey = (peerUid, section, characterId);
+        if (ShowcaseCache.TryGetValue(cacheKey, out var cached) && now - cached.CachedAt < ShowcaseCacheTtlSeconds)
+        {
+            code = cached.Code;
+            payloadJson = cached.PayloadJson;
+            return true;
+        }
+
+        if (!IsEnabled || !_connected || !PeersByUid.TryGetValue(peerUid, out P2PPeerRecord? peer) || !peer.Online)
+            return false;
+        if (PendingShowcaseRequests.Count >= MaxPendingShowcaseRequests)
+            return false;
+
+        long seq = Interlocked.Increment(ref _showcaseReqSeq);
+        string reqId = $"cs-{seq}";
+        var tcs = new TaskCompletionSource<(int Code, string PayloadJson)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!PendingShowcaseRequests.TryAdd(reqId, tcs))
+            return false;
+
+        try
+        {
+            SendCommandFireAndForget(new
+            {
+                op = "get_profile_showcase",
+                request_id = reqId,
+                peer_id = peer.PeerId,
+                section,
+                character_id = characterId
+            });
+            if (!tcs.Task.Wait(timeoutMs))
+                return false;
+            (int replyCode, string replyJson) = tcs.Task.Result;
+            code = replyCode;
+            payloadJson = replyJson;
+            if (replyCode is 0 or 20037001 or 20037002 or 20037003 or 20037004)
+            {
+                long cachedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (!ShowcaseCache.ContainsKey(cacheKey) && ShowcaseCache.Count >= MaxShowcaseCacheEntries)
+                {
+                    foreach (var kvp in ShowcaseCache)
+                    {
+                        if (cachedAt - kvp.Value.CachedAt >= ShowcaseCacheTtlSeconds)
+                            ShowcaseCache.TryRemove(kvp.Key, out _);
+                    }
+                }
+                if (!ShowcaseCache.ContainsKey(cacheKey) && ShowcaseCache.Count >= MaxShowcaseCacheEntries)
+                {
+                    var oldest = ShowcaseCache.OrderBy(kvp => kvp.Value.CachedAt).FirstOrDefault();
+                    if (oldest.Key != default)
+                        ShowcaseCache.TryRemove(oldest.Key, out _);
+                }
+                ShowcaseCache[cacheKey] = (replyCode, replyJson, cachedAt);
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            PendingShowcaseRequests.TryRemove(reqId, out _);
+        }
     }
 
     internal static IReadOnlyList<P2PScoreRecord> GetLeaderboardScores(string board, int bracket, int subKey) =>
@@ -1123,13 +1308,42 @@ internal static class P2PBridge
                     int channel = root.Value<int>("channel");
                     string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
                     uint fromUid = root.Value<uint>("from_uid");
+                    string? msgId = root.Value<string>("msg_id");
                     JObject? msgObj = root["msg"] as JObject;
                     if (msgObj is null || !IsSyntheticPeerUid(fromUid))
                         break;
+                    bool isLocalSelf = !string.IsNullOrEmpty(_nodeId) && string.Equals(fromPeer, _nodeId, StringComparison.OrdinalIgnoreCase);
                     P2PPeerProfile? profile = ExtractChatProfile(msgObj);
-                    CachePeerProfile(fromPeer, fromUid, true, profile, now);
+                    if (!isLocalSelf)
+                        CachePeerProfile(fromPeer, fromUid, true, profile, now);
                     NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.World, fromPeer, fromUid, 0, msgObj, now);
-                    ChatModule.DeliverP2PWorldChat(channel, chat);
+                    ChatModule.DeliverP2PWorldChat(channel, chat, msgId, isLocalSelf);
+                    break;
+                }
+
+                case "world_chat_history":
+                {
+                    int channel = root.Value<int>("channel");
+                    if (channel < 1 || channel > 7 || root["messages"] is not JArray messages)
+                        break;
+                    List<(string MsgId, bool IsLocalSelf, NotifyChatMessage Message)> parsed = [];
+                    foreach (JToken token in messages)
+                    {
+                        if (token is not JObject item)
+                            continue;
+                        string fromPeer = item.Value<string>("from_peer") ?? string.Empty;
+                        uint fromUid = item.Value<uint>("from_uid");
+                        string msgId = item.Value<string>("msg_id") ?? string.Empty;
+                        if (string.IsNullOrEmpty(fromPeer) || !IsSyntheticPeerUid(fromUid) || item["msg"] is not JObject msgObj)
+                            continue;
+                        bool isLocalSelf = !string.IsNullOrEmpty(_nodeId) && string.Equals(fromPeer, _nodeId, StringComparison.OrdinalIgnoreCase);
+                        P2PPeerProfile? profile = ExtractChatProfile(msgObj);
+                        if (!isLocalSelf)
+                            CachePeerProfileIfAbsent(fromPeer, fromUid, profile, now);
+                        NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.World, fromPeer, fromUid, 0, msgObj, now);
+                        parsed.Add((msgId, isLocalSelf, chat));
+                    }
+                    ChatModule.IngestP2PWorldChatHistory(channel, parsed);
                     break;
                 }
 
@@ -1213,6 +1427,7 @@ internal static class P2PBridge
                     long score = entry.Value<long>("score");
                     long ts = entry.Value<long?>("timestamp") ?? now;
                     List<int> charIds = (entry["character_ids"]?.ToObject<List<int>>() ?? []).Take(MaxScoreCharIds).ToList();
+                    IReadOnlyList<P2PArenaAreaRecord> arenaRecords = SanitizeArenaRecords(entry["arena_records"]);
                     P2PPeerProfile? profile = SanitizeProfile(entry["profile"]?.ToObject<P2PPeerProfile>());
                     if (!string.IsNullOrEmpty(fromPeer))
                         CachePeerProfile(fromPeer, fromUid, true, profile, now);
@@ -1227,9 +1442,9 @@ internal static class P2PBridge
                         }
                         Scores.AddOrUpdate(
                             key,
-                            _ => new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile),
+                            _ => new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile, arenaRecords),
                             (_, prev) => score > prev.Score || (score == prev.Score && ts < prev.Timestamp)
-                                ? new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile ?? prev.Profile)
+                                ? new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile ?? prev.Profile, arenaRecords.Count > 0 ? arenaRecords : prev.ArenaRecords)
                                 : prev);
                     }
                     break;
@@ -1437,6 +1652,38 @@ internal static class P2PBridge
                     break;
                 }
 
+                case "profile_showcase_request":
+                {
+                    string requestId = root.Value<string>("request_id") ?? string.Empty;
+                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string section = root.Value<string>("section") ?? string.Empty;
+                    long characterId = root.Value<long>("character_id");
+                    if (string.IsNullOrEmpty(requestId) || string.IsNullOrEmpty(fromPeer) || !IsSyntheticPeerUid(fromUid) || !ValidShowcaseSections.Contains(section))
+                        break;
+                    if (!InboundShowcaseGate.Wait(0))
+                    {
+                        ReplyProfileShowcase(requestId, Handlers.ProfileModule.ShowcaseTransientErrorCode, string.Empty);
+                        break;
+                    }
+                    Task.Run(() =>
+                    {
+                        try { ProfileModule.HandleRemoteShowcaseRequest(requestId, fromPeer, fromUid, section, characterId); }
+                        finally { InboundShowcaseGate.Release(); }
+                    });
+                    break;
+                }
+
+                case "profile_showcase_response":
+                {
+                    string requestId = root.Value<string>("request_id") ?? string.Empty;
+                    int code = root.Value<int>("code");
+                    string payloadJson = root.Value<string>("payload_json") ?? string.Empty;
+                    if (!string.IsNullOrEmpty(requestId) && PendingShowcaseRequests.TryRemove(requestId, out var tcs))
+                        tcs.TrySetResult((code, payloadJson));
+                    break;
+                }
+
                 case "guild_disbanded":
                 {
                     string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
@@ -1506,6 +1753,13 @@ internal static class P2PBridge
             Likes = profile.Likes,
             GuildName = SanitizeUntrustedText(profile.GuildName, MaxDisplayNameLength)
         };
+    }
+
+    private static void CachePeerProfileIfAbsent(string peerId, uint uid, P2PPeerProfile? profile, long now)
+    {
+        if (PeersByUid.ContainsKey(uid) || UidsByPeerId.ContainsKey(peerId))
+            return;
+        CachePeerProfile(peerId, uid, false, profile, now);
     }
 
     private static void CachePeerProfile(string peerId, uint uid, bool online, P2PPeerProfile? profile, long now)

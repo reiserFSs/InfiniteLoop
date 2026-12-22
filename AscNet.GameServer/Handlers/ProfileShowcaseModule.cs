@@ -25,6 +25,13 @@ internal static class ProfileShowcaseModule
         foreach (var row in TableReaderV2.Parse<CollectionWallDecorationTable>().Where(x => x.UnlockType == 1 && Condition(player, x.Condition)))
             if (!player.Profile.UnlockedDecorationIds.Contains((uint)row.Id)) player.Profile.UnlockedDecorationIds.Add((uint)row.Id);
     }
+    internal static List<ProfileWall> ReadWallsReadOnly(Player player)
+    {
+        List<ProfileWall> copy = player.Profile.Walls.ToList();
+        foreach (var row in TableReaderV2.Parse<CollectionWallTable>().Where(x => Condition(player, x.Condition)))
+            if (!copy.Any(w => w.Id == row.Id)) copy.Add(new ProfileWall { Id = row.Id, BackgroundId = (uint)row.InitBackgroundId, PedestalId = (uint)row.InitPedestalId });
+        return copy;
+    }
     internal static NotifyScoreTitleData LoginData(Session session)
     {
         int previousWallCount = session.player.Profile.Walls.Count;

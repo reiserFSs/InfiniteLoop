@@ -41,6 +41,23 @@ pub fn channel_topic(channel: i32) -> TopicId {
     TopicId::from_bytes(*blake3::hash(label.as_bytes()).as_bytes())
 }
 
+/// Deterministic content-addressed ID for a signed gossip envelope.
+pub fn gossip_msg_id(sender_id: &[u8; 32], timestamp_ms: i64, nonce: &[u8; 12]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(sender_id);
+    hasher.update(&timestamp_ms.to_le_bytes());
+    hasher.update(nonce);
+    hasher.finalize().to_hex().to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorldChatHistoryItem {
+    pub from_peer: String,
+    pub from_uid: u32,
+    pub msg_id: String,
+    pub msg: ChatPayload,
+}
+
 /// Deterministic gossip topic for federated leaderboards (War Zone, PPC, Arena Forge).
 pub fn leaderboard_topic() -> TopicId {
     TopicId::from_bytes(*blake3::hash(b"ascnet/v1/leaderboards").as_bytes())
@@ -136,6 +153,28 @@ pub struct GuildSnapshot {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArenaAreaRecord {
+    #[serde(default)]
+    pub area_id: i32,
+    #[serde(default)]
+    pub point: i32,
+    #[serde(default)]
+    pub select_environment: i32,
+    #[serde(default)]
+    pub character_list: Vec<i32>,
+    #[serde(default)]
+    pub head_fashion_ids: Vec<i32>,
+    #[serde(default)]
+    pub head_fashion_types: Vec<i32>,
+    #[serde(default)]
+    pub ability_list: Vec<i32>,
+    #[serde(default)]
+    pub partner_list: Vec<i32>,
+    #[serde(default)]
+    pub quality_list: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScoreEntry {
     pub board: String,
     pub bracket: i32,
@@ -143,6 +182,8 @@ pub struct ScoreEntry {
     pub score: i64,
     #[serde(default)]
     pub character_ids: Vec<i32>,
+    #[serde(default)]
+    pub arena_records: Vec<ArenaAreaRecord>,
     #[serde(default)]
     pub timestamp: i64,
     #[serde(default)]
@@ -228,6 +269,26 @@ pub enum DirectWireMessage {
     },
     GuildStateSync {
         snapshot: GuildSnapshot,
+    },
+    GetChannelHistory {
+        channel: i32,
+    },
+    ChannelHistory {
+        channel: i32,
+        envelopes_hex: Vec<String>,
+    },
+    GetProfileShowcase {
+        section: String,
+        #[serde(default)]
+        character_id: i64,
+    },
+    ProfileShowcase {
+        section: String,
+        #[serde(default)]
+        character_id: i64,
+        code: i32,
+        #[serde(default)]
+        payload: Option<serde_json::Value>,
     },
     Ack,
 }
@@ -436,6 +497,19 @@ pub enum BridgeCommand {
         peer_id: String,
         guild_key: String,
     },
+    GetProfileShowcase {
+        request_id: String,
+        peer_id: String,
+        section: String,
+        #[serde(default)]
+        character_id: i64,
+    },
+    ReplyProfileShowcase {
+        request_id: String,
+        code: i32,
+        #[serde(default)]
+        payload_json: String,
+    },
     Status,
 }
 
@@ -460,7 +534,13 @@ pub enum BridgeEvent {
         channel: i32,
         from_peer: String,
         from_uid: u32,
+        #[serde(default)]
+        msg_id: String,
         msg: ChatPayload,
+    },
+    WorldChatHistory {
+        channel: i32,
+        messages: Vec<WorldChatHistoryItem>,
     },
     DirectChat {
         from_peer: String,
@@ -591,6 +671,25 @@ pub enum BridgeEvent {
     GuildDisbanded {
         from_peer: String,
         guild_key: String,
+    },
+    ProfileShowcaseRequest {
+        request_id: String,
+        from_peer: String,
+        from_uid: u32,
+        section: String,
+        #[serde(default)]
+        character_id: i64,
+    },
+    ProfileShowcaseResponse {
+        request_id: String,
+        from_peer: String,
+        from_uid: u32,
+        section: String,
+        #[serde(default)]
+        character_id: i64,
+        code: i32,
+        #[serde(default)]
+        payload_json: String,
     },
     Status {
         node_id: String,

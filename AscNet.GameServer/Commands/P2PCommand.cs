@@ -12,7 +12,7 @@ namespace AscNet.GameServer.Commands
         [Argument(0, @"^(status|id|peers|add|remove)$", "Operation: status, id, peers, add, or remove")]
         string Op { get; set; } = string.Empty;
 
-        [Argument(1, @"^[0-9a-zA-Z]+$", "Target peer NodeId (required for add/remove)", ArgumentFlags.Optional)]
+        [Argument(1, @"^\S+\z", "Target peer NodeId (required for add/remove)", ArgumentFlags.Optional)]
         string? TargetPeerId { get; set; }
 
         public override void Execute()
@@ -28,7 +28,10 @@ namespace AscNet.GameServer.Commands
                     string state = P2PBridge.IsConnected ? "connected" : "disconnected";
                     string nodeId = P2PBridge.NodeId ?? "(waiting for sidecar)";
                     int peerCount = P2PBridge.SnapshotPeers().Count;
-                    throw new CommandMessageCallbackException($"P2P {state} | NodeId: {nodeId} | Peers: {peerCount}");
+                    string uidPart = P2PBridge.IsConnected && P2PBridge.SyntheticUid > 0
+                        ? $" | UID: {P2PBridge.SyntheticUid}"
+                        : string.Empty;
+                    throw new CommandMessageCallbackException($"P2P {state} | NodeId: {nodeId}{uidPart} | Peers: {peerCount}");
                 }
                 case "peers":
                 {
@@ -43,17 +46,25 @@ namespace AscNet.GameServer.Commands
                 {
                     if (string.IsNullOrWhiteSpace(TargetPeerId))
                         throw new CommandMessageCallbackException("Usage: /p2p add <node_id>");
-                    if (!P2PBridge.AddPeer(TargetPeerId))
+                    if (!P2PBridge.IsValidNodeId(TargetPeerId))
+                        throw new CommandMessageCallbackException($"Invalid NodeId '{TargetPeerId}'. Expected a 64-character hex NodeId from /p2p id. To add a friend in-game, use Friends -> Add a contact with their P2P UID (from /p2p peers).");
+                    string normalized = TargetPeerId.Trim().ToLowerInvariant();
+                    if (string.Equals(normalized, P2PBridge.NodeId, StringComparison.OrdinalIgnoreCase))
+                        throw new CommandMessageCallbackException("Cannot add your own NodeId as a peer.");
+                    if (!P2PBridge.AddPeer(normalized))
                         throw new CommandMessageCallbackException("P2P sidecar is not connected.");
-                    throw new CommandMessageCallbackException($"Added P2P peer {TargetPeerId}.");
+                    throw new CommandMessageCallbackException($"Added P2P peer {normalized}.");
                 }
                 case "remove":
                 {
                     if (string.IsNullOrWhiteSpace(TargetPeerId))
                         throw new CommandMessageCallbackException("Usage: /p2p remove <node_id>");
-                    if (!P2PBridge.RemovePeer(TargetPeerId))
+                    if (!P2PBridge.IsValidNodeId(TargetPeerId))
+                        throw new CommandMessageCallbackException($"Invalid NodeId '{TargetPeerId}'. Expected a 64-character hex NodeId.");
+                    string normalized = TargetPeerId.Trim().ToLowerInvariant();
+                    if (!P2PBridge.RemovePeer(normalized))
                         throw new CommandMessageCallbackException("P2P sidecar is not connected.");
-                    throw new CommandMessageCallbackException($"Removed P2P peer {TargetPeerId}.");
+                    throw new CommandMessageCallbackException($"Removed P2P peer {normalized}.");
                 }
             }
         }

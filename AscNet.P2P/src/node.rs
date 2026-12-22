@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,13 +17,14 @@ use tracing::{debug, info, warn};
 
 use crate::crypto::{
     CryptoEngine, GossipSealedEnvelope, OpenDirectError, PqDirectEnvelope, PqKeyAnnouncement,
+    MAX_DIRECT_PLAINTEXT_BYTES,
 };
 use crate::identity;
 use crate::protocol::{
-    channel_topic, guild_directory_topic, guild_dorm_topic, guild_topic, leaderboard_topic,
-    synthetic_guild_id, synthetic_uid, BridgeEvent, ChatPayload, DirectWireMessage, DormPeerState,
-    GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile, PeerSummary, ScoreEntry,
-    DIRECT_ALPN, MAX_WIRE_BYTES,
+    channel_topic, gossip_msg_id, guild_directory_topic, guild_dorm_topic, guild_topic,
+    leaderboard_topic, synthetic_guild_id, synthetic_uid, BridgeEvent, ChatPayload,
+    DirectWireMessage, DormPeerState, GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile,
+    PeerSummary, ScoreEntry, WorldChatHistoryItem, DIRECT_ALPN, MAX_WIRE_BYTES,
 };
 use ml_kem::{EncapsulationKey, MlKem1024};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,59 @@ const PROFILE_DUPLICATE_BROADCAST_TTL: Duration = Duration::from_secs(300);
 const DIRECTORY_REANNOUNCE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_BOOTSTRAP_PROBES_PER_CYCLE: usize = 16;
 const MAX_CONCURRENT_PROFILE_PROBES: usize = 4;
+const MIN_WORLD_CHANNEL: i32 = 1;
+const MAX_WORLD_CHANNEL: i32 = 7;
+const MAX_CHANNEL_HISTORY: usize = 50;
+const HISTORY_MAX_AGE_MS: u64 = 7 * 86_400 * 1000;
+const HISTORY_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
+const HISTORY_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_HISTORY_ENVELOPE_BYTES: usize = 8_192;
+const MAX_HISTORY_RESPONSE_HEX_BYTES: usize = 50_000;
+const MAX_HISTORY_PROBES_ON_JOIN: usize = 4;
+const MAX_PENDING_SHOWCASE: usize = 64;
+const SHOWCASE_LOCAL_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_SHOWCASE_PAYLOAD_BYTES: usize = 60_000;
+const SHOWCASE_ERROR_TRANSIENT: i32 = -1;
+
+fn is_valid_showcase_section(section: &str) -> bool {
+    matches!(
+        section,
+        "detail" | "characters" | "fashions" | "weapon_fashions" | "titles" | "character_info"
+    )
+}
+
+#[derive(Debug, Clone)]
+struct StoredChatEntry {
+    msg_id: String,
+    timestamp_ms: i64,
+    from_peer: EndpointId,
+    msg: ChatPayload,
+    envelope_hex: String,
+}
+
+fn is_valid_world_channel(channel: i32) -> bool {
+    (MIN_WORLD_CHANNEL..=MAX_WORLD_CHANNEL).contains(&channel)
+}
+
+fn is_slash_command(msg: &ChatPayload) -> bool {
+    msg.msg_type == 1 && msg.content.trim_start_matches(['\r', '\n']).starts_with('/')
+}
+
+fn pack_channel_history_hex(entries: &[StoredChatEntry]) -> Vec<String> {
+    let mut selected = Vec::new();
+    let mut used_bytes = 0usize;
+    for entry in entries.iter().rev() {
+        // Reserve 3 bytes per element for JSON quotes + comma separator.
+        let cost = entry.envelope_hex.len().saturating_add(3);
+        if used_bytes.saturating_add(cost) > MAX_HISTORY_RESPONSE_HEX_BYTES {
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(cost);
+        selected.push(entry.envelope_hex.clone());
+    }
+    selected.reverse();
+    selected
+}
 
 fn guild_key_owned_by(guild_key: &str, peer: &EndpointId) -> bool {
     let Some((host_str, source_str)) = guild_key.split_once(':') else {
@@ -211,9 +266,14 @@ struct SharedState {
     peer_profiles: RwLock<BTreeMap<EndpointId, (PeerProfile, Instant)>>,
     online_peers: RwLock<HashMap<EndpointId, Instant>>,
     profile_probe_attempts: RwLock<HashMap<EndpointId, Instant>>,
+    history_probe_attempts: RwLock<HashMap<(EndpointId, i32), Instant>>,
+    channel_history: RwLock<BTreeMap<i32, Vec<StoredChatEntry>>>,
+    history_persist_lock: tokio::sync::Mutex<()>,
     probe_slots: Arc<Semaphore>,
     pending_friend_applies: RwLock<HashMap<EndpointId, Instant>>,
     pending_mentor_applies: RwLock<HashMap<EndpointId, Instant>>,
+    pending_showcase_replies: RwLock<HashMap<String, tokio::sync::oneshot::Sender<(i32, String)>>>,
+    showcase_seq: AtomicU64,
     events: broadcast::Sender<BridgeEvent>,
 }
 
@@ -231,6 +291,13 @@ impl SharedState {
             }
         }
         profiles.insert(id, (profile, now));
+    }
+
+    async fn insert_profile_if_absent(&self, id: EndpointId, profile: PeerProfile) {
+        if self.peer_profiles.read().await.contains_key(&id) {
+            return;
+        }
+        self.insert_profile(id, profile).await;
     }
 
     async fn mark_online(&self, id: EndpointId) -> bool {
@@ -294,6 +361,130 @@ impl SharedState {
             }
         }
         guilds.insert(summary.guild_key.clone(), (summary, now));
+    }
+
+    async fn try_claim_history_probe(&self, id: EndpointId, channel: i32) -> bool {
+        let now = Instant::now();
+        let key = (id, channel);
+        let mut attempts = self.history_probe_attempts.write().await;
+        if attempts
+            .get(&key)
+            .is_some_and(|ts| now.saturating_duration_since(*ts) < HISTORY_PROBE_COOLDOWN)
+        {
+            return false;
+        }
+        attempts.retain(|_, ts| now.saturating_duration_since(*ts) < HISTORY_PROBE_COOLDOWN);
+        if attempts.len() >= MAX_CACHED_PEERS && !attempts.contains_key(&key) {
+            if let Some(oldest) = attempts.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k) {
+                attempts.remove(&oldest);
+            }
+        }
+        attempts.insert(key, now);
+        true
+    }
+
+    async fn persist_channel_history(&self) {
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        // Serialize snapshot + atomic temp-file write so concurrent tasks cannot race on chat_history.json.tmp.
+        let _persist_guard = self.history_persist_lock.lock().await;
+        let encoded: BTreeMap<i32, Vec<String>> = {
+            let guard = self.channel_history.read().await;
+            guard
+                .iter()
+                .filter(|(_, entries)| !entries.is_empty())
+                .map(|(&ch, entries)| {
+                    (
+                        ch,
+                        entries.iter().map(|e| e.envelope_hex.clone()).collect(),
+                    )
+                })
+                .collect()
+        };
+        match tokio::task::spawn_blocking(move || identity::save_chat_history(&dir, &encoded)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => warn!("failed to persist P2P chat history: {err:#}"),
+            Err(err) => warn!("failed to join P2P chat history persist task: {err}"),
+        }
+    }
+
+    async fn record_channel_envelope(
+        &self,
+        channel: i32,
+        env: &GossipSealedEnvelope,
+        from_peer: EndpointId,
+        msg: ChatPayload,
+        persist: bool,
+    ) -> Option<WorldChatHistoryItem> {
+        if !is_valid_world_channel(channel) || is_slash_command(&msg) {
+            return None;
+        }
+        let wire = env.to_wire_bytes().ok()?;
+        if wire.len() > MAX_HISTORY_ENVELOPE_BYTES {
+            return None;
+        }
+        let msg_id = gossip_msg_id(&env.sender_id, env.timestamp_ms, &env.nonce);
+        let envelope_hex = hex::encode(&wire);
+        let inserted = {
+            let mut guard = self.channel_history.write().await;
+            let entries = guard.entry(channel).or_default();
+            if entries.iter().any(|e| e.msg_id == msg_id) {
+                return None;
+            }
+            entries.push(StoredChatEntry {
+                msg_id: msg_id.clone(),
+                timestamp_ms: env.timestamp_ms,
+                from_peer,
+                msg: msg.clone(),
+                envelope_hex,
+            });
+            entries.sort_by(|a, b| a.timestamp_ms.cmp(&b.timestamp_ms).then_with(|| a.msg_id.cmp(&b.msg_id)));
+            if entries.len() > MAX_CHANNEL_HISTORY {
+                let excess = entries.len() - MAX_CHANNEL_HISTORY;
+                entries.drain(0..excess);
+            }
+            entries.iter().any(|e| e.msg_id == msg_id)
+        };
+        if !inserted {
+            return None;
+        }
+        if persist {
+            self.persist_channel_history().await;
+        }
+        Some(WorldChatHistoryItem {
+            from_peer: from_peer.to_string(),
+            from_uid: synthetic_uid(&from_peer),
+            msg_id,
+            msg,
+        })
+    }
+
+    async fn channel_history_items(&self, channel: Option<i32>) -> Vec<(i32, Vec<WorldChatHistoryItem>)> {
+        let guard = self.channel_history.read().await;
+        let to_items = |entries: &Vec<StoredChatEntry>| -> Vec<WorldChatHistoryItem> {
+            entries
+                .iter()
+                .map(|e| WorldChatHistoryItem {
+                    from_peer: e.from_peer.to_string(),
+                    from_uid: synthetic_uid(&e.from_peer),
+                    msg_id: e.msg_id.clone(),
+                    msg: e.msg.clone(),
+                })
+                .collect()
+        };
+        match channel {
+            Some(ch) => guard
+                .get(&ch)
+                .filter(|entries| !entries.is_empty())
+                .map(|entries| vec![(ch, to_items(entries))])
+                .unwrap_or_default(),
+            None => guard
+                .iter()
+                .filter(|(_, entries)| !entries.is_empty())
+                .map(|(&ch, entries)| (ch, to_items(entries)))
+                .collect(),
+        }
     }
 
     async fn insert_kem_key(&self, id: EndpointId, ek: EncapsulationKey<MlKem1024>) {
@@ -630,7 +821,94 @@ impl DirectProtocol {
                 }
                 DirectWireMessage::Ack
             }
-            DirectWireMessage::Ack => DirectWireMessage::Ack,
+            DirectWireMessage::GetChannelHistory { channel } => {
+                let envelopes_hex = if is_valid_world_channel(channel) {
+                    let guard = self.state.channel_history.read().await;
+                    guard
+                        .get(&channel)
+                        .map(|entries| pack_channel_history_hex(entries))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                DirectWireMessage::ChannelHistory {
+                    channel,
+                    envelopes_hex,
+                }
+            }
+            DirectWireMessage::GetProfileShowcase {
+                section,
+                character_id,
+            } => {
+                if !is_valid_showcase_section(&section) {
+                    return DirectWireMessage::ProfileShowcase {
+                        section,
+                        character_id,
+                        code: 5,
+                        payload: None,
+                    };
+                }
+                let seq = self.state.showcase_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let request_id = format!("sc-{seq}");
+                let (tx, rx) = tokio::sync::oneshot::channel::<(i32, String)>();
+                {
+                    let mut pending = self.state.pending_showcase_replies.write().await;
+                    if pending.len() >= MAX_PENDING_SHOWCASE {
+                        return DirectWireMessage::ProfileShowcase {
+                            section,
+                            character_id,
+                            code: SHOWCASE_ERROR_TRANSIENT,
+                            payload: None,
+                        };
+                    }
+                    pending.insert(request_id.clone(), tx);
+                }
+                let _ = self.state.events.send(BridgeEvent::ProfileShowcaseRequest {
+                    request_id: request_id.clone(),
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    section: section.clone(),
+                    character_id,
+                });
+                let (code, payload) = match tokio::time::timeout(SHOWCASE_LOCAL_TIMEOUT, rx).await {
+                    Ok(Ok((c, json))) if json.len() <= MAX_SHOWCASE_PAYLOAD_BYTES => {
+                        if c == 0 && !json.is_empty() {
+                            match serde_json::from_str::<serde_json::Value>(&json) {
+                                Ok(val) => (c, Some(val)),
+                                Err(_) => (SHOWCASE_ERROR_TRANSIENT, None),
+                            }
+                        } else {
+                            (c, None)
+                        }
+                    }
+                    _ => {
+                        self.state.pending_showcase_replies.write().await.remove(&request_id);
+                        (SHOWCASE_ERROR_TRANSIENT, None)
+                    }
+                };
+                let reply = DirectWireMessage::ProfileShowcase {
+                    section: section.clone(),
+                    character_id,
+                    code,
+                    payload,
+                };
+                let fits = serde_json::to_vec(&reply)
+                    .map(|bytes| bytes.len() <= MAX_DIRECT_PLAINTEXT_BYTES)
+                    .unwrap_or(false);
+                if fits {
+                    reply
+                } else {
+                    DirectWireMessage::ProfileShowcase {
+                        section,
+                        character_id,
+                        code: SHOWCASE_ERROR_TRANSIENT,
+                        payload: None,
+                    }
+                }
+            }
+            DirectWireMessage::ProfileShowcase { .. }
+            | DirectWireMessage::ChannelHistory { .. }
+            | DirectWireMessage::Ack => DirectWireMessage::Ack,
         }
     }
 }
@@ -675,6 +953,75 @@ impl P2PNode {
     ) -> Result<Self> {
         let (events, _) = broadcast::channel(256);
         let crypto = Arc::new(CryptoEngine::new(secret_key));
+        let mut initial_history: BTreeMap<i32, Vec<StoredChatEntry>> = BTreeMap::new();
+        if let Some(dir) = &data_dir {
+            match identity::load_chat_history(dir) {
+                Ok(raw) => {
+                    for (channel, envelopes_hex) in raw {
+                        if !is_valid_world_channel(channel) {
+                            continue;
+                        }
+                        let topic_id = channel_topic(channel);
+                        let mut entries: Vec<StoredChatEntry> = Vec::new();
+                        for hex_env in envelopes_hex.into_iter().take(MAX_CHANNEL_HISTORY * 4) {
+                            if hex_env.len() > MAX_HISTORY_ENVELOPE_BYTES * 2 {
+                                continue;
+                            }
+                            let Ok(wire) = hex::decode(&hex_env) else {
+                                continue;
+                            };
+                            if wire.len() > MAX_HISTORY_ENVELOPE_BYTES {
+                                continue;
+                            }
+                            let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&wire) else {
+                                continue;
+                            };
+                            let Ok((from_peer, plaintext)) =
+                                crypto.open_historical_gossip(&topic_id, &env, HISTORY_MAX_AGE_MS)
+                            else {
+                                continue;
+                            };
+                            let Ok(GossipWireMessage::WorldChat {
+                                channel: msg_channel,
+                                msg,
+                            }) = serde_json::from_slice::<GossipWireMessage>(&plaintext)
+                            else {
+                                continue;
+                            };
+                            if msg_channel != channel || is_slash_command(&msg) {
+                                continue;
+                            }
+                            let msg_id = gossip_msg_id(&env.sender_id, env.timestamp_ms, &env.nonce);
+                            if entries.iter().any(|e| e.msg_id == msg_id) {
+                                continue;
+                            }
+                            entries.push(StoredChatEntry {
+                                msg_id,
+                                timestamp_ms: env.timestamp_ms,
+                                from_peer,
+                                msg,
+                                envelope_hex: hex_env,
+                            });
+                        }
+                        entries.sort_by(|a, b| {
+                            a.timestamp_ms
+                                .cmp(&b.timestamp_ms)
+                                .then_with(|| a.msg_id.cmp(&b.msg_id))
+                        });
+                        if entries.len() > MAX_CHANNEL_HISTORY {
+                            let excess = entries.len() - MAX_CHANNEL_HISTORY;
+                            entries.drain(0..excess);
+                        }
+                        if !entries.is_empty() {
+                            initial_history.insert(channel, entries);
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!("failed to load P2P chat history: {err:#}");
+                }
+            }
+        }
         let state = Arc::new(SharedState {
             data_dir,
             crypto,
@@ -689,9 +1036,14 @@ impl P2PNode {
             peer_profiles: RwLock::new(BTreeMap::new()),
             online_peers: RwLock::new(HashMap::new()),
             profile_probe_attempts: RwLock::new(HashMap::new()),
+            history_probe_attempts: RwLock::new(HashMap::new()),
+            channel_history: RwLock::new(initial_history),
+            history_persist_lock: tokio::sync::Mutex::new(()),
             probe_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_PROFILE_PROBES)),
             pending_friend_applies: RwLock::new(HashMap::new()),
             pending_mentor_applies: RwLock::new(HashMap::new()),
+            pending_showcase_replies: RwLock::new(HashMap::new()),
+            showcase_seq: AtomicU64::new(0),
             events,
         });
 
@@ -733,6 +1085,81 @@ impl P2PNode {
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<BridgeEvent> {
         self.state.events.subscribe()
+    }
+
+    pub async fn reply_profile_showcase(&self, request_id: String, code: i32, payload_json: String) {
+        if let Some(tx) = self.state.pending_showcase_replies.write().await.remove(&request_id) {
+            if payload_json.len() <= MAX_SHOWCASE_PAYLOAD_BYTES {
+                let _ = tx.send((code, payload_json));
+            } else {
+                let _ = tx.send((SHOWCASE_ERROR_TRANSIENT, String::new()));
+            }
+        }
+    }
+
+    pub async fn fetch_profile_showcase(
+        &self,
+        target: impl Into<EndpointAddr>,
+        request_id: String,
+        section: String,
+        character_id: i64,
+    ) -> Result<BridgeEvent> {
+        let addr = target.into();
+        let peer_id = addr.id;
+        if !is_valid_showcase_section(&section) {
+            return Ok(BridgeEvent::ProfileShowcaseResponse {
+                request_id,
+                from_peer: peer_id.to_string(),
+                from_uid: synthetic_uid(&peer_id),
+                section,
+                character_id,
+                code: 5,
+                payload_json: String::new(),
+            });
+        }
+        let reply = self
+            .direct_rpc(
+                addr,
+                &DirectWireMessage::GetProfileShowcase {
+                    section: section.clone(),
+                    character_id,
+                },
+            )
+            .await?;
+        match reply {
+            DirectWireMessage::ProfileShowcase {
+                section: reply_section,
+                character_id: reply_char_id,
+                code,
+                payload,
+            } => {
+                let payload_json = payload
+                    .map(|v| serde_json::to_string(&v))
+                    .transpose()
+                    .unwrap_or(None)
+                    .unwrap_or_default();
+                let fits = payload_json.len() <= MAX_SHOWCASE_PAYLOAD_BYTES;
+                let safe_payload = if fits { payload_json } else { String::new() };
+                let safe_code = if fits { code } else { SHOWCASE_ERROR_TRANSIENT };
+                Ok(BridgeEvent::ProfileShowcaseResponse {
+                    request_id,
+                    from_peer: peer_id.to_string(),
+                    from_uid: synthetic_uid(&peer_id),
+                    section: reply_section,
+                    character_id: reply_char_id,
+                    code: safe_code,
+                    payload_json: safe_payload,
+                })
+            }
+            other => Err(anyhow!("unexpected showcase reply: {other:?}")),
+        }
+    }
+
+    pub async fn channel_history_snapshot(
+        &self,
+        channel: Option<i32>,
+    ) -> Vec<(i32, Vec<WorldChatHistoryItem>)> {
+        self.state.channel_history_items(channel).await
     }
 
     pub async fn set_local_profile(&self, profile: PeerProfile) {
@@ -977,14 +1404,29 @@ impl P2PNode {
                                 channel: msg_channel,
                                 msg,
                             }) if msg_channel == channel => {
+                                if is_slash_command(&msg) {
+                                    continue;
+                                }
+                                let msg_id =
+                                    gossip_msg_id(&env.sender_id, env.timestamp_ms, &env.nonce);
                                 if let Some(ref prof) = msg.profile {
                                     state.insert_profile(from_peer, prof.clone()).await;
                                 }
                                 state.mark_online(from_peer).await;
+                                state
+                                    .record_channel_envelope(
+                                        channel,
+                                        &env,
+                                        from_peer,
+                                        msg.clone(),
+                                        true,
+                                    )
+                                    .await;
                                 let _ = state.events.send(BridgeEvent::WorldChat {
                                     channel,
                                     from_peer: from_peer.to_string(),
                                     from_uid: synthetic_uid(&from_peer),
+                                    msg_id,
                                     msg,
                                 });
                             }
@@ -1009,6 +1451,7 @@ impl P2PNode {
                             info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
                         }
                         spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                        spawn_history_probe(endpoint.clone(), Arc::clone(&state), peer, channel).await;
                     }
                     Ok(GossipEvent::NeighborDown(peer)) => {
                         debug!("peer left gossip mesh: {peer}");
@@ -1036,6 +1479,37 @@ impl P2PNode {
         let _ = self
             .broadcast_profile_to_channels(&[(channel, sender_for_profile)], &local_profile)
             .await;
+        for (ch, messages) in self.state.channel_history_items(Some(channel)).await {
+            let _ = self.state.events.send(BridgeEvent::WorldChatHistory {
+                channel: ch,
+                messages,
+            });
+        }
+        let mut candidates: Vec<EndpointId> = self
+            .state
+            .online_peers
+            .read()
+            .await
+            .keys()
+            .copied()
+            .collect();
+        for peer in self.state.saved_peers.read().await.iter() {
+            if !candidates.contains(peer) {
+                candidates.push(*peer);
+            }
+        }
+        for peer in self.state.bootstrap_peers.read().await.iter() {
+            if !candidates.contains(peer) {
+                candidates.push(*peer);
+            }
+        }
+        for peer in candidates
+            .into_iter()
+            .filter(|id| *id != self.id())
+            .take(MAX_HISTORY_PROBES_ON_JOIN)
+        {
+            spawn_history_probe(self.endpoint.clone(), Arc::clone(&self.state), peer, channel).await;
+        }
         Ok(())
     }
 
@@ -1046,9 +1520,13 @@ impl P2PNode {
     }
 
     pub async fn publish_chat(&self, channel: i32, msg: ChatPayload) -> Result<()> {
+        if is_slash_command(&msg) {
+            return Ok(());
+        }
         if !self.channels.read().await.contains_key(&channel) {
             self.join_channel(channel, Vec::new()).await?;
         }
+        let msg_for_history = msg.clone();
         let wire = GossipWireMessage::WorldChat { channel, msg };
         let env = self
             .state
@@ -1060,6 +1538,10 @@ impl P2PNode {
             .get(&channel)
             .ok_or_else(|| anyhow!("channel {channel} not joined"))?;
         active.sender.broadcast(payload).await?;
+        drop(guard);
+        self.state
+            .record_channel_envelope(channel, &env, self.id(), msg_for_history, true)
+            .await;
         Ok(())
     }
 
@@ -2166,6 +2648,125 @@ async fn spawn_profile_probe(endpoint: Endpoint, state: Arc<SharedState>, peer_i
     true
 }
 
+async fn fetch_channel_history_with(
+    endpoint: &Endpoint,
+    state: &SharedState,
+    addr: EndpointAddr,
+    channel: i32,
+) -> Result<usize> {
+    if !is_valid_world_channel(channel) {
+        return Ok(0);
+    }
+    let reply = direct_rpc_with(
+        endpoint,
+        state,
+        addr,
+        &DirectWireMessage::GetChannelHistory { channel },
+    )
+    .await?;
+    let DirectWireMessage::ChannelHistory {
+        channel: reply_channel,
+        envelopes_hex,
+    } = reply
+    else {
+        return Err(anyhow!("unexpected channel history reply: {reply:?}"));
+    };
+    if reply_channel != channel {
+        return Ok(0);
+    }
+    let topic_id = channel_topic(channel);
+    let mut newly_added = Vec::new();
+    for hex_env in envelopes_hex.into_iter().take(MAX_CHANNEL_HISTORY) {
+        if hex_env.len() > MAX_HISTORY_ENVELOPE_BYTES * 2 {
+            continue;
+        }
+        let Ok(wire) = hex::decode(&hex_env) else {
+            continue;
+        };
+        if wire.len() > MAX_HISTORY_ENVELOPE_BYTES {
+            continue;
+        }
+        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&wire) else {
+            continue;
+        };
+        let Ok((from_peer, plaintext)) =
+            state
+                .crypto
+                .open_historical_gossip(&topic_id, &env, HISTORY_MAX_AGE_MS)
+        else {
+            continue;
+        };
+        let Ok(GossipWireMessage::WorldChat {
+            channel: msg_channel,
+            msg,
+        }) = serde_json::from_slice::<GossipWireMessage>(&plaintext)
+        else {
+            continue;
+        };
+        if msg_channel != channel || is_slash_command(&msg) {
+            continue;
+        }
+        if let Some(ref prof) = msg.profile {
+            state.insert_profile_if_absent(from_peer, prof.clone()).await;
+        }
+        if let Some(item) = state
+            .record_channel_envelope(channel, &env, from_peer, msg, false)
+            .await
+        {
+            newly_added.push(item);
+        }
+    }
+    let count = newly_added.len();
+    if count > 0 {
+        state.persist_channel_history().await;
+        newly_added.sort_by_key(|item| item.msg.create_time);
+        let _ = state.events.send(BridgeEvent::WorldChatHistory {
+            channel,
+            messages: newly_added,
+        });
+    }
+    Ok(count)
+}
+
+async fn spawn_history_probe(
+    endpoint: Endpoint,
+    state: Arc<SharedState>,
+    peer_id: EndpointId,
+    channel: i32,
+) -> bool {
+    if peer_id == endpoint.id() || !is_valid_world_channel(channel) {
+        return false;
+    }
+    let Ok(permit) = Arc::clone(&state.probe_slots).try_acquire_owned() else {
+        return false;
+    };
+    if !state.try_claim_history_probe(peer_id, channel).await {
+        drop(permit);
+        return false;
+    }
+    tokio::spawn(async move {
+        let _permit = permit;
+        match tokio::time::timeout(
+            HISTORY_PROBE_TIMEOUT,
+            fetch_channel_history_with(&endpoint, &state, peer_id.into(), channel),
+        )
+        .await
+        {
+            Ok(Ok(count)) if count > 0 => {
+                info!("synced {count} historical world chat message(s) for ch{channel} from {peer_id}");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                debug!("background history sync for ch{channel} from {peer_id} failed: {err:#}");
+            }
+            Err(_) => {
+                debug!("background history sync for ch{channel} from {peer_id} timed out");
+            }
+        }
+    });
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2195,5 +2796,171 @@ mod tests {
             }
             _ => panic!("expected Sealed frame"),
         }
+    }
+
+    #[test]
+    fn channel_history_packing_fits_max_pq_bucket() {
+        let entries: Vec<StoredChatEntry> = (0..60)
+            .map(|i| StoredChatEntry {
+                msg_id: format!("id-{i:02}"),
+                timestamp_ms: 1_700_000_000_000 + i as i64 * 1000,
+                from_peer: SecretKey::generate().public(),
+                msg: ChatPayload {
+                    msg_type: 1,
+                    content: format!("msg {i}"),
+                    nick_name: "Lucia".into(),
+                    ..Default::default()
+                },
+                envelope_hex: "aa".repeat(900), // 1800 hex chars each
+            })
+            .collect();
+        let packed = pack_channel_history_hex(&entries);
+        assert!(!packed.is_empty() && packed.len() < entries.len());
+        let encoded = serde_json::to_vec(&DirectWireMessage::ChannelHistory {
+            channel: 1,
+            envelopes_hex: packed,
+        })
+        .expect("serialize");
+        assert!(encoded.len() < 65_536 - 4, "encoded len {} exceeds max bucket", encoded.len());
+    }
+
+    #[tokio::test]
+    async fn channel_history_dedups_caps_skips_slash_and_persists_verified_only() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-p2p-chat-hist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let key = SecretKey::generate();
+        let peer_id = key.public();
+        let crypto = Arc::new(CryptoEngine::new(key));
+        let (events, _) = broadcast::channel(64);
+        let state = SharedState {
+            data_dir: Some(temp_dir.clone()),
+            crypto: Arc::clone(&crypto),
+            peer_kem_keys: RwLock::new(HashMap::new()),
+            local_profile: RwLock::new(PeerProfile::default()),
+            last_profile_broadcast: RwLock::new(HashMap::new()),
+            local_hosted_guild: RwLock::new(None),
+            last_directory_announce: RwLock::new(None),
+            known_guilds: RwLock::new(HashMap::new()),
+            saved_peers: RwLock::new(BTreeSet::new()),
+            bootstrap_peers: RwLock::new(BTreeSet::new()),
+            peer_profiles: RwLock::new(BTreeMap::new()),
+            online_peers: RwLock::new(HashMap::new()),
+            profile_probe_attempts: RwLock::new(HashMap::new()),
+            history_probe_attempts: RwLock::new(HashMap::new()),
+            channel_history: RwLock::new(BTreeMap::new()),
+            history_persist_lock: tokio::sync::Mutex::new(()),
+            probe_slots: Arc::new(Semaphore::new(4)),
+            pending_friend_applies: RwLock::new(HashMap::new()),
+            pending_mentor_applies: RwLock::new(HashMap::new()),
+            pending_showcase_replies: RwLock::new(HashMap::new()),
+            showcase_seq: AtomicU64::new(0),
+            events,
+        };
+
+        let topic = channel_topic(1);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+
+        // Slash command must be skipped.
+        let slash_msg = ChatPayload {
+            msg_type: 1,
+            content: "/help".into(),
+            nick_name: "Tester".into(),
+            create_time: now_ms / 1000,
+            ..Default::default()
+        };
+        let slash_env = crypto
+            .seal_gossip_at_for_test(
+                &topic,
+                &serde_json::to_vec(&GossipWireMessage::WorldChat {
+                    channel: 1,
+                    msg: slash_msg.clone(),
+                })
+                .unwrap(),
+                now_ms - 5_000,
+            )
+            .unwrap();
+        assert!(state
+            .record_channel_envelope(1, &slash_env, peer_id, slash_msg, true)
+            .await
+            .is_none());
+
+        // Add 55 valid messages (out of order by timestamp) + 1 duplicate.
+        let mut first_env = None;
+        let mut first_msg = None;
+        for i in (0..55i64).rev() {
+            let msg = ChatPayload {
+                msg_type: 1,
+                content: format!("hello {i}"),
+                nick_name: "Tester".into(),
+                create_time: (now_ms / 1000) - (55 - i),
+                ..Default::default()
+            };
+            let env = crypto
+                .seal_gossip_at_for_test(
+                    &topic,
+                    &serde_json::to_vec(&GossipWireMessage::WorldChat {
+                        channel: 1,
+                        msg: msg.clone(),
+                    })
+                    .unwrap(),
+                    now_ms - (55 - i) * 1000,
+                )
+                .unwrap();
+            if first_env.is_none() {
+                first_env = Some(env.clone());
+                first_msg = Some(msg.clone());
+            }
+            let res = state
+                .record_channel_envelope(1, &env, peer_id, msg, false)
+                .await;
+            assert_eq!(res.is_some(), i >= 5, "unexpected admission for message i={i}");
+        }
+        assert!(state
+            .record_channel_envelope(1, first_env.as_ref().unwrap(), peer_id, first_msg.unwrap(), false)
+            .await
+            .is_none());
+        state.persist_channel_history().await;
+
+        let items = state.channel_history_items(Some(1)).await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].1.len(), MAX_CHANNEL_HISTORY);
+        assert_eq!(items[0].1[0].msg.content, "hello 5");
+        assert_eq!(items[0].1[49].msg.content, "hello 54");
+
+        // Append a tampered envelope to chat_history.json and verify load drops it.
+        let mut saved = identity::load_chat_history(&temp_dir).unwrap();
+        let mut bad_wire = GossipSealedEnvelope::from_wire_bytes(
+            &hex::decode(&saved[&1][0]).unwrap(),
+        )
+        .unwrap();
+        bad_wire.ciphertext[0] ^= 0xAA;
+        saved
+            .get_mut(&1)
+            .unwrap()
+            .push(hex::encode(bad_wire.to_wire_bytes().unwrap()));
+        identity::save_chat_history(&temp_dir, &saved).unwrap();
+
+        let reloaded_raw = identity::load_chat_history(&temp_dir).unwrap();
+        let mut valid_count = 0usize;
+        for h in &reloaded_raw[&1] {
+            let env = GossipSealedEnvelope::from_wire_bytes(&hex::decode(h).unwrap()).unwrap();
+            if crypto
+                .open_historical_gossip(&topic, &env, HISTORY_MAX_AGE_MS)
+                .is_ok()
+            {
+                valid_count += 1;
+            }
+        }
+        assert_eq!(valid_count, MAX_CHANNEL_HISTORY);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

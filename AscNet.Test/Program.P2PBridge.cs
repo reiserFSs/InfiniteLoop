@@ -1,4 +1,5 @@
 using AscNet.Common.MsgPack;
+using AscNet.GameServer.Commands;
 using AscNet.GameServer.Handlers;
 using AscNet.GameServer.P2P;
 
@@ -322,6 +323,15 @@ internal partial class Program
 
             // 14. P2P competitive sync & GM-only command gating (WZ / PPC).
             ValidateP2PCompetitiveSyncAndGating(harness, localPlayer, verifiedGmNodeId);
+
+            // 15. /p2p add/remove NodeId validation, self-add rejection, and /p2p id UID output.
+            ValidateP2PCommandNodeIdValidation(harness, verifiedGmNodeId);
+
+            // 16. Slash-command exclusion across Guild/Mentor chat & World Chat history login/channel sync.
+            ValidateSlashCommandExclusionAndWorldChatHistory(harness, localPlayer, verifiedGmNodeId);
+
+            // 17. WZ player lineups (local + remote P2P) and full remote Profile & showcase sync.
+            ValidateWzLineupAndRemoteProfileShowcase(harness, localPlayer, verifiedGmNodeId);
         }
         finally
         {
@@ -786,6 +796,671 @@ internal partial class Program
             foreach (var kvp in origHandlers)
                 AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
             client.DropDatabase(testDbName);
+        }
+    }
+
+    private static void ValidateP2PCommandNodeIdValidation(
+        LoopbackSessionHarness harness,
+        string selfNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        string otherNodeId = new string('a', 64);
+        string otherUpper = otherNodeId.ToUpperInvariant();
+        string invalidShortHex = new string('a', 63);
+        string invalidNonHex = new string('g', 64);
+
+        string RunP2P(params string[] args)
+        {
+            Command cmd = CommandFactory.CreateCommand("p2p", harness.Session, args)
+                ?? throw new InvalidOperationException("p2p command failed to create");
+            try
+            {
+                cmd.Execute();
+                return string.Empty;
+            }
+            catch (CommandMessageCallbackException ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        var origCommands = new Dictionary<string, Type>(CommandFactory.commands);
+        try
+        {
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            CommandFactory.commands.Clear();
+            CommandFactory.LoadCommands();
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            // Disconnected / zero UID must not display UID:.
+            P2PBridge.SetConnectedForTests(false);
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{selfNodeId}}","synthetic_uid":0}""");
+            AssertEqual(false, RunP2P("id").Contains("UID:", StringComparison.Ordinal), "disconnected /p2p id omits UID");
+            AssertEqual(false, RunP2P("status").Contains("UID:", StringComparison.Ordinal), "disconnected /p2p status omits UID");
+
+            // Connected with non-zero UID.
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{selfNodeId}}","synthetic_uid":1200000301}""");
+            P2PBridge.SetConnectedForTests(true);
+
+            AssertEqual(false, P2PBridge.IsValidNodeId(null), "null NodeId rejected");
+            AssertEqual(false, P2PBridge.IsValidNodeId("Lena"), "player name Lena rejected as NodeId");
+            AssertEqual(false, P2PBridge.IsValidNodeId("test"), "plain word test rejected as NodeId");
+            AssertEqual(false, P2PBridge.IsValidNodeId(invalidShortHex), "63-char hex rejected as NodeId");
+            AssertEqual(false, P2PBridge.IsValidNodeId(invalidNonHex), "64-char non-hex rejected as NodeId");
+            AssertEqual(false, P2PBridge.IsValidNodeId(new string('ａ', 64)), "fullwidth hex digit rejected as NodeId");
+            AssertEqual(true, P2PBridge.IsValidNodeId(otherNodeId), "64-char lowercase hex accepted");
+            AssertEqual(true, P2PBridge.IsValidNodeId($"  {otherUpper}  "), "64-char uppercase hex with whitespace accepted");
+
+            AssertEqual(false, P2PBridge.AddPeer("Lena"), "AddPeer rejects Lena");
+            AssertEqual(false, P2PBridge.AddPeer("test"), "AddPeer rejects test");
+            AssertEqual(false, P2PBridge.AddPeer(selfNodeId), "AddPeer rejects self NodeId");
+            AssertEqual(false, P2PBridge.AddPeer(selfNodeId.ToUpperInvariant()), "AddPeer rejects uppercase self NodeId");
+            AssertEqual(false, P2PBridge.RemovePeer("test"), "RemovePeer rejects test");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "rejected AddPeer/RemovePeer enqueue nothing");
+
+            AssertEqual(true, P2PBridge.AddPeer(otherUpper), "AddPeer accepts valid other NodeId");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string queuedAdd), "AddPeer enqueues command");
+            AssertEqual($$"""{"op":"add_peer","peer_id":"{{otherNodeId}}"}""", queuedAdd, "AddPeer normalizes peer_id to lowercase");
+
+            string idMsg = RunP2P("id");
+            AssertEqual(true, idMsg.Contains($"NodeId: {selfNodeId}", StringComparison.Ordinal), "/p2p id includes NodeId");
+            AssertEqual(true, idMsg.Contains("UID: 1200000301", StringComparison.Ordinal), "/p2p id includes synthetic UID");
+
+            string statusMsg = RunP2P("status");
+            AssertEqual(true, statusMsg.Contains("UID: 1200000301", StringComparison.Ordinal), "/p2p status includes synthetic UID");
+
+            AssertEqual("Usage: /p2p add <node_id>", RunP2P("add"), "/p2p add missing arg shows usage");
+            AssertEqual("Usage: /p2p remove <node_id>", RunP2P("remove"), "/p2p remove missing arg shows usage");
+
+            string addLenaMsg = RunP2P("add", "Lena");
+            AssertEqual(true, addLenaMsg.Contains("Invalid NodeId 'Lena'", StringComparison.Ordinal) && addLenaMsg.Contains("64-character hex", StringComparison.Ordinal),
+                "/p2p add Lena returns clear NodeId validation error");
+
+            string addTestMsg = RunP2P("add", "test");
+            AssertEqual(true, addTestMsg.Contains("Invalid NodeId 'test'", StringComparison.Ordinal),
+                "/p2p add test returns clear NodeId validation error");
+
+            string addSelfMsg = RunP2P("add", selfNodeId.ToUpperInvariant());
+            AssertEqual("Cannot add your own NodeId as a peer.", addSelfMsg, "/p2p add uppercase self rejected");
+
+            string removeTestMsg = RunP2P("remove", "test");
+            AssertEqual(true, removeTestMsg.Contains("Invalid NodeId 'test'", StringComparison.Ordinal),
+                "/p2p remove test returns clear NodeId validation error");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "invalid /p2p commands enqueue nothing");
+
+            string addValidMsg = RunP2P("add", otherUpper);
+            AssertEqual($"Added P2P peer {otherNodeId}.", addValidMsg, "/p2p add valid NodeId normalizes to lowercase");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string queuedCmdAdd), "/p2p add enqueues command");
+            AssertEqual($$"""{"op":"add_peer","peer_id":"{{otherNodeId}}"}""", queuedCmdAdd, "/p2p add normalizes peer_id to lowercase");
+
+            string removeValidMsg = RunP2P("remove", otherUpper);
+            AssertEqual($"Removed P2P peer {otherNodeId}.", removeValidMsg, "/p2p remove valid NodeId normalizes to lowercase");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string queuedCmdRemove), "/p2p remove enqueues command");
+            AssertEqual($$"""{"op":"remove_peer","peer_id":"{{otherNodeId}}"}""", queuedCmdRemove, "/p2p remove normalizes peer_id to lowercase");
+        }
+        finally
+        {
+            P2PBridge.ResetForTests();
+            CommandFactory.commands.Clear();
+            foreach (var kvp in origCommands)
+                CommandFactory.commands[kvp.Key] = kvp.Value;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+        }
+    }
+
+    private static void ValidateSlashCommandExclusionAndWorldChatHistory(
+        LoopbackSessionHarness harness,
+        AscNet.Common.Database.Player localPlayer,
+        string verifiedGmNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        var origHandlers = new Dictionary<string, AscNet.GameServer.RequestPacketHandlerDelegate>(AscNet.GameServer.PacketFactory.ReqHandlers);
+        var origGuildCollection = AscNet.Common.Database.Guild.collection;
+        var origPlayerCollection = AscNet.Common.Database.Player.collection;
+        var origSessions = AscNet.GameServer.Server.Instance.Sessions;
+        var origCommands = new Dictionary<string, Type>(CommandFactory.commands);
+        string sessionKey = $"p2p-history-test-{Guid.NewGuid():N}";
+        string testDbName = $"asc_net_test_p2p_hist_{Guid.NewGuid():N}";
+        var client = AscNet.Common.Database.Guild.collection.Database.Client;
+        var testDb = client.GetDatabase(testDbName);
+        string selfNodeId = new string('b', 64);
+        string remotePeer = new string('c', 64);
+        const uint selfUid = 1200000401u;
+        const uint gmUid = 1300000402u;
+        const uint remoteUid = 1300000403u;
+        long localPlayerId = localPlayer.PlayerData.Id;
+        var origMentorState = localPlayer.Mentor;
+        var origPlayerName = localPlayer.PlayerData.Name;
+
+        try
+        {
+            P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            AscNet.Common.Database.Guild.collection = testDb.GetCollection<AscNet.Common.Database.Guild>("guilds");
+            AscNet.Common.Database.Player.collection = testDb.GetCollection<AscNet.Common.Database.Player>("players");
+            AscNet.Common.Database.Player.collection.InsertOne(localPlayer);
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            AscNet.GameServer.PacketFactory.LoadPacketHandlers();
+            CommandFactory.commands.Clear();
+            CommandFactory.LoadCommands();
+
+            // Create a local guild so Guild chat would normally persist & publish to P2P.
+            var guild = new AscNet.Common.Database.Guild
+            {
+                Id = 10_000_777,
+                Active = true,
+                Name = "HistoryTestGuild",
+                LeaderId = localPlayerId,
+                MemberIds = [localPlayerId],
+                RankNames = "Leader,Member",
+                ChatHistory = []
+            };
+            AscNet.Common.Database.Guild.collection.InsertOne(guild);
+
+            // Set up a mentor relationship pointing at a known P2P peer so Mentor chat would normally publish.
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{selfNodeId}}","synthetic_uid":{{selfUid}}}""");
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{remotePeer}}","uid":{{remoteUid}},"online":true,"profile":{"name":"RemoteMentor","level":80} }""");
+            localPlayer.Mentor = new AscNet.Common.Database.MentorState
+            {
+                PlayerType = 1,
+                TeacherId = remoteUid,
+                MentorChatHistory = []
+            };
+            localPlayer.Save();
+
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            // 1. Slash command in Guild chat stays local-only and never persists or publishes to P2P.
+            InvokeRegisteredRequestHandler(nameof(SendChatRequest), harness.Session, 78_001,
+                new SendChatRequest { ChatData = new ChatData { ChannelType = ChatChannelType.Guild, MsgType = ChatMsgType.Normal, Content = "/help" } });
+            NotifyChatMessage guildEcho = ReadPushPayload<NotifyChatMessage>(harness, nameof(NotifyChatMessage), "guild slash echo", maxPacketsToRead: 8);
+            AssertEqual("/help", guildEcho.Content, "guild slash command echoed locally");
+            AssertEqual(0, ReadResponsePayload<SendChatResponse>(harness, 78_001, nameof(SendChatResponse), "guild slash response", maxPacketsToRead: 8).Code, "guild slash response code");
+            var storedGuild = MongoDB.Driver.IFindFluentExtensions.FirstOrDefault(
+                MongoDB.Driver.IMongoCollectionExtensions.Find(AscNet.Common.Database.Guild.collection, g => g.Id == guild.Id));
+            AssertEqual(0, storedGuild?.ChatHistory.Count ?? -1, "guild slash command not saved to Guild.ChatHistory");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "guild slash command enqueues no P2P command");
+            while (harness.TryReadAvailablePacket("drain guild slash feedback", out _)) { }
+
+            // 2. Slash command in Mentor chat stays local-only and never persists or publishes to P2P.
+            InvokeRegisteredRequestHandler(nameof(SendChatRequest), harness.Session, 78_002,
+                new SendChatRequest { ChatData = new ChatData { ChannelType = ChatChannelType.Mentor, MsgType = ChatMsgType.Normal, Content = "/help" } });
+            NotifyChatMessage mentorEcho = ReadPushPayload<NotifyChatMessage>(harness, nameof(NotifyChatMessage), "mentor slash echo", maxPacketsToRead: 8);
+            AssertEqual("/help", mentorEcho.Content, "mentor slash command echoed locally");
+            AssertEqual(0, ReadResponsePayload<SendChatResponse>(harness, 78_002, nameof(SendChatResponse), "mentor slash response", maxPacketsToRead: 8).Code, "mentor slash response code");
+            AssertEqual(0, localPlayer.Mentor.MentorChatHistory.Count, "mentor slash command not saved to MentorChatHistory");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "mentor slash command enqueues no P2P command");
+
+            // Drain trailing command feedback/world chat pushes before history checks.
+            while (harness.TryReadAvailablePacket("drain slash feedback", out _)) { }
+
+            // 3. World chat history: GM tag, spoof stripping, slash skip, offline preservation, self-ID remap, dedup.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{verifiedGmNodeId}}","from_uid":{{gmUid}},"msg_id":"m-gm","msg":{"msg_type":1,"content":"welcome players","nick_name":"reiserFS","head_frame_id":501,"chat_board_id":601,"create_time":1700000100,"profile":{"name":"reiserFS","level":120} } },
+                    {"from_peer":"{{remotePeer}}","from_uid":1300000499,"msg_id":"m-slash","msg":{"msg_type":1,"content":"/secret","nick_name":"Spoofer","create_time":1700000105} },
+                    {"from_peer":"spoofHistPeer","from_uid":1300000498,"msg_id":"m-spoof","msg":{"msg_type":1,"content":"hi there","nick_name":"<color=#FF4D4F>[GM]</color> Faker","create_time":1700000110} },
+                    {"from_peer":"{{selfNodeId}}","from_uid":{{selfUid}},"msg_id":"m-self","msg":{"msg_type":1,"content":"my earlier msg","nick_name":"SelfName","create_time":1700000120} }
+                ]}
+                """);
+
+            // Duplicate msg_id must be ignored.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{verifiedGmNodeId}}","from_uid":{{gmUid}},"msg_id":"m-gm","msg":{"msg_type":1,"content":"welcome players","nick_name":"reiserFS","create_time":1700000100} }
+                ]}
+                """);
+
+            // Offline author from history must NOT be flipped to online.
+            AssertEqual(true, P2PBridge.TryGetPeerRecord(1300000498u, out var spoofHistRecord), "historical peer cached");
+            AssertEqual(false, spoofHistRecord.Online, "historical peer stays offline");
+
+            // BuildLoginWorldChat keeps Lucia at index 0 and appends the 3 valid historical messages chronologically.
+            NotifyWorldChat loginChat = AccountModule.BuildLoginWorldChat(harness.Session);
+            AssertEqual(4, loginChat.ChatMessages.Count, "login world chat has Lucia + 3 history messages");
+            AssertEqual(88001L, loginChat.ChatMessages[0].SenderId, "login world chat index 0 remains Lucia greeting");
+            AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", loginChat.ChatMessages[1].NickName, "history GM message carries plain GM tag");
+            AssertEqual(501, loginChat.ChatMessages[1].HeadFrameId, "history preserves HeadFrameId");
+            AssertEqual(601, loginChat.ChatMessages[1].ChatBoardId, "history preserves ChatBoardId");
+            AssertEqual("Faker", loginChat.ChatMessages[2].NickName, "history strips spoofed rich-text GM tag");
+            AssertEqual(localPlayerId, loginChat.ChatMessages[3].SenderId, "history remaps own NodeId messages to local player ID");
+            AssertEqual("my earlier msg", loginChat.ChatMessages[3].Content, "history preserves own message content");
+
+            // 4. Live session on channel 1 receives newly synced history once (not already-delivered messages).
+            origSessions[sessionKey] = harness.Session;
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{verifiedGmNodeId}}","from_uid":{{gmUid}},"msg_id":"m-gm","msg":{"msg_type":1,"content":"welcome players","nick_name":"reiserFS","create_time":1700000100} },
+                    {"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"m-new","msg":{"msg_type":1,"content":"synced later","nick_name":"RemoteMentor","create_time":1700000130} }
+                ]}
+                """);
+            NotifyWorldChat liveBatch = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "live synced world chat history", maxPacketsToRead: 8);
+            AssertEqual(1, liveBatch.ChatMessages.Count, "only newly unseen history message pushed to live session");
+            AssertEqual("synced later", liveBatch.ChatMessages[0].Content, "newly unseen history message content");
+
+            // 5. Re-receiving the same msg_id as live world_chat must not duplicate it to the session.
+            P2PBridge.HandleEventLine($$"""{"event":"world_chat","channel":1,"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"m-new","msg":{"msg_type":1,"content":"synced later","nick_name":"RemoteMentor","create_time":1700000130} }""");
+            AssertEqual(false, harness.TryReadAvailablePacket("duplicate live world_chat", out _), "duplicate msg_id not pushed twice");
+
+            // 6. Channel 2 history is delivered on SelectChatChannelRequest(2) only once.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":2,"messages":[
+                    {"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"m-ch2","msg":{"msg_type":1,"content":"channel two hello","nick_name":"RemoteMentor","create_time":1700000200} }
+                ]}
+                """);
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_003,
+                new SelectChatChannelRequest { ChannelId = 2 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_003, nameof(SelectChatChannelResponse), "select channel 2", maxPacketsToRead: 8).Code, "select channel 2 code");
+            NotifyWorldChat ch2Batch = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "channel 2 history push", maxPacketsToRead: 8);
+            AssertEqual(1, ch2Batch.ChatMessages.Count, "channel 2 history delivered on select");
+            AssertEqual("channel two hello", ch2Batch.ChatMessages[0].Content, "channel 2 history content");
+
+            // Re-selecting channel 2 emits no duplicate NotifyWorldChat.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_004,
+                new SelectChatChannelRequest { ChannelId = 2 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_004, nameof(SelectChatChannelResponse), "re-select channel 2", maxPacketsToRead: 8).Code, "re-select channel 2 code");
+            AssertEqual(false, harness.TryReadAvailablePacket("duplicate channel 2 history", out _), "channel 2 history not re-pushed on re-select");
+        }
+        finally
+        {
+            origSessions.TryRemove(sessionKey, out _);
+            ChatModule.ClearChannelSelection(localPlayerId);
+            localPlayer.Mentor = origMentorState;
+            localPlayer.PlayerData.Name = origPlayerName;
+            P2PBridge.ResetForTests();
+            CommandFactory.commands.Clear();
+            foreach (var kvp in origCommands)
+                CommandFactory.commands[kvp.Key] = kvp.Value;
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            foreach (var kvp in origHandlers)
+                AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
+            AscNet.Common.Database.Guild.collection = origGuildCollection;
+            AscNet.Common.Database.Player.collection = origPlayerCollection;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+            client.DropDatabase(testDbName);
+        }
+    }
+
+    private static void ValidateWzLineupAndRemoteProfileShowcase(
+        LoopbackSessionHarness harness,
+        AscNet.Common.Database.Player localPlayer,
+        string verifiedGmNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        var origHandlers = new Dictionary<string, AscNet.GameServer.RequestPacketHandlerDelegate>(AscNet.GameServer.PacketFactory.ReqHandlers);
+        var origSimState = localPlayer.SimulatedBattlefield;
+        var origSetting = localPlayer.PlayerData.AppearanceSettingInfo;
+        var origShowType = localPlayer.PlayerData.AppearanceShowType;
+        var origShowChars = localPlayer.PlayerData.ShowCharacters.ToList();
+        var origMedals = localPlayer.UnlockedMedals.ToList();
+        var origGather = localPlayer.GatherRewards.ToList();
+        var origClaimed = localPlayer.MissionProgress.ClaimedTaskIds.ToList();
+        var origBirthday = localPlayer.PlayerData.Birthday;
+        var origAssist = localPlayer.AssistCharacterId;
+        var origDormRooms = localPlayer.Dorm.Rooms.ToList();
+        var origSessions = AscNet.GameServer.Server.Instance.Sessions;
+        string sessionKey = $"p2p-showcase-test-{Guid.NewGuid():N}";
+        string remotePeer = verifiedGmNodeId;
+        const uint remoteUid = 1300000601u;
+        const uint friendUid = 1300000602u;
+
+        try
+        {
+            P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            AscNet.GameServer.PacketFactory.LoadPacketHandlers();
+
+            // --- Part A: WZ Player Lineup (local + remote P2P) ---
+            localPlayer.SimulatedBattlefield = new AscNet.Common.Database.SimulatedBattlefieldState();
+            ArenaModule.BuildLoginData(localPlayer);
+            int liveActivityNo = localPlayer.SimulatedBattlefield.ArenaActivityNo;
+            var arenaChallengeRows = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>();
+            var challenge = arenaChallengeRows
+                .Where(c => localPlayer.PlayerData.Level >= c.MinLv && localPlayer.PlayerData.Level <= c.MaxLv)
+                .OrderByDescending(c => c.ArenaLv)
+                .First();
+            localPlayer.SimulatedBattlefield.ArenaChallengeId = challenge.ChallengeId;
+            localPlayer.SimulatedBattlefield.ArenaLevel = challenge.ArenaLv;
+            localPlayer.SimulatedBattlefield.ArenaJoined = true;
+            localPlayer.SimulatedBattlefield.ArenaJoinActivity = liveActivityNo;
+            localPlayer.SimulatedBattlefield.ArenaPoint = 555_000;
+            localPlayer.SimulatedBattlefield.ArenaLastPointTime = 1_700_000_200;
+
+            var firstChar = harness.Session.character.Characters.First();
+            int firstCharId = checked((int)firstChar.Id);
+            var preFight = new PreFightRequest.PreFightRequestPreFightData
+            {
+                ArenaSelectIndex = 1,
+                CardIds = [firstChar.Id, 0u, 0u]
+            };
+            var activeAreas = ArenaModule.SelectedAreas(liveActivityNo, localPlayer.PlayerData.Id, challenge, 0);
+            int areaId = activeAreas[0];
+            ArenaModule.RecordAreaLineup(harness.Session, localPlayer.SimulatedBattlefield, areaId, 555_000, preFight);
+            localPlayer.SimulatedBattlefield.ArenaAreaMaxPoints[areaId] = 555_000;
+
+            var localRecords = ArenaModule.BuildP2PArenaRecords(localPlayer.SimulatedBattlefield, activeAreas);
+            AssertEqual(1, localRecords.Count, "WZ local arena record captured");
+            AssertEqual(areaId, localRecords[0].AreaId, "WZ local arena areaId");
+            AssertEqual(1, localRecords[0].SelectEnvironment, "WZ local arena selectEnvironment");
+            AssertEqual(firstCharId, localRecords[0].CharacterList[0], "WZ local arena slot 0 character");
+            AssertEqual(0, localRecords[0].CharacterList[1], "WZ local arena slot 1 empty");
+            AssertEqual(firstChar.Quality, localRecords[0].QualityList[0], "WZ local arena quality");
+
+            // Remote score_update with arena_records.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"score_update","from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"entry":{
+                    "board":"warzone","bracket":{{challenge.ChallengeId}},"sub_key":{{liveActivityNo}},"score":888000,"timestamp":1700000100,
+                    "arena_records":[{"area_id":{{areaId}},"point":888000,"select_environment":2,"character_list":[1021001,1031001,0],"head_fashion_ids":[111,222,0],"head_fashion_types":[1,2,0],"ability_list":[7800,7400,0],"partner_list":[8001,0,0],"quality_list":[6,5,0]}],
+                    "profile":{"name":"reiserFS","level":120}
+                } }
+                """);
+
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 79_001,
+                new ArenaChallengeGetRankRequest { ChallengeId = challenge.ChallengeId });
+            ArenaChallengeGetRankResponse wzRank = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 79_001, nameof(ArenaChallengeGetRankResponse), "WZ rank with lineups", maxPacketsToRead: 8);
+            var remoteRow = wzRank.Rank.RankPlayer.Single(p => p.PlayerId == remoteUid);
+            AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", remoteRow.Name, "WZ remote row keeps verified GM tag");
+            AssertEqual(1, remoteRow.CharacterRecords.Count, "WZ remote row has CharacterRecords");
+            AssertEqual(888000, remoteRow.CharacterRecords[0].Point, "WZ remote lineup point");
+            AssertEqual(2, remoteRow.CharacterRecords[0].SelectEnvironment, "WZ remote lineup environment");
+            AssertEqual(1021001, remoteRow.CharacterRecords[0].CharacterList[0], "WZ remote lineup char 0");
+            AssertEqual(7800, remoteRow.CharacterRecords[0].AbilityList[0], "WZ remote lineup ability 0");
+            AssertEqual(8001, remoteRow.CharacterRecords[0].PartnerList[0], "WZ remote lineup partner 0");
+            AssertEqual(111, remoteRow.CharacterRecords[0].CharacterHeadInfoList[0].HeadFashionId, "WZ remote lineup head fashion");
+            var localRow = wzRank.Rank.RankPlayer.Single(p => p.PlayerId == localPlayer.PlayerData.Id);
+            AssertEqual(1, localRow.CharacterRecords.Count, "WZ local row has CharacterRecords");
+            AssertEqual(firstCharId, localRow.CharacterRecords[0].CharacterList[0], "WZ local row lineup char 0");
+
+            // --- Part B: Full Remote Profile & Showcase Sync + Privacy ---
+            localPlayer.PlayerData.Birthday = new AscNet.Common.MsgPack.Birthday { Mon = 5, Day = 12 };
+            localPlayer.PlayerData.AppearanceSettingInfo = new AppearanceSettingInfo
+            {
+                TitleType = 1,
+                CharacterType = 2, // friends only
+                FashionType = 3,   // hidden
+                WeaponFashionType = 1,
+                DormitoryType = 1,
+                DormitoryId = 1
+            };
+            localPlayer.Social.Friends[friendUid] = 1_700_000_000;
+            localPlayer.UnlockedMedals = [new AscNet.Common.Database.MedalUnlockState { Id = 1001, Time = 1_700_000_000, KeepTime = 0 }];
+            localPlayer.GatherRewards = [11, 22, 33];
+            localPlayer.AssistCharacterId = (int)firstChar.Id;
+            localPlayer.Dorm.Rooms = [new AscNet.Common.Database.PlayerDormRoom { Id = 1, Name = "MainDorm" }];
+
+            // Stranger: characters (friend-only) and fashions (hidden) return 20037002; weapon_fashions (public) succeeds.
+            var (strangerCharCode, _) = ProfileModule.BuildLocalShowcasePayload(harness.Session, 1300000999u, "characters", 0);
+            AssertEqual(20037002, strangerCharCode, "friend-only characters hidden from stranger");
+            var (strangerFashionCode, _) = ProfileModule.BuildLocalShowcasePayload(harness.Session, 1300000999u, "fashions", 0);
+            AssertEqual(20037002, strangerFashionCode, "hidden fashions rejected");
+            var (strangerWeaponCode, _) = ProfileModule.BuildLocalShowcasePayload(harness.Session, 1300000999u, "weapon_fashions", 0);
+            AssertEqual(0, strangerWeaponCode, "public weapon_fashions allowed");
+
+            // Friend: characters & character_info succeed with computed Ability and compact skill lists on list endpoint.
+            var (friendCharsCode, friendCharsJson) = ProfileModule.BuildLocalShowcasePayload(harness.Session, friendUid, "characters", 0);
+            AssertEqual(0, friendCharsCode, "friend can fetch characters");
+            AssertEqual(true, System.Text.Encoding.UTF8.GetByteCount(friendCharsJson) < 50_000, "compact characters payload under 50KB");
+            var parsedChars = Newtonsoft.Json.JsonConvert.DeserializeObject<QueryPlayerCharacterListResponse>(friendCharsJson)!;
+            AssertEqual(true, parsedChars.CharacterShows.Count > 0, "friend characters non-empty");
+            AssertEqual(0, parsedChars.CharacterShows[0].SkillList.Count, "characters list stays compact");
+
+            var (friendInfoCode, friendInfoJson) = ProfileModule.BuildLocalShowcasePayload(harness.Session, friendUid, "character_info", firstChar.Id);
+            AssertEqual(0, friendInfoCode, "friend can fetch character_info");
+            var parsedInfo = Newtonsoft.Json.JsonConvert.DeserializeObject<QueryCharacterInfoResponse>(friendInfoJson)!;
+            AssertEqual(firstChar.Id, parsedInfo.CharacterData!.Id, "character_info returns requested character");
+
+            // Detail merges full stats while preserving verified GM tag and sanitizing Dorm/Guild strings.
+            var (detailCode, detailJson) = ProfileModule.BuildLocalShowcasePayload(harness.Session, friendUid, "detail", 0);
+            AssertEqual(0, detailCode, "detail showcase succeeds");
+            P2PBridge.HandleEventLine($$"""{"event":"peer_profile","peer_id":"{{remotePeer}}","uid":{{remoteUid}},"online":true,"profile":{"name":"<color=red>reiserFS</color>","level":120,"sign":"<b>Hi</b>","guild_name":"<size=9>Loop</size>"} }""");
+            AssertEqual(true, P2PBridge.TryGetPeerRecord(remoteUid, out var remotePeerRec), "remote GM peer record exists");
+            var merged = ProfileModule.MergeRemoteDetail(remotePeerRec, detailJson);
+            AssertEqual((long)remoteUid, merged["Id"], "merged detail preserves remote UID");
+            AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", merged["Name"], "merged detail preserves verified GM tag");
+            AssertEqual("Hi", merged["Sign"], "merged detail keeps sanitized sign");
+            var mergedGather = merged["GatherIds"] as List<long>;
+            AssertEqual(3, mergedGather?.Count ?? 0, "merged detail includes GatherIds");
+            var mergedMedals = merged["MedalInfos"] as List<NotifyMedalData.NotifyMedalDataMedalInfo>;
+            AssertEqual(1, mergedMedals?.Count ?? 0, "merged detail includes MedalInfos");
+            var mergedDorm = merged["DormDetail"] as Dictionary<string, object>;
+            AssertEqual("MainDorm", mergedDorm?["DormitoryName"], "merged detail includes DormDetail");
+            var mergedBirthday = merged["Birthday"] as AscNet.Common.MsgPack.Birthday;
+            AssertEqual(5L, mergedBirthday?.Mon, "merged detail preserves Birthday.Mon");
+            AssertEqual(12L, mergedBirthday?.Day, "merged detail preserves Birthday.Day");
+
+            // Live loopback RPC flow: full MessagePack handler round-trip for all showcase endpoints.
+            var origCharsList = harness.Session.character.Characters.ToList();
+            var origEquipsList = harness.Session.character.Equips.ToList();
+            var origScoreTitles = harness.Session.character.ScoreTitles.ToList();
+            var origAssignChapters = localPlayer.Assign.Chapters.ToList();
+            var origWalls = localPlayer.Profile.Walls.ToList();
+            var origDecorations = localPlayer.Profile.UnlockedDecorationIds.ToList();
+            var origHideCollection = localPlayer.Profile.HideCollection;
+            var origFashionType = localPlayer.PlayerData.AppearanceSettingInfo.FashionType;
+
+            P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{new string('d', 64)}}","synthetic_uid":1200000600}""");
+            P2PBridge.SetConnectedForTests(true);
+            origSessions[sessionKey] = harness.Session;
+            // Reply synchronously on a background watcher whenever get_profile_showcase is enqueued.
+            int outboundShowcaseCalls = 0;
+            bool forceTransientError = false;
+            string? forcedPayloadOverride = null;
+            using var watcherCts = new CancellationTokenSource();
+            Task watcher = Task.Run(async () =>
+            {
+                try
+                {
+                    while (!watcherCts.IsCancellationRequested)
+                    {
+                        if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd))
+                        {
+                            var j = Newtonsoft.Json.Linq.JObject.Parse(cmd);
+                            if (j.Value<string>("op") == "get_profile_showcase")
+                            {
+                                Interlocked.Increment(ref outboundShowcaseCalls);
+                                string reqId = j.Value<string>("request_id")!;
+                                string sec = j.Value<string>("section")!;
+                                long cid = j.Value<long>("character_id");
+                                (int c, string js) = forceTransientError
+                                    ? (ProfileModule.ShowcaseTransientErrorCode, string.Empty)
+                                    : forcedPayloadOverride is not null
+                                        ? (0, forcedPayloadOverride)
+                                        : ProfileModule.BuildLocalShowcasePayload(harness.Session, friendUid, sec, cid);
+                                P2PBridge.HandleEventLine(Newtonsoft.Json.JsonConvert.SerializeObject(new
+                                {
+                                    @event = "profile_showcase_response",
+                                    request_id = reqId,
+                                    from_peer = remotePeer,
+                                    from_uid = remoteUid,
+                                    section = sec,
+                                    character_id = cid,
+                                    code = c,
+                                    payload_json = js
+                                }));
+                            }
+                        }
+                        else
+                        {
+                            await Task.Delay(5, watcherCts.Token).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { }
+            }, watcherCts.Token);
+            try
+            {
+                // Ensure read-only showcase build does NOT mutate Walls or UnlockedDecorationIds when empty.
+                localPlayer.Profile.HideCollection = false;
+                localPlayer.Profile.Walls = [];
+                localPlayer.Profile.UnlockedDecorationIds = [];
+                var (roTitleCode, _) = ProfileModule.BuildLocalShowcasePayload(harness.Session, friendUid, "titles", 0);
+                AssertEqual(0, roTitleCode, "read-only titles showcase succeeds");
+                AssertEqual(0, localPlayer.Profile.Walls.Count, "read-only titles does not mutate Walls");
+                AssertEqual(0, localPlayer.Profile.UnlockedDecorationIds.Count, "read-only titles does not mutate UnlockedDecorationIds");
+
+                // Seed nested dynamic/object fields to verify MessagePack round-trip (no JObject leaks).
+                var awakeIds = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.equip.EquipAwakeTable>()
+                    .Select(r => r.Id)
+                    .ToHashSet();
+                uint realEquipTemplateId = checked((uint)AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.equip.EquipBreakThroughTable>()
+                    .First(r => r.Times == 0 && awakeIds.Contains(r.EquipId)).EquipId);
+                localPlayer.Assign.Chapters = [new AscNet.Common.Database.AssignChapterState { ChapterId = 1, CharacterId = firstChar.Id, IsGetReward = true }];
+                harness.Session.character.Equips.Add(new EquipData
+                {
+                    Id = 999_001u,
+                    TemplateId = realEquipTemplateId,
+                    CharacterId = firstCharId,
+                    Level = 1,
+                    AwakeSlotList = [1]
+                });
+                harness.Session.character.ScoreTitles =
+                [
+                    new NotifyScoreTitleData.NotifyScoreTitleDataTitleInfo
+                    {
+                        Id = 1001u,
+                        Quality = 3,
+                        Score = 50,
+                        ExpandInfo = new Dictionary<string, object> { ["Note"] = "test" }
+                    }
+                ];
+                localPlayer.Profile.Walls =
+                [
+                    new ProfileWall
+                    {
+                        Id = 1,
+                        IsShow = true,
+                        CollectionSetInfos = [new ProfileCollectionPlacement { Id = 1001u, SizeId = 3, X = 0, Y = 0 }]
+                    }
+                ];
+                localPlayer.PlayerData.AppearanceSettingInfo.FashionType = 1;
+
+                InvokeRegisteredRequestHandler(nameof(QueryPlayerDetailRequest), harness.Session, 79_002,
+                    new QueryPlayerDetailRequest { PlayerId = remoteUid });
+                var detailRsp = ReadResponsePayload<QueryPlayerDetailResponse>(
+                    harness, 79_002, nameof(QueryPlayerDetailResponse), "remote QueryPlayerDetailResponse", maxPacketsToRead: 8);
+                AssertEqual(0, detailRsp.Code, "remote detail code");
+                AssertEqual($"{P2PBridge.GmTagPrefix}reiserFS", detailRsp.Detail?["Name"]?.ToString(), "remote detail keeps GM tag");
+
+                InvokeRegisteredRequestHandler("QueryPlayerCharacterListRequest", harness.Session, 79_003,
+                    new ProfilePlayerRequest { PlayerId = remoteUid });
+                var charsRsp = ReadResponsePayload<QueryPlayerCharacterListResponse>(
+                    harness, 79_003, nameof(QueryPlayerCharacterListResponse), "remote QueryPlayerCharacterListResponse", maxPacketsToRead: 8);
+                AssertEqual(0, charsRsp.Code, "remote characters code");
+                AssertEqual(true, charsRsp.CharacterShows.Count > 0, "remote characters populated");
+
+                InvokeRegisteredRequestHandler("QueryPlayerFashionRequest", harness.Session, 79_004,
+                    new ProfilePlayerRequest { PlayerId = remoteUid });
+                var fashionRsp = ReadResponsePayload<QueryPlayerFashionResponse>(
+                    harness, 79_004, nameof(QueryPlayerFashionResponse), "remote QueryPlayerFashionResponse", maxPacketsToRead: 8);
+                AssertEqual(0, fashionRsp.Code, "remote fashions code");
+
+                InvokeRegisteredRequestHandler("QueryPlayerWeaponFashionRequest", harness.Session, 79_005,
+                    new ProfilePlayerRequest { PlayerId = remoteUid });
+                var weaponFashionRsp = ReadResponsePayload<QueryPlayerWeaponFashionResponse>(
+                    harness, 79_005, nameof(QueryPlayerWeaponFashionResponse), "remote QueryPlayerWeaponFashionResponse", maxPacketsToRead: 8);
+                AssertEqual(0, weaponFashionRsp.Code, "remote weapon fashions code");
+
+                InvokeRegisteredRequestHandler("QueryPlayerTitleRequest", harness.Session, 79_006,
+                    new ProfilePlayerRequest { PlayerId = remoteUid });
+                var titleRsp = ReadResponsePayload<QueryPlayerTitleResponse>(
+                    harness, 79_006, nameof(QueryPlayerTitleResponse), "remote QueryPlayerTitleResponse", maxPacketsToRead: 8);
+                AssertEqual(0, titleRsp.Code, "remote titles code");
+                AssertEqual(1, titleRsp.Titles.Count, "remote titles populated");
+                AssertEqual(1, titleRsp.Walls.Count, "remote walls populated");
+
+                InvokeRegisteredRequestHandler("QueryCharacterInfoRequest", harness.Session, 79_007,
+                    new ProfilePlayerRequest { PlayerId = remoteUid, CharacterId = firstChar.Id });
+                var charInfoRsp = ReadResponsePayload<QueryCharacterInfoResponse>(
+                    harness, 79_007, nameof(QueryCharacterInfoResponse), "remote QueryCharacterInfoResponse", maxPacketsToRead: 8);
+                AssertEqual(0, charInfoRsp.Code, "remote character_info code");
+                AssertEqual(1, charInfoRsp.AssignChapterRecords.Count, "remote AssignChapterRecords round-tripped");
+                AssertEqual(true, charInfoRsp.EquipData.Any(e => e.Id == 999_001u), "remote EquipData round-tripped");
+
+                // Endgame roster (135 constructs) compacts and fits under 58KB.
+                for (int i = 0; i < 135; i++)
+                {
+                    harness.Session.character.Characters.Add(new CharacterData
+                    {
+                        Id = firstChar.Id,
+                        Level = 80,
+                        Quality = 6,
+                        Star = 4,
+                        Grade = 5,
+                        Ability = 7000 + i
+                    });
+                }
+                var (endgameCode, endgameJson) = ProfileModule.BuildLocalShowcasePayload(harness.Session, friendUid, "characters", 0);
+                AssertEqual(0, endgameCode, "endgame 135-construct roster succeeds");
+                AssertEqual(true, System.Text.Encoding.UTF8.GetByteCount(endgameJson) <= 58_000, "endgame roster <= 58KB");
+                var endgameParsed = Newtonsoft.Json.JsonConvert.DeserializeObject<QueryPlayerCharacterListResponse>(endgameJson)!;
+                AssertEqual(true, endgameParsed.CharacterShows.Count > 0, "endgame roster non-empty");
+
+                // Transient error (-1) is NOT cached in ShowcaseCache.
+                forceTransientError = true;
+                int beforeCalls = Volatile.Read(ref outboundShowcaseCalls);
+                bool ok1 = P2PBridge.TryFetchRemoteShowcase(remoteUid, "character_info", 999_999L, out int errCode1, out _);
+                AssertEqual(true, ok1, "transient showcase reply received 1");
+                AssertEqual(ProfileModule.ShowcaseTransientErrorCode, errCode1, "transient showcase code -1 on call 1");
+                bool ok2 = P2PBridge.TryFetchRemoteShowcase(remoteUid, "character_info", 999_999L, out int errCode2, out _);
+                AssertEqual(true, ok2, "transient showcase reply received 2");
+                AssertEqual(ProfileModule.ShowcaseTransientErrorCode, errCode2, "transient showcase code -1 on call 2");
+                AssertEqual(beforeCalls + 2, Volatile.Read(ref outboundShowcaseCalls), "transient error was not cached");
+
+                // Inner {"Code":-1} cannot leak through an outer code=0 showcase response.
+                forceTransientError = false;
+                forcedPayloadOverride = "{\"Code\":-1}";
+                InvokeRegisteredRequestHandler("QueryCharacterInfoRequest", harness.Session, 79_008,
+                    new ProfilePlayerRequest { PlayerId = remoteUid, CharacterId = 888_888L });
+                var spoofedCodeRsp = ReadResponsePayload<QueryCharacterInfoResponse>(
+                    harness, 79_008, nameof(QueryCharacterInfoResponse), "spoofed inner code response", maxPacketsToRead: 8);
+                AssertEqual(0, spoofedCodeRsp.Code, "inner Code=-1 overridden to 0");
+                forcedPayloadOverride = null;
+
+                // Unsupported JSON primitives (BigInteger) normalize to null and serialize cleanly via MessagePack.
+                var bigTitleRsp = Newtonsoft.Json.JsonConvert.DeserializeObject<QueryPlayerTitleResponse>(
+                    "{\"Titles\":[{\"Id\":1,\"ExpandInfo\":{\"Note\":999999999999999999999999999999}}]}")!;
+                ProfileModule.SanitizeRemoteTitleResponse(bigTitleRsp);
+                byte[] bigTitleBytes = MessagePack.MessagePackSerializer.Serialize(bigTitleRsp);
+                AssertEqual(true, bigTitleBytes.Length > 0, "BigInteger ExpandInfo serialized safely via MessagePack");
+                var expandDict = bigTitleRsp.Titles[0].ExpandInfo as Dictionary<string, object?>;
+                AssertEqual((object?)null, expandDict?["Note"], "BigInteger normalized to null");
+            }
+            finally
+            {
+                watcherCts.Cancel();
+                try { watcher.Wait(500); } catch { }
+                harness.Session.character.Characters = origCharsList;
+                harness.Session.character.Equips = origEquipsList;
+                harness.Session.character.ScoreTitles = origScoreTitles;
+                localPlayer.Assign.Chapters = origAssignChapters;
+                localPlayer.Profile.Walls = origWalls;
+                localPlayer.Profile.UnlockedDecorationIds = origDecorations;
+                localPlayer.Profile.HideCollection = origHideCollection;
+                localPlayer.PlayerData.AppearanceSettingInfo.FashionType = origFashionType;
+            }
+        }
+        finally
+        {
+            origSessions.TryRemove(sessionKey, out _);
+            localPlayer.SimulatedBattlefield = origSimState;
+            localPlayer.PlayerData.AppearanceSettingInfo = origSetting;
+            localPlayer.PlayerData.AppearanceShowType = origShowType;
+            localPlayer.PlayerData.ShowCharacters = origShowChars;
+            localPlayer.UnlockedMedals = origMedals;
+            localPlayer.GatherRewards = origGather;
+            localPlayer.MissionProgress.ClaimedTaskIds = origClaimed;
+            localPlayer.PlayerData.Birthday = origBirthday;
+            localPlayer.AssistCharacterId = origAssist;
+            localPlayer.Dorm.Rooms = origDormRooms;
+            localPlayer.Social.Friends.Remove(friendUid);
+            P2PBridge.ResetForTests();
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            foreach (var kvp in origHandlers)
+                AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
         }
     }
 }

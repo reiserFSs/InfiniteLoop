@@ -38,6 +38,7 @@ const GOSSIP_EPOCH_SECS: i64 = 300;
 const REPLAY_MAX_PER_SENDER: usize = 2_048;
 const REPLAY_MAX_SENDERS: usize = 2_048;
 const BUCKETS: &[usize] = &[256, 1024, 4096, 16384, 65536];
+pub(crate) const MAX_DIRECT_PLAINTEXT_BYTES: usize = 65_536 - 4;
 
 /// Distinguishes a decryption/decapsulation mismatch (which may warrant a PQ rekey after peer restart)
 /// from hard security rejections (bad signature, replay, clock skew, version mismatch).
@@ -490,6 +491,100 @@ impl CryptoEngine {
         let plaintext = unpad_bucket(&padded)?;
         Ok((sender, plaintext))
     }
+
+    /// Verifies and decrypts a stored/synced gossip envelope without touching the live replay window.
+    pub fn open_historical_gossip(
+        &self,
+        topic: &TopicId,
+        env: &GossipSealedEnvelope,
+        max_age_ms: u64,
+    ) -> Result<(EndpointId, Vec<u8>)> {
+        if env.version != PROTOCOL_VERSION {
+            bail!("unsupported gossip envelope version {}", env.version);
+        }
+        let sender = EndpointId::from_bytes(&env.sender_id)
+            .context("invalid gossip envelope sender_id")?;
+        let now = now_ms();
+        if env.timestamp_ms < 0 {
+            bail!("historical gossip timestamp is negative");
+        }
+        if env.timestamp_ms > now.saturating_add(MAX_CLOCK_SKEW_MS as i64) {
+            bail!("historical gossip timestamp is in the future");
+        }
+        if env.timestamp_ms < now && now.saturating_sub(env.timestamp_ms) as u64 > max_age_ms {
+            bail!("historical gossip envelope expired");
+        }
+        let expected_epoch = (env.timestamp_ms / 1000) / GOSSIP_EPOCH_SECS;
+        if env.epoch != expected_epoch {
+            bail!("historical gossip epoch does not match timestamp");
+        }
+
+        let aad = gossip_aad(topic.as_bytes(), &env.sender_id, env.epoch, env.timestamp_ms, &env.nonce);
+        let sig_bytes: [u8; 64] = env
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow!("invalid gossip signature length"))?;
+        let sig = Signature::from_bytes(&sig_bytes);
+        let sig_hash = gossip_sig_hash(&aad, &env.ciphertext);
+        sender
+            .verify(&sig_hash, &sig)
+            .context("historical gossip Ed25519 signature verification failed")?;
+
+        let aead_key = derive_gossip_key(topic.as_bytes(), env.epoch, &env.nonce);
+        let cipher = Aes256Gcm::new_from_slice(aead_key.as_slice())
+            .map_err(|_| anyhow!("AES-256-GCM key init failed"))?;
+        let padded = cipher
+            .decrypt(
+                (&env.nonce).into(),
+                Payload {
+                    msg: &env.ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| anyhow!("AES-256-GCM historical gossip decryption failed"))?;
+
+        let plaintext = unpad_bucket(&padded)?;
+        Ok((sender, plaintext))
+    }
+
+    #[cfg(test)]
+    pub fn seal_gossip_at_for_test(
+        &self,
+        topic: &TopicId,
+        plaintext: &[u8],
+        timestamp_ms: i64,
+    ) -> Result<GossipSealedEnvelope> {
+        let padded = pad_bucket(plaintext)?;
+        let mut nonce = [0u8; 12];
+        rand::rng().fill_bytes(&mut nonce);
+        let epoch = (timestamp_ms / 1000) / GOSSIP_EPOCH_SECS;
+
+        let aad = gossip_aad(topic.as_bytes(), self.self_id.as_bytes(), epoch, timestamp_ms, &nonce);
+        let aead_key = derive_gossip_key(topic.as_bytes(), epoch, &nonce);
+        let cipher = Aes256Gcm::new_from_slice(aead_key.as_slice())
+            .map_err(|_| anyhow!("AES-256-GCM key init failed"))?;
+        let ciphertext = cipher
+            .encrypt(
+                (&nonce).into(),
+                Payload {
+                    msg: &padded,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| anyhow!("AES-256-GCM gossip encryption failed"))?;
+        let sig_hash = gossip_sig_hash(&aad, &ciphertext);
+        let signature = self.signing_key.sign(&sig_hash).to_bytes().to_vec();
+        Ok(GossipSealedEnvelope {
+            version: PROTOCOL_VERSION,
+            sender_id: *self.self_id.as_bytes(),
+            epoch,
+            timestamp_ms,
+            nonce,
+            ciphertext,
+            signature,
+        })
+    }
 }
 
 fn now_ms() -> i64 {
@@ -705,5 +800,80 @@ mod tests {
         assert!(window
             .check_and_insert([0xFFu8; 32], [0x03u8; 12], now + MAX_CLOCK_SKEW_MS as i64 + 1)
             .is_ok());
+    }
+
+    #[test]
+    fn historical_gossip_verifies_signed_old_and_rejects_invalid() {
+        let alice = CryptoEngine::new(SecretKey::generate());
+        let bob = CryptoEngine::new(SecretKey::generate());
+        let topic = channel_topic(1);
+        let payload = b"{\"kind\":\"world_chat\",\"channel\":1}";
+        let one_day_ms: u64 = 86_400 * 1000;
+        let seven_days_ms: u64 = 7 * one_day_ms;
+
+        // 1-day-old signed envelope succeeds and does not reject repeat reads.
+        let old_ts = now_ms() - one_day_ms as i64;
+        let env = alice
+            .seal_gossip_at_for_test(&topic, payload, old_ts)
+            .expect("seal old");
+        let (sender, opened) = bob
+            .open_historical_gossip(&topic, &env, seven_days_ms)
+            .expect("open old");
+        assert_eq!(sender, alice.self_id);
+        assert_eq!(opened, payload);
+        assert!(bob
+            .open_historical_gossip(&topic, &env, seven_days_ms)
+            .is_ok());
+
+        // Forged ciphertext rejected.
+        let mut forged = env.clone();
+        forged.ciphertext[0] ^= 0xFF;
+        assert!(bob
+            .open_historical_gossip(&topic, &forged, seven_days_ms)
+            .is_err());
+
+        // Wrong topic rejected.
+        assert!(bob
+            .open_historical_gossip(&channel_topic(2), &env, seven_days_ms)
+            .is_err());
+
+        // Mismatched epoch rejected.
+        let mut bad_epoch = env.clone();
+        bad_epoch.epoch += 1;
+        assert!(bob
+            .open_historical_gossip(&topic, &bad_epoch, seven_days_ms)
+            .is_err());
+
+        // Slight future clock skew within MAX_CLOCK_SKEW_MS is accepted (no u64 wrap-around).
+        let skew_env = alice
+            .seal_gossip_at_for_test(&topic, payload, now_ms() + 60_000)
+            .expect("seal near future");
+        assert!(bob
+            .open_historical_gossip(&topic, &skew_env, seven_days_ms)
+            .is_ok());
+
+        // Negative timestamp rejected.
+        let neg_env = alice
+            .seal_gossip_at_for_test(&topic, payload, -1_000)
+            .expect("seal negative");
+        assert!(bob
+            .open_historical_gossip(&topic, &neg_env, seven_days_ms)
+            .is_err());
+
+        // Future timestamp beyond MAX_CLOCK_SKEW_MS rejected.
+        let future_env = alice
+            .seal_gossip_at_for_test(&topic, payload, now_ms() + MAX_CLOCK_SKEW_MS as i64 + 60_000)
+            .expect("seal future");
+        assert!(bob
+            .open_historical_gossip(&topic, &future_env, seven_days_ms)
+            .is_err());
+
+        // Expired timestamp rejected.
+        let expired_env = alice
+            .seal_gossip_at_for_test(&topic, payload, now_ms() - (seven_days_ms as i64 + 60_000))
+            .expect("seal expired");
+        assert!(bob
+            .open_historical_gossip(&topic, &expired_env, seven_days_ms)
+            .is_err());
     }
 }

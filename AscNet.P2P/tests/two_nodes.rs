@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use ascnet_p2p::node::P2PNode;
 use ascnet_p2p::protocol::{
-    synthetic_guild_id, BridgeEvent, ChatPayload, DormPeerState, GuildMemberSummary,
-    GuildSnapshot, GuildSummary, PeerProfile, ScoreEntry,
+    synthetic_guild_id, ArenaAreaRecord, BridgeEvent, ChatPayload, DormPeerState,
+    GuildMemberSummary, GuildSnapshot, GuildSummary, PeerProfile, ScoreEntry,
 };
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
@@ -115,6 +115,7 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
                     from_peer,
                     from_uid,
                     msg,
+                    ..
                 } => return (channel, from_peer, from_uid, msg),
                 _ => continue,
             }
@@ -199,6 +200,7 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
             sub_key: 100,
             score: 5_120_000,
             character_ids: vec![1441003, 1061004, 1321003],
+            arena_records: vec![],
             timestamp: 1_700_000_100,
             profile: Some(profile_a),
         })
@@ -822,5 +824,225 @@ async fn federated_guild_directory_lifecycle_and_dorm_isolation() {
     assert_eq!(got_kick, (node_a.id().to_string(), expected_key));
 
     node_a.shutdown().await.expect("shutdown a");
+    node_b.shutdown().await.expect("shutdown b");
+}
+
+#[tokio::test]
+async fn profile_showcase_rpc_and_arena_lineup_gossip() {
+    let lookup_a = MemoryLookup::new();
+    let lookup_b = MemoryLookup::new();
+    let node_a = std::sync::Arc::new(loopback_node(61, lookup_a.clone()).await);
+    let node_b = loopback_node(62, lookup_b.clone()).await;
+    lookup_a.add_endpoint_info(node_b.addr());
+    lookup_b.add_endpoint_info(node_a.addr());
+
+    let mut events_a = node_a.subscribe_events();
+    let mut events_b = node_b.subscribe_events();
+
+    // Invalid section returns code 5 immediately without contacting peer.
+    let invalid = node_a
+        .fetch_profile_showcase(node_b.id(), "req-invalid".into(), "invalid_section".into(), 0)
+        .await
+        .expect("invalid section handled");
+    match invalid {
+        BridgeEvent::ProfileShowcaseResponse { code, .. } => assert_eq!(code, 5),
+        other => panic!("unexpected event {other:?}"),
+    }
+
+    // Live direct PQ RPC showcase round-trip.
+    let responder = std::sync::Arc::clone(&node_a);
+    let node_b_id = node_b.id().to_string();
+    let reply_task = tokio::spawn(async move {
+        let req_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let BridgeEvent::ProfileShowcaseRequest {
+                    request_id,
+                    from_peer,
+                    section,
+                    character_id,
+                    ..
+                } = events_a.recv().await.expect("showcase req recv")
+                {
+                    assert_eq!(section, "character_info");
+                    assert_eq!(character_id, 1021001);
+                    assert_eq!(from_peer, node_b_id);
+                    return request_id;
+                }
+            }
+        })
+        .await
+        .expect("showcase request timeout");
+        responder
+            .reply_profile_showcase(req_id, 0, "{\"Code\":0,\"WeaponFashionId\":999}".into())
+            .await;
+    });
+
+    let resp = node_b
+        .fetch_profile_showcase(node_a.addr(), "req-1".into(), "character_info".into(), 1021001)
+        .await
+        .expect("fetch_profile_showcase");
+    reply_task.await.expect("reply task panicked");
+    match resp {
+        BridgeEvent::ProfileShowcaseResponse {
+            request_id,
+            code,
+            payload_json,
+            section,
+            character_id,
+            ..
+        } => {
+            assert_eq!(request_id, "req-1");
+            assert_eq!(section, "character_info");
+            assert_eq!(character_id, 1021001);
+            assert_eq!(code, 0);
+            assert_eq!(payload_json, "{\"Code\":0,\"WeaponFashionId\":999}");
+        }
+        other => panic!("unexpected showcase response {other:?}"),
+    }
+
+    // ScoreEntry.arena_records gossip round-trip.
+    node_a
+        .join_leaderboards(vec![node_b.id()])
+        .await
+        .expect("join lb a");
+    node_b
+        .join_leaderboards(vec![node_a.id()])
+        .await
+        .expect("join lb b");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let entry = ScoreEntry {
+        board: "warzone".into(),
+        bracket: 20,
+        sub_key: 100,
+        score: 1_500_000,
+        character_ids: vec![1021001, 1031001, 1041001],
+        arena_records: vec![ArenaAreaRecord {
+            area_id: 101,
+            point: 500_000,
+            select_environment: 1,
+            character_list: vec![1021001, 1031001, 0],
+            head_fashion_ids: vec![111, 222, 0],
+            head_fashion_types: vec![1, 1, 0],
+            ability_list: vec![7500, 7200, 0],
+            partner_list: vec![8001, 0, 0],
+            quality_list: vec![6, 5, 0],
+        }],
+        timestamp: 1_700_000_500,
+        profile: None,
+    };
+    node_a
+        .publish_score(entry.clone())
+        .await
+        .expect("publish_score");
+    let got_score = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::ScoreUpdate { entry: recv, .. } =
+                events_b.recv().await.expect("score recv")
+            {
+                return recv;
+            }
+        }
+    })
+    .await
+    .expect("score update timeout");
+    assert_eq!(got_score.arena_records, entry.arena_records);
+
+    // ~50 KB quote-heavy JSON payload (which would exceed 65,532B if double-escaped as a string) round-trips cleanly.
+    let mut big_items = serde_json::Map::new();
+    for i in 0..900 {
+        big_items.insert(
+            format!("key_{i:04}"),
+            serde_json::Value::String(format!("quoted_\"value\"_{i:04}_abcdefghijklmnop")),
+        );
+    }
+    let big_json = serde_json::to_string(&serde_json::Value::Object(big_items)).expect("big json");
+    assert!(
+        big_json.len() > 46_000 && big_json.len() < 59_000,
+        "unexpected big_json size: {}",
+        big_json.len()
+    );
+    let mut events_a_big = node_a.subscribe_events();
+    let responder_big = std::sync::Arc::clone(&node_a);
+    let big_json_reply = big_json.clone();
+    let reply_big = tokio::spawn(async move {
+        let req_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let BridgeEvent::ProfileShowcaseRequest { request_id, section, .. } =
+                    events_a_big.recv().await.expect("big req recv")
+                {
+                    if section == "characters" {
+                        return request_id;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("big showcase req timeout");
+        responder_big
+            .reply_profile_showcase(req_id, 0, big_json_reply)
+            .await;
+    });
+    let big_resp = node_b
+        .fetch_profile_showcase(node_a.addr(), "req-big".into(), "characters".into(), 0)
+        .await
+        .expect("fetch big showcase");
+    reply_big.await.expect("reply big panicked");
+    match big_resp {
+        BridgeEvent::ProfileShowcaseResponse {
+            request_id,
+            code,
+            payload_json,
+            ..
+        } => {
+            assert_eq!(request_id, "req-big");
+            assert_eq!(code, 0);
+            let parsed_sent: serde_json::Value = serde_json::from_str(&big_json).unwrap();
+            let parsed_recv: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
+            assert_eq!(parsed_recv, parsed_sent);
+        }
+        other => panic!("unexpected big showcase response {other:?}"),
+    }
+
+    // Oversized (>60KB) reply returns transient error code -1 and empty payload without dropping the QUIC stream.
+    let huge_json = format!("{{\"blob\":\"{}\"}}", "x".repeat(61_000));
+    let mut events_a_huge = node_a.subscribe_events();
+    let responder_huge = std::sync::Arc::clone(&node_a);
+    let reply_huge = tokio::spawn(async move {
+        let req_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let BridgeEvent::ProfileShowcaseRequest { request_id, section, .. } =
+                    events_a_huge.recv().await.expect("huge req recv")
+                {
+                    if section == "titles" {
+                        return request_id;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("huge showcase req timeout");
+        responder_huge
+            .reply_profile_showcase(req_id, 0, huge_json)
+            .await;
+    });
+    let huge_resp = node_b
+        .fetch_profile_showcase(node_a.addr(), "req-huge".into(), "titles".into(), 0)
+        .await
+        .expect("fetch huge showcase");
+    reply_huge.await.expect("reply huge panicked");
+    match huge_resp {
+        BridgeEvent::ProfileShowcaseResponse {
+            request_id,
+            code,
+            payload_json,
+            ..
+        } => {
+            assert_eq!(request_id, "req-huge");
+            assert_eq!(code, -1);
+            assert!(payload_json.is_empty());
+        }
+        other => panic!("unexpected huge showcase response {other:?}"),
+    }
+
     node_b.shutdown().await.expect("shutdown b");
 }

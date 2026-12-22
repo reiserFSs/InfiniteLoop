@@ -1845,6 +1845,7 @@ namespace AscNet.GameServer.Handlers
                 ServerText.LoginGreeting(region, session.player.PlayerData.Name, FreeNotice.FreeText(region)), region));
             if (session.IsHosted)
                 loginWorldChat.ChatMessages.Add(ChatModule.MakeLuciaWorldMessage(FreeNotice.HostedText(region), region));
+            loginWorldChat.ChatMessages.AddRange(ChatModule.BuildLoginWorldChatHistory(session));
             return loginWorldChat;
         }
 

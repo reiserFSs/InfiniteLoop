@@ -47,6 +47,7 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
     let mut events = node.subscribe_events();
     let (reply_tx, mut reply_rx) = mpsc::channel::<BridgeEvent>(256);
     let cmd_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_COMMANDS));
+    let showcase_slots = Arc::new(Semaphore::new(8));
 
     write_event(
         &mut write_half,
@@ -56,6 +57,13 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
         },
     )
     .await?;
+    for (channel, messages) in node.channel_history_snapshot(None).await {
+        write_event(
+            &mut write_half,
+            &BridgeEvent::WorldChatHistory { channel, messages },
+        )
+        .await?;
+    }
 
     loop {
         tokio::select! {
@@ -77,6 +85,44 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
                     continue;
                 }
                 match serde_json::from_str::<BridgeCommand>(&line) {
+                    Ok(BridgeCommand::ReplyProfileShowcase {
+                        request_id,
+                        code,
+                        payload_json,
+                    }) => {
+                        node.reply_profile_showcase(request_id, code, payload_json).await;
+                        continue;
+                    }
+                    Ok(cmd @ BridgeCommand::GetProfileShowcase { .. }) => {
+                        let Ok(permit) = Arc::clone(&showcase_slots).try_acquire_owned() else {
+                            if let BridgeCommand::GetProfileShowcase {
+                                request_id,
+                                peer_id,
+                                section,
+                                character_id,
+                            } = cmd
+                            {
+                                let _ = reply_tx.try_send(BridgeEvent::ProfileShowcaseResponse {
+                                    request_id,
+                                    from_peer: peer_id,
+                                    from_uid: 0,
+                                    section,
+                                    character_id,
+                                    code: -1,
+                                    payload_json: String::new(),
+                                });
+                            }
+                            continue;
+                        };
+                        let node_ref = Arc::clone(&node);
+                        let tx = reply_tx.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            if let Some(reply) = dispatch_command(&node_ref, cmd).await {
+                                let _ = tx.send(reply).await;
+                            }
+                        });
+                    }
                     Ok(cmd) => {
                         let Ok(permit) = Arc::clone(&cmd_slots).try_acquire_owned() else {
                             let _ = reply_tx.try_send(BridgeEvent::Error {
@@ -490,6 +536,45 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 message: format!("invalid peer_id '{peer_id}': {err}"),
             }),
         },
+        BridgeCommand::GetProfileShowcase {
+            request_id,
+            peer_id,
+            section,
+            character_id,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .fetch_profile_showcase(id, request_id.clone(), section.clone(), character_id)
+                .await
+            {
+                Ok(ev) => Some(ev),
+                Err(_) => Some(BridgeEvent::ProfileShowcaseResponse {
+                    request_id,
+                    from_peer: peer_id,
+                    from_uid: crate::protocol::synthetic_uid(&id),
+                    section,
+                    character_id,
+                    code: -1,
+                    payload_json: String::new(),
+                }),
+            },
+            Err(_) => Some(BridgeEvent::ProfileShowcaseResponse {
+                request_id,
+                from_peer: peer_id,
+                from_uid: 0,
+                section,
+                character_id,
+                code: 20037001,
+                payload_json: String::new(),
+            }),
+        },
+        BridgeCommand::ReplyProfileShowcase {
+            request_id,
+            code,
+            payload_json,
+        } => {
+            node.reply_profile_showcase(request_id, code, payload_json).await;
+            None
+        }
         BridgeCommand::Status => Some(node.status().await),
     }
 }
