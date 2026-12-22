@@ -161,7 +161,7 @@ public static class BulkActions
         foreach (CharacterData character in session.character.Characters)
         {
             PlayerBuild.MaxProgress(session, character, newGatherIds);
-            PlayerBuild.MaxSkills(session, character);
+            PlayerBuild.MaxSkills(session, character, editing: true);
         }
         EvolutionHeadPortraitModule.ReconcileOwnedCharacters(session);
     }

@@ -89,7 +89,7 @@ internal static class EquipBuild
             int skillId = (int)skill.Id;
             if (Character.SkillBonusLevels(after, character, skillId, plus) <= Character.SkillBonusLevels(before, character, skillId, plus))
                 continue;
-            int cap = Character.EffectiveSkillCap(after, character, skillId, plus);
+            int cap = Character.EditingSkillCap(after, character, skillId, plus);
             if (skill.Level > cap)
                 throw Reject($"character {characterId} skill {skillId} is level {skill.Level}; with this change the client allows at most level {cap} " +
                     $"(max {Character.SkillLevelCeiling(skillId)} including resonance/overrun bonuses). Lower the skill level first.");

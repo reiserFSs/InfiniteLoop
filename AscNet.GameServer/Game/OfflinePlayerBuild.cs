@@ -31,7 +31,7 @@ public static class OfflinePlayerBuild
         foreach (CharacterData character in targets)
         {
             PlayerBuild.MaxProgress(session, character, newGatherIds);
-            PlayerBuild.MaxSkills(session, character);
+            PlayerBuild.MaxSkills(session, character, editing: true);
         }
         bool headsChanged = EvolutionHeadPortraitModule.ReconcileOwnedCharacters(session);
         session.character.SaveChecked();

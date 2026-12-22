@@ -55,8 +55,13 @@ internal static class PlayerBuild
         TableReaderV2.Parse<CharacterTrustExpTable>().Where(row => row.CharacterId == character.Id)
             .Select(row => row.TrustLv).Order().ToList();
 
-    public static int SkillCap(Session session, CharacterData character, int skillId) =>
-        Character.EffectiveSkillCap(session.character.Equips, character, skillId, FightModule.BuildCharacterSkillPlus(session, character));
+    public static int SkillCap(Session session, CharacterData character, int skillId, bool editing = false)
+    {
+        IReadOnlyDictionary<int, int> plus = FightModule.BuildCharacterSkillPlus(session, character);
+        return editing
+            ? Character.EditingSkillCap(session.character.Equips, character, skillId, plus)
+            : Character.EffectiveSkillCap(session.character.Equips, character, skillId, plus);
+    }
 
     public static IEnumerable<EnhanceSkillGroupTable> EnhanceGroups(CharacterData character)
     {
@@ -180,15 +185,15 @@ internal static class PlayerBuild
     }
 
     /// <summary>
-    /// One unlocked skill's base level, up to what the skill's ceiling (35, or the end of its CharacterSkillLevelEffect rows)
-    /// leaves after the current gear and Border Pact bonuses. Normal play's upgrade terminal (18) does not bound it.
+    /// One unlocked skill's base level. Normal commands use the upgrade terminal; DbTool callers opt into the higher client
+    /// effect ceiling through <paramref name="editing"/>.
     /// </summary>
-    public static void SetSkillLevel(Session session, CharacterData character, int skillId, int level)
+    public static void SetSkillLevel(Session session, CharacterData character, int skillId, int level, bool editing = false)
     {
         CharacterSkill skill = character.SkillList.Find(row => row.Id == (uint)skillId)
             ?? throw new PlayerBuildException($"Character {character.Id} has no unlocked skill {skillId}. Skills: " +
                 string.Join(",", character.SkillList.Select(row => row.Id)));
-        int cap = SkillCap(session, character, skillId);
+        int cap = SkillCap(session, character, skillId, editing);
         if (level < 1 || level > cap)
             throw new PlayerBuildException($"Skill {skillId} level must be 1-{Math.Max(cap, 0)} (effective limit {Character.SkillLevelCeiling(skillId)} " +
                 "minus resonance, overrun and Border Pact levels).");
@@ -221,11 +226,11 @@ internal static class PlayerBuild
             current.Level = level;
     }
 
-    /// <summary>Every unlocked skill to the highest base level its ceiling allows with the current gear and Border Pact.</summary>
-    public static void MaxSkills(Session session, CharacterData character)
+    /// <summary>Every unlocked skill to its normal or DbTool-selected base cap with the current gear and Border Pact.</summary>
+    public static void MaxSkills(Session session, CharacterData character, bool editing = false)
     {
         foreach (CharacterSkill skill in character.SkillList)
-            skill.Level = Math.Max(1, SkillCap(session, character, (int)skill.Id));
+            skill.Level = Math.Max(1, SkillCap(session, character, (int)skill.Id, editing));
     }
 
     /// <summary>Every ownable character the player does not have yet, granted the way a reward grants one.</summary>
