@@ -78,7 +78,7 @@ export -f run_one
 export work
 
 started=$(date +%s)
-awk -F '\t' '{ printf "%s\\0%s\\0", $1, $2 }' "$work/switches" | xargs -0 -n 2 -P "$jobs" bash -c 'run_one "$1" "$2"' _ || true
+awk -F '\t' '{ printf "%s%c%s%c", $1, 0, $2, 0 }' "$work/switches" | xargs -0 -n 2 -P "$jobs" bash -c 'run_one "$1" "$2"' _ || true
 
 failed=0
 while IFS=$'\t' read -r i sw; do

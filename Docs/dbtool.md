@@ -80,7 +80,7 @@ Writes:
 
 The raw document editor (`/api/doc`) sends the document's version with the load and must send it back with the save
 (`changed-since` if it changed, for example because a game was played in between). A save the server's model could not
-load is refused (`not-loadable`). An account's `password` and `token` are never shown and cannot be set
+load is refused (`not-loadable`). An account's `password` and `token`, and a player's `token`, are never shown and cannot be set
 (`secret-field`); a save keeps the stored ones.
 
 Export and manual backup also wait for no game session and hold the game closed while they read, so every collection

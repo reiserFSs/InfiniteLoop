@@ -1671,26 +1671,61 @@ impl P2PNode {
         }
     }
 
-    /// Looks again for saved friends whose profile has not come yet: they were offline when they were added or when this
-    /// node started. Topics are joined with the friends known at that moment, so they are offered here again.
+    /// Looks again for saved friends that are offline or have not yet been live-probed in this session.
+    /// Active gossip topics are re-joined with those peers so they are offered again when they come online.
     pub async fn reach_saved_peers(&self) {
         let saved = self.state.saved_peers.read().await.clone();
-        let known = self.state.peer_profiles.read().await;
-        let missing: Vec<EndpointId> = saved
-            .iter()
-            .filter(|id| !known.contains_key(*id))
-            .copied()
-            .collect();
-        drop(known);
+        let missing: Vec<EndpointId> = {
+            let known = self.state.peer_profiles.read().await;
+            let online = self.state.online_peers.read().await;
+            saved
+                .iter()
+                .filter(|id| {
+                    !online.contains_key(*id)
+                        || !known
+                            .get(*id)
+                            .is_some_and(|c| c.profile.is_meaningful() && c.probed_at.is_some())
+                })
+                .copied()
+                .collect()
+        };
         if missing.is_empty() || !self.network_ready() {
             return;
         }
-        let mut senders: Vec<GossipSender> = self.channels.read().await.values()
-            .map(|active| active.sender.clone()).collect();
+        let mut senders: Vec<GossipSender> = self
+            .channels
+            .read()
+            .await
+            .values()
+            .map(|active| active.sender.clone())
+            .collect();
         if let Some(active) = self.leaderboard.read().await.as_ref() {
             senders.push(active.sender.clone());
         }
-        senders.extend(self.dorm_rooms.read().await.values().map(|active| active.sender.clone()));
+        if let Some(active) = self.guild_directory.read().await.as_ref() {
+            senders.push(active.sender.clone());
+        }
+        senders.extend(
+            self.guild_topics
+                .read()
+                .await
+                .values()
+                .map(|active| active.sender.clone()),
+        );
+        senders.extend(
+            self.dorm_rooms
+                .read()
+                .await
+                .values()
+                .map(|active| active.sender.clone()),
+        );
+        senders.extend(
+            self.bigworld_hubs
+                .read()
+                .await
+                .values()
+                .map(|active| active.sender.clone()),
+        );
         for sender in senders {
             let _ = sender.join_peers(missing.clone()).await;
         }

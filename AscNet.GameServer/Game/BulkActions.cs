@@ -179,7 +179,7 @@ public static class BulkActions
         Dictionary<long, BsonDocument> equips = Snapshot(session.character.Equips, equip => equip.Id);
         Dictionary<long, BsonDocument> characters = Snapshot(session.character.Characters, character => character.Id);
         if (session.character.Equips.Count > 0)
-            PlayerBuild.MaxEquips(session, session.character.Equips.ToList(), out _);
+            PlayerBuild.MaxEquips(session, session.character.Equips.ToList(), out _, editing: true);
         return Done(
         [
             LineOf("equip.maxed", Changed(equips, session.character.Equips, equip => equip.Id, EquipBuild.NameOf)),
@@ -386,7 +386,7 @@ public static class BulkActions
         Dictionary<long, BsonDocument> equips = Snapshot(session.character.Equips, equip => equip.Id);
         Dictionary<long, BsonDocument> partners = Snapshot(session.character.Partners, partner => partner.Id);
         if (session.character.Equips.Count > 0)
-            PlayerBuild.MaxEquips(session, session.character.Equips.ToList(), out _);
+            PlayerBuild.MaxEquips(session, session.character.Equips.ToList(), out _, editing: true);
         int incomplete = MaxCubsOn(session);
         MaxCharactersOn(session);
         return Done(

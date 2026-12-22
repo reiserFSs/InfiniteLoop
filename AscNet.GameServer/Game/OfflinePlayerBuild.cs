@@ -60,7 +60,7 @@ public static class OfflinePlayerBuild
                 ?? throw new EditRejected("not-owned", $"Player {uid} has no equipment {equipId}.")];
         if (equips.Count == 0)
             return 0;
-        PlayerBuild.MaxEquips(session, equips, out _);
+        PlayerBuild.MaxEquips(session, equips, out _, editing: true);
         session.character.SaveChecked();
         return equips.Count;
     });

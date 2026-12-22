@@ -226,7 +226,7 @@ public static class RecommendedGear
         {
             List<(uint Id, int Level, int Bt, int Overrun, int Awake)> was = worn
                 .Select(equip => (equip.Id, equip.Level, equip.Breakthrough, equip.WeaponOverrunData?.Level ?? 0, equip.AwakeSlotList?.Count ?? 0)).ToList();
-            PlayerBuild.MaxEquips(session, worn, out _);
+            PlayerBuild.MaxEquips(session, worn, out _, editing: true);
             for (int index = 0; index < worn.Count; index++)
             {
                 EquipData equip = worn[index];
@@ -352,7 +352,7 @@ public static class RecommendedGear
         {
             try
             {
-                EquipBuild.SetResonance(session, equip, slot, kind, id, (int)character.Id);
+                EquipBuild.SetResonance(session, equip, slot, kind, id, (int)character.Id, editing: true);
                 steps.Add(new ResonanceStep(site, equipName, slot, kind, id, label, "set", lowered.Count > 0 ? "lowered" : null));
                 changes++;
                 return;

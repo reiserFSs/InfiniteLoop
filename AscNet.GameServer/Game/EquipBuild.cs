@@ -75,7 +75,7 @@ internal static class EquipBuild
     /// Rejects when the proposal raises a skill's bonus so base + bonuses passes the client's
     /// CharacterSkillLevelEffect maximum (the battle hangs above it).
     /// </summary>
-    public static void RejectSkillCapOverflow(Session session, EquipData equip, int characterId, List<ResonanceInfo> resonances, WeaponOverrunData overrun)
+    public static void RejectSkillCapOverflow(Session session, EquipData equip, int characterId, List<ResonanceInfo> resonances, WeaponOverrunData overrun, bool editing = false)
     {
         CharacterData? character = session.character.Characters.Find(c => c.Id == (uint)characterId);
         if (character is null)
@@ -89,7 +89,9 @@ internal static class EquipBuild
             int skillId = (int)skill.Id;
             if (Character.SkillBonusLevels(after, character, skillId, plus) <= Character.SkillBonusLevels(before, character, skillId, plus))
                 continue;
-            int cap = Character.EditingSkillCap(after, character, skillId, plus);
+            int cap = editing
+                ? Character.EditingSkillCap(after, character, skillId, plus)
+                : Character.EffectiveSkillCap(after, character, skillId, plus);
             if (skill.Level > cap)
                 throw Reject($"character {characterId} skill {skillId} is level {skill.Level}; with this change the client allows at most level {cap} " +
                     $"(max {Character.SkillLevelCeiling(skillId)} including resonance/overrun bonuses). Lower the skill level first.");
@@ -104,7 +106,7 @@ internal static class EquipBuild
     /// memory slot's CharacterSkillPool for the bound character, "weaponskill" from the weapon slot's WeaponSkillPool.
     /// <paramref name="boundCharacter"/> null binds the wearer.
     /// </summary>
-    public static void SetResonance(Session session, EquipData equip, int slot, string kind, int id, int? boundCharacter)
+    public static void SetResonance(Session session, EquipData equip, int slot, string kind, int id, int? boundCharacter, bool editing = false)
     {
         EquipTable row = Character.ResolveEquipTemplate(equip.TemplateId)
             ?? throw new PlayerBuildException($"Rejected: #{equip.Id} has no equip table row.");
@@ -153,7 +155,7 @@ internal static class EquipBuild
             }
             resonances.Add(new ResonanceInfo { Slot = slot, Type = type, CharacterId = characterId, TemplateId = id });
             if (type == EquipResonanceType.CharacterSkill)
-                RejectSkillCapOverflow(session, equip, characterId, resonances, equip.WeaponOverrunData);
+                RejectSkillCapOverflow(session, equip, characterId, resonances, equip.WeaponOverrunData, editing);
         }
 
         equip.ResonanceInfo = resonances.OrderBy(info => info.Slot).ToList();
@@ -222,7 +224,7 @@ internal static class EquipBuild
     }
 
     /// <summary>Sets the weapon's overrun level; int.MaxValue = the highest level for its current wearer.</summary>
-    public static void SetOverrunLevel(Session session, EquipData equip, int level)
+    public static void SetOverrunLevel(Session session, EquipData equip, int level, bool editing = false)
     {
         RequireWeapon(equip);
         int max = PlayerBuild.MaxOverrunLevel(equip.TemplateId, equip.CharacterId);
@@ -233,7 +235,7 @@ internal static class EquipBuild
 
         WeaponOverrunData overrun = new() { Level = level, ActiveSuits = level > 0 ? [.. equip.WeaponOverrunData.ActiveSuits] : [], ChoseSuit = level > 0 ? equip.WeaponOverrunData.ChoseSuit : 0 };
         if (equip.CharacterId > 0)
-            RejectSkillCapOverflow(session, equip, equip.CharacterId, equip.ResonanceInfo, overrun);
+            RejectSkillCapOverflow(session, equip, equip.CharacterId, equip.ResonanceInfo, overrun, editing);
         equip.WeaponOverrunData = overrun;
         equip.IsRecycle = false;
     }

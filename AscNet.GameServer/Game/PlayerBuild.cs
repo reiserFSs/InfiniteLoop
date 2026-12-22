@@ -195,8 +195,12 @@ internal static class PlayerBuild
                 string.Join(",", character.SkillList.Select(row => row.Id)));
         int cap = SkillCap(session, character, skillId, editing);
         if (level < 1 || level > cap)
-            throw new PlayerBuildException($"Skill {skillId} level must be 1-{Math.Max(cap, 0)} (effective limit {Character.SkillLevelCeiling(skillId)} " +
-                "minus resonance, overrun and Border Pact levels).");
+        {
+            string reason = editing
+                ? $"effective limit {Character.SkillLevelCeiling(skillId)} minus resonance, overrun and Border Pact levels"
+                : $"max {Character.SkillUpgradeTerminalLevel(skillId)}, bounded by effective limit {Character.SkillLevelCeiling(skillId)} minus resonance, overrun and Border Pact levels";
+            throw new PlayerBuildException($"Skill {skillId} level must be 1-{Math.Max(cap, 0)} ({reason}).");
+        }
         skill.Level = level;
     }
 
@@ -268,7 +272,7 @@ internal static class PlayerBuild
     /// can awaken. Wearers whose base skill levels would pass the client cap with the new overrun bonuses are lowered to it
     /// and returned in <paramref name="clampedCharacters"/>. Nothing changes when any equip has no breakthrough row.
     /// </summary>
-    public static List<EquipMaxStep> MaxEquips(Session session, IReadOnlyList<EquipData> equips, out List<CharacterData> clampedCharacters)
+    public static List<EquipMaxStep> MaxEquips(Session session, IReadOnlyList<EquipData> equips, out List<CharacterData> clampedCharacters, bool editing = false)
     {
         HashSet<int> awakeableTemplates = TableReaderV2.Parse<EquipAwakeTable>()
             .Select(row => row.Id)
@@ -328,7 +332,10 @@ internal static class PlayerBuild
             bool changed = false;
             foreach (CharacterSkill skill in wearer.SkillList)
             {
-                int cap = Math.Max(1, Character.EditingSkillCap(session.character.Equips, wearer, (int)skill.Id, plus));
+                int rawCap = editing
+                    ? Character.EditingSkillCap(session.character.Equips, wearer, (int)skill.Id, plus)
+                    : Character.EffectiveSkillCap(session.character.Equips, wearer, (int)skill.Id, plus);
+                int cap = Math.Max(1, rawCap);
                 if (skill.Level > cap)
                 {
                     skill.Level = cap;

@@ -222,7 +222,7 @@ public static class GearEditor
         return Characters(uid, $"max {batch.Count} equipment", session =>
         {
             List<EquipData> equips = batch.Select(id => Owned(session, id)).ToList();
-            PlayerBuild.MaxEquips(session, equips, out _);
+            PlayerBuild.MaxEquips(session, equips, out _, editing: true);
             return equips.Count;
         });
     }

@@ -441,10 +441,10 @@ public static class CharacterEditor
 
     public static OfflinePlayerBuild.Outcome SetResonance(long uid, uint equipId, int slot, string kind, int id) =>
         Change(uid, $"#{equipId} resonance {slot} {kind} {id}", session =>
-            EquipBuild.SetResonance(session, OwnedEquip(session, equipId), slot, kind, id, null));
+            EquipBuild.SetResonance(session, OwnedEquip(session, equipId), slot, kind, id, null, editing: true));
 
     public static OfflinePlayerBuild.Outcome SetOverrun(long uid, uint equipId, int level) =>
-        Change(uid, $"#{equipId} overrun {level}", session => EquipBuild.SetOverrunLevel(session, OwnedEquip(session, equipId), level));
+        Change(uid, $"#{equipId} overrun {level}", session => EquipBuild.SetOverrunLevel(session, OwnedEquip(session, equipId), level, editing: true));
 
     public static OfflinePlayerBuild.Outcome ChooseOverrunSuit(long uid, uint equipId, int suitId) =>
         Change(uid, $"#{equipId} overrun suit {suitId}", session => EquipBuild.ChooseOverrunSuit(OwnedEquip(session, equipId), suitId));
