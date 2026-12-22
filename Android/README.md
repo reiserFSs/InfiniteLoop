@@ -31,11 +31,11 @@ Use this when the app cannot reach Termux. Everything runs in Termux; no app is 
    pkg install -y curl unzip
    ```
 
-2. Download the release archive and its checksums. Replace `1.5.2` with the version you want:
+2. Download the release archive and its checksums. Replace `1.0.6` with the version you want:
 
    ```sh
    cd ~
-   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.5.2
+   base=https://github.com/reiserFSs/InfiniteLoop/releases/download/android-v1.0.6
    curl -fLO "$base/Infinite-Loop-Android.zip"
    curl -fLO "$base/SHA256SUMS"
    ```
