@@ -942,14 +942,15 @@ namespace AscNet.GameServer.Handlers
             if (session.inventory.ReconcileBatchItems(now))
                 session.inventory.Save();
             MainUiSkinModule.BackfillFromOwnedBackgrounds(session.player);
-            List<Item> loginItems = Inventory.FilterClientItems(session.inventory.Items);
+            string? clientRegion = session.player.ClientRegion;
+            List<Item> loginItems = Inventory.FilterClientItems(session.inventory.Items, clientRegion);
             List<TimeLimitCtrlConfigList> timeLimitControls = BuildTimeLimitControlConfigList();
             NotifyLogin notifyLogin = new()
             {
                 PlayerData = session.player.PlayerData,
                 TimeLimitCtrlConfigList = timeLimitControls,
                 ItemList = loginItems,
-                ItemRecycleDict = session.inventory.BuildItemRecycleDict(loginItems, now),
+                ItemRecycleDict = session.inventory.BuildItemRecycleDict(loginItems, now, region: clientRegion),
                 CharacterList = session.character.Characters.Select(ToLoginCharacter).ToList(),
                 EquipList = session.character.Equips,
                 // The client computes construct power from these garrisons before any Border Pact request.

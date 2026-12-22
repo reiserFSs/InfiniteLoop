@@ -14241,8 +14241,8 @@
     "tw": {
       "source": "SHA-verified effective installed-package + document-patch table bundles from the region's own Kuro CDN, Scripts/fetch_region_tables.py + decode into PGR_DATA/<region>-7.0/bytes",
       "indexSha1": {
-        "resource/matrix": "8a0de47fa08807bfb01991fa6eb5fcb0d92d4c04",
-        "document/matrix": "ed6b06028977ccb360b7a939ee68025e6e26f447"
+        "document/matrix": "8317b23b7752ae5a219552a0f652e57a08edf23c",
+        "resource/matrix": "8a0de47fa08807bfb01991fa6eb5fcb0d92d4c04"
       },
       "capturesUsed": false,
       "tables": [
@@ -14254,7 +14254,31 @@
           "columns": 1,
           "contentSha256": "74604856a1fea54a18068e940a1432b9692f7413c113020248295b3c7ae30d3f",
           "source": [
-            "PGR_DATA/tw-7.0/bytes/share/task/Task.json (json sha256:fceb2ffe2b95bdf63dd2484e8e05f2c49409883741bf2cdb9838b9c4a86b1ee6)"
+            "PGR_DATA/tw-7.0/bytes/share/task/Task.json (json sha256:3add9e4afd49977badcbba693f12c1423604d5e1cc9090279787e0c728d1ecbb)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/tw/table/share/item/Item.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 2949,
+          "columns": 1,
+          "contentSha256": "69e944653e2a3e37f20f751a362e383242818f78d3d6db2002596398a6d5e89b",
+          "source": [
+            "PGR_DATA/tw-7.0/bytes/share/item/Item.json (json sha256:fed6303532d737c151332776fbbc7bfc8e66087adc066c85a24f35a7ca014e18)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/tw/table/share/bigworld/common/item/BigWorldItem.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 19,
+          "columns": 1,
+          "contentSha256": "d67a70699196f72e8c7249754675ff8bd7cbb14a15ccaa4ffc64925c9d2cd545",
+          "source": [
+            "PGR_DATA/tw-7.0/bytes/share/bigworld/common/item/BigWorldItem.json (json sha256:857cd0844dec875ccee036b3371f7e6496663173cc0ce89804ea33bcda2523a4)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
         },
@@ -14278,7 +14302,7 @@
           "columns": 3,
           "contentSha256": "8f1816d244195e102e51b8bac034c4a71804595555755b17370cace1086def29",
           "source": [
-            "PGR_DATA/tw-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:b5395822dc980613bfab175cf328e77de1e64dac5f50d6bf7a4b00bbb10bde23)"
+            "PGR_DATA/tw-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:100cc839e26967a68f4adf5312ebaab1d57d209c490b4ab57b38fa08d9e38776)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns; list columns widened to the longest row"
         },
@@ -14311,8 +14335,8 @@
     "kr": {
       "source": "SHA-verified effective installed-package + document-patch table bundles from the region's own Kuro CDN, Scripts/fetch_region_tables.py + decode into PGR_DATA/<region>-7.0/bytes",
       "indexSha1": {
-        "resource/matrix": "78d623110bcdc7581fc6ef17fc98f44ed16410ea",
-        "document/matrix": "87f513c61dc3e213fb823aaea49ba90a1387cdad"
+        "document/matrix": "6950127fd60518ef34f3f8396aa9e0c266dfa8c5",
+        "resource/matrix": "78d623110bcdc7581fc6ef17fc98f44ed16410ea"
       },
       "capturesUsed": false,
       "tables": [
@@ -14324,7 +14348,31 @@
           "columns": 1,
           "contentSha256": "240ba588edd6f127846017efdc2c41297ee88c9c5f939df5cb1523b1684b0452",
           "source": [
-            "PGR_DATA/kr-7.0/bytes/share/task/Task.json (json sha256:7828fad85e5c6474bb962bc4b04d2bc0ba4443f1bd1e099022d3515b2bdafe6b)"
+            "PGR_DATA/kr-7.0/bytes/share/task/Task.json (json sha256:307313ce595da155fe25014a980fc3644c2419150017913ee081802b86838254)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/kr/table/share/item/Item.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 3017,
+          "columns": 1,
+          "contentSha256": "0619d7dc8ea5d0107f942b58feb89a7beaeda8d55ea4c9b49abdee9651dd6f19",
+          "source": [
+            "PGR_DATA/kr-7.0/bytes/share/item/Item.json (json sha256:a004e927bb115195035e82e5337a4c0e72dbde920c4ff625d951c3c0c5e1664e)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/kr/table/share/bigworld/common/item/BigWorldItem.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 19,
+          "columns": 1,
+          "contentSha256": "d67a70699196f72e8c7249754675ff8bd7cbb14a15ccaa4ffc64925c9d2cd545",
+          "source": [
+            "PGR_DATA/kr-7.0/bytes/share/bigworld/common/item/BigWorldItem.json (json sha256:824ff1a8e0c280aacc6d2def42b587be519e9208f40091fa7032f2074eb8f7a7)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
         },
@@ -14348,7 +14396,7 @@
           "columns": 3,
           "contentSha256": "d6015d7deec413de020d02a1aa2aff39ea6038d3e12276acb478a36d2ecf1ecf",
           "source": [
-            "PGR_DATA/kr-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:ee8914588e1f584953153eff2fe5d86cdb3d8cb844d70d53c8ac00388c88b7c6)"
+            "PGR_DATA/kr-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:9196fd61499e394baec9982b5fbba8b1a0ac47447c114b7b15e1e8453748e00f)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns; list columns widened to the longest row"
         },
@@ -14381,8 +14429,8 @@
     "jp": {
       "source": "SHA-verified effective installed-package + document-patch table bundles from the region's own Kuro CDN, Scripts/fetch_region_tables.py + decode into PGR_DATA/<region>-7.0/bytes",
       "indexSha1": {
-        "resource/matrix": "e1aef82b6ad3203fa6313bdbe00e9aa48deead03",
-        "document/matrix": "aee630a5351a29f0d4385c353a7b01963b5cd01c"
+        "document/matrix": "7418ce97122bcce16e46c4d636a0d0fb55f9bfa2",
+        "resource/matrix": "e1aef82b6ad3203fa6313bdbe00e9aa48deead03"
       },
       "capturesUsed": false,
       "tables": [
@@ -14394,7 +14442,31 @@
           "columns": 1,
           "contentSha256": "dddf9033455714c058bf53fb4f45ebc4e595cce9b0377ea2199e546de974db3b",
           "source": [
-            "PGR_DATA/jp-7.0/bytes/share/task/Task.json (json sha256:33e7f368f631818114cbc7f6a7f16c456a33d9b0249de6ed87a4f08899b74981)"
+            "PGR_DATA/jp-7.0/bytes/share/task/Task.json (json sha256:5153b0bf24c6858620ff207e585bd8bdd50c9e0145dc64283d979dc954d3a2f8)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/jp/table/share/item/Item.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 2966,
+          "columns": 1,
+          "contentSha256": "148008359c7302f7b83d8e4f44286563257e06a983e1f73b2c5485c3e1b70dd4",
+          "source": [
+            "PGR_DATA/jp-7.0/bytes/share/item/Item.json (json sha256:bad5a9b53e148072ba909ef62f4f26f7b7b1d8d376fb706e6d366b45f32b4b56)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/jp/table/share/bigworld/common/item/BigWorldItem.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 19,
+          "columns": 1,
+          "contentSha256": "d67a70699196f72e8c7249754675ff8bd7cbb14a15ccaa4ffc64925c9d2cd545",
+          "source": [
+            "PGR_DATA/jp-7.0/bytes/share/bigworld/common/item/BigWorldItem.json (json sha256:2c78c8cd7b34e5d2ec77158b910340e8b8cd2d98dbc7cfe836fb0b0b4a598be9)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
         },
@@ -14418,7 +14490,7 @@
           "columns": 3,
           "contentSha256": "c96412946307a505a30e520875d437bfee4b95203b215e9a174a63e42876cc08",
           "source": [
-            "PGR_DATA/jp-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:6ac449e2fb99a64e2144086424fe054e12cc41da1c86b59638b5598210a66173)"
+            "PGR_DATA/jp-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:ada16bfef035b84371e388465adee77d3166f2b8c5c13026af5a8fa11fe59d71)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns; list columns widened to the longest row"
         },
@@ -14451,7 +14523,7 @@
     "cn": {
       "source": "SHA-verified effective installed-package + document-patch table bundles from the region's own Kuro CDN, Scripts/fetch_region_tables.py + decode into PGR_DATA/<region>-7.0/bytes",
       "indexSha1": {
-        "document/matrix": "07f01bbc4a9daf5e38978318b5068a6f42514f63",
+        "document/matrix": "874ffdc855efdcdafe3c69198c6ab531bcd206d7",
         "resource/matrix": "0dfa99c2a0aa7698cf5fbbfbc6e4b90cbc71baff"
       },
       "capturesUsed": false,
@@ -14464,7 +14536,31 @@
           "columns": 1,
           "contentSha256": "64379833256dfe3433e2ca130e684fd174482c0e5c62d40e050fc42606545918",
           "source": [
-            "PGR_DATA/cn-7.0/bytes/share/task/Task.json (json sha256:6db3a4ad7351b1466feab3efca10ca0bfd0c3b9aba3f55779072ef09cec5e0d2)"
+            "PGR_DATA/cn-7.0/bytes/share/task/Task.json (json sha256:7f12bb5b1eafb649e8f16d3a71d200fdcd08c53708e3481f2487cc4ac2a34818)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/cn/table/share/item/Item.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 2892,
+          "columns": 1,
+          "contentSha256": "91ed109866f595527c1865f5ef5be3c94bb7ebb6fe85c4369da806bd6dddb522",
+          "source": [
+            "PGR_DATA/cn-7.0/bytes/share/item/Item.json (json sha256:4bbb41a36c9fcd2407b714864e58c41195156ab50a63aa2e32d2b17f73475b3e)"
+          ],
+          "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
+        },
+        {
+          "path": "regions/cn/table/share/bigworld/common/item/BigWorldItem.tsv",
+          "naturalKey": "Id",
+          "filter": "all",
+          "rows": 19,
+          "columns": 1,
+          "contentSha256": "d67a70699196f72e8c7249754675ff8bd7cbb14a15ccaa4ffc64925c9d2cd545",
+          "source": [
+            "PGR_DATA/cn-7.0/bytes/share/bigworld/common/item/BigWorldItem.json (json sha256:db3391f329a3bbbf44fc04b4aec3441515c59f0f6c1909af81239f48f68ab52d)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Id only)"
         },
@@ -14476,7 +14572,7 @@
           "columns": 3,
           "contentSha256": "46167315842060b7a0f1a0ca0b8404617201c2ca0386f0417c1e2b12dcec2873",
           "source": [
-            "PGR_DATA/cn-7.0/bytes/share/mailcollectionbox/MailCollectionBoxActivity.json (json sha256:9fd715f38eb16d7b909e7acfedec6f5be2cf3263b7de17fbbc98dfcbbf2e170d)"
+            "PGR_DATA/cn-7.0/bytes/share/mailcollectionbox/MailCollectionBoxActivity.json (json sha256:87b92b2fc1754945dd054ebc19f4166f5a5d5553d4263d584dcbc2ca4527416e)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns; list columns widened to the longest row"
         },
@@ -14488,7 +14584,7 @@
           "columns": 3,
           "contentSha256": "8f1816d244195e102e51b8bac034c4a71804595555755b17370cace1086def29",
           "source": [
-            "PGR_DATA/cn-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:577ca893559bc993d9366611b49e3addf6be7c11ce95d4b6da5660c843e402cc)"
+            "PGR_DATA/cn-7.0/bytes/share/mailcollectionbox/MailCollectionBoxFavoriteMail.json (json sha256:d1935c715e91e6f25f183f69bb2fbd4c4c86e314ee9a21c33379a93c252f18a4)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns; list columns widened to the longest row"
         },
@@ -14500,7 +14596,7 @@
           "columns": 11,
           "contentSha256": "264f0216240b0e453dfa45c062e80f85f2eeb4014d881f4d43c8b0c47ed4fdef",
           "source": [
-            "PGR_DATA/cn-7.0/bytes/share/pay/Pay.json (json sha256:49186756513e3e01e03965fc644e70a7b874d7280ac238e34e0f26dd99621ee6)"
+            "PGR_DATA/cn-7.0/bytes/share/pay/Pay.json (json sha256:cab5667ff84f64643287487bf401af729aee82a6a380e3a8ae6d0c12d57fdb54)"
           ],
           "transformation": "import_region_tables: retail rows projected onto the server table columns (columns Key,Platform,Amount,Currency,ShowAmount,Name,Desc,MoneyCard,Icon,PayId,ShowUIType only)"
         },

@@ -35,6 +35,8 @@ DISCOVERY_50004 = {
 }
 OVERLAY_ASSETS = (
     "assets/temp/bytes/share/task/task.tab.bytes",
+    "assets/temp/bytes/share/item/item.tab.bytes",
+    "assets/temp/bytes/share/bigworld/common/item/bigworlditem.tab.bytes",
     "assets/temp/bytes/share/mailcollectionbox/mailcollectionboxactivity.tab.bytes",
     "assets/temp/bytes/share/mailcollectionbox/mailcollectionboxfavoritemail.tab.bytes",
     "assets/temp/bytes/share/pay/pay.tab.bytes",

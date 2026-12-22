@@ -162,5 +162,143 @@ internal partial class Program
         ClientRegions.Remember(gated.Token, "en");
         AccountModule.ApplyClientRegion(gated);
         AssertEqual(true, gated.ClientRegion is null, "plain gate request returns the player to the shared tables");
+
+        ValidateRegionItemFiltering(mongo);
+    }
+
+    private static void ValidateRegionItemFiltering(MongoCollectionOverride _)
+    {
+        HashSet<int> enItemIds = TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>().Select(row => row.Id).ToHashSet();
+        foreach (string region in new[] { "tw", "kr", "jp", "cn" })
+        {
+            AssertEqual(false, ReferenceEquals(
+                TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>(region),
+                TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>()),
+                $"{region} reads its own Item overlay");
+            AssertEqual(false, ReferenceEquals(
+                TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.item.BigWorldItemTable>(region),
+                TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.item.BigWorldItemTable>()),
+                $"{region} reads its own BigWorldItem overlay");
+        }
+
+        HashSet<int> cnItemIds = TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>("cn").Select(row => row.Id).ToHashSet();
+        int[] issue101MissingIds = [93001, 95010, 200004, 250001, 260001, 270001, 400082];
+        foreach (int missing in issue101MissingIds)
+        {
+            AssertEqual(true, enItemIds.Contains(missing), $"shared EN Item.tsv contains {missing}");
+            AssertEqual(false, cnItemIds.Contains(missing), $"CN Item.tsv lacks {missing}");
+        }
+
+        int cnValidBatchId = TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>()
+            .First(row => cnItemIds.Contains(row.Id) && Inventory.IsBatchTimelinessItem(row.Id)).Id;
+        int? cnMissingBatchId = TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>()
+            .Where(row => !cnItemIds.Contains(row.Id) && Inventory.IsBatchTimelinessItem(row.Id))
+            .Select(row => (int?)row.Id)
+            .FirstOrDefault();
+
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long futureRecycle = now + 86_400;
+        List<Item> BuildTestItems()
+        {
+            List<Item> items =
+            [
+                new Item { Id = 1, Count = 100, CreateTime = now, RefreshTime = now },
+                new Item { Id = cnValidBatchId, Count = 2, CreateTime = now, RefreshTime = now }
+            ];
+            foreach (int missing in issue101MissingIds)
+                items.Add(new Item { Id = missing, Count = 1, CreateTime = now, RefreshTime = now });
+            if (cnMissingBatchId is int missingBatch)
+                items.Add(new Item { Id = missingBatch, Count = 1, CreateTime = now, RefreshTime = now });
+            return items;
+        }
+
+        MethodInfo buildNotifyLogin = RequiredMethod(
+            RequiredAscNetGameServerType("AscNet.GameServer.Handlers.AccountModule"),
+            "BuildNotifyLogin", BindingFlags.Static | BindingFlags.NonPublic, [typeof(Session), typeof(long)]);
+
+        // CN login excludes unknown item IDs from BOTH ItemList and ItemRecycleDict while preserving saved inventory.
+        Player cnPlayer = CreateDrawCompatibilityPlayer(99_861);
+        cnPlayer.ClientRegion = "cn";
+        Inventory cnInventory = CreateDrawCompatibilityInventory(99_861, BuildTestItems());
+        cnInventory.ItemRecycleBatches[cnValidBatchId.ToString()] = [new ItemRecycleData { Id = cnValidBatchId, RecycleCount = 2, RecycleTime = futureRecycle }];
+        if (cnMissingBatchId is int missingBatchForCn)
+            cnInventory.ItemRecycleBatches[missingBatchForCn.ToString()] = [new ItemRecycleData { Id = missingBatchForCn, RecycleCount = 1, RecycleTime = futureRecycle }];
+        int expectedSavedCount = cnInventory.Items.Count;
+
+        using (LoopbackSessionHarness cnHarness = new(CreateDrawCompatibilityCharacter(99_861), cnPlayer, cnInventory, "region-items-cn", startClientLoop: false))
+        {
+            cnHarness.Session.stage = CreateLoginAccountCompatibilityStage(99_861);
+            NotifyLogin login = (NotifyLogin)buildNotifyLogin.Invoke(null, [cnHarness.Session, now])!;
+            HashSet<int> sentIds = login.ItemList.Select(i => i.Id).ToHashSet();
+            AssertEqual(true, sentIds.Contains(1) && sentIds.Contains(cnValidBatchId), "CN login keeps CN-valid items");
+            AssertEqual(true, sentIds.All(id => Inventory.IsValidClientItemId(id, "cn")), "CN login ItemList contains only CN-valid ids");
+            foreach (int missing in issue101MissingIds)
+                AssertEqual(false, sentIds.Contains(missing), $"CN login ItemList omits {missing}");
+            AssertEqual(true, login.ItemRecycleDict.Keys.All(id => Inventory.IsValidClientItemTableId(id, "cn")), "CN login ItemRecycleDict contains only CN Item.tab ids");
+            AssertEqual(true, login.ItemRecycleDict.ContainsKey(cnValidBatchId), "CN login ItemRecycleDict retains CN-valid batch item");
+            if (cnMissingBatchId is int missingBatchId)
+            {
+                AssertEqual(false, sentIds.Contains(missingBatchId), "CN login ItemList omits CN-missing batch item");
+                AssertEqual(false, login.ItemRecycleDict.ContainsKey(missingBatchId), "CN login ItemRecycleDict omits CN-missing batch item");
+            }
+            AssertEqual(expectedSavedCount, cnInventory.Items.Count, "CN login preserves unsupported items in saved inventory");
+
+            // NotifyItemDataList push filters both ItemDataList and pre-populated ItemRecycleDict on CN.
+            NotifyItemDataList mixedPush = new()
+            {
+                ItemDataList =
+                [
+                    new Item { Id = 1, Count = 100, CreateTime = now, RefreshTime = now },
+                    new Item { Id = 250001, Count = 1, CreateTime = now, RefreshTime = now }
+                ],
+                ItemRecycleDict = new()
+                {
+                    [cnValidBatchId] = [new ItemRecycleData { Id = cnValidBatchId, RecycleCount = 2, RecycleTime = futureRecycle }],
+                    [250001] = [new ItemRecycleData { Id = 250001, RecycleCount = 1, RecycleTime = futureRecycle }]
+                }
+            };
+            cnHarness.Session.SendPush(mixedPush);
+            Packet.Push sentMixed = ReadStartupPush(cnHarness, "CN mixed NotifyItemDataList");
+            NotifyItemDataList decodedMixed = MessagePackSerializer.Deserialize<NotifyItemDataList>(sentMixed.Content);
+            AssertEqual(true, decodedMixed.ItemDataList.Select(i => i.Id).SequenceEqual([1]), "CN NotifyItemDataList filters ItemDataList");
+            AssertEqual(false, decodedMixed.ItemRecycleDict.ContainsKey(250001), "CN NotifyItemDataList filters ItemRecycleDict");
+            AssertEqual(true, decodedMixed.ItemRecycleDict.ContainsKey(cnValidBatchId), "CN NotifyItemDataList keeps valid ItemRecycleDict key");
+        }
+
+        // EN login keeps EN-only items in ItemList and ItemRecycleDict.
+        Player enPlayer = CreateDrawCompatibilityPlayer(99_862);
+        enPlayer.ClientRegion = null;
+        Inventory enInventory = CreateDrawCompatibilityInventory(99_862, BuildTestItems());
+        enInventory.ItemRecycleBatches[cnValidBatchId.ToString()] = [new ItemRecycleData { Id = cnValidBatchId, RecycleCount = 2, RecycleTime = futureRecycle }];
+        if (cnMissingBatchId is int missingBatchForEn)
+            enInventory.ItemRecycleBatches[missingBatchForEn.ToString()] = [new ItemRecycleData { Id = missingBatchForEn, RecycleCount = 1, RecycleTime = futureRecycle }];
+
+        using (LoopbackSessionHarness enHarness = new(CreateDrawCompatibilityCharacter(99_862), enPlayer, enInventory, "region-items-en", startClientLoop: false))
+        {
+            enHarness.Session.stage = CreateLoginAccountCompatibilityStage(99_862);
+            NotifyLogin login = (NotifyLogin)buildNotifyLogin.Invoke(null, [enHarness.Session, now])!;
+            HashSet<int> sentIds = login.ItemList.Select(i => i.Id).ToHashSet();
+            foreach (int missing in issue101MissingIds)
+                AssertEqual(true, sentIds.Contains(missing), $"EN login preserves {missing}");
+            if (cnMissingBatchId is int missingBatchId)
+                AssertEqual(true, login.ItemRecycleDict.ContainsKey(missingBatchId), "EN login preserves EN-only batch item in ItemRecycleDict");
+        }
+
+        // All-unsupported CN push is suppressed without sending an empty packet.
+        using (LoopbackSessionHarness emptyPushHarness = new(CreateDrawCompatibilityCharacter(99_863), cnPlayer, cnInventory, "region-items-cn-drop", startClientLoop: false))
+        {
+            emptyPushHarness.Session.SendPush(new NotifyItemDataList
+            {
+                ItemDataList = [new Item { Id = 250001, Count = 1, CreateTime = now, RefreshTime = now }],
+                ItemRecycleDict = new() { [250001] = [new ItemRecycleData { Id = 250001, RecycleCount = 1, RecycleTime = futureRecycle }] }
+            });
+            emptyPushHarness.Session.SendPush(new NotifyItemDataList
+            {
+                ItemDataList = [new Item { Id = 1, Count = 5, CreateTime = now, RefreshTime = now }]
+            });
+            Packet.Push firstSent = ReadStartupPush(emptyPushHarness, "CN suppressed empty push sentinel");
+            NotifyItemDataList firstDecoded = MessagePackSerializer.Deserialize<NotifyItemDataList>(firstSent.Content);
+            AssertEqual(true, firstDecoded.ItemDataList.Select(i => i.Id).SequenceEqual([1]), "CN all-unsupported NotifyItemDataList is suppressed");
+        }
     }
 }

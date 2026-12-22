@@ -1,4 +1,5 @@
-﻿using AscNet.Common.MsgPack;
+﻿using System.Collections.Concurrent;
+using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.Table.V2.share.item;
 using MongoDB.Bson;
@@ -47,19 +48,64 @@ namespace AscNet.Common.Database
 
         public static IMongoCollection<Inventory> collection = Common.db.GetCollection<Inventory>("inventory");
         // BigWorldItem rows are delivered through the main item channel (XBigWorldServiceAgency:OnInitItemData/IsDlcItem).
+        // XItemManager.InitItemRecycle indexes Items[id], which only holds Item.tab entries (not BigWorldItem.tab).
+        private static readonly Lazy<HashSet<int>> ClientItemTableIds = new(() =>
+            TableReaderV2.Parse<ItemTable>().Select(item => item.Id).ToHashSet());
         private static readonly Lazy<HashSet<int>> ClientItemIds = new(() =>
-            TableReaderV2.Parse<ItemTable>().Select(item => item.Id)
+            ClientItemTableIds.Value
                 .Concat(TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.item.BigWorldItemTable>().Select(item => item.Id))
                 .ToHashSet());
+        private static readonly ConcurrentDictionary<string, HashSet<int>?> RegionItemTableIds = new(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<string, HashSet<int>?> RegionItemIds = new(StringComparer.Ordinal);
 
-        public static bool IsValidClientItemId(int itemId)
+        private static HashSet<int> ResolveItemTableIds(string? region)
         {
-            return itemId > 0 && ClientItemIds.Value.Contains(itemId);
+            if (string.IsNullOrEmpty(region))
+                return ClientItemTableIds.Value;
+            return RegionItemTableIds.GetOrAdd(region, static key =>
+            {
+                List<ItemTable> own = TableReaderV2.Parse<ItemTable>(key);
+                return ReferenceEquals(own, TableReaderV2.Parse<ItemTable>())
+                    ? null
+                    : own.Select(item => item.Id).ToHashSet();
+            }) ?? ClientItemTableIds.Value;
         }
 
-        public static List<Item> FilterClientItems(IEnumerable<Item> items)
+        private static HashSet<int> ResolveItemIds(string? region)
         {
-            HashSet<int> validIds = ClientItemIds.Value;
+            if (string.IsNullOrEmpty(region))
+                return ClientItemIds.Value;
+            return RegionItemIds.GetOrAdd(region, static key =>
+            {
+                List<ItemTable> ownItems = TableReaderV2.Parse<ItemTable>(key);
+                List<AscNet.Table.V2.share.bigworld.common.item.BigWorldItemTable> ownBigWorld =
+                    TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.item.BigWorldItemTable>(key);
+                if (ReferenceEquals(ownItems, TableReaderV2.Parse<ItemTable>())
+                    && ReferenceEquals(ownBigWorld, TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.item.BigWorldItemTable>()))
+                    return null;
+                HashSet<int> ids = ownItems.Select(item => item.Id).ToHashSet();
+                ids.UnionWith(ownBigWorld.Select(item => item.Id));
+                return ids;
+            }) ?? ClientItemIds.Value;
+        }
+
+        public static bool IsValidClientItemId(int itemId) => IsValidClientItemId(itemId, null);
+
+        public static bool IsValidClientItemId(int itemId, string? region)
+        {
+            return itemId > 0 && ResolveItemIds(region).Contains(itemId);
+        }
+
+        public static bool IsValidClientItemTableId(int itemId, string? region)
+        {
+            return itemId > 0 && ResolveItemTableIds(region).Contains(itemId);
+        }
+
+        public static List<Item> FilterClientItems(IEnumerable<Item> items) => FilterClientItems(items, null);
+
+        public static List<Item> FilterClientItems(IEnumerable<Item> items, string? region)
+        {
+            HashSet<int> validIds = ResolveItemIds(region);
             if (items is List<Item> list)
             {
                 List<Item> filtered = new(list.Count);

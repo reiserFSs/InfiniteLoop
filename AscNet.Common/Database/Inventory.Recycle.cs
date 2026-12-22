@@ -361,12 +361,13 @@ namespace AscNet.Common.Database
         public Dictionary<int, List<ItemRecycleData>> BuildItemRecycleDict(
             IEnumerable<Item> items,
             long nowUnix,
-            bool includeEmptyForDepleted = false)
+            bool includeEmptyForDepleted = false,
+            string? region = null)
         {
             Dictionary<int, List<ItemRecycleData>> result = new();
             foreach (Item item in items)
             {
-                if (!IsBatchTimelinessItem(item.Id) || result.ContainsKey(item.Id))
+                if (!IsValidClientItemTableId(item.Id, region) || !IsBatchTimelinessItem(item.Id) || result.ContainsKey(item.Id))
                     continue;
 
                 List<ItemRecycleData> active = ComputeEffectiveBatches(item.Id, nowUnix, pruneExpired: true, out _);

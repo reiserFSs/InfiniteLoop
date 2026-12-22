@@ -5,6 +5,8 @@ tables lack (tasks, collection-box activities). The overlay holds the region's r
 which ids that client can resolve, projected onto the server table's own columns (never copied wholesale):
 
   share/task/Task                                         Id            (a client resolves task ids against Task.tab + BigWorldTask.tab)
+  share/item/Item                                         Id            (a client resolves item ids against Item.tab; InitItemRecycle indexes Items[id])
+  share/bigworld/common/item/BigWorldItem                 Id            (a client resolves DLC item ids against BigWorldItem.tab)
   share/mailcollectionbox/MailCollectionBoxActivity       server columns
   share/mailcollectionbox/MailCollectionBoxFavoriteMail   server columns
   share/pay/Pay                                           server columns minus GoodsId (the client's SDK product string, never read by
@@ -36,6 +38,8 @@ FIRST_PAY_REWARD = 'share/pay/FirstPayReward'
 # table -> (columns kept (None = the server table's own header), natural key, regions that get it (None = all))
 TABLES = {
     'share/task/Task': (['Id'], 'Id', None),
+    'share/item/Item': (['Id'], 'Id', None),
+    'share/bigworld/common/item/BigWorldItem': (['Id'], 'Id', None),
     'share/mailcollectionbox/MailCollectionBoxActivity': (None, 'Id', None),
     'share/mailcollectionbox/MailCollectionBoxFavoriteMail': (None, 'Id', None),
     'share/pay/Pay': (['Key', 'Platform', 'Amount', 'Currency', 'ShowAmount', 'Name', 'Desc', 'MoneyCard', 'Icon', 'PayId', 'ShowUIType'],
