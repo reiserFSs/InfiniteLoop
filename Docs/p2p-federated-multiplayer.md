@@ -1,6 +1,6 @@
 # P2P Federated Multiplayer (Design Note)
 
-> Status: Implemented as opt-in Layer 0/1 + Guild Dorm P2P (`AscNet.P2P`, `AscNet.GameServer/P2P/P2PBridge.cs`, and launcher Offline/Online toggle). Co-op combat rooms and Babylonia shared lobbies remain future work.
+> Status: Implemented as opt-in Layer 0/1 + Guild Dorm P2P + Babylonia public hub P2P (`AscNet.P2P`, `AscNet.GameServer/P2P/P2PBridge.cs`, `BigWorldP2PHub.cs`, `Mods/babylonia-social`, and launcher Offline/Online toggle). Co-op combat rooms remain future work.
 >
 > Crypto model: direct peer RPCs (`PqDirectEnvelope`) use ephemeral FIPS-203 ML-KEM-1024 + AES-256-GCM + Ed25519 signatures for end-to-end post-quantum confidentiality and sender authenticity. Public gossip topics (`GossipSealedEnvelope`: World Chat, leaderboards, Guild Dorm) use Ed25519 sender authentication and sliding anti-replay protection over iroh QUIC TLS 1.3 hop-by-hop transport encryption; their framing key is derived from public topic headers, so topic subscribers can decode broadcast payloads.
 
@@ -40,8 +40,8 @@ No real-time lockstep required; easiest first milestone.
 One peer acts as the ephemeral room host for the session; no persistent save state is shared across MongoDB instances.
 
 - **Babylonia (`BigWorld/` / StatusSync):**
-  - The StatusSync client already supports multi-actor replication (remote avatars, transforms, animator/FSM state, fashion, emotes).
-  - A P2P shard (e.g., 8–16 peers) replicates remote players as actors into each peer's local `BigWorldModule` without coupling quest or world progression.
+  - Implemented for the public hub levels (`4001` Commercial District A, `5001` Commercial District B, `6001` F.O.S.) over per-level gossip topics (`ascnet/v1/bigworld/{level_id}`), keeping quests, progression, followers (Lucia), and private/instanced levels local.
+  - Replicates each remote peer's active controlled avatar (coating/Commandant DIY + weapon) and native `XRpcNpcPositionAndRotation` movement updates up to 24 visible peers (friends/guildmates first, then nearest distance with hysteresis), plus Babylonia Hub Chat (`ChatChannelType.Room`) and the zero-diff `Mods/babylonia-social` mod for in-world chat opening and overhead player nameplates.
 - **Guild Dorm (`GuildDormModule.cs` / `GuildDormRoomService`):**
   - Replicate peer avatars, movement, notes, and furniture interactions across a shared room instance.
 - **Co-op & Arena Forge Co-op (`CoopModule.cs`, `ArenaForgeModule.cs`):**

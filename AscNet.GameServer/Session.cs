@@ -431,6 +431,7 @@ namespace AscNet.GameServer
                 {
                     long playerId = auth.Player.PlayerData.Id;
                     GuildDormRoomService.Revoke(playerId);
+                    Handlers.BigWorld.BigWorldP2PHub.OnLeaveHub(this, sendDespawns: false);
                     Handlers.ChatModule.ClearChannelSelection(playerId);
                     Handlers.DlcRoomModule.OnSessionDisconnect(playerId);
                     Handlers.RaceModule.ClearLiveSession(playerId);
@@ -2092,6 +2093,7 @@ namespace AscNet.GameServer
                 {
                     long playerId = auth.Player.PlayerData.Id;
                     GuildDormRoomService.Revoke(playerId);
+                    Handlers.BigWorld.BigWorldP2PHub.OnLeaveHub(this, sendDespawns: false);
                     Handlers.ChatModule.ClearChannelSelection(playerId);
                     Handlers.DlcRoomModule.OnSessionDisconnect(playerId);
                     Handlers.RaceModule.ClearLiveSession(playerId);

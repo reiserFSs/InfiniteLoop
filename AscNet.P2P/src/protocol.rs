@@ -84,6 +84,56 @@ pub fn guild_dorm_topic(guild_key: &str, theme_id: i32, channel_id: i32) -> Topi
     TopicId::from_bytes(*blake3::hash(label.as_bytes()).as_bytes())
 }
 
+/// Public Babylonia (SkyGarden) hub levels shared over P2P (District A, District B, F.O.S.).
+pub fn is_public_bigworld_hub(level_id: i32) -> bool {
+    matches!(level_id, 4001 | 5001 | 6001)
+}
+
+/// Deterministic gossip topic for a shared Babylonia public hub level.
+pub fn bigworld_hub_topic(level_id: i32) -> TopicId {
+    let label = format!("ascnet/v1/bigworld/{level_id}");
+    TopicId::from_bytes(*blake3::hash(label.as_bytes()).as_bytes())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BigWorldPeerState {
+    pub level_id: i32,
+    #[serde(default)]
+    pub player_name: String,
+    pub npc_id: i32,
+    #[serde(default)]
+    pub character_id: i32,
+    #[serde(default)]
+    pub fashion_id: i32,
+    #[serde(default)]
+    pub fashion_color_id: i32,
+    #[serde(default)]
+    pub style_type: i32,
+    #[serde(default)]
+    pub is_player_self: bool,
+    #[serde(default)]
+    pub gender: i32,
+    #[serde(default)]
+    pub parts: Vec<(i32, i32)>,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub qx: f32,
+    pub qy: f32,
+    pub qz: f32,
+    pub qw: f32,
+    #[serde(default)]
+    pub pos_sync_type: i32,
+    #[serde(default)]
+    pub rot_sync_type: i32,
+    #[serde(default)]
+    pub move_type: i32,
+    #[serde(default)]
+    pub on_air_type: i32,
+    #[serde(default)]
+    pub is_on_move_platform: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct DormPeerState {
     #[serde(default)]
@@ -212,6 +262,12 @@ pub struct PeerProfile {
     pub guild_name: String,
 }
 
+impl PeerProfile {
+    pub fn is_meaningful(&self) -> bool {
+        !self.name.trim().is_empty() || self.level > 0
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatPayload {
     pub msg_type: i32,
@@ -266,6 +322,15 @@ pub enum DirectWireMessage {
     },
     GuildMemberKick {
         guild_key: String,
+    },
+    GuildInvite {
+        summary: GuildSummary,
+        inviter: PeerProfile,
+    },
+    GuildInviteAck {
+        guild_key: String,
+        accepted: bool,
+        profile: PeerProfile,
     },
     GuildStateSync {
         snapshot: GuildSnapshot,
@@ -347,6 +412,16 @@ pub enum GossipWireMessage {
     },
     GuildDisbanded {
         guild_key: String,
+    },
+    BigWorldSync {
+        state: BigWorldPeerState,
+    },
+    BigWorldExit {
+        level_id: i32,
+    },
+    BigWorldChat {
+        level_id: i32,
+        msg: ChatPayload,
     },
 }
 
@@ -455,6 +530,24 @@ pub enum BridgeCommand {
         theme_id: i32,
         channel_id: i32,
     },
+    JoinBigWorld {
+        level_id: i32,
+        #[serde(default)]
+        bootstrap_peers: Vec<String>,
+    },
+    LeaveBigWorld {
+        level_id: i32,
+    },
+    PublishBigWorldSync {
+        state: BigWorldPeerState,
+    },
+    PublishBigWorldExit {
+        level_id: i32,
+    },
+    PublishBigWorldChat {
+        level_id: i32,
+        msg: ChatPayload,
+    },
     PublishGuildAnnounce {
         summary: GuildSummary,
     },
@@ -497,6 +590,17 @@ pub enum BridgeCommand {
         peer_id: String,
         guild_key: String,
     },
+    SendGuildInvite {
+        peer_id: String,
+        summary: GuildSummary,
+        inviter: PeerProfile,
+    },
+    SendGuildInviteAck {
+        peer_id: String,
+        guild_key: String,
+        accepted: bool,
+        profile: PeerProfile,
+    },
     GetProfileShowcase {
         request_id: String,
         peer_id: String,
@@ -520,6 +624,8 @@ pub struct PeerSummary {
     pub online: bool,
     #[serde(default)]
     pub profile: Option<PeerProfile>,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 /// NDJSON events pushed by `ascnet-p2p` to `AscNet.GameServer` over loopback TCP.
@@ -632,6 +738,22 @@ pub enum BridgeEvent {
         theme_id: i32,
         channel_id: i32,
     },
+    BigWorldSync {
+        from_peer: String,
+        from_uid: u32,
+        state: BigWorldPeerState,
+    },
+    BigWorldExit {
+        from_peer: String,
+        from_uid: u32,
+        level_id: i32,
+    },
+    BigWorldChat {
+        level_id: i32,
+        from_peer: String,
+        from_uid: u32,
+        msg: ChatPayload,
+    },
     GuildAnnounce {
         from_peer: String,
         summary: GuildSummary,
@@ -647,6 +769,19 @@ pub enum BridgeEvent {
         guild_key: String,
         approved: bool,
         snapshot: Option<GuildSnapshot>,
+    },
+    GuildInvite {
+        from_peer: String,
+        from_uid: u32,
+        summary: GuildSummary,
+        inviter: PeerProfile,
+    },
+    GuildInviteAck {
+        from_peer: String,
+        from_uid: u32,
+        guild_key: String,
+        accepted: bool,
+        profile: PeerProfile,
     },
     GuildStateSync {
         from_peer: String,
@@ -750,5 +885,16 @@ mod tests {
             guild_dorm_topic("peerA:10000001", 1, 1),
             guild_dorm_topic("", 1, 1)
         );
+    }
+
+    #[test]
+    fn bigworld_hub_topics_and_allowlist() {
+        assert!(is_public_bigworld_hub(4001));
+        assert!(is_public_bigworld_hub(5001));
+        assert!(is_public_bigworld_hub(6001));
+        assert!(!is_public_bigworld_hub(4003));
+        assert!(!is_public_bigworld_hub(4004));
+        assert_ne!(bigworld_hub_topic(4001), bigworld_hub_topic(5001));
+        assert_ne!(bigworld_hub_topic(5001), bigworld_hub_topic(6001));
     }
 }

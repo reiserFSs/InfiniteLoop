@@ -562,6 +562,11 @@ namespace AscNet.GameServer.Handlers
                 {
                     P2P.P2PBridge.TrySendDirectChat(session, request.ChatData.TargetId, notifyChatMessage);
                 }
+                else if (request.ChatData.ChannelType == ChatChannelType.Room
+                    && BigWorld.BigWorldP2PHub.TryGetActiveHubLevel(session, out int hubLevelId))
+                {
+                    P2P.P2PBridge.PublishBigWorldChat(session, hubLevelId, notifyChatMessage);
+                }
             }
             session.SendResponse(new SendChatResponse { Code = 0, RefreshTime = 0 }, packet.Id);
             if (commandFeedback is not null)

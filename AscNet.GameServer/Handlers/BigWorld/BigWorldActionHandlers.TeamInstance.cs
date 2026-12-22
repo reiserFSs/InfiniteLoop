@@ -527,6 +527,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             Player player = session.player;
             bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
+            if (!isMainline)
+                BigWorldP2PHub.OnLeaveHub(session, sendDespawns: false);
             List<Theatre5WorldNpcData> team = isMainline ? BigWorldCharacterModule.BuildMainlineNpcList(player) : BigWorldModule.BuildNpcList(player);
             (BigWorldVector3, double?)? pose = pos is not null
                 ? (new BigWorldVector3 { X = pos.X, Y = pos.Y, Z = pos.Z }, (double?)rot?.Y)

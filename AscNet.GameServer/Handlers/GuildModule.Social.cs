@@ -169,6 +169,9 @@ internal partial class GuildModule
             GuildRecruitRecommendRequest request = packet.Deserialize<GuildRecruitRecommendRequest>();
             int minLevel, pageSize;
             HashSet<long> members;
+            HashSet<string> p2pMemberPeers;
+            HashSet<string> p2pInvitedPeers;
+            long now = Now;
             lock (MembershipLock)
             {
                 Guild? guild = FindMembership(session.player.PlayerData.Id);
@@ -178,15 +181,47 @@ internal partial class GuildModule
                 minLevel = Math.Max(guild!.MinLevel, Setting("GuildPlayerRecommendLevel"));
                 pageSize = Setting("GuildPlayerRecommendCountPage");
                 members = Guild.AllActive().SelectMany(value => value.MemberIds).ToHashSet();
+                p2pMemberPeers = guild.P2PMembers.Select(m => m.PeerId).ToHashSet(StringComparer.Ordinal);
+                p2pInvitedPeers = guild.P2PInvites.Where(i => i.ExpiresAt > now).Select(i => i.PeerId).ToHashSet(StringComparer.Ordinal);
             }
-            long now = Now;
-            List<Player> page = Player.collection.Find(player => player.PlayerData.Level >= minLevel).ToEnumerable()
-                .Where(player => !members.Contains(player.PlayerData.Id) && player.GuildState.JoinCdEnd <= now)
-                .OrderByDescending(player => IsOnline(player.PlayerData.Id)).ThenByDescending(player => player.PlayerData.LastLoginTime).ThenBy(player => player.PlayerData.Id)
-                .Take(Setting("GuildPlayerRecommendCount")).Skip((int)Math.Min(int.MaxValue, (long)(request.PageNo - 1) * pageSize)).Take(pageSize)
+            List<GuildRecruitPlayer> combined = [];
+            foreach (P2P.P2PPeerRecord remote in P2P.P2PBridge.SnapshotPeers())
+            {
+                if (!remote.Online) continue;
+                if (remote.Profile is null || (string.IsNullOrWhiteSpace(remote.Profile.Name) && remote.Profile.Level <= 0)) continue;
+                int remoteLevel = Math.Max(1, remote.Profile.Level);
+                if (remoteLevel < minLevel) continue;
+                if (!string.IsNullOrWhiteSpace(remote.Profile.GuildName)) continue;
+                if (p2pMemberPeers.Contains(remote.PeerId) || p2pInvitedPeers.Contains(remote.PeerId)) continue;
+                if (session.player.Social.Blocked.ContainsKey(remote.Uid)) continue;
+                combined.Add(new GuildRecruitPlayer
+                {
+                    PlayerId = remote.Uid,
+                    PlayerName = P2P.P2PBridge.DisplayName(remote.PeerId, remote.Profile),
+                    Level = remoteLevel,
+                    HeadPortraitId = (int)(remote.Profile.HeadPortraitId > 0 ? remote.Profile.HeadPortraitId : P2P.P2PBridge.DefaultHeadPortraitId),
+                    HeadFrameId = (int)(remote.Profile.HeadFrameId > 0 ? remote.Profile.HeadFrameId : (uint)P2P.P2PBridge.DefaultHeadFrameId),
+                    GuildCoin = 0,
+                    LastLoginTime = remote.UpdatedAt,
+                    OnlineFlag = 1
+                });
+            }
+            int maxRecommend = Setting("GuildPlayerRecommendCount");
+            if (combined.Count < maxRecommend)
+            {
+                List<Player> localPlayers = Player.collection.Find(player => player.PlayerData.Level >= minLevel).ToEnumerable()
+                    .Where(player => !members.Contains(player.PlayerData.Id) && player.GuildState.JoinCdEnd <= now)
+                    .OrderByDescending(player => IsOnline(player.PlayerData.Id)).ThenByDescending(player => player.PlayerData.LastLoginTime).ThenBy(player => player.PlayerData.Id)
+                    .Take(maxRecommend - combined.Count)
+                    .ToList();
+                Dictionary<long, long> guildCoins = FetchGuildCoins(localPlayers.Select(player => player.PlayerData.Id).Distinct().ToArray());
+                combined.AddRange(localPlayers.Select(player => SocialPlayer(player, guildCoins.GetValueOrDefault(player.PlayerData.Id))));
+            }
+            response.RecommendData = combined
+                .Take(maxRecommend)
+                .Skip((int)Math.Min(int.MaxValue, (long)(request.PageNo - 1) * pageSize))
+                .Take(pageSize)
                 .ToList();
-            Dictionary<long, long> guildCoins = FetchGuildCoins(page.Select(player => player.PlayerData.Id).Distinct().ToArray());
-            response.RecommendData = page.Select(player => SocialPlayer(player, guildCoins.GetValueOrDefault(player.PlayerData.Id))).ToList();
         }
         catch (Exception exception) { response.Code = Failure(exception, 20063147); }
         session.SendResponse(response, packet.Id);

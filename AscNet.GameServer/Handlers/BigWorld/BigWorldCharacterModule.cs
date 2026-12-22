@@ -403,6 +403,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 w.WriteRaw(BigWorldTrialTeam.BuildFightTeamNpcData(cur, team, replicates));
             });
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSyncTeamData", args, 0));
+            BigWorldP2PHub.OnLocalAvatarChanged(session);
         }
 
         [RequestPacketHandler("BigWorldCharacterFashionUseRequest")]
@@ -425,6 +426,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 session.player.Save();
             }
             session.SendResponse(new BigWorldCharacterFashionUseResponse { Code = code }, packet.Id);
+            if (code == 0)
+                BigWorldP2PHub.OnLocalAvatarChanged(session);
         }
 
         // XBigWorldCharacterAgency:CheckHeadUnlock.
@@ -506,6 +509,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 w.WriteRaw(MessagePackSerializer.Serialize(self.PartData));
             });
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSyncPlayerSelfDIY", args, 0));
+            BigWorldP2PHub.OnLocalAvatarChanged(session);
         }
 
         [RequestPacketHandler("BigWorldShowRewardFinishRequest")]

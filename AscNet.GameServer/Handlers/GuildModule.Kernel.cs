@@ -217,7 +217,7 @@ internal partial class GuildModule
             cache.Clear();
     }
 
-    private static void SetMembershipCache(long playerId, long? guildId)
+    internal static void SetMembershipCache(long playerId, long? guildId)
     {
         Interlocked.Increment(ref MembershipMutationEpoch);
         ActiveMembershipCache()[playerId] = guildId;

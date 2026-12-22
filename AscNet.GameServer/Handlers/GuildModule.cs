@@ -168,7 +168,7 @@ internal partial class GuildModule
     {
         Guild? guild = FindMembership(session.player.PlayerData.Id);
         return guild is null ? new NotifyGuildData { GuildName = string.Empty, GuildRankLevel = NoGuildRank,
-            HasRecruit = Guild.HasRecruit(session.player.PlayerData.Id, Now) } :
+            HasRecruit = Guild.HasRecruit(session.player.PlayerData.Id, Now) || P2P.P2PBridge.HasInboundGuildInvite(Now, session.player.Social.Blocked) } :
             BuildLoginData(guild, session.player.PlayerData.Id, session.player.GuildState);
     }
 

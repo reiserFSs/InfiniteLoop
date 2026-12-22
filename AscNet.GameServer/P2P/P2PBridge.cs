@@ -32,6 +32,32 @@ public sealed class P2PPeerProfile
 
 public sealed record P2PPeerRecord(string PeerId, uint Uid, bool Online, P2PPeerProfile? Profile, long UpdatedAt);
 
+public sealed class P2PBigWorldPeerState
+{
+    [JsonProperty("level_id")] public int LevelId { get; set; }
+    [JsonProperty("player_name")] public string PlayerName { get; set; } = string.Empty;
+    [JsonProperty("npc_id")] public int NpcId { get; set; }
+    [JsonProperty("character_id")] public int CharacterId { get; set; }
+    [JsonProperty("fashion_id")] public int FashionId { get; set; }
+    [JsonProperty("fashion_color_id")] public int FashionColorId { get; set; }
+    [JsonProperty("style_type")] public int StyleType { get; set; }
+    [JsonProperty("is_player_self")] public bool IsPlayerSelf { get; set; }
+    [JsonProperty("gender")] public int Gender { get; set; }
+    [JsonProperty("parts")] public List<int[]> Parts { get; set; } = [];
+    [JsonProperty("x")] public float X { get; set; }
+    [JsonProperty("y")] public float Y { get; set; }
+    [JsonProperty("z")] public float Z { get; set; }
+    [JsonProperty("qx")] public float Qx { get; set; }
+    [JsonProperty("qy")] public float Qy { get; set; }
+    [JsonProperty("qz")] public float Qz { get; set; }
+    [JsonProperty("qw")] public float Qw { get; set; }
+    [JsonProperty("pos_sync_type")] public int PosSyncType { get; set; }
+    [JsonProperty("rot_sync_type")] public int RotSyncType { get; set; }
+    [JsonProperty("move_type")] public int MoveType { get; set; }
+    [JsonProperty("on_air_type")] public int OnAirType { get; set; }
+    [JsonProperty("is_on_move_platform")] public bool IsOnMovePlatform { get; set; }
+}
+
 public sealed class P2PArenaAreaRecord
 {
     [JsonProperty("area_id")] public int AreaId { get; set; }
@@ -94,6 +120,17 @@ public sealed class P2PGuildSnapshot
     [JsonProperty("members")] public List<P2PGuildMemberSummary> Members { get; set; } = [];
 }
 
+public sealed record P2PGuildInviteRecord(
+    string HostPeerId,
+    uint InviterUid,
+    string GuildKey,
+    uint GuildId,
+    string GuildName,
+    int MinLevel,
+    P2PPeerProfile? InviterProfile,
+    long CreatedAt,
+    long ExpiresAt);
+
 /// <summary>
 /// Opt-in loopback NDJSON client connecting <see cref="AscNet.GameServer"/> to the standalone
 /// <c>ascnet-p2p</c> (Rust iroh + iroh-gossip) sidecar. Completely inert when <c>P2P.Enabled</c> is false.
@@ -150,18 +187,23 @@ internal static class P2PBridge
     private static readonly ConcurrentDictionary<int, byte> DesiredChannels = new();
     private static readonly ConcurrentDictionary<string, byte> DesiredGuildTopics = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<(string GuildKey, int ThemeId, int ChannelId), byte> DesiredDorms = new();
+    private static readonly ConcurrentDictionary<int, byte> DesiredBigWorldHubs = new();
     private static readonly ConcurrentDictionary<(string Board, int Bracket, int SubKey, uint Uid), P2PScoreRecord> Scores = new();
     private static readonly ConcurrentDictionary<string, P2PGuildSummary> RemoteGuildsByKey = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<uint, string> RemoteGuildKeyById = new();
     private static readonly ConcurrentDictionary<(long LocalPlayerId, uint RemoteUid), long> OutboundFriendApplies = new();
     private static readonly ConcurrentDictionary<(long LocalPlayerId, uint RemoteUid), long> OutboundMentorApplies = new();
     private static readonly ConcurrentDictionary<(string HostPeerId, string GuildKey), (long LocalPlayerId, long CreatedAt)> OutboundGuildApplies = new();
+    private static readonly ConcurrentDictionary<string, P2PGuildInviteRecord> InboundGuildInvitesByKey = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<(string HostPeerId, string GuildKey), TaskCompletionSource<(bool Approved, P2PGuildSnapshot? Snapshot)>> PendingGuildInviteAccepts = new();
     private static readonly ConcurrentDictionary<uint, long> LastProfileRefreshRequestedAt = new();
     private static readonly ConcurrentDictionary<(uint Uid, string Section, long CharacterId), (int Code, string PayloadJson, long CachedAt)> ShowcaseCache = new();
     private static readonly ConcurrentDictionary<string, TaskCompletionSource<(int Code, string PayloadJson)>> PendingShowcaseRequests = new(StringComparer.Ordinal);
     private static long _showcaseReqSeq;
     private static readonly Channel<string> OutboundCommandQueue = Channel.CreateBounded<string>(
         new BoundedChannelOptions(1024) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
+    private static readonly Channel<Action> InboundGuildEventQueue = Channel.CreateBounded<Action>(
+        new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
 
     private static CancellationTokenSource? _cts;
     private static volatile StreamWriter? _writer;
@@ -233,18 +275,25 @@ internal static class P2PBridge
         DesiredChannels.Clear();
         DesiredGuildTopics.Clear();
         DesiredDorms.Clear();
+        DesiredBigWorldHubs.Clear();
+        Handlers.BigWorld.BigWorldP2PHub.ResetForTests();
         Scores.Clear();
         RemoteGuildsByKey.Clear();
         RemoteGuildKeyById.Clear();
         OutboundFriendApplies.Clear();
         OutboundMentorApplies.Clear();
         OutboundGuildApplies.Clear();
+        InboundGuildInvitesByKey.Clear();
+        foreach (var kvp in PendingGuildInviteAccepts)
+            kvp.Value.TrySetCanceled();
+        PendingGuildInviteAccepts.Clear();
         LastProfileRefreshRequestedAt.Clear();
         ShowcaseCache.Clear();
         foreach (var kvp in PendingShowcaseRequests)
             kvp.Value.TrySetCanceled();
         PendingShowcaseRequests.Clear();
         while (OutboundCommandQueue.Reader.TryRead(out _)) { }
+        while (InboundGuildEventQueue.Reader.TryRead(out _)) { }
         ChatModule.ClearWorldChatHistoryForTests();
         _verifiedGmNodeIds = new(DefaultVerifiedGmNodeIds, StringComparer.OrdinalIgnoreCase);
         _nodeId = null;
@@ -736,6 +785,19 @@ internal static class P2PBridge
     internal static bool ConsumeOutboundMentorApply(long localPlayerId, uint fromUid) =>
         ConsumeOutboundApply(OutboundMentorApplies, localPlayerId, fromUid);
 
+    internal static bool HasOutboundMentorApply(long localPlayerId, uint targetUid, long maxAgeSeconds = PendingApplyTtlSeconds)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long ttl = Math.Max(1, maxAgeSeconds);
+        foreach (var kvp in OutboundMentorApplies)
+        {
+            if (now - kvp.Value > PendingApplyTtlSeconds)
+                OutboundMentorApplies.TryRemove(kvp.Key, out _);
+        }
+        return OutboundMentorApplies.TryGetValue((localPlayerId, targetUid), out long createdAt)
+            && now - createdAt <= ttl;
+    }
+
     internal static bool SendMentorAccept(uint targetUid, bool isTeacherAccepting)
     {
         if (!PeersByUid.TryGetValue(targetUid, out P2PPeerRecord? peer))
@@ -882,6 +944,109 @@ internal static class P2PBridge
         SendCommandFireAndForget(new { op = "send_guild_kick", peer_id = targetPeerId, guild_key = guildKey });
         return true;
     }
+
+    internal static bool SendGuildInvite(string targetPeerId, P2PGuildSummary summary, P2PPeerProfile inviter)
+    {
+        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(targetPeerId))
+            return false;
+        SendCommandFireAndForget(new { op = "send_guild_invite", peer_id = targetPeerId, summary, inviter });
+        return true;
+    }
+
+    internal static bool SendGuildInviteDecline(string hostPeerId, string guildKey, P2PPeerProfile profile)
+    {
+        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(hostPeerId) || string.IsNullOrWhiteSpace(guildKey))
+            return false;
+        SendCommandFireAndForget(new { op = "send_guild_invite_ack", peer_id = hostPeerId, guild_key = guildKey, accepted = false, profile });
+        return true;
+    }
+
+    internal static bool TryAcceptGuildInvite(
+        long localPlayerId,
+        string hostPeerId,
+        string guildKey,
+        P2PPeerProfile profile,
+        out bool approved,
+        out P2PGuildSnapshot? snapshot,
+        int timeoutMs = 3000)
+    {
+        approved = false;
+        snapshot = null;
+        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(hostPeerId) || string.IsNullOrWhiteSpace(guildKey))
+            return false;
+
+        var key = (hostPeerId, guildKey);
+        var tcs = new TaskCompletionSource<(bool Approved, P2PGuildSnapshot? Snapshot)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!PendingGuildInviteAccepts.TryAdd(key, tcs))
+            return false;
+
+        RecordOutboundGuildApply(hostPeerId, guildKey, localPlayerId);
+        try
+        {
+            SendCommandFireAndForget(new { op = "send_guild_invite_ack", peer_id = hostPeerId, guild_key = guildKey, accepted = true, profile });
+            if (!tcs.Task.Wait(timeoutMs))
+            {
+                OutboundGuildApplies.TryRemove(key, out _);
+                return false;
+            }
+            (approved, snapshot) = tcs.Task.Result;
+            return true;
+        }
+        catch
+        {
+            OutboundGuildApplies.TryRemove(key, out _);
+            return false;
+        }
+        finally
+        {
+            PendingGuildInviteAccepts.TryRemove(key, out _);
+        }
+    }
+
+    internal static void CacheInboundGuildInvite(P2PGuildInviteRecord record, long now)
+    {
+        foreach (var kvp in InboundGuildInvitesByKey)
+        {
+            if (kvp.Value.ExpiresAt <= now)
+                InboundGuildInvitesByKey.TryRemove(kvp.Key, out _);
+        }
+        if (!InboundGuildInvitesByKey.ContainsKey(record.GuildKey) && InboundGuildInvitesByKey.Count >= MaxPendingApplies)
+        {
+            var oldest = InboundGuildInvitesByKey.OrderBy(kvp => kvp.Value.CreatedAt).FirstOrDefault();
+            if (!string.IsNullOrEmpty(oldest.Key))
+                InboundGuildInvitesByKey.TryRemove(oldest.Key, out _);
+        }
+        InboundGuildInvitesByKey[record.GuildKey] = record;
+    }
+
+    internal static List<P2PGuildInviteRecord> SnapshotInboundGuildInvites(long now) =>
+        InboundGuildInvitesByKey.Values
+            .Where(inv => inv.ExpiresAt > now)
+            .OrderByDescending(inv => inv.CreatedAt)
+            .ToList();
+
+    internal static bool TryGetInboundGuildInvite(uint guildId, long now, out P2PGuildInviteRecord invite)
+    {
+        foreach (var kvp in InboundGuildInvitesByKey)
+        {
+            if (kvp.Value.ExpiresAt <= now)
+                InboundGuildInvitesByKey.TryRemove(kvp.Key, out _);
+            else if (kvp.Value.GuildId == guildId)
+            {
+                invite = kvp.Value;
+                return true;
+            }
+        }
+        invite = null!;
+        return false;
+    }
+
+    internal static void RemoveInboundGuildInvite(string guildKey) =>
+        InboundGuildInvitesByKey.TryRemove(guildKey, out _);
+
+    internal static bool HasInboundGuildInvite(long now, IReadOnlyDictionary<uint, uint>? blocked = null) =>
+        InboundGuildInvitesByKey.Values.Any(inv =>
+            inv.ExpiresAt > now && (blocked is null || !blocked.ContainsKey(inv.InviterUid)));
 
     internal static IReadOnlyList<P2PGuildSummary> SnapshotRemoteGuilds() =>
         RemoteGuildsByKey.Values
@@ -1062,6 +1227,51 @@ internal static class P2PBridge
         SendCommandFireAndForget(new { op = "publish_dorm_exit", guild_key = guildKey ?? string.Empty, theme_id = themeId, channel_id = channelId });
     }
 
+    public static void JoinBigWorld(int levelId)
+    {
+        if (!IsEnabled || !Handlers.BigWorld.BigWorldP2PHub.IsPublicHubLevel(levelId))
+            return;
+        DesiredBigWorldHubs.TryAdd(levelId, 0);
+        if (_connected)
+            SendCommandFireAndForget(new { op = "join_bigworld", level_id = levelId, bootstrap_peers = Array.Empty<string>() });
+    }
+
+    public static void LeaveBigWorld(int levelId)
+    {
+        DesiredBigWorldHubs.TryRemove(levelId, out _);
+        if (!IsEnabled || !_connected)
+            return;
+        SendCommandFireAndForget(new { op = "leave_bigworld", level_id = levelId });
+    }
+
+    public static void PublishBigWorldSync(P2PBigWorldPeerState state)
+    {
+        if (!IsEnabled || !_connected || !Handlers.BigWorld.BigWorldP2PHub.IsPublicHubLevel(state.LevelId))
+            return;
+        SendCommandFireAndForget(new { op = "publish_bigworld_sync", state });
+    }
+
+    public static void PublishBigWorldExit(int levelId)
+    {
+        if (!IsEnabled || !_connected || !Handlers.BigWorld.BigWorldP2PHub.IsPublicHubLevel(levelId))
+            return;
+        SendCommandFireAndForget(new { op = "publish_bigworld_exit", level_id = levelId });
+    }
+
+    public static void PublishBigWorldChat(Session session, int levelId, NotifyChatMessage message)
+    {
+        if (!IsEnabled || !_connected || !Handlers.BigWorld.BigWorldP2PHub.IsPublicHubLevel(levelId))
+            return;
+        if (message.MsgType == ChatMsgType.Normal && (message.Content?.TrimStart('\r', '\n').StartsWith('/') ?? false))
+            return;
+        SendCommandFireAndForget(new
+        {
+            op = "publish_bigworld_chat",
+            level_id = levelId,
+            msg = ToChatPayload(session, message)
+        });
+    }
+
     internal static bool TryGetPeerRecord(uint uid, out P2PPeerRecord record) =>
         PeersByUid.TryGetValue(uid, out record!);
 
@@ -1117,7 +1327,7 @@ internal static class P2PBridge
             Sign = prof.Sign,
             CurrHeadPortraitId = prof.HeadPortraitId > 0 ? prof.HeadPortraitId : DefaultHeadPortraitId,
             CurrHeadFrameId = (int)(prof.HeadFrameId > 0 ? prof.HeadFrameId : (uint)DefaultHeadFrameId),
-            LastLoginTime = (uint)Math.Max(0, peer.UpdatedAt),
+            LastLoginTime = (uint)Math.Clamp(peer.UpdatedAt, 0, uint.MaxValue),
             IsOnline = peer.Online,
             CurrMedalId = (int)prof.MedalId,
             IsCancel = false,
@@ -1171,10 +1381,14 @@ internal static class P2PBridge
                     await SendCommandAsync(new { op = "publish_guild_announce", summary = hostedGuild }, ct);
                 foreach (var (guildKey, themeId, channelId) in DesiredDorms.Keys)
                     await SendCommandAsync(new { op = "join_dorm", guild_key = guildKey, theme_id = themeId, channel_id = channelId, bootstrap_peers = Array.Empty<string>() }, ct);
+                foreach (int bwLevel in DesiredBigWorldHubs.Keys)
+                    await SendCommandAsync(new { op = "join_bigworld", level_id = bwLevel, bootstrap_peers = Array.Empty<string>() }, ct);
+                Handlers.BigWorld.BigWorldP2PHub.OnBridgeReconnected();
                 await SendCommandAsync(new { op = "status" }, ct);
 
                 using CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 Task pumpTask = PumpOutboundCommandsAsync(connCts.Token);
+                Task guildPumpTask = PumpInboundGuildEventsAsync(connCts.Token);
                 try
                 {
                     while (!ct.IsCancellationRequested)
@@ -1184,13 +1398,14 @@ internal static class P2PBridge
                             break;
                         if (string.IsNullOrWhiteSpace(line))
                             continue;
-                        HandleEventLine(line);
+                        HandleEventLine(line, asyncGuildEvents: true);
                     }
                 }
                 finally
                 {
                     connCts.Cancel();
                     try { await pumpTask; } catch (OperationCanceledException) { }
+                    try { await guildPumpTask; } catch (OperationCanceledException) { }
                 }
             }
             catch (OperationCanceledException)
@@ -1279,7 +1494,24 @@ internal static class P2PBridge
     /// Parses and dispatches a single NDJSON event line from <c>ascnet-p2p</c>.
     /// Exposed internally for deterministic unit tests.
     /// </summary>
-    internal static void HandleEventLine(string line)
+    private static async Task PumpInboundGuildEventsAsync(CancellationToken ct)
+    {
+        await foreach (Action work in InboundGuildEventQueue.Reader.ReadAllAsync(ct))
+        {
+            try { work(); }
+            catch (Exception ex) { Log.Warn($"P2P guild event handler failed: {ex.Message}"); }
+        }
+    }
+
+    private static void DispatchGuildEvent(Action work, bool asyncGuildEvents)
+    {
+        if (asyncGuildEvents)
+            InboundGuildEventQueue.Writer.TryWrite(work);
+        else
+            work();
+    }
+
+    internal static void HandleEventLine(string line, bool asyncGuildEvents = false)
     {
         JObject root;
         try { root = JObject.Parse(line); }
@@ -1338,8 +1570,9 @@ internal static class P2PBridge
                             continue;
                         bool isLocalSelf = !string.IsNullOrEmpty(_nodeId) && string.Equals(fromPeer, _nodeId, StringComparison.OrdinalIgnoreCase);
                         P2PPeerProfile? profile = ExtractChatProfile(msgObj);
+                        long msgTime = msgObj.Value<long?>("create_time") is > 0 and long ts ? ts : 0;
                         if (!isLocalSelf)
-                            CachePeerProfileIfAbsent(fromPeer, fromUid, profile, now);
+                            CachePeerProfileIfAbsent(fromPeer, fromUid, profile, now, msgTime);
                         NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.World, fromPeer, fromUid, 0, msgObj, now);
                         parsed.Add((msgId, isLocalSelf, chat));
                     }
@@ -1571,6 +1804,47 @@ internal static class P2PBridge
                     break;
                 }
 
+                case "bigworld_sync":
+                {
+                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
+                    uint fromUid = root.Value<uint>("from_uid");
+                    P2PBigWorldPeerState? state = root["state"]?.ToObject<P2PBigWorldPeerState>();
+                    if (state is null || string.IsNullOrEmpty(fromPeer) || !IsSyntheticPeerUid(fromUid))
+                        break;
+                    string rawName = state.PlayerName ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(rawName))
+                        CachePeerProfileIfAbsent(fromPeer, fromUid, new P2PPeerProfile { Name = rawName, Level = 1 }, now);
+                    state.PlayerName = FormatPeerDisplayName(fromPeer, rawName);
+                    if (state.Parts is { Count: > 32 })
+                        state.Parts = state.Parts.Take(32).ToList();
+                    Handlers.BigWorld.BigWorldP2PHub.OnRemoteSync(fromPeer, fromUid, state);
+                    break;
+                }
+
+                case "bigworld_exit":
+                {
+                    uint fromUid = root.Value<uint>("from_uid");
+                    int levelId = root.Value<int>("level_id");
+                    if (!IsSyntheticPeerUid(fromUid))
+                        break;
+                    Handlers.BigWorld.BigWorldP2PHub.OnRemoteExit(fromUid, levelId);
+                    break;
+                }
+
+                case "bigworld_chat":
+                {
+                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
+                    uint fromUid = root.Value<uint>("from_uid");
+                    int levelId = root.Value<int>("level_id");
+                    JObject? msgObj = root["msg"] as JObject;
+                    if (msgObj is null || string.IsNullOrEmpty(fromPeer) || !IsSyntheticPeerUid(fromUid))
+                        break;
+                    CachePeerProfile(fromPeer, fromUid, true, ExtractChatProfile(msgObj), now);
+                    NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.Room, fromPeer, fromUid, 0, msgObj, now);
+                    Handlers.BigWorld.BigWorldP2PHub.OnRemoteChat(levelId, chat);
+                    break;
+                }
+
                 case "guild_announce":
                 {
                     string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
@@ -1589,7 +1863,7 @@ internal static class P2PBridge
                     if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(guildKey))
                     {
                         CachePeerProfile(fromPeer, fromUid, true, profile, now);
-                        GuildModule.OnP2PGuildApply(fromPeer, fromUid, guildKey, profile);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildApply(fromPeer, fromUid, guildKey, profile), asyncGuildEvents);
                     }
                     break;
                 }
@@ -1601,7 +1875,50 @@ internal static class P2PBridge
                     bool approved = root.Value<bool>("approved");
                     P2PGuildSnapshot? snapshot = SanitizeGuildSnapshot(root["snapshot"]?.ToObject<P2PGuildSnapshot>());
                     if (!string.IsNullOrEmpty(fromPeer) && !string.IsNullOrEmpty(guildKey))
-                        GuildModule.OnP2PGuildApplyAck(fromPeer, guildKey, approved, snapshot);
+                    {
+                        if (PendingGuildInviteAccepts.TryRemove((fromPeer, guildKey), out var tcs))
+                        {
+                            ConsumeOutboundGuildApply(fromPeer, guildKey, out _);
+                            tcs.TrySetResult((approved, snapshot));
+                            break;
+                        }
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildApplyAck(fromPeer, guildKey, approved, snapshot), asyncGuildEvents);
+                    }
+                    break;
+                }
+
+                case "guild_invite":
+                {
+                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
+                    uint fromUid = root.Value<uint>("from_uid");
+                    P2PGuildSummary? summary = SanitizeGuildSummary(root["summary"]?.ToObject<P2PGuildSummary>());
+                    P2PPeerProfile? inviter = SanitizeProfile(root["inviter"]?.ToObject<P2PPeerProfile>());
+                    if (!string.IsNullOrEmpty(fromPeer)
+                        && IsSyntheticPeerUid(fromUid)
+                        && summary is not null
+                        && summary.Active
+                        && string.Equals(summary.HostPeerId, fromPeer, StringComparison.Ordinal)
+                        && string.Equals(summary.GuildKey, $"{fromPeer}:{summary.SourceGuildId}", StringComparison.Ordinal))
+                    {
+                        CachePeerProfile(fromPeer, fromUid, true, inviter, now);
+                        CacheRemoteGuild(fromPeer, summary);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildInvite(fromPeer, fromUid, summary, inviter), asyncGuildEvents);
+                    }
+                    break;
+                }
+
+                case "guild_invite_ack":
+                {
+                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string guildKey = root.Value<string>("guild_key") ?? string.Empty;
+                    bool accepted = root.Value<bool>("accepted");
+                    P2PPeerProfile? profile = SanitizeProfile(root["profile"]?.ToObject<P2PPeerProfile>());
+                    if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(guildKey))
+                    {
+                        CachePeerProfile(fromPeer, fromUid, true, profile, now);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildInviteAck(fromPeer, fromUid, guildKey, accepted, profile), asyncGuildEvents);
+                    }
                     break;
                 }
 
@@ -1614,7 +1931,9 @@ internal static class P2PBridge
                         && snapshot.Summary.GuildKey.StartsWith(fromPeer + ":", StringComparison.Ordinal))
                     {
                         CacheRemoteGuild(fromPeer, snapshot.Summary);
-                        GuildModule.OnP2PGuildStateSync(fromPeer, snapshot);
+                        if (!snapshot.Summary.Active)
+                            RemoveInboundGuildInvite(snapshot.Summary.GuildKey);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildStateSync(fromPeer, snapshot), asyncGuildEvents);
                     }
                     break;
                 }
@@ -1629,7 +1948,7 @@ internal static class P2PBridge
                         break;
                     CachePeerProfile(fromPeer, fromUid, true, ExtractChatProfile(msgObj), now);
                     NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.Guild, fromPeer, fromUid, 0, msgObj, now);
-                    GuildModule.OnP2PGuildChat(fromPeer, guildKey, chat);
+                    DispatchGuildEvent(() => GuildModule.OnP2PGuildChat(fromPeer, guildKey, chat), asyncGuildEvents);
                     break;
                 }
 
@@ -1639,7 +1958,7 @@ internal static class P2PBridge
                     uint fromUid = root.Value<uint>("from_uid");
                     string guildKey = root.Value<string>("guild_key") ?? string.Empty;
                     if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(guildKey))
-                        GuildModule.OnP2PGuildMemberLeft(fromPeer, fromUid, guildKey);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildMemberLeft(fromPeer, fromUid, guildKey), asyncGuildEvents);
                     break;
                 }
 
@@ -1648,7 +1967,7 @@ internal static class P2PBridge
                     string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
                     string guildKey = root.Value<string>("guild_key") ?? string.Empty;
                     if (!string.IsNullOrEmpty(fromPeer) && !string.IsNullOrEmpty(guildKey))
-                        GuildModule.OnP2PGuildMemberKicked(fromPeer, guildKey);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildMemberKicked(fromPeer, guildKey), asyncGuildEvents);
                     break;
                 }
 
@@ -1691,7 +2010,8 @@ internal static class P2PBridge
                     if (!string.IsNullOrEmpty(fromPeer) && guildKey.StartsWith(fromPeer + ":", StringComparison.Ordinal))
                     {
                         RemoveRemoteGuild(guildKey);
-                        GuildModule.OnP2PGuildDisbanded(fromPeer, guildKey);
+                        RemoveInboundGuildInvite(guildKey);
+                        DispatchGuildEvent(() => GuildModule.OnP2PGuildDisbanded(fromPeer, guildKey), asyncGuildEvents);
                     }
                     break;
                 }
@@ -1708,9 +2028,10 @@ internal static class P2PBridge
                             string peerId = item.Value<string>("peer_id") ?? string.Empty;
                             uint uid = item.Value<uint>("uid");
                             bool online = item.Value<bool>("online");
+                            long updatedAt = item.Value<long>("updated_at");
                             P2PPeerProfile? profile = item["profile"]?.ToObject<P2PPeerProfile>();
                             if (!string.IsNullOrEmpty(peerId) && IsSyntheticPeerUid(uid))
-                                CachePeerProfile(peerId, uid, online, profile, now);
+                                CachePeerProfile(peerId, uid, online, profile, now, updatedAt);
                         }
                     }
                     break;
@@ -1755,14 +2076,27 @@ internal static class P2PBridge
         };
     }
 
-    private static void CachePeerProfileIfAbsent(string peerId, uint uid, P2PPeerProfile? profile, long now)
+    private static bool HasMeaningfulProfile(P2PPeerProfile? profile) =>
+        profile is not null && (!string.IsNullOrWhiteSpace(profile.Name) || profile.Level > 0);
+
+    private static void CachePeerProfileIfAbsent(string peerId, uint uid, P2PPeerProfile? profile, long now, long updatedAt = 0)
     {
-        if (PeersByUid.ContainsKey(uid) || UidsByPeerId.ContainsKey(peerId))
+        P2PPeerProfile? sanitized = SanitizeProfile(profile);
+        if (PeersByUid.TryGetValue(uid, out P2PPeerRecord? existing))
+        {
+            if (!string.Equals(existing.PeerId, peerId, StringComparison.Ordinal)
+                || HasMeaningfulProfile(existing.Profile)
+                || !HasMeaningfulProfile(sanitized))
+                return;
+            CachePeerProfile(peerId, uid, existing.Online, sanitized, now, updatedAt > 0 ? updatedAt : existing.UpdatedAt);
             return;
-        CachePeerProfile(peerId, uid, false, profile, now);
+        }
+        if (UidsByPeerId.ContainsKey(peerId))
+            return;
+        CachePeerProfile(peerId, uid, false, sanitized, now, updatedAt);
     }
 
-    private static void CachePeerProfile(string peerId, uint uid, bool online, P2PPeerProfile? profile, long now)
+    private static void CachePeerProfile(string peerId, uint uid, bool online, P2PPeerProfile? profile, long now, long updatedAt = 0)
     {
         if (string.IsNullOrEmpty(peerId) || !IsSyntheticPeerUid(uid))
             return;
@@ -1778,8 +2112,17 @@ internal static class P2PBridge
         UidsByPeerId[peerId] = uid;
         PeersByUid.AddOrUpdate(
             uid,
-            _ => new P2PPeerRecord(peerId, uid, online, sanitized, now),
-            (_, prev) => new P2PPeerRecord(peerId, uid, online, sanitized ?? prev.Profile, now));
+            _ => new P2PPeerRecord(peerId, uid, online, sanitized, updatedAt > 0 ? updatedAt : (online ? now : 0)),
+            (_, prev) =>
+            {
+                P2PPeerProfile? merged = HasMeaningfulProfile(sanitized)
+                    ? sanitized
+                    : (HasMeaningfulProfile(prev.Profile) ? prev.Profile : (sanitized ?? prev.Profile));
+                long ts = online
+                    ? (updatedAt > 0 ? updatedAt : now)
+                    : (updatedAt > 0 ? Math.Max(prev.UpdatedAt, updatedAt) : prev.UpdatedAt);
+                return new P2PPeerRecord(peerId, uid, online, merged, ts);
+            });
     }
 
     private static NotifyChatMessage BuildIncomingNotify(

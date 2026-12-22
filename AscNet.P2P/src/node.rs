@@ -21,10 +21,11 @@ use crate::crypto::{
 };
 use crate::identity;
 use crate::protocol::{
-    channel_topic, gossip_msg_id, guild_directory_topic, guild_dorm_topic, guild_topic,
-    leaderboard_topic, synthetic_guild_id, synthetic_uid, BridgeEvent, ChatPayload,
-    DirectWireMessage, DormPeerState, GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile,
-    PeerSummary, ScoreEntry, WorldChatHistoryItem, DIRECT_ALPN, MAX_WIRE_BYTES,
+    bigworld_hub_topic, channel_topic, gossip_msg_id, guild_directory_topic, guild_dorm_topic,
+    guild_topic, is_public_bigworld_hub, leaderboard_topic, synthetic_guild_id, synthetic_uid,
+    BigWorldPeerState, BridgeEvent, ChatPayload, DirectWireMessage, DormPeerState,
+    GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile, PeerSummary, ScoreEntry,
+    WorldChatHistoryItem, DIRECT_ALPN, MAX_WIRE_BYTES,
 };
 use ml_kem::{EncapsulationKey, MlKem1024};
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,33 @@ const DIRECT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const PROFILE_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const PROFILE_PROBE_COOLDOWN: Duration = Duration::from_secs(300);
 const PROFILE_STALE_REFRESH: Duration = Duration::from_secs(600);
+const PROFILE_UPDATED_AT_PERSIST_INTERVAL_SECS: i64 = 300;
 const PROFILE_DUPLICATE_BROADCAST_TTL: Duration = Duration::from_secs(300);
+
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone)]
+struct CachedPeerProfile {
+    profile: PeerProfile,
+    updated_at: i64,
+    persisted_at: i64,
+    probed_at: Option<Instant>,
+}
+
+fn evict_one_profile(profiles: &mut BTreeMap<EndpointId, CachedPeerProfile>) {
+    if let Some(oldest) = profiles
+        .iter()
+        .min_by_key(|(_, c)| (c.profile.is_meaningful(), c.updated_at))
+        .map(|(k, _)| *k)
+    {
+        profiles.remove(&oldest);
+    }
+}
 const DIRECTORY_REANNOUNCE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_BOOTSTRAP_PROBES_PER_CYCLE: usize = 16;
 const MAX_CONCURRENT_PROFILE_PROBES: usize = 4;
@@ -54,6 +81,17 @@ const MAX_PENDING_SHOWCASE: usize = 64;
 const SHOWCASE_LOCAL_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_SHOWCASE_PAYLOAD_BYTES: usize = 60_000;
 const SHOWCASE_ERROR_TRANSIENT: i32 = -1;
+const MAX_BIGWORLD_PARTS: usize = 32;
+
+fn is_valid_bigworld_pose(state: &BigWorldPeerState) -> bool {
+    state.x.is_finite()
+        && state.y.is_finite()
+        && state.z.is_finite()
+        && state.qx.is_finite()
+        && state.qy.is_finite()
+        && state.qz.is_finite()
+        && state.qw.is_finite()
+}
 
 fn is_valid_showcase_section(section: &str) -> bool {
     matches!(
@@ -264,7 +302,8 @@ struct SharedState {
     known_guilds: RwLock<HashMap<String, (GuildSummary, Instant)>>,
     saved_peers: RwLock<BTreeSet<EndpointId>>,
     bootstrap_peers: RwLock<BTreeSet<EndpointId>>,
-    peer_profiles: RwLock<BTreeMap<EndpointId, (PeerProfile, Instant)>>,
+    peer_profiles: RwLock<BTreeMap<EndpointId, CachedPeerProfile>>,
+    peer_profiles_persist_lock: tokio::sync::Mutex<()>,
     online_peers: RwLock<HashMap<EndpointId, Instant>>,
     profile_probe_attempts: RwLock<HashMap<EndpointId, Instant>>,
     history_probe_attempts: RwLock<HashMap<(EndpointId, i32), Instant>>,
@@ -281,24 +320,79 @@ struct SharedState {
 impl SharedState {
     async fn insert_profile(&self, id: EndpointId, profile: PeerProfile) {
         let now = Instant::now();
-        let mut profiles = self.peer_profiles.write().await;
-        if profiles.len() >= MAX_CACHED_PEERS && !profiles.contains_key(&id) {
-            if let Some(oldest) = profiles
-                .iter()
-                .min_by_key(|(_, (_, ts))| *ts)
-                .map(|(k, _)| *k)
-            {
-                profiles.remove(&oldest);
+        let now_unix = unix_now_secs();
+        let should_persist = {
+            let mut profiles = self.peer_profiles.write().await;
+            if !profile.is_meaningful() {
+                if profiles.get(&id).is_some_and(|c| c.profile.is_meaningful()) {
+                    return;
+                }
+                if profiles.len() >= MAX_CACHED_PEERS && !profiles.contains_key(&id) {
+                    evict_one_profile(&mut profiles);
+                }
+                profiles.insert(
+                    id,
+                    CachedPeerProfile {
+                        profile,
+                        updated_at: now_unix,
+                        persisted_at: 0,
+                        probed_at: None,
+                    },
+                );
+                false
+            } else {
+                let (should_persist, persisted_at) = match profiles.get(&id) {
+                    Some(c)
+                        if c.profile == profile
+                            && now_unix.saturating_sub(c.persisted_at)
+                                < PROFILE_UPDATED_AT_PERSIST_INTERVAL_SECS =>
+                    {
+                        (false, c.persisted_at)
+                    }
+                    _ => (true, now_unix),
+                };
+                if profiles.len() >= MAX_CACHED_PEERS && !profiles.contains_key(&id) {
+                    evict_one_profile(&mut profiles);
+                }
+                profiles.insert(
+                    id,
+                    CachedPeerProfile {
+                        profile,
+                        updated_at: now_unix,
+                        persisted_at,
+                        probed_at: Some(now),
+                    },
+                );
+                should_persist
             }
+        };
+        if should_persist {
+            self.persist_peer_profiles().await;
         }
-        profiles.insert(id, (profile, now));
     }
 
-    async fn insert_profile_if_absent(&self, id: EndpointId, profile: PeerProfile) {
-        if self.peer_profiles.read().await.contains_key(&id) {
-            return;
+    async fn insert_profile_if_absent(&self, id: EndpointId, profile: PeerProfile, updated_at: i64) -> bool {
+        if !profile.is_meaningful() {
+            return false;
         }
-        self.insert_profile(id, profile).await;
+        let mut profiles = self.peer_profiles.write().await;
+        if profiles.get(&id).is_some_and(|c| c.profile.is_meaningful()) {
+            return false;
+        }
+        if profiles.len() >= MAX_CACHED_PEERS && !profiles.contains_key(&id) {
+            evict_one_profile(&mut profiles);
+        }
+        let ts = updated_at.max(0);
+        profiles.insert(
+            id,
+            CachedPeerProfile {
+                profile,
+                updated_at: ts,
+                persisted_at: ts,
+                probed_at: None,
+            },
+        );
+        true
     }
 
     async fn mark_online(&self, id: EndpointId) -> bool {
@@ -321,9 +415,10 @@ impl SharedState {
             .read()
             .await
             .get(&id)
-            .is_some_and(|(p, cached_ts)| {
-                (!p.name.trim().is_empty() || p.level > 0)
-                    && now.saturating_duration_since(*cached_ts) < PROFILE_STALE_REFRESH
+            .is_some_and(|c| {
+                c.profile.is_meaningful()
+                    && c.probed_at
+                        .is_some_and(|ts| now.saturating_duration_since(ts) < PROFILE_STALE_REFRESH)
             })
         {
             return false;
@@ -391,13 +486,42 @@ impl SharedState {
         // Snapshot after acquiring the persist lock so concurrent updates cannot overwrite a newer profile.
         let _persist_guard = self.profile_persist_lock.lock().await;
         let snapshot = self.local_profile.read().await.clone();
-        if snapshot.name.trim().is_empty() && snapshot.level == 0 {
+        if !snapshot.is_meaningful() {
             return;
         }
         match tokio::task::spawn_blocking(move || identity::save_local_profile(&dir, &snapshot)).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => warn!("failed to persist P2P local profile: {err:#}"),
             Err(err) => warn!("failed to join P2P local profile persist task: {err}"),
+        }
+    }
+
+    async fn persist_peer_profiles(&self) {
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        // Snapshot after acquiring the persist lock so concurrent updates cannot overwrite a newer cache.
+        let _persist_guard = self.peer_profiles_persist_lock.lock().await;
+        let snapshot: BTreeMap<EndpointId, identity::StoredPeerProfile> = {
+            let guard = self.peer_profiles.read().await;
+            guard
+                .iter()
+                .filter(|(_, c)| c.profile.is_meaningful())
+                .map(|(&id, c)| {
+                    (
+                        id,
+                        identity::StoredPeerProfile {
+                            profile: c.profile.clone(),
+                            updated_at: c.updated_at.max(0),
+                        },
+                    )
+                })
+                .collect()
+        };
+        match tokio::task::spawn_blocking(move || identity::save_peer_profiles(&dir, &snapshot)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => warn!("failed to persist P2P peer profiles: {err:#}"),
+            Err(err) => warn!("failed to join P2P peer profiles persist task: {err}"),
         }
     }
 
@@ -829,6 +953,34 @@ impl DirectProtocol {
                 }
                 DirectWireMessage::Ack
             }
+            DirectWireMessage::GuildInvite { summary, inviter } => {
+                if summary.active && validate_guild_summary(&remote_id, &summary) {
+                    self.state.insert_profile(remote_id, inviter.clone()).await;
+                    self.state.update_known_guild(summary.clone()).await;
+                    let _ = self.state.events.send(BridgeEvent::GuildInvite {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        summary,
+                        inviter,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::GuildInviteAck {
+                guild_key,
+                accepted,
+                profile,
+            } => {
+                self.state.insert_profile(remote_id, profile.clone()).await;
+                let _ = self.state.events.send(BridgeEvent::GuildInviteAck {
+                    from_peer: remote_id.to_string(),
+                    from_uid: synthetic_uid(&remote_id),
+                    guild_key,
+                    accepted,
+                    profile,
+                });
+                DirectWireMessage::Ack
+            }
             DirectWireMessage::GuildStateSync { snapshot } => {
                 if validate_guild_summary(&remote_id, &snapshot.summary) {
                     self.state.update_known_guild(snapshot.summary.clone()).await;
@@ -941,6 +1093,7 @@ pub struct P2PNode {
     guild_directory: RwLock<Option<ActiveChannel>>,
     guild_topics: RwLock<HashMap<String, ActiveChannel>>,
     dorm_rooms: RwLock<HashMap<(String, i32, i32), ActiveChannel>>,
+    bigworld_hubs: RwLock<HashMap<i32, ActiveChannel>>,
 }
 
 impl P2PNode {
@@ -1052,6 +1205,81 @@ impl P2PNode {
         } else {
             PeerProfile::default()
         };
+        let self_id = endpoint.id();
+        let mut initial_peer_profiles: BTreeMap<EndpointId, CachedPeerProfile> = BTreeMap::new();
+        let mut loaded_from_disk: BTreeSet<EndpointId> = BTreeSet::new();
+        if let Some(dir) = &data_dir {
+            match identity::load_peer_profiles(dir) {
+                Ok(loaded) => {
+                    for (id, stored) in loaded {
+                        if id == self_id || !stored.profile.is_meaningful() {
+                            continue;
+                        }
+                        let ts = stored.updated_at.max(0);
+                        loaded_from_disk.insert(id);
+                        initial_peer_profiles.insert(
+                            id,
+                            CachedPeerProfile {
+                                profile: stored.profile,
+                                updated_at: ts,
+                                persisted_at: ts,
+                                probed_at: None,
+                            },
+                        );
+                    }
+                    if initial_peer_profiles.len() > MAX_CACHED_PEERS {
+                        let mut by_age: Vec<(EndpointId, i64)> = initial_peer_profiles
+                            .iter()
+                            .map(|(&id, c)| (id, c.updated_at))
+                            .collect();
+                        by_age.sort_by_key(|(_, ts)| *ts);
+                        let excess = initial_peer_profiles.len() - MAX_CACHED_PEERS;
+                        for (id, _) in by_age.into_iter().take(excess) {
+                            initial_peer_profiles.remove(&id);
+                            loaded_from_disk.remove(&id);
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!("failed to load P2P peer profiles: {err:#}");
+                }
+            }
+        }
+        // Seed any peer missing from peer_profiles.json using the newest persisted chat history entry.
+        for entries in initial_history.values() {
+            for entry in entries.iter().rev() {
+                if entry.from_peer == self_id || loaded_from_disk.contains(&entry.from_peer) {
+                    continue;
+                }
+                let Some(ref prof) = entry.msg.profile else {
+                    continue;
+                };
+                if !prof.is_meaningful() {
+                    continue;
+                }
+                let entry_ts = (entry.timestamp_ms / 1000).max(0);
+                if let Some(existing) = initial_peer_profiles.get_mut(&entry.from_peer) {
+                    if entry_ts > existing.updated_at {
+                        existing.profile = prof.clone();
+                        existing.updated_at = entry_ts;
+                        existing.persisted_at = entry_ts;
+                    }
+                    continue;
+                }
+                if initial_peer_profiles.len() >= MAX_CACHED_PEERS {
+                    continue;
+                }
+                initial_peer_profiles.insert(
+                    entry.from_peer,
+                    CachedPeerProfile {
+                        profile: prof.clone(),
+                        updated_at: entry_ts,
+                        persisted_at: entry_ts,
+                        probed_at: None,
+                    },
+                );
+            }
+        }
         let state = Arc::new(SharedState {
             data_dir,
             crypto,
@@ -1064,7 +1292,8 @@ impl P2PNode {
             known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(saved_peers),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
-            peer_profiles: RwLock::new(BTreeMap::new()),
+            peer_profiles: RwLock::new(initial_peer_profiles),
+            peer_profiles_persist_lock: tokio::sync::Mutex::new(()),
             online_peers: RwLock::new(HashMap::new()),
             profile_probe_attempts: RwLock::new(HashMap::new()),
             history_probe_attempts: RwLock::new(HashMap::new()),
@@ -1099,6 +1328,7 @@ impl P2PNode {
             guild_directory: RwLock::new(None),
             guild_topics: RwLock::new(HashMap::new()),
             dorm_rooms: RwLock::new(HashMap::new()),
+            bigworld_hubs: RwLock::new(HashMap::new()),
         })
     }
 
@@ -1383,6 +1613,16 @@ impl P2PNode {
         for sender in dorm_senders {
             let _ = sender.join_peers(filtered.clone()).await;
         }
+        let bw_senders: Vec<GossipSender> = self
+            .bigworld_hubs
+            .read()
+            .await
+            .values()
+            .map(|a| a.sender.clone())
+            .collect();
+        for sender in bw_senders {
+            let _ = sender.join_peers(filtered.clone()).await;
+        }
         let mut seen = BTreeSet::new();
         let mut unique_peers = Vec::new();
         for peer in newly_discovered.into_iter().chain(filtered.into_iter()) {
@@ -1531,7 +1771,7 @@ impl P2PNode {
                                 });
                             }
                             Ok(GossipWireMessage::ProfileUpdate { profile }) => {
-                                if profile.name.trim().is_empty() && profile.level == 0 {
+                                if !profile.is_meaningful() {
                                     continue;
                                 }
                                 state.insert_profile(from_peer, profile.clone()).await;
@@ -1898,11 +2138,15 @@ impl P2PNode {
         all_ids.extend(profiles.keys().copied());
         let peers = all_ids
             .into_iter()
-            .map(|id| PeerSummary {
-                peer_id: id.to_string(),
-                uid: synthetic_uid(&id),
-                online: online.contains_key(&id),
-                profile: profiles.get(&id).map(|(p, _)| p.clone()),
+            .map(|id| {
+                let meaningful = profiles.get(&id).filter(|c| c.profile.is_meaningful());
+                PeerSummary {
+                    peer_id: id.to_string(),
+                    uid: synthetic_uid(&id),
+                    online: online.contains_key(&id),
+                    profile: meaningful.map(|c| c.profile.clone()),
+                    updated_at: meaningful.map(|c| c.updated_at).unwrap_or(0),
+                }
             })
             .collect();
         BridgeEvent::Status {
@@ -2343,6 +2587,49 @@ impl P2PNode {
         }
     }
 
+    pub async fn send_guild_invite(
+        &self,
+        target: impl Into<EndpointAddr>,
+        mut summary: GuildSummary,
+        inviter: PeerProfile,
+    ) -> Result<()> {
+        let self_id = self.id();
+        summary.host_peer_id = self_id.to_string();
+        summary.guild_key = format!("{self_id}:{}", summary.source_guild_id);
+        summary.guild_id = synthetic_guild_id(&self_id, summary.source_guild_id);
+        summary.active = true;
+        match self
+            .direct_rpc(target, &DirectWireMessage::GuildInvite { summary, inviter })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected guild_invite reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_guild_invite_ack(
+        &self,
+        target: impl Into<EndpointAddr>,
+        guild_key: String,
+        accepted: bool,
+        profile: PeerProfile,
+    ) -> Result<()> {
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::GuildInviteAck {
+                    guild_key,
+                    accepted,
+                    profile,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected guild_invite_ack reply: {other:?}")),
+        }
+    }
+
     pub async fn join_dorm(
         &self,
         guild_key: String,
@@ -2572,6 +2859,186 @@ impl P2PNode {
         .await
     }
 
+    pub async fn join_bigworld(
+        &self,
+        level_id: i32,
+        extra_bootstrap: Vec<EndpointId>,
+    ) -> Result<()> {
+        if !is_public_bigworld_hub(level_id) {
+            bail!("level {level_id} is not a public Babylonia hub");
+        }
+        if self.bigworld_hubs.read().await.contains_key(&level_id) {
+            return Ok(());
+        }
+        let peers = self.collect_bootstrap(extra_bootstrap).await;
+        let topic_id = bigworld_hub_topic(level_id);
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
+        let self_id = self.id();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
+                        match serde_json::from_slice::<GossipWireMessage>(&plaintext) {
+                            Ok(GossipWireMessage::BigWorldSync { state: mut bw_state })
+                                if bw_state.level_id == level_id
+                                    && bw_state.npc_id > 0
+                                    && is_valid_bigworld_pose(&bw_state) =>
+                            {
+                                if bw_state.parts.len() > MAX_BIGWORLD_PARTS {
+                                    bw_state.parts.truncate(MAX_BIGWORLD_PARTS);
+                                }
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::BigWorldSync {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    state: bw_state,
+                                });
+                            }
+                            Ok(GossipWireMessage::BigWorldExit { level_id: msg_level })
+                                if msg_level == level_id =>
+                            {
+                                let _ = state.events.send(BridgeEvent::BigWorldExit {
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    level_id,
+                                });
+                            }
+                            Ok(GossipWireMessage::BigWorldChat {
+                                level_id: msg_level,
+                                msg,
+                            }) if msg_level == level_id && !is_slash_command(&msg) => {
+                                if let Some(ref prof) = msg.profile {
+                                    state.insert_profile(from_peer, prof.clone()).await;
+                                }
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::BigWorldChat {
+                                    level_id,
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    msg,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left gossip mesh: {peer}");
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("bigworld hub {level_id} gossip error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        let prev = self
+            .bigworld_hubs
+            .write()
+            .await
+            .insert(level_id, ActiveChannel { sender, task });
+        if let Some(old) = prev {
+            old.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn leave_bigworld(&self, level_id: i32) {
+        if let Some(active) = self.bigworld_hubs.write().await.remove(&level_id) {
+            active.task.abort();
+        }
+    }
+
+    async fn publish_bigworld_wire(&self, level_id: i32, wire: GossipWireMessage) -> Result<()> {
+        if !is_public_bigworld_hub(level_id) {
+            bail!("level {level_id} is not a public Babylonia hub");
+        }
+        if !self.bigworld_hubs.read().await.contains_key(&level_id) {
+            self.join_bigworld(level_id, Vec::new()).await?;
+        }
+        let sender = self
+            .bigworld_hubs
+            .read()
+            .await
+            .get(&level_id)
+            .map(|a| a.sender.clone())
+            .ok_or_else(|| anyhow!("bigworld hub {level_id} not joined"))?;
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&bigworld_hub_topic(level_id), &serde_json::to_vec(&wire)?)?;
+        sender.broadcast(Bytes::from(env.to_wire_bytes()?)).await?;
+        Ok(())
+    }
+
+    pub async fn publish_bigworld_sync(&self, mut state: BigWorldPeerState) -> Result<()> {
+        if !is_public_bigworld_hub(state.level_id) {
+            bail!("level {} is not a public Babylonia hub", state.level_id);
+        }
+        if state.npc_id <= 0 || !is_valid_bigworld_pose(&state) {
+            bail!("invalid bigworld peer state");
+        }
+        if state.parts.len() > MAX_BIGWORLD_PARTS {
+            state.parts.truncate(MAX_BIGWORLD_PARTS);
+        }
+        let level_id = state.level_id;
+        self.publish_bigworld_wire(level_id, GossipWireMessage::BigWorldSync { state })
+            .await
+    }
+
+    pub async fn publish_bigworld_exit(&self, level_id: i32) -> Result<()> {
+        if !is_public_bigworld_hub(level_id) {
+            return Ok(());
+        }
+        let sender = self
+            .bigworld_hubs
+            .read()
+            .await
+            .get(&level_id)
+            .map(|a| a.sender.clone());
+        let Some(sender) = sender else {
+            return Ok(());
+        };
+        let wire = GossipWireMessage::BigWorldExit { level_id };
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&bigworld_hub_topic(level_id), &serde_json::to_vec(&wire)?)?;
+        sender.broadcast(Bytes::from(env.to_wire_bytes()?)).await?;
+        Ok(())
+    }
+
+    pub async fn publish_bigworld_chat(&self, level_id: i32, msg: ChatPayload) -> Result<()> {
+        if !is_public_bigworld_hub(level_id) {
+            bail!("level {level_id} is not a public Babylonia hub");
+        }
+        if is_slash_command(&msg) {
+            return Ok(());
+        }
+        self.publish_bigworld_wire(level_id, GossipWireMessage::BigWorldChat { level_id, msg })
+            .await
+    }
+
     pub async fn shutdown(self) -> Result<()> {
         self.state.probe_slots.close();
         for (_, active) in self.channels.write().await.drain() {
@@ -2587,6 +3054,9 @@ impl P2PNode {
             active.task.abort();
         }
         for (_, active) in self.dorm_rooms.write().await.drain() {
+            active.task.abort();
+        }
+        for (_, active) in self.bigworld_hubs.write().await.drain() {
             active.task.abort();
         }
         self.router.shutdown().await?;
@@ -2777,6 +3247,7 @@ async fn fetch_channel_history_with(
     }
     let topic_id = channel_topic(channel);
     let mut newly_added = Vec::new();
+    let mut profiles_inserted = false;
     for hex_env in envelopes_hex.into_iter().take(MAX_CHANNEL_HISTORY) {
         if hex_env.len() > MAX_HISTORY_ENVELOPE_BYTES * 2 {
             continue;
@@ -2807,8 +3278,15 @@ async fn fetch_channel_history_with(
         if msg_channel != channel || is_slash_command(&msg) {
             continue;
         }
-        if let Some(ref prof) = msg.profile {
-            state.insert_profile_if_absent(from_peer, prof.clone()).await;
+        if from_peer != endpoint.id() {
+            if let Some(ref prof) = msg.profile {
+                if state
+                    .insert_profile_if_absent(from_peer, prof.clone(), (env.timestamp_ms / 1000).max(0))
+                    .await
+                {
+                    profiles_inserted = true;
+                }
+            }
         }
         if let Some(item) = state
             .record_channel_envelope(channel, &env, from_peer, msg, false)
@@ -2816,6 +3294,9 @@ async fn fetch_channel_history_with(
         {
             newly_added.push(item);
         }
+    }
+    if profiles_inserted {
+        state.persist_peer_profiles().await;
     }
     let count = newly_added.len();
     if count > 0 {
@@ -2952,6 +3433,7 @@ mod tests {
             saved_peers: RwLock::new(BTreeSet::new()),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
             peer_profiles: RwLock::new(BTreeMap::new()),
+            peer_profiles_persist_lock: tokio::sync::Mutex::new(()),
             online_peers: RwLock::new(HashMap::new()),
             profile_probe_attempts: RwLock::new(HashMap::new()),
             history_probe_attempts: RwLock::new(HashMap::new()),
@@ -3063,6 +3545,105 @@ mod tests {
             }
         }
         assert_eq!(valid_count, MAX_CHANNEL_HISTORY);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn peer_profile_eviction_prefers_empty_and_persists_after_interval() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-p2p-profile-evict-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let key = SecretKey::generate();
+        let crypto = Arc::new(CryptoEngine::new(key));
+        let (events, _) = broadcast::channel(64);
+        let state = SharedState {
+            data_dir: Some(temp_dir.clone()),
+            crypto,
+            peer_kem_keys: RwLock::new(HashMap::new()),
+            local_profile: RwLock::new(PeerProfile::default()),
+            profile_persist_lock: tokio::sync::Mutex::new(()),
+            last_profile_broadcast: RwLock::new(HashMap::new()),
+            local_hosted_guild: RwLock::new(None),
+            last_directory_announce: RwLock::new(None),
+            known_guilds: RwLock::new(HashMap::new()),
+            saved_peers: RwLock::new(BTreeSet::new()),
+            bootstrap_peers: RwLock::new(BTreeSet::new()),
+            peer_profiles: RwLock::new(BTreeMap::new()),
+            peer_profiles_persist_lock: tokio::sync::Mutex::new(()),
+            online_peers: RwLock::new(HashMap::new()),
+            profile_probe_attempts: RwLock::new(HashMap::new()),
+            history_probe_attempts: RwLock::new(HashMap::new()),
+            channel_history: RwLock::new(BTreeMap::new()),
+            history_persist_lock: tokio::sync::Mutex::new(()),
+            probe_slots: Arc::new(Semaphore::new(4)),
+            pending_friend_applies: RwLock::new(HashMap::new()),
+            pending_mentor_applies: RwLock::new(HashMap::new()),
+            pending_showcase_replies: RwLock::new(HashMap::new()),
+            showcase_seq: AtomicU64::new(0),
+            events,
+        };
+
+        let meaningful_id = SecretKey::from_bytes(&[21u8; 32]).public();
+        let empty_id = SecretKey::from_bytes(&[22u8; 32]).public();
+        let now_unix = unix_now_secs();
+        let profile = PeerProfile {
+            name: "Alpha".into(),
+            level: 100,
+            ..Default::default()
+        };
+
+        // 1. Eviction must prefer newer empty placeholder over older meaningful peer.
+        {
+            let mut map = state.peer_profiles.write().await;
+            map.insert(
+                meaningful_id,
+                CachedPeerProfile {
+                    profile: profile.clone(),
+                    updated_at: now_unix - 10_000,
+                    persisted_at: now_unix - 10_000,
+                    probed_at: None,
+                },
+            );
+            map.insert(
+                empty_id,
+                CachedPeerProfile {
+                    profile: PeerProfile::default(),
+                    updated_at: now_unix,
+                    persisted_at: 0,
+                    probed_at: None,
+                },
+            );
+            evict_one_profile(&mut map);
+            assert!(map.contains_key(&meaningful_id));
+            assert!(!map.contains_key(&empty_id));
+        }
+
+        // 2. Frequent unchanged profile refreshes still persist once persisted_at lags >= interval,
+        //    even though updated_at was recently bumped in memory.
+        {
+            let mut map = state.peer_profiles.write().await;
+            map.insert(
+                meaningful_id,
+                CachedPeerProfile {
+                    profile: profile.clone(),
+                    updated_at: now_unix - 5,
+                    persisted_at: now_unix - PROFILE_UPDATED_AT_PERSIST_INTERVAL_SECS - 1,
+                    probed_at: None,
+                },
+            );
+        }
+        state.insert_profile(meaningful_id, profile.clone()).await;
+        let loaded = identity::load_peer_profiles(&temp_dir).expect("load persisted profiles");
+        let saved = loaded.get(&meaningful_id).expect("meaningful peer persisted");
+        assert!(saved.updated_at >= now_unix);
+        assert_eq!(saved.profile, profile);
+
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

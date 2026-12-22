@@ -367,6 +367,151 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return buffer.WrittenMemory.ToArray();
         }
 
+        private static readonly Lazy<HashSet<int>> PlayableSkyGardenNpcIds = new(() =>
+        {
+            HashSet<int> ids = [];
+            foreach (var row in TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.character.BigWorldCharacterTable>())
+                if (row.NpcId > 0) ids.Add(row.NpcId);
+            foreach (var mapped in TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.common.character.BigWorldUniverseTypeNpcTable>())
+                if (mapped.UniverseType == UniverseTypeSkyGarden && mapped.NpcId > 0) ids.Add(mapped.NpcId);
+            ids.RemoveWhere(id => !DlcNpcs.Value.TryGetValue(id, out var npc) || !DlcAttribs.Value.ContainsKey(npc.AttribId));
+            return ids;
+        });
+
+        internal static bool IsValidRemotePlayerNpcId(int npcId) => PlayableSkyGardenNpcIds.Value.Contains(npcId);
+
+        internal static byte[] BuildRemotePlayerNpcReplicate(
+            int levelId,
+            Theatre5WorldNpcData npcData,
+            uint peerUid,
+            int uuid,
+            int sequence,
+            float x,
+            float y,
+            float z,
+            float qx,
+            float qy,
+            float qz,
+            float qw)
+        {
+            AscNet.Table.V2.share.statussyncfight.npc.NpcTable fightNpc = DlcNpcs.Value[npcData.Id];
+            Placement at = new([qx, qy, qz, qw], x, y, z, 0, null, false, false);
+            byte[] repNpc = BuildRepNpc(
+                npcData, npcData.Id, 0, 0, camp: 1,
+                isPlayer: false, isBackstage: false, rolePartModels: null, actorSignificance: 1,
+                spawnerPlaceId: unchecked((int)peerUid));
+            byte[] components = BuildLevelNpcComponents(
+                uuid, at, fightNpc, interactable: false, idle: true,
+                aiEnabled: false, ignoreAllNpcCollisions: true);
+            return Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(10);
+                w.Write("XNpc");
+                w.Write(repNpc);
+                w.Write(BigWorldXRpc.ServerControllerId);
+                BigWorldXRpc.WriteInt(ref w, levelId);
+                w.Write(false); // IsAI
+                BigWorldXRpc.WriteInt(ref w, uuid);
+                w.Write(0); // ParentUUID
+                w.Write(components);
+                BigWorldXRpc.WriteInt(ref w, sequence);
+                w.Write(0); // PlayerId
+            });
+        }
+
+        internal static byte[] BuildNpcPositionAndRotationArgs(
+            float x, float y, float z,
+            float qx, float qy, float qz, float qw,
+            int posSyncType, int rotSyncType, int moveType, int onAirType, bool isOnMovePlatform, int msgId) =>
+            Pack((ref MessagePackWriter w) =>
+            {
+                // 7.0 XRpcNpcPositionAndRotationFormatter: header 10 with inline Vector3 (3 floats) + Quaternion (4 floats).
+                w.WriteArrayHeader(10);
+                w.Write(x); w.Write(y); w.Write(z);
+                w.Write(qx); w.Write(qy); w.Write(qz); w.Write(qw);
+                BigWorldXRpc.WriteInt(ref w, posSyncType);
+                BigWorldXRpc.WriteInt(ref w, rotSyncType);
+                BigWorldXRpc.WriteInt(ref w, moveType);
+                BigWorldXRpc.WriteInt(ref w, onAirType);
+                w.Write(isOnMovePlatform);
+                w.Write(0); // MapPinLevelId
+                w.Write(0); // MapPinId
+                BigWorldXRpc.WriteInt(ref w, msgId);
+            });
+
+        internal static bool TryParseNpcPositionAndRotation(byte[] argsPayload, out BigWorldNpcPoseUpdate pose)
+        {
+            pose = default;
+            try
+            {
+                MessagePackReader reader = new(argsPayload);
+                int count = reader.ReadArrayHeader();
+                if (count < 7)
+                    return false;
+                if (!TryReadSingle(ref reader, out float x) || !TryReadSingle(ref reader, out float y) || !TryReadSingle(ref reader, out float z)
+                    || !TryReadSingle(ref reader, out float qx) || !TryReadSingle(ref reader, out float qy)
+                    || !TryReadSingle(ref reader, out float qz) || !TryReadSingle(ref reader, out float qw))
+                    return false;
+                if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z)
+                    || !float.IsFinite(qx) || !float.IsFinite(qy) || !float.IsFinite(qz) || !float.IsFinite(qw))
+                    return false;
+                int posSync = !reader.End && TryReadInt(ref reader, out int ps) ? ps : 0;
+                int rotSync = !reader.End && TryReadInt(ref reader, out int rs) ? rs : 0;
+                int moveType = !reader.End && TryReadInt(ref reader, out int mt) ? mt : 0;
+                int onAirType = !reader.End && TryReadInt(ref reader, out int oa) ? oa : 0;
+                bool onPlatform = !reader.End && TryReadBool(ref reader, out bool op) && op;
+                pose = new BigWorldNpcPoseUpdate(x, y, z, qx, qy, qz, qw, posSync, rotSync, moveType, onAirType, onPlatform);
+                return true;
+            }
+            catch (MessagePackSerializationException)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryReadSingle(ref MessagePackReader reader, out float value)
+        {
+            value = 0f;
+            if (reader.End) return false;
+            switch (reader.NextMessagePackType)
+            {
+                case MessagePackType.Float:
+                    value = reader.ReadSingle();
+                    return true;
+                case MessagePackType.Integer:
+                    value = reader.ReadInt64();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryReadInt(ref MessagePackReader reader, out int value)
+        {
+            value = 0;
+            if (reader.End) return false;
+            if (reader.NextMessagePackType == MessagePackType.Integer)
+            {
+                value = reader.ReadInt32();
+                return true;
+            }
+            reader.Skip();
+            return false;
+        }
+
+        private static bool TryReadBool(ref MessagePackReader reader, out bool value)
+        {
+            value = false;
+            if (reader.End) return false;
+            if (reader.NextMessagePackType == MessagePackType.Boolean)
+            {
+                value = reader.ReadBoolean();
+                return true;
+            }
+            reader.Skip();
+            return false;
+        }
+
         internal static IReadOnlyList<int> NpcWeaponEquipIds(int npcId) =>
             DlcNpcs.Value.TryGetValue(npcId, out var config) && config.WeaponEquipId is { Count: > 0 }
                 ? config.WeaponEquipId.Where(id => id > 0).ToArray()
@@ -635,6 +780,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static byte[] BuildRepLevel(Session session, int levelId, List<Theatre5WorldNpcData> npcs,
             (BigWorldVector3 Position, double? RotationY)? pose = null, int? curNpcPos = null)
         {
+            BigWorldP2PHub.OnLeaveHub(session, sendDespawns: false);
             Player player = session.player;
             int activePos = curNpcPos ?? player.BigWorldState.CurNpcPos;
             // A team without the commandant (constructs only) still gets the standing, backstage IsPlayerSelf actor outside the team
@@ -1229,7 +1375,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // idle: spawned without a level placement or as a combat enemy (no Perform default action), so the action FSM starts in
         // Idle (the player's engine default snapshot) instead of the placed NPCs' Perform state.
         private static byte[] BuildLevelNpcComponents(int uuid, Placement at, AscNet.Table.V2.share.statussyncfight.npc.NpcTable fightNpc, bool interactable,
-            bool idle, Theatre5NpcSaveData? follow = null, bool followPaused = false, Theatre5NpcGuideMoveSaveData? guide = null, bool aiEnabled = true, int attribIdOverride = 0)
+            bool idle, Theatre5NpcSaveData? follow = null, bool followPaused = false, Theatre5NpcGuideMoveSaveData? guide = null, bool aiEnabled = true, int attribIdOverride = 0,
+            bool ignoreAllNpcCollisions = false)
         {
             float[] q = at.Rotation;
             int attribId = attribIdOverride > 0 && DlcAttribs.Value.ContainsKey(attribIdOverride) ? attribIdOverride : fightNpc.AttribId;
@@ -1265,7 +1412,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     w.Write("WalkSpeed"); w.Write(1f);
                     if (!at.DisableGravity) { w.Write("RunSpeed"); w.Write(1f); }
                 })),
-                ("XNpcColliderComponent", Convert.FromHexString("91c2")),
+                ("XNpcColliderComponent", Convert.FromHexString(ignoreAllNpcCollisions ? "91c3" : "91c2")),
                 ("XNpcNodeComponent", null),
                 ("XNpcTriggerComponent", null),
                 ("XNpcDeathComponent", Convert.FromHexString("920000")),
@@ -1341,11 +1488,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 levelBase.RolePartModelIds, npc.ActorSignificance, tipIconQuestId);
 
         private static byte[] BuildRepNpc(Theatre5WorldNpcData? npcData, int templateId, int levelBaseId, int levelInstId, int camp,
-            bool isPlayer, bool isBackstage, IReadOnlyList<string>? rolePartModels, int actorSignificance, int tipIconQuestId = 0)
+            bool isPlayer, bool isBackstage, IReadOnlyList<string>? rolePartModels, int actorSignificance, int tipIconQuestId = 0, int spawnerPlaceId = 0)
         {
             ArrayBufferWriter<byte> buffer = new();
             MessagePackWriter writer = new(buffer);
-            writer.WriteArrayHeader(23);
+            writer.WriteArrayHeader(spawnerPlaceId != 0 ? 28 : 23);
             if (npcData is null) writer.WriteNil(); else writer.WriteRaw(MessagePackSerializer.Serialize(npcData)); // NpcData
             BigWorldXRpc.WriteInt(ref writer, templateId); // TemplateId
             writer.Write(levelBaseId); // LevelBaseTableId
@@ -1385,6 +1532,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             writer.Write(0); // KillerNpcUUID
             writer.Write(0); // KillerMagicId
             writer.WriteArrayHeader(0); // SpecialStates
+            if (spawnerPlaceId != 0)
+            {
+                writer.Write(0); // TranslateDamageMagicTarget
+                writer.Write(0); // DamageAttribSourceNpcUUID
+                BigWorldXRpc.WriteInt(ref writer, spawnerPlaceId); // SpawnerPlaceId (XLua-wrapped tag for P2P peer UID)
+                writer.Write(0); // SpawnerGroupId
+                writer.Write(0); // SpawnerWaveNumber
+            }
             writer.Flush();
             return buffer.WrittenMemory.ToArray();
         }
@@ -1476,6 +1631,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         SendNpcScriptInit(session, enteredLevelId, teamUuid, teamNpcId);
                     if (isMainline)
                         BigWorldBtRuntime.OnMainlineLevelEntered(session, enteredLevelId);
+                    else
+                        BigWorldP2PHub.OnLevelEntered(session, enteredLevelId);
                 };
             }
             session.SendResponse(new XRpcCommonResponse { Code = code }, packet.Id);
@@ -1655,6 +1812,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 BigWorldXRpc.WriteInt(ref w, outState);
             });
             session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcSwitchPlayerNpc", pushArgs, levelId));
+            if (!isMainline)
+                BigWorldP2PHub.OnLocalAvatarChanged(session);
             return 0;
         }
 
@@ -1667,18 +1826,20 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
                 return;
             BigWorldPlayerState state = session.player.BigWorldState;
-            object?[] args = MessagePackSerializer.Deserialize<object?[]>(argsPayload, Packet.InboundOptions);
-            double[] values = new double[7];
-            bool numeric = args.Length >= 7 && Enumerable.Range(0, 7).All(i => BigWorldXRpc.TryToDouble(args[i], out values[i]));
+            if (!TryParseNpcPositionAndRotation(argsPayload, out BigWorldNpcPoseUpdate pose))
+                return;
             bool playerNpc = Enumerable.Range(0, BuildNpcList(session.player).Count).Any(index => BigWorldActors.TeamNpcUuid(session, levelId, index) == actorUuid);
-            if (numeric && !playerNpc)
+            if (!playerNpc)
             {
-                BigWorldActors.TrackNpcPose(session, levelId, actorUuid, new BigWorldVector3 { X = values[0], Y = values[1], Z = values[2] },
-                    new BigWorldVector4 { X = values[3], Y = values[4], Z = values[5], W = values[6] });
+                BigWorldActors.TrackNpcPose(session, levelId, actorUuid, new BigWorldVector3 { X = pose.X, Y = pose.Y, Z = pose.Z },
+                    new BigWorldVector4 { X = pose.Qx, Y = pose.Qy, Z = pose.Qz, W = pose.Qw });
                 return;
             }
-            if (!numeric || !playerNpc || actorUuid != BigWorldActors.TeamNpcUuid(session, levelId, state.CurNpcPos)
-                || (args.Length > 10 && BigWorldXRpc.ToInt(args[10]) != 0))
+            if (actorUuid != BigWorldActors.TeamNpcUuid(session, levelId, state.CurNpcPos))
+                return;
+            // Publish only the single active controlled player avatar (excluding follower LevelNpcs like Lucia & backstage team).
+            BigWorldP2PHub.OnLocalPose(session, levelId, pose);
+            if (pose.OnAirType != 0)
                 return;
             // AscNet policy [INF]: the pose inside an instance is kept apart (InstPosition) so a relog resumes the instance
             // while leaving it still returns to the saved open-world pose.
@@ -1686,16 +1847,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 if (levelId != state.InstLevelId)
                     return;
-                state.InstPosition = new BigWorldVector3 { X = values[0], Y = values[1], Z = values[2] };
-                state.InstRotationY = QuaternionYaw(values[3], values[4], values[5], values[6]);
+                state.InstPosition = new BigWorldVector3 { X = pose.X, Y = pose.Y, Z = pose.Z };
+                state.InstRotationY = QuaternionYaw(pose.Qx, pose.Qy, pose.Qz, pose.Qw);
                 session.player.Save();
                 return;
             }
             if (state.SubLevelId != 0 || levelId != state.LastLevelId || DisablesPlayerTransformSync(levelId))
                 return;
-            state.LastPosition = new BigWorldVector3 { X = values[0], Y = values[1], Z = values[2] };
-            state.LastRotation = new BigWorldVector4 { X = values[3], Y = values[4], Z = values[5], W = values[6] };
-            state.LastRotationY = QuaternionYaw(values[3], values[4], values[5], values[6]);
+            state.LastPosition = new BigWorldVector3 { X = pose.X, Y = pose.Y, Z = pose.Z };
+            state.LastRotation = new BigWorldVector4 { X = pose.Qx, Y = pose.Qy, Z = pose.Qz, W = pose.Qw };
+            state.LastRotationY = QuaternionYaw(pose.Qx, pose.Qy, pose.Qz, pose.Qw);
             session.player.Save();
         }
 

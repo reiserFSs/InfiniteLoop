@@ -142,6 +142,9 @@ public sealed partial class Guild
     [BsonElement("p2p_applications")]
     public List<GuildP2PApplication> P2PApplications { get; set; } = [];
 
+    [BsonElement("p2p_invites")]
+    public List<GuildP2PInvite> P2PInvites { get; set; } = [];
+
     [BsonIgnore]
     public bool IsP2PShadow => !string.IsNullOrEmpty(P2PHostPeerId);
 
@@ -504,6 +507,15 @@ public sealed class GuildP2PApplication
     public uint HeadPortraitId { get; set; }
     public uint HeadFrameId { get; set; }
     public long CreatedAt { get; set; }
+}
+
+public sealed class GuildP2PInvite
+{
+    public string PeerId { get; set; } = string.Empty;
+    public uint Uid { get; set; }
+    public long InviterId { get; set; }
+    public long CreatedAt { get; set; }
+    public long ExpiresAt { get; set; }
 }
 
 public sealed class GuildApplication
