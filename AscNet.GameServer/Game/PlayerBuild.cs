@@ -328,7 +328,7 @@ internal static class PlayerBuild
             bool changed = false;
             foreach (CharacterSkill skill in wearer.SkillList)
             {
-                int cap = Math.Max(1, Character.EffectiveSkillCap(session.character.Equips, wearer, (int)skill.Id, plus));
+                int cap = Math.Max(1, Character.EditingSkillCap(session.character.Equips, wearer, (int)skill.Id, plus));
                 if (skill.Level > cap)
                 {
                     skill.Level = cap;
