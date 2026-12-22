@@ -1,4 +1,6 @@
 import ast
+import hashlib
+import os
 import io
 import struct
 import tempfile
@@ -10,11 +12,27 @@ import shlex
 from pathlib import Path
 from unittest import mock
 
+from setup_snippets import diagnostics
+
 
 ANDROID = Path(__file__).parents[1]
 
 
 class DistributionTests(unittest.TestCase):
+    def test_runtime_state_refreshes_the_visible_stop_action(self):
+        activity = (ANDROID / 'launcher/app/src/main/java/jp/cradle/link/MainActivity.java').read_text(encoding='utf-8')
+        home = activity[activity.index('    private void renderMain()'):activity.index('    private View thinBar(')]
+        self.assertIn('runtimeState.canStop(', home)
+        self.assertIn('getString(R.string.stop_server), this::stopServerByUser)', home)
+        # The Stop button asks before it closes a running game, then stops the server.
+        stop = activity[activity.index('    private void stopServerByUser()'):]
+        stop = stop[:stop.index('\n    }\n')]
+        self.assertIn('askBeforeClosingGame(GameGuard.Action.STOP_SERVER', stop)
+        self.assertIn('runTermuxStack(true)', stop)
+        callback = activity[activity.index('        if (RUNTIME_STATE_ACTION.equals(intent.getAction()))'):]
+        callback = callback[:callback.index('        if (ACCOUNT_CREATE_ACTION.equals(intent.getAction()))')]
+        self.assertIn('refreshServerButton()', callback)
+
     def test_mod_operation_lock_rejects_overlap_and_releases(self):
         try:
             import fcntl
@@ -82,11 +100,297 @@ bash -c 'mod_operation_lock "$1"' _ {shlex.quote(str(lock))}
         match = re.search(r"(?ms)^" + name + r"\(\) " + delimiters, setup)
         self.assertIsNotNone(match, f"missing {name} helper")
         helpers = match.group()
-        if name == "guest_install":
+        if name == "wait_listening":
+            helpers += "\n" + re.search(r"(?ms)^nap\(\) \{\n.*?^\}", setup).group()
+        if name == "mod_operation_lock":
+            for helper in ("mod_lock_record", "mod_lock_holders"):
+                helpers += "\n" + re.search(r"(?ms)^" + helper + r"\(\) \{\n.*?^\}", setup).group()
+        if name in ("guest_install", "runtime_control"):
+            helpers += "\n" + re.search(r"(?ms)^take_over_run_lock\(\) \{\n.*?^\}", setup).group()
             helpers = helpers.replace("/mnt/", "$root/mnt/")
         if name == "install_guest_packages":
             helpers = helpers.replace("/mnt/", "$root/mnt/").replace("/var/lib/", "$root/var/lib/")
-        return subprocess.run([bash, "-c", "set -e\n" + helpers + "\n" + body], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+        return subprocess.run([bash, "-c", "set -e\n" + diagnostics(setup) + helpers + "\n" + body], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
+
+    def test_a_dead_child_is_not_alive_without_ps(self):
+        result = self.run_setup_helper("process_alive", """
+ps() { echo "ps is not installed in the guest" >&2; return 127; }
+sleep 5 >/dev/null 2>&1 &
+live=$!
+( exit 3 ) &
+dead=$!
+sleep .5
+process_alive "$live" && echo live-alive
+process_alive "$dead" || echo dead-gone
+kill "$live"
+""")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("live-alive", result.stdout)
+        self.assertIn("dead-gone", result.stdout)
+        self.assertNotIn("not installed", result.stderr)
+
+    def test_the_supervisor_waits_without_starting_processes(self):
+        # Under proot every new process is slow and costs the phone CPU time; the supervisor waits twice a second for hours.
+        result = self.run_setup_helper("open_nap", r"""
+base=$(mktemp -d)
+""" + re.search(r"(?ms)^nap\(\) \{\n.*?^\}", (ANDROID / "setup.sh").read_text(encoding="utf-8")).group() + r"""
+sleep() { echo "sleep started" >&2; command sleep "$@"; }
+open_nap
+[[ -n $nap_fd ]] && echo opened
+start=$EPOCHREALTIME
+nap .3; nap .3
+awk -v a="$start" -v b="$EPOCHREALTIME" 'BEGIN { exit !(b - a >= 0.55 && b - a < 2) }' && echo waited
+[[ -z $(ls -A "$base") ]] && echo clean
+""")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("opened", result.stdout)
+        self.assertIn("waited", result.stdout)
+        self.assertIn("clean", result.stdout)
+        self.assertNotIn("sleep started", result.stderr)
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        for loop in ("guest_start", "guest_relay_only", "guest_maintenance", "wait_listening"):
+            body = re.search(r"(?ms)^" + loop + r"\(\) [({]\n.*?^[)}]", setup).group()
+            self.assertNotRegex(body, r"\bsleep\b", loop)
+        self.assertIn("open_nap", re.search(r"(?ms)^supervise_services\(\) \{\n.*?^\}", setup).group())
+
+    def test_a_slow_service_is_waited_for_while_it_lives(self):
+        prelude = """
+die() { echo "$*" >&2; exit 1; }
+process_alive() { kill -0 "$1" 2>/dev/null; }
+service_exited() { local code=0; wait "$2" || code=$?; die "$1 exited unexpectedly (exit $code)."; }
+flag=$(mktemp -u)
+listening() { [[ -e $flag.$1 ]]; }
+"""
+        # Up after 2 s, far past the old 20-poll budget per check in a slow phone's terms, and both ports are needed.
+        slow = self.run_setup_helper("wait_listening", prelude + """
+( sleep 1; : > "$flag.8080"; sleep 1; : > "$flag.2335"; exec sleep 30 ) >/dev/null 2>&1 &
+pid=$!
+wait_listening AscNet $pid 10 8080 2335 && echo online
+kill $pid
+rm -f "$flag".*
+""")
+        self.assertEqual(0, slow.returncode, slow.stderr)
+        self.assertIn("online", slow.stdout)
+        died = self.run_setup_helper("wait_listening", prelude + "( exit 3 ) &\nwait_listening Relay $! 10 18084 || echo gave-up\n")
+        self.assertNotEqual(0, died.returncode)
+        self.assertIn("Relay exited unexpectedly (exit 3).", died.stderr)
+        hung = self.run_setup_helper("wait_listening", prelude + "sleep 30 &\nwait_listening MongoDB $! 1 27017 || echo gave-up\nkill $!\n")
+        self.assertEqual(0, hung.returncode, hung.stderr)
+        self.assertIn("gave-up", hung.stdout)
+
+    def test_the_supervisor_checks_all_its_ports_in_one_program_start(self):
+        # Under proot every program start is slow and costs the phone CPU time; the loops check their ports for hours.
+        import socket
+        import time
+
+        def listener(backlog=8):
+            server = socket.socket()
+            server.bind(("127.0.0.1", 0))
+            server.listen(backlog)
+            return server
+
+        def free_port():
+            probe = socket.socket()
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            return port
+
+        def silent_port(*ports):
+            started = time.monotonic()
+            result = self.run_setup_helper("find_silent_port", "set -u\nfind_silent_port " + " ".join(map(str, ports))
+                                           + "\nprintf 'silent=%s\\n' \"$silent_port\"\n")
+            self.assertEqual(0, result.returncode, result.stderr)
+            return result.stdout.strip(), time.monotonic() - started
+
+        servers = [listener(), listener()]
+        clients = []
+        try:
+            first, second = (server.getsockname()[1] for server in servers)
+            closed = free_port()
+            self.assertEqual("silent=", silent_port(first, second)[0])
+            self.assertEqual(f"silent={closed}", silent_port(first, closed, second)[0])
+            self.assertEqual(f"silent={closed}", silent_port(closed, first)[0])
+            # A listener whose backlog is full and that never accepts: Linux drops the new handshake, so the connect hangs.
+            full = listener(0)
+            servers.append(full)
+            for _ in range(4):
+                client = socket.socket()
+                client.setblocking(False)
+                client.connect_ex(full.getsockname())
+                clients.append(client)
+            time.sleep(0.2)
+            hung_port = full.getsockname()[1]
+            output, elapsed = silent_port(first, hung_port, second)
+            self.assertEqual(f"silent={hung_port}", output)
+            self.assertLess(elapsed, 4.5)
+        finally:
+            for item in clients + servers:
+                item.close()
+
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        for name in ("guest_start", "guest_relay_only"):
+            function = re.search(r"(?ms)^" + name + r"\(\) [({]\n.*?^[)}]", setup).group()
+            loop = function[function.rindex("while [[ ! -e $control/stop ]]"):]
+            self.assertEqual(1, loop.count("find_silent_port"), name)
+            self.assertNotRegex(loop, r"\blistening [\"$\d]|\btimeout \d", name)
+        relay_check = re.search(r"(?ms)^relay_check\(\) \{\n.*?^\}", setup).group()
+        self.assertNotRegex(relay_check, r"\blistening [\"$\d]")
+        for message in ('"$name port $port stopped listening."', "'AscNet port 2335 stopped listening.'",
+                        "'Outbound proxy stopped listening.'"):
+            self.assertIn(message, setup)
+
+    def test_a_silent_relay_port_restarts_the_relay(self):
+        stubs = """
+die() { echo "$*" >&2; exit 1; }
+process_alive() { kill -0 "$1" 2>/dev/null; }
+stop_child() { kill "$2"; wait "$2" 2>/dev/null || true; echo "stopped:$1"; }
+relay_launch() { sleep 30 & relay_pid=$!; echo launched; }
+relay_wait() { echo waited; }
+sleep 30 &
+relay_pid=$! relay_restarts=0 relay_restarted_at=0 logs=/tmp
+"""
+        quiet = self.run_setup_helper("relay_check", stubs + "silent_port=27017\nrelay_check 0\nsilent_port=\nrelay_check 0\nkill $relay_pid\n")
+        self.assertEqual(0, quiet.returncode, quiet.stderr)
+        self.assertNotIn("launched", quiet.stdout)
+        silent = self.run_setup_helper("relay_check", stubs + "silent_port=18084\nrelay_check 0\nkill $relay_pid\n")
+        self.assertEqual(0, silent.returncode, silent.stderr)
+        self.assertEqual(["stopped:Relay", "launched", "waited"], silent.stdout.split())
+        self.assertIn("starting it again (1 of 3)", silent.stderr)
+
+    def test_a_start_takes_over_from_a_server_whose_termux_session_was_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            body = f"""
+root={root}
+die() {{ echo "$*" >&2; exit 1; }}
+verify_runtime() {{ :; }}
+base=$root/base app=$root/app
+mkdir -p "$root/mnt/infinite-loop-control" "$base"
+# The server left running: it holds run.lock until it sees the stop request, and removes the request as it exits.
+( exec 9>"$base/run.lock"; flock 9; while [[ ! -e $root/mnt/infinite-loop-control/stop ]]; do sleep .1; done; rm -f "$root/mnt/infinite-loop-control/stop" ) &
+orphan=$!
+sleep .3
+runtime_control
+echo "took over"
+kill -0 "$orphan" 2>/dev/null && echo "orphan still running" || true
+[[ ! -e $root/mnt/infinite-loop-control/stop ]] && echo "stop request cleared"
+"""
+            result = self.run_setup_helper("runtime_control", "trap 'echo failed at $LINENO >&2' ERR\n" + body)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("took over", result.stdout)
+            self.assertNotIn("orphan still running", result.stdout)
+            self.assertIn("stop request cleared", result.stdout)
+            self.assertIn("closed Termux session", result.stderr)
+            # A stop the player asks for while the start waits is kept for the new start.
+            asked = f"""
+root={root}/asked
+die() {{ echo "$*" >&2; exit 1; }}
+verify_runtime() {{ :; }}
+base=$root/base app=$root/app
+mkdir -p "$root/mnt/infinite-loop-control" "$base"
+( exec 9>"$base/run.lock"; flock 9; while [[ ! -e $root/mnt/infinite-loop-control/stop ]]; do sleep .1; done; : > "$root/mnt/infinite-loop-control/stop"; sleep .2 ) &
+sleep .3
+runtime_control
+[[ -e $root/mnt/infinite-loop-control/stop ]] && echo "stop kept"
+"""
+            asked_result = self.run_setup_helper("runtime_control", asked)
+            self.assertEqual(0, asked_result.returncode, asked_result.stderr)
+            self.assertIn("stop kept", asked_result.stdout)
+            # A server that never lets go is still reported, not fought over.
+            stuck = f"""
+root={root}/stuck
+die() {{ echo "$*" >&2; exit 1; }}
+base=$root/base app=$root/app
+mkdir -p "$root/mnt/infinite-loop-control" "$base"
+( exec 9>"$base/run.lock"; flock 9; sleep 5 ) &
+sleep .3
+INFINITE_LOOP_TAKEOVER_SECONDS=1 runtime_control
+"""
+            stuck_result = self.run_setup_helper("runtime_control", stuck)
+            self.assertNotEqual(0, stuck_result.returncode)
+            self.assertIn("Already running.", stuck_result.stderr)
+
+    def test_an_install_takes_over_from_a_server_whose_termux_session_was_closed(self):
+        # The update and the first install hold the Termux-side runtime lock, so a run.lock holder is a server left behind
+        # by a closed Termux session: without a takeover every update ended as "busy" until the phone restarted.
+        with tempfile.TemporaryDirectory() as root:
+            prelude = """
+die() { echo "$*" >&2; exit 1; }
+install_guest_packages() { echo installing; exit 0; }
+base=$root/base
+mkdir -p "$root/mnt/infinite-loop-control" "$base"
+"""
+            body = f"root={root}" + prelude + """
+printf 'local\\n' > "$root/mnt/infinite-loop-control/runtime-state"
+( exec 9>"$base/run.lock"; flock 9; while [[ ! -e $root/mnt/infinite-loop-control/stop ]]; do sleep .1; done; rm -f "$root/mnt/infinite-loop-control/stop" ) &
+orphan=$!
+sleep .3
+guest_install /tmp/payload "$base/app"
+kill -0 "$orphan" 2>/dev/null && echo "orphan still running" || true
+[[ ! -e $root/mnt/infinite-loop-control/stop ]] && echo "stop request cleared"
+[[ ! -e $root/mnt/infinite-loop-control/runtime-state ]] && echo "runtime state cleared"
+"""
+            result = self.run_setup_helper("guest_install", body)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("installing", result.stdout)
+            self.assertNotIn("orphan still running", result.stdout)
+            self.assertIn("stop request cleared", result.stdout)
+            self.assertIn("runtime state cleared", result.stdout)
+            self.assertIn("closed Termux session", result.stderr)
+            # A holder that never lets go is still refused with the busy message, after a bounded wait.
+            stuck = f"root={root}/stuck" + prelude + """
+( exec 9>"$base/run.lock"; flock 9; sleep 5 ) &
+sleep .3
+INFINITE_LOOP_TAKEOVER_SECONDS=1 guest_install /tmp/payload "$base/app"
+"""
+            stuck_result = self.run_setup_helper("guest_install", stuck)
+            self.assertNotEqual(0, stuck_result.returncode)
+            self.assertIn("The server is running or being installed.", stuck_result.stderr)
+            self.assertNotIn("installing", stuck_result.stdout)
+            # A free run.lock installs at once, with no stop request written.
+            free = f"root={root}/free" + prelude + """
+guest_install /tmp/payload "$base/app"
+[[ -e $root/mnt/infinite-loop-control/stop ]] && echo "stop requested" || true
+"""
+            free_result = self.run_setup_helper("guest_install", free)
+            self.assertEqual(0, free_result.returncode, free_result.stderr)
+            self.assertIn("installing", free_result.stdout)
+            self.assertNotIn("stop requested", free_result.stdout)
+            self.assertNotIn("closed Termux session", free_result.stderr)
+
+    def test_the_guest_never_runs_termux_programs(self):
+        # proot-distro puts Termux's bin directory on the guest PATH; a Termux python3 there cannot run in Ubuntu.
+        with tempfile.TemporaryDirectory() as termux:
+            fake = Path(termux) / "python3"
+            fake.write_text("#!/bin/sh\necho termux >&2\nexit 127\n", encoding="utf-8")
+            fake.chmod(0o755)
+            setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+            entry = setup.index("if [[ ${1:-} == --guest ]]; then")
+            prefix = setup[entry:setup.index("\n    base=", entry)]
+            script = prefix.replace("if [[ ${1:-} == --guest ]]; then\n    shift", "", 1) + '\ncommand -v python3\n'
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                    env={**os.environ, "PATH": f"{termux}:{os.environ['PATH']}"})
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertNotIn(termux, result.stdout)
+        self.assertIn("hash -r", setup[setup.index("install_guest_packages() ("):setup.index('rows=$(python3 - "$repo"')])
+
+    def test_starting_needs_free_storage_and_says_how_much(self):
+        prelude = 'die() { echo "$*" >&2; exit 1; }\nbase=/data\n'
+        fake_df = 'df() {{ printf "%s\\n" "Filesystem 1024-blocks Used Available Capacity Mounted" "/dev/x 9999999 1 {kb} 1% /data"; }}\n'
+        low = self.run_setup_helper("need_free_space", prelude + fake_df.format(kb=100 * 1024) + "need_free_space\necho started")
+        self.assertNotEqual(0, low.returncode)
+        self.assertIn("No space left on device: 100 MB free, 256 MB needed to start the server.", low.stderr)
+        self.assertNotIn("started", low.stdout)
+        enough = self.run_setup_helper("need_free_space", prelude + fake_df.format(kb=300 * 1024) + "need_free_space\necho started")
+        self.assertEqual(0, enough.returncode, enough.stderr)
+        # Not knowing is no reason to refuse.
+        unknown = self.run_setup_helper("need_free_space", prelude + "df() { return 1; }\nneed_free_space\necho started")
+        self.assertEqual(0, unknown.returncode, unknown.stderr)
+        self.assertIn("started", unknown.stdout)
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        for name in ("guest_start() {", "guest_maintenance() ("):
+            body = setup[setup.index(name):]
+            self.assertLess(body.index("need_free_space"), body.index("start_database"))
 
     def test_relay_only_rejects_empty_server_before_starting(self):
         result = self.run_setup_helper("guest_relay_only", "die() { echo \"$*\" >&2; exit 1; }\nruntime_control() { echo started; }\nguest_relay_only ''")
@@ -98,8 +402,11 @@ bash -c 'mod_operation_lock "$1"' _ {shlex.quote(str(lock))}
         for scenario in ("usable", "broken", "missing"):
             with self.subTest(scenario=scenario):
                 result = self.run_setup_helper("ensure_distro", f'''distro=infinite-loop
+script_dir=$(mktemp -d)
+{re.search(r"(?ms)^install_ubuntu\(\) \{\n.*?^\}\n", (ANDROID / "setup.sh").read_text(encoding="utf-8")).group(0)}
 phase() {{ :; }}
 need_network() {{ :; }}
+termux_install() {{ echo "UPGRADE:$*"; }}
 proot-distro() {{
   case "$1" in
     login) [[ {scenario} == usable ]] || {{ echo original-login-error >&2; return 1; }} ;;
@@ -116,6 +423,8 @@ ensure_distro
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual("INSTALL:ubuntu:24.04:infinite-loop" in result.stdout, scenario == "missing")
+                    # A proot-distro that is not the Python one (version 4) is upgraded before a first install only.
+                    self.assertEqual("UPGRADE:proot-distro" in result.stdout, scenario == "missing")
 
     def test_runtime_replacement_and_failed_build(self):
         self.require_real_symlinks()
@@ -188,6 +497,7 @@ dpkg() { echo dpkg >> "$root/called"; [[ -e $root/healthy ]] || echo '??5.... /u
 apt-get() { echo apt-get >> "$root/called"; [[ " $* " == *" install "* ]] && touch "$root/healthy"; return 0; }
 phase() { printf '%s\n' "$1"; }
 die() { echo "$*" >&2; exit 1; }
+dpkg_finish() { :; }
 '''
         stamped = self.run_setup_helper("install_guest_packages", prelude + '''printf '%s\\n' "$manifest_id" > "$root/var/lib/infinite-loop-packages.id"
 set +e
@@ -316,6 +626,54 @@ grep -q dpkg "$root/called"
         self.assertIn("state=unknown", body)
         self.assertIn("state=running", body)
 
+    def test_shizuku_status_finishes_when_a_rish_child_keeps_the_output_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rish = root / ".local/share/infinite-loop/rish/rish"
+            rish.parent.mkdir(parents=True)
+            rish.write_text("#!/bin/sh\n"
+                            "[ \"$RISH_APPLICATION_ID\" = com.termux ] && [ \"$1 $2\" = '-c id' ] || exit 1\n"
+                            "sleep 10 &\necho $! > \"$HOME/child\"\n"
+                            "echo 'uid=2000(shell)' >&2\nexit 0\n")
+            rish.chmod(0o700)
+            tmp = root / "tmp"
+            tmp.mkdir()
+            try:
+                result = subprocess.run(["bash", str(ANDROID / "setup.sh"), "shizuku-status"],
+                                        env=dict(os.environ, HOME=directory, TMPDIR=str(tmp)),
+                                        capture_output=True, text=True, timeout=3)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("running", result.stdout.strip())
+                self.assertEqual([], list(tmp.iterdir()))
+            finally:
+                if (root / "child").is_file():
+                    try:
+                        os.kill(int((root / "child").read_text()), 15)
+                    except ProcessLookupError:
+                        pass
+
+    def test_shizuku_status_uses_the_last_retry_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rish = root / ".local/share/infinite-loop/rish/rish"
+            rish.parent.mkdir(parents=True)
+            rish.write_text("#!/bin/sh\nsed -n '1p' \"$HOME/replies\" >&2\nsed -i '1d' \"$HOME/replies\"\nexit \"$PROBE_EXIT\"\n")
+            rish.chmod(0o700)
+            sleep = root / "sleep"
+            sleep.write_text("#!/bin/sh\nexit 0\n")
+            sleep.chmod(0o700)
+            for last, code, expected in (("uid=0(root)", 0, "running"), ("uid=0(root)", 1, "unknown"),
+                                         ("Server is not running", 1, "stopped"), ("permission denied", 1, "unknown")):
+                with self.subTest(expected=expected):
+                    replies = root / "replies"
+                    replies.write_text("Server is not running\npermission denied\n" + last + "\n")
+                    result = subprocess.run(["bash", str(ANDROID / "setup.sh"), "shizuku-status"], check=True,
+                                            env=dict(os.environ, HOME=directory, PROBE_EXIT=str(code),
+                                                     PATH=directory + os.pathsep + os.environ["PATH"]),
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(expected, result.stdout.strip())
+                    self.assertEqual("", replies.read_text())
+
     def test_mod_application_does_not_need_running_services(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
         body = setup[setup.index("apply_mods() {"):setup.index("\nprune_releases() {")]
@@ -330,15 +688,14 @@ grep -q dpkg "$root/called"
         self.assertIn("termuxReadyForCommand()", mod_entry)
         self.assertIn("TERMUX_RUN_PERMISSION", mod_entry)
 
-    def test_gate_origin_validation_rejects_unintended_destinations(self):
+    def test_no_game_server_connection_mod_is_built(self):
+        # The relay points the game at the server; the MOD builder no longer rewrites the game's login address.
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        validator = setup.split("<<'GATE_URL_CHECK'\n", 1)[1].split("\nGATE_URL_CHECK", 1)[0]
-        for address in ("http://127.0.0.1:8080", "https://example.org:443", "http://[::1]:8080"):
-            with self.subTest(address=address):
-                self.assertEqual(0, subprocess.run(["python3", "-c", validator, address], capture_output=True).returncode)
-        for address in ("http://example.org/path", "https://user@example.org", "https://example.org?token=x", "https://example.org#x", "http://example.org:0", "http://example.org:99999", "http://example.org\n@evil.test"):
-            with self.subTest(address=address):
-                self.assertNotEqual(0, subprocess.run(["python3", "-c", validator, address], capture_output=True).returncode)
+        builder = (ANDROID.parent / "Scripts/pgr_gm_bundle.py").read_text(encoding="utf-8")
+        for text in (setup, builder):
+            self.assertNotIn("--gate-origin", text)
+            self.assertNotIn("GATE_URL_CHECK", text)
+        self.assertNotIn("GetLoginUrl", builder)
 
     def test_setup_installs_and_runs_modctl(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
@@ -383,14 +740,15 @@ grep -q dpkg "$root/called"
         self.assertIn("line=%s", setup)
         self.assertIn("command=%s", setup)
         self.assertIn('MongoDB:$db_pid:27017', setup)
-        self.assertIn('Relay:$relay_pid:18084', setup)
+        self.assertIn('relay_check "$tick"', setup)
+        self.assertIn('did not stay up after 3 restarts', setup)
         self.assertIn('AscNet:$game_pid:8080', setup)
         self.assertIn('$name exited unexpectedly (exit $code)', setup)
-        self.assertIn('install|start|relay-only|maintenance|client-log|mod-probe|mod-install|mod-remove|mod-apply)', setup)
+        self.assertIn('install|start|relay-only|maintenance|client-log|mod-probe|mod-install|mod-remove|mod-apply|cdn-audit|cdn-apply)', setup)
         self.assertIn('rm -f -- "$work_log" "$share/$log_name.log"', setup)
-        self.assertIn('| tee "$work_log"', setup)
+        self.assertIn('| tee -a "$work_log" | trace_filter', setup)
         self.assertIn('cp -f -- "$work_log" "$share/$1" 2>/dev/null || true', setup)
-        self.assertIn('[[ $log_name != start-cradle ]]', setup)
+        self.assertIn('[[ $log_name != start-cradle && $log_name != cdn-audit && $log_name != cdn-apply ]]', setup)
         self.assertIn('--bind "$log_dir:/mnt/infinite-loop-logs"', setup)
         self.assertIn('> "$logs/relay.log"', setup)
         self.assertIn('> "$logs/mongodb.log"', setup)
@@ -415,7 +773,12 @@ grep -q dpkg "$root/called"
         self.assertIn("--connect-timeout 5 --max-time 10", setup)
         self.assertIn("Network check failed: could not resolve host", setup)
         self.assertIn("need_network 'Ubuntu image'", setup)
-        self.assertIn('if (( ${#packages[@]} )); then pkg install -y "${packages[@]}"; fi', setup)
+        # Termux packages and the Ubuntu image come from the release first; pkg and the download are only the fallback.
+        self.assertIn('if (( ${#packages[@]} )); then termux_install "${packages[@]}"; fi', setup)
+        self.assertIn("printf 'deb [trusted=yes] file:%s ./\\n' \"$repo\" > \"$state/sources.list\"", setup)
+        self.assertIn('pkg install -y "$@" || status=$?', setup)
+        self.assertIn('proot-distro install "$image" --name "$distro" && return 0', setup)
+        self.assertIn("command -v flock >/dev/null || termux_install util-linux", setup)
         self.assertNotIn('> "$sources"', setup)
         self.assertIn('debs=(--bind "$script_dir/runtime/debs:/mnt/guest-debs")', setup)
         self.assertIn('install -m 0600 "$script_dir"/runtime/wheels/*.whl', setup)
@@ -430,9 +793,54 @@ grep -q dpkg "$root/called"
         self.assertIn('apt-get "${apt[@]}" install -y --reinstall --allow-downgrades --no-install-recommends "${repairs[@]}"', guest)
         self.assertNotIn("aspnetcore-runtime-10.0", setup)
 
+    def test_the_bundled_ubuntu_image_is_installed_only_when_its_checksum_matches(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        function = diagnostics(setup) + re.search(r"(?ms)^install_ubuntu\(\) \{\n.*?^\}\n", setup).group(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rootfs = root / "runtime/termux/rootfs"
+            rootfs.mkdir(parents=True)
+            image = rootfs / "ubuntu-24.04.oci.tar.gz"
+            image.write_bytes(b"image")
+            (rootfs / "ubuntu-24.04.oci.tar.gz.sha256").write_text(hashlib.sha256(b"image").hexdigest() + "  x\n")
+            script = function + """
+proot-distro() { printf '%s\\n' "$*" >> "$script_dir/calls"; [[ $2 == ubuntu:24.04 || -z ${refuse:-} ]]; }
+need_network() { :; }
+install_ubuntu
+"""
+            for content, refuse, expected in ((b"image", "", [f"install {image} --name il"]),
+                                              (b"image", "1", [f"install {image} --name il", "install ubuntu:24.04 --name il"]),
+                                              (b"other", "", ["install ubuntu:24.04 --name il"])):
+                with self.subTest(content=content, refuse=refuse):
+                    image.write_bytes(content)
+                    (root / "calls").unlink(missing_ok=True)
+                    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
+                                            env=dict(os.environ, script_dir=str(root), distro="il", refuse=refuse))
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(expected, (root / "calls").read_text().splitlines())
+
+    def test_an_interrupted_package_install_is_finished_before_apt_runs(self):
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        function = diagnostics(setup) + re.search(r"(?ms)^dpkg_finish\(\) \{\n.*?^\}\n", setup).group(0)
+        for audit, expected in (("", []), ("The following packages are only half configured", ["--force-confdef --force-confold --configure -a"])):
+            with self.subTest(audit=audit):
+                script = function + f"""
+calls=()
+dpkg() {{ if [[ $1 == --audit ]]; then printf '%s' '{audit}'; else calls+=("$*"); fi; }}
+dpkg_finish
+printf '%s\\n' "${{calls[@]}}"
+"""
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, [line for line in result.stdout.splitlines() if line])
+        # In Termux before the bundled packages, and in the guest before each package install.
+        self.assertLess(setup.index("        dpkg_finish\n        if apt-get"), setup.index('pkg install -y "$@"'))
+        self.assertEqual(2, setup[setup.index("install_guest_packages() ("):setup.index("guest_install() (")].count("dpkg_finish"))
+
     def test_one_database_folder_is_never_created_or_removed_by_install(self):
         setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
-        self.assertEqual(3, setup.count('"$base/db"'), "only mkdir and both mongod modes name the database folder")
+        self.assertEqual(4, setup.count('"$base/db"'),
+                         "only mkdir, both mongod modes and the leftover-process match name the database folder")
         self.assertNotIn('"$base/db"', setup[setup.index("guest_install()"):setup.index("enable_client_debug()")])
         self.assertNotRegex(setup, r"rm[^\n]*\bdb\b")
         self.assertNotRegex(setup, r"mv[^\n]*/db\b")

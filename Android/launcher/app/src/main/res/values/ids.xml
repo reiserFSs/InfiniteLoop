@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The swipe row's delete/pin action for screen readers: custom actions need a resource id. -->
+    <item name="swipe_action" type="id" />
+</resources>

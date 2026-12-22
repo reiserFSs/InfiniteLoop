@@ -9,6 +9,20 @@ import org.junit.Test;
 
 public class RuntimeStateTest {
     @Test
+    public void stopIsAvailableForActiveOrPartiallyReachableRuntime() {
+        RuntimeState stopped = RuntimeState.read("stopped");
+        assertFalse(stopped.canStop(false, false, 0));
+        assertFalse(stopped.canStop(false, false, -1));
+        assertTrue(stopped.canStop(false, false, 1));
+        for (String state : new String[] {"local", "remote\nhttps://example.org", "maintenance", "recovery"}) {
+            RuntimeState runtime = RuntimeState.read(state);
+            assertTrue(state, runtime.canStop(false, false, 0));
+            assertTrue(state, runtime.canStop(false, false, -1));
+            assertFalse(state, runtime.canStop(true, false, 4));
+            assertFalse(state, runtime.canStop(false, true, 4));
+        }
+    }
+    @Test
     public void wholeOriginAndPortAreValidated() {
         assertEquals("http://[2001:db8::1]:65535", RuntimeState.origin("http://[2001:db8::1]:65535"));
         assertEquals("https://example.net", RuntimeState.origin("https://example.net"));
@@ -17,9 +31,12 @@ public class RuntimeStateTest {
         assertEquals("http://[::1]:8080", RuntimeState.origin("http://[::1]:8080/"));
         assertTrue(RuntimeState.read("remote\nhttps://example.org\n").matches(true, RuntimeState.origin("https://example.org/")));
         assertTrue(RuntimeState.read("remote\nhttps://example.org/\n").matches(true, RuntimeState.origin("https://example.org")));
-        assertTrue(ModSelection.gateMatches("remote|https://example.org", true, true, RuntimeState.origin("https://example.org/")));
+        // An older server connection MOD saved the normalized address: the same server with or without a trailing slash.
+        assertEquals(ModSelection.Play.READY, ModSelection.play("remote|https://example.org", true, "https://example.org/", 1, 1, 1, 1));
         for (String invalid : new String[] {"http://a:65536", "http://a:0", "http://a:", "http://a:443//", "http://a:443/path",
-            "http://[2001:::1]", "http://[fe80::1%eth0]", "http://a?key=1", "http://user@a", "file://a"}) {
+            "http://[2001:::1]", "http://[fe80::1%eth0]", "http://a?key=1", "http://user@a", "file://a",
+            // What the address field holds part-way through typing: never saved, never turns the custom server on.
+            "", "h", "http", "http:", "http://", "example.org", "example.org:8080", "http://[::1"}) {
             assertNull(invalid, RuntimeState.origin(invalid));
         }
     }
@@ -71,6 +88,17 @@ public class RuntimeStateTest {
     }
 
     @Test
+    public void aStartRequestThatNeverLeftEndsThePlayWait() {
+        assertEquals(0, RuntimeState.playStepAfterStartRequest(1, false, false));
+        // The permission dialog is still up: its answer decides, the wait stays.
+        assertEquals(1, RuntimeState.playStepAfterStartRequest(1, false, true));
+        assertEquals(1, RuntimeState.playStepAfterStartRequest(1, true, false));
+        // Step 2 (relay) and no play at all are not this request's to end.
+        assertEquals(2, RuntimeState.playStepAfterStartRequest(2, false, false));
+        assertEquals(0, RuntimeState.playStepAfterStartRequest(0, false, false));
+    }
+
+    @Test
     public void logsMaskCredentialsAndAccountIdentifiers() {
         String raw = "Authorization: Bearer hidden\n12-07 03:22:00.000 7 7 I Unity: URL: https://alice:secret@example.org/?token=hidden&region=jp\n"
             + "{\"player_id\": 101, \"username\": \"Player One\"}\nUID 900\nAccount added: Player Two\n"
@@ -79,5 +107,18 @@ public class RuntimeStateTest {
         for (String restricted : new String[] {"hidden", "alice", "secret", "101", "Player One", "900",
             "Player Two", "012345", "player@example.org"}) assertFalse(restricted, safe.contains(restricted));
         assertTrue(safe.contains("region=jp"));
+    }
+
+    @Test
+    public void aStartThatBringsServicesUpIsGivenMoreTime() {
+        // MongoDB came up at 150 s of a 200 s window: the start now has until 350 s.
+        assertEquals(350_000L, RuntimeState.startDeadline(200_000L, 150_000L, 1, 2, 200_000L));
+        // Nothing new came up: the deadline stands.
+        assertEquals(200_000L, RuntimeState.startDeadline(200_000L, 150_000L, 2, 2, 200_000L));
+        assertEquals(200_000L, RuntimeState.startDeadline(200_000L, 150_000L, 2, 1, 200_000L));
+        // A later deadline (an automatic recovery's) is never shortened.
+        assertEquals(900_000L, RuntimeState.startDeadline(900_000L, 150_000L, 1, 2, 200_000L));
+        // No start under way: nothing to extend.
+        assertEquals(0L, RuntimeState.startDeadline(0L, 150_000L, 1, 2, 200_000L));
     }
 }

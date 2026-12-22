@@ -28,6 +28,15 @@ class LocaleTest(unittest.TestCase):
                 self.assertEqual(sorted(re.findall(r'%\d*\$?[sd]', base[name])),
                                  sorted(re.findall(r'%\d*\$?[sd]', value)), f'{locale}:{name}')
 
+    def test_setup_steps_keep_short_english_text(self):
+        # The wizard's button labels and the line under them must fit a phone screen without wrapping into a paragraph.
+        base = strings('values')
+        steps = {name: value for name, value in base.items() if name.startswith('step_')}
+        self.assertIn('step_play', steps)
+        for name, value in steps.items():
+            limit = 80 if name.endswith('_hint') else 40
+            self.assertTrue(0 < len(value) <= limit, f'{name}: {value}')
+
 
 if __name__ == '__main__':
     unittest.main()

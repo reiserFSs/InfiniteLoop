@@ -377,8 +377,8 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def download(package, out):
-    name = Path(package.get("Filename")).name
+def download(package, out, name=None):
+    name = name or Path(package.get("Filename")).name
     target = Path(out) / name
     if not (target.exists() and file_sha256(target) == package.get("SHA256")):
         target.write_bytes(fetch_bytes(package.source + package.get("Filename")))

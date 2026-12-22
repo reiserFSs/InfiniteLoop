@@ -95,7 +95,7 @@ public final class UpdateCheckerTest {
     @Test
     public void repositorySettingIsValidated() {
         assertTrue(UpdateChecker.validRepository("reiserFSs/InfiniteLoop"));
-        assertTrue(UpdateChecker.validRepository("owner/repo"));
+        assertTrue(UpdateChecker.validRepository("Fokiiiiiii/Cradle"));
         for (String bad : new String[] {null, "", "owner", "owner/", "/repo", "a/b/c", "../x", "owner/..", "owner/re po", "owner/repo?x=1"}) {
             assertFalse(bad, UpdateChecker.validRepository(bad));
         }

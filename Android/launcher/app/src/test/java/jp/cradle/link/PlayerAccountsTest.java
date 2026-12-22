@@ -18,6 +18,61 @@ import java.util.UUID;
 import org.junit.Test;
 
 public class PlayerAccountsTest {
+    @Test
+    public void editingCredentialsKeepsUidAndSelectedAccount() throws Exception {
+        FakeDb db = new FakeDb();
+        db.add("accounts", Bson.doc("username", "foki", "uid", 10003234L, "password", "old", "token", "existing"));
+        db.add("android_settings", Bson.doc("_id", "selected_account", "uid", 10003234L, "revision", "existing"));
+        db.add("players", Bson.doc("player_data", Bson.doc("_id", 10003234L)));
+        PlayerAccounts.editCredentials(db, 10003234L, "foki", "foki-new", "simple-test-password".toCharArray());
+        Map<String, Object> account = db.of("accounts").get(0);
+        assertEquals("foki-new", account.get("username"));
+        assertEquals(10003234L, account.get("uid"));
+        String[] hash = ((String) account.get("password")).split("\\$", -1);
+        assertEquals("pbkdf2-sha256", hash[0]);
+        assertEquals("100000", hash[1]);
+        var decoder = java.util.Base64.getDecoder();
+        var key = new javax.crypto.spec.PBEKeySpec("simple-test-password".toCharArray(), decoder.decode(hash[2]), 100000, 256);
+        try {
+            byte[] expected = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(key).getEncoded();
+            assertTrue(Arrays.equals(expected, decoder.decode(hash[3])));
+        } finally {
+            key.clearPassword();
+        }
+        assertEquals(10003234L, db.of("android_settings").get(0).get("uid"));
+        assertEquals(1, db.of("players").size());
+        assertEquals(List.of("update accounts [$set]"), db.log);
+    }
+
+    @Test
+    public void editingOnlyLoginIdKeepsExistingPassword() throws Exception {
+        FakeDb db = new FakeDb();
+        db.add("accounts", Bson.doc("username", "foki", "uid", 4L, "password", "existing"));
+        PlayerAccounts.editCredentials(db, 4L, "foki", "next", new char[0]);
+        assertEquals("existing", db.of("accounts").get(0).get("password"));
+        assertEquals("next", db.of("accounts").get(0).get("username"));
+    }
+
+    @Test
+    public void doesNotEditDuplicateOrStaleAccount() throws Exception {
+        FakeDb db = new FakeDb();
+        db.add("accounts", Bson.doc("username", "foki", "uid", 4L, "password", "existing"));
+        db.add("accounts", Bson.doc("username", "taken", "uid", 5L));
+        try {
+            PlayerAccounts.editCredentials(db, 4L, "foki", "taken", new char[0]);
+            fail("Duplicate login ID was accepted");
+        } catch (PlayerAccounts.Refused error) {
+            assertEquals(PlayerAccounts.Refused.NAME_IN_USE, error.reason);
+        }
+        try {
+            PlayerAccounts.editCredentials(db, 5L, "foki", "next", new char[0]);
+            fail("Stale UID was accepted");
+        } catch (PlayerAccounts.Refused error) {
+            assertEquals(PlayerAccounts.Refused.MISSING, error.reason);
+        }
+        assertTrue(db.log.isEmpty());
+    }
+
     /** A database in memory: documents per collection, equality / $in / $exists filters, and a log of every write. */
     private static class FakeDb implements PlayerAccounts.Db {
         final Map<String, List<Map<String, Object>>> data = new HashMap<>();

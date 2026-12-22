@@ -2,33 +2,28 @@ package jp.cradle.link;
 
 /**
  * The first-run wizard: from what is installed and granted, decide the single next action the primary button
- * offers. Free of Android types so the order and wording are unit-testable.
+ * offers. Free of Android types so the order is unit-testable.
  */
 final class SetupFlow {
     enum Step {
-        TERMUX_MISSING("1 · Install Termux", "Downloads Termux. Tap Install on the next screen.", true, R.string.step_termux_missing, R.string.step_termux_missing_hint),
-        TERMUX_PERMISSION("2 · Allow Termux control", "Tap Allow on the next screen.", true, R.string.step_termux_permission, R.string.step_termux_permission_hint),
-        TERMUX_BOOTSTRAP("3 · Copy command and open Termux", "Wait for the $ prompt, long-press, Paste, Enter. Tap Allow if asked.", true, R.string.step_termux_bootstrap, R.string.step_termux_bootstrap_hint),
-        TERMUX_CONFIRM("4 · I pasted it — continue", "Installs the server. This takes a few minutes.", true, R.string.step_termux_confirm, R.string.step_termux_confirm_hint),
-        RUNTIME("Install server", "Downloads and installs the server. This takes a few minutes.", true, R.string.step_runtime, R.string.step_runtime_hint),
-        NO_CLIENT("Install Punishing: Gray Raven first", "No game client was found on this phone.", false, R.string.step_no_client, R.string.step_no_client_hint),
-        PLAY("PLAY", "Starts the server and relay, then opens the game.", true, R.string.step_play, R.string.step_play_hint),
-        CANCEL("Cancel", "Starting… tap to cancel.", true, R.string.step_cancel, R.string.step_cancel_hint),
-        BUSY("Working…", "Please wait.", false, R.string.step_busy, R.string.step_busy_hint);
+        TERMUX_MISSING(R.string.step_termux_missing),
+        TERMUX_PERMISSION(R.string.step_termux_permission),
+        TERMUX_BOOTSTRAP(R.string.step_termux_bootstrap),
+        TERMUX_CONFIRM(R.string.step_termux_confirm),
+        RUNTIME(R.string.step_runtime),
+        /** No game on the phone: the wizard's button downloads it. */
+        NO_CLIENT(R.string.wiz_download_game),
+        PLAY(R.string.step_play),
+        CANCEL(R.string.step_cancel),
+        BUSY(R.string.step_busy),
+        /** Waiting on a short check (Termux's status, the server's release information): shown, and not tappable again. */
+        CHECKING(R.string.step_checking);
 
-        final String label;
-        final String hint;
-        final boolean enabled;
-        /** The same texts as string resources, in the device's language; label and hint stay as the English reference. */
+        /** The button's label as a string resource, in the device's language. */
         final int labelRes;
-        final int hintRes;
 
-        Step(String label, String hint, boolean enabled, int labelRes, int hintRes) {
-            this.label = label;
-            this.hint = hint;
-            this.enabled = enabled;
+        Step(int labelRes) {
             this.labelRes = labelRes;
-            this.hintRes = hintRes;
         }
     }
 
@@ -42,6 +37,8 @@ final class SetupFlow {
         boolean clientInstalled;
         boolean busy;
         boolean playing;
+        /** A tap started a check whose answer decides what comes next ("I pasted it" asked Termux, or the update info loads). */
+        boolean checking;
     }
 
     /**
@@ -62,8 +59,49 @@ final class SetupFlow {
     }
 
     static Step next(State state) {
+        Step step = decide(state);
+        String inputs = "termux " + (state.termuxInstalled ? "installed" : "missing") + ", permission " + state.termuxPermission
+            + ", ready " + state.termuxReady + ", bootstrap opened " + state.bootstrapOpened + ", server installed " + state.runtimeInstalled
+            + ", client installed " + state.clientInstalled + ", busy " + state.busy + ", playing " + state.playing
+            + ", checking " + state.checking;
+        // The screen asks twice per refresh (with and without busy/playing); each kind is logged only when it changes.
+        LogDetail.changed("state", "setup-step:" + (state.busy || state.playing), step + "|" + inputs, "setup step " + step + " (" + inputs + ")");
+        return step;
+    }
+
+    /**
+     * How long after the launcher started a Termux install Android's "Allow Termux control" question may still open by
+     * itself: long enough for a slow download and the system installer, short enough that a Termux installed days later
+     * some other way does not bring up a question out of nowhere.
+     */
+    static final long AUTO_ALLOW_WINDOW_MS = 30 * 60_000L;
+
+    /**
+     * Whether the launcher opens Android's "Allow Termux control" question by itself, sparing the tap on the wizard's
+     * button: only right after a Termux install this launcher started (installStartedAt, wall clock, 0 when none), only
+     * while the wizard shows that very step with nothing running, and only with the launcher in front (its window has
+     * the focus, so no other dialog is up). Never after the question was asked once: a refusal is not asked again.
+     */
+    static boolean askTermuxPermissionByItself(Step step, boolean wizardShown, boolean inFront, boolean askedBefore,
+                                               long installStartedAt, long now) {
+        if (step != Step.TERMUX_PERMISSION || !wizardShown || !inFront || askedBefore) return false;
+        if (installStartedAt <= 0 || now < installStartedAt) return false;
+        return now - installStartedAt <= AUTO_ALLOW_WINDOW_MS;
+    }
+
+    /**
+     * Whether coming back to the launcher asks Termux at once if the pasted command has run, showing "Checking…" until
+     * it answers: only once the command was copied and Termux has never answered, and only when the question really went
+     * out (statusSent), so the wizard never waits on a check that was not made.
+     */
+    static boolean checkPasteOnReturn(boolean bootstrapOpened, boolean termuxReady, boolean statusSent) {
+        return bootstrapOpened && !termuxReady && statusSent;
+    }
+
+    private static Step decide(State state) {
         if (state.playing) return Step.CANCEL;
         if (state.busy) return Step.BUSY;
+        if (state.checking) return Step.CHECKING;
         if (!state.termuxInstalled) return Step.TERMUX_MISSING;
         if (!state.termuxPermission) return Step.TERMUX_PERMISSION;
         if (!state.termuxReady) return state.bootstrapOpened ? Step.TERMUX_CONFIRM : Step.TERMUX_BOOTSTRAP;

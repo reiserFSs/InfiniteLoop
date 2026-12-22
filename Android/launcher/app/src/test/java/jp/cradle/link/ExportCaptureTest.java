@@ -26,4 +26,14 @@ public final class ExportCaptureTest {
             directory.delete();
         }
     }
+
+    @Test
+    public void aRecreatedExportScreenKeepsItsResult() {
+        org.junit.Assert.assertEquals(2, ExportCapture.restoredPhase(2, true, false));
+        org.junit.Assert.assertEquals("no zip to show", 0, ExportCapture.restoredPhase(2, false, false));
+        org.junit.Assert.assertEquals(3, ExportCapture.restoredPhase(3, false, false));
+        org.junit.Assert.assertEquals("stopped with the old screen", 0, ExportCapture.restoredPhase(1, false, false));
+        org.junit.Assert.assertEquals("the folder picker still answers", 1, ExportCapture.restoredPhase(1, false, true));
+        org.junit.Assert.assertEquals(0, ExportCapture.restoredPhase(0, true, false));
+    }
 }

@@ -7,19 +7,11 @@ on:
       - "Scripts/pgr_*.py"
       - "Mods/**"
       - "AscNet.Launcher/src/bundle.rs"
+      - "AscNet.P2P/**"
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release.yml"
       - ".github/workflows/android-server.yml"
-  push:
-    branches: [main, master]
-    paths:
-      - "Android/**"
-      - "Scripts/pgr_*.py"
-      - "Mods/**"
-      - "AscNet.Launcher/src/bundle.rs"
-      - ".github/workflows/android-ci.yml"
-      - ".github/workflows/android-release.yml"
-      - ".github/workflows/android-server.yml"
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,13 +30,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4.0.4
         with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1"
       - run: gradle -p Android/launcher :app:testDebugUnitTest :app:assembleDebug --console=plain
 
   python:
@@ -59,9 +54,11 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: .github/workflows/android-ci.yml
-      - run: |
-          python -m pip install PyYAML==6.0.2 lz4==4.4.5
-          python -m unittest discover -s Android/tests
+      - name: Install test dependencies
+        run: python -m pip install PyYAML==6.0.2 lz4==4.4.5
+      # Same modules as `python -m unittest discover -s Android/tests`, each in its own process, four at a time.
+      - name: Run Android script tests
+        run: python Android/tests/run_parallel.py --jobs 4
 
   rust:
     runs-on: ubuntu-latest
@@ -73,6 +70,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             Android/moddetect/target
-          key: android-ci-cargo-${{ hashFiles('Android/moddetect/Cargo.lock') }}
+            AscNet.P2P/target
+          key: android-ci-cargo-${{ hashFiles('Android/moddetect/Cargo.lock', 'AscNet.P2P/Cargo.lock') }}
           restore-keys: android-ci-cargo-
       - run: cargo test --locked --manifest-path Android/moddetect/Cargo.toml
+      - run: cargo test --locked --manifest-path AscNet.P2P/Cargo.toml

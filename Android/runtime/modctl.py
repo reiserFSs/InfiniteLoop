@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,10 +23,100 @@ PACKAGE = re.compile(
 )
 STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/Lua/Matrix"
 BUNDLE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/bundles"
+CLASSIC_PACKAGE = "com.herogame.gplay.punishing.grayraven.jp"
+CLASSIC_MATRIX = "7e5a9a41ff89fb348c6af6b6fb2b98e98fee3159"
 SOURCE_STAGING = "/sdcard/Download/InfiniteLoop/mod-staging/source"
 DETECTOR_SHARED = "/sdcard/Download/InfiniteLoop/moddetect-aarch64"
 DETECTOR_EXECUTABLE = "/data/local/tmp/infinite-loop-moddetect"
 PGR_RUNNING = "PGR_RUNNING"
+# The game's physical bundle names, as moddetect's safe_name accepts them: `<16 hex>.uab` (4.9) or `<sha1>.uab` (4.8).
+# Only such a name is ever put into a device script.
+BUNDLE_NAME = re.compile(r"(?:[0-9a-f]{16}|[0-9a-f]{40})\.uab")
+
+# User-facing failures of the MOD scripts (the launcher maps them by substring: keep them stable).
+NO_SPACE = "No space left for MODs: free up at least {} MB of storage and try again."
+MISSING_BUILD = "The prepared MOD file is missing or empty; apply MODs again."
+STALE_BUILD = "The prepared MOD files are for another game version; apply MODs again."
+MISSING_GAME_FILE = "The game Lua file is missing; open the game and finish its data download, then try again."
+MISSING_DETECTOR = "The MOD checker is missing; apply MODs again."
+COPY_FAILED = "Copying the MOD file failed; check free storage and try again."
+UNREADABLE = "The game could not be given read access to the MOD file"
+RESTORE_FAILED = ("Could not restore the original game file: its saved copy is missing, damaged or from another game version. "
+                  "Repair the game files, then try again.")
+SPACE_MARGIN_KIB = 64 * 1024
+
+# Shell helpers for the device scripts. Android's sh (mksh) has 32-bit arithmetic, so sizes are counted in KiB.
+# mod_space fails with NO_SPACE when a folder's file system has less than $1 KiB free; it never blocks when stat cannot tell.
+SHELL_HELPERS = (
+    "mod_space() { want=$1; free=$(stat -f -c '%a %S' \"$2\" 2>/dev/null) || return 0; set -- $free; "
+    "[ \"$#\" -eq 2 ] || return 0; case \"$1$2\" in ''|*[!0-9]*) return 0;; esac; "
+    # 10 or more digits of free blocks is far more than any MOD needs, and would not fit the arithmetic.
+    "case \"$1\" in ??????????*) return 0;; esac; case \"$2\" in ??????*) return 0;; esac; [ \"$2\" -gt 0 ] || return 0; "
+    "if [ \"$2\" -ge 1024 ]; then unit=$(( $2 / 1024 )); [ \"$1\" -ge $(( (want + unit - 1) / unit )) ] && return 0; have=$(( $1 * unit )); "
+    "else per=$(( 1024 / $2 )); [ \"$1\" -ge $(( want * per )) ] && return 0; have=$(( $1 / per )); fi; "
+    "echo \"" + NO_SPACE.format("$(( (want - have) / 1024 + 1 ))") + "\" >&2; exit 28; }; "
+    "mod_kib() { size=$(stat -c %s \"$1\") || return 1; echo $(( size / 1024 + 1 )); }; "
+    "mod_index() { if [ -f \"$1/index\" ]; then file=\"$1/index\"; else file=\"$1/InPkgIndex\"; fi; "
+    "sum=$(sha1sum \"$file\") || return 1; echo \"${sum%% *}\"; }; "
+)
+
+
+# Lines a device script prints with this prefix are diagnostics for the exported logs, never part of a command's result:
+# RishClient.run takes them out of the output and writes them as trace lines.
+DIAG = "CRADLE_DIAG "
+
+
+def trace(topic: str, message: str) -> None:
+    """One diagnostic line on stderr, in setup.sh's trace format (its output filter keeps it out of what the launcher reads).
+
+    Written only while setup.sh runs a logged command (CRADLE_MODCTL_TRACE=1); never fails the caller."""
+    if os.environ.get("CRADLE_MODCTL_TRACE") != "1":
+        return
+    now = time.time()
+    local = time.localtime(now)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", local) + f".{int(now * 1000) % 1000:03d}" + time.strftime("%z", local)
+    text = " | ".join(line for line in str(message).splitlines() if line.strip())[:2000]
+    try:
+        print(f"{stamp} [modctl/{topic}] {text}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def take_diagnostics(text: str) -> str:
+    """Traces the CRADLE_DIAG lines of a device script's output and returns the rest."""
+    kept = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith(DIAG):
+            trace("device", line[len(DIAG):].strip())
+        else:
+            kept.append(line)
+    return "".join(kept)
+
+
+def device_sha1(output: str) -> str | None:
+    """The SHA-1 a `sha1sum` printed: the first line that starts with one, so a notice printed before it cannot be taken for it."""
+    for line in output.splitlines():
+        match = re.match(r"([0-9a-f]{40})(?:\s|$)", line.strip())
+        if match:
+            return match.group(1)
+    return None
+
+
+def shell_diag(step: str, *paths: str) -> str:
+    """A device-script fragment that prints one diagnostic line: the shell's uid, SELinux context and Android SDK, and the owner,
+    mode and size of each path (a FUSE mount or a root-run Shizuku can leave files the game cannot read). Never fails the script."""
+    stats = " ".join(f"{path}=$(stat -c '%u:%g/%a/%s' {shlex.quote(path)} 2>/dev/null || echo absent)" for path in paths)
+    return (f"echo \"{DIAG}{step}: shell uid $(id -u 2>/dev/null) context $(id -Z 2>/dev/null) "
+            f"sdk $(getprop ro.build.version.sdk 2>/dev/null) {stats}\" || true; ")
+
+
+def shell_fail(message: str) -> str:
+    return "{ echo " + shlex.quote(message) + " >&2; exit 1; }"
+
+
+def index_stamp(bundle_name: str) -> str:
+    """SHA-1 of the game index the staged original came from: an install refuses a build made for another index."""
+    return f"{SOURCE_STAGING}/{bundle_name}.index-sha1"
 
 
 def target_root(package_name: str) -> str:
@@ -49,12 +140,17 @@ def probe_script(package_name: str) -> str:
 def install_script(package_name: str) -> str:
     root = target_root(package_name)
     backup = root + ".ascnet-backup"
+    # The game ships without this folder. The marker remembers that, so a second install never takes the MOD for the original.
+    absent = root + ".ascnet-absent"
+    incoming = root + ".ascnet-tmp"
     return (
         "set -eu; "
         f"test -d '{STAGING}'; "
-        f"if [ ! -d '{backup}' ] && [ -d '{root}' ]; then mv '{root}' '{backup}'; else rm -rf '{root}'; fi; "
-        f"mkdir -p '{root}'; "
-        f"cp -R '{STAGING}/.' '{root}/'"
+        f"if [ ! -d '{backup}' ] && [ ! -e '{absent}' ]; then "
+        f"if [ -d '{root}' ]; then mv '{root}' '{backup}'; else : > '{absent}'; fi; fi; "
+        f"rm -rf '{incoming}'; mkdir -p '{incoming}'; "
+        f"cp -R '{STAGING}/.' '{incoming}/'; "
+        f"rm -rf '{root}'; mv '{incoming}' '{root}'"
     )
 
 
@@ -63,15 +159,17 @@ def remove_script(package_name: str) -> str:
     backup = root + ".ascnet-backup"
     return (
         "set -eu; "
+        f"rm -rf '{root}.ascnet-tmp'; "
         f"rm -rf '{root}'; "
-        f"if [ -d '{backup}' ]; then mv '{backup}' '{root}'; fi"
+        f"if [ -d '{backup}' ]; then mv '{backup}' '{root}'; fi; "
+        f"rm -f '{root}.ascnet-absent'"
     )
 
 
 def bundle_target(package_name: str, bundle_name: str) -> str:
     if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
-    if not re.fullmatch(r"[0-9a-f]{16}\.uab", bundle_name):
+    if not BUNDLE_NAME.fullmatch(bundle_name):
         raise ValueError(f"invalid bundle name: {bundle_name}")
     return f"/sdcard/Android/data/{package_name}/files/document/matrix/{bundle_name}"
 
@@ -91,49 +189,203 @@ def stop_package_script(package_name: str) -> str:
     return (
         f"if pidof '{package_name}' >/dev/null 2>&1; then "
         f"am force-stop '{package_name}'; "
-        'i=0; while [ "$i" -lt 20 ]; do '
+        # A slow phone can take a few seconds to end the game: wait up to 5 s and ask once more halfway.
+        'i=0; while [ "$i" -lt 50 ]; do '
         f"if ! pidof '{package_name}' >/dev/null 2>&1; then exit 0; fi; "
+        f'if [ "$i" -eq 20 ]; then am force-stop \'{package_name}\'; fi; '
         "sleep 0.1; i=$((i + 1)); "
         "done; "
         "echo 'Close PGR before changing MODs.' >&2; exit 20; fi"
     )
 
 
-def detector_script(package_name: str, expected_hash: str) -> str:
+# Every game build the launcher may select (PACKAGE): another copy of the game installed beside the selected one.
+GAME_BUILDS = tuple(f"com.{vendor}.{store}{app}" for vendor in ("kurogame", "herogame") for store in ("", "gplay.")
+                    for app in ("punishing.grayraven.en", "punishing.grayraven.jp", "punishing.grayraven.tw",
+                                "punishing.grayraven.kr", "haru.kuro", "haru.hero"))
+# Why no index was found, each with the step that helps (the launcher maps them by substring: keep them stable).
+NO_INDEX = "game resource index is missing; finish the game download"
+NO_INDEX_ACCESS = "the game folder cannot be read by Shizuku (permission denied)"
+NO_INDEX_OTHER_COPY = "game resource index is missing; another copy of the game for this region has its game data"
+NO_INDEX_OTHER_USER = "game resource index is missing; the game is also installed in another user or app clone"
+NO_INDEX_OTHER_REGION = "game resource index is missing; the game of another region has its game data"
+
+
+def game_region(package_name: str) -> str:
+    return "cn" if ".haru." in package_name else package_name.rsplit(".", 1)[1]
+
+
+def missing_index_script(package_name: str, root: str) -> str:
+    """The device-script branch for a game folder with no index: says whether Shizuku's shell is refused the folder,
+    whether another copy of the game holds the game data (another build of this region, the same game in a work profile,
+    second space or app clone, whose data this shell does not see, or the game of another region), or else that the
+    download is not finished. Always exits."""
+    data = f"/sdcard/Android/data/{package_name}"
+    region = game_region(package_name)
+    same = " ".join(name for name in GAME_BUILDS if name != package_name and game_region(name) == region)
+    other = " ".join(name for name in GAME_BUILDS if game_region(name) != region)
+    has_index = ("[ -s \"/sdcard/Android/data/$build/files/document/matrix/index\" ] "
+                 "|| [ -s \"/sdcard/Android/data/$build/files/document/matrix/InPkgIndex\" ]")
+    return (
+        # ls names a refused path "Permission denied" (a missing one "No such file"), where test -s only says false.
+        f"refused=$(ls -d '{root}/index' '{root}/InPkgIndex' '{root}' '{data}' 2>&1 >/dev/null | grep -i 'permission denied' | head -n 1); "
+        f"if [ -n \"$refused\" ]; then echo \"{DIAG}discover: $refused\"; echo 'DETECTOR_ERROR: {NO_INDEX_ACCESS}'; exit 0; fi; "
+        f"copies=''; for build in {same}; do if {has_index}; then copies=\"$copies $build\"; fi; done; "
+        f"regions=''; for build in {other}; do if {has_index}; then regions=\"$regions $build\"; fi; done; "
+        "users=''; if command -v timeout >/dev/null 2>&1; then wait_for='timeout 20'; else wait_for=''; fi; "
+        "for user in $($wait_for pm list users 2>/dev/null | sed -n 's/.*UserInfo{\\([0-9][0-9]*\\):.*/\\1/p'); do "
+        "[ \"$user\" != 0 ] || continue; "
+        f"case \"$($wait_for pm path --user \"$user\" '{package_name}' 2>/dev/null)\" in *package:*) users=\"$users $user\" ;; esac; done; "
+        f"echo \"{DIAG}discover: no game index; game data in other builds of this region:${{copies:- none}}, "
+        "of other regions:${regions:- none}; installed for other users:${users:- none}\"; "
+        f"if [ -n \"$copies\" ]; then echo \"DETECTOR_ERROR: {NO_INDEX_OTHER_COPY}:$copies\"; exit 0; fi; "
+        f"if [ -n \"$users\" ]; then echo \"DETECTOR_ERROR: {NO_INDEX_OTHER_USER} (user$users)\"; exit 0; fi; "
+        f"if [ -n \"$regions\" ]; then echo \"DETECTOR_ERROR: {NO_INDEX_OTHER_REGION}:$regions\"; exit 0; fi; "
+        f"echo 'DETECTOR_ERROR: {NO_INDEX}'; exit 0; "
+    )
+
+
+def game_apks_script(package_name: str) -> str:
+    """A device-script fragment that sets $apks to the game app's files (`pm path`: base APK, splits, asset packs), or to
+    nothing when pm fails or hangs. The detector validates every path again before reading one."""
+    if not PACKAGE.fullmatch(package_name):
+        raise ValueError(f"unsupported package: {package_name}")
+    return (
+        "if command -v timeout >/dev/null 2>&1; then listing=$(timeout 30 pm path '" + package_name + "' 2>/dev/null) || true; "
+        + "else listing=$(pm path '" + package_name + "' 2>/dev/null) || true; fi; apks=''; "
+        + "for candidate in $listing; do case \"$candidate\" in package:/*.apk) apks=\"$apks ${candidate#package:}\" ;; esac; done; "
+    )
+
+
+def detector_script(package_name: str, expected_hash: str, allow_in_package: bool = False) -> str:
+    """allow_in_package: the caller copies an original that is only inside the game app out of it, so the detector reports
+    such a Lua bundle (when it identifies it with certainty) as `in-package <name>` instead of failing."""
     if not PACKAGE.fullmatch(package_name):
         raise ValueError(f"unsupported package: {package_name}")
     if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
         raise ValueError("invalid detector SHA-256")
     root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
-    # rish does not reliably pass the exit code or stderr back, so the running game is reported on stdout.
     return (
-        "set -eu; "
+        "set -u; "
+        + shell_diag("discover", f"/sdcard/Android/data/{package_name}", root, f"{root}/index", DETECTOR_SHARED)
         + f"if pidof '{package_name}' >/dev/null 2>&1; then echo '{PGR_RUNNING}'; exit 0; fi; "
-        + f"test -f '{DETECTOR_SHARED}'; "
-        + f"cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
-        + "if ! command -v sha256sum >/dev/null 2>&1; then echo 'DETECTOR_ERROR: sha256sum unavailable'; exit 1; fi; "
-        + f"actual=$(sha256sum '{DETECTOR_EXECUTABLE}') || {{ echo 'DETECTOR_ERROR: sha256sum failed'; exit 1; }}; "
-        + f"if [ \"${{actual%% *}}\" != '{expected_hash}' ]; then echo 'DETECTOR_ERROR: detector SHA-256 mismatch'; exit 1; fi; "
-        + f"chmod 0755 '{DETECTOR_EXECUTABLE}'; "
-        + f"'{DETECTOR_EXECUTABLE}' '{root}' '{cache}'"
+        + f"if [ ! -s '{root}/index' ] && [ ! -s '{root}/InPkgIndex' ]; then " + missing_index_script(package_name, root) + "fi; "
+        + f"if [ ! -f '{DETECTOR_SHARED}' ]; then echo 'DETECTOR_ERROR: detector file is missing'; exit 0; fi; "
+        + "if ! command -v sha256sum >/dev/null 2>&1; then echo 'DETECTOR_ERROR: sha256sum unavailable'; exit 0; fi; "
+        + f"tmp=$(mktemp '{DETECTOR_EXECUTABLE}.XXXXXXXX') || {{ echo 'DETECTOR_ERROR: cannot create detector file'; exit 0; }}; "
+        + "trap 'rm -f \"$tmp\"' EXIT; "
+        + f"if ! cp -f '{DETECTOR_SHARED}' \"$tmp\" 2>/dev/null; then echo 'DETECTOR_ERROR: cannot copy detector'; exit 0; fi; "
+        + "actual=$(sha256sum \"$tmp\" 2>/dev/null) || { echo 'DETECTOR_ERROR: sha256sum failed'; exit 0; }; "
+        + f"if [ \"${{actual%% *}}\" != '{expected_hash}' ]; then echo 'DETECTOR_ERROR: detector SHA-256 mismatch'; exit 0; fi; "
+        + "if ! chmod 0755 \"$tmp\" 2>/dev/null; then echo 'DETECTOR_ERROR: cannot make detector executable'; exit 0; fi; "
+        + f"if ! mv -f \"$tmp\" '{DETECTOR_EXECUTABLE}' 2>/dev/null; then echo 'DETECTOR_ERROR: cannot install detector'; exit 0; fi; "
+        + "trap - EXIT; status=0; "
+        # The game app's own files: when no Lua bundle is in the data folder, the detector reads the app's packaged index
+        # to tell a bundle that is only inside the app from a download that has not finished.
+        + game_apks_script(package_name)
+        + f"echo \"{DIAG}discover: game app files:$apks\"; "
+        # The detector stops scanning after DETECT_BUDGET seconds and keeps what it checked, well before rish's own limit.
+        + f"output=$(CRADLE_DETECT_BUDGET={DETECT_BUDGET} '{DETECTOR_EXECUTABLE}' {'--allow-in-package ' if allow_in_package else ''}"
+        + f"'{root}' '{cache}' $apks 2>&1) || status=$?; "
+        + "if [ \"$status\" -ne 0 ]; then printf 'DETECTOR_ERROR: detector failed (exit %s)\\n%s\\n' \"$status\" \"$output\"; exit 0; fi; "
+        + "printf '%s\\n' \"$output\""
     )
 
 
+# The detector's answer for a Lua bundle that is not in the game folder but identified inside the game app (only when the
+# caller allowed it): the original is copied out of the app, and the MOD build goes where the folder had no file.
+IN_PACKAGE_PREFIX = "in-package "
+
+
 def detected_bundle(output: str) -> str:
-    for line in output.splitlines():
+    return detected(output)[0]
+
+
+def detected(output: str, allow_in_package: bool = False) -> tuple[str, bool]:
+    """The Lua bundle's name and whether its original is only inside the game app."""
+    lines = output.splitlines()
+    for index, line in enumerate(lines):
         if line.startswith("DETECTOR_ERROR: "):
-            raise RuntimeError(line)
-    if PGR_RUNNING in output.splitlines():
+            # Progress lines of a long scan would push the detector's reason past the length kept: drop them.
+            kept = [text for text in lines[index:] if text.strip() and not re.match(r"Scanning \d", text)]
+            text = "\n".join(kept)
+            if len(text) > 4096:
+                # The first line says that the detector failed, the last ones why.
+                head = kept[0][:200]
+                text = head + "\n...\n" + text[-(4096 - len(head) - 5):]
+            raise RuntimeError(text)
+    if PGR_RUNNING in lines:
         raise RuntimeError("Close PGR before changing MODs.")
     matches = [
-        line.strip()
+        (line.strip(), False)
         for line in output.splitlines()
-        if re.fullmatch(r"[0-9a-f]{16}\.uab", line.strip())
+        if BUNDLE_NAME.fullmatch(line.strip())
     ]
+    if allow_in_package:
+        matches += [(line.strip()[len(IN_PACKAGE_PREFIX):], True) for line in lines
+                    if line.strip().startswith(IN_PACKAGE_PREFIX)
+                    and BUNDLE_NAME.fullmatch(line.strip()[len(IN_PACKAGE_PREFIX):])]
     if len(matches) != 1:
         raise ValueError(f"invalid detector output: {output.strip()!r}")
     return matches[0]
+
+
+def publish_detector(source: Path, destination: Path) -> str:
+    data = source.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink():
+        raise ValueError("MOD detector path is a symbolic link")
+    try:
+        if destination.is_file() and hashlib.sha256(destination.read_bytes()).hexdigest() == digest:
+            return digest
+    except OSError:
+        pass
+    descriptor, temporary = tempfile.mkstemp(prefix=".moddetect-", dir=destination.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(data)
+        os.replace(temporary, destination)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    return digest
+
+
+# The first detection reads the header of every game file (tens of thousands) through the shared-storage mount: on a slow
+# phone that takes minutes, and running out of time there would be reported as Shizuku not answering.
+DISCOVER_TIMEOUT = 900
+# What the detector itself may spend scanning before it keeps its progress and stops (the next attempt goes on from there),
+# leaving the rest of DISCOVER_TIMEOUT for finding the game's app files, the chosen file's checksums and a slow shell start.
+DETECT_BUDGET = 600
+SCAN_TIMEOUT = ("Checking the game files took longer than {} minutes on this phone; apply MODs again to continue checking."
+                .format(DISCOVER_TIMEOUT // 60))
+
+
+def discover_bundle(client: RishClient, script: str, allow_in_package: bool = False) -> str:
+    return discover(client, script, allow_in_package)[0]
+
+
+def discover(client: RishClient, script: str, allow_in_package: bool = False) -> tuple[str, bool]:
+    for attempt in range(2):
+        try:
+            output = client.run(script, verify_exit=True, timeout=DISCOVER_TIMEOUT, label="discover")
+        except RuntimeError as error:
+            # Shizuku answered all along (connect() checked it); the scan itself was too slow. Not a Shizuku failure.
+            if str(error).startswith("rish timed out"):
+                trace("discover", f"no answer within {DISCOVER_TIMEOUT} s: {str(error)[:500]}")
+                raise RuntimeError(SCAN_TIMEOUT) from None
+            raise
+        if output.strip():
+            return detected(output, allow_in_package)
+        if attempt == 0:
+            client.connect()
+            continue
+        raise RuntimeError("MOD detector returned no result; check Shizuku and game data")
+    raise RuntimeError("MOD detector returned no result; check Shizuku and game data")
 
 
 def recover_bundle_script(target: str, root: str, cache: str, bundle_name: str) -> str:
@@ -142,64 +394,268 @@ def recover_bundle_script(target: str, root: str, cache: str, bundle_name: str) 
     temporary = target + ".ascnet-tmp"
     return (
         f"rm -f '{rollback_temp}' '{temporary}'; "
+        # Copies the detector was writing when it was killed (backup and restore write a temporary file, then rename it).
+        f"rm -f '{root}'/.ascnet-copy-*.tmp '{target}'.ascnet-backup.meta.*.tmp '{target}'.ascnet-absent.*.tmp; "
         f"if [ -e '{rollback}' ] || [ -L '{rollback}' ]; then "
         f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
         f"if [ -f '{rollback}' ] && [ ! -L '{rollback}' ] && cmp -s '{target}' '{rollback}'; then "
         f"rm -f '{rollback}'; else "
         f"i=0; while [ -e '{rollback}.ascnet-preserved.'$i ] || [ -L '{rollback}.ascnet-preserved.'$i ]; do i=$((i + 1)); done; "
         f"mv '{rollback}' '{rollback}.ascnet-preserved.'$i; fi; fi; "
+        # Copies kept by earlier killed installs are full-size: they go once the game file or the saved original matches
+        # the current index (the detector checks that and keeps them otherwise, and logs what it removed). Freeing space
+        # never fails the operation.
+        f"'{DETECTOR_EXECUTABLE}' --prune-preserved '{root}' '{bundle_name}' || true; "
     )
 
 
-def install_bundle_script(package_name: str, bundle_name: str) -> str:
-    source = f"{BUNDLE_STAGING}/{bundle_name}"
+def absent_marker(target: str) -> str:
+    """Written by the detector (--mark-absent) before a MOD build goes where the game folder had no file, because the original
+    is only inside the game app: restoring then removes the installed file (like install_script's `.ascnet-absent`)."""
+    return target + ".ascnet-absent"
+
+
+def install_bundle_script(package_name: str, bundle_name: str, *, source: str | None = None, matrix_sha: str | None = None,
+                          classic_verified: bool = False, in_package: bool = False) -> str:
+    """in_package: the detector found the Lua bundle's original only inside the game app; when the game folder still has no
+    file, the build is put there with an absent marker instead of a backup."""
+    built = source is None
+    source = source or f"{BUNDLE_STAGING}/{bundle_name}"
     target = bundle_target(package_name, bundle_name)
     temporary = target + ".ascnet-tmp"
     rollback = target + ".ascnet-rollback"
     rollback_temp = rollback + ".tmp"
-    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
+    marker = absent_marker(target)
+    root = os.path.dirname(target)
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
-    return (
-        "set -eu; " + stopped_script(package_name)
-        + f"test -f '{source}'; "
-        f"test -f '{target}'; "
-        f"test -x '{DETECTOR_EXECUTABLE}'; "
-        + recover_bundle_script(target, root, cache, bundle_name)
-        + f"cp -f '{source}' '{temporary}'; "
-        f"'{DETECTOR_EXECUTABLE}' --verify '{temporary}'; "
-        f"cp -p '{target}' '{rollback_temp}'; "
+    stamp = index_stamp(bundle_name)
+    present = f"[ -e '{target}' ] || [ -L '{target}' ]"
+    classic_check = f"""test "$(sha1sum '{root}/index' | cut -d ' ' -f1)" = '{CLASSIC_MATRIX}'; """ if classic_verified else ""
+    replace = (
+        # (Checked up front unless in_package, where only this branch needs a file.)
+        (f"test -f '{target}' || {shell_fail(MISSING_GAME_FILE)}; " if in_package else "")
+        + f"cp -p '{target}' '{rollback_temp}' 2>/dev/null || cp -f '{target}' '{rollback_temp}'; "
+        f"chmod o+r '{rollback_temp}' 2>/dev/null || true; "
         f"cmp -s '{target}' '{rollback_temp}'; "
         f"mv '{rollback_temp}' '{rollback}'; "
         f"trap \"code=\\$?; rm -f '{temporary}'; "
         f"if [ \\$code -ne 0 ] && [ -f '{rollback}' ]; then mv -f '{rollback}' '{target}'; "
         f"else rm -f '{rollback}'; fi; exit \\$code\" EXIT; "
-        f"'{DETECTOR_EXECUTABLE}' --prepare-backup '{root}' '{bundle_name}'; "
-        f"mv -f '{temporary}' '{target}'; "
+        + (f"'{DETECTOR_EXECUTABLE}' --prepare-backup '{root}' '{bundle_name}'; " if matrix_sha is None else "")
+        + classic_check
+        + f"mv -f '{temporary}' '{target}'; "
         f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
-        f"rm -f '{rollback}'; trap - EXIT"
+        f"rm -f '{rollback}'; trap - EXIT; "
+    )
+    # The folder has no file: the marker is written first, and a failure before the end takes both away again. The trap
+    # is set only once the marker is written: a --mark-absent refused because a file appeared must not remove that file.
+    add = (
+        f"echo \"{DIAG}install: {bundle_name} is not in the game folder (original only inside the game app); "
+        "adding the MOD build with an absent marker\"; "
+        f"'{DETECTOR_EXECUTABLE}' --mark-absent '{root}' '{bundle_name}'; "
+        f"trap \"code=\\$?; rm -f '{temporary}'; "
+        f"if [ \\$code -ne 0 ]; then rm -f '{target}' '{marker}'; fi; exit \\$code\" EXIT; "
+        + classic_check
+        + f"mv -f '{temporary}' '{target}'; "
+        f"'{DETECTOR_EXECUTABLE}' --record '{root}' '{cache}' '{bundle_name}'; "
+        "trap - EXIT; "
+    )
+    return (
+        "set -eu; " + SHELL_HELPERS + stopped_script(package_name) + shell_diag("install", root, source, target)
+        + f"test -s '{source}' || {shell_fail(MISSING_BUILD)}; "
+        + ("" if in_package else f"test -f '{target}' || {shell_fail(MISSING_GAME_FILE)}; ")
+        + f"test -x '{DETECTOR_EXECUTABLE}' || {shell_fail(MISSING_DETECTOR)}; "
+        # A build made before the game updated its files must never replace the new ones.
+        + (f"expected=$(cat '{stamp}' 2>/dev/null || true); actual=$(mod_index '{root}' || true); "
+           f"if [ -z \"$expected\" ] || [ \"$expected\" != \"$actual\" ]; then {shell_fail(STALE_BUILD)}; fi; " if built else "")
+        + (f"""test "$(sha1sum '{root}/index' | cut -d ' ' -f1)" = '{CLASSIC_MATRIX if classic_verified else matrix_sha}'; """ if matrix_sha or classic_verified else "")
+        + recover_bundle_script(target, root, cache, bundle_name)
+        # Room for the new file, the rollback copy and the detector's backup of the original (neither when there is no file).
+        + f"source_kib=$(mod_kib '{source}'); "
+        + (f"if {present}; then target_kib=$(mod_kib '{target}'); else target_kib=0; fi; " if in_package
+           else f"target_kib=$(mod_kib '{target}'); ")
+        + f"mod_space $((source_kib + 2 * target_kib + {SPACE_MARGIN_KIB})) '{root}'; "
+        f"trap \"rm -f '{temporary}' '{rollback_temp}'\" EXIT; "
+        f"cp -f '{source}' '{temporary}'; "
+        f"cmp -s '{source}' '{temporary}' || {shell_fail(COPY_FAILED)}; "
+        f"chmod o+r '{temporary}'; "
+        f"mode=$(stat -c %a '{temporary}'); "
+        f"case \"$mode\" in *[4567]) ;; *) echo \"{UNREADABLE} (mode $mode)\" >&2; exit 1 ;; esac; "
+        f"'{DETECTOR_EXECUTABLE}' --verify '{temporary}'; "
+        + (f"if {present}; then {replace}else {add}fi; " if in_package else replace)
+        + shell_diag("install", source, target)
     )
 
 
-def stage_bundle_script(package_name: str, bundle_name: str) -> str:
+def preload_mod_source(partner, package_name: str, bundle_name: str) -> tuple[Path, str] | None:
+    import clientcdn
+
+    index = Path(bundle_target(package_name, bundle_name)).with_name("index")
+    profiles = clientcdn.preload_compatibility_profiles(package_name).values()
+    if not profiles:
+        return None
+    matrix_sha = device_sha1(partner.run(f"sha1sum {shlex.quote(str(index))}", verify_exit=True))
+    if not matrix_sha:
+        raise RuntimeError("Could not identify the installed preload build")
+    apk_version = clientcdn.installed_apk_version(partner, package_name)
+    relative = f"matrix/{bundle_name}"
+    matches = []
+    for manifest in profiles:
+        if manifest.stat().st_size > 65536:
+            raise ValueError("Preload compatibility profile is too large")
+        profile = json.loads(manifest.read_text(encoding="utf-8"))
+        if profile.get("matrixIndex") == matrix_sha and profile.get("apkVersionCode") == apk_version and relative in profile.get("files", {}):
+            matches.append(manifest.parent.name)
+    if not matches:
+        return None
+    if len(matches) != 1 or not re.fullmatch(r"[0-9]+", matches[0]):
+        raise ValueError("Ambiguous preload compatibility profile for this MOD")
+    folder, _ = clientcdn.preload_compatibility(partner, package_name, matches[0], matrix_sha, apk_version=apk_version)
+    return folder / relative, matrix_sha
+
+
+def stage_preload_mod_source(partner, package_name: str, source: Path, matrix_sha: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", matrix_sha):
+        raise ValueError("invalid matrix index SHA-1")
+    bundle_target(package_name, source.name)
+    partner.run("set -eu; " + stopped_script(package_name) + discard_staged_script(source.name), verify_exit=True)
+    target = Path(SOURCE_STAGING) / source.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    size = source.stat().st_size
+    if size <= 0:
+        raise RuntimeError(MISSING_BUILD)
+    free = shutil.disk_usage(target.parent).free
+    needed = 3 * size + SPACE_MARGIN_KIB * 1024
+    if free < needed:
+        raise RuntimeError(NO_SPACE.format((needed - free) // (1024 * 1024) + 1))
+    write_staged(target, lambda temporary: shutil.copyfile(source, temporary))
+    write_staged(Path(index_stamp(source.name)), lambda temporary: temporary.write_text(matrix_sha + "\n", encoding="ascii"))
+    return str(target)
+
+
+def write_staged(target: Path, fill) -> None:
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".cradle-stage-", delete=False) as staging:
+        temporary = Path(staging.name)
+    try:
+        fill(temporary)
+        temporary.chmod(0o660)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def prepare_classic_lobby(partner, package_name: str) -> bool:
+    import clientcdn
+
+    if package_name != CLASSIC_PACKAGE:
+        return False
+    game = f"/sdcard/Android/data/{package_name}/files"
+    matrix = CLASSIC_MATRIX
+    if device_sha1(partner.run(f"sha1sum '{game}/document/matrix/index'", verify_exit=True)) != matrix:
+        return False
+
+    root = f"{game}/cradle"
+    target = f"{root}/classic-lobby-1824259-isolated"
+    status = partner.run(
+        f"set -eu; test ! -L '{root}'; test ! -L '{target}'; "
+        # A copy damaged by a kill or a full disk is removed here and prepared again below, instead of failing every time.
+        f"if [ -e '{target}' ]; then if (cd '{target}' && sha256sum -c SHA256SUMS >/dev/null 2>&1); then printf ready; "
+        f"else rm -rf '{target}'; fi; fi; rm -rf '{root}'/.classic-lobby-*",
+        verify_exit=True,
+    ).strip()
+    if status == "ready":
+        return device_sha1(partner.run(f"sha1sum '{game}/document/matrix/index'", verify_exit=True)) == matrix
+
+    setup = os.environ.get("CRADLE_CLIENT_SETUP")
+    if not setup:
+        raise RuntimeError("Classic lobby preparation must run through the launcher runtime")
+    clientcdn.SHARE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=clientcdn.SHARE, prefix="classic-lobby-") as temporary:
+        stage = Path(temporary)
+        subprocess.run(["bash", setup, "prepare-jp-classic", str(stage)], check=True, stdout=sys.stderr)
+        entries = (stage / "bundles.txt").read_text(encoding="ascii").splitlines()
+        if (len(entries) != 59 or len(set(entries)) != 59 or entries[-1] != "825ed38c271a1c9d.uab"
+                or any(not re.fullmatch(r"[0-9a-f]{16}\.uab", name) for name in entries)):
+            raise ValueError("Invalid official classic lobby file list")
+        incoming = f"{root}/.{stage.name}"
+        q = shlex.quote
+        names = entries + ["bundles.txt", "SHA256SUMS"]
+        sources = " ".join(q(str(stage / name)) for name in names)
+        cleanup = "rm -f " + " ".join(q(f"{incoming}/{name}") for name in names)
+        incoming_files = " ".join(q(f"{incoming}/{name}") for name in names)
+        script = (
+            f"set -eu; test ! -L {q(root)}; test ! -e {q(target)}; test ! -L {q(target)}; "
+            f"mkdir -p {q(root)}; mkdir {q(incoming)}; "
+            f"trap {q(cleanup + '; rmdir ' + q(incoming))} EXIT; "
+            f"cp {sources} {q(incoming + '/')}; chmod o+rx {q(root)} {q(incoming)}; "
+            f"chmod o+r {incoming_files}; (cd {q(incoming)} && sha256sum -c SHA256SUMS); "
+            f"test ! -e {q(target)}; mv {q(incoming)} {q(target)}; trap - EXIT"
+        )
+        partner.run(script, verify_exit=True, timeout=120)
+    return device_sha1(partner.run(f"sha1sum '{game}/document/matrix/index'", verify_exit=True)) == matrix
+
+
+def discard_staged_script(bundle_name: str) -> str:
+    """Drops the last build, its index stamp and temporary files left by a killed stage or build of this bundle."""
+    stamp = index_stamp(bundle_name)
+    return (
+        f"rm -f '{BUNDLE_STAGING}/{bundle_name}' '{stamp}' '{stamp}.tmp' "
+        f"'{BUNDLE_STAGING}'/.{bundle_name}.*.tmp '{SOURCE_STAGING}'/.ascnet-copy-*.tmp '{SOURCE_STAGING}'/.cradle-stage-*; "
+    )
+
+
+def stage_bundle_script(package_name: str, bundle_name: str, in_package: bool = False) -> str:
+    """in_package: the detector found the original only inside the game app, so the game folder need not have the file.
+    Whenever the folder has no original (no file, or a MOD build put there with an absent marker) the detector copies it
+    out of the game app's files and verifies it against the index row."""
     target = bundle_target(package_name, bundle_name)
     staged = f"{SOURCE_STAGING}/{bundle_name}"
-    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
+    root = os.path.dirname(target)
+    stamp = index_stamp(bundle_name)
+    marker = absent_marker(target)
+    if in_package:
+        # No file to measure: the index row says how large the original is.
+        size = (f"if [ -f '{target}' ]; then target_kib=$(mod_kib '{target}'); else "
+                f"size=$('{DETECTOR_EXECUTABLE}' --entry-size '{root}' '{bundle_name}'); "
+                f"case \"$size\" in ''|*[!0-9]*) {shell_fail(MISSING_GAME_FILE)} ;; esac; target_kib=$((size / 1024 + 1)); fi; ")
+    else:
+        size = f"target_kib=$(mod_kib '{target}'); "
     return (
-        "set -eu; " + stopped_script(package_name)
-        + f"test -f '{target}'; "
-        f"mkdir -p '{SOURCE_STAGING}'; "
-        f"'{DETECTOR_EXECUTABLE}' --stage-original '{root}' '{bundle_name}' '{staged}'"
+        "set -eu; " + SHELL_HELPERS + stopped_script(package_name)
+        + ("" if in_package else f"test -f '{target}' || {shell_fail(MISSING_GAME_FILE)}; ")
+        + f"test -x '{DETECTOR_EXECUTABLE}' || {shell_fail(MISSING_DETECTOR)}; "
+        + discard_staged_script(bundle_name)
+        + f"mkdir -p '{SOURCE_STAGING}'; "
+        # Room for the original copy, the build and the builder's temporary file.
+        + size + f"mod_space $((3 * target_kib + {SPACE_MARGIN_KIB})) '{SOURCE_STAGING}'; "
+        f"index=$(mod_index '{root}'); "
+        f"apks=''; if [ ! -f '{target}' ] || [ -e '{marker}' ]; then " + game_apks_script(package_name)
+        + f"echo \"{DIAG}stage: the original is not in the game folder; game app files:$apks\"; fi; "
+        f"'{DETECTOR_EXECUTABLE}' --stage-original '{root}' '{bundle_name}' '{staged}' $apks; "
+        f"test -s '{staged}' || {shell_fail(COPY_FAILED)}; "
+        f"printf '%s\\n' \"$index\" > '{stamp}.tmp'; mv -f '{stamp}.tmp' '{stamp}'; "
+        + shell_diag("stage", target, staged)
     )
 
 
-def remove_bundle_script(package_name: str, bundle_name: str) -> str:
+def remove_bundle_script(package_name: str, bundle_name: str, in_package: bool = False) -> str:
+    """in_package: the detector found no file in the game folder (the original is only inside the game app), so with no
+    absent marker left either, no MOD is installed and there is nothing to restore."""
     target = bundle_target(package_name, bundle_name)
-    root = f"/sdcard/Android/data/{package_name}/files/document/matrix"
+    root = os.path.dirname(target)
     cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package_name}.txt"
+    marker = absent_marker(target)
+    nothing = (f"if [ ! -e '{target}' ] && [ ! -L '{target}' ] && [ ! -e '{marker}' ]; then "
+               f"echo \"{DIAG}restore: no MOD installed for {bundle_name} (the original is only inside the game app)\"; exit 0; fi; ")
     return (
-        "set -eu; " + stopped_script(package_name)
+        "set -eu; " + SHELL_HELPERS + stopped_script(package_name)
+        + f"test -x '{DETECTOR_EXECUTABLE}' || {shell_fail(MISSING_DETECTOR)}; "
         + recover_bundle_script(target, root, cache, bundle_name)
-        + f"'{DETECTOR_EXECUTABLE}' --restore-backup '{root}' '{bundle_name}'"
+        + f"if [ -f '{target}' ]; then target_kib=$(mod_kib '{target}'); mod_space $((target_kib + {SPACE_MARGIN_KIB})) '{root}'; fi; "
+        + (nothing if in_package else "")
+        # The detector restores only a saved copy that matches the current game index, never an older game version's file.
+        # A MOD build put where the folder had no file (absent marker) is removed instead.
+        + f"'{DETECTOR_EXECUTABLE}' --restore-backup '{root}' '{bundle_name}' || {shell_fail(RESTORE_FAILED)}"
     )
 
 
@@ -319,6 +775,11 @@ class ShizukuUnavailable(RuntimeError):
 
 
 def shizuku_reason(output: str) -> str:
+    # rish's own refusals, before Shizuku is asked anything: its dex is missing, or writable where Android 14+ refuses it.
+    if "rish_shizuku.dex" in output and "Cannot find" in output:
+        return "rish cannot run: rish_shizuku.dex is missing"
+    if "cannot load writable dex" in output or "Cannot remove the write permission" in output:
+        return "rish cannot run: rish_shizuku.dex is writable"
     if "Server is not running" in output:
         return "Shizuku is not running; open Shizuku and start it"
     if re.search(r"(?i)permission|not authorized|denied|securityexception", output):
@@ -326,57 +787,116 @@ def shizuku_reason(output: str) -> str:
     return "Shizuku did not answer"
 
 
+SYSTEM_SHELL = "/system/bin/sh"
+
+
+def rish_environment() -> dict:
+    """Termux's environment for rish, without what must not reach Android's own programs or the shell Shizuku starts."""
+    env = os.environ.copy()
+    env["RISH_APPLICATION_ID"] = "com.termux"
+    # The Shizuku shell keeps its own PATH (Termux's is unreadable to it), whatever a Termux profile exported.
+    env["RISH_PRESERVE_ENV"] = "0"
+    # Termux's exec helper library is not meant for app_process (a system program).
+    env.pop("LD_PRELOAD", None)
+    return env
+
+
 class RishClient:
     def __init__(self, executable: str):
         self.executable = executable
+        dex = os.path.join(os.path.dirname(executable), "rish_shizuku.dex")
+        try:
+            mode = os.stat(dex).st_mode & 0o777
+            if mode & 0o222:
+                # Android 14+ refuses a writable dex, and rish then prints a notice where a command's output is read.
+                os.chmod(dex, 0o400)
+                trace("rish", f"rish_shizuku.dex was mode {mode:o}; made it read-only")
+            trace("rish", f"termux uid {os.getuid()} (Android user {os.getuid() // 100000}); rish {executable}; "
+                          f"dex mode {os.stat(dex).st_mode & 0o777:o}")
+        except OSError as error:
+            trace("rish", f"rish_shizuku.dex beside {executable}: {error.strerror or error}")
+
+    def _command(self, script: str) -> list:
+        # Through Android's shell, rish (a script in Termux's private folder) never needs to be executable itself, which a
+        # Termux built for a newer Android cannot do with files there.
+        if os.path.isfile(SYSTEM_SHELL) and os.path.isabs(self.executable):
+            return [SYSTEM_SHELL, self.executable, "-c", script]
+        return [self.executable, "-c", script]
+
+    def _invoke(self, script: str, env: dict, timeout: int):
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            def read_output(file):
+                file.seek(0)
+                return file.read().decode("utf-8", errors="replace")
+            try:
+                # No input: a terminal inherited here would make rish join the command's error output into its output.
+                result = subprocess.run(self._command(script), check=False, stdin=subprocess.DEVNULL,
+                                        stdout=stdout, stderr=stderr, env=env, timeout=timeout)
+            except subprocess.TimeoutExpired as error:
+                raise subprocess.TimeoutExpired(error.cmd, error.timeout,
+                                                output=read_output(stdout) or error.stdout,
+                                                stderr=read_output(stderr) or error.stderr) from None
+            return subprocess.CompletedProcess(result.args, result.returncode,
+                                               read_output(stdout) or result.stdout or "",
+                                               read_output(stderr) or result.stderr or "")
 
     def connect(self, attempts: int = 3, delay: float = 1.5) -> None:
         """Checks that rish reaches Shizuku (`id` must report the shell user) before any real command is sent.
 
         Only this check is retried, never a command that changes something: a failure here happens before anything ran.
         """
-        env = os.environ.copy()
-        env["RISH_APPLICATION_ID"] = "com.termux"
+        env = rish_environment()
         reason = "Shizuku did not answer"
         for attempt in range(attempts):
+            began = time.monotonic()
             try:
-                result = subprocess.run([self.executable, "-c", "id"], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=20)
+                result = self._invoke("id", env, 20)
             except subprocess.TimeoutExpired:
                 reason = "Shizuku did not answer in time"
             except OSError as error:
+                trace("rish", f"connect: rish cannot run: {error.strerror or error}")
                 raise ShizukuUnavailable(f"rish cannot run: {error.strerror or error}") from None
             else:
                 stdout = result.stdout or ""
                 if result.returncode == 0 and re.search(r"\buid=(?:0|2000)\(", stdout):
+                    # uid 2000 (adb) or 0 (root) Shizuku: files it writes into the game's folder differ in owner.
+                    shown = next((line for line in stdout.splitlines() if "uid=" in line), "")
+                    trace("rish", f"connect: attempt {attempt + 1} ok after {int((time.monotonic() - began) * 1000)} ms; {shown[:300]}")
                     return
                 reason = shizuku_reason(stdout + "\n" + (result.stderr or ""))
+            trace("rish", f"connect: attempt {attempt + 1} failed after {int((time.monotonic() - began) * 1000)} ms: {reason}")
             if attempt + 1 < attempts:
                 time.sleep(delay)
         raise ShizukuUnavailable(reason)
 
-    def run(self, script: str, redact: bool = False, verify_exit: bool = False) -> str:
-        env = os.environ.copy()
-        env["RISH_APPLICATION_ID"] = "com.termux"
+    def run(self, script: str, redact: bool = False, verify_exit: bool = False, timeout: int = 300, *, _retried: bool = False,
+            label: str = "command") -> str:
+        env = rish_environment()
+        original = script
         nonce = secrets.token_hex(16) if verify_exit else None
         if nonce:
             script = f"sh -c {shlex.quote(script)}; status=$?; printf '\\n__ASCNET_EXIT_{nonce}__:%s\\n' \"$status\""
         def safe(value: str | bytes | None) -> str:
             value = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
             return redact_client_log(value) if redact else value
+        began = time.monotonic()
         try:
-            result = subprocess.run(
-                [self.executable, "-c", script],
-                check=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
-                timeout=300,
-            )
+            result = self._invoke(script, env, timeout)
         except subprocess.TimeoutExpired as error:
+            trace("rish", f"{label}: timed out after {error.timeout} s")
             raise RuntimeError(f"rish timed out after {error.timeout}s; stdout: {safe(error.stdout)!r}; stderr: {safe(error.stderr)!r}") from None
-        stdout, stderr = result.stdout or "", result.stderr or ""
+        stdout, stderr = take_diagnostics(result.stdout or ""), take_diagnostics(result.stderr or "")
+        trace("rish", f"{label}: rish exit {result.returncode} after {int((time.monotonic() - began) * 1000)} ms "
+                      f"(output {len(stdout)} chars, errors {len(stderr)} chars)")
+        if result.returncode != 0 and nonce and "__ASCNET_EXIT_" not in stdout + stderr:
+            # rish ended before the command reported completion (Shizuku stopped or lost Termux's permission, often
+            # during a long MOD build). Name that cause instead of a bare exit code: connect() raises ShizukuUnavailable
+            # when Shizuku still does not answer. Shizuku refusing the call means the command never started, so it is
+            # safe to send it once more.
+            refused = re.search(r"(?i)server is not running|not authorized|securityexception", stdout + "\n" + stderr)
+            self.connect()
+            if refused and not _retried:
+                return self.run(original, redact, verify_exit, timeout, _retried=True, label=label)
         if result.returncode != 0:
             stderr = safe(stderr)
             if stderr:
@@ -407,11 +927,125 @@ class RishClient:
             if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", status) or int(status) > 255:
                 fail("rish command completion status is invalid")
             if status != "0":
-                fail(f"rish command failed with exit {status}")
+                # The command's last error line says why (scripts print a plain reason before exiting).
+                reasons = [line.strip() for line in safe(stderr).splitlines() if line.strip()]
+                reason = reasons[-1][:500] if reasons else ""
+                fail(f"{reason} (rish command failed with exit {status})" if reason else f"rish command failed with exit {status}")
         stderr = safe(stderr)
         if stderr and not redact:
             print(stderr, file=sys.stderr, end="" if stderr.endswith("\n") else "\n")
         return "\n".join(part for part in (safe(stdout).strip(), stderr.strip()) if part)
+
+
+# A MOD id is its folder name and travels in the launcher's Termux arguments (comma-separated): one closed pattern.
+# Keep it identical to setup.sh's mod_id_pattern and the launcher's ModCatalog.
+MOD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MOD_LIST_HEADER = "cradle-mod-list 1"
+
+
+def _mod_text(value: object, limit: int) -> str:
+    text = value if isinstance(value, str) else ""
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+    return text[:limit]
+
+
+# The builder files whose code decides what a MOD build writes into the game (setup.sh apply_mods runs them).
+BUILDER_FILES = ("pgr_gm_bundle.py", "pgr_bundles.py")
+FINGERPRINT_CHARS = 24
+FINGERPRINT_CHUNK = 1 << 20
+
+
+def _hash_file(digest, path: Path) -> None:
+    with path.open("rb") as stream:
+        while chunk := stream.read(FINGERPRINT_CHUNK):
+            digest.update(chunk)
+
+
+def folder_fingerprint(folder: Path) -> str | None:
+    """What a MOD folder holds: a short hash over every file's relative path and bytes. None when it cannot be read."""
+    digest = hashlib.sha256(b"cradle-mod-folder 1\0")
+    try:
+        files = sorted((path.relative_to(folder).as_posix(), path) for path in folder.rglob("*") if path.is_file())
+        for name, path in files:
+            digest.update(name.encode("utf-8", "surrogateescape") + b"\0")
+            _hash_file(digest, path)
+            digest.update(b"\0")
+    except (OSError, ValueError):
+        return None
+    return digest.hexdigest()[:FINGERPRINT_CHARS]
+
+
+def builder_fingerprint(builder: Path) -> str | None:
+    """The builder scripts' code (BUILDER_FILES), hashed the same way; None when one is missing or unreadable."""
+    digest = hashlib.sha256(b"cradle-mod-builder 1\0")
+    try:
+        for name in BUILDER_FILES:
+            digest.update(name.encode("utf-8") + b"\0")
+            _hash_file(digest, builder / name)
+            digest.update(b"\0")
+    except OSError:
+        return None
+    return digest.hexdigest()[:FINGERPRINT_CHARS]
+
+
+def mod_list(bundled: Path | None, own: Path | None, builder: Path | None = None) -> str:
+    """The MODs a player can choose, one per line: `mod<TAB>id<TAB>bundled|own<TAB>name<TAB>description`.
+
+    Core MODs (`"core": true`) are always installed and not listed; folders starting with "_" are not MODs. A folder whose
+    name or mod.json cannot be used is listed as `skip<TAB>name<TAB>reason`, so the launcher's log says why it is missing.
+    A bundled MOD wins over a player's folder of the same name, as in the build (it is bound over it).
+
+    What a build would be made of follows, so the launcher can tell when the MODs in the game are older than these files
+    (after a server update, or when a player edits their own MOD): `fp<TAB>id<TAB>hash` for each listed MOD,
+    `fp-core<TAB>hash` for the always-built core folder and `fp-builder<TAB>hash` for the builder (`builder`). A line is
+    left out when its files cannot be read. Earlier launchers skip these lines.
+    """
+    found: dict[str, tuple[str, str, str]] = {}
+    paths: dict[str, Path] = {}
+    core: Path | None = None
+    skipped: dict[str, str] = {}
+    for source, root in (("own", own), ("bundled", bundled)):
+        if root is None or not root.is_dir():
+            continue
+        for path in sorted(root.iterdir()):
+            name = path.name
+            if name.startswith("_") or not path.is_dir() or not (path / "mod.json").is_file():
+                continue
+            if not MOD_ID.fullmatch(name):
+                skipped[name] = "name"
+                continue
+            try:
+                metadata = json.loads((path / "mod.json").read_text(encoding="utf-8"))
+                if not isinstance(metadata, dict):
+                    raise ValueError("mod.json is not an object")
+            except (OSError, ValueError, UnicodeError):
+                skipped[name] = "mod.json"
+                found.pop(name, None)
+                continue
+            skipped.pop(name, None)
+            if name == "core":
+                # The build always takes the folder named core (the bundled one wins), whatever its mod.json says.
+                core = path
+            if metadata.get("core") is True:
+                found.pop(name, None)
+                paths.pop(name, None)
+                continue
+            found[name] = (source, _mod_text(metadata.get("name"), 80) or name, _mod_text(metadata.get("description"), 240))
+            paths[name] = path
+    lines = [MOD_LIST_HEADER]
+    lines.extend("\t".join(("mod", mod_id, *found[mod_id])) for mod_id in sorted(found))
+    for mod_id in sorted(found):
+        fingerprint = folder_fingerprint(paths[mod_id])
+        if fingerprint:
+            lines.append("\t".join(("fp", mod_id, fingerprint)))
+    core_fingerprint = folder_fingerprint(core) if core is not None else None
+    if core_fingerprint:
+        lines.append("fp-core\t" + core_fingerprint)
+    builder_hash = builder_fingerprint(builder) if builder is not None else None
+    if builder_hash:
+        lines.append("fp-builder\t" + builder_hash)
+    lines.extend("\t".join(("skip", _mod_text(name, 80), reason)) for name, reason in sorted(skipped.items()))
+    return "\n".join(lines) + "\n"
 
 
 def connected_client(executable: str, verified: bool = False) -> RishClient:
@@ -431,24 +1065,58 @@ def main() -> int:
     probe.add_argument("--package", required=True)
     stop = subcommands.add_parser("stop")
     stop.add_argument("--package", required=True)
+    # Never closes the game: refuses while it runs (a MOD update the launcher starts by itself after a server update).
+    stop.add_argument("--keep-running", action="store_true")
     install = subcommands.add_parser("install")
     install.add_argument("--package", required=True)
     install.add_argument("--bundle")
+    install.add_argument("--classic-verified", action="store_true")
+    # The detector reported the bundle as only inside the game app (discover --allow-in-package).
+    install.add_argument("--in-package", action="store_true")
     remove = subcommands.add_parser("remove")
     remove.add_argument("--package", required=True)
     remove.add_argument("--bundle")
+    remove.add_argument("--in-package", action="store_true")
+    classic = subcommands.add_parser("classic-lobby")
+    classic.add_argument("--package", required=True)
     stage = subcommands.add_parser("stage")
     stage.add_argument("--package", required=True)
     stage.add_argument("--bundle", required=True)
+    stage.add_argument("--in-package", action="store_true")
     logcat = subcommands.add_parser("logcat")
     logcat.add_argument("--package", required=True)
     logcat.add_argument("--capture-id")
+    cdn = subcommands.add_parser("cdn-apply")
+    cdn.add_argument("package")
+    cdn.add_argument("region")
+    cdn.add_argument("version")
+    cdn.add_argument("build")
+    cdn.add_argument("matrix_sha")
+    audit = subcommands.add_parser("cdn-audit")
+    audit.add_argument("package")
+    audit.add_argument("region")
+    audit.add_argument("version")
+    audit.add_argument("plan", nargs="?")
+    audit.add_argument("selected", nargs="?")
+    audit.add_argument("--missing-only", action="store_true")
+    audit.add_argument("--close-game", action="store_true")
     subcommands.add_parser("ping")
-    discover = subcommands.add_parser("discover")
-    discover.add_argument("--package", required=True)
-    discover.add_argument("--plain", action="store_true")
+    listing = subcommands.add_parser("mod-list")
+    listing.add_argument("--bundled", type=Path)
+    listing.add_argument("--own", type=Path)
+    listing.add_argument("--builder", type=Path)
+    discover_parser = subcommands.add_parser("discover")
+    discover_parser.add_argument("--package", required=True)
+    discover_parser.add_argument("--plain", action="store_true")
+    # The caller can copy an original that is only inside the game app out of it: such a bundle is then printed as
+    # `in-package <name>` (--plain) or with "inPackage": true, instead of failing.
+    discover_parser.add_argument("--allow-in-package", action="store_true")
     args = parser.parse_args()
 
+    if args.command == "mod-list":
+        # Reads folders only: no Shizuku, and nothing it prints is a failure of the game's files.
+        sys.stdout.write(mod_list(args.bundled, args.own, args.builder))
+        return 0
     try:
         if args.command == "ping":
             connected_client(args.rish)
@@ -459,21 +1127,55 @@ def main() -> int:
             print(json.dumps({"ok": True, "package": args.package, "output": output}))
             return 0
         if args.command == "stop":
-            connected_client(args.rish, args.verified).run(stop_package_script(args.package), verify_exit=True)
+            script = stopped_script(args.package) + "exit 0" if args.keep_running else stop_package_script(args.package)
+            connected_client(args.rish, args.verified).run(script, verify_exit=True, label="stop")
             print(json.dumps({"ok": True, "package": args.package, "stopped": True}))
             return 0
         if args.command == "install":
-            script = install_bundle_script(args.package, args.bundle) if args.bundle else install_script(args.package)
-            connected_client(args.rish, args.verified).run(script, verify_exit=True)
+            if args.classic_verified and (args.package != CLASSIC_PACKAGE or not args.bundle):
+                raise ValueError("Invalid classic lobby target")
+            if args.in_package and not args.bundle:
+                raise ValueError("An in-package install needs the bundle name")
+            partner = connected_client(args.rish, args.verified)
+            if args.bundle:
+                compatible = preload_mod_source(partner, args.package, args.bundle)
+                script = install_bundle_script(args.package, args.bundle, matrix_sha=compatible[1] if compatible else None,
+                                               classic_verified=args.classic_verified, in_package=args.in_package)
+            else:
+                script = install_script(args.package)
+            partner.run(script, verify_exit=True, label="install")
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": True}))
             return 0
         if args.command == "remove":
-            script = remove_bundle_script(args.package, args.bundle) if args.bundle else remove_script(args.package)
-            connected_client(args.rish, args.verified).run(script, verify_exit=True)
+            partner = connected_client(args.rish, args.verified)
+            if args.bundle:
+                # In-package: the folder has no file to put an original back into; only a MOD build with an absent marker
+                # can be there, and remove_bundle_script removes it.
+                compatible = None if args.in_package else preload_mod_source(partner, args.package, args.bundle)
+                if compatible:
+                    base, matrix = compatible
+                    staged = stage_preload_mod_source(partner, args.package, base, matrix)
+                    script = install_bundle_script(args.package, args.bundle, source=staged, matrix_sha=matrix)
+                else:
+                    script = remove_bundle_script(args.package, args.bundle, in_package=args.in_package)
+            else:
+                script = remove_script(args.package)
+            partner.run(script, verify_exit=True, label="restore")
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": False}))
             return 0
+        if args.command == "classic-lobby":
+            if not PACKAGE.fullmatch(args.package):
+                raise ValueError("Invalid game package name")
+            partner = connected_client(args.rish, args.verified)
+            print(json.dumps({"ok": True, "available": prepare_classic_lobby(partner, args.package)}))
+            return 0
         if args.command == "stage":
-            connected_client(args.rish, args.verified).run(stage_bundle_script(args.package, args.bundle), verify_exit=True)
+            partner = connected_client(args.rish, args.verified)
+            compatible = preload_mod_source(partner, args.package, args.bundle)
+            if compatible:
+                stage_preload_mod_source(partner, args.package, compatible[0], compatible[1])
+            else:
+                partner.run(stage_bundle_script(args.package, args.bundle, in_package=args.in_package), verify_exit=True, label="stage")
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "staged": True}))
             return 0
         if args.command == "logcat":
@@ -489,20 +1191,62 @@ def main() -> int:
                 prune_captures(target.parent, target)
             print(json.dumps({"ok": True, "package": args.package, "lines": output.count("\n") + 1}))
             return 0
+        if args.command in ("cdn-apply", "cdn-audit"):
+            import clientcdn
+
+            if not PACKAGE.fullmatch(args.package) or args.region not in clientcdn.REGIONS:
+                raise ValueError("Unsupported client region or package")
+            canonical = clientcdn.REGIONS[args.region][0]
+            if args.region == "cn":
+                compatible = args.package in ("com.kurogame.haru.hero", "com.kurogame.haru.kuro")
+            else:
+                compatible = canonical.rsplit(".", 1)[1] == args.package.rsplit(".", 1)[1]
+            if not compatible or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){2}", args.version):
+                raise ValueError("Invalid official CDN request")
+            if args.command == "cdn-apply":
+                if not re.fullmatch(r"[0-9]{1,10}", args.build) or not clientcdn.SHA1.fullmatch(args.matrix_sha):
+                    raise ValueError("Invalid official CDN preload request")
+            elif args.plan is not None and (args.missing_only or not re.fullmatch(r"[0-9a-f]{64}", args.plan)):
+                raise ValueError("Invalid repair plan")
+            elif args.close_game and args.plan is None:
+                raise ValueError("Closing the game requires an explicit repair plan")
+            elif args.selected is not None and not clientcdn.FILE.fullmatch(args.selected):
+                raise ValueError("Invalid selected resource name")
+            client = connected_client(args.rish)
+            detector = Path(__file__).with_name("moddetect-aarch64")
+            digest = hashlib.sha256(detector.read_bytes()).hexdigest()
+            Path(DETECTOR_SHARED).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(detector, DETECTOR_SHARED)
+            client.run(f"set -eu; cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
+                       f"test \"$(sha256sum '{DETECTOR_EXECUTABLE}' | cut -d ' ' -f1)\" = '{digest}'; "
+                       f"chmod 0755 '{DETECTOR_EXECUTABLE}'", verify_exit=True)
+            if args.command == "cdn-apply":
+                clientcdn.apply(client, DETECTOR_EXECUTABLE, args.package, args.region, args.version,
+                                args.build, args.matrix_sha.lower())
+            else:
+                clientcdn.audit(client, DETECTOR_EXECUTABLE, args.package, args.region, args.version, args.plan, args.selected, args.missing_only, args.close_game)
+            return 0
         if args.command == "discover":
             detector = Path(__file__).with_name("moddetect-aarch64")
             if not detector.is_file():
                 raise ValueError(f"MOD detector missing: {detector}")
-            expected_hash = hashlib.sha256(detector.read_bytes()).hexdigest()
-            Path(DETECTOR_SHARED).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(detector, DETECTOR_SHARED)
-            bundle_name = detected_bundle(connected_client(args.rish, args.verified).run(detector_script(args.package, expected_hash)))
+            client = connected_client(args.rish, args.verified)
+            expected_hash = publish_detector(detector, Path(DETECTOR_SHARED))
+            bundle_name, in_package = discover(client, detector_script(args.package, expected_hash, args.allow_in_package),
+                                               args.allow_in_package)
+            if in_package:
+                trace("discover", f"{bundle_name}: the original is only inside the game app; it is copied out of the app")
             if args.plain:
-                print(bundle_name)
+                print(IN_PACKAGE_PREFIX + bundle_name if in_package else bundle_name)
             else:
-                print(json.dumps({"ok": True, "package": args.package, "bundle": bundle_name}))
+                result = {"ok": True, "package": args.package, "bundle": bundle_name}
+                if args.allow_in_package:
+                    result["inPackage"] = in_package
+                print(json.dumps(result))
             return 0
     except ShizukuUnavailable as error:
+        if args.command == "cdn-audit":
+            print("CRADLE_AUDIT_SHIZUKU_UNAVAILABLE", flush=True)
         print(json.dumps({"ok": False, "unavailable": True, "error": str(error)}))
         return 1
     except (OSError, RuntimeError, ValueError) as error:

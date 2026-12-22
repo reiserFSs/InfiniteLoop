@@ -6,6 +6,9 @@ import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -14,6 +17,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
 /**
  * The accounts in the game server's database, read and written directly: which one the game signs in as, adding one,
@@ -72,11 +77,24 @@ final class PlayerAccounts {
         static final int CURRENT = 3;
         static final int PENDING = 4;
         static final int SERVER_RUNNING = 5;
+        static final int NAME_IN_USE = 6;
         final int reason;
 
         Refused(int reason) {
             super("Refused " + reason);
             this.reason = reason;
+            LogDetail.event("accounts", "operation refused: " + reasonName(reason));
+        }
+
+        static String reasonName(int reason) {
+            switch (reason) {
+                case MISSING: return "MISSING (account not found or changed meanwhile)";
+                case CURRENT: return "CURRENT (account is the one in use)";
+                case PENDING: return "PENDING (a guild operation or deletion is pending)";
+                case SERVER_RUNNING: return "SERVER_RUNNING (the game server is running)";
+                case NAME_IN_USE: return "NAME_IN_USE (another account has that login id)";
+                default: return "reason " + reason;
+            }
         }
     }
 
@@ -96,41 +114,138 @@ final class PlayerAccounts {
     }
 
     static Listing list(String password, boolean maintenance) throws IOException {
+        long started = LogDetail.now();
+        LogDetail.event("accounts", "listing accounts" + (maintenance ? " (maintenance: finishing pending deletions first)" : ""));
         try (MongoClient client = open(password, maintenance ? DELETE_TIMEOUT_MS : TIMEOUT_MS)) {
             if (maintenance) recover(client);
-            return list(client);
+            Listing listing = list(client);
+            LogDetail.event("accounts", "listed " + listing.users.size() + " account(s) in " + (LogDetail.now() - started) + " ms");
+            return listing;
+        } catch (IOException | RuntimeException failure) {
+            LogDetail.event("accounts", "listing accounts failed after " + (LogDetail.now() - started) + " ms: " + failure.getClass().getName());
+            throw failure;
         }
     }
 
     static void select(String username, String password) throws IOException {
+        long started = LogDetail.now();
         try (MongoClient client = open(password, TIMEOUT_MS)) {
             select(client, username);
+            LogDetail.event("accounts", "account selected in " + (LogDetail.now() - started) + " ms");
+        } catch (IOException | RuntimeException failure) {
+            LogDetail.event("accounts", "selecting an account failed after " + (LogDetail.now() - started) + " ms: " + failure.getClass().getName());
+            throw failure;
+        }
+    }
+
+    static boolean validLoginId(String username) {
+        return username.length() <= 128 && validName(username);
+    }
+
+    static boolean validLoginPassword(char[] password) {
+        if (password.length == 0) return true;
+        if (password.length > 30) return false;
+        for (char c : password) {
+            if (Character.isISOControl(c)) return false;
+        }
+        return true;
+    }
+
+    static void editCredentials(String databasePassword, long uid, String oldLoginId,
+                                String loginId, char[] password) throws IOException {
+        long started = LogDetail.now();
+        try (MongoClient client = open(databasePassword, TIMEOUT_MS)) {
+            editCredentials(client, uid, oldLoginId, loginId, password);
+            LogDetail.event("accounts", "login details saved in " + (LogDetail.now() - started) + " ms");
+        } catch (IOException | RuntimeException failure) {
+            LogDetail.event("accounts", "saving login details failed after " + (LogDetail.now() - started) + " ms: " + failure.getClass().getName());
+            throw failure;
+        }
+    }
+
+    static void editCredentials(Db db, long uid, String oldLoginId, String loginId, char[] password) throws IOException {
+        String name = loginId.trim();
+        if (!validLoginId(name) || !validLoginPassword(password)) {
+            LogDetail.event("accounts", "login details rejected before any change: login id " + (validLoginId(name) ? "valid" : "invalid")
+                + ", new secret " + (validLoginPassword(password) ? "valid" : "invalid"));
+            throw new IllegalArgumentException("Invalid credentials");
+        }
+        Map<String, Object> identity = Bson.doc("uid", uid, "username", oldLoginId);
+        var accounts = db.find("accounts", identity, null, Bson.doc("deletion_pending", 1, "password", 1));
+        if (accounts.size() != 1) throw new Refused(Refused.MISSING);
+        var account = accounts.get(0);
+        if (Boolean.TRUE.equals(account.get("deletion_pending"))) throw new Refused(Refused.PENDING);
+        var changes = Bson.doc();
+        if (!oldLoginId.equals(name)) {
+            if (!db.find("accounts", Bson.doc("username", name), null, Bson.doc("_id", 1)).isEmpty()) {
+                throw new Refused(Refused.NAME_IN_USE);
+            }
+            changes.put("username", name);
+        }
+        if (password.length != 0) {
+            changes.put("password", passwordHash(password));
+            identity.put("password", account.containsKey("password") ? account.get("password") : Bson.doc("$exists", false));
+        }
+        LogDetail.event("accounts", "login details: changing " + (changes.isEmpty() ? "nothing" : String.join(" and ", changes.keySet())));
+        if (changes.isEmpty()) return;
+        identity.put("deletion_pending", account.containsKey("deletion_pending") ? account.get("deletion_pending") : Bson.doc("$exists", false));
+        if (db.update("accounts", identity, Bson.doc("$set", changes), false) != 1) {
+            throw new Refused(Refused.MISSING);
+        }
+    }
+
+    private static String passwordHash(char[] password) throws IOException {
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
+        int iterations = 100_000;
+        PBEKeySpec key = new PBEKeySpec(password, salt, iterations, 256);
+        try {
+            byte[] hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(key).getEncoded();
+            var encoder = Base64.getEncoder();
+            return "pbkdf2-sha256$" + iterations + "$" + encoder.encodeToString(salt) + "$" + encoder.encodeToString(hash);
+        } catch (GeneralSecurityException error) {
+            throw new IOException("Password hash unavailable", error);
+        } finally {
+            key.clearPassword();
         }
     }
 
     static void delete(String username, String password) throws IOException {
         // Deleting touches every player document, which takes a while on a phone.
+        long started = LogDetail.now();
+        LogDetail.event("accounts", "deleting an account: checking that the game server is stopped");
         try (ServerSocket guard = new ServerSocket()) {
             try {
                 guard.bind(new InetSocketAddress(HOST, ACCOUNT_MAINTENANCE_PORT));
             } catch (BindException error) {
+                LogDetail.event("accounts", "maintenance port " + ACCOUNT_MAINTENANCE_PORT + " is taken (" + error.getMessage() + ")");
                 throw new Refused(Refused.SERVER_RUNNING);
             }
             for (int port : new int[] {8080, 2335}) {
                 try (Socket probe = new Socket()) {
                     probe.connect(new InetSocketAddress(HOST, port), TIMEOUT_MS);
+                    LogDetail.event("accounts", "port " + port + " answers: the game server is running");
                     throw new Refused(Refused.SERVER_RUNNING);
                 } catch (ConnectException stopped) {
+                    LogDetail.event("accounts", "port " + port + " is closed (" + stopped.getMessage() + ")");
                 }
             }
             try (MongoClient client = open(password, DELETE_TIMEOUT_MS)) {
                 delete(client, username);
             }
+            LogDetail.event("accounts", "account deleted in " + (LogDetail.now() - started) + " ms");
+        } catch (IOException | RuntimeException failure) {
+            LogDetail.event("accounts", "deleting an account failed after " + (LogDetail.now() - started) + " ms: " + failure.getClass().getName()
+                + (failure instanceof Refused ? " " + Refused.reasonName(((Refused) failure).reason) : ""));
+            throw failure;
         }
     }
 
     private static MongoClient open(String password, int timeout) throws IOException {
-        if (password == null || !password.matches("[0-9a-f]{64}")) throw new IOException("Android database credential is unavailable");
+        if (password == null || !password.matches("[0-9a-f]{64}")) {
+            LogDetail.event("accounts", "database credential is " + (password == null ? "missing" : "malformed (" + password.length() + " chars)"));
+            throw new IOException("Android database credential is unavailable");
+        }
         MongoClient client = new MongoClient(HOST, PORT, DATABASE, timeout);
         try {
             client.authenticateLocal(password);
@@ -173,6 +288,7 @@ final class PlayerAccounts {
             uids.add(uid);
             ids.add(uid);
         }
+        int skipped = rows.size() - users.size();
         List<String> names = new ArrayList<>();
         Map<Long, Integer> positions = new HashMap<>();
         for (int index = 0; index < uids.size(); index++) {
@@ -190,6 +306,11 @@ final class PlayerAccounts {
                 if (at != null && name instanceof String) names.set(at, ((String) name).trim());
             }
         }
+        int named = 0;
+        for (String name : names) if (!name.isEmpty()) named++;
+        LogDetail.event("accounts", "account list: " + rows.size() + " row(s), " + users.size() + " usable, " + skipped
+            + " skipped (pending deletion or malformed), " + named + " with a player name, selected account "
+            + (selected == null ? "not set" : current.isEmpty() ? "set but not among them" : "found"));
         return new Listing(current, users, uids, names);
     }
 
@@ -214,6 +335,7 @@ final class PlayerAccounts {
         if (uid.equals(selectedUid(db))) throw new Refused(Refused.CURRENT);
         if (!db.find("guilds", Bson.doc("pending_operation.ActorId", uid), null, Bson.doc("_id", 1)).isEmpty())
             throw new Refused(Refused.PENDING);
+        LogDetail.event("accounts", "deletion: account found among " + rows.size() + ", marking it pending");
 
         Map<String, Object> identity = Bson.doc("username", username, "uid", uid);
         if (db.update("accounts", identity, Bson.doc("$set", Bson.doc("deletion_pending", true)), false) != 1)
@@ -222,16 +344,22 @@ final class PlayerAccounts {
     }
 
     static void recover(Db db) throws IOException {
-        for (Map<String, Object> pending : db.find("accounts", Bson.doc("deletion_pending", true), null,
-            Bson.doc("uid", 1, "username", 1))) {
+        List<Map<String, Object>> pendingAccounts = db.find("accounts", Bson.doc("deletion_pending", true), null,
+            Bson.doc("uid", 1, "username", 1));
+        LogDetail.event("accounts", "recovery: " + pendingAccounts.size() + " interrupted deletion(s) to finish");
+        for (Map<String, Object> pending : pendingAccounts) {
             Long uid = Bson.asLong(pending.get("uid"));
             Object username = pending.get("username");
-            if (uid == null || !(username instanceof String)) throw new IOException("Invalid pending account");
+            if (uid == null || !(username instanceof String)) {
+                LogDetail.event("accounts", "recovery: a pending account has a malformed " + (uid == null ? "uid field" : "username field"));
+                throw new IOException("Invalid pending account");
+            }
             deletePending(db, (String) username, uid);
         }
     }
 
     private static void deletePending(Db db, String username, long uid) throws IOException {
+        long started = LogDetail.now();
         removeFromGuilds(db, uid);
         // Other players keep friend lists, gift records and dorm visits that name this player.
         Map<String, Object> pull = Bson.doc();
@@ -240,13 +368,15 @@ final class PlayerAccounts {
         pull.put("chat_social.GiftSentDays", Bson.doc("k", uid));
         pull.put("chat_social.Gifts", Bson.doc("SenderId", uid));
         pull.put("dorm.visits", Bson.doc("player_id", uid));
-        db.update("players", Bson.doc(), Bson.doc("$pull", pull), true);
+        StringBuilder counts = new StringBuilder();
+        counts.append("players scrubbed ").append(db.update("players", Bson.doc(), Bson.doc("$pull", pull), true));
         for (String ranking : new String[] {"boss_inshot_rank_entries", "transfinite_tower_rank_entries", "same_color_game_rank_entries"})
-            db.delete(ranking, Bson.doc("player_id", uid), true);
+            counts.append(", ").append(ranking).append(' ').append(db.delete(ranking, Bson.doc("player_id", uid), true));
         for (String owned : new String[] {"characters", "inventory", "stages"})
-            db.delete(owned, Bson.doc("uid", uid), true);
-        db.delete("players", Bson.doc("player_data.id", uid), true);
-        db.delete("accounts", Bson.doc("username", username, "uid", uid, "deletion_pending", true), false);
+            counts.append(", ").append(owned).append(' ').append(db.delete(owned, Bson.doc("uid", uid), true));
+        counts.append(", players ").append(db.delete("players", Bson.doc("player_data.id", uid), true));
+        counts.append(", accounts ").append(db.delete("accounts", Bson.doc("username", username, "uid", uid, "deletion_pending", true), false));
+        LogDetail.event("accounts", "deletion finished in " + (LogDetail.now() - started) + " ms: " + counts);
     }
 
     // ---- guilds -------------------------------------------------------------------------------------------------
@@ -258,7 +388,9 @@ final class PlayerAccounts {
      * that changed since it was read is read again, and the deletion stops if it keeps changing.
      */
     private static void removeFromGuilds(Db db, long uid) throws IOException {
-        for (Map<String, Object> listed : db.find("guilds", Bson.doc(), null, null)) {
+        List<Map<String, Object>> guilds = db.find("guilds", Bson.doc(), null, null);
+        int changed = 0, removed = 0, retries = 0;
+        for (Map<String, Object> listed : guilds) {
             Object id = listed.get("_id");
             Map<String, Object> guild = listed;
             for (int attempt = 1; ; attempt++) {
@@ -274,13 +406,21 @@ final class PlayerAccounts {
                     scrubbed.put("version", (previous == null ? 0L : previous) + 1);
                     done = db.replace("guilds", filter, scrubbed);
                 }
-                if (done) break;
+                if (done) {
+                    if (scrubbed == null) removed++;
+                    else changed++;
+                    break;
+                }
+                retries++;
+                LogDetail.event("accounts", "deletion: a guild changed while it was being updated (attempt " + attempt + "/" + GUILD_ATTEMPTS + ")");
                 if (attempt >= GUILD_ATTEMPTS) throw new IOException("A guild kept changing while it was being updated");
                 List<Map<String, Object>> again = db.find("guilds", Bson.doc("_id", id), null, null);
                 if (again.isEmpty()) break;
                 guild = again.get(0);
             }
         }
+        LogDetail.event("accounts", "deletion: " + guilds.size() + " guild(s) checked, " + changed + " updated, " + removed
+            + " removed (no member left), " + retries + " version conflict(s)");
     }
 
     static boolean mentions(Map<String, Object> guild, long uid) {

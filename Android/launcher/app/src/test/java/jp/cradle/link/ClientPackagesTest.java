@@ -1,7 +1,9 @@
 package jp.cradle.link;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -51,5 +53,53 @@ public final class ClientPackagesTest {
         assertEquals(2, ClientPackages.detect(REGIONS, Arrays.asList("com.termux", "com.kurogame.punishing.grayraven.tw")));
         assertEquals(-1, ClientPackages.detect(REGIONS, Collections.singletonList("com.termux")));
         assertEquals(-1, ClientPackages.detect(REGIONS, Collections.emptyList()));
+    }
+    @Test
+    public void savedRegionIsKeptEvenWhenOnlyAnotherClientIsInstalled() {
+        String en = "com.kurogame.gplay.punishing.grayraven.en";
+        String jp = "com.herogame.gplay.punishing.grayraven.jp";
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Arrays.asList(en, jp), 1));
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.singletonList(en), 1));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.singletonList(en), -1));
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), 1));
+    }
+
+    @Test
+    public void reconcileKeepsTheSelectedRegionWhileAnyOfItsBuildsIsInstalled() {
+        String en = "com.kurogame.gplay.punishing.grayraven.en";
+        String jp = "com.kurogame.punishing.grayraven.jp";
+        assertEquals(1, ClientPackages.reconcileRegion(REGIONS, Arrays.asList(en, jp), 1));
+        assertEquals(0, ClientPackages.reconcileRegion(REGIONS, Arrays.asList(en, jp), 0));
+    }
+
+    @Test
+    public void reconcileSwitchesToTheRegionWhoseGameIsInstalled() {
+        String tw = "com.herogame.gplay.punishing.grayraven.tw";
+        assertEquals(2, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList(tw), 1));
+        assertEquals(2, ClientPackages.reconcileRegion(REGIONS, Arrays.asList("com.termux", tw), 0));
+        // Several other regions installed: the first in the list wins, as on a fresh start.
+        assertEquals(0, ClientPackages.reconcileRegion(REGIONS,
+            Arrays.asList("com.kurogame.haru.kuro", "com.kurogame.punishing.grayraven.en"), 3));
+    }
+
+    @Test
+    public void reconcileWithNoGameOrABadIndexChangesNothingItCannotJustify() {
+        assertEquals(1, ClientPackages.reconcileRegion(REGIONS, Collections.emptyList(), 1));
+        assertEquals(1, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.termux"), 1));
+        assertEquals(-1, ClientPackages.reconcileRegion(REGIONS, Collections.emptyList(), -1));
+        assertEquals(4, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.kurogame.haru.hero"), -1));
+        assertEquals(0, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.kurogame.punishing.grayraven.en"), 9));
+    }
+
+    @Test
+    public void aRegionCountsAsInstalledWithAnyOfItsBuilds() {
+        java.util.List<String> installed = Arrays.asList("com.herogame.gplay.punishing.grayraven.jp", "com.kurogame.haru.hero",
+            "com.example.other");
+        assertTrue(ClientPackages.installedFor("JP", installed));
+        assertTrue(ClientPackages.installedFor("CN", installed));
+        assertFalse(ClientPackages.installedFor("EN", installed));
+        assertFalse(ClientPackages.installedFor("KR", installed));
+        assertFalse(ClientPackages.installedFor("JP", Collections.emptyList()));
+        assertFalse(ClientPackages.installedFor(null, installed));
     }
 }

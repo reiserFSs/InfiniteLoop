@@ -694,6 +694,9 @@ pub enum BridgeEvent {
     Status {
         node_id: String,
         synthetic_uid: u32,
+        /// Whether this node has reached the network (a home relay); the Android launcher shows it.
+        #[serde(default)]
+        network: bool,
         channels: Vec<i32>,
         peers: Vec<PeerSummary>,
     },

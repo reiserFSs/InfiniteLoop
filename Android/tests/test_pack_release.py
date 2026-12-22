@@ -99,11 +99,11 @@ class ReleasePackagingTest(unittest.TestCase):
         self.assertIn('6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f', pack)
         self.assertIn('1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28', pack)
         for text in ('runs-on: ubuntu-24.04-arm', 'aarch64-unknown-linux-musl', 'wheelhouse.py native', 'debbundle.py build', 'docker run --rm --network none',
-                     'needs: [check, arm-runtime, python-tests]', 'name: android-runtime'):
+                     'name: android-runtime'):
             self.assertIn(text, workflow)
         tracked = subprocess.run(['git', 'ls-files', 'Android/runtime'], cwd=android.parent,
                                  capture_output=True, text=True, encoding='utf-8').stdout
-        for name in ('moddetect-aarch64', 'rish_shizuku.dex', '.whl', 'runtime/debs', 'requirements.lock'):
+        for name in ('moddetect-aarch64', 'ascnet-p2p-aarch64', 'rish_shizuku.dex', '.whl', 'runtime/debs', 'requirements.lock'):
             self.assertNotIn(name, tracked)
 
     def test_missing_signing_configuration_fails_before_build(self):
@@ -140,7 +140,7 @@ class ReleasePackagingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(os.path.realpath(temporary))
             package = root / 'package'
-            files = {'setup.sh': b'setup', 'server-arm64.tar.gz': b'server', 'runtime/modctl.py': b'modctl',
+            files = {'setup.sh': b'setup', 'server-arm64.tar.gz': b'server', 'runtime/modctl.py': b'modctl', 'runtime/outbound_proxy.py': b'proxy',
                      'runtime/debs/Packages': b'packages', 'runtime/debs/a.deb': b'deb',
                      'runtime/wheels/one.whl': b'wheel', 'runtime/requirements.lock': b'lock', 'SHA256SUMS': b'sums'}
             for name, body in files.items():
@@ -175,9 +175,12 @@ class ReleasePackagingTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with zipfile.ZipFile(root / 'first' / 'Infinite-Loop-Server.zip') as archive:
                 server = set(archive.namelist())
+            with zipfile.ZipFile(root / 'first' / 'Infinite-Loop-Setup.zip') as archive:
+                setup = set(archive.namelist())
             with zipfile.ZipFile(root / 'first' / 'Infinite-Loop-Runtime.zip') as archive:
                 runtime = set(archive.namelist())
-            self.assertEqual({'setup.sh', 'server-arm64.tar.gz', 'runtime/modctl.py'}, server)
+            self.assertEqual({'setup.sh', 'server-arm64.tar.gz', 'runtime/modctl.py', 'runtime/outbound_proxy.py'}, server)
+            self.assertEqual({'setup.sh', 'runtime/modctl.py', 'runtime/outbound_proxy.py'}, setup)
             self.assertEqual({'runtime/debs/Packages', 'runtime/debs/a.deb', 'runtime/wheels/one.whl', 'runtime/requirements.lock'}, runtime)
             identifier = (root / 'first' / 'Infinite-Loop-Runtime.id').read_text(encoding='utf-8')
             self.assertRegex(identifier, r'^[0-9a-f]{64}\n$')

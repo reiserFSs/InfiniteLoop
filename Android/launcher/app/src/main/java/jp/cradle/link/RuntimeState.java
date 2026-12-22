@@ -18,13 +18,23 @@ final class RuntimeState {
 
     static RuntimeState read(String output) {
         String[] lines = output.trim().split("\\R");
+        RuntimeState state;
         switch (lines[0]) {
-            case "local": return new RuntimeState(Mode.LOCAL, null, credential(lines, 1));
-            case "recovery": return new RuntimeState(Mode.RECOVERY, null, credential(lines, 1));
-            case "maintenance": return new RuntimeState(Mode.MAINTENANCE, null, credential(lines, 1));
-            case "remote": return new RuntimeState(Mode.REMOTE, lines.length >= 2 ? origin(lines[1]) : null, null);
-            default: return new RuntimeState(Mode.STOPPED, null, null);
+            case "local": state = new RuntimeState(Mode.LOCAL, null, credential(lines, 1)); break;
+            case "recovery": state = new RuntimeState(Mode.RECOVERY, null, credential(lines, 1)); break;
+            case "maintenance": state = new RuntimeState(Mode.MAINTENANCE, null, credential(lines, 1)); break;
+            case "remote": state = new RuntimeState(Mode.REMOTE, lines.length >= 2 ? origin(lines[1]) : null, null); break;
+            default: state = new RuntimeState(Mode.STOPPED, null, null); break;
         }
+        String first = lines[0].matches("[a-z-]{0,20}") ? lines[0] : "(" + lines[0].length() + " chars)";
+        String database = state.mode == Mode.LOCAL || state.mode == Mode.RECOVERY || state.mode == Mode.MAINTENANCE
+            ? ", database credential " + (state.databasePassword != null ? "present" : lines.length > 1 ? "malformed" : "missing") : "";
+        // The raw address only tells changes apart; the line names its kind.
+        String summary = state.mode + (state.address == null ? "" : " " + LogDetail.address(state.address)) + database;
+        LogDetail.changed("state", "runtime-state", state.mode + "|" + state.address + database, "runtime state: " + summary
+            + " (reported \"" + first + "\", " + lines.length + " line(s)"
+            + (state.mode == Mode.REMOTE && state.address == null && lines.length >= 2 ? ", remote origin rejected" : "") + ")");
+        return state;
     }
 
     private static String credential(String[] lines, int at) {
@@ -39,8 +49,20 @@ final class RuntimeState {
         return remote ? mode == Mode.STOPPED && !relayUp : online == 0;
     }
 
+    boolean canStop(boolean busy, boolean playActive, int online) {
+        return !busy && !playActive && (mode != Mode.STOPPED || online > 0);
+    }
+
     static boolean startEndedDuringStartup(boolean waiting, boolean stopping) {
         return waiting && !stopping;
+    }
+
+    /**
+     * A start that is still bringing services up is slow, not stuck: each service that comes online gives it the whole window
+     * again. A start that brings nothing new up for a window has stopped making progress.
+     */
+    static long startDeadline(long deadline, long now, int seenOnline, int online, long window) {
+        return deadline != 0 && online > seenOnline ? Math.max(deadline, now + window) : deadline;
     }
 
     static boolean probeDue(long now, long lastAttempt, boolean pending, long interval) {
@@ -49,6 +71,15 @@ final class RuntimeState {
 
     static int playStepAfterVpnFailure(int step) {
         return step == 2 ? 0 : step;
+    }
+
+    /**
+     * Play step 1 waits for the server start it asked for. When that request never reached Termux (Termux missing,
+     * disabled or refusing, or its permission denied) nothing will move it on, so it ends instead of showing "Cancel"
+     * for good. A permission dialog still open is not a failure: its answer decides.
+     */
+    static int playStepAfterStartRequest(int step, boolean sent, boolean awaitingPermission) {
+        return step == 1 && !sent && !awaitingPermission ? 0 : step;
     }
 
     static String origin(String text) {

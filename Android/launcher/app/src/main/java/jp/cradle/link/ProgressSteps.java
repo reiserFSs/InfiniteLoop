@@ -49,6 +49,24 @@ final class ProgressSteps {
         }
     }
 
+    /**
+     * The word that says how far a step is, for screen readers (colour alone says nothing to them). {@code state} is a
+     * UiKit STATE_* value: 1 done, 2 running, 3 failed, 4 the current step, anything else waiting.
+     */
+    static int stateWord(int state) {
+        switch (state) {
+            case 1: return R.string.progress_done;
+            case 2: case 4: return R.string.progress_active;
+            case 3: return R.string.progress_failed;
+            default: return R.string.progress_waiting;
+        }
+    }
+
+    /** "Installing Ubuntu: In progress": what TalkBack reads for one step. */
+    static String describe(String name, String word) {
+        return name + ": " + word;
+    }
+
     static String phaseName(String line) {
         return line.substring("phase=".length()).replaceAll(" status=.*$", "");
     }

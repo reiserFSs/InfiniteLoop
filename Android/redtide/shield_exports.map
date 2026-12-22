@@ -1,0 +1,11 @@
+{
+  global:
+    JNI_OnLoad;
+    AnoSDK*;
+    Tss*;
+    tss_*;
+    tp2_*;
+    GetTssExportFunc2;
+  local:
+    *;
+};

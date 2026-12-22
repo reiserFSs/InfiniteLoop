@@ -107,4 +107,25 @@ public final class DependenciesTest {
             asset(TERMUX_SUMS, TERMUX_BASE));
         assertNull(Dependencies.pick(Dependencies.Kind.TERMUX, Collections.singletonList(fake)));
     }
+
+    @Test
+    public void aRepeatedFailureOffersOnlyTheDirectArm64LinkNeverTheReleasePage() {
+        String direct = TERMUX_BASE + TERMUX_ARM64;
+        // The first failure only retries.
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.TERMUX, 1, false, direct));
+        assertEquals(direct, Dependencies.manualDownload(Dependencies.Kind.TERMUX, 2, false, direct));
+        assertEquals(direct, Dependencies.manualDownload(Dependencies.Kind.TERMUX, 5, false, direct));
+        // A full phone would fail in the browser too; no release list ever loaded means no link to give.
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.TERMUX, 2, true, direct));
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.TERMUX, 2, false, null));
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.TERMUX, 2, false,
+            "https://github.com/termux/termux-app/releases/latest"));
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.TERMUX, 2, false,
+            TERMUX_BASE + "termux-app_v0.118.3+github-debug_armeabi-v7a.apk"));
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.TERMUX, 2, false,
+            "https://example.com/termux/termux-app/releases/download/v0.118.3/" + TERMUX_ARM64));
+        assertNull(Dependencies.manualDownload(Dependencies.Kind.SHIZUKU, 2, false, direct));
+        String shizuku = "https://github.com/RikkaApps/Shizuku/releases/download/v13.6.0/shizuku-v13.6.0.r1086.2650830c-release.apk";
+        assertEquals(shizuku, Dependencies.manualDownload(Dependencies.Kind.SHIZUKU, 2, false, shizuku));
+    }
 }

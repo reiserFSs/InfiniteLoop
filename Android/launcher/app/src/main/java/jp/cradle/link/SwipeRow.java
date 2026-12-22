@@ -10,18 +10,17 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
-/**
- * A list row that slides left to show a delete action, like a mail app, and also deletes on a long press.
- * A tap on a slid-open row closes it again; the row's own click works as usual while it is closed.
- */
 final class SwipeRow extends FrameLayout {
     private static final int ACTION_DP = 88;
-    private static final int DELETE_ACTION = View.generateViewId();
+    // A resource id: TalkBack lists only custom actions with one, and a small generated id can collide with ACTION_FOCUS.
+    private static final int SWIPE_ACTION = R.id.swipe_action;
 
     private final FrameLayout front;
     private final int actionWidth;
     private final int slop;
-    private final Runnable onDelete;
+    private final Runnable onAction;
+    private final int direction;
+    private final boolean commitOnSwipe;
     private final Runnable longPress = this::fireLongPress;
     private float downX;
     private float downY;
@@ -46,24 +45,37 @@ final class SwipeRow extends FrameLayout {
         }
     }
 
-    SwipeRow(Context context, Palette palette, Widgets w, View content, CharSequence deleteLabel, Group group, Runnable onDelete) {
+    SwipeRow(Context context, Palette palette, Widgets w, View content, CharSequence label, Group group, Runnable onDelete) {
+        this(context, palette, w, content, label, group, onDelete, false);
+    }
+
+    SwipeRow(Context context, Palette palette, Widgets w, View content, CharSequence label, Group group,
+             Runnable onAction, boolean shortcut) {
         super(context);
         this.group = group;
-        this.onDelete = onDelete;
+        this.onAction = onAction;
+        this.direction = shortcut ? 1 : -1;
+        this.commitOnSwipe = shortcut;
         this.actionWidth = w.dp(ACTION_DP);
         this.slop = ViewConfiguration.get(context).getScaledTouchSlop();
         setClipChildren(true);
 
-        TextView action = w.text(deleteLabel, 15, palette.ground);
+        TextView action = w.text(label, 15, shortcut ? palette.onBrand : palette.ground);
         action.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         action.setGravity(Gravity.CENTER);
-        action.setBackgroundColor(palette.bad);
+        // The action is a fixed width: at a large font or with a long translation its label shrinks to fit (down to
+        // 10sp) instead of being cut off mid-word.
+        action.setMaxLines(2);
+        action.setPadding(w.dp(4), 0, w.dp(4), 0);
+        action.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        action.setBackgroundColor(shortcut ? palette.brand : palette.bad);
         action.setClickable(true);
         action.setOnClickListener(v -> {
+            if (!Widgets.TAPS.accept(android.os.SystemClock.uptimeMillis())) return;
             close();
-            onDelete.run();
+            onAction.run();
         });
-        addView(action, new LayoutParams(actionWidth, LayoutParams.MATCH_PARENT, Gravity.END));
+        addView(action, new LayoutParams(actionWidth, LayoutParams.MATCH_PARENT, shortcut ? Gravity.LEFT : Gravity.RIGHT));
 
         front = new FrameLayout(context);
         front.setBackgroundColor(palette.ground);
@@ -71,21 +83,32 @@ final class SwipeRow extends FrameLayout {
         addView(front, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         action.setVisibility(View.INVISIBLE);
 
-        // Screen readers cannot swipe or long-press, so offer the delete as an action on the row.
-        setAccessibilityDelegate(new AccessibilityDelegate() {
+        // TalkBack focuses the row inside, not this frame: the slide action goes on that row, added to what its own
+        // delegate already says (a radio row's checked state, for one).
+        content.setAccessibilityDelegate(withAction(content.getAccessibilityDelegate(), label, onAction));
+        if (!content.isFocusable()) content.setScreenReaderFocusable(true);
+    }
+
+    /** {@code inner} (may be null) with one more custom action, {@code label}, that runs {@code run}. */
+    static AccessibilityDelegate withAction(AccessibilityDelegate inner, CharSequence label, Runnable run) {
+        return new AccessibilityDelegate() {
             @Override
             public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(DELETE_ACTION, deleteLabel));
+                if (inner != null) inner.onInitializeAccessibilityNodeInfo(host, info);
+                else super.onInitializeAccessibilityNodeInfo(host, info);
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(SWIPE_ACTION, label));
             }
 
             @Override
             public boolean performAccessibilityAction(View host, int actionId, android.os.Bundle arguments) {
-                if (actionId != DELETE_ACTION) return super.performAccessibilityAction(host, actionId, arguments);
-                onDelete.run();
-                return true;
+                if (actionId == SWIPE_ACTION) {
+                    run.run();
+                    return true;
+                }
+                return inner != null ? inner.performAccessibilityAction(host, actionId, arguments)
+                    : super.performAccessibilityAction(host, actionId, arguments);
             }
-        });
+        };
     }
 
     private View action() {
@@ -111,7 +134,7 @@ final class SwipeRow extends FrameLayout {
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         front.setPressed(false);
         close();
-        onDelete.run();
+        onAction.run();
     }
 
     @Override
@@ -130,7 +153,8 @@ final class SwipeRow extends FrameLayout {
             case MotionEvent.ACTION_MOVE: {
                 float dx = event.getRawX() - downX;
                 float dy = event.getRawY() - downY;
-                if (!dragging && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
+                if (!dragging && (open || direction * dx > 0)
+                        && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
                     dragging = true;
                     removeCallbacks(longPress);
                     action().setVisibility(View.VISIBLE);
@@ -160,8 +184,8 @@ final class SwipeRow extends FrameLayout {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_MOVE:
                 if (dragging) {
-                    float translation = Math.max(-actionWidth, Math.min(0, startTranslation + event.getRawX() - downX));
-                    front.setTranslationX(translation);
+                    float distance = direction * (startTranslation + event.getRawX() - downX);
+                    front.setTranslationX(direction * Math.max(0, Math.min(actionWidth, distance)));
                 }
                 return true;
             case MotionEvent.ACTION_UP:
@@ -170,10 +194,17 @@ final class SwipeRow extends FrameLayout {
                 removeCallbacks(longPress);
                 if (dragging) {
                     dragging = false;
-                    if (front.getTranslationX() < -actionWidth / 2f) {
-                        open = true;
-                        slideTo(-actionWidth);
-                        if (group != null) group.opened(this);
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP
+                            && front.getTranslationX() * direction > actionWidth / 2f) {
+                        if (commitOnSwipe) {
+                            close();
+                            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                            onAction.run();
+                        } else {
+                            open = true;
+                            slideTo(direction * actionWidth);
+                            if (group != null) group.opened(this);
+                        }
                     } else {
                         close();
                     }
