@@ -74,6 +74,15 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            AscNet.P2P/target
+          key: ${{ runner.os }}-${{ runner.arch }}-p2p-cargo-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-p2p-cargo-
       - name: Build P2P
         env:
           CC_aarch64_unknown_linux_musl: musl-gcc

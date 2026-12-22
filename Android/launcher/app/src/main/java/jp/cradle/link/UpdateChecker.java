@@ -85,6 +85,13 @@ final class UpdateChecker {
         return VERSION.matcher(version).matches() ? version : null;
     }
 
+    /** True when the parsed version carries a prerelease label (prefix like dev1.0 or suffix like -beta.1). */
+    static boolean isPrereleaseVersion(String version) {
+        if (version == null) return false;
+        Matcher m = VERSION.matcher(version);
+        return m.matches() && (m.group(1) != null || m.group(4) != null);
+    }
+
     /** Numeric components followed by development status and sequence. */
     static int compare(String left, String right) {
         Matcher lm = VERSION.matcher(left), rm = VERSION.matcher(right);
@@ -133,6 +140,10 @@ final class UpdateChecker {
             String version = versionOfTag(release.tag);
             if (version == null) {
                 otherTags++;
+                continue;
+            }
+            if (isPrereleaseVersion(version) && !includePrereleases) {
+                unpublished++;
                 continue;
             }
             if (compare(version, bestVersion) <= 0) {

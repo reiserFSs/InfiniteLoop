@@ -98,14 +98,24 @@ public final class UpdateCheckerTest {
     public void prereleasesRequireOptInAndDraftsRemainExcluded() {
         List<UpdateChecker.ReleaseInfo> releases = Arrays.asList(
             good("android-v1.9.0"),
+            release("android-vdev2.0.0", false, false, UpdateChecker.APK, UpdateChecker.SUMS),
             release("android-v2.0.0-beta.2", false, true, UpdateChecker.APK, UpdateChecker.SUMS),
+            release("android-v2.0.0-rc1", false, false, UpdateChecker.APK, UpdateChecker.SUMS),
+            release("launcher-media-2", false, true, UpdateChecker.APK, UpdateChecker.SUMS),
+            release("android-server-latest", false, true, UpdateChecker.APK, UpdateChecker.SUMS),
             release("android-v3.0.0", true, false, UpdateChecker.APK, UpdateChecker.SUMS));
         assertEquals("android-v1.9.0", UpdateChecker.newest(REPO, "1.8.3", releases));
         assertEquals("android-v1.9.0", UpdateChecker.newest(REPO, "1.8.3", releases, false));
-        assertEquals("android-v2.0.0-beta.2", UpdateChecker.newest(REPO, "1.8.3", releases, true));
+        assertEquals("android-v2.0.0-rc1", UpdateChecker.newest(REPO, "1.8.3", releases, true));
         assertNull(UpdateChecker.newest(REPO, "2.0.0", releases, true));
         assertNull(UpdateChecker.newest(REPO, "1.8.3", Collections.singletonList(
             release("android-v2.0.0-beta.2", false, true, UpdateChecker.APK)), true));
+        assertFalse(UpdateChecker.isPrereleaseVersion(null));
+        assertFalse(UpdateChecker.isPrereleaseVersion("1.1.0.1"));
+        assertFalse(UpdateChecker.isPrereleaseVersion("1.1.0-1"));
+        assertTrue(UpdateChecker.isPrereleaseVersion("dev2.0.0"));
+        assertTrue(UpdateChecker.isPrereleaseVersion("2.0.0-beta.2"));
+        assertTrue(UpdateChecker.isPrereleaseVersion("2.0.0-rc1"));
     }
 
     @Test

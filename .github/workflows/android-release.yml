@@ -68,6 +68,7 @@ jobs:
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
 
@@ -108,7 +109,10 @@ jobs:
             [ -n "${!secret}" ] || missing="$missing ASCNET_$secret"
           done
           [ -z "$missing" ] || { echo "missing repository secrets:$missing (see the comment at the top of this workflow)"; exit 1; }
+          prerelease=false
+          if [[ "$version" =~ ^[A-Za-z]|-[A-Za-z] ]]; then prerelease=true; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
   # The two native pieces of the on-device runtime are built here, not committed: the detector as a static musl binary (it
@@ -449,25 +453,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ inputs.notes }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
           set -euo pipefail
           notes="${NOTES:-Infinite Loop for Android $VERSION}"
+          extra=()
+          if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); fi
           gh release create "android-v$VERSION" dist/Infinite-Loop.apk dist/SHA256SUMS dist/Infinite-Loop-Android.zip \
             dist/Infinite-Loop-Server.zip dist/Infinite-Loop-Setup.zip dist/Infinite-Loop-Runtime.zip dist/Infinite-Loop-Runtime.id \
             dist/Infinite-Loop-Server.parts dist/server-part-*.tar.gz \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Infinite Loop for Android $VERSION" \
-            --notes "$notes" --latest=false
+            --notes "$notes" --latest=false "${extra[@]}"
 
       - name: Verify the release is what the updater expects
         if: ${{ !inputs.prepare_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
           set -euo pipefail
           sleep 5
           gh release view "android-v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > release.json
-          jq -e --arg tag "android-v$VERSION" '.tagName == $tag and .isDraft == false and .isPrerelease == false' release.json
+          jq -e --arg tag "android-v$VERSION" --argjson pre "$PRERELEASE" '.tagName == $tag and .isDraft == false and .isPrerelease == $pre' release.json
           for f in Infinite-Loop.apk SHA256SUMS Infinite-Loop-Android.zip Infinite-Loop-Server.zip Infinite-Loop-Setup.zip Infinite-Loop-Runtime.zip Infinite-Loop-Runtime.id; do
             jq -e --arg f "$f" '[.assets[] | select(.name == $f)] | length == 1' release.json
           done

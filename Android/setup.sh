@@ -732,6 +732,7 @@ guest_install() (
             || die 'Server build is incomplete.'
         mv "$stage/mongo" "$stage/server/mongo"
     fi
+    [[ ! -f $stage/server/ascnet-p2p-aarch64 ]] || chmod 0700 "$stage/server/ascnet-p2p-aarch64"
     # The Python runtime depends only on the dependency lock (it holds the hash of every bundled wheel): an update that
     # did not change it keeps the existing runtime instead of reinstalling it.
     local lock_hash old_venv=
@@ -2183,6 +2184,7 @@ case ${1:-} in
             mkdir "$stage/server" "$stage/mongo" || return 1
             dpkg-deb -x "$deb" "$stage/mongo" || return 1
             tar -xzpf "$payload" --no-same-owner -C "$stage/server" || return 1
+            [[ ! -f $stage/server/ascnet-p2p-aarch64 ]] || chmod 0700 "$stage/server/ascnet-p2p-aarch64" || return 1
             [[ -s $stage/server/AscNet.dll && -f $stage/server/relay.py && -d $stage/server/Configs && -d $stage/server/table \
                 && -x $stage/mongo/usr/bin/mongod ]] || return 1
             mv "$stage/mongo" "$stage/server/mongo" || return 1
