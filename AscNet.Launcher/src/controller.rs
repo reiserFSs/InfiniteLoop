@@ -559,6 +559,7 @@ pub struct ActivityLine {
     pub text: Text,
 }
 pub struct ModRow {
+    pub id: String,
     pub name: String,
     pub description: String,
     pub on: bool,
@@ -1913,6 +1914,7 @@ impl Controller {
                     .mods
                     .iter()
                     .map(|m| ModRow {
+                        id: m.id.clone(),
                         name: m.name.clone(),
                         description: m.description.clone(),
                         on: self.settings.enabled_mods.get(&m.id).copied().unwrap_or(false),

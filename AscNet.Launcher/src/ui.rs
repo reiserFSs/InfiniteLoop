@@ -450,7 +450,12 @@ fn render(weak: &Weak<App>, controller: &Shared) {
             settings
                 .mods
                 .iter()
-                .map(|m| ModRow { name: m.name.as_str().into(), description: m.description.as_str().into(), on: m.on })
+                .map(|m| ModRow {
+                    id: m.id.as_str().into(),
+                    name: m.name.as_str().into(),
+                    description: m.description.as_str().into(),
+                    on: m.on,
+                })
                 .collect(),
         ));
         s.set_mods_status(msg(&settings.mods_status));
@@ -806,6 +811,221 @@ mod tests {
         }
     }
 
+    fn ttf_cmap_codepoints(bytes: &[u8]) -> std::collections::HashSet<u32> {
+        let u16_be = |off: usize| u16::from_be_bytes([bytes[off], bytes[off + 1]]);
+        let u32_be = |off: usize| u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        let num_tables = u16_be(4) as usize;
+        let mut cmap_off = None;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &bytes[rec..rec + 4] == b"cmap" {
+                cmap_off = Some(u32_be(rec + 8) as usize);
+                break;
+            }
+        }
+        let cmap = cmap_off.expect("TTF missing cmap table");
+        let num_sub = u16_be(cmap + 2) as usize;
+        let mut out = std::collections::HashSet::new();
+        for i in 0..num_sub {
+            let rec = cmap + 4 + i * 8;
+            let platform = u16_be(rec);
+            let encoding = u16_be(rec + 2);
+            if !(platform == 0 || (platform == 3 && matches!(encoding, 1 | 10))) {
+                continue;
+            }
+            let sub = cmap + u32_be(rec + 4) as usize;
+            match u16_be(sub) {
+                4 => {
+                    let seg_count = (u16_be(sub + 6) / 2) as usize;
+                    let end_off = sub + 14;
+                    let start_off = end_off + seg_count * 2 + 2;
+                    let delta_off = start_off + seg_count * 2;
+                    let range_off = delta_off + seg_count * 2;
+                    for s in 0..seg_count {
+                        let start = u16_be(start_off + s * 2);
+                        let end = u16_be(end_off + s * 2);
+                        if start == 0xFFFF && end == 0xFFFF {
+                            continue;
+                        }
+                        let id_delta = u16_be(delta_off + s * 2);
+                        let id_range_pos = range_off + s * 2;
+                        let id_range = u16_be(id_range_pos) as usize;
+                        for cp in start..=end {
+                            let gid = if id_range == 0 {
+                                cp.wrapping_add(id_delta)
+                            } else {
+                                let glyph_idx_pos = id_range_pos + id_range + ((cp - start) as usize) * 2;
+                                let raw = u16_be(glyph_idx_pos);
+                                if raw == 0 { 0 } else { raw.wrapping_add(id_delta) }
+                            };
+                            if gid != 0 {
+                                out.insert(cp as u32);
+                            }
+                        }
+                    }
+                }
+                12 => {
+                    let num_groups = u32_be(sub + 12) as usize;
+                    for g in 0..num_groups {
+                        let base = sub + 16 + g * 12;
+                        let start = u32_be(base);
+                        let end = u32_be(base + 4);
+                        let start_gid = u32_be(base + 8);
+                        for cp in start..=end {
+                            if start_gid.wrapping_add(cp - start) != 0 {
+                                out.insert(cp);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn unescape_po(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn parse_po(text: &str) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        let mut cur_id: Option<String> = None;
+        let mut cur_str: Option<String> = None;
+        let mut in_str = false;
+        let flush = |id: &mut Option<String>, val: &mut Option<String>, map: &mut std::collections::HashMap<String, String>| {
+            if let (Some(k), Some(v)) = (id.take(), val.take()) {
+                if !k.is_empty() {
+                    let prev = map.insert(k.clone(), v);
+                    assert!(prev.is_none(), "duplicate msgid in .po: {k}");
+                }
+            }
+        };
+        for raw in text.lines() {
+            let line = raw.trim();
+            if let Some(rest) = line.strip_prefix("msgid \"") {
+                flush(&mut cur_id, &mut cur_str, &mut map);
+                cur_id = rest.strip_suffix('"').map(unescape_po);
+                in_str = false;
+            } else if let Some(rest) = line.strip_prefix("msgstr \"") {
+                cur_str = rest.strip_suffix('"').map(unescape_po);
+                in_str = true;
+            } else if let Some(rest) = line.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                let part = unescape_po(rest);
+                if in_str {
+                    if let Some(v) = &mut cur_str {
+                        v.push_str(&part);
+                    }
+                } else if let Some(k) = &mut cur_id {
+                    k.push_str(&part);
+                }
+            } else if line.is_empty() {
+                flush(&mut cur_id, &mut cur_str, &mut map);
+                in_str = false;
+            }
+        }
+        flush(&mut cur_id, &mut cur_str, &mut map);
+        map
+    }
+
+    /// Guards against untranslated `@tr(...)` literals, unlocalized desktop mods, and subsetted fonts missing `.po` glyphs.
+    #[test]
+    fn translations_and_font_subsets_cover_all_ui_strings_and_mods() {
+        let ui_sources = [
+            include_str!("../ui/app.slint"),
+            include_str!("../ui/plates.slint"),
+            include_str!("../ui/state.slint"),
+            include_str!("../ui/widgets.slint"),
+        ];
+        let mut tr_strings = std::collections::BTreeSet::new();
+        for src in ui_sources {
+            let mut rest = src;
+            while let Some(idx) = rest.find("@tr(") {
+                rest = &rest[idx + 4..];
+                let trimmed = rest.trim_start();
+                if let Some(after_quote) = trimmed.strip_prefix('"') {
+                    let mut lit = String::new();
+                    let mut chars = after_quote.chars();
+                    while let Some(c) = chars.next() {
+                        if c == '\\' {
+                            if let Some(esc) = chars.next() {
+                                lit.push('\\');
+                                lit.push(esc);
+                            }
+                        } else if c == '"' {
+                            break;
+                        } else {
+                            lit.push(c);
+                        }
+                    }
+                    tr_strings.insert(unescape_po(&lit));
+                }
+            }
+        }
+        assert!(tr_strings.len() > 250);
+
+        let state_src = include_str!("../ui/state.slint");
+        let mod_name_fn = state_src.split("pure public function mod-name(").nth(1).unwrap().split("pure public function mod-desc(").next().unwrap();
+        let mod_desc_fn = state_src.split("pure public function mod-desc(").nth(1).unwrap();
+        let mods_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../Mods");
+        if mods_root.is_dir() {
+            for mod_info in ascnet_launcher::mods::discover(&mods_root).unwrap() {
+                let needle = format!("id == \"{}\"", mod_info.id);
+                assert!(mod_name_fn.contains(&needle), "Tx.mod-name missing branch for mod {}", mod_info.id);
+                assert!(mod_desc_fn.contains(&needle), "Tx.mod-desc missing branch for mod {}", mod_info.id);
+            }
+        }
+
+        let locales: [(&str, &str, &[u8], &[u8]); 4] = [
+            ("ja", include_str!("../lang/ja/LC_MESSAGES/ascnet-launcher.po"), include_bytes!("../fonts/NotoSansJP-Regular.ttf"), include_bytes!("../fonts/NotoSansJP-SemiBold.ttf")),
+            ("ko", include_str!("../lang/ko/LC_MESSAGES/ascnet-launcher.po"), include_bytes!("../fonts/NotoSansKR-Regular.ttf"), include_bytes!("../fonts/NotoSansKR-SemiBold.ttf")),
+            ("zh-CN", include_str!("../lang/zh-CN/LC_MESSAGES/ascnet-launcher.po"), include_bytes!("../fonts/NotoSansSC-Regular.ttf"), include_bytes!("../fonts/NotoSansSC-SemiBold.ttf")),
+            ("zh-TW", include_str!("../lang/zh-TW/LC_MESSAGES/ascnet-launcher.po"), include_bytes!("../fonts/NotoSansTC-Regular.ttf"), include_bytes!("../fonts/NotoSansTC-SemiBold.ttf")),
+        ];
+        for (code, po_text, regular_ttf, semibold_ttf) in locales {
+            let map = parse_po(po_text);
+            let missing_tr: Vec<&String> = tr_strings.iter().filter(|k| map.get(*k).is_none_or(|v| v.is_empty())).collect();
+            assert!(missing_tr.is_empty(), "locale {code} missing translations: {missing_tr:?}");
+
+            let reg_cmap = ttf_cmap_codepoints(regular_ttf);
+            let sb_cmap = ttf_cmap_codepoints(semibold_ttf);
+            let mut missing_reg = std::collections::BTreeSet::new();
+            let mut missing_sb = std::collections::BTreeSet::new();
+            for val in map.values() {
+                for ch in val.chars().filter(|c| *c as u32 > 0x7F) {
+                    let cp = ch as u32;
+                    if !reg_cmap.contains(&cp) {
+                        missing_reg.insert(ch);
+                    }
+                    if !sb_cmap.contains(&cp) {
+                        missing_sb.insert(ch);
+                    }
+                }
+            }
+            assert!(missing_reg.is_empty(), "locale {code} Regular font subset missing glyphs: {missing_reg:?}");
+            assert!(missing_sb.is_empty(), "locale {code} SemiBold font subset missing glyphs: {missing_sb:?}");
+        }
+    }
+
     /// Writes an RGBA buffer as a PNG using `flate2` (no extra image-encoding crate).
     fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
         use flate2::{write::ZlibEncoder, Compression};
@@ -898,7 +1118,7 @@ mod tests {
         thumb_pixels >= 20
     }
 
-    fn setup_settings(s: &S, mac: bool, mods: &[(&str, &str, bool)]) {
+    fn setup_settings(s: &S, mac: bool, mods: &[(&str, &str, &str, bool)]) {
         s.set_ui_font("Noto Sans".into());
         s.set_language(0);
         s.set_screen(Screen::Settings);
@@ -930,7 +1150,7 @@ mod tests {
         s.set_mods_editable(true);
         s.set_mods(ModelRc::new(VecModel::from(
             mods.iter()
-                .map(|(n, d, on)| ModRow { name: (*n).into(), description: (*d).into(), on: *on })
+                .map(|(id, n, d, on)| ModRow { id: (*id).into(), name: (*n).into(), description: (*d).into(), on: *on })
                 .collect::<Vec<_>>(),
         )));
         s.set_mods_status(msg(&c::Text::ModsHint));
@@ -953,14 +1173,15 @@ mod tests {
         }
 
         let two_mods = [
-            ("AscNet Menu", "AscNet chat commands as forms: Ctrl+Shift+M, or AscNet Menu in the second menu.", false),
-            ("GM Menu", "The game's own GM menu. Ctrl+Shift+D or the second menu.", false),
+            ("ascnet-menu", "AscNet Menu", "AscNet chat commands as forms: Ctrl+Shift+M, or AscNet Menu in the second menu.", false),
+            ("gm-menu", "GM Menu", "The game's own GM menu. Ctrl+Shift+D or the second menu.", false),
         ];
         let four_mods = [
-            ("Arena Forge", "Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu.", false),
-            ("AscNet Menu", "Server commands as forms. Ctrl+Shift+M or the second menu.", false),
-            ("GM Menu", "The game's own GM menu. Ctrl+Shift+D or the second menu.", false),
-            ("Hidden Coatings", "Unhides region-gated coatings, weapons, portraits, and chat board.", false),
+            ("arena-forge", "Arena Forge", "Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu.", false),
+            ("ascnet-menu", "AscNet Menu", "Server commands as forms. Ctrl+Shift+M or the second menu.", false),
+            ("babylonia-social", "Babylonia Social", "In-world chat (Enter/button) and player names in Babylonia hubs.", false),
+            ("gm-menu", "GM Menu", "The game's own GM menu. Ctrl+Shift+D or the second menu.", false),
+            ("hidden-coatings", "Hidden Coatings", "Unhides region-gated coatings, weapons, portraits, and chat board.", false),
         ];
 
         let cases = [
@@ -1001,6 +1222,22 @@ mod tests {
                 assert!(has_bar, "{name}: expected visible scrollbar when Settings overflows");
                 assert!(changed, "{name}: expected scrolling to reveal bottom content");
             }
+        }
+
+        if let Some(dir) = &out_dir {
+            for (tag, region) in [("ko", Region::Kr), ("ja", Region::Jp), ("zh-CN", Region::Cn), ("zh-TW", Region::Tw)] {
+                window.set_size(PhysicalSize::new(1280, 720));
+                setup_settings(&s, false, &four_mods);
+                apply_language(&s, region);
+                let center = LogicalPosition::new(640.0, 360.0);
+                window.dispatch_event(WindowEvent::PointerMoved { position: center });
+                window.dispatch_event(WindowEvent::PointerScrolled { position: center, delta_x: 0.0, delta_y: -4000.0 });
+                let bottom = render_rgba(&window, 1280, 720);
+                write_png(&dir.join(format!("settings_{tag}_bottom.png")), 1280, 720, &bottom);
+                window.dispatch_event(WindowEvent::PointerScrolled { position: center, delta_x: 0.0, delta_y: 4000.0 });
+                let _ = render_rgba(&window, 1280, 720);
+            }
+            apply_language(&s, Region::En);
         }
     }
 }

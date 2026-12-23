@@ -924,3 +924,54 @@ msgstr "正在使用 {} 上已在執行的 AscNet 伺服器"
 
 msgid "Started the AscNet server"
 msgstr "已啟動 AscNet 伺服器"
+
+msgid "Online (P2P)"
+msgstr "連線 (P2P)"
+
+msgid "Default folder"
+msgstr "預設資料夾"
+
+msgid "Reset"
+msgstr "重設"
+
+msgid "Can't use that server folder"
+msgstr "無法使用該伺服器資料夾"
+
+msgid "The local server and database can't be placed in that folder."
+msgstr "無法將本機伺服器與資料庫放入該資料夾。"
+
+msgid "Choose a writable subfolder outside the game folder, not a drive root."
+msgstr "請選擇遊戲資料夾之外、非磁碟根目錄的可寫入子資料夾。"
+
+msgid "Select a folder for the local server and database"
+msgstr "請選擇本機伺服器與資料庫資料夾"
+
+msgid "Arena Forge"
+msgstr "戰區工坊"
+
+msgid "Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu."
+msgstr "支援分享碼的自訂多波次與雙首領編排工具。按 Ctrl+Shift+F 或在次級選單開啟。"
+
+msgid "AscNet Menu"
+msgstr "AscNet 選單"
+
+msgid "Server commands as forms. Ctrl+Shift+M or the second menu."
+msgstr "以表單形式執行伺服器指令。按 Ctrl+Shift+M 或在次級選單開啟。"
+
+msgid "Babylonia Social"
+msgstr "空中花園社交"
+
+msgid "In-world chat (Enter/button) and player names in Babylonia hubs."
+msgstr "在空中花園大廳啟用世界聊天（Enter／按鈕）並顯示玩家名稱。"
+
+msgid "GM Menu"
+msgstr "GM 選單"
+
+msgid "The game's own GM menu. Ctrl+Shift+D or the second menu."
+msgstr "遊戲內建的 GM 選單。按 Ctrl+Shift+D 或在次級選單開啟。"
+
+msgid "Hidden Coatings"
+msgstr "隱藏塗裝"
+
+msgid "Unhides region-gated coatings, weapons, portraits, and chat board."
+msgstr "顯示地區限定的塗裝、武器、頭像與聊天背景。"

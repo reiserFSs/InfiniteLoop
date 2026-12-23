@@ -924,3 +924,54 @@ msgstr "{}에서 이미 실행 중인 AscNet 서버를 사용합니다"
 
 msgid "Started the AscNet server"
 msgstr "AscNet 서버를 시작했습니다"
+
+msgid "Online (P2P)"
+msgstr "온라인 (P2P)"
+
+msgid "Default folder"
+msgstr "기본 폴더"
+
+msgid "Reset"
+msgstr "초기화"
+
+msgid "Can't use that server folder"
+msgstr "해당 서버 폴더를 사용할 수 없습니다"
+
+msgid "The local server and database can't be placed in that folder."
+msgstr "로컬 서버와 데이터베이스를 이 폴더에 둘 수 없습니다."
+
+msgid "Choose a writable subfolder outside the game folder, not a drive root."
+msgstr "드라이브 루트가 아닌, 게임 폴더 바깥의 쓰기 가능한 하위 폴더를 선택하세요."
+
+msgid "Select a folder for the local server and database"
+msgstr "로컬 서버와 데이터베이스용 폴더를 선택하세요"
+
+msgid "Arena Forge"
+msgstr "아레나 포지"
+
+msgid "Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu."
+msgstr "공유 코드를 지원하는 다중 웨이브·듀얼 보스 커스텀 생성기. Ctrl+Shift+F 또는 보조 메뉴."
+
+msgid "AscNet Menu"
+msgstr "AscNet 메뉴"
+
+msgid "Server commands as forms. Ctrl+Shift+M or the second menu."
+msgstr "서버 명령어를 입력 폼으로 실행합니다. Ctrl+Shift+M 또는 보조 메뉴."
+
+msgid "Babylonia Social"
+msgstr "바빌로니아 소셜"
+
+msgid "In-world chat (Enter/button) and player names in Babylonia hubs."
+msgstr "바빌로니아 허브의 월드 채팅(Enter/버튼)과 플레이어 이름 표시."
+
+msgid "GM Menu"
+msgstr "GM 메뉴"
+
+msgid "The game's own GM menu. Ctrl+Shift+D or the second menu."
+msgstr "게임 내장 GM 메뉴입니다. Ctrl+Shift+D 또는 보조 메뉴."
+
+msgid "Hidden Coatings"
+msgstr "숨겨진 코팅"
+
+msgid "Unhides region-gated coatings, weapons, portraits, and chat board."
+msgstr "지역 제한 코팅, 무기, 프로필 사진, 채팅 배경을 표시합니다."

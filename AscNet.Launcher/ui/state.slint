@@ -47,7 +47,7 @@ export struct Activity { time: string, msg: Msg }
 // An install found in an existing CrossOver bottle or Wine prefix; info is a files-game message.
 export struct Found { name: string, info: Msg }
 export struct SlotView { label: SlotLabel, enabled: bool, primary: bool }
-export struct ModRow { name: string, description: string, on: bool }
+export struct ModRow { id: string, name: string, description: string, on: bool }
 // phase: 0 fetching index, 1 verifying, 2 downloading, 3 extracting, 4 deleting, 5 finalizing
 export struct Transfer {
     phase: int, percent: int, has-bytes: bool, done: string, total: string, eta: int,
@@ -452,5 +452,21 @@ export global Tx {
     }
     pure public function dialog-asks(d: DialogId) -> bool {
         return d == DialogId.confirm-setup || d == DialogId.confirm-verify || d == DialogId.confirm-close || d == DialogId.confirm-cancel || d == DialogId.confirm-crossover || d == DialogId.confirm-adopt || d == DialogId.confirm-adopt-steam;
+    }
+    pure public function mod-name(id: string, fallback: string) -> string {
+        if (id == "arena-forge") { return @tr("Arena Forge"); }
+        if (id == "ascnet-menu") { return @tr("AscNet Menu"); }
+        if (id == "babylonia-social") { return @tr("Babylonia Social"); }
+        if (id == "gm-menu") { return @tr("GM Menu"); }
+        if (id == "hidden-coatings") { return @tr("Hidden Coatings"); }
+        return fallback;
+    }
+    pure public function mod-desc(id: string, fallback: string) -> string {
+        if (id == "arena-forge") { return @tr("Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu."); }
+        if (id == "ascnet-menu") { return @tr("Server commands as forms. Ctrl+Shift+M or the second menu."); }
+        if (id == "babylonia-social") { return @tr("In-world chat (Enter/button) and player names in Babylonia hubs."); }
+        if (id == "gm-menu") { return @tr("The game's own GM menu. Ctrl+Shift+D or the second menu."); }
+        if (id == "hidden-coatings") { return @tr("Unhides region-gated coatings, weapons, portraits, and chat board."); }
+        return fallback;
     }
 }

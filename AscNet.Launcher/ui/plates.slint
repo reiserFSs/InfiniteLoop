@@ -110,12 +110,12 @@ export component SettingsPlate inherits PlateFrame {
                         Toggle { on: S.mods-on; enabled: S.mods-editable; label: @tr("Client mods"); toggled(on) => { S.mods-toggled(on); } }
                     }
                     for mod[i] in S.mods : SettingRow {
-                        title: mod.name;
-                        detail: mod.description;
+                        title: Tx.mod-name(mod.id, mod.name);
+                        detail: Tx.mod-desc(mod.id, mod.description);
                         Toggle {
                             on: mod.on;
                             enabled: S.mods-editable;
-                            label: mod.name;
+                            label: Tx.mod-name(mod.id, mod.name);
                             toggled(on) => { S.mod-toggled(i, on); }
                         }
                     }

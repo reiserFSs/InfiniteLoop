@@ -924,3 +924,54 @@ msgstr "{} で既に動作中の AscNet サーバーを使用しています"
 
 msgid "Started the AscNet server"
 msgstr "AscNet サーバーを起動しました"
+
+msgid "Online (P2P)"
+msgstr "オンライン (P2P)"
+
+msgid "Default folder"
+msgstr "既定のフォルダー"
+
+msgid "Reset"
+msgstr "リセット"
+
+msgid "Can't use that server folder"
+msgstr "そのサーバーフォルダーは使えません"
+
+msgid "The local server and database can't be placed in that folder."
+msgstr "ローカルサーバーとデータベースはそのフォルダーに置けません。"
+
+msgid "Choose a writable subfolder outside the game folder, not a drive root."
+msgstr "ドライブルートではなく、ゲームフォルダー外の書き込み可能なサブフォルダーを選んでください。"
+
+msgid "Select a folder for the local server and database"
+msgstr "ローカルサーバーとデータベース用のフォルダーを選択してください"
+
+msgid "Arena Forge"
+msgstr "アリーナフォージ"
+
+msgid "Custom multi-wave & dual-boss composer with share codes. Ctrl+Shift+F or second menu."
+msgstr "共有コード対応のマルチウェーブ・デュアルボス作成ツール。Ctrl+Shift+F またはセカンドメニュー。"
+
+msgid "AscNet Menu"
+msgstr "AscNet メニュー"
+
+msgid "Server commands as forms. Ctrl+Shift+M or the second menu."
+msgstr "サーバーコマンドをフォームで実行します。Ctrl+Shift+M またはセカンドメニュー。"
+
+msgid "Babylonia Social"
+msgstr "バビロニア交流"
+
+msgid "In-world chat (Enter/button) and player names in Babylonia hubs."
+msgstr "バビロニアハブでのワールドチャット（Enter／ボタン）とプレイヤー名表示。"
+
+msgid "GM Menu"
+msgstr "GM メニュー"
+
+msgid "The game's own GM menu. Ctrl+Shift+D or the second menu."
+msgstr "ゲーム内蔵の GM メニューです。Ctrl+Shift+D またはセカンドメニュー。"
+
+msgid "Hidden Coatings"
+msgstr "隠し塗装"
+
+msgid "Unhides region-gated coatings, weapons, portraits, and chat board."
+msgstr "地域限定の塗装・武器・アイコン・チャット背景を表示します。"
