@@ -429,6 +429,11 @@ namespace AscNet.Common.Database
             if (itemTable?.ItemType == (int)ItemType.Money)
                 return Math.Min(itemTable.MaxCount ?? MoneyItemMaxCount, MoneyItemMaxCount);
 
+            // Squad EXP is a progression counter, not a bag stack. Keep it large enough
+            // for consecutive level-ups; ExpSanityCheck consumes the table-defined thresholds.
+            if (itemTable?.Id == TeamExp && itemTable.MaxCount is not > 0)
+                return int.MaxValue;
+
             return itemTable?.MaxCount is > 0
                 ? itemTable.MaxCount.Value
                 : GlobalItemMaxCount;
