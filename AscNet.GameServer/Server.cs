@@ -24,6 +24,8 @@ namespace AscNet.GameServer
         private long suppressedRejections;
         private volatile bool isListening;
         private volatile bool isStopping;
+        private int loginTablesWarmupStarted;
+        private CancellationTokenSource? warmupCts;
 
         public static Server Instance => _instance.Value;
         internal static bool IsInstanceCreated => _instance.IsValueCreated;
@@ -159,6 +161,18 @@ namespace AscNet.GameServer
                     P2P.P2PBridge.StartIfEnabled();
                     isListening = true;
                     log.Info($"{nameof(GameServer)} started and listening on port {Common.Common.config.GameServer.Port}");
+                    if (Interlocked.Exchange(ref loginTablesWarmupStarted, 1) == 0)
+                    {
+                        CancellationTokenSource cts = new();
+                        warmupCts = cts;
+                        CancellationToken token = cts.Token;
+                        new Thread(() => Handlers.AccountModule.WarmLoginTables(token))
+                        {
+                            IsBackground = true,
+                            Priority = ThreadPriority.BelowNormal,
+                            Name = "LoginTableWarmup"
+                        }.Start();
+                    }
 
                     while (!isStopping)
                     {
@@ -253,6 +267,7 @@ namespace AscNet.GameServer
         {
             isStopping = true;
             isListening = false;
+            try { Interlocked.Exchange(ref warmupCts, null)?.Cancel(); } catch (ObjectDisposedException) { }
             P2P.P2PBridge.Stop();
             GuildDormRoomService.Stop();
             try

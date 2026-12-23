@@ -215,6 +215,131 @@ internal partial class Program
                 Server.Instance.Sessions.TryRemove(newSession.Session.id, out _);
             }
         }
+
+        // Cold login heartbeat timeout regression: DoLogin buffers pushes until all login tables/payloads
+        // are ready so NotifyLogin never triggers the client's 5s HeartbeatTimeout before DoLogin finishes.
+        {
+            const long deferUid = 99_865;
+            Player deferPlayer = CreateDrawCompatibilityPlayer(deferUid);
+            using LoopbackSessionHarness deferHarness = new(
+                CreateDrawCompatibilityCharacter(deferUid),
+                deferPlayer,
+                CreateDrawCompatibilityInventory(deferUid, []),
+                "login-stall-defer",
+                startClientLoop: false);
+
+            // 1. Buffering holds pushes until Flush(), while responses still deliver immediately;
+            //    nested scopes cannot prematurely flush or discard outer buffered pushes.
+            using (Session.DeferredPushScope outer = deferHarness.Session.BeginDeferringPushes())
+            {
+                deferHarness.Session.SendPush(new NotifyPlayerLevel { Level = 11 });
+                using (Session.DeferredPushScope inner = deferHarness.Session.BeginDeferringPushes())
+                {
+                    deferHarness.Session.SendPush(new NotifyPlayerLevel { Level = 12 });
+                    inner.Flush();
+                }
+                Thread.Sleep(50);
+                AssertEqual(false, deferHarness.TryReadAvailablePacket("unexpected early deferred push", out _), "deferred pushes stay off the wire until outer flush");
+
+                // Responses bypass push deferral and arrive immediately.
+                deferHarness.Session.SendResponse(new HeartbeatResponse { UtcServerTime = 1234 }, 77);
+                Packet respPkt = deferHarness.ReadPacket("response during push deferral");
+                AssertEqual(Packet.ContentType.Response, respPkt.Type, "response bypasses push deferral");
+                Packet.Response respEnv = MessagePackSerializer.Deserialize<Packet.Response>(respPkt.Content);
+                AssertEqual(77, respEnv.Id, "deferred-window response id");
+                AssertEqual(false, deferHarness.TryReadAvailablePacket("unexpected push after response", out _), "pushes still buffered after response");
+
+                outer.Flush();
+            }
+
+            Packet first = deferHarness.ReadPacket("deferred push 1");
+            Packet second = deferHarness.ReadPacket("deferred push 2");
+            AssertEqual(true, first.No < second.No, "deferred pushes preserve strict sequence order");
+            AssertEqual(11, MessagePackSerializer.Deserialize<NotifyPlayerLevel>(
+                MessagePackSerializer.Deserialize<Packet.Push>(first.Content).Content).Level, "first deferred push payload");
+            AssertEqual(12, MessagePackSerializer.Deserialize<NotifyPlayerLevel>(
+                MessagePackSerializer.Deserialize<Packet.Push>(second.Content).Content).Level, "second deferred push payload");
+
+            // 2. Disposing without flush discards buffered pushes without leaking onto the wire; later pushes still send.
+            using (deferHarness.Session.BeginDeferringPushes())
+            {
+                deferHarness.Session.SendPush(new NotifyPlayerLevel { Level = 99 });
+            }
+            deferHarness.Session.SendPush(new NotifyPlayerLevel { Level = 13 });
+            Packet third = deferHarness.ReadPacket("post-discard push");
+            AssertEqual(13, MessagePackSerializer.Deserialize<NotifyPlayerLevel>(
+                MessagePackSerializer.Deserialize<Packet.Push>(third.Content).Content).Level, "discarded push never reaches wire");
+
+            // 3. Flushing a deferred burst larger than PacketWriter.QueueBudget (>4 MiB uncompressed)
+            //    paces chunks without disconnecting the session and delivers all pushes in strict order.
+            const int largePushCount = 10;
+            byte[] largePayload = new byte[512 * 1024]; // 10 * 512 KiB = 5 MiB uncompressed (> 4 MiB QueueBudget)
+            using (Session.DeferredPushScope largeScope = deferHarness.Session.BeginDeferringPushes())
+            {
+                for (int i = 0; i < largePushCount; i++)
+                {
+                    largePayload[0] = (byte)(i + 1);
+                    deferHarness.Session.SendPush("LargeDeferredProbe", largePayload);
+                }
+
+                // Drain on a concurrent reader so the loopback TCP buffer cannot stall while Flush paces chunks.
+                List<(int No, byte Tag)> received = [];
+                Task readerTask = Task.Run(() =>
+                {
+                    for (int i = 0; i < largePushCount; i++)
+                    {
+                        Packet p = deferHarness.ReadPacket($"large deferred push {i}");
+                        Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(p.Content);
+                        received.Add((p.No, push.Content[0]));
+                    }
+                });
+
+                largeScope.Flush();
+                AssertEqual(true, readerTask.Wait(TimeSpan.FromSeconds(10)), "all >4 MiB deferred pushes drained without disconnect");
+                AssertEqual(largePushCount, received.Count, "all large deferred pushes received");
+                for (int i = 0; i < largePushCount; i++)
+                {
+                    AssertEqual((byte)(i + 1), received[i].Tag, $"large deferred push {i} tag");
+                    if (i > 0)
+                        AssertEqual(true, received[i - 1].No < received[i].No, $"large deferred push {i} strictly ordered");
+                }
+            }
+
+            // 4. Disconnecting while pushes are buffered cleanly discards them and makes Flush a safe no-op.
+            {
+                const long discUid = 99_866;
+                Player discPlayer = CreateDrawCompatibilityPlayer(discUid);
+                using LoopbackSessionHarness discHarness = new(
+                    CreateDrawCompatibilityCharacter(discUid),
+                    discPlayer,
+                    CreateDrawCompatibilityInventory(discUid, []),
+                    "login-stall-defer-disconnect",
+                    startClientLoop: false);
+                Server.Instance.Sessions[discHarness.Session.id] = discHarness.Session;
+                try
+                {
+                    using Session.DeferredPushScope discScope = discHarness.Session.BeginDeferringPushes();
+                    discHarness.Session.SendPush(new NotifyPlayerLevel { Level = 44 });
+                    discHarness.Session.DisconnectProtocol(persistState: false);
+                    discScope.Flush();
+                    Thread.Sleep(50);
+                    AssertEqual(false, discHarness.TryReadAvailablePacket("push after disconnect", out _), "disconnected deferred push never delivered");
+                }
+                finally
+                {
+                    Server.Instance.Sessions.TryRemove(discHarness.Session.id, out _);
+                }
+            }
+
+            // 5. Startup login table warmup populates cached heavy login tables.
+            MethodInfo warmTables = RequiredMethod(RequiredAscNetGameServerType("AscNet.GameServer.Handlers.AccountModule"),
+                "WarmLoginTables", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, [typeof(CancellationToken)]);
+            TableReaderV2.ClearCache();
+            warmTables.Invoke(null, [CancellationToken.None]);
+            AssertEqual(true, TableReaderV2.Parse<AscNet.Table.V2.share.fuben.StageTable>().Count > 0, "WarmLoginTables populated StageTable");
+            AssertEqual(true, TableReaderV2.Parse<AscNet.Table.V2.share.character.skill.CharacterSkillLevelEffectTable>().Count > 0,
+                "WarmLoginTables populated CharacterSkillLevelEffectTable");
+        }
     }
 
     private static byte[] LoginStallRequestFrame(string requestName, int packetId, int no)
