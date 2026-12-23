@@ -43,7 +43,7 @@ Main Story collectible rewards are not bag items. For example, **13019636 — St
 | 107 | Welcome Back Letter | 99,999 | Regression4 Homecoming Missions letter-record levels. New in 4.9; the server has no Regression4 handler yet (`Docs/closed.md`) |
 | 200 | Phantom Pain Scar | 99,999 | A-Rank Omniframe, S-Rank Omniframe, Weapon Harmony |
 
-Commandant level is `/level`. Item 7 is the Squad EXP counter, and `/item` does not apply it.
+Commandant level is `/level`. Item 7 is the Squad EXP counter, and `/item` does not apply it. Normal EXP grants to this counter are not subject to the generic 999-item stack fallback when its table row has no explicit cap; the server consumes the configured Commandant and Honor Level EXP thresholds, preserving any remainder.
 
 Guild contribution (38), Command Bureau EXP (40), Beacon Amplifier Points (46), and Cooperation Merit (62723) live on the guild record, so `/item` does not fund them. `/guild add|set <contribution|exp|beacon|merit> <amount>` does, through the guild module's own grant path and pushes: contribution (38) also credits the caller's member totals, Cooperation Merit is capped at `GuildShopCoinLimit` (Config.tsv), the others only by the int range. `/guild level <n|max>` raises the guild level by granting the authored Build cost (`GuildLevel.tsv`) and running the real level-up, so talent points, capacity, portraits and the max-level Build conversion follow the tables. These values are guild-wide: every member sees the change. United Achievement Points (39) is the guild coin on the player and stays `/item add 39`.
 
