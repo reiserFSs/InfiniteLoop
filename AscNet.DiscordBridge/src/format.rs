@@ -200,6 +200,15 @@ pub fn sanitize_webhook_username(
     safe
 }
 
+/// Parses a numeric PGR chat sticker/emoji ID (`msg_type == 2`).
+pub fn parse_sticker_id(content: &str) -> Option<u32> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse::<u32>().ok().filter(|&id| id > 0)
+}
+
 /// Formats an incoming PGR world chat payload for Discord. Returns `None` if it should not be relayed.
 pub fn format_pgr_content(msg_type: i32, content: &str, relay_stickers: bool) -> Option<String> {
     if msg_type == 1 && content.trim_start_matches(['\r', '\n']).starts_with('/') {
@@ -305,6 +314,81 @@ fn expand_discord_tokens(input: &str, mentions: &HashMap<String, String>) -> Str
     out
 }
 
+/// Returns true when a whitespace-delimited token is a GIF URL (Tenor/Giphy/Klipy or direct `.gif`/`.gifv`).
+fn is_gif_url(token: &str) -> bool {
+    let rest = if token
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        &token[8..]
+    } else if token
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    {
+        &token[7..]
+    } else {
+        return false;
+    };
+
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, hp)| hp);
+
+    let host = if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((ipv6, port_part)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() {
+            return false;
+        }
+        if !port_part.is_empty() {
+            let Some(port) = port_part.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+        }
+        ipv6.to_ascii_lowercase()
+    } else {
+        let (raw_host, port_opt) = match host_port.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        };
+        if let Some(port) = port_opt {
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+        }
+        let normalized = raw_host.trim_end_matches('.').to_ascii_lowercase();
+        if normalized.is_empty() || normalized.starts_with('.') || normalized.contains("..") {
+            return false;
+        }
+        normalized
+    };
+
+    let tail = &rest[auth_end..];
+    let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
+    let path = &tail[..path_end];
+    let has_path = path.starts_with('/') && !path.trim_matches('/').is_empty();
+
+    if has_path
+        && (host == "tenor.com"
+            || host.ends_with(".tenor.com")
+            || host == "giphy.com"
+            || host.ends_with(".giphy.com")
+            || host == "klipy.com"
+            || host.ends_with(".klipy.com"))
+    {
+        return true;
+    }
+
+    let path_lower = path.to_ascii_lowercase();
+    path_lower.ends_with(".gif") || path_lower.ends_with(".gifv")
+}
+
 /// Formats a Discord message for PGR World Chat. Returns `None` if nothing renderable remains.
 pub fn format_discord_message(
     content: &str,
@@ -316,19 +400,35 @@ pub fn format_discord_message(
     let expanded = expand_discord_tokens(content, mentions);
     let mut body = strip_tags_and_controls(&expanded, false)
         .split_whitespace()
+        .map(|tok| if is_gif_url(tok) { "[GIF]" } else { tok })
         .collect::<Vec<_>>()
         .join(" ");
 
     let mut extras: Vec<String> = Vec::new();
     for (filename, content_type) in attachments {
-        let is_image = content_type
-            .as_deref()
-            .is_some_and(|ct| ct.starts_with("image/"))
-            || matches!(
-                filename.rsplit('.').next().map(|s| s.to_ascii_lowercase()).as_deref(),
-                Some("png" | "jpg" | "jpeg" | "gif" | "webp")
-            );
-        extras.push(if is_image { "[Image]" } else { "[Attachment]" }.to_string());
+        let mime = content_type.as_deref().map(|ct| {
+            ct.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        });
+        let ext = filename
+            .rsplit_once('.')
+            .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+            .map(|(_, ext)| ext.to_ascii_lowercase());
+        let is_gif = mime.as_deref() == Some("image/gif")
+            || matches!(ext.as_deref(), Some("gif" | "gifv"));
+        let is_image = mime.as_deref().is_some_and(|m| m.starts_with("image/"))
+            || matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp"));
+        let tag = if is_gif {
+            "[GIF]"
+        } else if is_image {
+            "[Image]"
+        } else {
+            "[Attachment]"
+        };
+        extras.push(tag.to_string());
     }
     for sticker in stickers {
         let clean = strip_tags_and_controls(sticker, false).trim().to_string();
@@ -404,6 +504,10 @@ mod tests {
 
     #[test]
     fn pgr_content_skips_slash_handles_stickers_and_neutralizes_pings() {
+        assert_eq!(parse_sticker_id("11000001"), Some(11000001));
+        assert_eq!(parse_sticker_id("  11000365\n"), Some(11000365));
+        assert_eq!(parse_sticker_id("../etc/passwd"), None);
+        assert_eq!(parse_sticker_id("0"), None);
         assert_eq!(format_pgr_content(1, "/help", true), None);
         assert_eq!(format_pgr_content(2, "5001", true), Some("*[Sticker]*".into()));
         assert_eq!(format_pgr_content(2, "5001", false), None);
@@ -431,5 +535,105 @@ mod tests {
         let slash = format_discord_message("/shrug", &mentions, &[], &[], None).unwrap();
         assert_eq!(slash, " /shrug");
         assert!(!slash.starts_with('/'));
+    }
+
+    #[test]
+    fn discord_message_collapses_gif_urls_and_gif_attachments() {
+        let mentions = HashMap::new();
+
+        assert_eq!(
+            format_discord_message(
+                "https://tenor.com/view/lucia-wave-gif-12345",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "[GIF]"
+        );
+        assert_eq!(
+            format_discord_message(
+                "look https://media.giphy.com/media/abc/giphy.gif?cid=123",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "look [GIF]"
+        );
+        assert_eq!(
+            format_discord_message(
+                "https://klipy.com/gifs/cool-dance https://cdn.discordapp.com/attachments/1/2/cat.GIF?ex=abc",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "[GIF] [GIF]"
+        );
+        assert_eq!(
+            format_discord_message(
+                "https://not-tenor.com/view/abc https://example.com/pic.png",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "https://not-tenor.com/view/abc https://example.com/pic.png"
+        );
+        assert_eq!(
+            format_discord_message(
+                "https://tenor.com https://tenor.com/ https://tenor.com/// https://.tenor.com/view/abc",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "https://tenor.com https://tenor.com/ https://tenor.com/// https://.tenor.com/view/abc"
+        );
+        assert_eq!(
+            format_discord_message(
+                "https://tenor.com:pass@evil.com/page http://[/a.gif https:/猫",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "https://tenor.com:pass@evil.com/page http://[/a.gif https:/猫"
+        );
+        assert_eq!(
+            format_discord_message(
+                "HTTPS://TENOR.COM.:443/view/abc https://user@tenor.com/view/xyz http://[::1]:8080/a.gifv https://example.com/猫.gif",
+                &mentions,
+                &[],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "[GIF] [GIF] [GIF] [GIF]"
+        );
+        assert_eq!(
+            format_discord_message(
+                "",
+                &mentions,
+                &[
+                    ("dance.gif".into(), Some("IMAGE/GIF; charset=utf-8".into())),
+                    ("clip.gifv".into(), None),
+                    ("shot.bin".into(), Some(" IMAGE/PNG ".into())),
+                    ("gif".into(), None),
+                    ("gif".into(), Some("text/plain".into())),
+                ],
+                &[],
+                None,
+            )
+            .unwrap(),
+            "[GIF] [GIF] [Image] [Attachment] [Attachment]"
+        );
     }
 }

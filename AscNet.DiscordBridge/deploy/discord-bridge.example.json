@@ -9,5 +9,6 @@
   "bridge_icon": 9000001,
   "bridge_head_frame_id": 0,
   "bridge_sign": "Discord <-> World Chat Relay",
-  "relay_stickers": true
+  "relay_stickers": true,
+  "stickers_dir": "/var/lib/ascnet-discord-bridge/stickers"
 }

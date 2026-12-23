@@ -1,12 +1,15 @@
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use futures_util::{SinkExt, StreamExt};
+use reqwest::multipart::{Form, Part};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, RwLock};
 use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::Message;
@@ -14,7 +17,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::BridgeConfig;
 use crate::format::{
-    format_discord_author, format_discord_message, format_pgr_content, sanitize_webhook_username,
+    format_discord_author, format_discord_message, format_pgr_content, parse_sticker_id,
+    sanitize_webhook_username,
 };
 use crate::p2p_client::{InboundPgrChat, OutboundPgrChat};
 
@@ -31,6 +35,7 @@ const WEBHOOK_RETRY_COOLDOWN: Duration = Duration::from_secs(300);
 const RATE_WINDOW: Duration = Duration::from_secs(10);
 const MAX_MSGS_PER_PEER_PER_WINDOW: usize = 6;
 const MAX_RATE_TRACKED_PEERS: usize = 2_048;
+const MAX_STICKER_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct GatewayBotResponse {
@@ -345,6 +350,162 @@ impl DiscordRest {
             .await?;
         Ok(())
     }
+
+    async fn post_multipart_with_rate_limit(
+        &self,
+        url: &str,
+        target_label: &str,
+        use_bot_auth: bool,
+        payload_json: &str,
+        bytes: &[u8],
+        filename: &str,
+        mime: &str,
+    ) -> Result<StatusCode> {
+        for attempt in 0..2 {
+            let json_part = Part::text(payload_json.to_string()).mime_str("application/json")?;
+            let file_part = Part::bytes(bytes.to_vec())
+                .file_name(filename.to_string())
+                .mime_str(mime)?;
+            let form = Form::new()
+                .part("payload_json", json_part)
+                .part("files[0]", file_part);
+            let mut req = self.client.post(url).multipart(form);
+            if use_bot_auth {
+                req = req.header("Authorization", self.auth_header());
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| anyhow!("{}", e.without_url()))?;
+            let status = resp.status();
+            if status == StatusCode::TOO_MANY_REQUESTS && attempt == 0 {
+                let wait_secs = extract_retry_after(resp).await;
+                debug!("Discord rate limited ({target_label}); waiting {wait_secs:.2}s");
+                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+                continue;
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                warn!("Discord multipart POST {target_label} returned {status}: {text}");
+            }
+            return Ok(status);
+        }
+        Ok(StatusCode::TOO_MANY_REQUESTS)
+    }
+
+    pub async fn send_player_sticker(
+        &self,
+        channel_id: &str,
+        username: &str,
+        file_path: &Path,
+        mime: &str,
+        filename: &str,
+    ) -> Result<bool> {
+        let Some(bytes) = read_bounded_sticker(file_path).await? else {
+            return Ok(false);
+        };
+
+        if let Some(wh_url) = self.maybe_resolve_webhook(channel_id).await {
+            let payload_json = serde_json::to_string(&json!({
+                "username": username,
+                "allowed_mentions": { "parse": [] }
+            }))?;
+            let label = format!("webhook_sticker(channel={channel_id})");
+            let status = self
+                .post_multipart_with_rate_limit(
+                    &wh_url,
+                    &label,
+                    false,
+                    &payload_json,
+                    &bytes,
+                    filename,
+                    mime,
+                )
+                .await?;
+            if status.is_success() {
+                return Ok(true);
+            }
+            if status == StatusCode::NOT_FOUND || status == StatusCode::UNAUTHORIZED {
+                self.webhooks.write().await.remove(channel_id);
+                if let Ok(new_url) = self.ensure_webhook(channel_id).await {
+                    self.webhooks
+                        .write()
+                        .await
+                        .insert(channel_id.to_string(), new_url.clone());
+                    let retry_status = self
+                        .post_multipart_with_rate_limit(
+                            &new_url,
+                            &label,
+                            false,
+                            &payload_json,
+                            &bytes,
+                            filename,
+                            mime,
+                        )
+                        .await?;
+                    if retry_status.is_success() {
+                        return Ok(true);
+                    }
+                } else {
+                    self.webhook_retry_at
+                        .write()
+                        .await
+                        .insert(channel_id.to_string(), Instant::now() + WEBHOOK_RETRY_COOLDOWN);
+                }
+            }
+        }
+
+        let msg_url = format!("{DISCORD_API_BASE}/channels/{channel_id}/messages");
+        let label = format!("channel_sticker(channel={channel_id})");
+        let fallback_json = serde_json::to_string(&json!({
+            "content": format!("**{username}**:"),
+            "allowed_mentions": { "parse": [] }
+        }))?;
+        let status = self
+            .post_multipart_with_rate_limit(
+                &msg_url,
+                &label,
+                true,
+                &fallback_json,
+                &bytes,
+                filename,
+                mime,
+            )
+            .await?;
+        Ok(status.is_success())
+    }
+}
+
+async fn read_bounded_sticker(file_path: &Path) -> Result<Option<Vec<u8>>> {
+    let file = tokio::fs::File::open(file_path).await?;
+    let mut bytes = Vec::new();
+    file.take((MAX_STICKER_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.is_empty() || bytes.len() > MAX_STICKER_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+async fn resolve_sticker_file(
+    stickers_dir: &Path,
+    emoji_id: u32,
+) -> Option<(PathBuf, &'static str, String)> {
+    for (ext, mime) in [
+        ("png", "image/png"),
+        ("webp", "image/webp"),
+        ("gif", "image/gif"),
+    ] {
+        let filename = format!("{emoji_id}.{ext}");
+        let path = stickers_dir.join(&filename);
+        if let Ok(meta) = tokio::fs::metadata(&path).await {
+            if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_STICKER_BYTES as u64 {
+                return Some((path, mime, filename));
+            }
+        }
+    }
+    None
 }
 
 async fn extract_retry_after(resp: reqwest::Response) -> f64 {
@@ -383,6 +544,58 @@ pub async fn run_pgr_to_discord_worker(
         let Some(target) = config.pgr_to_discord.get(&msg.channel) else {
             continue;
         };
+        let show_tag = config.show_channel_tag
+            && config
+                .discord_to_pgr
+                .get(&target.channel_id)
+                .is_some_and(|chs| chs.len() > 1);
+
+        if msg.msg_type == 2 {
+            if !config.relay_stickers {
+                continue;
+            }
+            if !limiter.allow(&msg.from_peer) {
+                debug!("rate-limited PGR peer {} on CH{}", msg.from_peer, msg.channel);
+                continue;
+            }
+            let username = sanitize_webhook_username(
+                &msg.nick_name,
+                &msg.from_peer,
+                config.is_gm_peer(&msg.from_peer),
+                show_tag.then_some(msg.channel),
+            );
+            if let (Some(dir), Some(emoji_id)) =
+                (config.stickers_dir.as_deref(), parse_sticker_id(&msg.content))
+            {
+                if let Some((path, mime, filename)) = resolve_sticker_file(dir, emoji_id).await {
+                    match rest
+                        .send_player_sticker(&target.channel_id, &username, &path, mime, &filename)
+                        .await
+                    {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(err) => {
+                            warn!(
+                                "failed to relay PGR CH{} sticker {emoji_id} to Discord channel {}: {err:#}",
+                                msg.channel, target.channel_id
+                            );
+                            continue;
+                        }
+                    }
+                }
+            }
+            if let Err(err) = rest
+                .send_player_message(&target.channel_id, &username, "*[Sticker]*")
+                .await
+            {
+                warn!(
+                    "failed to relay PGR CH{} sticker fallback to Discord channel {}: {err:#}",
+                    msg.channel, target.channel_id
+                );
+            }
+            continue;
+        }
+
         let Some(content) = format_pgr_content(msg.msg_type, &msg.content, config.relay_stickers)
         else {
             continue;
@@ -391,11 +604,6 @@ pub async fn run_pgr_to_discord_worker(
             debug!("rate-limited PGR peer {} on CH{}", msg.from_peer, msg.channel);
             continue;
         }
-        let show_tag = config.show_channel_tag
-            && config
-                .discord_to_pgr
-                .get(&target.channel_id)
-                .is_some_and(|chs| chs.len() > 1);
         let username = sanitize_webhook_username(
             &msg.nick_name,
             &msg.from_peer,
@@ -842,6 +1050,7 @@ mod tests {
             bridge_sign: String::new(),
             gm_peer_ids: HashSet::new(),
             relay_stickers: true,
+            stickers_dir: None,
             pgr_to_discord,
             discord_to_pgr: HashMap::from([("999".into(), vec![1, 2, 3, 4, 5, 6, 7])]),
         }
@@ -897,5 +1106,48 @@ mod tests {
         }
         assert!(!limiter.allow("peerA"));
         assert!(limiter.allow("peerB"));
+    }
+
+    #[tokio::test]
+    async fn sticker_resolution_and_bounded_read_enforce_size_limits() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-discord-sticker-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+
+        let png_path = temp_dir.join("11000001.png");
+        tokio::fs::write(&png_path, b"\x89PNG\r\n\x1a\n1234").await.unwrap();
+        let resolved = resolve_sticker_file(&temp_dir, 11000001).await.expect("resolve png");
+        assert_eq!(resolved.1, "image/png");
+        assert_eq!(resolved.2, "11000001.png");
+        assert_eq!(
+            read_bounded_sticker(&resolved.0).await.unwrap().unwrap().len(),
+            12
+        );
+
+        let webp_path = temp_dir.join("11000002.webp");
+        tokio::fs::write(&webp_path, b"RIFF1234WEBP").await.unwrap();
+        let resolved_webp = resolve_sticker_file(&temp_dir, 11000002).await.expect("resolve webp");
+        assert_eq!(resolved_webp.1, "image/webp");
+
+        // 0-byte and oversized (> 2 MiB) files must be rejected by both resolve and bounded read.
+        let empty_path = temp_dir.join("11000003.png");
+        tokio::fs::write(&empty_path, b"").await.unwrap();
+        assert!(resolve_sticker_file(&temp_dir, 11000003).await.is_none());
+        assert!(read_bounded_sticker(&empty_path).await.unwrap().is_none());
+
+        let huge_path = temp_dir.join("11000004.png");
+        tokio::fs::write(&huge_path, vec![0u8; MAX_STICKER_BYTES + 16])
+            .await
+            .unwrap();
+        assert!(resolve_sticker_file(&temp_dir, 11000004).await.is_none());
+        assert!(read_bounded_sticker(&huge_path).await.unwrap().is_none());
+
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 }

@@ -307,7 +307,7 @@ async fn run_connected(
                             "nameplate_id": 0,
                             "chat_board_id": 0,
                             "medal_id": 0,
-                            "guild_name": "Discord",
+                            "guild_name": "",
                             "create_time": now,
                             "profile": profile,
                         }

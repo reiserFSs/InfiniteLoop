@@ -60,7 +60,7 @@ async fn main() -> Result<()> {
             "--help" | "-h" => {
                 println!(
                     "ascnet-discord-bridge [--config <discord-bridge.json>]\n\
-                     Env overrides: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_WEBHOOK_URL, ASCNET_P2P_ADDR, ASCNET_GM_PEER_IDS"
+                     Env overrides: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_WEBHOOK_URL, ASCNET_P2P_ADDR, ASCNET_STICKERS_DIR, ASCNET_GM_PEER_IDS"
                 );
                 return Ok(());
             }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
@@ -56,7 +56,9 @@ struct RawConfig {
     gm_peer_ids: Option<Vec<String>>,
     #[serde(default = "default_true")]
     relay_stickers: bool,
-    /// Optional explicit per-channel override map (PGR ch 1..=7 -> Discord target).
+    #[serde(default)]
+    stickers_dir: Option<String>,
+    /// Optional explicit per-channel override map (PGR ch 1..=8 -> Discord target).
     #[serde(default)]
     channels: BTreeMap<String, ChannelTarget>,
 }
@@ -101,7 +103,8 @@ pub struct BridgeConfig {
     pub bridge_sign: String,
     pub gm_peer_ids: HashSet<String>,
     pub relay_stickers: bool,
-    /// PGR world channel (1..=7) -> Discord channel target
+    pub stickers_dir: Option<PathBuf>,
+    /// PGR world channel (1..=8) -> Discord channel target
     pub pgr_to_discord: BTreeMap<i32, ChannelTarget>,
     /// Discord channel snowflake -> one or more PGR world channels (1..=7)
     pub discord_to_pgr: HashMap<String, Vec<i32>>,
@@ -118,6 +121,7 @@ impl fmt::Debug for BridgeConfig {
             .field("bridge_icon", &self.bridge_icon)
             .field("bridge_head_frame_id", &self.bridge_head_frame_id)
             .field("relay_stickers", &self.relay_stickers)
+            .field("stickers_dir", &self.stickers_dir)
             .field("pgr_to_discord", &self.pgr_to_discord)
             .finish()
     }
@@ -169,6 +173,7 @@ impl BridgeConfig {
                 bridge_sign: default_bridge_sign(),
                 gm_peer_ids: None,
                 relay_stickers: true,
+                stickers_dir: None,
                 channels: BTreeMap::new(),
             }
         };
@@ -209,6 +214,12 @@ impl BridgeConfig {
                         webhook_url: None,
                     },
                 );
+            }
+        }
+        if let Ok(env_stickers) = std::env::var("ASCNET_STICKERS_DIR") {
+            let trimmed = env_stickers.trim();
+            if !trimmed.is_empty() {
+                raw.stickers_dir = Some(trimmed.to_string());
             }
         }
         if let Ok(env_gms) = std::env::var("ASCNET_GM_PEER_IDS") {
@@ -296,6 +307,17 @@ impl BridgeConfig {
             None => HashSet::from([DEFAULT_GM_PEER_ID.to_string()]),
         };
 
+        let stickers_dir = raw
+            .stickers_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let default_dir = PathBuf::from("/var/lib/ascnet-discord-bridge/stickers");
+                default_dir.is_dir().then_some(default_dir)
+            });
+
         Ok(Self {
             p2p_addr: raw.p2p_addr,
             bot_token,
@@ -307,6 +329,7 @@ impl BridgeConfig {
             bridge_sign: raw.bridge_sign,
             gm_peer_ids,
             relay_stickers: raw.relay_stickers,
+            stickers_dir,
             pgr_to_discord,
             discord_to_pgr,
         })
