@@ -533,10 +533,17 @@ internal static partial class Program
         foreach (int timeId in mustBeOpen)
             AssertEqual(true, ActivityScheduleService.IsOpen(timeId, now70), $"7.0 TimeId {timeId} is open");
 
-        // H5 / external URL promos & unserved DiceGame Placeholder_ gates STAY CLOSED
-        int[] mustStayClosed = [51021, 52108, 52109, 52110, 52908, 52909, 52911];
+        // H5 / external URL promos, unserved DiceGame Placeholder_ gates, and removed 4.9 SignIn 51910 (SignMainV409.prefab) STAY CLOSED
+        int[] mustStayClosed = [51021, 51910, 52108, 52109, 52110, 52908, 52909, 52911];
         foreach (int timeId in mustStayClosed)
-            AssertEqual(false, ActivityScheduleService.IsOpen(timeId, now70), $"H5/promo TimeId {timeId} stays closed");
+            AssertEqual(false, ActivityScheduleService.IsOpen(timeId, now70), $"closed TimeId {timeId} stays closed");
+
+        Player signInProbe = CreateDrawCompatibilityPlayer(70_120);
+        signInProbe.PlayerData.Level = 80;
+        List<SignInfo> loginSigns = SignInModule.BuildLoginSignInfos(signInProbe, now70);
+        AssertEqual(false, loginSigns.Any(s => s.Id == 120), "removed 4.9 SignIn 120 (SignMainV409.prefab) is not pushed on login");
+        foreach (int v70SignId in new[] { 122, 123, 124, 125 })
+            AssertEqual(true, loginSigns.Any(s => s.Id == v70SignId), $"7.0 SignIn {v70SignId} is pushed on login");
 
         // Generic ActivityCenter derivation check
         Dictionary<int, SkipFunctionalTable> skips = TableReaderV2.Parse<SkipFunctionalTable>()
