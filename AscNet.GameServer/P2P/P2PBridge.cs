@@ -1409,6 +1409,7 @@ internal static class P2PBridge
                 foreach (int bwLevel in DesiredBigWorldHubs.Keys)
                     await SendCommandAsync(new { op = "join_bigworld", level_id = bwLevel, bootstrap_peers = Array.Empty<string>() }, ct);
                 Handlers.BigWorld.BigWorldP2PHub.OnBridgeReconnected();
+                _ = Task.Run(RepublishActiveSessionScores);
                 await SendCommandAsync(new { op = "status" }, ct);
 
                 using CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1581,7 +1582,7 @@ internal static class P2PBridge
                 case "world_chat_history":
                 {
                     int channel = root.Value<int>("channel");
-                    if (channel < 1 || channel > 7 || root["messages"] is not JArray messages)
+                    if (channel < 1 || channel > 8 || root["messages"] is not JArray messages)
                         break;
                     List<(string MsgId, bool IsLocalSelf, NotifyChatMessage Message)> parsed = [];
                     foreach (JToken token in messages)
@@ -1676,8 +1677,12 @@ internal static class P2PBridge
                 {
                     string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
                     uint fromUid = root.Value<uint>("from_uid");
+                    bool historical = root.Value<bool?>("historical") ?? false;
                     JObject? entry = root["entry"] as JObject;
                     if (entry is null || !IsSyntheticPeerUid(fromUid))
+                        break;
+                    if (!string.IsNullOrEmpty(_nodeId)
+                        && string.Equals(fromPeer, _nodeId, StringComparison.OrdinalIgnoreCase))
                         break;
                     string board = Clamp(entry.Value<string>("board"), 64);
                     int bracket = entry.Value<int>("bracket");
@@ -1688,7 +1693,12 @@ internal static class P2PBridge
                     IReadOnlyList<P2PArenaAreaRecord> arenaRecords = SanitizeArenaRecords(entry["arena_records"]);
                     P2PPeerProfile? profile = SanitizeProfile(entry["profile"]?.ToObject<P2PPeerProfile>());
                     if (!string.IsNullOrEmpty(fromPeer))
-                        CachePeerProfile(fromPeer, fromUid, true, profile, now);
+                    {
+                        if (historical)
+                            CachePeerProfileIfAbsent(fromPeer, fromUid, profile, now, ts > 0 ? ts : 0);
+                        else
+                            CachePeerProfile(fromPeer, fromUid, true, profile, now);
+                    }
                     if (!string.IsNullOrEmpty(board) && score > 0)
                     {
                         var key = (board, bracket, subKey, fromUid);
@@ -1701,9 +1711,22 @@ internal static class P2PBridge
                         Scores.AddOrUpdate(
                             key,
                             _ => new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile, arenaRecords),
-                            (_, prev) => score > prev.Score || (score == prev.Score && ts < prev.Timestamp)
-                                ? new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile ?? prev.Profile, arenaRecords.Count > 0 ? arenaRecords : prev.ArenaRecords)
-                                : prev);
+                            (_, prev) =>
+                            {
+                                if (score > prev.Score || (score == prev.Score && ts < prev.Timestamp))
+                                    return new P2PScoreRecord(
+                                        board, bracket, subKey, fromPeer, fromUid, score, charIds, ts,
+                                        HasMeaningfulProfile(profile) ? profile : prev.Profile,
+                                        arenaRecords.Count > 0 ? arenaRecords : prev.ArenaRecords);
+                                if (score == prev.Score && ts == prev.Timestamp)
+                                    return new P2PScoreRecord(
+                                        board, bracket, subKey, fromPeer, fromUid, score,
+                                        charIds.Count > 0 ? charIds : prev.CharacterIds,
+                                        ts,
+                                        HasMeaningfulProfile(profile) ? profile : prev.Profile,
+                                        arenaRecords.Count > (prev.ArenaRecords?.Count ?? 0) ? arenaRecords : prev.ArenaRecords);
+                                return prev;
+                            });
                     }
                     break;
                 }
@@ -2160,6 +2183,33 @@ internal static class P2PBridge
                     : (updatedAt > 0 ? Math.Max(prev.UpdatedAt, updatedAt) : prev.UpdatedAt);
                 return new P2PPeerRecord(peerId, uid, online, merged, ts);
             });
+    }
+
+    private static void RepublishActiveSessionScores()
+    {
+        if (!IsEnabled || !_connected || !Server.IsInstanceCreated)
+            return;
+        foreach (Session session in Server.Instance.Sessions.Values.ToArray())
+        {
+            if (session.State is not SessionState.Authenticated { Context.Player: { } player })
+                continue;
+            long playerId = player.PlayerData.Id;
+            object opLock = Session.GetPlayerOperationLock(playerId);
+            lock (opLock)
+            {
+                if (session.State is not SessionState.Authenticated)
+                    continue;
+                try
+                {
+                    ArenaModule.PublishCurrentScoreIfEligible(session);
+                    BossModule.PublishCurrentScoresIfEligible(session);
+                }
+                catch (Exception ex)
+                {
+                    Log.Debug($"Failed to republish P2P scores for player {playerId}: {ex.Message}");
+                }
+            }
+        }
     }
 
     private static NotifyChatMessage BuildIncomingNotify(

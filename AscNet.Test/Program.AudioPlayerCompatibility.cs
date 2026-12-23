@@ -2,7 +2,7 @@ using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer;
-using AscNet.Table.V2.share.miniactivity.musicplayer;
+using AscNet.Table.V2.share.musicplayer;
 using AscNet.Table.V2.share.condition;
 using MessagePack;
 using MongoDB.Bson;
@@ -216,6 +216,35 @@ internal static partial class Program
                 "remove final background preserves playlist");
         }
 
+
+        // ---- 7.0 new songs: ungated newest album and scene-gated newest album ----
+        MusicPlayerAlbumTable newestUngated = album.Last(row => (row.ConditionId is null or 0) && row.IsDisable == 0 && row.Id != defaultId);
+        MusicPlayerAlbumTable newestGated = album.Last(row =>
+            row.ConditionId is int conditionId
+            && row.IsDisable == 0
+            && conditions.TryGetValue(conditionId, out ConditionTable? condition)
+            && condition.Type == 11117
+            && condition.Params.Count > 0);
+        int newestGatedBgId = conditions[newestGated.ConditionId!.Value].Params[0];
+        AssertEqual(true, newestUngated.Id > 83, "7.0 MusicPlayerAlbum includes new ungated songs past 4.8");
+        AssertEqual(true, newestGated.Id > 83, "7.0 MusicPlayerAlbum includes new scene-gated song past 4.8");
+
+        using (LoopbackSessionHarness h = new(CreateDrawCompatibilityCharacter(uid + 40), CreateDrawCompatibilityPlayer(uid + 40), CreateDrawCompatibilityInventory(uid + 40, []), "audioplayer-v70-songs-test"))
+        {
+            Invoke(addFav, h.Session, new AddAudioPlayerFavoriteSongRequest { SongId = newestUngated.Id });
+            AssertEqual(0, ReadResponsePayload<AddAudioPlayerFavoriteSongResponse>(h, 9001, nameof(AddAudioPlayerFavoriteSongResponse), "7.0 ungated favorite response").Code, "7.0 ungated song can be favorited");
+            Invoke(addBg, h.Session, new AddAudioPlayerBackgroundSongRequest { SongIds = [newestUngated.Id] });
+            AssertEqual(0, ReadResponsePayload<AddAudioPlayerBackgroundSongResponse>(h, 9001, nameof(AddAudioPlayerBackgroundSongResponse), "7.0 ungated background response").Code, "7.0 ungated song can be set as lobby BGM");
+
+            // Scene-gated 7.0 song rejected until scene is owned, then accepted for both favorite and lobby BGM.
+            Invoke(addFav, h.Session, new AddAudioPlayerFavoriteSongRequest { SongId = newestGated.Id });
+            AssertEqual(true, ReadResponsePayload<AddAudioPlayerFavoriteSongResponse>(h, 9001, nameof(AddAudioPlayerFavoriteSongResponse), "7.0 gated favorite rejected").Code != 0, "7.0 gated song rejected without scene");
+            h.Session.player.OwnedBackgroundIds.Add(newestGatedBgId);
+            Invoke(addFav, h.Session, new AddAudioPlayerFavoriteSongRequest { SongId = newestGated.Id });
+            AssertEqual(0, ReadResponsePayload<AddAudioPlayerFavoriteSongResponse>(h, 9001, nameof(AddAudioPlayerFavoriteSongResponse), "7.0 gated favorite accepted").Code, "7.0 gated song favorited once scene owned");
+            Invoke(addBg, h.Session, new AddAudioPlayerBackgroundSongRequest { SongIds = [newestGated.Id] });
+            AssertEqual(0, ReadResponsePayload<AddAudioPlayerBackgroundSongResponse>(h, 9001, nameof(AddAudioPlayerBackgroundSongResponse), "7.0 gated background accepted").Code, "7.0 gated song set as lobby BGM once scene owned");
+        }
 
         // ---- persistence: mutation applied and SaveChecked before Code response ----
         using (LoopbackSessionHarness h = new(CreateDrawCompatibilityCharacter(uid), CreateDrawCompatibilityPlayer(uid), CreateDrawCompatibilityInventory(uid, []), "audioplayer-save-test"))

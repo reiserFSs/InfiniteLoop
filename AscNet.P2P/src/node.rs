@@ -48,6 +48,13 @@ fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Debug, Clone)]
 struct CachedPeerProfile {
     profile: PeerProfile,
@@ -69,7 +76,7 @@ const DIRECTORY_REANNOUNCE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_BOOTSTRAP_PROBES_PER_CYCLE: usize = 16;
 const MAX_CONCURRENT_PROFILE_PROBES: usize = 4;
 const MIN_WORLD_CHANNEL: i32 = 1;
-const MAX_WORLD_CHANNEL: i32 = 7;
+const MAX_WORLD_CHANNEL: i32 = 8;
 const MAX_CHANNEL_HISTORY: usize = 50;
 const HISTORY_MAX_AGE_MS: u64 = 7 * 86_400 * 1000;
 const HISTORY_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
@@ -77,6 +84,14 @@ const HISTORY_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HISTORY_ENVELOPE_BYTES: usize = 8_192;
 const MAX_HISTORY_RESPONSE_HEX_BYTES: usize = 50_000;
 const MAX_HISTORY_PROBES_ON_JOIN: usize = 4;
+const LEADERBOARD_MAX_AGE_MS: u64 = 14 * 86_400 * 1000;
+const MAX_LEADERBOARD_ENTRIES: usize = 1_024;
+// 16 KiB padded gossip bucket (16,384B) + 125B wire header + 16B GCM tag = 16,525B.
+const MAX_LEADERBOARD_ENVELOPE_BYTES: usize = 16_640;
+const MAX_LEADERBOARD_RESPONSE_HEX_BYTES: usize = 64_000;
+const LEADERBOARD_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
+const LEADERBOARD_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_LEADERBOARD_PROBES_ON_JOIN: usize = 4;
 const MAX_PENDING_SHOWCASE: usize = 64;
 const SHOWCASE_LOCAL_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_SHOWCASE_PAYLOAD_BYTES: usize = 60_000;
@@ -178,6 +193,74 @@ fn pack_channel_history_hex(entries: &[StoredChatEntry]) -> Vec<String> {
         selected.push(entry.envelope_hex.clone());
     }
     selected.reverse();
+    selected
+}
+
+type LeaderboardScoreKey = (String, i32, i32, EndpointId);
+
+#[derive(Debug, Clone)]
+struct StoredScoreEntry {
+    from_peer: EndpointId,
+    envelope_timestamp_ms: i64,
+    entry: ScoreEntry,
+    envelope_hex: String,
+}
+
+fn is_valid_score_entry(entry: &ScoreEntry) -> bool {
+    !entry.board.is_empty()
+        && entry.board.len() <= 64
+        && entry.score > 0
+        && entry.character_ids.len() <= 16
+        && entry.arena_records.len() <= 16
+}
+
+fn is_leaderboard_envelope_fresh(envelope_timestamp_ms: i64, now_ms: i64) -> bool {
+    let max_age = LEADERBOARD_MAX_AGE_MS as i64;
+    envelope_timestamp_ms <= now_ms.saturating_add(300_000)
+        && now_ms.saturating_sub(envelope_timestamp_ms) <= max_age
+}
+
+fn is_better_score_entry(prev: &StoredScoreEntry, next: &ScoreEntry, next_env_ts_ms: i64) -> bool {
+    if next.score != prev.entry.score {
+        return next.score > prev.entry.score;
+    }
+    if next.timestamp != prev.entry.timestamp {
+        return next.timestamp < prev.entry.timestamp;
+    }
+    if prev.entry.arena_records.is_empty() && !next.arena_records.is_empty() {
+        return true;
+    }
+    next_env_ts_ms > prev.envelope_timestamp_ms
+        && next.arena_records.len() >= prev.entry.arena_records.len()
+}
+
+fn pack_leaderboard_snapshot_hex(
+    entries: &BTreeMap<LeaderboardScoreKey, StoredScoreEntry>,
+    now_ms: i64,
+) -> Vec<String> {
+    let mut ordered: Vec<&StoredScoreEntry> = entries
+        .values()
+        .filter(|e| is_leaderboard_envelope_fresh(e.envelope_timestamp_ms, now_ms))
+        .collect();
+    ordered.sort_by(|a, b| {
+        b.envelope_timestamp_ms
+            .cmp(&a.envelope_timestamp_ms)
+            .then_with(|| a.entry.board.cmp(&b.entry.board))
+            .then_with(|| a.entry.bracket.cmp(&b.entry.bracket))
+            .then_with(|| a.entry.sub_key.cmp(&b.entry.sub_key))
+            .then_with(|| a.from_peer.cmp(&b.from_peer))
+    });
+    let mut selected = Vec::new();
+    let mut used_bytes = 0usize;
+    for item in ordered {
+        // Reserve 3 bytes per element for JSON quotes + comma separator.
+        let cost = item.envelope_hex.len().saturating_add(3);
+        if used_bytes.saturating_add(cost) > MAX_LEADERBOARD_RESPONSE_HEX_BYTES {
+            continue;
+        }
+        used_bytes = used_bytes.saturating_add(cost);
+        selected.push(item.envelope_hex.clone());
+    }
     selected
 }
 
@@ -357,6 +440,10 @@ struct SharedState {
     history_probe_attempts: RwLock<HashMap<(EndpointId, i32), Instant>>,
     channel_history: RwLock<BTreeMap<i32, Vec<StoredChatEntry>>>,
     history_persist_lock: tokio::sync::Mutex<()>,
+    leaderboard_probe_attempts: RwLock<HashMap<EndpointId, Instant>>,
+    leaderboard_scores: RwLock<BTreeMap<LeaderboardScoreKey, StoredScoreEntry>>,
+    leaderboard_persist_lock: tokio::sync::Mutex<()>,
+    leaderboard_probe_slots: Arc<Semaphore>,
     probe_slots: Arc<Semaphore>,
     pending_friend_applies: RwLock<HashMap<EndpointId, Instant>>,
     pending_mentor_applies: RwLock<HashMap<EndpointId, Instant>>,
@@ -527,6 +614,25 @@ impl SharedState {
         true
     }
 
+    async fn try_claim_leaderboard_probe(&self, id: EndpointId) -> bool {
+        let now = Instant::now();
+        let mut attempts = self.leaderboard_probe_attempts.write().await;
+        if attempts
+            .get(&id)
+            .is_some_and(|ts| now.saturating_duration_since(*ts) < LEADERBOARD_PROBE_COOLDOWN)
+        {
+            return false;
+        }
+        attempts.retain(|_, ts| now.saturating_duration_since(*ts) < LEADERBOARD_PROBE_COOLDOWN);
+        if attempts.len() >= MAX_CACHED_PEERS && !attempts.contains_key(&id) {
+            if let Some(oldest) = attempts.iter().min_by_key(|(_, ts)| **ts).map(|(k, _)| *k) {
+                attempts.remove(&oldest);
+            }
+        }
+        attempts.insert(id, now);
+        true
+    }
+
     async fn persist_local_profile(&self) {
         let Some(dir) = self.data_dir.clone() else {
             return;
@@ -675,6 +781,93 @@ impl SharedState {
                 .map(|(&ch, entries)| (ch, to_items(entries)))
                 .collect(),
         }
+    }
+
+    async fn persist_leaderboard_scores(&self) {
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        let _persist_guard = self.leaderboard_persist_lock.lock().await;
+        let now_ms = unix_now_ms();
+        let encoded: Vec<String> = {
+            let guard = self.leaderboard_scores.read().await;
+            guard
+                .values()
+                .filter(|e| is_leaderboard_envelope_fresh(e.envelope_timestamp_ms, now_ms))
+                .map(|e| e.envelope_hex.clone())
+                .collect()
+        };
+        match tokio::task::spawn_blocking(move || identity::save_leaderboard_scores(&dir, &encoded)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => warn!("failed to persist P2P leaderboard scores: {err:#}"),
+            Err(err) => warn!("failed to join P2P leaderboard scores persist task: {err}"),
+        }
+    }
+
+    async fn record_score_envelope(
+        &self,
+        env: &GossipSealedEnvelope,
+        from_peer: EndpointId,
+        entry: ScoreEntry,
+        persist: bool,
+    ) -> bool {
+        if !is_valid_score_entry(&entry) {
+            return false;
+        }
+        let Ok(wire) = env.to_wire_bytes() else {
+            return false;
+        };
+        if wire.len() > MAX_LEADERBOARD_ENVELOPE_BYTES {
+            return false;
+        }
+        let envelope_hex = hex::encode(&wire);
+        let key: LeaderboardScoreKey = (entry.board.clone(), entry.bracket, entry.sub_key, from_peer);
+        let updated = {
+            let mut guard = self.leaderboard_scores.write().await;
+            if let Some(prev) = guard.get(&key) {
+                if !is_better_score_entry(prev, &entry, env.timestamp_ms) {
+                    return false;
+                }
+            } else if guard.len() >= MAX_LEADERBOARD_ENTRIES {
+                let oldest = guard
+                    .iter()
+                    .min_by_key(|(_, e)| e.envelope_timestamp_ms)
+                    .map(|(k, e)| (k.clone(), e.envelope_timestamp_ms));
+                if let Some((oldest_key, oldest_ts)) = oldest {
+                    if env.timestamp_ms < oldest_ts {
+                        return false;
+                    }
+                    guard.remove(&oldest_key);
+                }
+            }
+            guard.insert(
+                key,
+                StoredScoreEntry {
+                    from_peer,
+                    envelope_timestamp_ms: env.timestamp_ms,
+                    entry,
+                    envelope_hex,
+                },
+            );
+            true
+        };
+        if updated && persist {
+            self.persist_leaderboard_scores().await;
+        }
+        updated
+    }
+
+    async fn leaderboard_remote_snapshot(&self, self_id: EndpointId) -> Vec<(String, u32, ScoreEntry)> {
+        let now_ms = unix_now_ms();
+        let guard = self.leaderboard_scores.read().await;
+        guard
+            .values()
+            .filter(|e| {
+                e.from_peer != self_id
+                    && is_leaderboard_envelope_fresh(e.envelope_timestamp_ms, now_ms)
+            })
+            .map(|e| (e.from_peer.to_string(), synthetic_uid(&e.from_peer), e.entry.clone()))
+            .collect()
     }
 
     async fn insert_kem_key(&self, id: EndpointId, ek: EncapsulationKey<MlKem1024>) {
@@ -1054,6 +1247,14 @@ impl DirectProtocol {
                     envelopes_hex,
                 }
             }
+            DirectWireMessage::GetLeaderboardSnapshot => {
+                let now_ms = unix_now_ms();
+                let envelopes_hex = {
+                    let guard = self.state.leaderboard_scores.read().await;
+                    pack_leaderboard_snapshot_hex(&guard, now_ms)
+                };
+                DirectWireMessage::LeaderboardSnapshot { envelopes_hex }
+            }
             DirectWireMessage::GetProfileShowcase {
                 section,
                 character_id,
@@ -1126,6 +1327,7 @@ impl DirectProtocol {
             }
             DirectWireMessage::ProfileShowcase { .. }
             | DirectWireMessage::ChannelHistory { .. }
+            | DirectWireMessage::LeaderboardSnapshot { .. }
             | DirectWireMessage::Ack => DirectWireMessage::Ack,
         }
     }
@@ -1241,6 +1443,72 @@ impl P2PNode {
                 }
             }
         }
+        let mut initial_leaderboard_scores: BTreeMap<LeaderboardScoreKey, StoredScoreEntry> =
+            BTreeMap::new();
+        if let Some(dir) = &data_dir {
+            match identity::load_leaderboard_scores(dir) {
+                Ok(raw) => {
+                    let topic_id = leaderboard_topic();
+                    for hex_env in raw.into_iter().take(MAX_LEADERBOARD_ENTRIES * 4) {
+                        if hex_env.len() > MAX_LEADERBOARD_ENVELOPE_BYTES * 2 {
+                            continue;
+                        }
+                        let Ok(wire) = hex::decode(&hex_env) else {
+                            continue;
+                        };
+                        if wire.len() > MAX_LEADERBOARD_ENVELOPE_BYTES {
+                            continue;
+                        }
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&wire) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) =
+                            crypto.open_historical_gossip(&topic_id, &env, LEADERBOARD_MAX_AGE_MS)
+                        else {
+                            continue;
+                        };
+                        let Ok(GossipWireMessage::ScoreUpdate { entry }) =
+                            serde_json::from_slice::<GossipWireMessage>(&plaintext)
+                        else {
+                            continue;
+                        };
+                        if !is_valid_score_entry(&entry) {
+                            continue;
+                        }
+                        let key: LeaderboardScoreKey =
+                            (entry.board.clone(), entry.bracket, entry.sub_key, from_peer);
+                        if let Some(prev) = initial_leaderboard_scores.get(&key) {
+                            if !is_better_score_entry(prev, &entry, env.timestamp_ms) {
+                                continue;
+                            }
+                        }
+                        initial_leaderboard_scores.insert(
+                            key,
+                            StoredScoreEntry {
+                                from_peer,
+                                envelope_timestamp_ms: env.timestamp_ms,
+                                entry,
+                                envelope_hex: hex_env,
+                            },
+                        );
+                    }
+                    if initial_leaderboard_scores.len() > MAX_LEADERBOARD_ENTRIES {
+                        let mut by_age: Vec<(LeaderboardScoreKey, i64)> = initial_leaderboard_scores
+                            .iter()
+                            .map(|(k, e)| (k.clone(), e.envelope_timestamp_ms))
+                            .collect();
+                        by_age.sort_by_key(|(_, ts)| *ts);
+                        let excess = initial_leaderboard_scores.len() - MAX_LEADERBOARD_ENTRIES;
+                        for (k, _) in by_age.into_iter().take(excess) {
+                            initial_leaderboard_scores.remove(&k);
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!("failed to load P2P leaderboard scores: {err:#}");
+                }
+            }
+        }
         let initial_profile = if let Some(dir) = &data_dir {
             match identity::load_local_profile(dir) {
                 Ok(Some(profile)) => profile,
@@ -1328,6 +1596,39 @@ impl P2PNode {
                 );
             }
         }
+        // Also seed any peer missing from peer_profiles.json using persisted leaderboard scores.
+        for stored in initial_leaderboard_scores.values() {
+            if stored.from_peer == self_id || loaded_from_disk.contains(&stored.from_peer) {
+                continue;
+            }
+            let Some(ref prof) = stored.entry.profile else {
+                continue;
+            };
+            if !prof.is_meaningful() {
+                continue;
+            }
+            let entry_ts = (stored.envelope_timestamp_ms / 1000).max(0);
+            if let Some(existing) = initial_peer_profiles.get_mut(&stored.from_peer) {
+                if entry_ts > existing.updated_at {
+                    existing.profile = prof.clone();
+                    existing.updated_at = entry_ts;
+                    existing.persisted_at = entry_ts;
+                }
+                continue;
+            }
+            if initial_peer_profiles.len() >= MAX_CACHED_PEERS {
+                continue;
+            }
+            initial_peer_profiles.insert(
+                stored.from_peer,
+                CachedPeerProfile {
+                    profile: prof.clone(),
+                    updated_at: entry_ts,
+                    persisted_at: entry_ts,
+                    probed_at: None,
+                },
+            );
+        }
         let state = Arc::new(SharedState {
             data_dir,
             crypto,
@@ -1347,6 +1648,10 @@ impl P2PNode {
             history_probe_attempts: RwLock::new(HashMap::new()),
             channel_history: RwLock::new(initial_history),
             history_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_attempts: RwLock::new(HashMap::new()),
+            leaderboard_scores: RwLock::new(initial_leaderboard_scores),
+            leaderboard_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_slots: Arc::new(Semaphore::new(MAX_LEADERBOARD_PROBES_ON_JOIN)),
             probe_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_PROFILE_PROBES)),
             pending_friend_applies: RwLock::new(HashMap::new()),
             pending_mentor_applies: RwLock::new(HashMap::new()),
@@ -1483,6 +1788,10 @@ impl P2PNode {
         channel: Option<i32>,
     ) -> Vec<(i32, Vec<WorldChatHistoryItem>)> {
         self.state.channel_history_items(channel).await
+    }
+
+    pub async fn leaderboard_scores_snapshot(&self) -> Vec<(String, u32, ScoreEntry)> {
+        self.state.leaderboard_remote_snapshot(self.id()).await
     }
 
     pub async fn set_local_profile(&self, profile: PeerProfile) {
@@ -1626,8 +1935,16 @@ impl P2PNode {
         }
         if !self.channels.read().await.contains_key(&1) {
             let _ = self.join_channel(1, filtered.clone()).await;
-        } else if let Some(active) = self.channels.read().await.get(&1) {
-            let _ = active.sender.join_peers(filtered.clone()).await;
+        }
+        let channel_senders: Vec<GossipSender> = self
+            .channels
+            .read()
+            .await
+            .values()
+            .map(|a| a.sender.clone())
+            .collect();
+        for sender in channel_senders {
+            let _ = sender.join_peers(filtered.clone()).await;
         }
         let lb_sender = self.leaderboard.read().await.as_ref().map(|a| a.sender.clone());
         if let Some(sender) = lb_sender {
@@ -1679,12 +1996,22 @@ impl P2PNode {
             }
         }
         let mut spawned = 0usize;
+        let mut lb_spawned = 0usize;
         for peer in unique_peers {
-            if spawned >= MAX_BOOTSTRAP_PROBES_PER_CYCLE {
-                break;
-            }
-            if spawn_profile_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await {
+            if spawned < MAX_BOOTSTRAP_PROBES_PER_CYCLE
+                && spawn_profile_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await
+            {
                 spawned += 1;
+            }
+            if lb_spawned < MAX_LEADERBOARD_PROBES_ON_JOIN
+                && spawn_leaderboard_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await
+            {
+                lb_spawned += 1;
+            }
+            if spawned >= MAX_BOOTSTRAP_PROBES_PER_CYCLE
+                && lb_spawned >= MAX_LEADERBOARD_PROBES_ON_JOIN
+            {
+                break;
             }
         }
         Ok(())
@@ -2028,12 +2355,24 @@ impl P2PNode {
 
     pub async fn join_leaderboards(&self, extra_bootstrap: Vec<EndpointId>) -> Result<()> {
         if self.leaderboard.read().await.is_some() {
+            if !extra_bootstrap.is_empty() {
+                let filtered: Vec<EndpointId> = extra_bootstrap
+                    .into_iter()
+                    .filter(|p| *p != self.id())
+                    .collect();
+                if let Some(sender) = self.leaderboard.read().await.as_ref().map(|a| a.sender.clone()) {
+                    let _ = sender.join_peers(filtered.clone()).await;
+                }
+                for peer in filtered.into_iter().take(MAX_LEADERBOARD_PROBES_ON_JOIN) {
+                    spawn_leaderboard_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await;
+                }
+            }
             return Ok(());
         }
         let peers = self.collect_bootstrap(extra_bootstrap).await;
 
         let topic_id = leaderboard_topic();
-        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let topic = self.gossip.subscribe(topic_id, peers.clone()).await?;
         let (sender, mut receiver) = topic.split();
         let state = Arc::clone(&self.state);
         let endpoint = self.endpoint.clone();
@@ -2055,14 +2394,21 @@ impl P2PNode {
                         if let Ok(GossipWireMessage::ScoreUpdate { entry }) =
                             serde_json::from_slice::<GossipWireMessage>(&plaintext)
                         {
+                            if !is_valid_score_entry(&entry) {
+                                continue;
+                            }
                             if let Some(ref prof) = entry.profile {
                                 state.insert_profile(from_peer, prof.clone()).await;
                             }
                             state.mark_online(from_peer).await;
+                            state
+                                .record_score_envelope(&env, from_peer, entry.clone(), true)
+                                .await;
                             let _ = state.events.send(BridgeEvent::ScoreUpdate {
                                 from_peer: from_peer.to_string(),
                                 from_uid: synthetic_uid(&from_peer),
                                 entry,
+                                historical: false,
                             });
                         }
                     }
@@ -2071,6 +2417,7 @@ impl P2PNode {
                             info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
                         }
                         spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                        spawn_leaderboard_probe(endpoint.clone(), Arc::clone(&state), peer).await;
                     }
                     Ok(GossipEvent::NeighborDown(peer)) => {
                         debug!("peer left gossip mesh: {peer}");
@@ -2092,19 +2439,36 @@ impl P2PNode {
         {
             prev.task.abort();
         }
+        let mut probed = 0usize;
+        for peer in peers {
+            if probed >= MAX_LEADERBOARD_PROBES_ON_JOIN {
+                break;
+            }
+            if spawn_leaderboard_probe(self.endpoint.clone(), Arc::clone(&self.state), peer).await {
+                probed += 1;
+            }
+        }
         Ok(())
     }
 
     pub async fn publish_score(&self, entry: ScoreEntry) -> Result<()> {
+        if !is_valid_score_entry(&entry) {
+            bail!("invalid leaderboard score entry");
+        }
         if self.leaderboard.read().await.is_none() {
             self.join_leaderboards(Vec::new()).await?;
         }
-        let wire = GossipWireMessage::ScoreUpdate { entry };
+        let wire = GossipWireMessage::ScoreUpdate {
+            entry: entry.clone(),
+        };
         let env = self
             .state
             .crypto
             .seal_gossip(&leaderboard_topic(), &serde_json::to_vec(&wire)?)?;
         let payload = Bytes::from(env.to_wire_bytes()?);
+        self.state
+            .record_score_envelope(&env, self.id(), entry, true)
+            .await;
         let guard = self.leaderboard.read().await;
         let active = guard
             .as_ref()
@@ -3462,6 +3826,129 @@ async fn spawn_history_probe(
     true
 }
 
+async fn fetch_leaderboard_snapshot_with(
+    endpoint: &Endpoint,
+    state: &SharedState,
+    target: EndpointAddr,
+) -> Result<usize> {
+    let reply = direct_rpc_with(
+        endpoint,
+        state,
+        target,
+        &DirectWireMessage::GetLeaderboardSnapshot,
+    )
+    .await?;
+    let DirectWireMessage::LeaderboardSnapshot { envelopes_hex } = reply else {
+        return Err(anyhow!("unexpected leaderboard snapshot reply: {reply:?}"));
+    };
+    let topic_id = leaderboard_topic();
+    let self_id = endpoint.id();
+    let mut accepted_count = 0usize;
+    let mut newly_added_remote: Vec<(EndpointId, ScoreEntry)> = Vec::new();
+    let mut profiles_inserted = false;
+    for hex_env in envelopes_hex.into_iter().take(MAX_LEADERBOARD_ENTRIES) {
+        if hex_env.len() > MAX_LEADERBOARD_ENVELOPE_BYTES * 2 {
+            continue;
+        }
+        let Ok(wire) = hex::decode(&hex_env) else {
+            continue;
+        };
+        if wire.len() > MAX_LEADERBOARD_ENVELOPE_BYTES {
+            continue;
+        }
+        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&wire) else {
+            continue;
+        };
+        let Ok((from_peer, plaintext)) =
+            state
+                .crypto
+                .open_historical_gossip(&topic_id, &env, LEADERBOARD_MAX_AGE_MS)
+        else {
+            continue;
+        };
+        let Ok(GossipWireMessage::ScoreUpdate { entry }) =
+            serde_json::from_slice::<GossipWireMessage>(&plaintext)
+        else {
+            continue;
+        };
+        if !is_valid_score_entry(&entry) {
+            continue;
+        }
+        if from_peer != self_id {
+            if let Some(ref prof) = entry.profile {
+                if state
+                    .insert_profile_if_absent(from_peer, prof.clone(), (env.timestamp_ms / 1000).max(0))
+                    .await
+                {
+                    profiles_inserted = true;
+                }
+            }
+        }
+        if state
+            .record_score_envelope(&env, from_peer, entry.clone(), false)
+            .await
+        {
+            accepted_count += 1;
+            if from_peer != self_id {
+                newly_added_remote.push((from_peer, entry));
+            }
+        }
+    }
+    if profiles_inserted {
+        state.persist_peer_profiles().await;
+    }
+    if accepted_count > 0 {
+        state.persist_leaderboard_scores().await;
+    }
+    for (from_peer, entry) in newly_added_remote {
+        let _ = state.events.send(BridgeEvent::ScoreUpdate {
+            from_peer: from_peer.to_string(),
+            from_uid: synthetic_uid(&from_peer),
+            entry,
+            historical: true,
+        });
+    }
+    Ok(accepted_count)
+}
+
+async fn spawn_leaderboard_probe(
+    endpoint: Endpoint,
+    state: Arc<SharedState>,
+    peer_id: EndpointId,
+) -> bool {
+    if peer_id == endpoint.id() {
+        return false;
+    }
+    let Ok(permit) = Arc::clone(&state.leaderboard_probe_slots).try_acquire_owned() else {
+        return false;
+    };
+    if !state.try_claim_leaderboard_probe(peer_id).await {
+        drop(permit);
+        return false;
+    }
+    tokio::spawn(async move {
+        let _permit = permit;
+        match tokio::time::timeout(
+            LEADERBOARD_PROBE_TIMEOUT,
+            fetch_leaderboard_snapshot_with(&endpoint, &state, peer_id.into()),
+        )
+        .await
+        {
+            Ok(Ok(count)) if count > 0 => {
+                info!("synced {count} persisted leaderboard score(s) from {peer_id}");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                debug!("background leaderboard sync from {peer_id} failed: {err:#}");
+            }
+            Err(_) => {
+                debug!("background leaderboard sync from {peer_id} timed out");
+            }
+        }
+    });
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3552,6 +4039,10 @@ mod tests {
             history_probe_attempts: RwLock::new(HashMap::new()),
             channel_history: RwLock::new(BTreeMap::new()),
             history_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_attempts: RwLock::new(HashMap::new()),
+            leaderboard_scores: RwLock::new(BTreeMap::new()),
+            leaderboard_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_slots: Arc::new(Semaphore::new(4)),
             probe_slots: Arc::new(Semaphore::new(4)),
             pending_friend_applies: RwLock::new(HashMap::new()),
             pending_mentor_applies: RwLock::new(HashMap::new()),
@@ -3694,6 +4185,10 @@ mod tests {
             history_probe_attempts: RwLock::new(HashMap::new()),
             channel_history: RwLock::new(BTreeMap::new()),
             history_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_attempts: RwLock::new(HashMap::new()),
+            leaderboard_scores: RwLock::new(BTreeMap::new()),
+            leaderboard_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_slots: Arc::new(Semaphore::new(4)),
             probe_slots: Arc::new(Semaphore::new(4)),
             pending_friend_applies: RwLock::new(HashMap::new()),
             pending_mentor_applies: RwLock::new(HashMap::new()),
@@ -3756,6 +4251,296 @@ mod tests {
         let saved = loaded.get(&meaningful_id).expect("meaningful peer persisted");
         assert!(saved.updated_at >= now_unix);
         assert_eq!(saved.profile, profile);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn leaderboard_snapshot_packing_fits_max_pq_bucket() {
+        let now_ms = unix_now_ms();
+        let mut map: BTreeMap<LeaderboardScoreKey, StoredScoreEntry> = BTreeMap::new();
+        for i in 0..50i32 {
+            let peer = SecretKey::generate().public();
+            let entry = ScoreEntry {
+                board: "warzone".into(),
+                bracket: 101 + (i % 6),
+                sub_key: 486,
+                score: 1_000_000 + i as i64,
+                timestamp: (now_ms / 1000) - i as i64,
+                ..Default::default()
+            };
+            map.insert(
+                (entry.board.clone(), entry.bracket, entry.sub_key, peer),
+                StoredScoreEntry {
+                    from_peer: peer,
+                    envelope_timestamp_ms: now_ms - (i as i64 * 1_000),
+                    entry,
+                    envelope_hex: "bb".repeat(900), // 1800 hex chars each
+                },
+            );
+        }
+        let packed = pack_leaderboard_snapshot_hex(&map, now_ms);
+        assert!(!packed.is_empty() && packed.len() < map.len());
+        let encoded = serde_json::to_vec(&DirectWireMessage::LeaderboardSnapshot {
+            envelopes_hex: packed,
+        })
+        .expect("serialize leaderboard snapshot");
+        assert!(
+            encoded.len() <= MAX_DIRECT_PLAINTEXT_BYTES,
+            "encoded leaderboard snapshot {} exceeds MAX_DIRECT_PLAINTEXT_BYTES {}",
+            encoded.len(),
+            MAX_DIRECT_PLAINTEXT_BYTES
+        );
+    }
+
+    #[tokio::test]
+    async fn leaderboard_16k_bucket_envelope_records_and_packs_within_direct_limit() {
+        let key = SecretKey::generate();
+        let peer_id = key.public();
+        let crypto = Arc::new(CryptoEngine::new(key));
+        let (events, _) = broadcast::channel(16);
+        let state = SharedState {
+            data_dir: None,
+            crypto: Arc::clone(&crypto),
+            peer_kem_keys: RwLock::new(HashMap::new()),
+            local_profile: RwLock::new(PeerProfile::default()),
+            profile_persist_lock: tokio::sync::Mutex::new(()),
+            last_profile_broadcast: RwLock::new(HashMap::new()),
+            local_hosted_guild: RwLock::new(None),
+            last_directory_announce: RwLock::new(None),
+            known_guilds: RwLock::new(HashMap::new()),
+            saved_peers: RwLock::new(BTreeSet::new()),
+            bootstrap_peers: RwLock::new(BTreeSet::new()),
+            peer_profiles: RwLock::new(BTreeMap::new()),
+            peer_profiles_persist_lock: tokio::sync::Mutex::new(()),
+            online_peers: RwLock::new(HashMap::new()),
+            profile_probe_attempts: RwLock::new(HashMap::new()),
+            history_probe_attempts: RwLock::new(HashMap::new()),
+            channel_history: RwLock::new(BTreeMap::new()),
+            history_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_attempts: RwLock::new(HashMap::new()),
+            leaderboard_scores: RwLock::new(BTreeMap::new()),
+            leaderboard_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_slots: Arc::new(Semaphore::new(4)),
+            probe_slots: Arc::new(Semaphore::new(4)),
+            pending_friend_applies: RwLock::new(HashMap::new()),
+            pending_mentor_applies: RwLock::new(HashMap::new()),
+            pending_showcase_replies: RwLock::new(HashMap::new()),
+            showcase_seq: AtomicU64::new(0),
+            events,
+        };
+        let entry = ScoreEntry {
+            board: "warzone".into(),
+            bracket: 106,
+            sub_key: 486,
+            score: 4_500_000,
+            character_ids: vec![1021001, 1021002, 1021003],
+            arena_records: (0..12)
+                .map(|i| crate::protocol::ArenaAreaRecord {
+                    area_id: 20100 + i,
+                    point: 500_000 + i * 1000,
+                    select_environment: 2,
+                    character_list: vec![1021001, 1021002, 1021003],
+                    head_fashion_ids: vec![1021001, 1021002, 1021003],
+                    head_fashion_types: vec![1, 1, 1],
+                    ability_list: vec![8100, 8000, 7900],
+                    partner_list: vec![1001, 1002, 1003],
+                    quality_list: vec![6, 6, 6],
+                })
+                .collect(),
+            timestamp: unix_now_secs(),
+            profile: Some(PeerProfile {
+                name: "HeavyWarZonePeer".into(),
+                level: 120,
+                sign: "x".repeat(2048),
+                ..Default::default()
+            }),
+        };
+        let pt = serde_json::to_vec(&GossipWireMessage::ScoreUpdate {
+            entry: entry.clone(),
+        })
+        .unwrap();
+        assert!(pt.len() > 4096, "plaintext {} should force 16 KiB bucket", pt.len());
+        let env = crypto.seal_gossip(&leaderboard_topic(), &pt).unwrap();
+        let wire_len = env.to_wire_bytes().unwrap().len();
+        assert!(
+            wire_len > 16_384 && wire_len <= MAX_LEADERBOARD_ENVELOPE_BYTES,
+            "16 KiB bucket wire len {wire_len} must be accepted"
+        );
+        assert!(state.record_score_envelope(&env, peer_id, entry, false).await);
+        let guard = state.leaderboard_scores.read().await;
+        let packed = pack_leaderboard_snapshot_hex(&guard, unix_now_ms());
+        assert_eq!(packed.len(), 1);
+        let encoded = serde_json::to_vec(&DirectWireMessage::LeaderboardSnapshot {
+            envelopes_hex: packed,
+        })
+        .unwrap();
+        assert!(encoded.len() <= MAX_DIRECT_PLAINTEXT_BYTES);
+    }
+
+    #[tokio::test]
+    async fn leaderboard_persistence_keeps_best_verifies_signatures_and_drops_tampered() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-p2p-lb-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let key_self = SecretKey::generate();
+        let key_peer = SecretKey::generate();
+        let peer_id = key_peer.public();
+        let crypto_self = Arc::new(CryptoEngine::new(key_self.clone()));
+        let crypto_peer = CryptoEngine::new(key_peer);
+        let (events, _) = broadcast::channel(64);
+        let state = SharedState {
+            data_dir: Some(temp_dir.clone()),
+            crypto: Arc::clone(&crypto_self),
+            peer_kem_keys: RwLock::new(HashMap::new()),
+            local_profile: RwLock::new(PeerProfile::default()),
+            profile_persist_lock: tokio::sync::Mutex::new(()),
+            last_profile_broadcast: RwLock::new(HashMap::new()),
+            local_hosted_guild: RwLock::new(None),
+            last_directory_announce: RwLock::new(None),
+            known_guilds: RwLock::new(HashMap::new()),
+            saved_peers: RwLock::new(BTreeSet::new()),
+            bootstrap_peers: RwLock::new(BTreeSet::new()),
+            peer_profiles: RwLock::new(BTreeMap::new()),
+            peer_profiles_persist_lock: tokio::sync::Mutex::new(()),
+            online_peers: RwLock::new(HashMap::new()),
+            profile_probe_attempts: RwLock::new(HashMap::new()),
+            history_probe_attempts: RwLock::new(HashMap::new()),
+            channel_history: RwLock::new(BTreeMap::new()),
+            history_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_attempts: RwLock::new(HashMap::new()),
+            leaderboard_scores: RwLock::new(BTreeMap::new()),
+            leaderboard_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_slots: Arc::new(Semaphore::new(4)),
+            probe_slots: Arc::new(Semaphore::new(4)),
+            pending_friend_applies: RwLock::new(HashMap::new()),
+            pending_mentor_applies: RwLock::new(HashMap::new()),
+            pending_showcase_replies: RwLock::new(HashMap::new()),
+            showcase_seq: AtomicU64::new(0),
+            events,
+        };
+
+        let topic = leaderboard_topic();
+        let now_ms = unix_now_ms();
+        let seal_peer = |entry: &ScoreEntry, at_ms: i64| {
+            crypto_peer
+                .seal_gossip_at_for_test(
+                    &topic,
+                    &serde_json::to_vec(&GossipWireMessage::ScoreUpdate {
+                        entry: entry.clone(),
+                    })
+                    .unwrap(),
+                    at_ms,
+                )
+                .unwrap()
+        };
+
+        let wz_low = ScoreEntry {
+            board: "warzone".into(),
+            bracket: 106,
+            sub_key: 486,
+            score: 1_500_000,
+            timestamp: (now_ms / 1000) - 200,
+            profile: Some(PeerProfile {
+                name: "LegendPeer".into(),
+                level: 120,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let wz_high = ScoreEntry {
+            score: 2_300_000,
+            timestamp: (now_ms / 1000) - 100,
+            ..wz_low.clone()
+        };
+        let wz_equal_later = ScoreEntry {
+            timestamp: (now_ms / 1000) - 50,
+            ..wz_high.clone()
+        };
+        let ppc_entry = ScoreEntry {
+            board: "ppc:486".into(),
+            bracket: 7,
+            sub_key: 0,
+            score: 1_900_000,
+            character_ids: vec![1021001, 1021002, 1021003],
+            timestamp: (now_ms / 1000) - 80,
+            profile: wz_low.profile.clone(),
+            ..Default::default()
+        };
+
+        assert!(state
+            .record_score_envelope(&seal_peer(&wz_low, now_ms - 5_000), peer_id, wz_low, false)
+            .await);
+        assert!(state
+            .record_score_envelope(&seal_peer(&wz_high, now_ms - 4_000), peer_id, wz_high.clone(), false)
+            .await);
+        assert!(
+            !state
+                .record_score_envelope(
+                    &seal_peer(&wz_equal_later, now_ms - 3_000),
+                    peer_id,
+                    wz_equal_later,
+                    false
+                )
+                .await,
+            "equal score with newer timestamp must not overwrite earlier tie-break"
+        );
+        assert!(state
+            .record_score_envelope(&seal_peer(&ppc_entry, now_ms - 2_000), peer_id, ppc_entry.clone(), true)
+            .await);
+
+        // Inject tampered, cross-topic, expired (>14d), and garbage hex on disk; reload must drop all four.
+        let mut on_disk = identity::load_leaderboard_scores(&temp_dir).expect("load saved");
+        assert_eq!(on_disk.len(), 2);
+        let mut tampered_bytes = hex::decode(&on_disk[0]).unwrap();
+        let last = tampered_bytes.len() - 1;
+        tampered_bytes[last] ^= 0xFF;
+        on_disk.push(hex::encode(tampered_bytes));
+        let cross_topic_env = crypto_peer
+            .seal_gossip_at_for_test(
+                &channel_topic(1),
+                &serde_json::to_vec(&GossipWireMessage::ScoreUpdate {
+                    entry: ppc_entry.clone(),
+                })
+                .unwrap(),
+                now_ms - 1_000,
+            )
+            .unwrap();
+        on_disk.push(hex::encode(cross_topic_env.to_wire_bytes().unwrap()));
+        let expired_env = seal_peer(&ppc_entry, now_ms - (LEADERBOARD_MAX_AGE_MS as i64) - 60_000);
+        on_disk.push(hex::encode(expired_env.to_wire_bytes().unwrap()));
+        on_disk.push("not-valid-hex!".into());
+        identity::save_leaderboard_scores(&temp_dir, &on_disk).expect("write tampered");
+
+        // Reload via crypto verification (mirroring P2PNode::from_endpoint).
+        let reloaded = identity::load_leaderboard_scores(&temp_dir).expect("reload");
+        let mut verified = Vec::new();
+        for hex_env in reloaded {
+            let Ok(wire) = hex::decode(&hex_env) else {
+                continue;
+            };
+            let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&wire) else {
+                continue;
+            };
+            if let Ok((from_peer, pt)) =
+                crypto_self.open_historical_gossip(&topic, &env, LEADERBOARD_MAX_AGE_MS)
+            {
+                if let Ok(GossipWireMessage::ScoreUpdate { entry }) =
+                    serde_json::from_slice::<GossipWireMessage>(&pt)
+                {
+                    verified.push((from_peer, entry));
+                }
+            }
+        }
+        assert_eq!(verified.len(), 2);
+        assert!(verified.iter().any(|(p, e)| *p == peer_id && e.board == "warzone" && e.score == 2_300_000));
+        assert!(verified.iter().any(|(p, e)| *p == peer_id && e.board == "ppc:486" && e.score == 1_900_000));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -1,0 +1,18 @@
+[Unit]
+Description=AscNet P2P Sidecar (Always-On Anchor & Bridge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ascnet
+WorkingDirectory=/var/lib/ascnet-p2p
+ExecStart=/usr/local/bin/ascnet-p2p --port 2336 --data-dir /var/lib/ascnet-p2p
+Environment=RUST_LOG=ascnet_p2p=info,iroh::protocol=error,warn
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+[package]
+name = "ascnet-discord-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Minimal-RSS Discord <-> AscNet P2P world chat relay for channels 1-7"
+
+[dependencies]
+anyhow = "1.0"
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+webpki-roots = "1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

@@ -363,6 +363,10 @@ pub enum DirectWireMessage {
         channel: i32,
         envelopes_hex: Vec<String>,
     },
+    GetLeaderboardSnapshot,
+    LeaderboardSnapshot {
+        envelopes_hex: Vec<String>,
+    },
     GetProfileShowcase {
         section: String,
         #[serde(default)]
@@ -716,6 +720,8 @@ pub enum BridgeEvent {
         from_peer: String,
         from_uid: u32,
         entry: ScoreEntry,
+        #[serde(default)]
+        historical: bool,
     },
     MentorApply {
         from_peer: String,

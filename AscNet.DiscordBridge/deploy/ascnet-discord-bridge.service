@@ -1,0 +1,17 @@
+[Unit]
+Description=AscNet Discord <-> P2P World Chat Bridge
+After=network-online.target ascnet-p2p.service
+Wants=network-online.target ascnet-p2p.service
+
+[Service]
+Type=simple
+User=ascnet
+ExecStart=/usr/local/bin/ascnet-discord-bridge --config /etc/ascnet-discord-bridge/config.json
+Environment=RUST_LOG=ascnet_discord_bridge=info,warn
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

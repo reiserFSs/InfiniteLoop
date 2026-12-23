@@ -26,6 +26,7 @@ namespace AscNet.GameServer
         private volatile bool isStopping;
 
         public static Server Instance => _instance.Value;
+        internal static bool IsInstanceCreated => _instance.IsValueCreated;
 
         public bool IsListening => isListening;
 

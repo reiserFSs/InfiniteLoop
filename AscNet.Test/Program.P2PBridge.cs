@@ -792,6 +792,113 @@ internal partial class Program
                     "non-GM P2P overrides valid offline feature group with weekly default");
             }
             AssertEqual(defaultSection, ppcState.BossChallengeSelectedSection, "weekly default section stable");
+
+            // Historical score_update populates WZ & PPC boards and backfills profile WITHOUT marking offline peer online.
+            P2PBridge.HandleEventLine($$"""{"event":"score_update","from_peer":"offlineLegendPeer","from_uid":1300000220,"historical":true,"entry":{"board":"warzone","bracket":106,"sub_key":{{activityNo}},"score":3100000,"character_ids":[1021001],"timestamp":1700000090,"profile":{"name":"OfflineLegend","level":120} } }""");
+            AssertEqual(1, P2PBridge.GetLeaderboardScores("warzone", 106, activityNo).Count(s => s.Uid == 1300000220u), "historical score_update populates WZ leaderboard");
+            AssertEqual(true, P2PBridge.TryGetRemotePlayerInfo(1300000220u, out var offlineLegendInfo), "historical score_update backfills peer profile");
+            AssertEqual("OfflineLegend", offlineLegendInfo.Name, "historical score_update peer name");
+            AssertEqual(false, offlineLegendInfo.IsOnline, "historical score_update does not mark offline peer online");
+
+            // Auto-republish on login/reconnect: WZ across two distinct tiers, skipping tainted/stale/modified states.
+            P2PBridge.SetConnectedForTests(true);
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            var currentArenaActivity = (int)RequiredMethod(arenaModule, "CurrentActivity", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic, [typeof(long?)]).Invoke(null, [null])!;
+            var arenaChallenges = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>()
+                .Where(c => localPlayer.PlayerData.Level >= c.MinLv && (c.MaxLv <= 0 || localPlayer.PlayerData.Level <= c.MaxLv))
+                .GroupBy(c => c.ArenaLv)
+                .Select(g => g.First())
+                .Take(2)
+                .ToList();
+            AssertEqual(true, arenaChallenges.Count >= 2, "at least two distinct WZ challenge tiers available");
+
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaZoneOverrideAreaId = 0;
+            ppcState.ArenaFluctuationLevel = 0;
+            ppcState.ArenaLevel = arenaChallenges[0].ArenaLv;
+            ppcState.ArenaChallengeId = arenaChallenges[0].ChallengeId;
+            ppcState.ArenaPoint = 1_450_000;
+            ppcState.ArenaLastPointTime = 1_766_400_111;
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string wzRepublish1), "WZ auto-republish emits tier 1 score");
+            AssertEqual(true, wzRepublish1.Contains("\"op\":\"publish_score\"", StringComparison.Ordinal)
+                && wzRepublish1.Contains($"\"bracket\":{arenaChallenges[0].ChallengeId}", StringComparison.Ordinal)
+                && wzRepublish1.Contains($"\"sub_key\":{currentArenaActivity}", StringComparison.Ordinal)
+                && wzRepublish1.Contains("\"score\":1450000", StringComparison.Ordinal), "WZ tier 1 republish payload matches");
+
+            ppcState.ArenaLevel = arenaChallenges[1].ArenaLv;
+            ppcState.ArenaChallengeId = arenaChallenges[1].ChallengeId;
+            ppcState.ArenaPoint = 2_650_000;
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string wzRepublish2), "WZ auto-republish emits tier 2 score");
+            AssertEqual(true, wzRepublish2.Contains($"\"bracket\":{arenaChallenges[1].ChallengeId}", StringComparison.Ordinal)
+                && wzRepublish2.Contains("\"score\":2650000", StringComparison.Ordinal), "WZ tier 2 republish payload matches");
+
+            // Tainted or stale WZ cycle must NOT auto-republish.
+            ppcState.ArenaTaintedActivityNo = currentArenaActivity;
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "tainted WZ score skipped on auto-republish");
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaActivityNo = currentArenaActivity - 1;
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "previous-week WZ score skipped on auto-republish");
+
+            // Auto-republish on login/reconnect: PPC Normal (total + section) & Intensive Battle (total + stage), skipping tainted/stale.
+            var allBossSections = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.bosssingle.BossSingleSectionTable>();
+            var bossSectionRow = allBossSections.First(s => s.AfreshId == grade8.AfreshId && s.StageId.Count > 0);
+            int ppcSectionId = bossSectionRow.SectionId;
+            int ppcStageId = bossSectionRow.StageId[0];
+            var challengeSectionRow = allBossSections.First(s => s.Id == defaultSection && s.AfreshId == grade8.AfreshId && s.StageId.Count > 0);
+            int challengeStageId = challengeSectionRow.StageId[0];
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossLevelType = 8;
+            ppcState.BossTotalScore = 1_850_000;
+            ppcState.BossLastScoreTime = 1_766_400_222;
+            ppcState.BossList = [ppcSectionId];
+            ppcState.BossStageRecords = [new AscNet.Common.Database.BossSingleStageRecordState { StageId = ppcStageId, Score = 620_000, MaxScore = 620_000 }];
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossChallengeSelectedSection = defaultSection;
+            ppcState.BossChallengeSelectedFeatureGroup = defaultFeatureGroup;
+            ppcState.BossChallengeHistory =
+            [
+                new AscNet.Common.Database.BossSingleChallengeHistoryRecordState
+                {
+                    StageId = challengeStageId,
+                    Score = 910_000,
+                    Characters = [1021001, 1021002, 1021003]
+                }
+            ];
+
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            List<string> ppcCmds = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd))
+                ppcCmds.Add(cmd);
+            AssertEqual(true, ppcCmds.Any(c => c.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal) && c.Contains("\"bracket\":8", StringComparison.Ordinal) && c.Contains("\"sub_key\":0", StringComparison.Ordinal) && c.Contains("\"score\":1850000", StringComparison.Ordinal)),
+                "PPC auto-republish emits normal total score");
+            AssertEqual(true, ppcCmds.Any(c => c.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal) && c.Contains($"\"sub_key\":{ppcSectionId}", StringComparison.Ordinal) && c.Contains("\"score\":620000", StringComparison.Ordinal)),
+                "PPC auto-republish emits active section score");
+            AssertEqual(true, ppcCmds.Any(c => c.Contains($"\"board\":\"ppc_challenge:{activityNo}\"", StringComparison.Ordinal) && c.Contains("\"sub_key\":0", StringComparison.Ordinal) && c.Contains("\"score\":910000", StringComparison.Ordinal)),
+                "PPC auto-republish emits intensive total score");
+            AssertEqual(true, ppcCmds.Any(c => c.Contains($"\"board\":\"ppc_challenge:{activityNo}\"", StringComparison.Ordinal) && c.Contains($"\"sub_key\":{challengeStageId}", StringComparison.Ordinal) && c.Contains("\"score\":910000", StringComparison.Ordinal)),
+                "PPC auto-republish emits intensive stage score");
+
+            // Tainted Intensive Battle skips ppc_challenge while still publishing untainted normal PPC.
+            ppcState.BossChallengeTaintedActivityNo = activityNo;
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            List<string> taintedChalCmds = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd))
+                taintedChalCmds.Add(cmd);
+            AssertEqual(false, taintedChalCmds.Any(c => c.Contains("ppc_challenge:", StringComparison.Ordinal)),
+                "tainted Intensive Battle skipped on auto-republish");
+            AssertEqual(true, taintedChalCmds.Any(c => c.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal)),
+                "untainted normal PPC still publishes when intensive is tainted");
+
+            // Stale PPC week publishes nothing.
+            ppcState.BossActivityNo = activityNo - 1;
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "previous-week PPC scores skipped on auto-republish");
+            P2PBridge.SetConnectedForTests(false);
         }
         finally
         {
@@ -1055,24 +1162,27 @@ internal partial class Program
             P2PBridge.HandleEventLine($$"""{"event":"world_chat","channel":1,"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"m-new","msg":{"msg_type":1,"content":"synced later","nick_name":"RemoteMentor","create_time":1700000130} }""");
             AssertEqual(false, harness.TryReadAvailablePacket("duplicate live world_chat", out _), "duplicate msg_id not pushed twice");
 
-            // 6. Channel 2 history is delivered on SelectChatChannelRequest(2) only once.
+            // 6. Channel 2 history is delivered on SelectChatChannelRequest(wire=1 -> UI CH2 / P2P CH2) only once.
             P2PBridge.HandleEventLine($$"""
                 {"event":"world_chat_history","channel":2,"messages":[
                     {"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"m-ch2","msg":{"msg_type":1,"content":"channel two hello","nick_name":"RemoteMentor","create_time":1700000200} }
                 ]}
                 """);
             InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_003,
-                new SelectChatChannelRequest { ChannelId = 2 });
+                new SelectChatChannelRequest { ChannelId = 1 });
             AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_003, nameof(SelectChatChannelResponse), "select channel 2", maxPacketsToRead: 8).Code, "select channel 2 code");
             NotifyWorldChat ch2Batch = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "channel 2 history push", maxPacketsToRead: 8);
             AssertEqual(1, ch2Batch.ChatMessages.Count, "channel 2 history delivered on select");
             AssertEqual("channel two hello", ch2Batch.ChatMessages[0].Content, "channel 2 history content");
 
-            // Re-selecting channel 2 emits no duplicate NotifyWorldChat.
+            // Re-selecting channel 2 (wire=1) emits no duplicate NotifyWorldChat, and switching back to UI CH1 (wire=0) succeeds.
             InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_004,
-                new SelectChatChannelRequest { ChannelId = 2 });
+                new SelectChatChannelRequest { ChannelId = 1 });
             AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_004, nameof(SelectChatChannelResponse), "re-select channel 2", maxPacketsToRead: 8).Code, "re-select channel 2 code");
             AssertEqual(false, harness.TryReadAvailablePacket("duplicate channel 2 history", out _), "channel 2 history not re-pushed on re-select");
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_005,
+                new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_005, nameof(SelectChatChannelResponse), "select channel 1 (wire 0)", maxPacketsToRead: 8).Code, "select channel 1 (wire 0) succeeds");
         }
         finally
         {

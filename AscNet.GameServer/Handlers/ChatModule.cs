@@ -159,9 +159,11 @@ namespace AscNet.GameServer.Handlers
 
     internal class ChatModule
     {
+        // Internal/P2P world channels are 1-based (1..=8, matching UI channels 1..7 + Recruit channel 8).
+        // PGR wire RPCs (EnterWorldChatResponse, GetWorldChannelInfoResponse, SelectChatChannelRequest) are 0-based (0..=7).
         private const int DefaultWorldChannelId = 1;
         private const int MinWorldChannelId = 1;
-        private const int MaxWorldChannelId = 7;
+        private const int MaxWorldChannelId = 8;
         private const int MaxWorldHistoryPerChannel = 50;
         private const int ChatChannelNotExist = 20033013;
         private sealed record WorldChatHistoryEntry(string Key, bool IsLocalSelf, long LocalSenderId, NotifyChatMessage Message);
@@ -399,14 +401,14 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(new EnterWorldChatResponse
             {
                 Code = 0,
-                ChannelId = channelId
+                ChannelId = channelId - 1
             }, packetId);
         }
 
         private static void SendWorldChannelInfoResponse(Session session, int packetId)
         {
             GetWorldChannelInfoResponse getWorldChannelInfoResponse = new();
-            for (int channelId = 0; channelId <= 7; channelId++)
+            for (int channelId = MinWorldChannelId - 1; channelId <= MaxWorldChannelId - 1; channelId++)
             {
                 getWorldChannelInfoResponse.ChannelInfos.Add(new()
                 {
@@ -634,16 +636,17 @@ namespace AscNet.GameServer.Handlers
                 return;
             }
 
-            if (request is null || request.ChannelId < MinWorldChannelId || request.ChannelId > MaxWorldChannelId)
+            if (request is null || request.ChannelId < MinWorldChannelId - 1 || request.ChannelId > MaxWorldChannelId - 1)
             {
                 session.SendResponse(new SelectChatChannelResponse { Code = ChatChannelNotExist }, packet.Id);
                 return;
             }
+            int channelId = request.ChannelId + 1;
 
             if (session.player is not null)
             {
-                SelectedWorldChannels[session.player.PlayerData.Id] = request.ChannelId;
-                P2P.P2PBridge.JoinChannel(request.ChannelId);
+                SelectedWorldChannels[session.player.PlayerData.Id] = channelId;
+                P2P.P2PBridge.JoinChannel(channelId);
             }
 
             session.SendResponse(new SelectChatChannelResponse { Code = 0 }, packet.Id);
@@ -651,7 +654,7 @@ namespace AscNet.GameServer.Handlers
             {
                 List<ChatData> unseen;
                 lock (WorldHistoryLock)
-                    unseen = TakeUndeliveredHistoryLocked(session.player.PlayerData.Id, request.ChannelId);
+                    unseen = TakeUndeliveredHistoryLocked(session.player.PlayerData.Id, channelId);
                 if (unseen.Count > 0)
                     session.SendPush(new NotifyWorldChat { ChatMessages = unseen });
             }

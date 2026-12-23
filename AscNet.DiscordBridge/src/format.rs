@@ -1,0 +1,435 @@
+use std::collections::HashMap;
+
+const MAX_WEBHOOK_USERNAME_CHARS: usize = 80;
+const MAX_DISCORD_CONTENT_CHARS: usize = 1900;
+const MAX_PGR_NICKNAME_CHARS: usize = 32;
+const MAX_PGR_CONTENT_CHARS: usize = 200;
+
+fn is_unicode_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Strips `<...>` Unity rich-text tags, control characters, and Unicode format/bidi characters.
+pub fn strip_tags_and_controls(input: &str, keep_newlines: bool) -> String {
+    let mut cleaned = input.to_string();
+    for _ in 0..4 {
+        let next = strip_angle_tag_pass(&cleaned);
+        if next.len() == cleaned.len() {
+            break;
+        }
+        cleaned = next;
+    }
+    let mut out = String::with_capacity(cleaned.len());
+    for ch in cleaned.chars() {
+        if ch == '<' || ch == '>' {
+            continue;
+        }
+        if ch == '\n' && keep_newlines {
+            out.push('\n');
+            continue;
+        }
+        if ch == '\r' || ch == '\t' || ch == '\n' {
+            out.push(' ');
+            continue;
+        }
+        if ch.is_control() || is_unicode_format_char(ch) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_angle_tag_pass(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            let mut buf = String::from('<');
+            let mut closed = false;
+            while let Some(&next_ch) = chars.peek() {
+                if next_ch == '<' {
+                    break;
+                }
+                let inner = chars.next().unwrap();
+                buf.push(inner);
+                if inner == '>' {
+                    closed = true;
+                    break;
+                }
+                if buf.len() > 64 {
+                    break;
+                }
+            }
+            if !closed {
+                out.push_str(&buf);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn fold_gm_char(c: char) -> char {
+    match c {
+        'Ｇ' | 'ｇ' => 'g',
+        'Ｍ' | 'ｍ' | 'Μ' | 'μ' | 'М' | 'м' => 'm',
+        '［' | '【' | '〔' | '（' | '(' => '[',
+        '］' | '】' | '〕' | '）' | ')' => ']',
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+/// Strips spoofed leading `[GM]` / `[ GM ]` / `【GM】` / `(GM)` prefixes matching `P2PBridge.StripSpoofedGmPrefix`.
+pub fn strip_spoofed_gm_prefix(input: &str) -> String {
+    let mut current = input.trim_start();
+    loop {
+        let mut iter = current.char_indices();
+        let Some((_, open)) = iter.next() else {
+            break;
+        };
+        if fold_gm_char(open) != '[' {
+            break;
+        }
+        let mut state = 0u8; // 0 = before G, 1 = before M, 2 = before ]
+        let mut end_byte = None;
+        for (idx, ch) in iter {
+            if ch.is_whitespace() || is_unicode_format_char(ch) {
+                continue;
+            }
+            let folded = fold_gm_char(ch);
+            match (state, folded) {
+                (0, 'g') => state = 1,
+                (1, 'm') => state = 2,
+                (2, ']') => {
+                    end_byte = Some(idx + ch.len_utf8());
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if let Some(next_start) = end_byte {
+            current = current[next_start..].trim_start();
+            continue;
+        }
+        break;
+    }
+    current.to_string()
+}
+
+fn clamp_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn break_banned_word_ci(input: &str, needle_lower: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    let chars: Vec<char> = input.chars().collect();
+    let needle: Vec<char> = needle_lower.chars().collect();
+    let n = needle.len();
+    let mut i = 0;
+    while i < chars.len() {
+        if i + n <= chars.len()
+            && chars[i..i + n]
+                .iter()
+                .zip(&needle)
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        {
+            out.push(chars[i]);
+            out.push('\u{200B}');
+            i += 1;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Formats a PGR player's display name for a Discord Webhook `username`.
+/// Enforces Discord webhook rules (2..=80 chars, no `clyde`/`discord`, no ```` ``` ````).
+pub fn sanitize_webhook_username(
+    raw_name: &str,
+    peer_id: &str,
+    is_gm: bool,
+    channel_tag: Option<i32>,
+) -> String {
+    let clean = strip_spoofed_gm_prefix(&strip_tags_and_controls(raw_name, false))
+        .replace("```", "")
+        .trim()
+        .to_string();
+
+    let base = if clean.is_empty() {
+        let prefix: String = peer_id.chars().take(8).collect();
+        if prefix.is_empty() {
+            "Commandant".to_string()
+        } else {
+            format!("Peer-{prefix}")
+        }
+    } else {
+        clean
+    };
+
+    let tagged = match (channel_tag, is_gm) {
+        (Some(ch), true) => format!("[CH{ch}] [GM] {base}"),
+        (Some(ch), false) => format!("[CH{ch}] {base}"),
+        (None, true) => format!("[GM] {base}"),
+        (None, false) => base,
+    };
+
+    let mut safe = break_banned_word_ci(&tagged, "discord");
+    safe = break_banned_word_ci(&safe, "clyde");
+    if safe.eq_ignore_ascii_case("everyone") || safe.eq_ignore_ascii_case("here") {
+        safe = format!("{safe}_");
+    }
+    safe = clamp_chars(&safe, MAX_WEBHOOK_USERNAME_CHARS)
+        .trim()
+        .to_string();
+    if safe.chars().count() < 2 {
+        safe.push('_');
+    }
+    safe
+}
+
+/// Formats an incoming PGR world chat payload for Discord. Returns `None` if it should not be relayed.
+pub fn format_pgr_content(msg_type: i32, content: &str, relay_stickers: bool) -> Option<String> {
+    if msg_type == 1 && content.trim_start_matches(['\r', '\n']).starts_with('/') {
+        return None;
+    }
+    if msg_type == 2 {
+        return if relay_stickers {
+            Some("*[Sticker]*".to_string())
+        } else {
+            None
+        };
+    }
+    if msg_type != 1 {
+        return None;
+    }
+    let cleaned = strip_tags_and_controls(content, true).trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut safe = break_banned_word_ci(&cleaned, "@everyone");
+    safe = break_banned_word_ci(&safe, "@here");
+    Some(clamp_chars(&safe, MAX_DISCORD_CONTENT_CHARS))
+}
+
+/// Formats a Discord user's display name for PGR World Chat (`[Discord] <name>`).
+pub fn format_discord_author(display_name: &str) -> String {
+    let clean = strip_spoofed_gm_prefix(&strip_tags_and_controls(display_name, false))
+        .trim()
+        .to_string();
+    let name = if clean.is_empty() { "User" } else { clean.as_str() };
+    clamp_chars(&format!("[Discord] {name}"), MAX_PGR_NICKNAME_CHARS)
+}
+
+/// Resolves Discord user/role/channel mentions and custom emojis without dropping normal `<` / `>` comparisons.
+fn expand_discord_tokens(input: &str, mentions: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '<' {
+            out.push(c);
+            continue;
+        }
+        let mut token = String::new();
+        let mut closed = false;
+        while let Some(&ch) = chars.peek() {
+            if ch == '<' || ch.is_whitespace() {
+                break;
+            }
+            chars.next();
+            if ch == '>' {
+                closed = true;
+                break;
+            }
+            token.push(ch);
+            if token.len() > 80 {
+                break;
+            }
+        }
+        if !closed {
+            out.push('<');
+            out.push_str(&token);
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix('@') {
+            let id = rest.strip_prefix('!').unwrap_or(rest);
+            if !id.is_empty() && id.chars().all(|d| d.is_ascii_digit()) {
+                if let Some(name) = mentions.get(id) {
+                    out.push('@');
+                    out.push_str(name);
+                } else {
+                    out.push_str("@user");
+                }
+                continue;
+            }
+            if let Some(role_id) = rest.strip_prefix('&') {
+                if !role_id.is_empty() && role_id.chars().all(|d| d.is_ascii_digit()) {
+                    out.push_str("@role");
+                    continue;
+                }
+            }
+        } else if let Some(ch_id) = token.strip_prefix('#') {
+            if !ch_id.is_empty() && ch_id.chars().all(|d| d.is_ascii_digit()) {
+                out.push_str("#channel");
+                continue;
+            }
+        } else if token.starts_with(':') || token.starts_with("a:") {
+            let mut parts = token.split(':');
+            let _prefix = parts.next();
+            if let (Some(name), Some(id)) = (parts.next(), parts.next()) {
+                if !name.is_empty() && id.chars().all(|d| d.is_ascii_digit()) {
+                    out.push(':');
+                    out.push_str(name);
+                    out.push(':');
+                    continue;
+                }
+            }
+        }
+        // Preserve unrecognized non-tag angle content as plain text for strip_tags_and_controls to sanitize.
+        out.push('<');
+        out.push_str(&token);
+        out.push('>');
+    }
+    out
+}
+
+/// Formats a Discord message for PGR World Chat. Returns `None` if nothing renderable remains.
+pub fn format_discord_message(
+    content: &str,
+    mentions: &HashMap<String, String>,
+    attachments: &[(String, Option<String>)],
+    stickers: &[String],
+    reply_author: Option<&str>,
+) -> Option<String> {
+    let expanded = expand_discord_tokens(content, mentions);
+    let mut body = strip_tags_and_controls(&expanded, false)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut extras: Vec<String> = Vec::new();
+    for (filename, content_type) in attachments {
+        let is_image = content_type
+            .as_deref()
+            .is_some_and(|ct| ct.starts_with("image/"))
+            || matches!(
+                filename.rsplit('.').next().map(|s| s.to_ascii_lowercase()).as_deref(),
+                Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+            );
+        extras.push(if is_image { "[Image]" } else { "[Attachment]" }.to_string());
+    }
+    for sticker in stickers {
+        let clean = strip_tags_and_controls(sticker, false).trim().to_string();
+        if clean.is_empty() {
+            extras.push("[Sticker]".to_string());
+        } else {
+            extras.push(format!("[Sticker: {clean}]"));
+        }
+    }
+    if !extras.is_empty() {
+        let joined = extras.join(" ");
+        if body.is_empty() {
+            body = joined;
+        } else {
+            body.push(' ');
+            body.push_str(&joined);
+        }
+    }
+
+    if body.is_empty() {
+        return None;
+    }
+
+    if let Some(reply) = reply_author {
+        let clean_reply = strip_tags_and_controls(reply, false).trim().to_string();
+        if !clean_reply.is_empty() {
+            body = format!("(reply @{clean_reply}) {body}");
+        }
+    }
+
+    // Prevent leading '/' from being dropped by ascnet-p2p's slash-command filter.
+    if body.starts_with('/') {
+        body.insert(0, ' ');
+    }
+
+    let char_count = body.chars().count();
+    if char_count > MAX_PGR_CONTENT_CHARS {
+        let mut truncated: String = body.chars().take(MAX_PGR_CONTENT_CHARS - 3).collect();
+        truncated.push_str("...");
+        Some(truncated)
+    } else {
+        Some(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webhook_username_sanitizes_gm_spoof_tags_format_chars_and_banned_words() {
+        assert_eq!(sanitize_webhook_username("[GM] Sneaky", "abcd1234", false, None), "Sneaky");
+        assert_eq!(sanitize_webhook_username("[ GM ] Admin", "abcd1234", false, Some(3)), "[CH3] Admin");
+        assert_eq!(
+            sanitize_webhook_username("[G\u{200B}M] Fake", "abcd1234", false, None),
+            "Fake"
+        );
+        assert_eq!(
+            sanitize_webhook_username("\u{200B}\u{202E}", "1234567890", false, None),
+            "Peer-12345678"
+        );
+        assert_eq!(
+            sanitize_webhook_username("<color=red>Lucia</color>", "abcd1234", true, Some(1)),
+            "[CH1] [GM] Lucia"
+        );
+        let clyde = sanitize_webhook_username("ClydeDiscord", "abcd1234", false, None);
+        assert!(!clyde.to_ascii_lowercase().contains("clyde"));
+        assert!(!clyde.to_ascii_lowercase().contains("discord"));
+        assert_eq!(sanitize_webhook_username("a", "abcd1234", false, None), "a_");
+        let padded = format!("A{}B", " ".repeat(79));
+        assert_eq!(sanitize_webhook_username(&padded, "abcd1234", false, None), "A_");
+    }
+
+    #[test]
+    fn pgr_content_skips_slash_handles_stickers_and_neutralizes_pings() {
+        assert_eq!(format_pgr_content(1, "/help", true), None);
+        assert_eq!(format_pgr_content(2, "5001", true), Some("*[Sticker]*".into()));
+        assert_eq!(format_pgr_content(2, "5001", false), None);
+        let ping = format_pgr_content(1, "hey @everyone and @here!", true).unwrap();
+        assert!(!ping.contains("@everyone"));
+        assert!(!ping.contains("@here"));
+    }
+
+    #[test]
+    fn discord_message_expands_mentions_emojis_preserves_angle_math_and_escapes_slash() {
+        let mentions = HashMap::from([("42".to_string(), "Lucia".to_string())]);
+        let msg = format_discord_message(
+            "hi <@!42> <:wave:999> <color=red>bad</color>",
+            &mentions,
+            &[("pic.png".into(), Some("image/png".into()))],
+            &[],
+            Some("Luna"),
+        )
+        .unwrap();
+        assert_eq!(msg, "(reply @Luna) hi @Lucia :wave: bad [Image]");
+
+        let math = format_discord_message("3 < 5 and <@42>", &mentions, &[], &[], None).unwrap();
+        assert_eq!(math, "3 5 and @Lucia");
+
+        let slash = format_discord_message("/shrug", &mentions, &[], &[], None).unwrap();
+        assert_eq!(slash, " /shrug");
+        assert!(!slash.starts_with('/'));
+    }
+}

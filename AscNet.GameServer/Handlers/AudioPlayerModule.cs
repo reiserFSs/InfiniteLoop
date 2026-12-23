@@ -1,7 +1,7 @@
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
-using AscNet.Table.V2.share.miniactivity.musicplayer;
+using AscNet.Table.V2.share.musicplayer;
 using AscNet.Table.V2.share.condition;
 using AscNet.Table.V2.share.photomode;
 using MessagePack;
@@ -53,7 +53,7 @@ namespace AscNet.GameServer.Handlers
         {
             if (songId == DefaultBackgroundSongId)
                 return true;
-            if (!Albums.Value.TryGetValue(songId, out MusicPlayerAlbumTable? album))
+            if (!Albums.Value.TryGetValue(songId, out MusicPlayerAlbumTable? album) || album.IsDisable > 0)
                 return false;
             if (album.ConditionId is null or 0)
                 return true;

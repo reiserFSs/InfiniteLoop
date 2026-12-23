@@ -2,7 +2,7 @@ using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.GameServer;
-using AscNet.Table.V2.share.miniactivity.musicplayer;
+using AscNet.Table.V2.share.musicplayer;
 using AscNet.Table.V2.share.condition;
 using MongoDB.Bson;
 using System.Reflection;

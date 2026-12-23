@@ -2474,6 +2474,55 @@ namespace AscNet.GameServer.Handlers
             }
         }
 
+        internal static void PublishCurrentScoresIfEligible(Session session)
+        {
+            if (!P2P.P2PBridge.IsEnabled || !P2P.P2PBridge.IsConnected)
+                return;
+            SimulatedBattlefieldState? state = session.player?.SimulatedBattlefield;
+            if (state is null
+                || state.BossActivityNo <= 0
+                || state.BossActivityNo != CurrentActivity(null))
+                return;
+
+            long? timestamp = state.BossLastScoreTime > 0 ? state.BossLastScoreTime : null;
+            bool hasKnownGrade = state.BossLevelType > 0 && Grades.Value.Any(row => row.LevelType == state.BossLevelType);
+            if (hasKnownGrade)
+            {
+                if (state.BossTotalScore > 0)
+                    P2P.P2PBridge.PublishScore(PpcBoard(state.BossActivityNo), state.BossLevelType, 0, state.BossTotalScore, BuildRankCharacterIds(state, 0), session, timestamp);
+                foreach (int sectionId in (state.BossList ?? []).Where(id => id > 0).Distinct())
+                {
+                    int sectionTotal = RankScore(state, sectionId);
+                    if (sectionTotal > 0)
+                        P2P.P2PBridge.PublishScore(PpcBoard(state.BossActivityNo), state.BossLevelType, sectionId, sectionTotal, BuildRankCharacterIds(state, sectionId), session, timestamp);
+                }
+            }
+
+            if (hasKnownGrade
+                && state.BossChallengeTaintedActivityNo != state.BossActivityNo
+                && IsUsingWeeklyDefaultIntensive(state))
+            {
+                int challengeLevelType = ChallengeLevelType;
+                int total = ChallengeRankTotal(state, challengeLevelType);
+                if (total > 0)
+                    P2P.P2PBridge.PublishScore(PpcChallengeBoard(state.BossActivityNo), challengeLevelType, 0, total, BuildChallengeCharacterIds(state, 0), session, timestamp);
+                HashSet<int>? activeChallengeStages = Sections.Value
+                    .FirstOrDefault(row => row.Id == state.BossChallengeSelectedSection && row.AfreshId == CurrentAfreshId)?
+                    .StageId.Where(id => id > 0).ToHashSet();
+                if (activeChallengeStages is not null && !activeChallengeStages.IsSubsetOf(ChallengeStageIds.Value))
+                    activeChallengeStages = null;
+                foreach (BossSingleChallengeHistoryRecordState record in state.BossChallengeHistory ?? [])
+                {
+                    if (record.StageId <= 0 || record.Score <= 0)
+                        continue;
+                    if (activeChallengeStages is null || !activeChallengeStages.Contains(record.StageId))
+                        continue;
+                    List<int> bestStageTeam = (record.Characters ?? []).Where(id => id > 0).Distinct().Take(3).ToList();
+                    P2P.P2PBridge.PublishScore(PpcChallengeBoard(state.BossActivityNo), challengeLevelType, record.StageId, record.Score, bestStageTeam, session, timestamp);
+                }
+            }
+        }
+
         private static List<int> BuildChallengeCharacterIds(SimulatedBattlefieldState state, int stageId)
         {
             IEnumerable<BossSingleChallengeHistoryRecordState> records = state.BossChallengeHistory;

@@ -1,0 +1,13 @@
+{
+  "p2p_addr": "127.0.0.1:2336",
+  "bot_token": "REPLACE_WITH_DISCORD_BOT_TOKEN",
+  "discord_channel_id": "REPLACE_WITH_DISCORD_CHANNEL_ID",
+  "pgr_channels": [1, 2, 3, 4, 5, 6, 7, 8],
+  "show_channel_tag": true,
+  "bridge_name": "Discord",
+  "bridge_level": 120,
+  "bridge_icon": 9000001,
+  "bridge_head_frame_id": 0,
+  "bridge_sign": "Discord <-> World Chat Relay",
+  "relay_stickers": true
+}

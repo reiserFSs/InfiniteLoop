@@ -379,6 +379,7 @@ namespace AscNet.GameServer.Handlers
                 DoLogin(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
                 GuildModule.SyncSessionGuildToP2P(session);
+                RepublishP2PScoresSafe(session);
             }
             finally
             {
@@ -501,12 +502,26 @@ namespace AscNet.GameServer.Handlers
                 PartnerModule.SyncArchive(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
                 GuildModule.SyncSessionGuildToP2P(session);
+                RepublishP2PScoresSafe(session);
                 TaskModule.SeedTaskSnapshot(session);
                 session.MarkCleanReconnectState();
             }
             finally
             {
                 Monitor.Exit(opLock);
+            }
+        }
+
+        private static void RepublishP2PScoresSafe(Session session)
+        {
+            try
+            {
+                ArenaModule.PublishCurrentScoreIfEligible(session);
+                BossModule.PublishCurrentScoresIfEligible(session);
+            }
+            catch (Exception ex)
+            {
+                session.log.Debug($"Best-effort P2P leaderboard republish skipped: {ex.Message}");
             }
         }
 

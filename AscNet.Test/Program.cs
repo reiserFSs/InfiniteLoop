@@ -11628,7 +11628,7 @@ namespace AscNet.Test
                 nameof(EnterWorldChatResponse),
                 "EnterWorldChatRequest response");
             AssertEqual(0, enterWorldChatResponse.Code, "EnterWorldChatResponse Code");
-            AssertEqual(1, enterWorldChatResponse.ChannelId, "EnterWorldChatResponse retail ChannelId");
+            AssertEqual(0, enterWorldChatResponse.ChannelId, "EnterWorldChatResponse wire ChannelId (UI Channel 1)");
 
             const int getWorldChannelInfoPacketId = 11_014;
             InvokeRegisteredRequestHandler(nameof(GetWorldChannelInfoRequest), harness.Session, getWorldChannelInfoPacketId, new GetWorldChannelInfoRequest());
@@ -15304,7 +15304,7 @@ namespace AscNet.Test
                 nameof(EnterWorldChatResponse),
                 "EnterWorldChatRequest response");
             AssertEqual(0, enterWorldChatResponse.Code, "EnterWorldChatResponse Code");
-            AssertEqual(1, enterWorldChatResponse.ChannelId, "EnterWorldChatResponse retail ChannelId");
+            AssertEqual(0, enterWorldChatResponse.ChannelId, "EnterWorldChatResponse wire ChannelId (UI Channel 1)");
             if (harness.TryReadAvailablePacket("EnterWorldChatRequest unexpected post-response packet", out Packet enterWorldChatUnexpectedPacket))
                 throw new InvalidDataException($"EnterWorldChatRequest: expected only EnterWorldChatResponse before GetWorldChannelInfoRequest, got {enterWorldChatUnexpectedPacket.Type}.");
 
@@ -15534,7 +15534,7 @@ namespace AscNet.Test
                     nameof(EnterWorldChatResponse),
                     "deferred EnterWorldChatRequest response");
                 AssertEqual(0, enterWorldChatResponse.Code, "deferred EnterWorldChatResponse Code");
-                AssertEqual(1, enterWorldChatResponse.ChannelId, "deferred EnterWorldChatResponse retail ChannelId");
+                AssertEqual(0, enterWorldChatResponse.ChannelId, "deferred EnterWorldChatResponse wire ChannelId (UI Channel 1)");
                 GetWorldChannelInfoResponse worldChannelInfoResponse = ReadResponsePayload<GetWorldChannelInfoResponse>(
                     harness,
                     getWorldChannelInfoPacketId,
@@ -25455,14 +25455,14 @@ namespace AscNet.Test
             AssertEqual(520, leaderLevel, "War Zone captured tier keeps the captured NPC level");
             double heroScoreRatio = (double)wzHeroChallenge.AvgScore / leaderChallenge.AvgScore;
             double legendScoreRatio = (double)legendChallenge.AvgScore / leaderChallenge.AvgScore;
-            AssertEqual((int)Math.Round(520d * Math.Pow(heroScoreRatio, 3.3) * (wzHeroChallenge.MinWaveRate + wzHeroChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), heroLevel, "War Zone Hero NPC level scales by WaveRate and AvgScore^3.3 ratio");
-            AssertEqual((int)Math.Round(520d * Math.Pow(legendScoreRatio, 3.3) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), legendLevel, "War Zone Legend NPC level scales by WaveRate and AvgScore^3.3 ratio");
+            AssertEqual((int)Math.Round(520d * Math.Pow(heroScoreRatio, 1.75) * (wzHeroChallenge.MinWaveRate + wzHeroChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), heroLevel, "War Zone Hero NPC level scales by WaveRate and AvgScore^1.75 ratio");
+            AssertEqual((int)Math.Round(520d * Math.Pow(legendScoreRatio, 1.75) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), legendLevel, "War Zone Legend NPC level scales by WaveRate and AvgScore^1.75 ratio");
             AssertEqual((int)Math.Round(520d * (vanguardChallenge.MinWaveRate + vanguardChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate)), vanguardLevel, "War Zone Vanguard NPC level scales with the tier's WaveRate");
             AssertEqual(true, legendLevel > heroLevel && heroLevel > leaderLevel && leaderLevel > vanguardLevel, "War Zone tiers scale strictly upward from Vanguard through Legend");
             JArray legendGroups = JArray.FromObject(zoneAFight.FightData.NpcGroupList!);
             long legendWave1 = legendGroups[0]!["NpcList"]![0]!.Value<long>("Level");
             long legendWave99 = legendGroups[legendGroups.Count - 1]!["NpcList"]![0]!.Value<long>("Level");
-            long expectedLegendWave99 = (long)Math.Round(509d * Math.Pow(legendScoreRatio, 3.3) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate));
+            long expectedLegendWave99 = (long)Math.Round(509d * Math.Pow(legendScoreRatio, 1.75) * (legendChallenge.MinWaveRate + legendChallenge.MaxWaveRate) / (leaderChallenge.MinWaveRate + leaderChallenge.MaxWaveRate));
             AssertEqual(expectedLegendWave99, legendWave99, "War Zone Legend wave 99 stays flat (no server double-ramp) and matches tier scale");
             AssertEqual(true, legendWave1 <= 200_000L && legendWave99 <= 200_000L, "War Zone NPC levels stay within the client-ramp int32-safe clamp");
             player.SimulatedBattlefield.ArenaLevel = savedWzLevel;
@@ -25599,7 +25599,8 @@ namespace AscNet.Test
             AssertEqual(player.PlayerData.Id, currentRankPlayer.PlayerId, "War Zone current personal rank PlayerId");
             AssertEqual(player.PlayerData.Name, currentRankPlayer.Name, "War Zone current personal rank Name");
             AssertEqual(expectedPoint, currentRankPlayer.Score, "War Zone current personal rank Score");
-            AssertEqual(0, currentRankPlayer.CharacterRecords.Count, "War Zone current personal rank character records");
+            AssertEqual(1, currentRankPlayer.CharacterRecords.Count, "War Zone current personal rank character records");
+            AssertEqual(expectedPoint, currentRankPlayer.CharacterRecords[0].Point, "War Zone current personal rank character record point");
             AssertEqual(0L, currentRankResponse.CacheGetRankResponseTime, "War Zone current rank uncached response time");
             AssertEqual(battlefieldConfig.Value<long>("CycleSeconds"),
                 currentRankResponse.EndTime - currentRankResponse.BeginTime, "War Zone current rank cycle window");

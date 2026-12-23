@@ -460,8 +460,8 @@ namespace AscNet.GameServer.Handlers
             ChallengeAreaTable reference = Challenges.Value.Single(row => row.ChallengeId == ArenaStageDataset.LevelReferenceChallengeId(
                 request.SelectAreaId, request.StageId, area.MarkId, area.Desc));
             // AscNet policy (no retail tier->level source exists): NPC levels are the captured ones scaled by ChallengeArea
-            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), amplified by (AvgScore / refAvgScore)^3.3
-            // for tiers above the captured reference (Hero/Legend), plus /warzone fluctuation.
+            // MinWaveRate/MaxWaveRate midpoint ratio (current / captured challenge), amplified by (AvgScore / refAvgScore)^1.75
+            // for tiers above the captured reference (Hero/Legend, accounting for ReviseId 209 3x HP), plus /warzone fluctuation.
             ArenaStageDataset.ScaleLevels(response.FightData, TierLevelScale(challenge, reference) * FluctuationFactor(state));
             int distributionType = area.DistributeTypes[zoneIndex];
             int distributionMaximum = state.ArenaDistributeMaxPoints.GetValueOrDefault(distributionType);
@@ -785,7 +785,7 @@ namespace AscNet.GameServer.Handlers
                 ? currentWaveSum / referenceWaveSum
                 : scoreRatio;
             return scoreRatio > 1.0
-                ? Math.Pow(scoreRatio, 3.3) * waveRatio
+                ? Math.Pow(scoreRatio, 1.75) * waveRatio
                 : waveRatio;
         }
 
@@ -804,6 +804,58 @@ namespace AscNet.GameServer.Handlers
             state.ArenaActivityNo > 0
             && state.ArenaTaintedActivityNo != state.ArenaActivityNo
             && !HasActiveScoreModifier(state, markId);
+
+        internal static void PublishCurrentScoreIfEligible(Session session)
+        {
+            if (!P2P.P2PBridge.IsEnabled || !P2P.P2PBridge.IsConnected)
+                return;
+            Player? player = session.player;
+            SimulatedBattlefieldState? state = player?.SimulatedBattlefield;
+            if (player is null
+                || state is null
+                || state.ArenaPoint <= 0
+                || state.ArenaActivityNo <= 0
+                || state.ArenaActivityNo != CurrentActivity(null)
+                || state.ArenaChallengeId <= 0
+                || state.ArenaTaintedActivityNo == state.ArenaActivityNo
+                || EffectiveZoneOverride(state) != 0
+                || FluctuationFactor(state) != 1.0)
+                return;
+
+            ChallengeAreaTable? challenge = Challenges.Value.SingleOrDefault(row => row.ChallengeId == state.ArenaChallengeId);
+            if (challenge is null)
+                return;
+
+            List<int> activeAreas = SelectedAreas(
+                state.ArenaActivityNo,
+                player.PlayerData.Id,
+                challenge,
+                0);
+            foreach (int areaId in activeAreas)
+            {
+                if (AreaStages.Value.TryGetValue(areaId, out AreaStageTable? areaStage)
+                    && HasActiveScoreModifier(state, areaStage.MarkId))
+                    return;
+            }
+
+            List<P2P.P2PArenaAreaRecord> arenaRecords = BuildP2PArenaRecords(state, activeAreas);
+            List<int> deployedIds = arenaRecords
+                .SelectMany(r => r.CharacterList)
+                .Where(id => id > 0)
+                .Distinct()
+                .Take(12)
+                .ToList();
+            long? timestamp = state.ArenaLastPointTime > 0 ? state.ArenaLastPointTime : null;
+            P2P.P2PBridge.PublishScore(
+                "warzone",
+                state.ArenaChallengeId,
+                state.ArenaActivityNo,
+                state.ArenaPoint,
+                deployedIds,
+                session,
+                timestamp,
+                arenaRecords);
+        }
 
         private static double FluctuationFactor(SimulatedBattlefieldState state) =>
             !P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked

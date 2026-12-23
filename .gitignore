@@ -376,6 +376,7 @@ InfiniteLoop/
 .runtime/
 AscNet.Launcher/target/
 AscNet.P2P/target/
+AscNet.DiscordBridge/target/
 AscNet.Patch/target/
 AscNet.Patch/VersionShim/bin/
 AscNet.Patch/VersionShim/obj/

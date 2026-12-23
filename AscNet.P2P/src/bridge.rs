@@ -64,6 +64,18 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
         )
         .await?;
     }
+    for (from_peer, from_uid, entry) in node.leaderboard_scores_snapshot().await {
+        write_event(
+            &mut write_half,
+            &BridgeEvent::ScoreUpdate {
+                from_peer,
+                from_uid,
+                entry,
+                historical: true,
+            },
+        )
+        .await?;
+    }
 
     loop {
         tokio::select! {
@@ -171,6 +183,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
     match cmd {
         BridgeCommand::Hello { profile } => {
             node.update_profile(profile).await;
+            let _ = node.join_leaderboards(Vec::new()).await;
             Some(BridgeEvent::Ready {
                 node_id: node.id().to_string(),
                 synthetic_uid: node.synthetic_uid(),
@@ -178,6 +191,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         }
         BridgeCommand::UpdateProfile { profile } => {
             node.update_profile(profile).await;
+            let _ = node.join_leaderboards(Vec::new()).await;
             None
         }
         BridgeCommand::JoinChannel {

@@ -12,6 +12,7 @@ use crate::protocol::PeerProfile;
 const KEY_FILE: &str = "node.key";
 const PEERS_FILE: &str = "peers.json";
 const CHAT_HISTORY_FILE: &str = "chat_history.json";
+const LEADERBOARD_SCORES_FILE: &str = "leaderboard_scores.json";
 const PROFILE_FILE: &str = "profile.json";
 const PEER_PROFILES_FILE: &str = "peer_profiles.json";
 
@@ -125,6 +126,27 @@ pub fn save_chat_history(data_dir: &Path, history: &BTreeMap<i32, Vec<String>>) 
     let tmp = data_dir.join("chat_history.json.tmp");
     fs::write(&tmp, json)?;
     fs::rename(&tmp, data_dir.join(CHAT_HISTORY_FILE))?;
+    Ok(())
+}
+
+pub fn load_leaderboard_scores(data_dir: &Path) -> Result<Vec<String>> {
+    let path = data_dir.join(LEADERBOARD_SCORES_FILE);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let raw: Vec<String> = serde_json::from_str(&text)
+        .with_context(|| format!("invalid JSON in {}", path.display()))?;
+    Ok(raw)
+}
+
+pub fn save_leaderboard_scores(data_dir: &Path, envelopes_hex: &[String]) -> Result<()> {
+    fs::create_dir_all(data_dir)?;
+    let json = serde_json::to_string(envelopes_hex)?;
+    let tmp = data_dir.join("leaderboard_scores.json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, data_dir.join(LEADERBOARD_SCORES_FILE))?;
     Ok(())
 }
 
@@ -308,6 +330,31 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded.get(&valid_id), Some(&stored_valid));
         assert!(!loaded.contains_key(&empty_id));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn leaderboard_scores_roundtrip_and_missing_returns_empty() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-p2p-lb-scores-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(load_leaderboard_scores(&temp_dir)
+            .expect("load missing leaderboard scores")
+            .is_empty());
+
+        let envelopes = vec!["deadbeef01".to_string(), "cafebabe02".to_string()];
+        save_leaderboard_scores(&temp_dir, &envelopes).expect("save leaderboard scores");
+        assert!(!temp_dir.join("leaderboard_scores.json.tmp").exists());
+        assert_eq!(
+            load_leaderboard_scores(&temp_dir).expect("load saved leaderboard scores"),
+            envelopes
+        );
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

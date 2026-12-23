@@ -1642,3 +1642,145 @@ async fn bigworld_hub_sync_chat_and_exit_isolation() {
     node_b.shutdown().await.expect("shutdown b");
     node_c.shutdown().await.expect("shutdown c");
 }
+
+#[tokio::test]
+async fn leaderboard_scores_persist_across_restart_and_sync_to_late_joiner() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "ascnet-p2p-lb-sync-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let make_node = |seed: u8, lookup: MemoryLookup, data_dir: Option<std::path::PathBuf>| async move {
+        let secret = SecretKey::from_bytes(&[seed; 32]);
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret.clone())
+            .address_lookup(lookup)
+            .bind()
+            .await
+            .expect("bind loopback endpoint");
+        P2PNode::from_endpoint(endpoint, secret, data_dir, BTreeSet::new()).expect("build node")
+    };
+
+    let lookup_a1 = MemoryLookup::new();
+    let node_a1 = make_node(111, lookup_a1.clone(), Some(temp_dir.clone())).await;
+    let peer_a_id = node_a1.id();
+    let peer_a_str = peer_a_id.to_string();
+
+    let wz_score = ScoreEntry {
+        board: "warzone".into(),
+        bracket: 106,
+        sub_key: 486,
+        score: 3_450_000,
+        character_ids: vec![1021001, 1021002, 1021003],
+        arena_records: vec![ArenaAreaRecord {
+            area_id: 20101,
+            point: 1_250_000,
+            select_environment: 2,
+            character_list: vec![1021001, 1021002, 1021003],
+            head_fashion_ids: vec![1021001, 0, 0],
+            head_fashion_types: vec![1, 0, 0],
+            ability_list: vec![8100, 7900, 7700],
+            partner_list: vec![0, 0, 0],
+            quality_list: vec![6, 5, 5],
+        }],
+        timestamp: 1_766_400_123,
+        profile: Some(PeerProfile {
+            name: "LegendAlice".into(),
+            level: 120,
+            head_portrait_id: 9000011,
+            head_frame_id: 9000012,
+            guild_name: "GrayRaven".into(),
+            ..Default::default()
+        }),
+    };
+    let ppc_score = ScoreEntry {
+        board: "ppc:486".into(),
+        bracket: 7,
+        sub_key: 0,
+        score: 1_890_000,
+        character_ids: vec![1021001, 1021002, 1021003],
+        arena_records: Vec::new(),
+        timestamp: 1_766_400_200,
+        profile: wz_score.profile.clone(),
+    };
+
+    // Publish both scores while no other node is online.
+    node_a1
+        .publish_score(wz_score.clone())
+        .await
+        .expect("publish wz score");
+    node_a1
+        .publish_score(ppc_score.clone())
+        .await
+        .expect("publish ppc score");
+    assert!(temp_dir.join("leaderboard_scores.json").exists());
+    // Self scores must never be echoed as remote entries to the local GameServer.
+    assert!(node_a1.leaderboard_scores_snapshot().await.is_empty());
+
+    // Restart node A from the same data directory.
+    node_a1.shutdown().await.expect("shutdown a1");
+    let lookup_a2 = MemoryLookup::new();
+    let node_a2 = make_node(111, lookup_a2.clone(), Some(temp_dir.clone())).await;
+    assert!(node_a2.leaderboard_scores_snapshot().await.is_empty());
+
+    // Node C joins later (was never online when A published) and syncs A's persisted snapshot.
+    let lookup_c = MemoryLookup::new();
+    let node_c = make_node(112, lookup_c.clone(), None).await;
+    lookup_c.add_endpoint_info(node_a2.addr());
+    lookup_a2.add_endpoint_info(node_c.addr());
+
+    let mut events_c = node_c.subscribe_events();
+    node_c
+        .join_leaderboards(vec![peer_a_id])
+        .await
+        .expect("c join leaderboards");
+
+    let mut got_wz: Option<ScoreEntry> = None;
+    let mut got_ppc: Option<ScoreEntry> = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while got_wz.is_none() || got_ppc.is_none() {
+            if let BridgeEvent::ScoreUpdate {
+                from_peer,
+                entry,
+                historical,
+                ..
+            } = events_c.recv().await.expect("c recv score")
+            {
+                assert_eq!(from_peer, peer_a_str);
+                assert!(historical, "synced snapshot entries must be marked historical");
+                if entry.board == "warzone" {
+                    got_wz = Some(entry);
+                } else if entry.board == "ppc:486" {
+                    got_ppc = Some(entry);
+                }
+            }
+        }
+    })
+    .await
+    .expect("late joiner leaderboard sync timeout");
+
+    assert_eq!(got_wz.as_ref(), Some(&wz_score));
+    assert_eq!(got_ppc.as_ref(), Some(&ppc_score));
+
+    let c_snapshot = node_c.leaderboard_scores_snapshot().await;
+    assert_eq!(c_snapshot.len(), 2);
+
+    // Offline profile backfill from signed leaderboard entry.
+    let BridgeEvent::Status { peers, .. } = node_c.status().await else {
+        panic!("expected status");
+    };
+    let peer_a_summary = peers
+        .into_iter()
+        .find(|p| p.peer_id == peer_a_str)
+        .expect("peer a profile backfilled");
+    assert_eq!(peer_a_summary.profile, wz_score.profile);
+
+    node_a2.shutdown().await.expect("shutdown a2");
+    node_c.shutdown().await.expect("shutdown c");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
