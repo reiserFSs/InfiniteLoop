@@ -1,6 +1,8 @@
 using AscNet.Common.Database;
+using AscNet.Common.Database.Models;
 using AscNet.Common.MsgPack;
 using AscNet.GameServer;
+using AscNet.GameServer.Handlers;
 using AscNet.GameServer.Handlers.BigWorld;
 using MessagePack;
 using MongoDB.Bson;
@@ -25,6 +27,7 @@ namespace AscNet.Test
             FilterDefinition<BigWorldMainlineData> cleanupFilter =
                 Builders<BigWorldMainlineData>.Filter.Eq(x => x.PlayerId, playerId);
             BigWorldMainlineData.collection.DeleteOne(cleanupFilter);
+            CommanderData.DeleteForPlayerId(playerId);
 
             string? originalEngine = Environment.GetEnvironmentVariable("ASCNET_BIGWORLD_ENGINE");
             try
@@ -1109,6 +1112,9 @@ namespace AscNet.Test
                                 }
                                 AssertEqual(5, w1Uuids.Count, "70101: MobSpawner 80000047 Wave 1 spawns 5 enemies");
                                 List<int> w2Uuids = [];
+                                bool sawWave1CommanderExp = false;
+                                bool sawWave1EnergyDrop = false;
+                                bool sawWave1PickupBuff = false;
                                 foreach (int u in w1Uuids)
                                 {
                                     AssertEqual(0, client.Call<XRpcActorActionResponse>("XRpcActorAction", new object[] {
@@ -1117,37 +1123,253 @@ namespace AscNet.Test
                                     foreach (object?[] rep in client.XRpcPushes("XRpcActorReplicate"))
                                         if ((string)rep[0]! == "XNpc")
                                             w2Uuids.Add((int)BwInt(rep[5]));
+                                    foreach (object?[] comp in client.XRpcPushes("XRpcComponentAction"))
+                                    {
+                                        string rn = (string)comp[0]!;
+                                        if (rn == "RpcChangeEnergyFloatRequest")
+                                        {
+                                            object?[] ca = MessagePackSerializer.Deserialize<object?[]>((byte[])comp[1]!);
+                                            if (BwInt(ca[0]) == 48) sawWave1EnergyDrop = true;
+                                        }
+                                        else if (rn == "RepBuff")
+                                        {
+                                            object?[] ba = MessagePackSerializer.Deserialize<object?[]>((byte[])comp[1]!);
+                                            if (BwInt(ba[1]) == 7100547) sawWave1PickupBuff = true;
+                                        }
+                                    }
+                                    if (client.HasPush(nameof(NotifyCommanderLevelUpdate)))
+                                        sawWave1CommanderExp = true;
                                     client.XRpcPushes("XRpcCommon");
                                 }
-                                AssertEqual((4, true),
-                                    (w2Uuids.Count, BigWorldMobSpawner.TryGetWaveState(harness.Session, 70101, 80000047, 1, out int w1State) && w1State == BigWorldMobSpawner.WaveFinish),
-                                    "70101: clearing Wave 1 marks Wave 1 Finish and spawns Wave 2 (4 enemies)");
+                                AssertEqual((4, true, true, true, true),
+                                    (w2Uuids.Count,
+                                     BigWorldMobSpawner.TryGetWaveState(harness.Session, 70101, 80000047, 1, out int w1State) && w1State == BigWorldMobSpawner.WaveFinish,
+                                     sawWave1CommanderExp, sawWave1EnergyDrop, sawWave1PickupBuff),
+                                    "70101: clearing Wave 1 marks Finish, spawns Wave 2 (4 enemies), and grants RewardDistribution Field EXP + FightItem PT energy + VFX");
                                 foreach (int u in w2Uuids)
                                 {
                                     AssertEqual(0, client.Call<XRpcActorActionResponse>("XRpcActorAction", new object[] {
                                         "XRpcNpcDieRequest", BigWorldXRpc.Args(u, 0, 0), (byte)1, 70101, (byte)15, 0 }).Code,
                                         $"70101: kill 80000047 Wave 2 enemy {u}");
                                     client.XRpcPushes("XRpcCommon");
+                                    client.XRpcPushes("XRpcComponentAction");
                                 }
                                 AssertEqual((true, BigWorldMobSpawner.StateCompleted, true, BigWorldMobSpawner.WaveFinish),
                                     (BigWorldMobSpawner.TryGetState(harness.Session, 70101, 80000047, out int spStateDone), spStateDone,
                                      BigWorldMobSpawner.TryGetWaveState(harness.Session, 70101, 80000047, 2, out int w2State), w2State),
                                     "70101: clearing Wave 2 completes MobSpawner 80000047 (StateCompleted=4, Wave 2 Finish=2)");
+                                AssertEqual(20L, CommanderModule.LoadOrCreateData(player).BaseExp,
+                                    "70101: 80000047 Waves 1+2 grant 10+10=20 Field Experience via RewardDistribution");
+
+                                // 70101 SceneObject Trigger (80000066 迷宫机关隧道3): entering Trigger 1 runs DoSceneObjectAction(80000066, 9040) + 19022
+                                // under XLevelLogicLaunchActorTriggerContext, and disables subsequent re-triggers; Exit trigger on 80000088 runs 19037 StopBgm.
+                                BigWorldActors.LoadSceneObjects(harness.Session, 70101, [80000066, 80000088]);
+                                AssertEqual((true, true),
+                                    (BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.SceneObjectType, 80000066, out int tunnelUuid),
+                                     BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.SceneObjectType, 80000088, out int bgmUuid)),
+                                    "70101: LoadSceneObjects replicates server-owned trigger SOs 80000066 and 80000088");
+                                // Drain the 4 load pushes (2 per SO).
+                                for (int p = 0; p < 4; p++) harness.ReadPacket($"70101 trigger so load {p}");
+                                int skkUuid = BigWorldActors.TeamNpcUuid(harness.Session, 70101, BigWorldBtRuntime.GetMainlineCurNpcPos(harness.Session));
+                                AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] {
+                                    "RpcTriggerInteractNotify", BigWorldXRpc.Args(2, skkUuid, 1, 1, 1), (byte)1, 70101, (byte)15, tunnelUuid }).Code,
+                                    "70101: RpcTriggerInteractNotify Enter on 80000066 succeeds");
+                                List<object?[]> trigPushes = client.XRpcPushes("XRpcCommon");
+                                object?[] execPush = trigPushes.Single(e => (string)e[0]! == "RpcLevelActionClientExecute");
+                                int execListId = 0;
+                                {
+                                    MessagePackReader mr = new((byte[])execPush[1]!);
+                                    int mapLen = mr.ReadMapHeader();
+                                    string? ctxName = null;
+                                    int startIdx = -1, endIdx = -1, ctxPlaceId = 0, ctxTrigId = 0, ctxState = 0;
+                                    for (int m = 0; m < mapLen; m++)
+                                    {
+                                        switch (mr.ReadString())
+                                        {
+                                            case "ActionListId": execListId = mr.ReadInt32(); break;
+                                            case "StartIndex": startIdx = mr.ReadInt32(); break;
+                                            case "EndIndex": endIdx = mr.ReadInt32(); break;
+                                            case "LaunchContext":
+                                                ctxName = mr.ReadString();
+                                                for (int cm = mr.ReadMapHeader(); cm > 0; cm--)
+                                                {
+                                                    switch (mr.ReadString())
+                                                    {
+                                                        case "ActorPlaceId": ctxPlaceId = mr.ReadInt32(); break;
+                                                        case "TriggerId": ctxTrigId = mr.ReadInt32(); break;
+                                                        case "TriggerState": ctxState = mr.ReadInt32(); break;
+                                                        default: mr.Skip(); break;
+                                                    }
+                                                }
+                                                break;
+                                            default: mr.Skip(); break;
+                                        }
+                                    }
+                                    AssertEqual(("XLevelLogicLaunchActorTriggerContext", 0, 1, 80000066, 1, 1),
+                                        (ctxName, startIdx, endIdx, ctxPlaceId, ctxTrigId, ctxState),
+                                        "70101: 80000066 Enter trigger dispatches [0..1] (DoSceneObjectAction 9040 + 19022) under XLevelLogicLaunchActorTriggerContext");
+                                }
+                                // Round-trip RpcLevelActionClientExecuteFinish with XLevelLogicLaunchActorTriggerContext succeeds.
+                                {
+                                    byte[] finishMsg = BigWorldLevelActions.BuildExecuteMessage(execListId, 0, 1,
+                                        new ActorTriggerActionContext(skkUuid, BigWorldActors.SceneObjectType, 80000066, 70101, 1, 1));
+                                    AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                                        "RpcLevelActionClientExecuteFinish", finishMsg, (byte)1, 70101, (byte)15 }).Code,
+                                        "70101: RpcLevelActionClientExecuteFinish round-trip for XLevelLogicLaunchActorTriggerContext succeeds");
+                                }
+                                // Second trigger enter on 80000066 is suppressed because 19022 disabled its triggers.
+                                AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] {
+                                    "RpcTriggerInteractNotify", BigWorldXRpc.Args(2, skkUuid, 1, 1, 1), (byte)1, 70101, (byte)15, tunnelUuid }).Code,
+                                    "70101: repeat Enter on disabled 80000066 returns 0");
+                                AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcLevelActionClientExecute"),
+                                    "70101: disabled 80000066 trigger does not re-fire");
+                                // OnceInLevel (EnterLogicType = 2) trigger without 19022 (80000041 PlaySound): fires once, suppressed on repeat, and rejects mismatched TouchType.
+                                BigWorldActors.LoadSceneObjects(harness.Session, 70101, [80000041]);
+                                AssertEqual(true, BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.SceneObjectType, 80000041, out int onceUuid),
+                                    "70101: LoadSceneObjects replicates OnceInLevel trigger SO 80000041");
+                                for (int p = 0; p < 2; p++) harness.ReadPacket($"70101 80000041 load {p}");
+                                AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] {
+                                    "RpcTriggerInteractNotify", BigWorldXRpc.Args(1, skkUuid, 1, 1, 1), (byte)1, 70101, (byte)15, onceUuid }).Code,
+                                    "70101: mismatched TouchType on 80000041 ignored");
+                                AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcLevelActionClientExecute"),
+                                    "70101: mismatched TouchType does not fire 80000041 trigger");
+                                AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] {
+                                    "RpcTriggerInteractNotify", BigWorldXRpc.Args(2, skkUuid, 1, 1, 1), (byte)1, 70101, (byte)15, onceUuid }).Code,
+                                    "70101: first Enter on OnceInLevel 80000041 succeeds");
+                                AssertEqual(true, client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcLevelActionClientExecute"),
+                                    "70101: OnceInLevel 80000041 fires on first Enter");
+                                AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] {
+                                    "RpcTriggerInteractNotify", BigWorldXRpc.Args(2, skkUuid, 1, 1, 1), (byte)1, 70101, (byte)15, onceUuid }).Code,
+                                    "70101: second Enter on OnceInLevel 80000041 succeeds");
+                                AssertEqual(false, client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcLevelActionClientExecute"),
+                                    "70101: OnceInLevel 80000041 does not re-fire on second Enter");
+                                // CondType 15 (CheckSceneObjectCustomState) evaluates against LevelSceneObject.InitialCustomState (70102 place 160000022 has InitialCustomState=1).
+                                AssertEqual(1, BigWorldActionHandlers.SceneObjectCustomState(harness.Session, 70102, 160000022),
+                                    "SceneObjectCustomState falls back to LevelSceneObject.InitialCustomState=1 for 70102 place 160000022");
+                                // Exit trigger (TriggerState = 2) on 80000088 dispatches StopBgm (19037).
+                                AssertEqual(0, client.Call<XRpcComponentActionResponse>("XRpcComponentAction", new object[] {
+                                    "RpcTriggerInteractNotify", BigWorldXRpc.Args(2, skkUuid, 1, 2, 1), (byte)1, 70101, (byte)15, bgmUuid }).Code,
+                                    "70101: RpcTriggerInteractNotify Exit on 80000088 succeeds");
+                                AssertEqual(true, client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcLevelActionClientExecute"),
+                                    "70101: 80000088 Exit trigger dispatches StopBgm client action");
+                                // 19033 SetSceneObjectMovePauseState pushes RpcSceneObjectSetMovePaused [false, 0].
+                                BigWorldActionHandlers.Table[19033](new ActionEnv(harness.Session, 19033,
+                                    Newtonsoft.Json.Linq.JObject.Parse("{\"SceneObjectPlaceId\":80000066,\"IsPaused\":false,\"PauseType\":0}"),
+                                    new ActorTriggerActionContext(skkUuid, BigWorldActors.SceneObjectType, 80000066, 70101, 1, 1), 70101));
+                                Packet.Push pausePkt = MessagePackSerializer.Deserialize<Packet.Push>(harness.ReadPacket("19033 push").Content);
+                                object?[] pauseEnv = MessagePackSerializer.Deserialize<object?[]>(pausePkt.Content);
+                                object?[] pauseArgs = MessagePackSerializer.Deserialize<object?[]>((byte[])pauseEnv[1]!);
+                                AssertEqual(("RpcSceneObjectSetMovePaused", false, 0L), ((string)pauseEnv[0]!, (bool)pauseArgs[0]!, BwInt(pauseArgs[1])),
+                                    "19033 SetSceneObjectMovePauseState sends RpcSceneObjectSetMovePaused [false, 0]");
+
+                                // 70101 SKK Level-Up (Node 4 -> Key 1: 7000289 +80 EXP -> Lv 1->2; Key 2: DlcMainlineQuestItemRewardGroup 100003 -> TempItems 36000100/36000500 without polluting main inventory)
+                                // and Overload Protocol (Node 19 -> Condition 861141 -> Skill 8 -> Magic 7000214).
+                                AssertEqual(false, CommanderModule.LoadOrCreateData(player).UnlockedSkills.Contains(8),
+                                    "70101: CommanderSkill 8 (Overload Protocol) starts locked before Node 19");
+                                int mainInvCountBefore = inventory.Items.Count;
+                                int temp36000100Before = BigWorldMainlineData.LoadOrCreate(playerId).TempItems.GetValueOrDefault(36000100)?.Count ?? 0;
+                                BigWorldRewardDistribution.OnBtNodeCompleted(harness.Session, 700101, 4);
+                                CommanderDataResponse cmdAfterNode4 = client.Call<CommanderDataResponse>("CommanderDataRequest", new CommanderDataRequest());
+                                NotifyCommanderLevelUpdate lvUpNotify = client.Pushed<NotifyCommanderLevelUpdate>(nameof(NotifyCommanderLevelUpdate));
+                                bool sawTempBagNotify = client.HasPush(nameof(NotifyBigWorldMainlineTempItemBagUpdate));
+                                bool sawLv2Attrib = client.XRpcPushes("XRpcComponentAction").Any(e => (string)e[0]! == "RpcAddAttribAdditive");
+                                BigWorldMainlineData mainlineAfterNode4 = BigWorldMainlineData.LoadOrCreate(playerId);
+                                int temp36000100After4 = mainlineAfterNode4.TempItems.GetValueOrDefault(36000100)?.Count ?? 0;
+                                AssertEqual((0, 2, 100L, true, true, true, mainInvCountBefore, true, true),
+                                    (cmdAfterNode4.Code, lvUpNotify.BaseLevel, lvUpNotify.BaseExp, lvUpNotify.BaseLevelUp,
+                                     sawLv2Attrib, sawTempBagNotify, inventory.Items.Count,
+                                     temp36000100After4 > temp36000100Before,
+                                     mainlineAfterNode4.ClaimedBigWorldRewardGroups.Contains(7000289)),
+                                    "70101: Node 4 grants Field EXP (+80 -> Lv 2), Mainline TempItems (100003 -> 36000100/36000500) without touching main inventory, and persists both without lost update");
+                                // Sibling replay Node 35 shares BigWorldRewardGroup 7000289 (IsRepeatedReward=0): must NOT double-grant EXP,
+                                // while Key 2 TempItems consumable drop (100003) still grants on replay.
+                                BigWorldRewardDistribution.OnBtNodeCompleted(harness.Session, 700101, 35);
+                                CommanderDataResponse cmdAfterNode35 = client.Call<CommanderDataResponse>("CommanderDataRequest", new CommanderDataRequest());
+                                int temp36000100After35 = BigWorldMainlineData.LoadOrCreate(playerId).TempItems.GetValueOrDefault(36000100)?.Count ?? 0;
+                                AssertEqual((100L, false, true),
+                                    (cmdAfterNode35.CommanderData!.BaseExp, client.HasPush(nameof(NotifyCommanderLevelUpdate)), temp36000100After35 > temp36000100After4),
+                                    "70101: sibling Node 35 skips non-repeatable 7000289 EXP while still granting TempItems consumable drop 100003");
+                                // EnableDeathDrop=0 (70102 place 110000006) does NOT fire FightItem drop on death.
+                                BigWorldRewardDistribution.OnLevelNpcDied(harness.Session, 70102, 110000006);
+                                _ = client.Call<CommanderDataResponse>("CommanderDataRequest", new CommanderDataRequest());
+                                AssertEqual(false, client.XRpcPushes("XRpcComponentAction").Any(e => (string)e[0]! == "RpcChangeEnergyFloatRequest"),
+                                    "70102: EnableDeathDrop=0 NPC 110000006 does not emit death FightItem energy drop");
+
+                                // Persist Node 19 completion and run TryAutoUnlockSkills -> unlocks Skill 8 + pushes NotifyCommanderSkillUnlocked + RpcMagic 7000214!
+                                {
+                                    BigWorldMainlineData md = BigWorldMainlineData.LoadOrCreate(playerId);
+                                    md.FinishedBtNodes[700101] = [19];
+                                    md.Save();
+                                    List<int> unlocked = CommanderModule.TryAutoUnlockSkills(harness.Session);
+                                    AssertEqual((1, 8), (unlocked.Count, unlocked[0]),
+                                        "70101: finishing Node 19 satisfies Condition 861141 and auto-unlocks CommanderSkill 8 (Overload Protocol)");
+                                    CommanderDataResponse cmdAfterSkill8 = client.Call<CommanderDataResponse>("CommanderDataRequest", new CommanderDataRequest());
+                                    NotifyCommanderSkillUnlocked skillNotify = client.Pushed<NotifyCommanderSkillUnlocked>(nameof(NotifyCommanderSkillUnlocked));
+                                    bool sawOverloadMagic = client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcMagic"
+                                        && BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[6]) == 7000214);
+                                    AssertEqual((8, true, true, true),
+                                        (skillNotify.SkillId, skillNotify.UnlockedSkills.Contains(8),
+                                         cmdAfterSkill8.CommanderData!.UnlockedSkills.Contains(8), sawOverloadMagic),
+                                        "70101: Skill 8 unlock pushes NotifyCommanderSkillUnlocked and RpcMagic 7000214 (removes Buff 7000207)");
+                                }
+                                // Re-entering 70101 replays Lv 2 attribs + Skill 8 Magic 7000214 on Commandant NPC via SendNpcScriptInit.
+                                {
+                                    AssertEqual(0, client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest",
+                                        new BigWorldEnterWorldRequest { WorldId = mainlineWorldId, LevelId = 70101, UniverseType = 2 }).Code,
+                                        "70101: re-enter after Skill 8 unlock succeeds");
+                                    AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                                        "RpcPlayerEnterLevelComplete", BigWorldXRpc.Args(), (byte)1, 70101, (byte)15 }).Code,
+                                        "70101: re-enter RpcPlayerEnterLevelComplete succeeds");
+                                    List<object?[]> reCommon = client.XRpcPushes("XRpcCommon");
+                                    List<object?[]> reComp = client.XRpcPushes("XRpcComponentAction");
+                                    bool replayed7000214 = reCommon.Any(e => (string)e[0]! == "RpcMagic"
+                                        && BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[6]) == 7000214);
+                                    bool replayedLv2Life = reComp.Any(e => (string)e[0]! == "RpcAddAttribAdditive"
+                                        && BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[0]) == 0
+                                        && BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[1]) == 900);
+                                    AssertEqual((true, true), (replayed7000214, replayedLv2Life),
+                                        "70101: re-entering replays Skill 8 Magic 7000214 and Lv 2 Life (+900) RpcAddAttribAdditive on Commandant NPC");
+                                    // Same-level respawn / trial-team rebuild with a new Commandant UUID targets ONLY the new UUID (never stale).
+                                    const int respawnUuid = 0x777F;
+                                    CommanderModule.ApplyCultivationToNpc(harness.Session, 70101, respawnUuid, 7101);
+                                    _ = client.Call<CommanderDataResponse>("CommanderDataRequest", new CommanderDataRequest());
+                                    List<object?[]> respawnMagics = client.XRpcPushes("XRpcCommon").Where(e => (string)e[0]! == "RpcMagic").ToList();
+                                    AssertEqual((true, true),
+                                        (respawnMagics.Count > 0,
+                                         respawnMagics.All(e => BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[2]) == respawnUuid)),
+                                        "70101: ApplyCultivationToNpc on same-level respawn targets only the new ActorUuid");
+                                    // Peak module upgrade applies module magic (7100801), and Peak module reset removes it via RpcRemoveBuff (7100801).
+                                    AssertEqual(true, CommanderModule.GrantCommanderItem(harness.Session, 37000002, 500),
+                                        "70101: granting Peak EXP succeeds");
+                                    _ = client.Call<CommanderDataResponse>("CommanderDataRequest", new CommanderDataRequest());
+                                    CommanderModuleUpResponse modUp = client.Call<CommanderModuleUpResponse>("CommanderModuleUpRequest",
+                                        new CommanderModuleUpRequest { VersionId = 700, ModuleId = 7001, TargetLevel = 1 });
+                                    AssertEqual(0, modUp.Code, "70101: Peak module 7001 Lv 1 upgrade succeeds");
+                                    bool appliedPeakMagic = client.XRpcPushes("XRpcCommon").Any(e => (string)e[0]! == "RpcMagic"
+                                        && BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[6]) == 7100801);
+                                    AssertEqual(true, appliedPeakMagic, "70101: Peak module 7001 Lv 1 applies Magic 7100801 to active Commandant");
+                                    CommanderModuleResetResponse modReset = client.Call<CommanderModuleResetResponse>("CommanderModuleResetRequest",
+                                        new CommanderModuleResetRequest { VersionId = 700 });
+                                    AssertEqual(0, modReset.Code, "70101: Peak module reset succeeds");
+                                    bool removedPeakBuff = client.XRpcPushes("XRpcComponentAction").Any(e => (string)e[0]! == "RpcRemoveBuff"
+                                        && BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])e[1]!)[1]) == 7100801);
+                                    AssertEqual(true, removedPeakBuff, "70101: Peak module reset removes Buff 7100801 via RpcRemoveBuff");
+                                }
 
                                 // 70101 present-script server mirror (level_70101_present.lua -> LevelPresentScriptFlow.tsv) driven over wire RPCs:
                                 // RpcDramaFinishNotify(Drama_100106_004) -> Wave 1 -> Wave 2 -> Wave 3 -> Final 80000018 -> unloads 80000021;
-                                // IsOnlyClient=1 SceneObjects (80000096, 80000053) are skipped so client Lua owns them; Drama_100106_005 cleans up 80000010.
+                                // IsOnlyClient=1 SceneObjects (80000001, 80000003, 80000096, 80000053) are skipped so client Lua owns them; Drama_100106_005 cleans up 80000010.
                                 BigWorldActors.LoadLevelNpcs(harness.Session, 70101, [80000021]);
                                 AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
                                     "RpcDramaFinishNotify", BigWorldXRpc.Args("Drama_100106_004"), (byte)1, 70101, (byte)15 }).Code,
                                     "70101: RpcDramaFinishNotify Drama_100106_004 succeeds");
                                 client.XRpcPushes("XRpcCommon"); client.XRpcPushes("XRpcActorReplicate");
-                                AssertEqual((true, true, true, false),
+                                AssertEqual((true, true, false, false),
                                     (BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.NpcType, 80000002, out int t1a),
                                      BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.NpcType, 80000003, out int t1b),
                                      BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.SceneObjectType, 80000001, out _),
                                      BigWorldActors.TryGetUuid(harness.Session, 70101, BigWorldActors.SceneObjectType, 80000096, out _)),
-                                    "70101: Drama_100106_004 loads Wave 1 (80000002, 80000003) & 80000001, skipping IsOnlyClient 80000096");
+                                    "70101: Drama_100106_004 loads Wave 1 (80000002, 80000003), skipping IsOnlyClient 80000001 and 80000096");
                                 void Kill70101(int u)
                                 {
                                     AssertEqual(0, client.Call<XRpcActorActionResponse>("XRpcActorAction", new object[] {
@@ -1249,6 +1471,7 @@ namespace AscNet.Test
             {
                 Environment.SetEnvironmentVariable("ASCNET_BIGWORLD_ENGINE", originalEngine);
                 BigWorldMainlineData.collection.DeleteOne(cleanupFilter);
+                CommanderData.DeleteForPlayerId(playerId);
             }
 
             Console.WriteLine("BigWorld Mainline validation passed.");

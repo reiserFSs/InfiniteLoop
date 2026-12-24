@@ -595,6 +595,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             OnEnemyRemoved(session, levelId, actorUuid);
             if (!BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.NpcType, actorUuid, out int placeId))
                 return;
+            BigWorldRewardDistribution.OnLevelNpcDied(session, levelId, placeId);
             if (!States.TryGetValue(session, out SessionState? state))
                 return;
             foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed && t.LevelId == levelId).ToList())
@@ -895,6 +896,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
             bt.NodeStates[nodeId] = nodeState;
             Push(session, "RpcUpdateBtNodeState", BuildUpdateBtNodeState(bt, nodeId, nodeState, objectiveState));
 
+            if (nodeState == NodeFinishedSuccess && bt.BtType == BtTypeQuest && bt.QuestId > 0)
+            {
+                RecordMainlineBtNodeFinished(session.player, bt.QuestId, nodeId);
+                BigWorldRewardDistribution.OnBtNodeCompleted(session, bt.QuestId, nodeId);
+                CommanderModule.TryAutoUnlockSkills(session);
+            }
+
             if (nodeId == bt.RootNodeId)
             {
                 DestroyTree(session, state, bt);
@@ -1119,6 +1127,39 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 return;
             foreach ((_, int navId) in navs)
                 Push(session, "RpcRemoveNavPoint", BigWorldXRpc.Args(navId));
+        }
+
+        internal static bool IsAnyObjectiveInProgress(Session session, int btHostId, IEnumerable<int> objectiveIds)
+        {
+            if (btHostId <= 0 || !States.TryGetValue(session, out SessionState? state))
+                return false;
+            HashSet<int> targets = objectiveIds.Where(id => id > 0).ToHashSet();
+            if (targets.Count == 0)
+                return false;
+            foreach (BtInstance bt in state.Trees.Values)
+            {
+                if (bt.Destroyed || bt.QuestId != btHostId)
+                    continue;
+                foreach (int nid in targets)
+                    if (bt.ObjectiveStates.TryGetValue(nid, out int st) && st == ObjInProgress)
+                        return true;
+            }
+            return false;
+        }
+
+        private static void RecordMainlineBtNodeFinished(AscNet.Common.Database.Player player, int questId, int nodeId)
+        {
+            AscNet.Common.Database.BigWorldMainlineData data = AscNet.Common.Database.BigWorldMainlineData.LoadOrCreate(player.PlayerData.Id);
+            if (!data.FinishedBtNodes.TryGetValue(questId, out List<int>? list))
+            {
+                list = [];
+                data.FinishedBtNodes[questId] = list;
+            }
+            if (!list.Contains(nodeId))
+            {
+                list.Add(nodeId);
+                data.Save();
+            }
         }
 
         private static List<int> ChildrenOf(JObject node) =>

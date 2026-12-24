@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AscNet.Common.Database;
 using AscNet.Common.Database.Models;
 using AscNet.Common.MsgPack;
@@ -230,6 +231,7 @@ namespace AscNet.GameServer.Handlers
                 Code = CodeSuccess,
                 UnlockedSkills = data.UnlockedSkills.ToList()
             }, packet.Id);
+            SyncCultivationDeltaToActiveNpc(session, data);
         }
 
         [RequestPacketHandler("CommanderModuleUpRequest")]
@@ -311,6 +313,7 @@ namespace AscNet.GameServer.Handlers
                 Code = CodeSuccess,
                 PeakData = ToPeakDto(peak)
             }, packet.Id);
+            SyncCultivationDeltaToActiveNpc(session, data);
         }
 
         [RequestPacketHandler("CommanderAllocatePeakRequest")]
@@ -395,6 +398,7 @@ namespace AscNet.GameServer.Handlers
                 Code = CodeSuccess,
                 PeakData = ToPeakDto(peak)
             }, packet.Id);
+            SyncCultivationDeltaToActiveNpc(session, data);
         }
 
         [RequestPacketHandler("CommanderModuleResetRequest")]
@@ -433,6 +437,7 @@ namespace AscNet.GameServer.Handlers
                 Code = CodeSuccess,
                 PeakData = ToPeakDto(peak)
             }, packet.Id);
+            SyncCultivationDeltaToActiveNpc(session, data);
         }
 
         // XCommanderAgency:InitRpc() registers only NotifyCommanderLevelUpdate and NotifyCommanderSkillUnlocked;
@@ -448,8 +453,8 @@ namespace AscNet.GameServer.Handlers
             CommanderTableCache tables = Tables.Value;
             CommanderData? existing = CommanderData.TryFromPlayerId(player.PlayerData.Id);
             if (existing is null)
-                return CreateDefaultData(player.PlayerData.Id, tables);
-            ReconcileData(existing, tables);
+                return CreateDefaultData(player, tables);
+            ReconcileData(player, existing, tables);
             return existing;
         }
 
@@ -578,6 +583,8 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
+        public static bool IsCommanderItem(int templateId) => Tables.Value.Items.ContainsKey(templateId);
+
         public static bool GrantCommanderItem(Session session, int templateId, int count)
         {
             NotifyCommanderLevelUpdate? notify = GrantCommanderItem(session.player, templateId, count);
@@ -585,7 +592,179 @@ namespace AscNet.GameServer.Handlers
                 return false;
 
             session.SendPush(notify);
+            SyncCultivationDeltaToActiveNpc(session, LoadOrCreateData(session.player));
             return true;
+        }
+
+        public static List<int> TryAutoUnlockSkills(Session session, bool syncActiveNpc = true)
+        {
+            CommanderTableCache tables = Tables.Value;
+            CommanderData data = LoadOrCreateData(session.player);
+
+            List<int> newlyUnlocked = [];
+            foreach (CommanderBaseSkillUnlockTable unlock in tables.BaseSkillUnlocks.Values.OrderBy(u => u.Id))
+            {
+                if (data.UnlockedSkills.Contains(unlock.Id))
+                    continue;
+                if (unlock.Condition == 0 || EvaluateCondition(session.player, data, unlock.Condition, tables))
+                {
+                    data.UnlockedSkills.Add(unlock.Id);
+                    newlyUnlocked.Add(unlock.Id);
+                }
+            }
+
+            if (newlyUnlocked.Count == 0)
+                return newlyUnlocked;
+
+            data.UnlockedSkills.Sort();
+            data.Save();
+            List<int> snapshot = data.UnlockedSkills.ToList();
+            foreach (int skillId in newlyUnlocked)
+            {
+                session.SendPush(new NotifyCommanderSkillUnlocked
+                {
+                    SkillId = skillId,
+                    UnlockedSkills = snapshot
+                });
+            }
+            if (syncActiveNpc)
+                SyncCultivationDeltaToActiveNpc(session, data);
+            return newlyUnlocked;
+        }
+
+        private sealed class AppliedNpcCultivation
+        {
+            public int LevelId;
+            public int ActorUuid;
+            public readonly Dictionary<string, int> IntAttribs = new(StringComparer.Ordinal);
+            public readonly HashSet<int> AppliedMagicIds = [];
+        }
+
+        private static readonly ConditionalWeakTable<Session, AppliedNpcCultivation> SessionCultivations = new();
+
+        internal static void ResetSessionCultivationState(Session session) => SessionCultivations.Remove(session);
+
+        public static List<int> GetActiveSkillMagicIds(CommanderData data)
+        {
+            CommanderTableCache tables = Tables.Value;
+            List<int> magics = [];
+            HashSet<int> seen = [];
+
+            void AddSkillMagics(int skillId)
+            {
+                if (!tables.Skills.TryGetValue(skillId, out CommanderSkillTable? skill) || skill.MagicIds is not { Count: > 0 })
+                    return;
+                foreach (int magicId in skill.MagicIds)
+                {
+                    if (magicId > 0 && seen.Add(magicId))
+                        magics.Add(magicId);
+                }
+            }
+
+            foreach (int skillId in data.UnlockedSkills)
+                AddSkillMagics(skillId);
+
+            if (data.CurVersionId > 0
+                && tables.ModulesByVersion.TryGetValue(data.CurVersionId, out var versionModules))
+            {
+                CommanderPeakDataState? peak = data.PeakDataList.FirstOrDefault(p => p.VersionId == data.CurVersionId);
+                if (peak is not null)
+                {
+                    foreach ((int moduleId, int modLevel) in peak.ModuleLevels.OrderBy(kv => kv.Key))
+                    {
+                        if (modLevel <= 0 || !versionModules.TryGetValue(moduleId, out var levelMap))
+                            continue;
+                        for (int step = 1; step <= modLevel; step++)
+                        {
+                            if (!levelMap.TryGetValue(step, out CommanderModuleTable? cfg) || cfg.AddSkillIds is not { Count: > 0 })
+                                continue;
+                            foreach (int skillId in cfg.AddSkillIds)
+                                AddSkillMagics(skillId);
+                        }
+                    }
+                }
+            }
+
+            return magics;
+        }
+
+        internal static void ApplyCultivationToNpc(Session session, int levelId, int actorUuid, int npcId)
+        {
+            if (levelId <= 0 || actorUuid <= 0
+                || !BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId)
+                || !BigWorldModule.IsCommandantNpc(npcId))
+                return;
+
+            // Reset/bind tracker before TryAutoUnlockSkills so a same-level respawn or trial-team rebuild
+            // never pushes cultivation RPCs to a stale destroyed ActorUuid.
+            AppliedNpcCultivation tracker = SessionCultivations.GetOrCreateValue(session);
+            if (tracker.LevelId != levelId || tracker.ActorUuid != actorUuid)
+            {
+                tracker.LevelId = levelId;
+                tracker.ActorUuid = actorUuid;
+                tracker.IntAttribs.Clear();
+                tracker.AppliedMagicIds.Clear();
+            }
+            TryAutoUnlockSkills(session, syncActiveNpc: false);
+            CommanderData data = LoadOrCreateData(session.player);
+            PushCultivationDelta(session, tracker, data);
+        }
+
+        private static void SyncCultivationDeltaToActiveNpc(Session session, CommanderData data)
+        {
+            if (!BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                return;
+            if (!SessionCultivations.TryGetValue(session, out AppliedNpcCultivation? tracker)
+                || tracker.LevelId <= 0 || tracker.ActorUuid <= 0
+                || tracker.LevelId != BigWorldModule.ActiveLevelId(session))
+                return;
+            PushCultivationDelta(session, tracker, data);
+        }
+
+        private static void PushCultivationDelta(Session session, AppliedNpcCultivation tracker, CommanderData data)
+        {
+            Dictionary<string, int> desiredAttribs = ComputeCommanderAttributes(data);
+            HashSet<string> allKeys = new(desiredAttribs.Keys, StringComparer.Ordinal);
+            allKeys.UnionWith(tracker.IntAttribs.Keys);
+
+            foreach (string attrName in allKeys)
+            {
+                int desired = desiredAttribs.GetValueOrDefault(attrName, 0);
+                int applied = tracker.IntAttribs.GetValueOrDefault(attrName, 0);
+                int delta = desired - applied;
+                if (delta == 0)
+                    continue;
+                if (!BigWorldModule.TryGetAttribIndex(attrName, out int attribIndex))
+                    continue;
+                session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
+                    "RpcAddAttribAdditive", BigWorldXRpc.Args(attribIndex, delta, 0),
+                    tracker.LevelId, tracker.ActorUuid, BigWorldXRpc.PlayerControllerId));
+                tracker.IntAttribs[attrName] = desired;
+            }
+
+            List<int> desiredMagics = GetActiveSkillMagicIds(data);
+            HashSet<int> desiredSet = [.. desiredMagics];
+            foreach (int removedMagicId in tracker.AppliedMagicIds.Where(id => !desiredSet.Contains(id)).ToList())
+            {
+                tracker.AppliedMagicIds.Remove(removedMagicId);
+                if (BigWorldModule.TryGetAddBuffId(removedMagicId, out int buffTemplateId))
+                {
+                    session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
+                        "RpcRemoveBuff", BigWorldXRpc.Args(0, buffTemplateId, 0),
+                        tracker.LevelId, tracker.ActorUuid));
+                }
+            }
+
+            foreach (int magicId in desiredMagics)
+            {
+                if (!tracker.AppliedMagicIds.Add(magicId))
+                    continue;
+                byte[] args = BigWorldXRpc.Args(
+                    tracker.LevelId, (int)BigWorldXRpc.PlayerControllerId,
+                    tracker.ActorUuid, tracker.ActorUuid,
+                    0, 1, magicId, false, false, 0, null, 0, 0);
+                session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcMagic", args, tracker.LevelId));
+            }
         }
 
         public static NotifyCommanderSkillUnlocked? UnlockSkill(Player player, int skillId)
@@ -619,6 +798,7 @@ namespace AscNet.GameServer.Handlers
                 return false;
 
             session.SendPush(notify);
+            SyncCultivationDeltaToActiveNpc(session, LoadOrCreateData(session.player));
             return true;
         }
 
@@ -637,13 +817,10 @@ namespace AscNet.GameServer.Handlers
             CommanderTableCache tables = Tables.Value;
             Dictionary<string, int> intAttribs = new(StringComparer.Ordinal);
 
-            for (int level = tables.MinBaseLevel; level <= data.BaseLevel; level++)
+            void Accumulate(int attrId)
             {
-                if (!tables.BaseLevels.TryGetValue(level, out CommanderBaseLevelTable? levelCfg) || levelCfg.AttrId <= 0)
-                    continue;
-                if (!tables.Attribs.TryGetValue(levelCfg.AttrId, out CommanderAttribTable? attribCfg))
-                    continue;
-
+                if (attrId <= 0 || !tables.Attribs.TryGetValue(attrId, out CommanderAttribTable? attribCfg))
+                    return;
                 if (attribCfg.IntAttribNames is { Count: > 0 } && attribCfg.IntAttribValues is { Count: > 0 })
                 {
                     int count = Math.Min(attribCfg.IntAttribNames.Count, attribCfg.IntAttribValues.Count);
@@ -657,24 +834,30 @@ namespace AscNet.GameServer.Handlers
                 }
             }
 
+            for (int level = tables.MinBaseLevel; level <= data.BaseLevel; level++)
+            {
+                if (tables.BaseLevels.TryGetValue(level, out CommanderBaseLevelTable? levelCfg))
+                    Accumulate(levelCfg.AttrId);
+            }
+
             return intAttribs;
         }
 
         public static CommanderData LoadOrCreateData(Player player)
         {
             CommanderTableCache tables = Tables.Value;
-            CommanderData data = CommanderData.FromPlayerId(player.PlayerData.Id, () => CreateDefaultData(player.PlayerData.Id, tables));
-            if (ReconcileData(data, tables))
+            CommanderData data = CommanderData.FromPlayerId(player.PlayerData.Id, () => CreateDefaultData(player, tables));
+            if (ReconcileData(player, data, tables))
                 data.Save();
             return data;
         }
 
-        private static CommanderData CreateDefaultData(long playerId, CommanderTableCache tables)
+        private static CommanderData CreateDefaultData(Player player, CommanderTableCache tables)
         {
             int curVersion = tables.DefaultVersionId;
             CommanderData data = new()
             {
-                PlayerId = playerId,
+                PlayerId = player.PlayerData.Id,
                 BaseLevel = tables.MinBaseLevel,
                 BaseExp = 0,
                 CurVersionId = curVersion,
@@ -683,11 +866,11 @@ namespace AscNet.GameServer.Handlers
                 SupplyByVersion = new Dictionary<int, int>()
             };
 
-            ReconcileData(data, tables);
+            ReconcileData(player, data, tables);
             return data;
         }
 
-        private static bool ReconcileData(CommanderData data, CommanderTableCache tables)
+        private static bool ReconcileData(Player player, CommanderData data, CommanderTableCache tables)
         {
             bool changed = false;
             data.NormalizeContainers();
@@ -812,7 +995,7 @@ namespace AscNet.GameServer.Handlers
         }
 
         internal static bool CheckCondition(Player player, int conditionId) =>
-            EvaluateCondition(player, new CommanderData(), conditionId, Tables.Value);
+            EvaluateCondition(player, LoadOrCreateDataForTransaction(player), conditionId, Tables.Value);
 
         private static bool EvaluateCondition(Player player, CommanderData data, int conditionId, CommanderTableCache tables)
         {
@@ -830,7 +1013,7 @@ namespace AscNet.GameServer.Handlers
                         return data.BaseLevel >= P(0);
 
                     case ConditionTypeQuestObjectiveFinish:
-                        return IsBigWorldQuestNodeFinished(player.BigWorldState, P(0), P(1));
+                        return IsBigWorldQuestNodeFinished(player, P(0), P(1));
 
                     case 10101:
                         return player.PlayerData.Level >= P(0);
@@ -846,11 +1029,18 @@ namespace AscNet.GameServer.Handlers
             return false;
         }
 
-        private static bool IsBigWorldQuestNodeFinished(BigWorldPlayerState state, int questId, int nodeId)
+        private static bool IsBigWorldQuestNodeFinished(Player player, int questId, int nodeId)
         {
             if (questId <= 0)
                 return false;
 
+            if (nodeId > 0
+                && BigWorldMainlineData.FindByPlayerId(player.PlayerData.Id) is { } mainline
+                && mainline.FinishedBtNodes.TryGetValue(questId, out List<int>? finishedBtNodes)
+                && finishedBtNodes.Contains(nodeId))
+                return true;
+
+            BigWorldPlayerState state = player.BigWorldState;
             if (state.QuestData.FinishedQuests.Contains(questId))
                 return true;
 

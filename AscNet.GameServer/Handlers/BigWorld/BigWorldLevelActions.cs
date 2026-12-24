@@ -15,6 +15,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
     internal sealed record ActorInteractActionContext(int LauncherUuid, int LauncherControllerId, int ActorType, int ActorPlaceId, int LevelId, int OptionId, bool IsAborted = false) : LevelActionContext;
 
+    internal sealed record ActorTriggerActionContext(int LauncherUuid, int ActorType, int ActorPlaceId, int LevelId, int TriggerId, int TriggerState) : LevelActionContext;
+
     internal abstract record BtActionContextBase(int BtId, int BtHostId, int BtType, int NodeId, int LevelId) : LevelActionContext;
     internal sealed record BtObjectiveActionContext(int BtId, int BtHostId, int BtType, int NodeId, int ObjectiveState, int LevelId)
         : BtActionContextBase(BtId, BtHostId, BtType, NodeId, LevelId);
@@ -95,6 +97,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldMobSpawner.Reset(session);
             BigWorldPresentScriptFlow.Reset(session);
             BigWorldActionHandlers.ResetV70State(session);
+            CommanderModule.ResetSessionCultivationState(session);
         }
 
         internal static void Run(Session session, JArray actions, LevelActionContext context, Action onComplete)
@@ -212,6 +215,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         (int t, JObject tp) = Read(list.Actions, k);
                         if (ModeOf(t) is ServerThenClientMode or ClientThenServerMode)
                             Execute(session, list, t, tp);
+                        else if (t == 19022)
+                            BigWorldActionHandlers.OnSetActorAllTriggersEnabled(session, TargetLevel(session, list.Context), tp);
                     }
                     list.Pending.Add((index, end - 1));
                     session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcLevelActionClientExecute",
@@ -276,6 +281,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static int TargetLevel(Session session, LevelActionContext context) => context switch
         {
             BtActionContextBase bt when bt.LevelId > 0 => bt.LevelId,
+            ActorTriggerActionContext tr when tr.LevelId > 0 => tr.LevelId,
+            ActorInteractActionContext ia when ia.LevelId > 0 => ia.LevelId,
             QuestActionContext quest
                 when BigWorldQuestModule.Objectives.Value.TryGetValue(quest.ObjectiveId, out var cfg)
                 && cfg.LevelId is > 0 and var level => level,
@@ -327,6 +334,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
             ActorInteractActionContext a => ("XLevelLogicLaunchActorInteractContext",
                 [("LauncherUUID", a.LauncherUuid), ("LauncherControllerId", a.LauncherControllerId), ("ActorType", a.ActorType),
                  ("ActorPlaceId", a.ActorPlaceId), ("LevelId", a.LevelId), ("OptionId", a.OptionId), ("IsAborted", a.IsAborted)]),
+            ActorTriggerActionContext tr => ("XLevelLogicLaunchActorTriggerContext",
+                [("LauncherUUID", tr.LauncherUuid), ("ActorType", tr.ActorType), ("ActorPlaceId", tr.ActorPlaceId),
+                 ("LevelId", tr.LevelId), ("TriggerId", tr.TriggerId), ("TriggerState", tr.TriggerState)]),
             BtObjectiveActionContext b => ("XLevelBtObjectiveContext",
                 [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId), ("ObjectiveState", b.ObjectiveState)]),
             BtActionNodeContext b => ("XLevelBtActionNodeContext",

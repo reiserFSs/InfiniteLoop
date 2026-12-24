@@ -59,6 +59,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             public readonly Dictionary<int, JToken?> InstalledCameras = [];
             public readonly HashSet<(int LevelId, int PlaceId)> ActiveRoadAppear = [];
             public readonly Dictionary<int, (bool IsAssist, int SpotId, int PortraitState)> TrialAssistStates = [];
+            public readonly HashSet<(int LevelId, int ActorType, int PlaceId)> DisabledActorTriggers = [];
+            public readonly HashSet<(int LevelId, int PlaceId, int TriggerId, int TriggerState)> FiredOnceTriggers = [];
         }
 
         private static readonly ConditionalWeakTable<Session, V70LevelState> V70States = new();
@@ -74,7 +76,29 @@ namespace AscNet.GameServer.Handlers.BigWorld
         }
 
         internal static int SceneObjectCustomState(Session session, int levelId, int placeId) =>
-            TryGetSceneObjectCustomState(session, levelId, placeId, out int v) ? v : 0;
+            TryGetSceneObjectCustomState(session, levelId, placeId, out int v)
+                ? v
+                : (BigWorldModule.SceneObjectsOf(levelId).TryGetValue(placeId, out LevelSceneObjectTable? so) ? so.InitialCustomState : 0);
+
+        internal static bool AreActorTriggersDisabled(Session session, int levelId, int actorType, int placeId) =>
+            V70States.TryGetValue(session, out V70LevelState? s) && s.DisabledActorTriggers.Contains((levelId, actorType, placeId));
+
+        internal static bool TryMarkTriggerFiredOnce(Session session, int levelId, int placeId, int triggerId, int triggerState) =>
+            V70States.GetOrCreateValue(session).FiredOnceTriggers.Add((levelId, placeId, triggerId, triggerState));
+
+        internal static void OnSetActorAllTriggersEnabled(Session session, int levelId, JObject p)
+        {
+            int actorType = p.Value<int>("ActorType");
+            int placeId = p.Value<int>("PlaceId");
+            if (actorType <= 0 || placeId <= 0)
+                return;
+            bool enable = p.Value<bool>("Enable");
+            V70LevelState state = V70States.GetOrCreateValue(session);
+            if (enable)
+                state.DisabledActorTriggers.Remove((levelId, actorType, placeId));
+            else
+                state.DisabledActorTriggers.Add((levelId, actorType, placeId));
+        }
 
         private static void RegisterV70(Dictionary<int, Action<ActionEnv>> t)
         {
@@ -92,6 +116,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             t[19018] = SetSceneObjectCustomState;
             t[19023] = SetObstacleActive;
             t[19027] = SetNpcPosition;
+            t[19033] = SetSceneObjectMovePauseState;
 
             // ServerThenClient / ClientThenServer 7.0 actions: track live state on server; client executes visual/input half.
             t[2002] = BindSpecialSkill;
@@ -253,6 +278,18 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (placeId <= 0 || !BigWorldActors.TryGetUuid(e.Session, e.LevelId, BigWorldActors.NpcType, placeId, out int uuid))
                 return;
             SendNpcPose(e, uuid, Vec(e.Params["Position"], "Position"), OptionalVec(e.Params["Rotation"], "Rotation"));
+        }
+
+        // 19033 SetSceneObjectMovePauseState [SceneObjectPlaceId, IsPaused, PauseType] -> XRpcComponentAction RpcSceneObjectSetMovePaused.
+        private static void SetSceneObjectMovePauseState(ActionEnv e)
+        {
+            int placeId = e.Params.Value<int>("SceneObjectPlaceId");
+            if (placeId <= 0 || !BigWorldActors.TryGetUuid(e.Session, e.LevelId, BigWorldActors.SceneObjectType, placeId, out int uuid))
+                return;
+            bool isPaused = e.Params.Value<bool>("IsPaused");
+            int pauseType = e.Params.Value<int>("PauseType");
+            e.Session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
+                "RpcSceneObjectSetMovePaused", BigWorldXRpc.Args(isPaused, pauseType), e.LevelId, uuid));
         }
 
         // 19038 SendCombatSignal [SendEntries: [{si: int, api: {PlaceId, ActorType}}]].

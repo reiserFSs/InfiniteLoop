@@ -11,6 +11,7 @@ ActionType	ExecMode	Params
 3004	1	XConfigLevelActionParamsClearPlace
 3005	2	XConfigLevelActionParamsControlCameraInput
 3006	2	XConfigLevelActionParamsChangeAllActorTimeScaleExceptSpecified
+3008	2	XConfigLevelActionParamsControlLevelEffectWords
 3009	1	XConfigLevelActionParamsControlMobSpawner
 4000	2	XConfigLevelActionParamsDoSceneObjectAction
 5001	1	XConfigLevelActionParamsEnableActorInteractableComponent
@@ -27,6 +28,7 @@ ActionType	ExecMode	Params
 11000	2	XConfigLevelActionParamsKillScreenEffectById
 12000	1	XConfigLevelActionParamsLoadNpc
 12001	1	XConfigLevelActionParamsLoadSceneObject
+13000	2	XConfigLevelActionParamsMoveSceneObjectToNode
 14000	2	XConfigLevelActionParamsNpcNavigateTo
 14001	3	XConfigLevelActionParamsNpcRelativeFollowMove
 14003	3	XConfigLevelActionParamsNpcStopFollow
@@ -78,6 +80,7 @@ ActionType	ExecMode	Params
 19015	2	XConfigLevelActionParamsScreenFadeOut
 19016	2	XConfigLevelActionParamsSetCustomCamera
 19018	1	XConfigLevelActionParamsSetSceneObjectCustomState
+19022	2	XConfigLevelActionParamsSetActorAllTriggersEnabled
 19023	1	XConfigLevelActionParamsSetObstacleActive
 19024	2	XConfigLevelActionParamsSetPlayerForbidControlInput
 19026	2	XConfigLevelActionParamsStopCameraShake
@@ -85,6 +88,7 @@ ActionType	ExecMode	Params
 19029	3	XConfigLevelActionParamsSetRoadDynamicAppearActive
 19030	3	XConfigLevelActionParamsSetSpecialSkillEnabled
 19031	2	XConfigLevelActionParamsStopCameraViewSway
+19033	1	XConfigLevelActionParamsSetSceneObjectMovePauseState
 19035	2	XConfigLevelActionParamsSetPlayerShadowDisabled
 19036	4	XConfigLevelActionParamsSetTrialNpcAssistState
 19037	2	XConfigLevelActionParamsStopBgm

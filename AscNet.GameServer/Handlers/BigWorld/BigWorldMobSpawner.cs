@@ -200,6 +200,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     return;
                 int finishedWaveNum = rt.WaveIndex + 1;
                 rt.WaveStates[finishedWaveNum] = WaveFinish;
+                BigWorldRewardDistribution.OnMobSpawnerWaveCleared(session, levelId, rt.PlaceId, finishedWaveNum);
                 BigWorldBtRuntime.OnMobSpawnerWaveStateChanged(session, levelId, rt.PlaceId, finishedWaveNum, WaveFinish);
                 if (!rt.Active)
                     return;

@@ -268,6 +268,65 @@ def import_v70_sceneconfigs() -> None:
     npc_type = g["NPC"]
     interactable_re = g["INTERACTABLE"]
 
+    def skip_bescanned(buf: bytes, offset: int) -> int:
+        if buf[offset] == 0xC0:
+            return offset + 1
+        bcnt, bp = array_header(buf, offset)
+        # XTableBeScannedComp Key 2 is Vector3 NavigationPointOffset (3 bare float32s with no array header).
+        for k in range(bcnt):
+            if k == 2 and bp + 15 <= len(buf) and buf[bp] == 0xCA and buf[bp + 5] == 0xCA and buf[bp + 10] == 0xCA:
+                bp += 15
+            else:
+                bp = skip(buf, bp)
+        return bp
+
+    def is_only_client_70(buf: bytes) -> int:
+        # Exact XTableSceneObjectNew keys 17..27 structural signature:
+        # [17:bool ShowName][18:f32 Height][19:str/nil BubbleName][20:int BubbleDialogTriggerId]
+        # [21:nil/arr BeScanned][22:bool DefaultLocked][23:str/nil LockedEffectName]
+        # [24:nil/11-arr Teleporter][25:bool IsOnlyClient][26:int 0..10 CameraBlockHandleTag][27:bool NotSaveData]
+        n = len(buf)
+        hits: set[int] = set()
+        for o in range(30, n - 10):
+            if buf[o] not in (0xC2, 0xC3) or buf[o + 1] != 0xCA:
+                continue
+            try:
+                p = o + 6
+                if buf[p] != 0xC0 and not (0xA0 <= buf[p] <= 0xBF or buf[p] in (0xD9, 0xDA)):
+                    continue
+                p = skip(buf, p)
+                v20, p = read_int(buf, p)
+                if v20 is None:
+                    continue
+                if buf[p] != 0xC0 and not (0x90 <= buf[p] <= 0x9F or buf[p] == 0xDC):
+                    continue
+                p = skip_bescanned(buf, p)
+                if buf[p] not in (0xC2, 0xC3):
+                    continue
+                p += 1
+                if buf[p] != 0xC0 and not (0xA0 <= buf[p] <= 0xBF or buf[p] in (0xD9, 0xDA)):
+                    continue
+                p = skip(buf, p)
+                if buf[p] == 0xC0:
+                    p += 1
+                elif buf[p] == 0x9B:
+                    p = skip(buf, p)
+                else:
+                    continue
+                if buf[p] not in (0xC2, 0xC3):
+                    continue
+                ioc = int(buf[p] == 0xC3)
+                p += 1
+                v26, p = read_int(buf, p)
+                if v26 is None or not (0 <= v26 <= 10):
+                    continue
+                if buf[p] not in (0xC2, 0xC3):
+                    continue
+                hits.add(ioc)
+            except Exception:
+                continue
+        return next(iter(hits)) if len(hits) == 1 else -1
+
     def layout_v70(data: bytes, key_offset: int, end: int, group_id: int) -> list[object]:
         _, start = read_int(data, key_offset)
         cnt, p = array_header(data, start)
@@ -303,14 +362,16 @@ def import_v70_sceneconfigs() -> None:
 
         span = rec if rec is not None else data[start:end]
         inter = int(bool(interactable_re.search(span, 30)))
+        exact_ioc = is_only_client_70(data[start:end])
         if s is None:
-            return [*floats, int(defer), -1, inter, has_space_audio_70(data, start), 0]
+            return [*floats, int(defer), exact_ioc, inter, has_space_audio_70(data, start), 0]
         # In 7.0 XTableSceneObjectNew: [s]=IsOnlyClient, +1=CameraBlockHandleTag, +2=NotSaveData, +3=Sittable, +4=SpaceAudio
         o = s
         for _ in range(4):
             o = skip(rec, o)
         space_audio = int(o < len(rec) and (0x90 <= rec[o] <= 0x9F or rec[o] == 0xDC)) or has_space_audio_70(data, start)
-        return [*floats, int(defer), int(rec[s] == 0xC3), inter, space_audio, be_scanned(rec[:s])]
+        ioc_val = exact_ioc if exact_ioc != -1 else int(rec[s] == 0xC3)
+        return [*floats, int(defer), ioc_val, inter, space_audio, be_scanned(rec[:s])]
 
     def npc_layout_v70(data: bytes, key_offset: int, end: int, group_id: int) -> list[object]:
         _, start = read_int(data, key_offset)
@@ -478,6 +539,39 @@ def import_v70_sceneconfigs() -> None:
     _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelMapPin.tsv", sg_sector, sg_new_groups, sg_pin_rows, group_col=1)
     _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelInteractOption.tsv", sg_sector, sg_new_groups, sg_opt_rows, group_col=2)
     _append_missing_rows_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelSceneObject.tsv", (0, 1, 2), sg_delta_so)
+    # Refresh IsOnlyClient on existing skygarden rows (e.g. 500101 / 500106) from en-7.0 ConfigGroup_* using exact keys 17..27.
+    so_path = TARGET / "share/statussyncfight/level/sceneconfig/LevelSceneObject.tsv"
+    so_lines = so_path.read_text(encoding="utf-8-sig").splitlines()
+    so_hdr = so_lines[0].split("\t")
+    ioc_col = so_hdr.index("IsOnlyClient")
+    sg_exact_ioc: dict[tuple[int, int], int] = {}
+    for p in sorted(sg_dir.glob("ConfigGroup_*")):
+        if p.suffix:
+            continue
+        gid = int(p.name.split("_")[1])
+        data = p.read_bytes()
+        objs = scene_objects(data, gid)
+        ends = [o for o, _, _ in objs[1:]] + [len(data)]
+        for (o, pid, _), end in zip(objs, ends):
+            _, start = read_int(data, o)
+            v = is_only_client_70(data[start:end])
+            if v != -1:
+                sg_exact_ioc[(gid, pid)] = v
+    refreshed_rows = []
+    ioc_updated = 0
+    for line in so_lines[1:]:
+        if not line.strip():
+            continue
+        cols = line.split("\t")
+        if cols[0] == sg_sector:
+            v = sg_exact_ioc.get((int(cols[1]), int(cols[2])), -1)
+            if v != -1 and cols[ioc_col] != str(v):
+                cols[ioc_col] = str(v)
+                ioc_updated += 1
+        refreshed_rows.append(cols)
+    if ioc_updated:
+        write_tsv(so_path, so_hdr, refreshed_rows)
+        print(f"{so_path}: refreshed IsOnlyClient on {ioc_updated} {sg_sector} rows from en-7.0")
     _append_missing_rows_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelMapPin.tsv", (0, 1, 2), sg_delta_pin)
     _append_missing_rows_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelInteractOption.tsv", (0, 1, 2, 3, 4), sg_delta_opt)
 
@@ -1009,8 +1103,224 @@ def import_level_present_flows() -> None:
     print(f"{out_path}: {len(rows)} present-script server flows")
 
 
+def import_scene_object_triggers() -> dict[int, str]:
+    """Extract XTableSceneObjectTriggerCompNew trigger enter/exit action lists from en-7.0 ConfigGroup_*."""
+    so_script = Path("Scripts/import_bigworld_scene_objects_4_7.py")
+    g = {"__name__": "import_bigworld_scene_objects_4_7", "__file__": str(so_script)}
+    exec(compile(so_script.read_text(encoding="utf-8").split("\ndef main")[0], str(so_script), "exec"), g)
+    g["_g"]["QuestReader"] = Quest7Reader
+    scene_objects, read_int, array_header = g["scene_objects"], g["read_int"], g["array_header"]
+
+    scene_root = EN70_BYTES / "share/statussyncfight/level/sceneconfig"
+    rows: list[list[object]] = []
+    action_types: dict[int, str] = {}
+
+    def collect_types(actions: list) -> None:
+        for act in actions:
+            if isinstance(act, dict) and "ActionType" in act:
+                p = act.get("Params")
+                if isinstance(p, dict) and "$type" in p:
+                    action_types[int(act["ActionType"])] = str(p["$type"])
+
+    for sector in ("newscene0700",):
+        sdir = scene_root / sector
+        if not sdir.exists():
+            continue
+        for cg_path in sorted(sdir.glob("ConfigGroup_*")):
+            if cg_path.suffix:
+                continue
+            group_id = int(cg_path.name.split("_")[1])
+            data = cg_path.read_bytes()
+            for o, place_id, _ in scene_objects(data, group_id):
+                _, start = read_int(data, o)
+                _, pos = array_header(data, start)
+                r = Quest7Reader(data)
+                r.offset = pos
+                for _ in range(3):
+                    MessagePackReader.unpack(r)
+                for _ in range(6):
+                    MessagePackReader.unpack(r)
+                for _ in range(3):
+                    MessagePackReader.unpack(r)
+                if r.offset >= len(data) or data[r.offset] == 0xC0:
+                    continue
+                tc_cnt, r.offset = array_header(data, r.offset)
+                if tc_cnt < 1 or data[r.offset] == 0xC0:
+                    continue
+                t_cnt, r.offset = array_header(data, r.offset)
+                for tidx in range(t_cnt):
+                    if data[r.offset] == 0xC0:
+                        r.offset += 1
+                        continue
+                    f_cnt, r.offset = array_header(data, r.offset)
+                    touch_type = 0
+                    enter_grp = None
+                    exit_grp = None
+                    for k in range(f_cnt):
+                        if k == 2:
+                            touch_type = int(MessagePackReader.unpack(r) or 0)
+                        elif k in (3, 4, 5):
+                            for _ in range(3):
+                                MessagePackReader.unpack(r)
+                        elif k == 7:
+                            enter_grp = r.unpack()
+                        elif k == 8:
+                            exit_grp = r.unpack()
+                        elif k == 9:
+                            if data[r.offset] == 0xC0:
+                                r.offset += 1
+                            else:
+                                mv_cnt, r.offset = array_header(data, r.offset)
+                                for _ in range(mv_cnt * 3):
+                                    MessagePackReader.unpack(r)
+                        else:
+                            MessagePackReader.unpack(r)
+                    enter_actions = enter_grp.get("ActionList") if isinstance(enter_grp, dict) else None
+                    exit_actions = exit_grp.get("ActionList") if isinstance(exit_grp, dict) else None
+                    if not enter_actions and not exit_actions:
+                        continue
+                    if enter_actions:
+                        collect_types(enter_actions)
+                    if exit_actions:
+                        collect_types(exit_actions)
+                    enter_logic = int(enter_grp.get("LogicType") or 0) if isinstance(enter_grp, dict) else 0
+                    exit_logic = int(exit_grp.get("LogicType") or 0) if isinstance(exit_grp, dict) else 0
+                    enter_cond = enter_grp.get("TriggerCondition") if isinstance(enter_grp, dict) else None
+                    exit_cond = exit_grp.get("TriggerCondition") if isinstance(exit_grp, dict) else None
+                    rows.append([
+                        sector,
+                        group_id,
+                        place_id,
+                        tidx + 1,
+                        touch_type,
+                        enter_logic,
+                        json.dumps(enter_cond, separators=(",", ":"), ensure_ascii=False) if enter_cond else "",
+                        json.dumps(enter_actions, separators=(",", ":"), ensure_ascii=False) if enter_actions else "",
+                        exit_logic,
+                        json.dumps(exit_cond, separators=(",", ":"), ensure_ascii=False) if exit_cond else "",
+                        json.dumps(exit_actions, separators=(",", ":"), ensure_ascii=False) if exit_actions else "",
+                    ])
+
+    out_path = TARGET / "share/statussyncfight/level/sceneconfig/LevelSceneObjectTrigger.tsv"
+    write_tsv(out_path, [
+        "Sector", "ConfigGroupId", "PlaceId", "TriggerId", "TouchType",
+        "EnterLogicType", "EnterConditionJson", "EnterActionsJson",
+        "ExitLogicType", "ExitConditionJson", "ExitActionsJson",
+    ], rows)
+    print(f"{out_path}: {len(rows)} scene object triggers")
+    return action_types
+
+
+def import_reward_distributions() -> None:
+    """Import en-7.0 RewardDistributionGroup_* and FightItem.json into authoritative TSVs."""
+    class RdReader(Quest7Reader):
+        def unpack(self):
+            code = self.data[self.offset]
+            if 0x80 <= code <= 0x8F or code in (0xDE, 0xDF):
+                self.offset += 1
+                out = {}
+                for _ in range(self._count(code)):
+                    key = self.unpack()
+                    if key in ("Params", "MethodParams") and self.data[self.offset] in (0xCE, 0xD2):
+                        h = MessagePackReader.unpack(self)
+                        body = self.unpack()
+                        out[key] = {"$hash": h, "body": body}
+                    else:
+                        value = self.unpack()
+                        if isinstance(value, str) and (key in self.UNION_KEYS or value.startswith("XConfig")):
+                            value = self._glue(value)
+                        out[key] = value
+                return out
+            return super().unpack()
+
+    rd_dir = EN70_BYTES / "share/statussyncfight/rewarddistribution/groups"
+    rows: list[list[object]] = []
+    if rd_dir.exists():
+        for p in sorted(rd_dir.glob("RewardDistributionGroup_*")):
+            if p.suffix == ".json":
+                continue
+            raw = p.read_bytes()
+            r = RdReader(raw)
+            obj = r.unpack()
+            if r.offset != len(raw):
+                raise ValueError(f"{p.name}: unread bytes {r.offset}/{len(raw)}")
+            group_key = str(obj.get("GroupKey") or p.name.replace("RewardDistributionGroup_", ""))
+            for idx, pr in enumerate(obj.get("Processes") or []):
+                if not isinstance(pr, dict):
+                    continue
+                st = int(pr.get("SourceType") or 0)
+                params = pr.get("Params")
+                body = params.get("body") if isinstance(params, dict) else params
+                level_id = 0
+                target_id = 0
+                sub_id = 0
+                enable_death = 1
+                enable_frame = 0
+                if st == 2 and isinstance(body, dict):
+                    target_id = int(body.get("BtHostId") or 0)
+                    sub_id = int(body.get("BtNodeId") or 0)
+                elif st in (1, 4) and isinstance(body, dict):
+                    level_id = int(body.get("LevelId") or 0)
+                    target_id = int(body.get("PlaceId") or 0)
+                    enable_death = 1 if body.get("EnableDeathDrop", True) else 0
+                    enable_frame = 1 if body.get("EnableFrameDrop", False) else 0
+                elif st in (5, 6) and isinstance(body, list) and len(body) >= 3:
+                    level_id = int(body[0] or 0)
+                    target_id = int(body[1] or 0)
+                    sub_id = int(body[2] or 0)
+                    enable_death = 1 if (len(body) > 3 and body[3]) else 0
+                    enable_frame = 1 if (len(body) > 4 and body[4]) else 0
+                drop_dict = pr.get("DropContentDict") or {}
+                drop_clean = {str(k): int(v) for k, v in drop_dict.items() if int(v or 0) > 0} if isinstance(drop_dict, dict) else {}
+                fight_list = [int(x) for x in (pr.get("FightRewardContentList") or []) if int(x or 0) > 0]
+                if not drop_clean and not fight_list:
+                    continue
+                rows.append([
+                    group_key,
+                    idx,
+                    st,
+                    level_id,
+                    target_id,
+                    sub_id,
+                    int(pr.get("RewardStage") or 0),
+                    json.dumps(drop_clean, separators=(",", ":")) if drop_clean else "",
+                    ",".join(str(x) for x in fight_list),
+                    enable_death,
+                    enable_frame,
+                ])
+
+    out_rd = TARGET / "share/statussyncfight/rewarddistribution/LevelRewardDistribution.tsv"
+    out_rd.parent.mkdir(parents=True, exist_ok=True)
+    write_tsv(out_rd, [
+        "GroupKey", "ProcessIndex", "SourceType", "LevelId", "TargetId", "SubId",
+        "RewardStage", "DropContentJson", "FightRewardIds", "EnableDeathDrop", "EnableFrameDrop",
+    ], rows)
+    print(f"{out_rd}: {len(rows)} reward distribution processes")
+
+    fi_json = EN70_BYTES / "share/statussyncfight/fightreward/FightItem.json"
+    fi_rows: list[list[object]] = []
+    if fi_json.exists():
+        data = json.loads(fi_json.read_text(encoding="utf-8"))
+        items = data.values() if isinstance(data, dict) else data
+        for item in sorted((x for x in items if isinstance(x, dict) and int(x.get("Id") or 0) > 0), key=lambda x: int(x["Id"])):
+            fi_rows.append([
+                int(item["Id"]),
+                int(item.get("BuffId") or 0),
+                int(item.get("EnergyType") or 0),
+                int(item.get("EnergyAmount") or 0),
+                int(item.get("DropCount") or 0),
+                int(item.get("DropVisualSectionGroupId") or 0),
+            ])
+    out_fi = TARGET / "share/statussyncfight/fightreward/FightItem.tsv"
+    out_fi.parent.mkdir(parents=True, exist_ok=True)
+    write_tsv(out_fi, ["Id", "BuffId", "EnergyType", "EnergyAmount", "DropCount", "DropVisualSectionGroupId"], fi_rows)
+    print(f"{out_fi}: {len(fi_rows)} fight items")
+
+
 def main() -> None:
     action_types = import_bt_quests()
+    trigger_action_types = import_scene_object_triggers()
+    action_types.update(trigger_action_types)
     update_exec_modes(action_types)
     import_v70_sceneconfigs()
     update_npc_skill_ball_layers()
@@ -1020,6 +1330,7 @@ def main() -> None:
     import_mob_spawners()
     update_scene_object_custom_states()
     import_level_present_flows()
+    import_reward_distributions()
 
 
 if __name__ == "__main__":

@@ -322,7 +322,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 .Split('\t').Skip(1)
                 .Select(name => (name, typeof(AscNet.Table.V2.share.dlcworld.DlcWorldAttribTable).GetProperty(name)))
                 .ToArray());
+        private static readonly Lazy<Dictionary<string, int>> AttribIndexByName = new(() =>
+        {
+            Dictionary<string, int> map = new(StringComparer.Ordinal);
+            var cols = AttribColumns.Value;
+            for (int i = 0; i < cols.Length; i++)
+                map[cols[i].Name] = i;
+            return map;
+        });
+
+        internal static bool TryGetAttribIndex(string name, out int index) =>
+            AttribIndexByName.Value.TryGetValue(name, out index);
+
         private static readonly HashSet<int> CommandantNpcIds = BuildCommandantNpcIds();
+
+        internal static bool IsCommandantNpc(int npcId) => CommandantNpcIds.Contains(npcId);
 
         private static HashSet<int> BuildCommandantNpcIds()
         {
@@ -584,36 +598,47 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // Replicated player NPCs run XFightScriptProxy.GainControl (isGainControl = true), skipping their Lua
         // ScriptInit(false) attrib additives and initial magics (e.g. HeavyEnergy max, skill ball counts, buffs).
         // Replay those table-extracted ScriptInit effects via native RpcAddAttribAdditive / RpcMagic pushes.
+        internal static bool TryGetAddBuffId(int magicId, out int buffTemplateId)
+        {
+            buffTemplateId = 0;
+            return FightMagics.Value.TryGetValue(magicId, out var magic)
+                && string.Equals(magic.Name, "AddBuff", StringComparison.Ordinal)
+                && int.TryParse(magic.Level, out buffTemplateId)
+                && buffTemplateId > 0;
+        }
+
         internal static void SendNpcScriptInit(Session session, int levelId, int actorUuid, int npcId)
         {
-            if (!DlcNpcs.Value.TryGetValue(npcId, out var config) || config.ScriptId <= 0)
-                return;
-            if (!NpcScriptInits.Value.TryGetValue(config.ScriptId, out var init))
-                return;
-            if (!string.IsNullOrEmpty(init.AttribAdditives))
+            if (DlcNpcs.Value.TryGetValue(npcId, out var config)
+                && config.ScriptId > 0
+                && NpcScriptInits.Value.TryGetValue(config.ScriptId, out var init))
             {
-                foreach (string entry in init.AttribAdditives.Split('|', StringSplitOptions.RemoveEmptyEntries))
+                if (!string.IsNullOrEmpty(init.AttribAdditives))
                 {
-                    string[] parts = entry.Split(':');
-                    if (parts.Length == 3 && int.TryParse(parts[0], out int attrib) && int.TryParse(parts[1], out int value) && int.TryParse(parts[2], out int percent))
-                        session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
-                            "RpcAddAttribAdditive", BigWorldXRpc.Args(attrib, value, percent), levelId, actorUuid, BigWorldXRpc.PlayerControllerId));
-                }
-            }
-            if (!string.IsNullOrEmpty(init.Magics))
-            {
-                foreach (string entry in init.Magics.Split('|', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    string[] parts = entry.Split(':');
-                    if (parts.Length == 3 && int.TryParse(parts[0], out int magicId) && int.TryParse(parts[1], out int level) && int.TryParse(parts[2], out int count))
+                    foreach (string entry in init.AttribAdditives.Split('|', StringSplitOptions.RemoveEmptyEntries))
                     {
-                        byte[] args = BigWorldXRpc.Args(levelId, (int)BigWorldXRpc.PlayerControllerId, actorUuid, actorUuid, 0, level, magicId, false, false, 0, null, 0, 0);
-                        int times = Math.Max(1, count);
-                        for (int i = 0; i < times; i++)
-                            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcMagic", args, levelId));
+                        string[] parts = entry.Split(':');
+                        if (parts.Length == 3 && int.TryParse(parts[0], out int attrib) && int.TryParse(parts[1], out int value) && int.TryParse(parts[2], out int percent))
+                            session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
+                                "RpcAddAttribAdditive", BigWorldXRpc.Args(attrib, value, percent), levelId, actorUuid, BigWorldXRpc.PlayerControllerId));
+                    }
+                }
+                if (!string.IsNullOrEmpty(init.Magics))
+                {
+                    foreach (string entry in init.Magics.Split('|', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string[] parts = entry.Split(':');
+                        if (parts.Length == 3 && int.TryParse(parts[0], out int magicId) && int.TryParse(parts[1], out int level) && int.TryParse(parts[2], out int count))
+                        {
+                            byte[] args = BigWorldXRpc.Args(levelId, (int)BigWorldXRpc.PlayerControllerId, actorUuid, actorUuid, 0, level, magicId, false, false, 0, null, 0, 0);
+                            int times = Math.Max(1, count);
+                            for (int i = 0; i < times; i++)
+                                session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcMagic", args, levelId));
+                        }
                     }
                 }
             }
+            CommanderModule.ApplyCultivationToNpc(session, levelId, actorUuid, npcId);
         }
 
         // The team's saved pose in its current level: the instance pose inside an instance (a resumed instance otherwise put

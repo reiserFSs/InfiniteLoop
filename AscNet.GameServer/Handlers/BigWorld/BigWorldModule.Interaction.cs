@@ -140,6 +140,88 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         private const int TouchTriggerCollectWay = 2; // ECollectWay.TouchTrigger
         private const int TriggerStateEnter = 1;      // ETriggerState.Enter
+        private const int TriggerStateExit = 2;       // ETriggerState.Exit
+        private const int TriggerLogicOnceInLevel = 2; // ETriggerActionLogicType.OnceInLevel
+
+        private sealed record SceneObjectTriggerConfig(
+            int TouchType,
+            int EnterLogicType,
+            JObject? EnterCondition,
+            JArray? EnterActions,
+            int ExitLogicType,
+            JObject? ExitCondition,
+            JArray? ExitActions);
+
+        private static readonly Lazy<Dictionary<(int LevelId, int PlaceId, int TriggerId), SceneObjectTriggerConfig>> SceneObjectTriggersByLevel = new(() =>
+        {
+            ILookup<(string, int), LevelSceneObjectTriggerTable> byGroup = TableReaderV2.Parse<LevelSceneObjectTriggerTable>()
+                .ToLookup(row => ((row.Sector ?? string.Empty).ToLowerInvariant(), row.ConfigGroupId));
+            var exitCondProp = typeof(LevelSceneObjectTriggerTable).GetProperty("ExitConditionJson");
+            Dictionary<(int, int, int), SceneObjectTriggerConfig> map = new();
+            foreach (var level in Levels.Value.Values)
+            {
+                string sector = (level.SectorName ?? string.Empty).ToLowerInvariant();
+                foreach (int cfgGroupId in level.ConfigGroups.Concat(level.DeferredConfigGroups))
+                {
+                    foreach (LevelSceneObjectTriggerTable row in byGroup[(sector, cfgGroupId)])
+                    {
+                        JObject? enterCond = string.IsNullOrWhiteSpace(row.EnterConditionJson) ? null : JObject.Parse(row.EnterConditionJson);
+                        JArray? enterAct = string.IsNullOrWhiteSpace(row.EnterActionsJson) ? null : JArray.Parse(row.EnterActionsJson);
+                        string? exitCondStr = exitCondProp?.GetValue(row) as string;
+                        JObject? exitCond = string.IsNullOrWhiteSpace(exitCondStr) ? null : JObject.Parse(exitCondStr);
+                        JArray? exitAct = string.IsNullOrWhiteSpace(row.ExitActionsJson) ? null : JArray.Parse(row.ExitActionsJson);
+                        if (enterAct is { Count: > 0 } || exitAct is { Count: > 0 })
+                        {
+                            map[(level.Id, row.PlaceId, row.TriggerId)] = new SceneObjectTriggerConfig(
+                                row.TouchType, row.EnterLogicType, enterCond, enterAct, row.ExitLogicType, exitCond, exitAct);
+                        }
+                    }
+                }
+            }
+            return map;
+        });
+
+        private static bool EvaluateTriggerConditionGroup(Session session, int levelId, JObject? group)
+        {
+            if (group is null || group["ConditionLists"] is not JArray lists || lists.Count == 0)
+                return true;
+            bool isOrGroup = group.Value<int>("LogicOp") == 1;
+            bool anyEvaluated = false;
+            foreach (JToken listTok in lists)
+            {
+                if (listTok is not JObject listObj || listObj["Conditions"] is not JArray conds || conds.Count == 0)
+                    continue;
+                anyEvaluated = true;
+                bool isOr = listObj.Value<int>("LogicOp") == 1;
+                bool listResult = !isOr;
+                foreach (JToken condTok in conds)
+                {
+                    if (condTok is not JObject c)
+                        continue;
+                    int condType = c.Value<int>("CondType");
+                    JObject? cp = c["Params"] as JObject;
+                    bool raw = condType switch
+                    {
+                        15 => BigWorldActionHandlers.SceneObjectCustomState(session, levelId, cp?.Value<int>("SceneObjectPlaceId") ?? 0)
+                              == (cp?.Value<int>("CustomStateId") ?? 0),
+                        27 => BigWorldConditionService.Check(session.player, cp?.Value<int>("ConditionId") ?? 0),
+                        31 => BigWorldBtRuntime.IsAnyObjectiveInProgress(
+                            session,
+                            cp?.Value<int>("LevelPlayId") ?? 0,
+                            cp?["ObjectiveIds"] is JArray ids ? ids.Values<int>() : []),
+                        _ => false,
+                    };
+                    bool res = c.Value<bool>("InvertResult") ? !raw : raw;
+                    if (isOr && res) { listResult = true; break; }
+                    if (!isOr && !res) { listResult = false; break; }
+                }
+                if (isOrGroup && listResult)
+                    return true;
+                if (!isOrGroup && !listResult)
+                    return false;
+            }
+            return !anyEvaluated || !isOrGroup;
+        }
 
         // RpcTriggerInteractNotify [TouchType:ETriggerTouchType, SourceActorId, TriggerId, TriggerState, SourceControllerId] (dump.cs
         // RpcTriggerInteractNotify): the client simulates the XTriggerComponent of the envelope's scene object and reports each
@@ -147,6 +229,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // touch means: a reward-less TouchTrigger collectable (jumper coin) is collected once (RpcSceneObjectCollectNotify -> the client's
         // XSceneObjectCollectableComponent plays Die and destroys it, XSceneObjectStateComponent.ChangeState [DUMP48 0x1E4A0E0/0x1E65E90]),
         // then the step statistics count the collect / trigger enter (BigWorldQuestRuntime.Statistics).
+        // For server-owned scene objects with TriggerEnterActionGroup / TriggerExitActionGroup (LevelSceneObjectTrigger.tsv),
+        // executes the trigger's action list under XLevelLogicLaunchActorTriggerContext (7.0 Story 45 tunnel/BGM/caption/teleport triggers).
         private static void HandleTriggerInteractNotify(Session session, byte[] argsPayload, int levelId, int actorUuid)
         {
             object?[] args;
@@ -154,24 +238,55 @@ namespace AscNet.GameServer.Handlers.BigWorld
             catch (MessagePackSerializationException) { return; }
             bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
             int activeCurPos = isMainline ? BigWorldBtRuntime.GetMainlineCurNpcPos(session) : session.player.BigWorldState.CurNpcPos;
-            if (args.Length < 5 || BigWorldXRpc.ToInt(args[3]) != TriggerStateEnter || levelId != ActiveLevelId(session)
-                || BigWorldXRpc.ToInt(args[1]) != BigWorldActors.TeamNpcUuid(session, levelId, activeCurPos)
+            if (args.Length < 5 || levelId != ActiveLevelId(session))
+                return;
+            int touchType = BigWorldXRpc.ToInt(args[0]);
+            int sourceActorUuid = BigWorldXRpc.ToInt(args[1]);
+            int triggerId = BigWorldXRpc.ToInt(args[2]);
+            int triggerState = BigWorldXRpc.ToInt(args[3]);
+            if (triggerState is not (TriggerStateEnter or TriggerStateExit)
+                || sourceActorUuid != BigWorldActors.TeamNpcUuid(session, levelId, activeCurPos)
                 || !BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.SceneObjectType, actorUuid, out int placeId)
                 || !SceneObjectsOf(levelId).TryGetValue(placeId, out LevelSceneObjectTable? sceneObject))
                 return;
-            if (sceneObject.CollectWay == TouchTriggerCollectWay && sceneObject.CollectRewardId <= 0)
+
+            if (triggerState == TriggerStateEnter)
             {
-                BigWorldActors.Collected(session, levelId, placeId);
-                session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction("RpcSceneObjectCollectNotify",
-                    BigWorldXRpc.Args(new List<RewardGoods>()), levelId, actorUuid));
-                if (!isMainline)
+                if (sceneObject.CollectWay == TouchTriggerCollectWay && sceneObject.CollectRewardId <= 0)
                 {
-                    BigWorldQuestRuntime.OnSceneObjectBeCollected(session, levelId, sceneObject.CollectableType);
-                    BigWorldQuestRuntime.OnSceneObjectCollected(session, levelId, placeId);
+                    BigWorldActors.Collected(session, levelId, placeId);
+                    session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction("RpcSceneObjectCollectNotify",
+                        BigWorldXRpc.Args(new List<RewardGoods>()), levelId, actorUuid));
+                    if (!isMainline)
+                    {
+                        BigWorldQuestRuntime.OnSceneObjectBeCollected(session, levelId, sceneObject.CollectableType);
+                        BigWorldQuestRuntime.OnSceneObjectCollected(session, levelId, placeId);
+                    }
+                }
+                if (!isMainline)
+                    BigWorldQuestRuntime.OnPlayerEnterTrigger(session, levelId, placeId, triggerId);
+            }
+
+            if (sceneObject.IsOnlyClient != 1
+                && !BigWorldActionHandlers.AreActorTriggersDisabled(session, levelId, BigWorldActors.SceneObjectType, placeId)
+                && SceneObjectTriggersByLevel.Value.TryGetValue((levelId, placeId, triggerId), out SceneObjectTriggerConfig? triggerCfg)
+                && (triggerCfg.TouchType <= 0 || touchType == triggerCfg.TouchType))
+            {
+                int logicType = triggerState == TriggerStateEnter ? triggerCfg.EnterLogicType : triggerCfg.ExitLogicType;
+                JArray? actions = triggerState == TriggerStateEnter ? triggerCfg.EnterActions : triggerCfg.ExitActions;
+                JObject? condition = triggerState == TriggerStateEnter ? triggerCfg.EnterCondition : triggerCfg.ExitCondition;
+                if (actions is { Count: > 0 }
+                    && EvaluateTriggerConditionGroup(session, levelId, condition)
+                    && (logicType != TriggerLogicOnceInLevel
+                        || BigWorldActionHandlers.TryMarkTriggerFiredOnce(session, levelId, placeId, triggerId, triggerState)))
+                {
+                    BigWorldLevelActions.Run(
+                        session,
+                        actions,
+                        new ActorTriggerActionContext(sourceActorUuid, BigWorldActors.SceneObjectType, placeId, levelId, triggerId, triggerState),
+                        () => { });
                 }
             }
-            if (!isMainline)
-                BigWorldQuestRuntime.OnPlayerEnterTrigger(session, levelId, placeId, BigWorldXRpc.ToInt(args[2]));
         }
     }
 }

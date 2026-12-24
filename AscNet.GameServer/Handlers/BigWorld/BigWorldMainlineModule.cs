@@ -1362,6 +1362,17 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // Grants a DlcMainlineQuestItemRewardGroup into the active in-stage temporary bag and pushes NotifyBigWorldMainlineTempItemBagUpdate.
         public static bool GrantTempQuestItemRewardGroup(Session session, int groupId, out int errorCode)
         {
+            BigWorldMainlineData data = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
+            return GrantTempQuestItemRewardGroup(session, data, groupId, out errorCode, save: true);
+        }
+
+        internal static bool GrantTempQuestItemRewardGroup(
+            Session session,
+            BigWorldMainlineData data,
+            int groupId,
+            out int errorCode,
+            bool save)
+        {
             if (!ItemRewardGroups.Value.TryGetValue(groupId, out DlcMainlineQuestItemRewardGroupTable? group))
             {
                 errorCode = CodeMainlineRewardGroupNotFound;
@@ -1385,7 +1396,6 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 resolvedGoods.Add(goods);
             }
 
-            BigWorldMainlineData data = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
             data.HasActiveTempBag = true;
             foreach (DlcMainlineQuestItemRewardGoodsTable goods in resolvedGoods)
             {
@@ -1400,7 +1410,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
             int mainId = ResolveActiveMainId(data);
             BigWorldMainlineMainRecord main = GetOrCreateMainRecord(data, mainId);
-            data.Save();
+            if (save)
+                data.Save();
 
             session.SendPush(new NotifyBigWorldMainlineTempItemBagUpdate
             {
