@@ -20,6 +20,10 @@ pub struct InboundPgrChat {
     pub from_peer: String,
     pub msg_type: i32,
     pub nick_name: String,
+    pub guild_name: String,
+    pub icon: i32,
+    pub head_frame_id: i32,
+    pub nameplate_id: i32,
     pub content: String,
 }
 
@@ -65,6 +69,14 @@ struct IncomingChatPayload {
     #[serde(default)]
     nick_name: String,
     #[serde(default)]
+    guild_name: String,
+    #[serde(default)]
+    icon: i32,
+    #[serde(default)]
+    head_frame_id: i32,
+    #[serde(default)]
+    nameplate_id: i32,
+    #[serde(default)]
     profile: Option<IncomingProfile>,
 }
 
@@ -72,6 +84,14 @@ struct IncomingChatPayload {
 struct IncomingProfile {
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    guild_name: String,
+    #[serde(default)]
+    head_portrait_id: u32,
+    #[serde(default)]
+    head_frame_id: u32,
+    #[serde(default)]
+    nameplate_id: i32,
 }
 
 struct SeenMsgCache {
@@ -259,16 +279,53 @@ async fn run_connected(
                             }
                         }
                         let Some(msg) = ev.msg else { continue };
+                        let profile = msg.profile;
                         let nick_name = if !msg.nick_name.trim().is_empty() {
                             msg.nick_name
                         } else {
-                            msg.profile.map(|p| p.name).unwrap_or_default()
+                            profile
+                                .as_ref()
+                                .map(|p| p.name.clone())
+                                .unwrap_or_default()
+                        };
+                        let guild_name = if !msg.guild_name.trim().is_empty() {
+                            msg.guild_name
+                        } else {
+                            profile
+                                .as_ref()
+                                .map(|p| p.guild_name.clone())
+                                .unwrap_or_default()
+                        };
+                        let icon = if msg.icon > 0 {
+                            msg.icon
+                        } else {
+                            profile
+                                .as_ref()
+                                .and_then(|p| i32::try_from(p.head_portrait_id).ok())
+                                .unwrap_or(0)
+                        };
+                        let head_frame_id = if msg.head_frame_id > 0 {
+                            msg.head_frame_id
+                        } else {
+                            profile
+                                .as_ref()
+                                .and_then(|p| i32::try_from(p.head_frame_id).ok())
+                                .unwrap_or(0)
+                        };
+                        let nameplate_id = if msg.nameplate_id > 0 {
+                            msg.nameplate_id
+                        } else {
+                            profile.as_ref().map(|p| p.nameplate_id).unwrap_or(0)
                         };
                         let inbound = InboundPgrChat {
                             channel,
                             from_peer,
                             msg_type: msg.msg_type,
                             nick_name,
+                            guild_name,
+                            icon,
+                            head_frame_id,
+                            nameplate_id,
                             content: msg.content,
                         };
                         if to_discord.try_send(inbound).is_err() {
@@ -332,5 +389,39 @@ mod tests {
             assert!(cache.insert_if_new(&format!("fill-{i}")));
         }
         assert!(cache.insert_if_new("m1"));
+    }
+
+    #[test]
+    fn incoming_chat_payload_prefers_message_fields_and_falls_back_to_profile() {
+        let raw = r#"{
+            "event": "world_chat",
+            "channel": 1,
+            "from_peer": "peer1",
+            "msg_id": "m1",
+            "msg": {
+                "msg_type": 1,
+                "content": "hello",
+                "nick_name": "",
+                "guild_name": "",
+                "icon": 0,
+                "head_frame_id": 0,
+                "nameplate_id": 0,
+                "profile": {
+                    "name": "FallbackName",
+                    "guild_name": "GrayRaven",
+                    "head_portrait_id": 9010103,
+                    "head_frame_id": 9090008,
+                    "nameplate_id": 17064501
+                }
+            }
+        }"#;
+        let ev: IncomingEvent = serde_json::from_str(raw).unwrap();
+        let msg = ev.msg.unwrap();
+        let profile = msg.profile.unwrap();
+        assert_eq!(profile.name, "FallbackName");
+        assert_eq!(profile.guild_name, "GrayRaven");
+        assert_eq!(profile.head_portrait_id, 9010103);
+        assert_eq!(profile.head_frame_id, 9090008);
+        assert_eq!(profile.nameplate_id, 17064501);
     }
 }

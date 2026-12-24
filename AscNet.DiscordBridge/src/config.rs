@@ -42,6 +42,10 @@ struct RawConfig {
     pgr_channels: Vec<i32>,
     #[serde(default = "default_true")]
     show_channel_tag: bool,
+    #[serde(default = "default_true")]
+    show_guild_tag: bool,
+    #[serde(default = "default_true")]
+    show_title: bool,
     #[serde(default = "default_bridge_name")]
     bridge_name: String,
     #[serde(default = "default_bridge_level")]
@@ -58,6 +62,14 @@ struct RawConfig {
     relay_stickers: bool,
     #[serde(default)]
     stickers_dir: Option<String>,
+    #[serde(default)]
+    avatars_dir: Option<String>,
+    #[serde(default)]
+    avatar_listen_addr: Option<String>,
+    #[serde(default)]
+    avatar_base_url: Option<String>,
+    #[serde(default)]
+    cloudflared_metrics_url: Option<String>,
     /// Optional explicit per-channel override map (PGR ch 1..=8 -> Discord target).
     #[serde(default)]
     channels: BTreeMap<String, ChannelTarget>,
@@ -96,6 +108,8 @@ pub struct BridgeConfig {
     pub p2p_addr: String,
     pub bot_token: String,
     pub show_channel_tag: bool,
+    pub show_guild_tag: bool,
+    pub show_title: bool,
     pub bridge_name: String,
     pub bridge_level: i32,
     pub bridge_icon: i32,
@@ -104,6 +118,10 @@ pub struct BridgeConfig {
     pub gm_peer_ids: HashSet<String>,
     pub relay_stickers: bool,
     pub stickers_dir: Option<PathBuf>,
+    pub avatars_dir: Option<PathBuf>,
+    pub avatar_listen_addr: Option<String>,
+    pub avatar_base_url: Option<String>,
+    pub cloudflared_metrics_url: Option<String>,
     /// PGR world channel (1..=8) -> Discord channel target
     pub pgr_to_discord: BTreeMap<i32, ChannelTarget>,
     /// Discord channel snowflake -> one or more PGR world channels (1..=7)
@@ -116,12 +134,18 @@ impl fmt::Debug for BridgeConfig {
             .field("p2p_addr", &self.p2p_addr)
             .field("bot_token", &"<redacted>")
             .field("show_channel_tag", &self.show_channel_tag)
+            .field("show_guild_tag", &self.show_guild_tag)
+            .field("show_title", &self.show_title)
             .field("bridge_name", &self.bridge_name)
             .field("bridge_level", &self.bridge_level)
             .field("bridge_icon", &self.bridge_icon)
             .field("bridge_head_frame_id", &self.bridge_head_frame_id)
             .field("relay_stickers", &self.relay_stickers)
             .field("stickers_dir", &self.stickers_dir)
+            .field("avatars_dir", &self.avatars_dir)
+            .field("avatar_listen_addr", &self.avatar_listen_addr)
+            .field("avatar_base_url", &self.avatar_base_url)
+            .field("cloudflared_metrics_url", &self.cloudflared_metrics_url)
             .field("pgr_to_discord", &self.pgr_to_discord)
             .finish()
     }
@@ -151,6 +175,97 @@ fn validate_webhook_url(url: Option<String>, label: &str) -> Result<Option<Strin
     Ok(Some(trimmed.to_string()))
 }
 
+pub fn is_valid_dns_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || !host.contains('.') {
+        return false;
+    }
+    let mut label_count = 0usize;
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        if bytes.first() == Some(&b'-') || bytes.last() == Some(&b'-') {
+            return false;
+        }
+        if !bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+            return false;
+        }
+        label_count += 1;
+    }
+    label_count >= 2
+}
+
+fn validate_avatar_base_url(url: Option<String>) -> Result<Option<String>> {
+    let Some(raw) = url else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        bail!("invalid avatar_base_url '{trimmed}' (Discord requires an https:// URL)");
+    };
+    if rest.is_empty()
+        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
+        || rest.contains(['@', '?', '#'])
+    {
+        bail!("invalid avatar_base_url '{trimmed}'");
+    }
+    let (authority, _path) = match rest.split_once('/') {
+        Some((a, p)) => (a, p),
+        None => (rest, ""),
+    };
+    let (host, port_opt) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if !is_valid_dns_hostname(host) {
+        bail!("invalid host in avatar_base_url '{trimmed}'");
+    }
+    if let Some(port_str) = port_opt {
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| anyhow!("invalid port in avatar_base_url '{trimmed}'"))?;
+        if port == 0 {
+            bail!("invalid port 0 in avatar_base_url '{trimmed}'");
+        }
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_cloudflared_metrics_url(url: Option<String>) -> Result<Option<String>> {
+    let Some(raw) = url else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        bail!("invalid cloudflared_metrics_url '{trimmed}' (must be a loopback http:// URL)");
+    };
+    if rest.chars().any(|c| c.is_whitespace() || c.is_control()) || rest.contains(['@', '?', '#']) {
+        bail!("invalid cloudflared_metrics_url '{trimmed}'");
+    }
+    let authority = rest.split_once('/').map_or(rest, |(a, _)| a);
+    let port_str = authority
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| authority.strip_prefix("[::1]:"))
+        .or_else(|| authority.strip_prefix("localhost:"))
+        .ok_or_else(|| {
+            anyhow!("invalid cloudflared_metrics_url '{trimmed}' (must be a loopback http:// URL)")
+        })?;
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| anyhow!("invalid port in cloudflared_metrics_url '{trimmed}'"))?;
+    if port == 0 {
+        bail!("invalid port 0 in cloudflared_metrics_url '{trimmed}'");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 impl BridgeConfig {
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let mut raw = if let Some(path) = path {
@@ -166,6 +281,8 @@ impl BridgeConfig {
                 webhook_url: None,
                 pgr_channels: default_pgr_channels(),
                 show_channel_tag: true,
+                show_guild_tag: true,
+                show_title: true,
                 bridge_name: default_bridge_name(),
                 bridge_level: default_bridge_level(),
                 bridge_icon: default_bridge_icon(),
@@ -174,6 +291,10 @@ impl BridgeConfig {
                 gm_peer_ids: None,
                 relay_stickers: true,
                 stickers_dir: None,
+                avatars_dir: None,
+                avatar_listen_addr: None,
+                avatar_base_url: None,
+                cloudflared_metrics_url: None,
                 channels: BTreeMap::new(),
             }
         };
@@ -220,6 +341,30 @@ impl BridgeConfig {
             let trimmed = env_stickers.trim();
             if !trimmed.is_empty() {
                 raw.stickers_dir = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(env_avatars) = std::env::var("ASCNET_AVATARS_DIR") {
+            let trimmed = env_avatars.trim();
+            if !trimmed.is_empty() {
+                raw.avatars_dir = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(env_listen) = std::env::var("ASCNET_AVATAR_LISTEN_ADDR") {
+            let trimmed = env_listen.trim();
+            if !trimmed.is_empty() {
+                raw.avatar_listen_addr = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(env_base) = std::env::var("ASCNET_AVATAR_BASE_URL") {
+            let trimmed = env_base.trim();
+            if !trimmed.is_empty() {
+                raw.avatar_base_url = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(env_cf) = std::env::var("ASCNET_CLOUDFLARED_METRICS_URL") {
+            let trimmed = env_cf.trim();
+            if !trimmed.is_empty() {
+                raw.cloudflared_metrics_url = Some(trimmed.to_string());
             }
         }
         if let Ok(env_gms) = std::env::var("ASCNET_GM_PEER_IDS") {
@@ -318,10 +463,32 @@ impl BridgeConfig {
                 default_dir.is_dir().then_some(default_dir)
             });
 
+        let avatars_dir = raw
+            .avatars_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let default_dir = PathBuf::from("/var/lib/ascnet-discord-bridge/avatars");
+                default_dir.is_dir().then_some(default_dir)
+            });
+
+        let avatar_listen_addr = raw
+            .avatar_listen_addr
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let avatar_base_url = validate_avatar_base_url(raw.avatar_base_url)?;
+        let cloudflared_metrics_url = validate_cloudflared_metrics_url(raw.cloudflared_metrics_url)?;
+
         Ok(Self {
             p2p_addr: raw.p2p_addr,
             bot_token,
             show_channel_tag: raw.show_channel_tag,
+            show_guild_tag: raw.show_guild_tag,
+            show_title: raw.show_title,
             bridge_name: raw.bridge_name,
             bridge_level: raw.bridge_level.max(1),
             bridge_icon: raw.bridge_icon.max(0),
@@ -330,6 +497,10 @@ impl BridgeConfig {
             gm_peer_ids,
             relay_stickers: raw.relay_stickers,
             stickers_dir,
+            avatars_dir,
+            avatar_listen_addr,
+            avatar_base_url,
+            cloudflared_metrics_url,
             pgr_to_discord,
             discord_to_pgr,
         })
@@ -370,5 +541,56 @@ mod tests {
         }"#;
         let oob: RawConfig = serde_json::from_str(oob_json).unwrap();
         assert!(BridgeConfig::from_raw(oob).is_err());
+
+        for bad_base in [
+            "http://insecure.example.com",
+            "https://",
+            "https://bad host.com",
+            "https://example.com?q=1",
+            "https://user@example.com",
+            "https://-bad.example.com",
+        ] {
+            let j = format!(
+                r#"{{"bot_token":"tok-123","discord_channel_id":"111111111111111111","avatar_base_url":"{bad_base}"}}"#
+            );
+            assert!(
+                BridgeConfig::from_raw(serde_json::from_str(&j).unwrap()).is_err(),
+                "expected invalid avatar_base_url to fail: {bad_base}"
+            );
+        }
+
+        for bad_cf in [
+            "http://192.168.0.1:20241/quicktunnel",
+            "http://127.0.0.1:@evil.com/quicktunnel",
+            "http://localhost:80@169.254.169.254/",
+            "http://127.0.0.1:0/quicktunnel",
+            "https://127.0.0.1:20241/quicktunnel",
+        ] {
+            let j = format!(
+                r#"{{"bot_token":"tok-123","discord_channel_id":"111111111111111111","cloudflared_metrics_url":"{bad_cf}"}}"#
+            );
+            assert!(
+                BridgeConfig::from_raw(serde_json::from_str(&j).unwrap()).is_err(),
+                "expected invalid cloudflared_metrics_url to fail: {bad_cf}"
+            );
+        }
+
+        let good_avatars = r#"{
+            "bot_token": "tok-123",
+            "discord_channel_id": "111111111111111111",
+            "avatar_base_url": "https://avatars.example.com/",
+            "cloudflared_metrics_url": "http://127.0.0.1:20241/quicktunnel"
+        }"#;
+        let good_cfg = BridgeConfig::from_raw(serde_json::from_str(good_avatars).unwrap()).unwrap();
+        assert_eq!(
+            good_cfg.avatar_base_url.as_deref(),
+            Some("https://avatars.example.com")
+        );
+        assert_eq!(
+            good_cfg.cloudflared_metrics_url.as_deref(),
+            Some("http://127.0.0.1:20241/quicktunnel")
+        );
+        assert!(good_cfg.show_guild_tag);
+        assert!(good_cfg.show_title);
     }
 }

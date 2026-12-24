@@ -4,11 +4,16 @@
   "discord_channel_id": "REPLACE_WITH_DISCORD_CHANNEL_ID",
   "pgr_channels": [1, 2, 3, 4, 5, 6, 7, 8],
   "show_channel_tag": true,
+  "show_guild_tag": true,
+  "show_title": true,
   "bridge_name": "Discord",
   "bridge_level": 120,
   "bridge_icon": 9000001,
   "bridge_head_frame_id": 0,
   "bridge_sign": "Discord <-> World Chat Relay",
   "relay_stickers": true,
-  "stickers_dir": "/var/lib/ascnet-discord-bridge/stickers"
+  "stickers_dir": "/var/lib/ascnet-discord-bridge/stickers",
+  "avatars_dir": "/var/lib/ascnet-discord-bridge/avatars",
+  "avatar_listen_addr": "127.0.0.1:2338",
+  "cloudflared_metrics_url": "http://127.0.0.1:20241/quicktunnel"
 }

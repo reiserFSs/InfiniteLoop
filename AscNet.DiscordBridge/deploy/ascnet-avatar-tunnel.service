@@ -1,0 +1,16 @@
+[Unit]
+Description=Cloudflare Quick Tunnel for AscNet Discord Bridge Avatars
+After=network-online.target ascnet-discord-bridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ascnet
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20241 --url http://127.0.0.1:2338
+Restart=always
+RestartSec=5
+MemoryMax=128M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

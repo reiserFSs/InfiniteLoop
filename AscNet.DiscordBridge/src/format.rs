@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
 const MAX_WEBHOOK_USERNAME_CHARS: usize = 80;
+const MAX_GUILD_TAG_CHARS: usize = 20;
+const MAX_TITLE_CHARS: usize = 60;
 const MAX_DISCORD_CONTENT_CHARS: usize = 1900;
 const MAX_PGR_NICKNAME_CHARS: usize = 32;
 const MAX_PGR_CONTENT_CHARS: usize = 200;
@@ -155,6 +157,26 @@ fn break_banned_word_ci(input: &str, needle_lower: &str) -> String {
     out
 }
 
+/// Sanitizes a guild name for bracketed display inside a webhook username.
+fn sanitize_guild_tag(raw_guild: &str) -> Option<String> {
+    let cleaned = strip_spoofed_gm_prefix(&strip_tags_and_controls(raw_guild, false))
+        .replace("```", "")
+        .replace(['[', ']', '［', '］', '【', '】', '〔', '〕'], "")
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let clamped = clamp_chars(&cleaned, MAX_GUILD_TAG_CHARS)
+        .trim()
+        .to_string();
+    if clamped.is_empty() || strip_spoofed_gm_prefix(&format!("[{clamped}]")).is_empty() {
+        None
+    } else {
+        Some(clamped)
+    }
+}
+
 /// Formats a PGR player's display name for a Discord Webhook `username`.
 /// Enforces Discord webhook rules (2..=80 chars, no `clyde`/`discord`, no ```` ``` ````).
 pub fn sanitize_webhook_username(
@@ -162,6 +184,7 @@ pub fn sanitize_webhook_username(
     peer_id: &str,
     is_gm: bool,
     channel_tag: Option<i32>,
+    guild_name: Option<&str>,
 ) -> String {
     let clean = strip_spoofed_gm_prefix(&strip_tags_and_controls(raw_name, false))
         .replace("```", "")
@@ -179,25 +202,60 @@ pub fn sanitize_webhook_username(
         clean
     };
 
-    let tagged = match (channel_tag, is_gm) {
-        (Some(ch), true) => format!("[CH{ch}] [GM] {base}"),
-        (Some(ch), false) => format!("[CH{ch}] {base}"),
-        (None, true) => format!("[GM] {base}"),
-        (None, false) => base,
+    let mut prefix_parts: Vec<String> = Vec::with_capacity(3);
+    if let Some(ch) = channel_tag {
+        prefix_parts.push(format!("[CH{ch}]"));
+    }
+    if let Some(guild) = guild_name.and_then(sanitize_guild_tag) {
+        prefix_parts.push(format!("[{guild}]"));
+    }
+    if is_gm {
+        prefix_parts.push("[GM]".to_string());
+    }
+    let tagged = if prefix_parts.is_empty() {
+        base
+    } else {
+        format!("{} {base}", prefix_parts.join(" "))
     };
 
     let mut safe = break_banned_word_ci(&tagged, "discord");
     safe = break_banned_word_ci(&safe, "clyde");
-    if safe.eq_ignore_ascii_case("everyone") || safe.eq_ignore_ascii_case("here") {
-        safe = format!("{safe}_");
-    }
     safe = clamp_chars(&safe, MAX_WEBHOOK_USERNAME_CHARS)
         .trim()
         .to_string();
+    if safe.eq_ignore_ascii_case("everyone") || safe.eq_ignore_ascii_case("here") {
+        safe.push('_');
+    }
     if safe.chars().count() < 2 {
         safe.push('_');
     }
     safe
+}
+
+/// Formats a PGR nameplate title as a subtle Discord subtext line (`-# Title`).
+pub fn format_pgr_title_line(raw_title: &str) -> Option<String> {
+    let cleaned = strip_tags_and_controls(raw_title, false).trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut safe = break_banned_word_ci(&cleaned, "@everyone");
+    safe = break_banned_word_ci(&safe, "@here");
+    let clamped = clamp_chars(&safe, MAX_TITLE_CHARS).trim().to_string();
+    if clamped.is_empty() {
+        None
+    } else {
+        Some(format!("-# {clamped}"))
+    }
+}
+
+/// Prepends an optional Discord subtext title line above a message body while respecting Discord's limit.
+pub fn prepend_title_line(content: String, title_line: Option<&str>) -> String {
+    match title_line {
+        Some(line) if !line.is_empty() => {
+            clamp_chars(&format!("{line}\n{content}"), MAX_DISCORD_CONTENT_CHARS)
+        }
+        _ => content,
+    }
 }
 
 /// Parses a numeric PGR chat sticker/emoji ID (`msg_type == 2`).
@@ -480,26 +538,67 @@ mod tests {
 
     #[test]
     fn webhook_username_sanitizes_gm_spoof_tags_format_chars_and_banned_words() {
-        assert_eq!(sanitize_webhook_username("[GM] Sneaky", "abcd1234", false, None), "Sneaky");
-        assert_eq!(sanitize_webhook_username("[ GM ] Admin", "abcd1234", false, Some(3)), "[CH3] Admin");
+        assert_eq!(sanitize_webhook_username("[GM] Sneaky", "abcd1234", false, None, None), "Sneaky");
+        assert_eq!(sanitize_webhook_username("[ GM ] Admin", "abcd1234", false, Some(3), None), "[CH3] Admin");
         assert_eq!(
-            sanitize_webhook_username("[G\u{200B}M] Fake", "abcd1234", false, None),
+            sanitize_webhook_username("[G\u{200B}M] Fake", "abcd1234", false, None, None),
             "Fake"
         );
         assert_eq!(
-            sanitize_webhook_username("\u{200B}\u{202E}", "1234567890", false, None),
+            sanitize_webhook_username("\u{200B}\u{202E}", "1234567890", false, None, None),
             "Peer-12345678"
         );
         assert_eq!(
-            sanitize_webhook_username("<color=red>Lucia</color>", "abcd1234", true, Some(1)),
-            "[CH1] [GM] Lucia"
+            sanitize_webhook_username("<color=red>Lucia</color>", "abcd1234", true, Some(1), Some("Infiniteloop")),
+            "[CH1] [Infiniteloop] [GM] Lucia"
         );
-        let clyde = sanitize_webhook_username("ClydeDiscord", "abcd1234", false, None);
+        assert_eq!(
+            sanitize_webhook_username("Lucia", "abcd1234", false, Some(1), Some("[GM]")),
+            "[CH1] Lucia"
+        );
+        for spoof in ["ＧＭ", "GМ", "GΜ", "[[ＧＭ]]", "G M", "G\u{00A0}M"] {
+            assert_eq!(
+                sanitize_webhook_username("Lucia", "abcd1234", false, Some(1), Some(spoof)),
+                "[CH1] Lucia",
+                "guild spoof should be rejected: {spoof:?}"
+            );
+        }
+        assert_eq!(
+            sanitize_webhook_username("Lucia", "abcd1234", false, None, Some("Gray[Raven]【1】")),
+            "[GrayRaven1] Lucia"
+        );
+        let long_name = "X".repeat(90);
+        let clamped = sanitize_webhook_username(&long_name, "abcd1234", true, Some(1), Some("Infiniteloop"));
+        assert_eq!(clamped.chars().count(), MAX_WEBHOOK_USERNAME_CHARS);
+        assert!(clamped.starts_with("[CH1] [Infiniteloop] [GM] "));
+        let everyone_padded = format!("everyone{}x", " ".repeat(72));
+        assert_eq!(
+            sanitize_webhook_username(&everyone_padded, "abcd1234", false, None, None),
+            "everyone_"
+        );
+        let clyde = sanitize_webhook_username("ClydeDiscord", "abcd1234", false, None, None);
         assert!(!clyde.to_ascii_lowercase().contains("clyde"));
         assert!(!clyde.to_ascii_lowercase().contains("discord"));
-        assert_eq!(sanitize_webhook_username("a", "abcd1234", false, None), "a_");
+        assert_eq!(sanitize_webhook_username("a", "abcd1234", false, None, None), "a_");
         let padded = format!("A{}B", " ".repeat(79));
-        assert_eq!(sanitize_webhook_username(&padded, "abcd1234", false, None), "A_");
+        assert_eq!(sanitize_webhook_username(&padded, "abcd1234", false, None, None), "A_");
+    }
+
+    #[test]
+    fn pgr_title_line_sanitizes_and_prepends() {
+        assert_eq!(
+            format_pgr_title_line("Night Sovereign"),
+            Some("-# Night Sovereign".into())
+        );
+        assert_eq!(format_pgr_title_line("   "), None);
+        let ping = format_pgr_title_line("Lord @everyone").unwrap();
+        assert!(ping.starts_with("-# "));
+        assert!(!ping.contains("@everyone"));
+        assert_eq!(
+            prepend_title_line("Hello".into(), Some("-# Night Sovereign")),
+            "-# Night Sovereign\nHello"
+        );
+        assert_eq!(prepend_title_line("Hello".into(), None), "Hello");
     }
 
     #[test]

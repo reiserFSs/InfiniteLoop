@@ -1,3 +1,4 @@
+mod avatars;
 mod config;
 mod discord;
 mod format;
@@ -10,6 +11,7 @@ use anyhow::{bail, Result};
 use tokio::sync::mpsc;
 use tracing::info;
 
+use crate::avatars::{run_avatar_http_server, run_cloudflared_watcher, AvatarStore};
 use crate::config::BridgeConfig;
 use crate::discord::{run_gateway_loop, run_pgr_to_discord_worker, DiscordRest};
 use crate::p2p_client::{run_p2p_loop, InboundPgrChat, OutboundPgrChat};
@@ -60,7 +62,7 @@ async fn main() -> Result<()> {
             "--help" | "-h" => {
                 println!(
                     "ascnet-discord-bridge [--config <discord-bridge.json>]\n\
-                     Env overrides: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_WEBHOOK_URL, ASCNET_P2P_ADDR, ASCNET_STICKERS_DIR, ASCNET_GM_PEER_IDS"
+                     Env overrides: DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID, DISCORD_WEBHOOK_URL, ASCNET_P2P_ADDR, ASCNET_STICKERS_DIR, ASCNET_AVATARS_DIR, ASCNET_AVATAR_LISTEN_ADDR, ASCNET_AVATAR_BASE_URL, ASCNET_CLOUDFLARED_METRICS_URL, ASCNET_GM_PEER_IDS"
                 );
                 return Ok(());
             }
@@ -70,6 +72,7 @@ async fn main() -> Result<()> {
 
     let config = Arc::new(BridgeConfig::load(config_path.as_deref())?);
     let rest = Arc::new(DiscordRest::new(Arc::clone(&config))?);
+    let avatars = Arc::new(AvatarStore::load(&config));
 
     let (pgr_to_discord_tx, pgr_to_discord_rx) = mpsc::channel::<InboundPgrChat>(256);
     let (discord_to_pgr_tx, discord_to_pgr_rx) = mpsc::channel::<OutboundPgrChat>(256);
@@ -80,6 +83,22 @@ async fn main() -> Result<()> {
         config.pgr_to_discord.keys().collect::<Vec<_>>()
     );
 
+    let avatar_http_handle = match config.avatar_listen_addr.clone() {
+        Some(addr) if avatars.has_portraits() => Some(tokio::spawn(run_avatar_http_server(
+            Arc::clone(&avatars),
+            addr,
+        ))),
+        _ => None,
+    };
+    let cf_watcher_handle = match (
+        config.avatar_base_url.as_ref(),
+        config.cloudflared_metrics_url.clone(),
+    ) {
+        (None, Some(metrics_url)) if avatars.has_portraits() => Some(tokio::spawn(
+            run_cloudflared_watcher(Arc::clone(&avatars), metrics_url),
+        )),
+        _ => None,
+    };
     let init_rest = Arc::clone(&rest);
     let init_handle = tokio::spawn(async move {
         init_rest.init_webhooks().await;
@@ -92,6 +111,7 @@ async fn main() -> Result<()> {
     let worker_handle = tokio::spawn(run_pgr_to_discord_worker(
         Arc::clone(&config),
         Arc::clone(&rest),
+        Arc::clone(&avatars),
         pgr_to_discord_rx,
     ));
     let gateway_handle = tokio::spawn(run_gateway_loop(
@@ -102,6 +122,12 @@ async fn main() -> Result<()> {
 
     wait_for_shutdown().await?;
     info!("shutting down ascnet-discord-bridge");
+    if let Some(h) = avatar_http_handle {
+        h.abort();
+    }
+    if let Some(h) = cf_watcher_handle {
+        h.abort();
+    }
     init_handle.abort();
     p2p_handle.abort();
     worker_handle.abort();

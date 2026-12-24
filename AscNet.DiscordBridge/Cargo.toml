@@ -8,6 +8,7 @@ description = "Minimal-RSS Discord <-> AscNet P2P world chat relay for channels 
 [dependencies]
 anyhow = "1.0"
 futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1.0", features = ["derive"] }
