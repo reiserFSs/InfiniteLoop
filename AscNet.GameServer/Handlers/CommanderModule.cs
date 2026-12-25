@@ -750,7 +750,7 @@ namespace AscNet.GameServer.Handlers
                 if (BigWorldModule.TryGetAddBuffId(removedMagicId, out int buffTemplateId))
                 {
                     session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
-                        "RpcRemoveBuff", BigWorldXRpc.Args(0, buffTemplateId, 0),
+                        "RpcRequestRemoveBuffByTemplateId", BigWorldXRpc.Args(buffTemplateId),
                         tracker.LevelId, tracker.ActorUuid));
                 }
             }

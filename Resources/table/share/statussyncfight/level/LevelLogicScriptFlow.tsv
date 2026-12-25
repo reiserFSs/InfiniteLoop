@@ -1,0 +1,2 @@
+LevelId	QuestId	BattleNodeId	BossPlaceId	FinishPercent	FinishVarKey	ReturnNodeId	ReturnBbKey	ReturnVarKey
+70102	70102	24	110000006	3	MosaFinishReady	49	7010249	CommanderReturnReady

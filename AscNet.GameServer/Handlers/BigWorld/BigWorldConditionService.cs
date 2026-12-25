@@ -84,12 +84,20 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 case 10101001:
                     return QuestFinished(state, P(0));
                 case 10101002:
-                    return StepFinished(state, P(0));
+                {
+                    int stepId = p.Count >= 2 ? P(1) : P(0);
+                    int stepQuestId = p.Count >= 2 && P(0) > 0 ? P(0) : QuestIdByStepId.Value.GetValueOrDefault(stepId);
+                    return StepFinished(state, stepQuestId, stepId);
+                }
                 case 10101003:
-                    return QuestIdByObjectiveId.Value.TryGetValue(P(0), out int objectiveQuestId)
+                {
+                    int objectiveId = p.Count >= 2 ? P(1) : P(0);
+                    int objectiveQuestId = p.Count >= 2 && P(0) > 0 ? P(0) : QuestIdByObjectiveId.Value.GetValueOrDefault(objectiveId);
+                    return objectiveId > 0 && objectiveQuestId > 0
                         && (QuestFinished(state, objectiveQuestId)
                             || state.QuestData.ActiveQuests.TryGetValue(objectiveQuestId, out var objectiveQuest)
-                                && objectiveQuest.DynamicData?.FinishedObjectiveIds.Contains(P(0)) == true);
+                                && objectiveQuest.DynamicData?.FinishedObjectiveIds.Contains(objectiveId) == true);
+                }
                 case 10101005:
                     return !QuestFinished(state, P(0))
                         && (QuestState(state, P(0)) is QuestStateInProgress or QuestStateReady
@@ -104,7 +112,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     return P(0) > 0 && state.EnteredLevelIds.Contains(P(0)) == (P(1) == 1);
                 // XBigWorldAgency:CheckParamMarkedCondition (invalid param id passes, as on the client).
                 case 10101008:
-                    return P(0) <= 0 || state.CustomParamMarkData.Contains(P(0)) == (P(1) == 1);
+                {
+                    int paramId = p.Count >= 3 ? P(1) : P(0);
+                    bool expected = (p.Count >= 3 ? P(2) : P(1)) == 1;
+                    return paramId <= 0 || state.CustomParamMarkData.Contains(paramId) == expected;
+                }
                 default:
                     // 10101006 (quest map pin) is derived from client-side pin data; slice types unregistered.
                     Unsupported($"type {row.Type} (condition {conditionId})");
@@ -118,9 +130,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static bool QuestFinished(BigWorldPlayerState state, int questId) =>
             questId > 0 && (state.QuestData.FinishedQuests.Contains(questId) || QuestState(state, questId) == QuestStateFinished);
 
-        private static bool StepFinished(BigWorldPlayerState state, int stepId)
+        private static bool StepFinished(BigWorldPlayerState state, int questId, int stepId)
         {
-            if (!QuestIdByStepId.Value.TryGetValue(stepId, out int questId))
+            if (questId <= 0 || stepId <= 0)
                 return false;
             if (QuestFinished(state, questId))
                 return true;

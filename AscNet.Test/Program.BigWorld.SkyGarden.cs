@@ -119,6 +119,30 @@ internal static partial class Program
         AssertEqual(false, BigWorldConditionService_Check(player, 50000101), "10203001 false on null SgCafe");
         AssertEqual(false, BigWorldConditionService_Check(player, 50010008), "10203002 false on null SgCafe");
         AssertEqual(null, player.BigWorldState.SgCafe, "condition checks leave SgCafe null");
+        // 7.0 BigWorldCondition param layouts: 10101003 [QuestId, ObjectiveId], 10101002 [QuestId, StepId], 10101008 [WorldId, ParamId, Expected].
+        AssertEqual(false, BigWorldConditionService_Check(player, 50001003), "10101003 [2002,2002045] false initially");
+        AssertEqual(false, BigWorldConditionService_Check(player, 50010001), "10101002 [2002,200201] false initially");
+        AssertEqual(false, BigWorldConditionService_Check(player, 50002003), "10101008 [400,1001,1] false initially");
+        player.BigWorldState.QuestData.ActiveQuests[2002] = new Theatre5DlcQuest
+        {
+            QuestId = 2002,
+            DynamicData = new Theatre5DlcQuestDynamicData
+            {
+                QuestState = 2,
+                FinishedObjectiveIds = [2002045],
+                Steps = new() { [200201] = new Theatre5DlcQuestStep { StepId = 200201, StepState = 2 } }
+            }
+        };
+        AssertEqual(true, BigWorldConditionService_Check(player, 50001003), "10101003 true when 2002045 in FinishedObjectiveIds");
+        AssertEqual(true, BigWorldConditionService_Check(player, 50010001), "10101002 true when step 200201 has StepState=2");
+        player.BigWorldState.QuestData.ActiveQuests.Remove(2002);
+        player.BigWorldState.QuestData.FinishedQuests.Add(2002);
+        AssertEqual(true, BigWorldConditionService_Check(player, 50001003), "10101003 true when quest 2002 finished with ActiveQuests empty");
+        AssertEqual(true, BigWorldConditionService_Check(player, 50010001), "10101002 true when quest 2002 finished");
+        player.BigWorldState.QuestData.FinishedQuests.Remove(2002);
+        player.BigWorldState.CustomParamMarkData.Add(1001);
+        AssertEqual(true, BigWorldConditionService_Check(player, 50002003), "10101008 true when 1001 in CustomParamMarkData");
+        player.BigWorldState.CustomParamMarkData.Remove(1001);
         // SendCafeData initializes and persists BeginTime + all playable cards, and persists backfill for existing accounts.
         int savesBeforeCafeInit = playerSaves.ReplaceOneCalls;
         Sg("SkyGardenCafeModule", "SendCafeData", session);

@@ -422,7 +422,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 CompleteStageAchievement(session, data.ActiveStageId, achievementId, out _);
         }
 
-        internal static void HandleFinishMainlineInstLevel(Session session, bool isWin, bool isLastLevelInStage)
+        internal static void HandleFinishMainlineInstLevel(
+            Session session,
+            bool isWin,
+            bool isLastLevelInStage,
+            int settleType = 0,
+            IReadOnlyList<int>? settleObjectiveIds = null)
         {
             if (!isLastLevelInStage)
                 return;
@@ -432,7 +437,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (stage.MainlineStageType == StageTypeHardMode)
             {
                 long elapsedMs = (long)Math.Max(0D, (DateTime.UtcNow - session.BigWorldFightStartedAt).TotalMilliseconds);
-                FinishHardModeStage(session, stage.StageId, isWin, elapsedMs, null, out _, out _);
+                Dictionary<int, List<int>>? completedChallengeTasks =
+                    isWin && settleType == 1 && settleObjectiveIds is { Count: > 0 }
+                        ? BigWorldBtRuntime.EvaluateHardModeSettleObjectives(session, settleObjectiveIds)
+                        : null;
+                FinishHardModeStage(session, stage.StageId, isWin, elapsedMs, completedChallengeTasks, out _, out _);
                 return;
             }
             if (isWin)
@@ -605,6 +614,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             data.Save();
 
             session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(record)] });
+            TaskModule.SendStoryTaskSync(session);
             session.SendResponse(new BigWorldEnterStoryResponse { Code = 0 }, packet.Id);
         }
 

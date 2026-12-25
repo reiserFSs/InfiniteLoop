@@ -369,7 +369,7 @@ def import_v70_sceneconfigs() -> None:
         o = s
         for _ in range(4):
             o = skip(rec, o)
-        space_audio = int(o < len(rec) and (0x90 <= rec[o] <= 0x9F or rec[o] == 0xDC)) or has_space_audio_70(data, start)
+        space_audio = has_space_audio_70(data, start) if exact_ioc != -1 else int(o < len(rec) and (0x90 <= rec[o] <= 0x9F or rec[o] == 0xDC))
         ioc_val = exact_ioc if exact_ioc != -1 else int(rec[s] == 0xC3)
         return [*floats, int(defer), ioc_val, inter, space_audio, be_scanned(rec[:s])]
 
@@ -575,18 +575,71 @@ def import_v70_sceneconfigs() -> None:
     _append_missing_rows_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelMapPin.tsv", (0, 1, 2), sg_delta_pin)
     _append_missing_rows_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelInteractOption.tsv", (0, 1, 2, 3, 4), sg_delta_opt)
 
+    # Also import v70 training-field group 20700001 from skygarden_scene00001exb without disturbing other groups.
+    exb_sector = "skygarden_scene00001exb"
+    exb_groups = {20700001}
+    exb_dir = EN70_BYTES / "share/statussyncfight/level/sceneconfig" / exb_sector
+    exb_so_rows: list[list[object]] = []
+    exb_npc_rows: list[list[object]] = []
+    exb_spot_rows: list[list[object]] = []
+    exb_pin_rows: list[list[object]] = []
+    exb_opt_rows: list[list[object]] = []
+    for group_id in sorted(exb_groups):
+        p = exb_dir / f"ConfigGroup_{group_id}"
+        if not p.exists():
+            continue
+        data = p.read_bytes()
+
+        objects = scene_objects(data, group_id)
+        ends = [o for o, _, _ in objects[1:]] + [len(data)]
+        for (o, place_id, base), end in zip(objects, ends):
+            exb_so_rows.append([exb_sector, group_id, place_id, base, *collectable(data[o:end]), *teleporter(data[o:end]), *layout_v70(data, o, end, group_id)])
+            for opt in scene_object_options(data[o:end]):
+                exb_opt_rows.append([exb_sector, scene_obj_type, group_id, place_id, *opt[:7], json.dumps(opt[7], separators=(",", ":"), ensure_ascii=False) if opt[7] else ""])
+
+        for spot in spots(data, group_id):
+            exb_spot_rows.append([exb_sector, group_id, *spot])
+
+        for pin in map_pins(data, group_id):
+            exb_pin_rows.append([exb_sector, group_id, *pin])
+
+        npcs = scene_objects(data, group_id, npc_base_ids)
+        npc_ends = [o for o, _, _ in npcs[1:]] + [len(data)]
+        for (o, place_id, base), end in zip(npcs, npc_ends):
+            exb_npc_rows.append([exb_sector, group_id, place_id, base, *npc_layout_v70(data, o, end, group_id)])
+            for opt in npc_options(data, o):
+                exb_opt_rows.append([exb_sector, npc_type, group_id, place_id, *opt[:7], json.dumps(opt[7], separators=(",", ":"), ensure_ascii=False) if opt[7] else ""])
+
+        for m in actor_group_re.finditer(data):
+            r = MessagePackReader(data)
+            r.offset = m.start()
+            try:
+                obj = r.unpack()
+            except Exception:
+                continue
+            if isinstance(obj, dict) and "ObjectIds" in obj and obj.get("GroupId") == group_id:
+                ids_str = ",".join(str(int(x)) for x in obj["ObjectIds"])
+                group_rows.append([exb_sector, group_id, int(obj["Id"]), int(obj.get("ObjectType", 0)), ids_str])
+
+    _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelNpc.tsv", exb_sector, exb_groups, exb_npc_rows, group_col=1)
+    _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelSceneObject.tsv", exb_sector, exb_groups, exb_so_rows, group_col=1)
+    _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelSpot.tsv", exb_sector, exb_groups, exb_spot_rows, group_col=1)
+    _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelMapPin.tsv", exb_sector, exb_groups, exb_pin_rows, group_col=1)
+    _merge_sector_groups_tsv(TARGET / "share/statussyncfight/level/sceneconfig/LevelInteractOption.tsv", exb_sector, exb_groups, exb_opt_rows, group_col=2)
+
     group_path = TARGET / "share/statussyncfight/level/sceneconfig/LevelActorGroup.tsv"
     write_tsv(group_path, ["Sector", "ConfigGroupId", "ActorGroupId", "ObjectType", "ObjectIds"], group_rows)
     print(f"{group_path}: {len(group_rows)} actor groups")
 
 
 def update_npc_skill_ball_layers() -> None:
-    """Add/refresh SkillBallLayerCount and WeaponEquipId[1..9] on Npc.tsv from authoritative en-7.0 Npc.json."""
+    """Add/refresh SkillBallLayerCount, StateTreeId, and WeaponEquipId[1..9] on Npc.tsv from authoritative en-7.0 Npc.json."""
     npc_json = EN70_BYTES / "share/statussyncfight/npc/Npc.json"
     npc_tsv = TARGET / "share/statussyncfight/npc/Npc.tsv"
     data = json.loads(npc_json.read_text(encoding="utf-8"))
     rows_json = data if isinstance(data, list) else list(data.values())
     layers = {str(r["Id"]): str(int(r.get("SkillBallLayerCount") or 0)) for r in rows_json if "Id" in r}
+    state_trees = {str(r["Id"]): str(int(r.get("StateTreeId") or 0)) for r in rows_json if "Id" in r}
     equips = {
         str(r["Id"]): [str(int(e)) for e in (r.get("WeaponEquipId") or []) if int(e) > 0]
         for r in rows_json if "Id" in r
@@ -603,10 +656,16 @@ def update_npc_skill_ball_layers() -> None:
     else:
         col_layer = len(header)
         header.append("SkillBallLayerCount")
+    if "StateTreeId" in header:
+        col_state_tree = header.index("StateTreeId")
+    else:
+        col_state_tree = len(header)
+        header.append("StateTreeId")
     weapon_cols = [header.index(f"WeaponEquipId[{i}]") for i in range(1, 10) if f"WeaponEquipId[{i}]" in header]
 
     out = ["\t".join(header)]
     updated_layers = 0
+    updated_state_trees = 0
     updated_equips = 0
     for line in lines[1:]:
         parts = line.split("\t")
@@ -618,6 +677,10 @@ def update_npc_skill_ball_layers() -> None:
         if val_layer != "0":
             updated_layers += 1
         parts[col_layer] = val_layer
+        val_state_tree = state_trees.get(parts[0], "0")
+        if val_state_tree != "0":
+            updated_state_trees += 1
+        parts[col_state_tree] = val_state_tree
         eq_list = equips.get(parts[0], [])
         if eq_list:
             updated_equips += 1
@@ -625,7 +688,7 @@ def update_npc_skill_ball_layers() -> None:
             parts[col_idx] = eq_list[slot] if slot < len(eq_list) else ""
         out.append("\t".join(parts))
     npc_tsv.write_text("\n".join(out) + "\n", encoding="utf-8")
-    print(f"{npc_tsv}: SkillBallLayerCount ({updated_layers} non-zero), WeaponEquipId[1..9] ({updated_equips} non-empty)")
+    print(f"{npc_tsv}: SkillBallLayerCount ({updated_layers} non-zero), StateTreeId ({updated_state_trees} non-zero), WeaponEquipId[1..9] ({updated_equips} non-empty)")
 
 
 def import_equip_table() -> None:
@@ -849,6 +912,10 @@ def import_mob_spawners() -> None:
                 return [self.unpack_spawner() for _ in range(int.from_bytes(self.read(2), "big"))]
             return self.unpack()
 
+    so_script = Path("Scripts/import_bigworld_scene_objects_4_7.py")
+    g = {"__name__": "import_bigworld_scene_objects_4_7", "__file__": str(so_script)}
+    exec(compile(so_script.read_text(encoding="utf-8").split("\ndef main")[0], str(so_script), "exec"), g)
+
     scene_root = EN70_BYTES / "share/statussyncfight/level/sceneconfig"
     rows: list[list[object]] = []
     seen: set[tuple[str, int, int]] = set()
@@ -874,26 +941,17 @@ def import_mob_spawners() -> None:
                     break
                 hits.append(idx)
                 pos = idx + len(marker)
+        if not hits:
+            continue
         hits.sort()
+        spans = _scene_object_spans(data, group_id, g)
 
         for idx in hits:
-            # Scan backwards for the enclosing SceneObject dictionary entry [PlaceId, [PlaceId, ConfigGroupId, ...]].
-            chunk_start = max(0, idx - 800)
-            chunk = data[chunk_start:idx]
             place_id = 0
-            # Match repeated uint32 PlaceId (0xce XX XX XX XX) within 8 bytes of each other (dict key + record[0]).
-            for j in range(len(chunk) - 13, -1, -1):
-                if chunk[j] == 0xCE:
-                    v = int.from_bytes(chunk[j + 1 : j + 5], "big")
-                    if 1_000_000 <= v <= 500_000_000 and v != group_id:
-                        for d in range(5, 12):
-                            if j + d + 5 <= len(chunk) and chunk[j + d] == 0xCE:
-                                v2 = int.from_bytes(chunk[j + d + 1 : j + d + 5], "big")
-                                if v2 == v:
-                                    place_id = v
-                                    break
-                        if place_id:
-                            break
+            for start, end, pid in spans:
+                if start <= idx < end:
+                    place_id = pid
+                    break
             if place_id == 0:
                 continue
             key = (sector, group_id, place_id)
@@ -920,8 +978,12 @@ def import_mob_spawners() -> None:
                 kp = w.get("kp") if isinstance(w.get("kp"), dict) else {}
                 kinds = [int(k["nti"]) for k in (kp.get("k") or []) if isinstance(k, dict) and int(k.get("nti") or 0) > 0]
                 ap = w.get("ap") if isinstance(w.get("ap"), dict) else {}
-                ai_list = [int(x) for x in (ap.get("ai") or []) if int(x or 0) > 0]
-                attrib_id = ai_list[0] if ai_list else int(ap.get("fai") or 0)
+                ai_list = [int(x or 0) for x in (ap.get("ai") or [])]
+                fai = int(ap.get("fai") or 0)
+                cm = int(w.get("cm") or 0)
+                spm = int(w.get("spm") or 0)
+                sfm = int(w.get("sfm") or 0)
+                fsi = int(w.get("fsi") or 0)
                 camp = int(w.get("c") if w.get("c") is not None else 2)
                 buffs = [int(b) for b in (w.get("bi") or []) if int(b or 0) > 0]
                 spots = []
@@ -930,14 +992,25 @@ def import_mob_spawners() -> None:
                         ea = s.get("ea") if isinstance(s.get("ea"), list) and len(s["ea"]) == 3 else [0.0, 0.0, 0.0]
                         spots.append([s["p"][0], s["p"][1], s["p"][2], ea[1]])
                 if mc > 0 and kinds and spots:
-                    waves_out.append({
+                    wave_entry: dict[str, object] = {
                         "mc": mc,
                         "kinds": kinds,
-                        "attribId": attrib_id,
+                        "attribId": fai,
                         "camp": camp,
                         "buffs": buffs,
                         "spots": spots,
-                    })
+                    }
+                    if ai_list:
+                        wave_entry["attribIds"] = ai_list
+                    if cm:
+                        wave_entry["cm"] = cm
+                    if spm:
+                        wave_entry["spm"] = spm
+                    if sfm:
+                        wave_entry["sfm"] = sfm
+                    if fsi:
+                        wave_entry["fsi"] = fsi
+                    waves_out.append(wave_entry)
             if not waves_out:
                 continue
             seen.add(key)
@@ -1122,7 +1195,7 @@ def import_scene_object_triggers() -> dict[int, str]:
                 if isinstance(p, dict) and "$type" in p:
                     action_types[int(act["ActionType"])] = str(p["$type"])
 
-    for sector in ("newscene0700",):
+    for sector in ("newscene0700", "skygarden_scene00001exb"):
         sdir = scene_root / sector
         if not sdir.exists():
             continue
@@ -1130,6 +1203,8 @@ def import_scene_object_triggers() -> dict[int, str]:
             if cg_path.suffix:
                 continue
             group_id = int(cg_path.name.split("_")[1])
+            if sector == "skygarden_scene00001exb" and group_id != 20700001:
+                continue
             data = cg_path.read_bytes()
             for o, place_id, _ in scene_objects(data, group_id):
                 _, start = read_int(data, o)
@@ -1317,10 +1392,273 @@ def import_reward_distributions() -> None:
     print(f"{out_fi}: {len(fi_rows)} fight items")
 
 
+def import_level_plays() -> dict[int, str]:
+    lp_dir = EN70_BYTES / "share/statussyncfight/levelplay"
+    rows = []
+    action_types: dict[int, str] = {}
+
+    def walk(x):
+        if isinstance(x, dict):
+            if "ActionType" in x and isinstance(x.get("Params"), dict) and "$type" in x["Params"]:
+                action_types[int(x["ActionType"])] = str(x["Params"]["$type"])
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    if lp_dir.exists():
+        for p in sorted(lp_dir.glob("LevelPlay_*")):
+            if p.suffix:
+                continue
+            raw = p.read_bytes()
+            try:
+                reader = Quest7Reader(raw)
+                lp = reader.unpack()
+            except Exception:
+                continue
+            if reader.offset != len(raw) or not isinstance(lp, dict) or not lp.get("Id"):
+                continue
+            bt = lp.get("BtConfig")
+            start_acts = lp.get("StartActionList") or []
+            stop_acts = lp.get("StopActionList") or []
+            complete_acts = lp.get("CompleteActionList") or []
+            walk(bt)
+            walk(start_acts)
+            walk(stop_acts)
+            walk(complete_acts)
+            rows.append([
+                int(lp["Id"]),
+                int(lp.get("LevelId") or 0),
+                int(lp.get("Type") or 0),
+                int(lp.get("QuestId") or 0),
+                int(lp.get("QuestType") or 0),
+                int(lp.get("NavPointStyleId") or 0),
+                int(lp.get("ActorPlaceId") or 0),
+                1 if lp.get("InitialDisable") else 0,
+                json.dumps(start_acts, separators=(",", ":"), ensure_ascii=False, default=bytes.hex),
+                json.dumps(stop_acts, separators=(",", ":"), ensure_ascii=False, default=bytes.hex),
+                json.dumps(complete_acts, separators=(",", ":"), ensure_ascii=False, default=bytes.hex),
+                json.dumps(bt, separators=(",", ":"), ensure_ascii=False, default=bytes.hex) if bt else "",
+            ])
+
+    rows.sort(key=lambda r: int(r[0]))
+    out_path = TARGET / "share/statussyncfight/levelplay/DlcLevelPlayBt.tsv"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    write_tsv(out_path, [
+        "Id", "LevelId", "Type", "QuestId", "QuestType", "NavPointStyleId", "ActorPlaceId", "InitialDisable",
+        "StartActionsJson", "StopActionsJson", "CompleteActionsJson", "BtConfig",
+    ], rows)
+    print(f"{out_path}: {len(rows)} LevelPlay configs")
+    return action_types
+
+
+def _scene_object_spans(data: bytes, group_id: int, g: dict) -> list[tuple[int, int, int]]:
+    """Return [(start, end, place_id), ...] tightly bounded to each XTableSceneObjectNew record."""
+    scene_objects, read_int, array_header, record_end, npc_base_ids = (
+        g["scene_objects"], g["read_int"], g["array_header"], g["record_end"], g["NPC_BASE_IDS"],
+    )
+    objs = scene_objects(data, group_id)
+    if not objs:
+        return []
+    npcs = scene_objects(data, group_id, npc_base_ids)
+    last_cap = npcs[0][0] if npcs and npcs[0][0] > objs[-1][0] else len(data)
+    ends = [o for o, _, _ in objs[1:]] + [last_cap]
+    spans: list[tuple[int, int, int]] = []
+    for i, ((o, place_id, _), end) in enumerate(zip(objs, ends)):
+        _, start = read_int(data, o)
+        if i == len(objs) - 1:
+            cnt, _ = array_header(data, start)
+            tail = cnt - 25
+            if tail > 0:
+                for vectors in (False, True):
+                    r_end = record_end(data, start, end, group_id, count=tail, vectors=vectors)
+                    if r_end is not None:
+                        end = r_end
+                        break
+        spans.append((start, end, place_id))
+    return spans
+
+
+def import_scene_object_condition_actions() -> tuple[dict[int, str], set[tuple[str, int, int]]]:
+    """Extract XTableSceneObjectConditionActionComp ActionGroupList from en-7.0 ConfigGroup_*."""
+    so_script = Path("Scripts/import_bigworld_scene_objects_4_7.py")
+    g = {"__name__": "import_bigworld_scene_objects_4_7", "__file__": str(so_script)}
+    exec(compile(so_script.read_text(encoding="utf-8").split("\ndef main")[0], str(so_script), "exec"), g)
+
+    scene_root = EN70_BYTES / "share/statussyncfight/level/sceneconfig"
+    rows: list[list[object]] = []
+    action_types: dict[int, str] = {}
+    matched_keys: set[tuple[str, int, int]] = set()
+
+    for sector in ("newscene0700", "skygarden", "skygarden_scene00001exb"):
+        sdir = scene_root / sector
+        if not sdir.exists():
+            continue
+        for cg_path in sorted(sdir.glob("ConfigGroup_*")):
+            if cg_path.suffix:
+                continue
+            group_id = int(cg_path.name.split("_")[1])
+            data = cg_path.read_bytes()
+            for start, end, place_id in _scene_object_spans(data, group_id, g):
+                idx = data.find(b"ActionGroupList", start, end)
+                if idx == -1 or idx < 2 or not (0x80 <= data[idx - 2] <= 0x8F):
+                    continue
+                qr = Quest7Reader(data)
+                qr.offset = idx - 2
+                try:
+                    comp = qr.unpack()
+                except Exception:
+                    continue
+                groups = comp.get("ActionGroupList") if isinstance(comp, dict) else None
+                if not isinstance(groups, list) or not groups:
+                    continue
+                if not any(isinstance(grp, dict) and "Condition" in grp and "ActionList" in grp for grp in groups):
+                    continue
+                matched_keys.add((sector, group_id, place_id))
+                for gidx, grp in enumerate(groups):
+                    if not isinstance(grp, dict):
+                        continue
+                    acts = grp.get("ActionList")
+                    if not isinstance(acts, list) or not acts:
+                        continue
+                    for act in acts:
+                        if isinstance(act, dict) and "ActionType" in act:
+                            p = act.get("Params")
+                            if isinstance(p, dict) and "$type" in p:
+                                action_types[int(act["ActionType"])] = str(p["$type"])
+                    rows.append([
+                        sector,
+                        group_id,
+                        place_id,
+                        gidx,
+                        json.dumps(acts, separators=(",", ":"), ensure_ascii=False),
+                    ])
+
+    out_path = TARGET / "share/statussyncfight/level/sceneconfig/LevelSceneObjectConditionAction.tsv"
+    write_tsv(out_path, ["Sector", "ConfigGroupId", "PlaceId", "ActionGroupIndex", "ActionsJson"], rows)
+    print(f"{out_path}: {len(rows)} condition action groups")
+    return action_types, matched_keys
+
+
+def update_scene_object_v70_components(condition_action_keys: set[tuple[str, int, int]]) -> None:
+    """Populate ComponentFlags bitmask column in LevelSceneObject.tsv from en-7.0 ConfigGroup_*."""
+    so_script = Path("Scripts/import_bigworld_scene_objects_4_7.py")
+    g = {"__name__": "import_bigworld_scene_objects_4_7", "__file__": str(so_script)}
+    exec(compile(so_script.read_text(encoding="utf-8").split("\ndef main")[0], str(so_script), "exec"), g)
+
+    flag_custom_state = 1
+    flag_road_dynamic_appear = 2
+    flag_air_wall = 4
+    flag_level_effect_words = 8
+    flag_condition_action = 16
+    flag_combat_zone = 32
+    flag_base_info = 64
+    flag_trajectory = 128
+    airwall_re = re.compile(rb"\x9a\xca....\xca....[\xc2\xc3]", re.S)
+    traj_re = re.compile(rb"\x9a(?:[\x91-\x9f]|\xdc..)\x93(?:\xca.{4}){9}", re.S)
+
+    scene_root = EN70_BYTES / "share/statussyncfight/level/sceneconfig"
+    flags_map: dict[tuple[str, int, int], int] = {}
+
+    for sector in ("newscene0700", "skygarden", "skygarden_scene00001exb"):
+        sdir = scene_root / sector
+        if not sdir.exists():
+            continue
+        for cg_path in sorted(sdir.glob("ConfigGroup_*")):
+            if cg_path.suffix:
+                continue
+            group_id = int(cg_path.name.split("_")[1])
+            data = cg_path.read_bytes()
+            for start, end, place_id in _scene_object_spans(data, group_id, g):
+                chunk = data[start:end]
+                fl = 0
+                if b"CustomStateType" in chunk:
+                    fl |= flag_custom_state
+                if b"GenerateMode" in chunk:
+                    fl |= flag_road_dynamic_appear
+                if airwall_re.search(chunk):
+                    fl |= flag_air_wall
+                if b"EffectWordID" in chunk:
+                    fl |= flag_level_effect_words
+                if (sector, group_id, place_id) in condition_action_keys:
+                    fl |= flag_condition_action
+                if b"\x81\xa9TriggerId" in chunk:
+                    fl |= flag_combat_zone
+                if b"\xb0LoadPlatformFlag" in chunk and b"\xa8InitHide" in chunk:
+                    fl |= flag_base_info
+                if traj_re.search(chunk):
+                    fl |= flag_trajectory
+                if fl:
+                    flags_map[(sector, group_id, place_id)] = fl
+
+    so_tsv = TARGET / "share/statussyncfight/level/sceneconfig/LevelSceneObject.tsv"
+    lines = so_tsv.read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    if "ComponentFlags" not in header:
+        header.append("ComponentFlags")
+    fl_col = header.index("ComponentFlags")
+
+    out = ["\t".join(header)]
+    fl_count = 0
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        while len(parts) < len(header):
+            parts.append("0")
+        fl = flags_map.get((parts[0].lower(), int(parts[1]), int(parts[2])), 0)
+        if fl:
+            fl_count += 1
+        parts[fl_col] = str(fl)
+        out.append("\t".join(parts))
+    so_tsv.write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"{so_tsv}: ComponentFlags populated ({fl_count} flagged)")
+
+
+def import_level_logic_flows() -> None:
+    """Extract server-side level logic rules from en-7.0 level_*_logic.lua scripts (e.g. level_70102_logic.lua)."""
+    lua_dir = EN70_BYTES.parent / "lua/dlcfight/level"
+    rows: list[list[object]] = []
+    if lua_dir.exists():
+        for lua_path in sorted(lua_dir.glob("level_*_logic.lua")):
+            m_lid = re.match(r"level_(\d+)_logic\.lua$", lua_path.name)
+            if not m_lid:
+                continue
+            level_id = int(m_lid.group(1))
+            src = lua_path.read_text(encoding="utf-8", errors="replace")
+            consts_int: dict[str, int] = {}
+            consts_str: dict[str, str] = {}
+            for m in re.finditer(r"local\s+([A-Z0-9_]+)\s*=\s*(\d+)\b", src):
+                consts_int[m.group(1)] = int(m.group(2))
+            for m in re.finditer(r'local\s+([A-Z0-9_]+)\s*=\s*"([^"]+)"', src):
+                consts_str[m.group(1)] = m.group(2)
+            if "QUEST_ID" in consts_int and "MOSASAURUS_NODE_ID" in consts_int:
+                rows.append([
+                    level_id,
+                    consts_int["QUEST_ID"],
+                    consts_int["MOSASAURUS_NODE_ID"],
+                    consts_int.get("MOSASAURUS_PLACE_ID", 0),
+                    consts_int.get("MOSASAURUS_FINISH_PERCENT", 0),
+                    consts_str.get("MOSASAURUS_FINISH_VAR_KEY", ""),
+                    consts_int.get("COMMANDER_RETURN_NODE_ID", 0),
+                    consts_int.get("COMMANDER_RETURN_BB_KEY", 0),
+                    consts_str.get("COMMANDER_RETURN_VAR_KEY", ""),
+                ])
+    out_path = TARGET / "share/statussyncfight/level/LevelLogicScriptFlow.tsv"
+    write_tsv(out_path, [
+        "LevelId", "QuestId", "BattleNodeId", "BossPlaceId", "FinishPercent", "FinishVarKey",
+        "ReturnNodeId", "ReturnBbKey", "ReturnVarKey",
+    ], rows)
+    print(f"{out_path}: {len(rows)} logic-script server flows")
+
+
 def main() -> None:
     action_types = import_bt_quests()
-    trigger_action_types = import_scene_object_triggers()
-    action_types.update(trigger_action_types)
+    action_types.update(import_level_plays())
+    action_types.update(import_scene_object_triggers())
+    ca_action_types, ca_keys = import_scene_object_condition_actions()
+    action_types.update(ca_action_types)
     update_exec_modes(action_types)
     import_v70_sceneconfigs()
     update_npc_skill_ball_layers()
@@ -1329,7 +1667,9 @@ def main() -> None:
     import_npc_script_init()
     import_mob_spawners()
     update_scene_object_custom_states()
+    update_scene_object_v70_components(ca_keys)
     import_level_present_flows()
+    import_level_logic_flows()
     import_reward_distributions()
 
 

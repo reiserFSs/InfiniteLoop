@@ -62,6 +62,7 @@ ActionType	ExecMode	Params
 18004	1	XConfigLevelActionParamsRestorePlace
 18006	2	XConfigLevelActionParamsResetCustomCamera
 18008	1	XConfigLevelActionParamsRemoveBuff
+18009	3	XConfigLevelActionParamsReplaceNpcAnim
 19000	3	XConfigLevelActionParamsSetNpcQuestTipIconActive
 19001	2	XConfigLevelActionParamsSetSceneObjectActive
 19002	1	XConfigLevelActionParamsSetVar

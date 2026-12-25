@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.Table.V2.share.statussyncfight.level;
+using AscNet.Table.V2.share.statussyncfight.levelplay;
 using AscNet.Table.V2.share.statussyncfight.quest;
 using MessagePack;
 using Newtonsoft.Json.Linq;
@@ -17,6 +19,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
     internal static class BigWorldBtRuntime
     {
         internal const int BtTypeQuest = 0;
+        internal const int BtTypeLevelPlay = 1;
+
+        // ELevelPlayState (7.0 dump.cs)
+        internal const int LevelPlayNone = 0, LevelPlayReady = 1, LevelPlayActivating = 2, LevelPlayRunning = 3, LevelPlayDeactivating = 4, LevelPlayCompleted = 5;
 
         // EBtState (7.0 dump.cs)
         internal const int BtInActive = 0, BtRunning = 1, BtFinished = 4;
@@ -24,10 +30,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // EBtNodeState (7.0 dump.cs)
         internal const int NodeRunning = 1, NodeFinishingSuccess = 2, NodeFinishedSuccess = 4, NodeFinishedFailure = 5;
 
+        // ENpcCombatStatisticEvent (7.0 dump.cs)
+        internal const int EventCastSkill = 1, EventExecuteEnemy = 2, EventHitBySkill = 4, EventCounterSuccess = 8, EventBlockSuccess = 16;
+
         // EQuestObjectiveState (7.0 dump.cs)
         internal const int ObjEnter = 1, ObjScriptEnter = 2, ObjInProgress = 3, ObjScriptExit = 5, ObjFinished = 6;
 
-        // XConfigBtNode union hashes from 7.0 QuestData_* BtConfig.
+        // XConfigBtNode union hashes from 7.0 QuestData_* / LevelPlay_* BtConfig.
         private const int HashSequence = 849598893;
         private const int HashParallel = 1335268665;
         private const int HashAction = -2066476078;
@@ -45,9 +54,28 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private const int HashObjNarrativeComplete = -950308532;
         private const int HashObjReadShortMessage = 1246902855;
         private const int HashObjInteractComplete = -179331126;
+        private const int HashObjCheckLevelPlayState = -1424157608;
+        private const int HashObjCheckNpcAttrib = 1019614304;
+        private const int HashObjDlcAvgFinish = 1590181737;
 
         internal static readonly Lazy<Dictionary<int, DlcQuestBtTable>> QuestsById = new(() =>
             TableReaderV2.Parse<DlcQuestBtTable>().ToDictionary(r => r.Id));
+
+        private static readonly Lazy<Dictionary<int, DlcLevelPlayBtTable>> LevelPlaysById = new(() =>
+            TableReaderV2.Parse<DlcLevelPlayBtTable>().ToDictionary(r => r.Id));
+
+        private static readonly Lazy<ILookup<int, DlcLevelPlayBtTable>> LevelPlaysByLevel = new(() =>
+            TableReaderV2.Parse<DlcLevelPlayBtTable>().ToLookup(r => r.LevelId));
+
+        private static readonly Lazy<Dictionary<int, LevelLogicScriptFlowTable>> LogicFlowsByLevel = new(() =>
+            TableReaderV2.Parse<LevelLogicScriptFlowTable>().ToDictionary(r => r.LevelId));
+
+        private static readonly ConcurrentDictionary<int, JObject> LevelPlayBtConfigCache = new();
+
+        internal static IReadOnlyList<int> LevelSyncNoteKeys(int levelId) =>
+            LogicFlowsByLevel.Value.TryGetValue(levelId, out LevelLogicScriptFlowTable? flow) && flow.ReturnBbKey > 0
+                ? [flow.ReturnBbKey]
+                : [];
 
         private static readonly Lazy<Dictionary<(int UniverseType, int LevelId), DlcQuestBtTable>> QuestsByLevel = new(() =>
         {
@@ -309,6 +337,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             public int BtId;
             public int QuestId;
             public int QuestType;
+            public int NavPointStyleId;
             public int BtType;
             public int LevelId;
             public int RootNodeId;
@@ -323,21 +352,32 @@ namespace AscNet.GameServer.Handlers.BigWorld
             public HashSet<int> DeadNpcPlaceIds = new();
             public HashSet<(int TargetType, int PlaceId, int OptionId)> CompletedInteracts = new();
             public Dictionary<int, List<(int ConfigId, int NavId)>> NavPoints = new();
+            public HashSet<int> TriggeredFailNodes = new();
             public bool Destroyed;
+        }
+
+        private sealed class LevelPlayRuntime
+        {
+            public int Id;
+            public int LevelId;
+            public int State = LevelPlayReady;
+            public bool Enabled = true;
+            public int ActiveBtId;
         }
 
         private sealed class SessionState
         {
             public int NextBtId;
-            public int NextBuffId;
             public int NextNavSeq = 100_000;
             public readonly Dictionary<int, BtInstance> Trees = new();
+            public readonly Dictionary<(int LevelId, int LevelPlayId), LevelPlayRuntime> LevelPlays = new();
+            public readonly Dictionary<(int LevelId, int PlaceId, int AttribType), (int Cur, int Max)> NpcAttribs = new();
             public List<int> MainlineTrialNpcIds = [];
             public int MainlineTrialAddMode;
             public int MainlineCurNpcPos;
             public bool InCombat;
             public readonly HashSet<int> LiveEnemyUuids = [];
-            public readonly Dictionary<(int ActorUuid, int TemplateId), int> ActiveBuffIds = new();
+            public readonly HashSet<int> DeadPlayerUuids = [];
         }
 
         private static readonly ConditionalWeakTable<Session, SessionState> States = new();
@@ -350,22 +390,17 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 foreach (BtInstance bt in state.Trees.Values)
                     bt.Destroyed = true;
+                state.DeadPlayerUuids.Clear();
             }
             States.Remove(session);
         }
 
-        internal static int NextBuffId(Session session) => ++StateOf(session).NextBuffId;
-
-        internal static void TrackBuff(Session session, int actorUuid, int templateId, int buffId) =>
-            StateOf(session).ActiveBuffIds[(actorUuid, templateId)] = buffId;
-
-        internal static bool TryPopBuff(Session session, int actorUuid, int templateId, out int buffId)
+        internal static void ClearDeadPlayerUuids(Session session)
         {
-            SessionState state = StateOf(session);
-            if (state.ActiveBuffIds.Remove((actorUuid, templateId), out buffId))
-                return true;
-            return false;
+            if (States.TryGetValue(session, out SessionState? state))
+                state.DeadPlayerUuids.Clear();
         }
+
 
         internal static List<int> GetMainlineTrialNpcIds(Session session) => StateOf(session).MainlineTrialNpcIds;
         internal static int GetMainlineTrialAddMode(Session session) => StateOf(session).MainlineTrialAddMode;
@@ -417,10 +452,359 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // Called on RpcPlayerEnterLevelComplete when in Mainline world (UniverseType = 2).
         internal static void OnMainlineLevelEntered(Session session, int levelId)
         {
+            SessionState state = StateOf(session);
+            state.NpcAttribs.Clear();
+            PushLevelPlayModuleSnapshot(session, state, levelId);
             if (!QuestsByLevel.Value.TryGetValue((BigWorldModule.UniverseTypeMainline, levelId), out DlcQuestBtTable? row))
                 return;
             StartQuestBt(session, row);
         }
+
+        private static LevelPlayRuntime GetOrInitLevelPlay(SessionState state, DlcLevelPlayBtTable cfg)
+        {
+            (int, int) key = (cfg.LevelId, cfg.Id);
+            if (!state.LevelPlays.TryGetValue(key, out LevelPlayRuntime? rt))
+            {
+                rt = new LevelPlayRuntime
+                {
+                    Id = cfg.Id,
+                    LevelId = cfg.LevelId,
+                    State = LevelPlayReady,
+                    Enabled = cfg.InitialDisable == 0,
+                };
+                state.LevelPlays[key] = rt;
+            }
+            return rt;
+        }
+
+        private static void PushLevelPlayModuleSnapshot(Session session, SessionState state, int levelId)
+        {
+            List<DlcLevelPlayBtTable> configs = LevelPlaysByLevel.Value[levelId].ToList();
+            if (configs.Count == 0)
+                return;
+            List<Dictionary<string, object>> reps = new(configs.Count);
+            foreach (DlcLevelPlayBtTable cfg in configs)
+            {
+                LevelPlayRuntime rt = GetOrInitLevelPlay(state, cfg);
+                // Reset any interrupted Running/Activating LevelPlay back to Ready on level enter.
+                if (rt.State is LevelPlayActivating or LevelPlayRunning or LevelPlayDeactivating)
+                {
+                    rt.State = LevelPlayReady;
+                    rt.ActiveBtId = 0;
+                }
+                reps.Add(new Dictionary<string, object>
+                {
+                    ["Id"] = rt.Id,
+                    ["State"] = rt.State,
+                    ["Enabled"] = rt.Enabled,
+                });
+            }
+            byte[] payload = MessagePackSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["LevelId"] = levelId,
+                ["RepLevelPlays"] = reps,
+            });
+            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RepLevelPlayModule", payload, levelId, target: 0));
+        }
+
+        internal static void SetLevelPlayEnabled(Session session, int levelId, int levelPlayId, bool enabled)
+        {
+            if (levelPlayId <= 0)
+                return;
+            SessionState state = StateOf(session);
+            int targetLevel = levelId;
+            if (LevelPlaysById.Value.TryGetValue(levelPlayId, out DlcLevelPlayBtTable? cfg))
+            {
+                targetLevel = cfg.LevelId > 0 ? cfg.LevelId : levelId;
+                LevelPlayRuntime rt = GetOrInitLevelPlay(state, cfg);
+                rt.Enabled = enabled;
+            }
+            else
+            {
+                (int, int) key = (targetLevel, levelPlayId);
+                if (!state.LevelPlays.TryGetValue(key, out LevelPlayRuntime? rt))
+                    state.LevelPlays[key] = rt = new LevelPlayRuntime { Id = levelPlayId, LevelId = targetLevel };
+                rt.Enabled = enabled;
+            }
+            byte[] payload = MessagePackSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["LevelPlayId"] = levelPlayId,
+                ["LevelId"] = targetLevel,
+                ["Enabled"] = enabled,
+            });
+            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcLevelPlaySetEnableNotify", payload, targetLevel, target: 0));
+        }
+
+        private static void PushLevelPlayStateNotify(Session session, int levelId, int levelPlayId, int lpState)
+        {
+            byte[] payload = MessagePackSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["LevelPlayId"] = levelPlayId,
+                ["LevelId"] = levelId,
+                ["State"] = lpState,
+            });
+            session.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcLevelPlaySetStateNotify", payload, levelId, target: 0));
+        }
+
+        private static bool TryParseLevelPlayRequest(byte[] args, out int levelPlayId, out int levelId)
+        {
+            levelPlayId = levelId = 0;
+            try
+            {
+                MessagePackReader reader = new(args);
+                int count = reader.ReadMapHeader();
+                for (int i = 0; i < count; i++)
+                {
+                    switch (reader.ReadString())
+                    {
+                        case "LevelPlayId": levelPlayId = reader.ReadInt32(); break;
+                        case "LevelId": levelId = reader.ReadInt32(); break;
+                        default: reader.Skip(); break;
+                    }
+                }
+                return levelPlayId > 0;
+            }
+            catch (Exception ex) when (ex is MessagePackSerializationException or EndOfStreamException or InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        private static int HandleLevelPlayActivateRequest(Session session, byte[] args)
+        {
+            if (!TryParseLevelPlayRequest(args, out int levelPlayId, out int levelId)
+                || !LevelPlaysById.Value.TryGetValue(levelPlayId, out DlcLevelPlayBtTable? cfg))
+                return BigWorldModule.CodeInvalidRequest;
+            int lpLevelId = cfg.LevelId > 0 ? cfg.LevelId : levelId;
+            if (levelId > 0 && lpLevelId != levelId)
+                return BigWorldModule.CodeInvalidRequest;
+
+            SessionState state = StateOf(session);
+            LevelPlayRuntime rt = GetOrInitLevelPlay(state, cfg);
+            if (!rt.Enabled || rt.State != LevelPlayReady)
+                return 0;
+
+            rt.State = LevelPlayActivating;
+            JArray startActions = ParseActionArray(cfg.StartActionsJson);
+            BigWorldLevelActions.Run(session, startActions, new LevelPlayActionContext(lpLevelId, levelPlayId, LevelPlayActivating), () =>
+            {
+                if (rt.State != LevelPlayActivating)
+                    return;
+                if (string.IsNullOrWhiteSpace(cfg.BtConfig))
+                {
+                    CompleteLevelPlay(session, state, cfg, rt);
+                    return;
+                }
+                StartLevelPlayBt(session, state, cfg, rt);
+            });
+            return 0;
+        }
+
+        private static int HandleLevelPlayDeactivateRequest(Session session, byte[] args)
+        {
+            if (!TryParseLevelPlayRequest(args, out int levelPlayId, out int levelId)
+                || !LevelPlaysById.Value.TryGetValue(levelPlayId, out DlcLevelPlayBtTable? cfg))
+                return BigWorldModule.CodeInvalidRequest;
+            int lpLevelId = cfg.LevelId > 0 ? cfg.LevelId : levelId;
+            if (levelId > 0 && lpLevelId != levelId)
+                return BigWorldModule.CodeInvalidRequest;
+            SessionState state = StateOf(session);
+            LevelPlayRuntime rt = GetOrInitLevelPlay(state, cfg);
+            if (rt.State is not (LevelPlayActivating or LevelPlayRunning))
+                return 0;
+
+            rt.State = LevelPlayDeactivating;
+            if (rt.ActiveBtId > 0 && state.Trees.TryGetValue(rt.ActiveBtId, out BtInstance? bt) && !bt.Destroyed)
+                DestroyTree(session, state, bt, succeeded: false);
+            rt.ActiveBtId = 0;
+
+            JArray stopActions = ParseActionArray(cfg.StopActionsJson);
+            BigWorldLevelActions.Run(session, stopActions, new LevelPlayActionContext(lpLevelId, levelPlayId, LevelPlayDeactivating), () =>
+            {
+                if (rt.State != LevelPlayDeactivating)
+                    return;
+                rt.State = LevelPlayReady;
+                PushLevelPlayStateNotify(session, lpLevelId, levelPlayId, LevelPlayReady);
+            });
+            return 0;
+        }
+
+        private static void StartLevelPlayBt(Session session, SessionState state, DlcLevelPlayBtTable cfg, LevelPlayRuntime rt)
+        {
+            JObject btCfg = LevelPlayBtConfigCache.GetOrAdd(cfg.Id, _ => JObject.Parse(cfg.BtConfig!));
+            int rootId = btCfg.Value<int>("rni");
+            JObject nodesObj = (JObject)btCfg["n"]!;
+            Dictionary<int, JObject> nodes = new();
+            foreach (JProperty prop in nodesObj.Properties())
+                nodes[int.Parse(prop.Name)] = (JObject)prop.Value;
+
+            BtInstance bt = new()
+            {
+                BtId = ++state.NextBtId,
+                QuestId = cfg.Id,
+                QuestType = cfg.QuestType,
+                NavPointStyleId = cfg.NavPointStyleId,
+                BtType = BtTypeLevelPlay,
+                LevelId = cfg.LevelId,
+                RootNodeId = rootId,
+                Nodes = nodes,
+            };
+            state.Trees[bt.BtId] = bt;
+            rt.ActiveBtId = bt.BtId;
+            rt.State = LevelPlayRunning;
+
+            Push(session, "RepBt", BuildRepBtStandalone(bt));
+            PushLevelPlayStateNotify(session, cfg.LevelId, cfg.Id, LevelPlayRunning);
+            bt.NodeStates[rootId] = NodeRunning;
+            bool rootIsObjective = bt.Nodes.TryGetValue(rootId, out JObject? rootNode)
+                && rootNode.Value<int>("$btHash") is not (HashSequence or HashParallel or HashAction or HashSucceed or HashFail);
+            Push(session, "RpcCreateBtNode", BuildCreateBtNode(bt, rootId, NodeRunning, rootIsObjective ? ObjEnter : null));
+            Push(session, "RpcUpdateBtState", BuildUpdateBtState(bt, BtRunning));
+            Push(session, "RpcBtStart", BuildBtStart(bt));
+            EnterNode(session, state, bt, rootId, alreadyCreated: true);
+        }
+
+        private static void CompleteLevelPlay(Session session, SessionState state, DlcLevelPlayBtTable cfg, LevelPlayRuntime rt)
+        {
+            rt.ActiveBtId = 0;
+            rt.State = LevelPlayCompleted;
+            PushLevelPlayStateNotify(session, cfg.LevelId, cfg.Id, LevelPlayCompleted);
+            JArray completeActions = ParseActionArray(cfg.CompleteActionsJson);
+            if (completeActions.Count > 0)
+            {
+                BigWorldLevelActions.Run(session, completeActions, new LevelPlayActionContext(cfg.LevelId, cfg.Id, LevelPlayCompleted),
+                    () => OnLevelPlayStateChanged(session, state, cfg.Id, LevelPlayCompleted));
+            }
+            else
+            {
+                OnLevelPlayStateChanged(session, state, cfg.Id, LevelPlayCompleted);
+            }
+        }
+
+        private static void OnLevelPlayStateChanged(Session session, SessionState state, int levelPlayId, int lpState)
+        {
+            foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed).ToList())
+            {
+                foreach ((int nid, int objState) in bt.ObjectiveStates.ToList())
+                {
+                    if (objState != ObjInProgress || !bt.Nodes.TryGetValue(nid, out JObject? node))
+                        continue;
+                    if (node.Value<int>("$btHash") == HashObjCheckLevelPlayState
+                        && node.Value<int>("lpi") == levelPlayId
+                        && node.Value<int>("lps") == lpState)
+                    {
+                        CompleteObjectiveNode(session, state, bt, nid);
+                    }
+                }
+            }
+        }
+
+        private static JArray ParseActionArray(string? json) =>
+            string.IsNullOrWhiteSpace(json) ? new JArray() : JArray.Parse(json);
+
+        internal static void HandleVarNoteSetRequest(Session session, int levelId, int actorUuid, byte[] args)
+        {
+            if (!BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId)
+                || actorUuid != BigWorldModule.LevelProcessUuid)
+                return;
+            object?[] values;
+            try { values = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions); }
+            catch (MessagePackSerializationException) { return; }
+            if (values.Length < 3)
+                return;
+            int key = BigWorldXRpc.ToInt(values[0]);
+            int varType = BigWorldXRpc.ToInt(values[1]);
+            if (varType != 1) // EVarType.Int
+                return;
+            if (values[2] is not byte[] { Length: > 0 } bytes)
+                return;
+            int intVal;
+            try { intVal = MessagePackSerializer.Deserialize<int>(bytes, Packet.InboundOptions); }
+            catch (MessagePackSerializationException) { return; }
+            int effLevel = levelId > 0 ? levelId : BigWorldModule.ActiveLevelId(session);
+            if (!LogicFlowsByLevel.Value.TryGetValue(effLevel, out LevelLogicScriptFlowTable? flow)
+                || flow.ReturnBbKey <= 0 || key != flow.ReturnBbKey || intVal == 0
+                || string.IsNullOrEmpty(flow.ReturnVarKey))
+                return;
+            if (IsAnyObjectiveInProgress(session, flow.QuestId, [flow.ReturnNodeId]))
+                SetIntVar(session, flow.ReturnVarKey, 1);
+        }
+
+        internal static void ResetNpcAttribs(Session session, int levelId, int placeId)
+        {
+            if (!States.TryGetValue(session, out SessionState? state))
+                return;
+            foreach (var key in state.NpcAttribs.Keys.Where(k => k.LevelId == levelId && k.PlaceId == placeId).ToList())
+                state.NpcAttribs.Remove(key);
+        }
+
+        internal static void HandleEnergyChangeComponentRpc(Session session, int levelId, int actorUuid, string rpcName, byte[] args)
+        {
+            if (!BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                return;
+            object?[] values;
+            try { values = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions); }
+            catch (MessagePackSerializationException) { return; }
+            if (values.Length < 2)
+                return;
+            int attribType = BigWorldXRpc.ToInt(values[0]);
+            int effLevel = levelId > 0 ? levelId : BigWorldModule.ActiveLevelId(session);
+            if (!BigWorldActors.TryGetPlaceId(session, effLevel, BigWorldActors.NpcType, actorUuid, out int placeId))
+                return;
+            int maxVal = BigWorldModule.LevelNpcAttribMax(effLevel, placeId, attribType);
+            if (maxVal <= 0)
+                return;
+            SessionState state = StateOf(session);
+            (int, int, int) key = (effLevel, placeId, attribType);
+            int cur = state.NpcAttribs.TryGetValue(key, out var prev) ? prev.Cur : (attribType == 0 ? maxVal : 0);
+            if (rpcName is "RpcSetEnergy" or "RpcSetEnergyRequest")
+                cur = Math.Clamp(BigWorldXRpc.ToInt(values[1]), 0, maxVal);
+            else if (BigWorldXRpc.TryToDouble(values[1], out double delta))
+                cur = Math.Clamp(cur + (int)Math.Round(delta), 0, maxVal);
+            state.NpcAttribs[key] = (cur, maxVal);
+            EvaluateNpcAttribObservers(session, state, effLevel, placeId, attribType, cur, maxVal);
+        }
+
+        private static void EvaluateNpcAttribObservers(Session session, SessionState state, int levelId, int placeId, int attribType, int curVal, int maxVal)
+        {
+            if (maxVal <= 0)
+                return;
+            int pct = (int)((long)curVal * 100L / maxVal);
+            if (attribType == 0
+                && LogicFlowsByLevel.Value.TryGetValue(levelId, out LevelLogicScriptFlowTable? flow)
+                && flow.BossPlaceId == placeId
+                && pct <= flow.FinishPercent
+                && !string.IsNullOrEmpty(flow.FinishVarKey)
+                && IsAnyObjectiveInProgress(session, flow.QuestId, [flow.BattleNodeId]))
+            {
+                SetIntVar(session, flow.FinishVarKey, 1);
+            }
+            foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed && t.LevelId == levelId).ToList())
+            {
+                foreach ((int nid, int objState) in bt.ObjectiveStates.ToList())
+                {
+                    if (objState != ObjInProgress || !bt.Nodes.TryGetValue(nid, out JObject? node))
+                        continue;
+                    if (node.Value<int>("$btHash") != HashObjCheckNpcAttrib
+                        || node.Value<int>("npi") != placeId
+                        || node.Value<int>("at") != attribType)
+                        continue;
+                    int actual = node.Value<bool>("ip") ? pct : curVal;
+                    if (CompareInt(actual, node.Value<int>("ct"), node.Value<int>("cv")))
+                        CompleteObjectiveNode(session, state, bt, nid);
+                }
+            }
+        }
+
+        private static bool CompareInt(int actual, int cmp, int expected) => cmp switch
+        {
+            1 => actual > expected,
+            2 => actual >= expected,
+            3 => actual == expected,
+            4 => actual <= expected,
+            5 => actual < expected,
+            _ => false,
+        };
 
         internal static int StartQuestBt(Session session, DlcQuestBtTable row)
         {
@@ -428,13 +812,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
             // Avoid duplicating an already-running BT for the same quest on this level.
             foreach (BtInstance existing in state.Trees.Values)
             {
-                if (!existing.Destroyed && existing.QuestId == row.Id && existing.LevelId == row.LevelId)
+                if (!existing.Destroyed && existing.BtType == BtTypeQuest && existing.QuestId == row.Id && existing.LevelId == row.LevelId)
                     return existing.BtId;
             }
             // Destroy any stale BT from a previous Mainline level before starting the new one.
             foreach (BtInstance old in state.Trees.Values.Where(t => !t.Destroyed).ToList())
-                DestroyTree(session, state, old);
+                DestroyTree(session, state, old, succeeded: false);
             state.LiveEnemyUuids.Clear();
+            state.DeadPlayerUuids.Clear();
             state.InCombat = false;
 
             JObject cfg = BtConfigCache.GetOrAdd(row.Id, _ => JObject.Parse(row.BtConfig));
@@ -449,6 +834,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 BtId = ++state.NextBtId,
                 QuestId = row.Id,
                 QuestType = row.QuestType,
+                NavPointStyleId = row.QuestType,
                 BtType = BtTypeQuest,
                 LevelId = row.LevelId,
                 RootNodeId = rootId,
@@ -484,6 +870,19 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 case "RpcBtObjectiveCompleteRequest":
                     code = HandleObjectiveCompleteRequest(session, args);
                     return true;
+                case "RpcLevelPlayActivateRequest":
+                    code = HandleLevelPlayActivateRequest(session, args);
+                    return true;
+                case "RpcLevelPlayDeactivateRequest":
+                    code = HandleLevelPlayDeactivateRequest(session, args);
+                    return true;
+                case "RpcDamageNotify":
+                    // Life deltas arrive authoritatively via XAttribComponent.ChangeEnergy (RpcChangeAttrib / RpcChangeAttribRequest),
+                    // so acknowledging RpcDamageNotify avoids double-subtracting damage.
+                    if (!BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                        return false;
+                    HandleDamageNotify(session, args);
+                    return true;
                 case "RpcDramaFinishNotify":
                     if (BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
                     {
@@ -512,9 +911,59 @@ namespace AscNet.GameServer.Handlers.BigWorld
                         return true;
                     }
                     return false;
+                case "RpcCombatSignalNotify":
+                    HandleCombatSignalNotify(session, args);
+                    return true;
                 default:
                     return false;
             }
+        }
+
+        private static void HandleCombatSignalNotify(Session session, byte[] args)
+        {
+            int levelId = 0, signalId = 0, placeId = 0, actorType = 0;
+            try
+            {
+                MessagePackReader reader = new(args);
+                if (reader.End || reader.TryReadNil())
+                    return;
+                for (int n = reader.ReadMapHeader(); n > 0; n--)
+                {
+                    switch (reader.ReadString())
+                    {
+                        case "LevelId":
+                            levelId = reader.ReadInt32();
+                            break;
+                        case "SignalId":
+                            signalId = reader.ReadInt32();
+                            break;
+                        case "ActorPlaceId":
+                            if (!reader.TryReadNil())
+                            {
+                                for (int an = reader.ReadMapHeader(); an > 0; an--)
+                                {
+                                    switch (reader.ReadString())
+                                    {
+                                        case "PlaceId": placeId = reader.ReadInt32(); break;
+                                        case "ActorType": actorType = reader.ReadInt32(); break;
+                                        default: reader.Skip(); break;
+                                    }
+                                }
+                            }
+                            break;
+                        default:
+                            reader.Skip();
+                            break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is MessagePackSerializationException or EndOfStreamException or InvalidOperationException)
+            {
+                return;
+            }
+            if (levelId <= 0)
+                levelId = BigWorldModule.ActiveLevelId(session);
+            OnCombatSignal(session, levelId, signalId, placeId, actorType);
         }
 
         private static void HandleDramaFinishNotify(Session session, byte[] args)
@@ -553,9 +1002,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         internal static void OnInteract(Session session, int targetType, int placeId, int optionId)
         {
+            int activeLevelId = BigWorldModule.ActiveLevelId(session);
             if (States.TryGetValue(session, out SessionState? state))
             {
-                foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed))
+                foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed && (activeLevelId <= 0 || t.LevelId == activeLevelId)))
                     bt.CompletedInteracts.Add((targetType, placeId, optionId));
             }
             CompleteMatchingObjective(session, HashObjInteractComplete, node => MatchesInteractNode(node, targetType, placeId, optionId));
@@ -590,14 +1040,106 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return false;
         }
 
+        private static void HandleDamageNotify(Session session, byte[] args)
+        {
+            object?[] values;
+            int dmgLevelId, launcherUuid, targetUuid, skillActionId;
+            try
+            {
+                values = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions);
+                if (values.Length <= 10 || values[10] is null)
+                    return;
+                dmgLevelId = BigWorldXRpc.ToInt(values[0]);
+                launcherUuid = BigWorldXRpc.ToInt(values[1]);
+                targetUuid = BigWorldXRpc.ToInt(values[2]);
+                skillActionId = BigWorldXRpc.ToInt(values[10]);
+            }
+            catch (MessagePackSerializationException)
+            {
+                return;
+            }
+            if (dmgLevelId <= 0)
+                dmgLevelId = BigWorldModule.ActiveLevelId(session);
+            if (skillActionId <= 0 || targetUuid <= 0 || launcherUuid <= 0 || launcherUuid == targetUuid)
+                return;
+            if (!BigWorldActors.IsPlayerTeamUuid(session, dmgLevelId, targetUuid)
+                || BigWorldActors.IsPlayerTeamUuid(session, dmgLevelId, launcherUuid))
+                return;
+            OnNpcCombatStatisticEvent(session, dmgLevelId, targetUuid, EventHitBySkill, skillActionId);
+        }
+
+        internal static void OnNpcCombatStatisticEvent(Session session, int levelId, int actorUuid, int eventKindMask, int skillActionId)
+        {
+            if (levelId <= 0 || actorUuid <= 0 || eventKindMask == 0 || !States.TryGetValue(session, out SessionState? state))
+                return;
+            foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed).ToList())
+            {
+                foreach ((int nid, int nodeState) in bt.NodeStates.ToList())
+                {
+                    if (bt.Destroyed || nodeState != NodeRunning || bt.NodeStates.GetValueOrDefault(nid) != NodeRunning)
+                        continue;
+                    if (!bt.Nodes.TryGetValue(nid, out JObject? node)
+                        || NodeLevelId(bt, node) != levelId
+                        || (node["sm"] as JObject)?["Items"] is not JArray items)
+                        continue;
+                    foreach (JToken tok in items)
+                    {
+                        if (bt.Destroyed || bt.NodeStates.GetValueOrDefault(nid) != NodeRunning)
+                            break;
+                        if (tok is not JObject item || (string?)item["$type"] != "XConfigQuestStatisticItemNpcCombat")
+                            continue;
+                        if ((item.Value<int>("EventKind") & eventKindMask) == 0)
+                            continue;
+                        int npcPlaceId = item.Value<int>("NpcPlaceId");
+                        if (npcPlaceId == 0)
+                        {
+                            if (!BigWorldActors.IsPlayerTeamUuid(session, levelId, actorUuid))
+                                continue;
+                        }
+                        else if (!BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.NpcType, actorUuid, out int pid) || pid != npcPlaceId)
+                        {
+                            continue;
+                        }
+                        if (item["SkillActionIds"] is JArray skillIds && skillIds.Count > 0
+                            && (skillActionId <= 0 || !skillIds.Values<int>().Contains(skillActionId)))
+                            continue;
+                        if (item["VarRef"] is not JObject varRef || varRef.Value<int>("VarType") != 1)
+                            continue;
+                        string? strKey = varRef.Value<string>("StrKey");
+                        if (string.IsNullOrEmpty(strKey))
+                            continue;
+                        int add = (item["AddValue"] as JObject)?.Value<int?>("Value") ?? 1;
+                        SetIntVar(session, state, bt, strKey, bt.IntVars.GetValueOrDefault(strKey) + add);
+                    }
+                }
+            }
+        }
+
         internal static void OnNpcDeath(Session session, int levelId, int actorUuid)
         {
             OnEnemyRemoved(session, levelId, actorUuid);
+            if (BigWorldActors.IsPlayerTeamUuid(session, levelId, actorUuid))
+            {
+                if (States.TryGetValue(session, out SessionState? pState))
+                {
+                    pState.DeadPlayerUuids.Add(actorUuid);
+                    List<int> teamUuids = BigWorldActors.GetPlayerTeamUuids(session, levelId);
+                    if (teamUuids.Count > 0 && teamUuids.All(u => pState.DeadPlayerUuids.Contains(u)))
+                        TriggerPlayerTeamDieFailNodes(session, pState, levelId);
+                }
+                return;
+            }
             if (!BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.NpcType, actorUuid, out int placeId))
                 return;
             BigWorldRewardDistribution.OnLevelNpcDied(session, levelId, placeId);
             if (!States.TryGetValue(session, out SessionState? state))
                 return;
+            int maxLife = BigWorldModule.LevelNpcMaxLife(levelId, placeId);
+            if (maxLife > 0)
+            {
+                state.NpcAttribs[(levelId, placeId, 0)] = (0, maxLife);
+                EvaluateNpcAttribObservers(session, state, levelId, placeId, 0, 0, maxLife);
+            }
             foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed && t.LevelId == levelId).ToList())
             {
                 bt.DeadNpcPlaceIds.Add(placeId);
@@ -629,11 +1171,14 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             if (!States.TryGetValue(session, out SessionState? state))
                 return;
+            int activeLevelId = BigWorldModule.ActiveLevelId(session);
             foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed).ToList())
             {
                 foreach ((int nid, int objState) in bt.ObjectiveStates.ToList())
                 {
                     if (objState != ObjInProgress || !bt.Nodes.TryGetValue(nid, out JObject? node))
+                        continue;
+                    if (activeLevelId > 0 && NodeLevelId(bt, node) != activeLevelId)
                         continue;
                     if (node.Value<int>("$btHash") == targetHash && predicate(node))
                         CompleteObjectiveNode(session, state, bt, nid);
@@ -657,7 +1202,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return 0;
         }
 
-        internal static void OnCombatSignal(Session session, int signalId)
+        internal static void OnCombatSignal(Session session, int levelId, int signalId, int placeId = 0, int actorType = 0)
         {
             if (signalId <= 0 || !States.TryGetValue(session, out SessionState? state))
                 return;
@@ -665,33 +1210,58 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 foreach ((int nid, int objState) in bt.ObjectiveStates.ToList())
                 {
+                    if (bt.Destroyed)
+                        break;
                     if (objState != ObjInProgress || !bt.Nodes.TryGetValue(nid, out JObject? node))
                         continue;
                     if (node.Value<int>("$btHash") != HashObjWaitCombatSignal)
                         continue;
+                    if (levelId > 0 && NodeLevelId(bt, node) != levelId)
+                        continue;
                     if (node["we"] is not JArray entries || entries.Count == 0)
                         continue;
+                    HashSet<int>? matched = bt.MatchedSignals.GetValueOrDefault(nid);
                     bool matchedAny = false;
-                    if (!bt.MatchedSignals.TryGetValue(nid, out HashSet<int>? matched))
-                        bt.MatchedSignals[nid] = matched = [];
                     for (int i = 0; i < entries.Count; i++)
                     {
-                        if (entries[i] is JObject entry && entry.Value<int>("si") == signalId)
+                        if (entries[i] is not JObject entry || entry.Value<int>("si") != signalId)
+                            continue;
+                        if (entry["api"] is JObject api)
                         {
-                            matched.Add(i);
-                            matchedAny = true;
+                            if (api.Value<int>("PlaceId") is > 0 and var reqPid && placeId != reqPid)
+                                continue;
+                            if (api.Value<int>("ActorType") is > 0 and var reqType && actorType != reqType)
+                                continue;
                         }
+                        if (matched is null)
+                            bt.MatchedSignals[nid] = matched = [];
+                        matched.Add(i);
+                        matchedAny = true;
                     }
-                    if (!matchedAny)
+                    if (!matchedAny || matched is null)
                         continue;
-                    // cm (CompleteMode): 0 = Any (complete on first matched entry), 1 = All (all entries matched).
+                    // EBtWaitCombatSignalCompleteMode: All = 0, Any = 1.
                     int completeMode = node.Value<int?>("cm") ?? 0;
                     if (BuildObjectiveProgress(bt, nid, node) is { } progress)
                         Push(session, "RpcBtObjectiveProgressNotify", BuildObjectiveProgressNotify(bt, nid, progress));
-                    if (completeMode == 0 || matched.Count >= entries.Count)
+                    if (completeMode == 1 || matched.Count >= entries.Count)
                         CompleteObjectiveNode(session, state, bt, nid);
                 }
             }
+        }
+
+        internal static int GetIntVar(Session session, int btId, string key)
+        {
+            if (!States.TryGetValue(session, out SessionState? state))
+                return 0;
+            if (state.Trees.TryGetValue(btId, out BtInstance? bt) && !bt.Destroyed && bt.IntVars.TryGetValue(key, out int value))
+                return value;
+            foreach (BtInstance other in state.Trees.Values)
+            {
+                if (!other.Destroyed && other.IntVars.TryGetValue(key, out int fallback))
+                    return fallback;
+            }
+            return 0;
         }
 
         internal static void SetIntVar(Session session, string key, int value)
@@ -699,15 +1269,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (!States.TryGetValue(session, out SessionState? state))
                 return;
             foreach (BtInstance bt in state.Trees.Values.Where(t => !t.Destroyed).ToList())
+                SetIntVar(session, state, bt, key, value);
+        }
+
+        private static void SetIntVar(Session session, SessionState state, BtInstance bt, string key, int value)
+        {
+            bt.IntVars[key] = value;
+            Push(session, "RpcBtSyncVars", BigWorldXRpc.Args(
+                bt.BtId,
+                new object?[] { new Dictionary<int, byte[]> { [1] = BigWorldXRpc.VarModifySet(key, value) } }));
+            foreach ((int nid, int objState) in bt.ObjectiveStates.ToList())
             {
-                bt.IntVars[key] = value;
-                foreach ((int nid, int objState) in bt.ObjectiveStates.ToList())
-                {
-                    if (objState != ObjInProgress || !bt.Nodes.TryGetValue(nid, out JObject? node))
-                        continue;
-                    if (node.Value<int>("$btHash") == HashObjCheckIntVar && CheckIntVarCondition(bt, node))
-                        CompleteObjectiveNode(session, state, bt, nid);
-                }
+                if (objState != ObjInProgress || !bt.Nodes.TryGetValue(nid, out JObject? node))
+                    continue;
+                if (node.Value<int>("$btHash") == HashObjCheckIntVar && CheckIntVarCondition(bt, node))
+                    CompleteObjectiveNode(session, state, bt, nid);
             }
         }
 
@@ -715,19 +1291,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // 3 Equals, 4 LessThanAndEquals, 5 LessThan.
         private static bool CheckIntVarCondition(BtInstance bt, JObject node)
         {
-            string key = node.Value<string>("k") ?? string.Empty;
-            int expected = node.Value<int>("v");
-            int cmp = node.Value<int>("ct");
-            int actual = bt.IntVars.GetValueOrDefault(key);
-            return cmp switch
-            {
-                1 => actual > expected,
-                2 => actual >= expected,
-                3 => actual == expected,
-                4 => actual <= expected,
-                5 => actual < expected,
-                _ => false,
-            };
+            bool raw = CompareInt(bt.IntVars.GetValueOrDefault(node.Value<string>("k") ?? string.Empty), node.Value<int>("ct"), node.Value<int>("v"));
+            return node.Value<bool>("in") ? !raw : raw;
         }
 
         private static void EnterNode(Session session, SessionState state, BtInstance bt, int nodeId, bool alreadyCreated = false)
@@ -746,7 +1311,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
             if (node["plcg"] is JObject plcg && !EvaluatePreLoadConditionGroup(session, plcg))
             {
-                FinishNode(session, state, bt, nodeId, NodeFinishedFailure);
+                FinishNode(session, state, bt, nodeId, NodeFinishedFailure, allowRollback: false);
                 return;
             }
 
@@ -784,8 +1349,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 }
                 case HashAction or HashSucceed or HashFail:
                 {
-                    if (hash == HashFail && node.Value<bool>("foptd"))
-                        return; // FailOnPlayerTeamDead: stays running until player team dies.
+                    if (hash == HashFail && HasFailTrigger(node))
+                        return; // Stays running until its fail condition triggers (foptd/fot/fopet/foto).
                     JArray actions = node["ac"] as JArray ?? new JArray();
                     int levelId = NodeLevelId(bt, node);
                     LevelActionContext ctx = hash switch
@@ -838,6 +1403,9 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 || (hash == HashObjMobSpawnerWaveState
                     && BigWorldMobSpawner.TryGetWaveState(session, objLevelId, node.Value<int>("spi"), node.Value<int>("wn"), out int curWaveState)
                     && curWaveState == node.Value<int>("s"))
+                || (hash == HashObjCheckLevelPlayState
+                    && LevelPlaysById.Value.TryGetValue(node.Value<int>("lpi"), out DlcLevelPlayBtTable? lpCfg)
+                    && GetOrInitLevelPlay(state, lpCfg).State == node.Value<int>("lps"))
                 || (hash == HashObjTimeOut && node.Value<float>("ti") <= 0f);
 
             if (!completesNow)
@@ -889,7 +1457,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             FinishNode(session, state, bt, nodeId, NodeFinishedSuccess, ObjFinished);
         }
 
-        private static void FinishNode(Session session, SessionState state, BtInstance bt, int nodeId, int nodeState, int? objectiveState = null)
+        private static void FinishNode(Session session, SessionState state, BtInstance bt, int nodeId, int nodeState, int? objectiveState = null, bool allowRollback = true)
         {
             if (bt.Destroyed || !bt.Nodes.TryGetValue(nodeId, out JObject? node))
                 return;
@@ -903,9 +1471,15 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 CommanderModule.TryAutoUnlockSkills(session);
             }
 
+            if (nodeState == NodeFinishedFailure && allowRollback && node.Value<bool>("isp"))
+            {
+                RollbackSavePoint(session, state, bt, nodeId);
+                return;
+            }
+
             if (nodeId == bt.RootNodeId)
             {
-                DestroyTree(session, state, bt);
+                DestroyTree(session, state, bt, succeeded: nodeState == NodeFinishedSuccess);
                 return;
             }
             int parentId = node.Value<int>("pi");
@@ -917,7 +1491,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 if (nodeState == NodeFinishedFailure)
                 {
-                    FinishNode(session, state, bt, parentId, NodeFinishedFailure);
+                    FinishNode(session, state, bt, parentId, NodeFinishedFailure, allowRollback: allowRollback);
                     return;
                 }
                 List<int> children = ChildrenOf(parent);
@@ -935,22 +1509,191 @@ namespace AscNet.GameServer.Handlers.BigWorld
             else if (parentHash == HashParallel)
             {
                 List<int> children = ChildrenOf(parent);
-                int need = parent.Value<int?>("ncc") is > 0 and var n ? n : children.Count;
+                List<int> requiredChildren = children
+                    .Where(cid => !bt.Nodes.TryGetValue(cid, out JObject? ch)
+                        || (ch.Value<bool?>("opt") != true && ch.Value<int>("$btHash") != HashFail))
+                    .ToList();
+                bool isOptionalChild = node.Value<bool?>("opt") == true;
+                if (isOptionalChild && requiredChildren.Count > 0)
+                    return; // Optional parallel branches (e.g. Q70102 N29/N30) do not satisfy required parallel completion count.
+                int effectiveCount = requiredChildren.Count > 0 ? requiredChildren.Count : children.Count;
+                int need = parent.Value<int?>("ncc") is > 0 and var n ? Math.Min(n, effectiveCount) : effectiveCount;
                 if (nodeState == NodeFinishedSuccess)
                 {
                     int done = bt.ParallelDone.GetValueOrDefault(parentId) + 1;
                     bt.ParallelDone[parentId] = done;
                     if (done >= need)
+                    {
+                        foreach (int sibling in children)
+                            if (sibling != nodeId)
+                                CancelRunningSubtree(session, bt, sibling);
                         FinishNode(session, state, bt, parentId, NodeFinishedSuccess);
+                    }
+                    else if (done + bt.ParallelFailed.GetValueOrDefault(parentId) >= effectiveCount)
+                    {
+                        foreach (int sibling in children)
+                            if (sibling != nodeId)
+                                CancelRunningSubtree(session, bt, sibling);
+                        FinishNode(session, state, bt, parentId, NodeFinishedFailure, allowRollback: allowRollback);
+                    }
                 }
                 else
                 {
                     int failed = bt.ParallelFailed.GetValueOrDefault(parentId) + 1;
                     bt.ParallelFailed[parentId] = failed;
-                    if (failed > children.Count - need)
-                        FinishNode(session, state, bt, parentId, NodeFinishedFailure);
+                    int done = bt.ParallelDone.GetValueOrDefault(parentId);
+                    if ((node.Value<int>("$btHash") == HashFail && allowRollback) || (done + failed >= effectiveCount && done < need))
+                    {
+                        foreach (int sibling in children)
+                            if (sibling != nodeId)
+                                CancelRunningSubtree(session, bt, sibling);
+                        FinishNode(session, state, bt, parentId, NodeFinishedFailure, allowRollback: allowRollback);
+                    }
                 }
             }
+        }
+
+        private static bool HasFailTrigger(JObject node) =>
+            node.Value<bool>("foptd")
+            || node.Value<bool>("fot")
+            || node["fopet"] is JObject
+            || node["foto"] is JObject;
+
+        private static void TriggerPlayerTeamDieFailNodes(Session session, SessionState state, int levelId)
+        {
+            foreach (BtInstance bt in state.Trees.Values.ToList())
+            {
+                if (bt.Destroyed)
+                    continue;
+                foreach (int nodeId in bt.NodeStates.Keys.ToList())
+                {
+                    if (bt.Destroyed || bt.NodeStates.GetValueOrDefault(nodeId) != NodeRunning || bt.TriggeredFailNodes.Contains(nodeId))
+                        continue;
+                    if (!bt.Nodes.TryGetValue(nodeId, out JObject? node)
+                        || node.Value<int>("$btHash") != HashFail
+                        || !node.Value<bool>("foptd")
+                        || NodeLevelId(bt, node) != levelId)
+                        continue;
+                    bt.TriggeredFailNodes.Add(nodeId);
+                    JArray actions = node["ac"] as JArray ?? new JArray();
+                    BigWorldLevelActions.Run(session, actions,
+                        new BtFailActionContext(bt.BtId, bt.QuestId, bt.BtType, nodeId, levelId),
+                        () => FinishNode(session, state, bt, nodeId, NodeFinishedFailure));
+                }
+            }
+        }
+
+        internal static void OnPlayerEnterTrigger(Session session, int levelId, int actorType, int placeId, int triggerId)
+        {
+            if (levelId <= 0 || actorType <= 0 || placeId <= 0 || triggerId <= 0 || !States.TryGetValue(session, out SessionState? state))
+                return;
+            foreach (BtInstance bt in state.Trees.Values.ToList())
+            {
+                if (bt.Destroyed)
+                    continue;
+                foreach (int nodeId in bt.NodeStates.Keys.ToList())
+                {
+                    if (bt.Destroyed || bt.NodeStates.GetValueOrDefault(nodeId) != NodeRunning || bt.TriggeredFailNodes.Contains(nodeId))
+                        continue;
+                    if (!bt.Nodes.TryGetValue(nodeId, out JObject? node)
+                        || node.Value<int>("$btHash") != HashFail
+                        || NodeLevelId(bt, node) != levelId
+                        || node["fopet"] is not JObject fopet
+                        || fopet.Value<int>("api") != placeId
+                        || fopet.Value<int>("at") != actorType
+                        || fopet.Value<int>("ti") != triggerId)
+                        continue;
+                    bt.TriggeredFailNodes.Add(nodeId);
+                    JArray actions = node["ac"] as JArray ?? new JArray();
+                    BigWorldLevelActions.Run(session, actions,
+                        new BtFailActionContext(bt.BtId, bt.QuestId, bt.BtType, nodeId, levelId),
+                        () => FinishNode(session, state, bt, nodeId, NodeFinishedFailure));
+                }
+            }
+        }
+
+        // Rolls back a failed SavePoint (isp == true) using the client's RpcBtRollbackBegin -> RpcDestroyBt ->
+        // RpcBtRollbackEnd -> RpcBtStart sequence so client _nodes, _finishedNodeIds, and navpoint maps reset cleanly.
+        private static void RollbackSavePoint(Session session, SessionState state, BtInstance bt, int savePointNodeId)
+        {
+            if (bt.Destroyed || !bt.Nodes.TryGetValue(savePointNodeId, out JObject? spNode))
+                return;
+            int levelId = NodeLevelId(bt, spNode);
+            Push(session, "RpcBtRollbackBegin", BuildBtRollbackBegin(bt));
+            Push(session, "RpcDestroyBt", BuildDestroyBt(bt));
+
+            HashSet<int> toUnload = [];
+            void ResetSubtree(int nid)
+            {
+                if (!bt.Nodes.TryGetValue(nid, out JObject? n))
+                    return;
+                foreach (int child in ChildrenOf(n))
+                    ResetSubtree(child);
+                if (n["enteac"] is JArray enterActions)
+                {
+                    foreach (JToken tok in enterActions)
+                    {
+                        if (tok is JObject act && act.Value<int>("ActionType") == 12001 && act["Params"] is JObject p)
+                        {
+                            HashSet<int> whitelist = (p["AutoUnloadWhiteList"] as JArray ?? [])
+                                .Select(x => x.Value<int>())
+                                .ToHashSet();
+                            foreach (JToken pidTok in p["PlaceIdList"] as JArray ?? [])
+                            {
+                                int pid = pidTok.Value<int>();
+                                if (pid > 0 && !whitelist.Contains(pid)
+                                    && BigWorldActors.TryGetUuid(session, levelId, BigWorldActors.SceneObjectType, pid, out _))
+                                    toUnload.Add(pid);
+                            }
+                        }
+                    }
+                }
+                bt.NavPoints.Remove(nid); // Client already destroyed navpoints via RpcDestroyBt.
+                bt.NodeStates.Remove(nid);
+                bt.ObjectiveStates.Remove(nid);
+                bt.SeqIndex.Remove(nid);
+                bt.ParallelDone.Remove(nid);
+                bt.ParallelFailed.Remove(nid);
+                bt.MatchedSignals.Remove(nid);
+                bt.TriggeredFailNodes.Remove(nid);
+            }
+            ResetSubtree(savePointNodeId);
+            if (toUnload.Count > 0)
+                BigWorldActors.UnloadSceneObjects(session, levelId, toUnload);
+            state.DeadPlayerUuids.Clear();
+
+            List<int> ancestors = [];
+            HashSet<int> seenAnc = [];
+            int cur = spNode.Value<int>("pi");
+            while (cur > 0 && seenAnc.Add(cur) && bt.Nodes.TryGetValue(cur, out JObject? ancNode))
+            {
+                ancestors.Add(cur);
+                if (cur == bt.RootNodeId)
+                    break;
+                cur = ancNode.Value<int>("pi");
+            }
+            ancestors.Reverse();
+            List<int> finishedIds = bt.NodeStates
+                .Where(kv => kv.Value == NodeFinishedSuccess)
+                .Select(kv => kv.Key)
+                .ToList();
+            Push(session, "RpcBtRollbackEnd", BuildBtRollbackEnd(bt, ancestors, finishedIds));
+            Push(session, "RpcBtStart", BuildBtStart(bt));
+            EnterNode(session, state, bt, savePointNodeId);
+        }
+
+        private static void CancelRunningSubtree(Session session, BtInstance bt, int nodeId)
+        {
+            if (!bt.NodeStates.TryGetValue(nodeId, out int st) || st is not (NodeRunning or NodeFinishingSuccess))
+                return;
+            if (bt.Nodes.TryGetValue(nodeId, out JObject? node))
+            {
+                foreach (int child in ChildrenOf(node))
+                    CancelRunningSubtree(session, bt, child);
+            }
+            RemoveObjectiveNavs(session, bt, nodeId);
+            bt.ObjectiveStates.Remove(nodeId);
+            bt.NodeStates[nodeId] = NodeFinishedFailure;
         }
 
         private static bool EvaluatePreLoadConditionGroup(Session session, JObject plcg)
@@ -1041,7 +1784,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             }
         }
 
-        private static void DestroyTree(Session session, SessionState state, BtInstance bt)
+        private static void DestroyTree(Session session, SessionState state, BtInstance bt, bool succeeded = true)
         {
             if (bt.Destroyed)
                 return;
@@ -1051,8 +1794,50 @@ namespace AscNet.GameServer.Handlers.BigWorld
             state.Trees.Remove(bt.BtId);
             Push(session, "RpcUpdateBtState", BuildUpdateBtState(bt, BtFinished));
             Push(session, "RpcDestroyBt", BuildDestroyBt(bt));
-            Push(session, "RpcQuestUpdate", BigWorldXRpc.Args(bt.QuestId, BigWorldQuestRuntime.QuestFinished));
-            Push(session, "RpcRemoveQuest", BigWorldXRpc.Args(bt.QuestId));
+            if (bt.BtType == BtTypeQuest)
+            {
+                // XMainLineBW never listens to EVENT_QUEST_FINISH; RpcQuestUpdate(Finished) triggers a spurious
+                // "mission complete" popup via XQuest.OnFinish. RpcRemoveQuest removes it cleanly.
+                if (!BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId))
+                    Push(session, "RpcQuestUpdate", BigWorldXRpc.Args(bt.QuestId, BigWorldQuestRuntime.QuestFinished));
+                Push(session, "RpcRemoveQuest", BigWorldXRpc.Args(bt.QuestId));
+            }
+            else if (bt.BtType == BtTypeLevelPlay && LevelPlaysById.Value.TryGetValue(bt.QuestId, out DlcLevelPlayBtTable? lpCfg))
+            {
+                LevelPlayRuntime rt = GetOrInitLevelPlay(state, lpCfg);
+                if (rt.ActiveBtId == bt.BtId)
+                    rt.ActiveBtId = 0;
+                if (succeeded && rt.State == LevelPlayRunning)
+                    CompleteLevelPlay(session, state, lpCfg, rt);
+                else if (rt.State == LevelPlayRunning)
+                {
+                    rt.State = LevelPlayReady;
+                    PushLevelPlayStateNotify(session, lpCfg.LevelId, lpCfg.Id, LevelPlayReady);
+                }
+            }
+        }
+
+        internal static Dictionary<int, List<int>>? EvaluateHardModeSettleObjectives(Session session, IReadOnlyList<int> objectiveIds)
+        {
+            if (objectiveIds.Count == 0 || !States.TryGetValue(session, out SessionState? state))
+                return null;
+            int activeLevelId = BigWorldModule.ActiveLevelId(session);
+            BtInstance? bt = state.Trees.Values.FirstOrDefault(t => !t.Destroyed && t.BtType == BtTypeQuest
+                && (activeLevelId <= 0 || t.LevelId == activeLevelId));
+            if (bt is null)
+                return null;
+            List<int> achieved = [];
+            foreach (int objId in objectiveIds)
+            {
+                if (!bt.Nodes.TryGetValue(objId, out JObject? node))
+                    continue;
+                bool ok = node.Value<bool>("in")
+                    ? bt.NodeStates.TryGetValue(objId, out int runSt) && runSt == NodeRunning
+                    : bt.NodeStates.TryGetValue(objId, out int finSt) && finSt == NodeFinishedSuccess;
+                if (ok)
+                    achieved.Add(objId);
+            }
+            return achieved.Count > 0 ? new Dictionary<int, List<int>> { [bt.QuestId] = achieved } : null;
         }
 
         internal static void SetNavPointActive(Session session, int objectiveId, int navPointId, bool active)
@@ -1082,6 +1867,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             bool isOptional = node.Value<bool?>("opt") == true;
             bool dontNeedPathPrompt = node.Value<bool?>("dnpp") == true;
             int questType = bt.QuestType;
+            int navStyleId = bt.NavPointStyleId;
             List<(int ConfigId, int NavId)> added = [];
 
             static List<float> Vec3(JToken? tok) => tok is JArray arr && arr.Count >= 3
@@ -1095,7 +1881,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 bool initHide = arg.Value<bool?>("InitHide") ?? false;
                 object? hideFlags = initHide ? (byte)2 : null;
                 Push(session, rpc, BigWorldXRpc.Args(
-                    navId, levelId, bt.QuestId, questType,
+                    navId, levelId, bt.QuestId, navStyleId,
                     Vec3(arg["DisplayOffset"]), arg.Value<bool?>("ShowEffect") ?? false, arg.Value<bool?>("ForceMapPinActive") ?? false,
                     nodeId, initHide, (float)(arg.Value<double?>("Radius") ?? 0), arg.Value<int?>("FloorNum") ?? 0,
                     hideFlags, dontNeedPathPrompt, arg.Value<string?>("EffectName"), bt.BtId, isOptional, questType, target));
@@ -1197,21 +1983,73 @@ namespace AscNet.GameServer.Handlers.BigWorld
             WriteRepBt(ref w, bt);
         });
 
-        // RepBt {i, s, nrs, fnis, ctx = XLevelLogicLaunchQuestContext {QuestId, ObjectiveId, ObjectiveState}}
-        private static void WriteRepBt(ref MessagePackWriter w, BtInstance bt)
+        private static byte[] BuildRepBtStandalone(BtInstance bt) => BigWorldModule.Pack((ref MessagePackWriter w) => WriteRepBt(ref w, bt));
+
+        // RepBt {i, s, nrs, fnis, ctx} where ctx is XLevelLogicLaunchQuestContext (BtType=0) or XLevelLogicLaunchLevelPlayContext (BtType=1).
+        private static void WriteRepBt(ref MessagePackWriter w, BtInstance bt, int btState = BtInActive,
+            IReadOnlyList<int>? runningNodes = null, IReadOnlyList<int>? finishedNodeIds = null)
         {
             w.WriteMapHeader(5);
             w.Write("i"); BigWorldXRpc.WriteInt(ref w, bt.BtId);
-            w.Write("s"); BigWorldXRpc.WriteInt(ref w, BtInActive);
-            w.Write("nrs"); w.WriteMapHeader(0);
-            w.Write("fnis"); w.WriteArrayHeader(0);
+            w.Write("s"); BigWorldXRpc.WriteInt(ref w, btState);
+            w.Write("nrs");
+            if (runningNodes is { Count: > 0 })
+            {
+                w.WriteMapHeader(runningNodes.Count);
+                foreach (int nid in runningNodes)
+                {
+                    BigWorldXRpc.WriteInt(ref w, nid);
+                    w.WriteMapHeader(3);
+                    w.Write("i"); BigWorldXRpc.WriteInt(ref w, nid);
+                    w.Write("s"); BigWorldXRpc.WriteInt(ref w, NodeRunning);
+                    w.Write("obj"); w.WriteNil();
+                }
+            }
+            else
+            {
+                w.WriteMapHeader(0);
+            }
+            w.Write("fnis");
+            if (finishedNodeIds is { Count: > 0 })
+            {
+                w.WriteArrayHeader(finishedNodeIds.Count);
+                foreach (int fid in finishedNodeIds)
+                    BigWorldXRpc.WriteInt(ref w, fid);
+            }
+            else
+            {
+                w.WriteArrayHeader(0);
+            }
             w.Write("ctx");
-            w.Write("XLevelLogicLaunchQuestContext");
-            w.WriteMapHeader(3);
-            w.Write("QuestId"); BigWorldXRpc.WriteInt(ref w, bt.QuestId);
-            w.Write("ObjectiveId"); BigWorldXRpc.WriteInt(ref w, 0);
-            w.Write("ObjectiveState"); BigWorldXRpc.WriteInt(ref w, 0);
+            if (bt.BtType == BtTypeLevelPlay)
+            {
+                w.Write("XLevelLogicLaunchLevelPlayContext");
+                w.WriteMapHeader(3);
+                w.Write("LevelId"); BigWorldXRpc.WriteInt(ref w, bt.LevelId);
+                w.Write("LevelPlayId"); BigWorldXRpc.WriteInt(ref w, bt.QuestId);
+                w.Write("State"); BigWorldXRpc.WriteInt(ref w, LevelPlayRunning);
+            }
+            else
+            {
+                w.Write("XLevelLogicLaunchQuestContext");
+                w.WriteMapHeader(3);
+                w.Write("QuestId"); BigWorldXRpc.WriteInt(ref w, bt.QuestId);
+                w.Write("ObjectiveId"); BigWorldXRpc.WriteInt(ref w, 0);
+                w.Write("ObjectiveState"); BigWorldXRpc.WriteInt(ref w, 0);
+            }
         }
+
+        private static byte[] BuildBtRollbackBegin(BtInstance bt) => BigWorldModule.Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteMapHeader(1);
+            w.Write("BtKey"); WriteBtKey(ref w, bt);
+        });
+
+        private static byte[] BuildBtRollbackEnd(BtInstance bt, IReadOnlyList<int> runningAncestors, IReadOnlyList<int> finishedNodeIds) => BigWorldModule.Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteMapHeader(1);
+            w.Write("TreeRep"); WriteRepBt(ref w, bt, BtRunning, runningAncestors, finishedNodeIds);
+        });
 
         // Serializes 7.0 RepQuestObjective*Progress for XBtObjective* subclasses that override DeserializeProgress.
         private static byte[]? BuildObjectiveProgress(BtInstance bt, int nodeId, JObject? node)
@@ -1228,7 +2066,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 // RepQuestObjectiveWaitCombatSignalProgress [ReceivedCount, TotalCount]
                 HashObjWaitCombatSignal => BigWorldXRpc.Args(
                     bt.MatchedSignals.TryGetValue(nodeId, out HashSet<int>? matched) ? matched.Count : 0,
-                    (node.Value<int?>("cm") ?? 0) == 0 ? 1 : Math.Max(1, (node["we"] as JArray)?.Count ?? 0)),
+                    (node.Value<int?>("cm") ?? 0) == 1 ? 1 : Math.Max(1, (node["we"] as JArray)?.Count ?? 0)),
                 // RepQuestObjectiveKillEnemyProgress ([MessagePackObject(True)]: KilledEnemies, TotalCount)
                 HashObjKillEnemy => BigWorldModule.Pack((ref MessagePackWriter w) =>
                 {

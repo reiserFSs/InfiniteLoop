@@ -72,11 +72,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
             if (playerId != session.player.PlayerData.Id || levelId != ActiveLevelId(session))
                 return CodeInvalidRequest;
-            int teamCount = isMainline
-                ? BigWorldTrialTeam.BuildEffectiveMainlineTeam(session).Count
-                : BuildNpcList(session.player).Count;
-            // The launcher is one of the player's own NPC actors.
-            if (!Enumerable.Range(0, teamCount).Any(index => BigWorldActors.TeamNpcUuid(session, levelId, index) == launcherUuid))
+            // The launcher is one of the player's own NPC actors (including a standing PlayerSelfNpc outside TeamUuids).
+            if (!BigWorldActors.IsPlayerTeamUuid(session, levelId, launcherUuid))
                 return CodeInvalidRequest;
 
             LevelSceneObjectTable? sceneObject = null;
@@ -223,6 +220,49 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return !anyEvaluated || !isOrGroup;
         }
 
+        private static readonly Lazy<Dictionary<(int LevelId, int PlaceId, int ActionGroupIndex), JArray>> SceneObjectConditionActionsByLevel = new(() =>
+        {
+            ILookup<(string, int), LevelSceneObjectConditionActionTable> byGroup = TableReaderV2.Parse<LevelSceneObjectConditionActionTable>()
+                .ToLookup(row => ((row.Sector ?? string.Empty).ToLowerInvariant(), row.ConfigGroupId));
+            Dictionary<(int, int, int), JArray> map = new();
+            foreach (var level in Levels.Value.Values)
+            {
+                string sector = (level.SectorName ?? string.Empty).ToLowerInvariant();
+                foreach (int cfgGroupId in level.ConfigGroups.Concat(level.DeferredConfigGroups))
+                {
+                    foreach (LevelSceneObjectConditionActionTable row in byGroup[(sector, cfgGroupId)])
+                    {
+                        if (!string.IsNullOrWhiteSpace(row.ActionsJson))
+                            map[(level.Id, row.PlaceId, row.ActionGroupIndex)] = JArray.Parse(row.ActionsJson);
+                    }
+                }
+            }
+            return map;
+        });
+
+        // RpcSceneObjectConditionActionExecuteRequest [ActionGroupIndex] (7.0 XSceneObjectConditionActionComponent):
+        // client evaluates local ConditionActionComp conditions (e.g. Level 100105 PlaceId 140000005 input toggle)
+        // and asks the server to execute ActionGroupList[ActionGroupIndex].ActionList.
+        private static void HandleSceneObjectConditionActionExecute(Session session, byte[] argsPayload, int levelId, int actorUuid)
+        {
+            object?[] args;
+            try { args = MessagePackSerializer.Deserialize<object?[]>(argsPayload, Packet.InboundOptions); }
+            catch (MessagePackSerializationException) { return; }
+            if (args.Length < 1 || levelId != ActiveLevelId(session))
+                return;
+            int actionGroupIndex = BigWorldXRpc.ToInt(args[0]);
+            if (actionGroupIndex < 0
+                || !BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.SceneObjectType, actorUuid, out int placeId)
+                || !SceneObjectConditionActionsByLevel.Value.TryGetValue((levelId, placeId, actionGroupIndex), out JArray? actions)
+                || actions.Count == 0)
+                return;
+            BigWorldLevelActions.Run(
+                session,
+                actions,
+                new SceneObjectConditionActionContext(levelId, placeId, actionGroupIndex),
+                () => { });
+        }
+
         // RpcTriggerInteractNotify [TouchType:ETriggerTouchType, SourceActorId, TriggerId, TriggerState, SourceControllerId] (dump.cs
         // RpcTriggerInteractNotify): the client simulates the XTriggerComponent of the envelope's scene object and reports each
         // enter/exit of its controlled NPC (live: Space Leap cogs, [2, npc, 1, 1|2, 1] on actor <cog uuid>). The server decides what the
@@ -245,7 +285,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             int triggerId = BigWorldXRpc.ToInt(args[2]);
             int triggerState = BigWorldXRpc.ToInt(args[3]);
             if (triggerState is not (TriggerStateEnter or TriggerStateExit)
-                || sourceActorUuid != BigWorldActors.TeamNpcUuid(session, levelId, activeCurPos)
+                || sourceActorUuid != BigWorldActors.ActivePlayerNpcUuid(session, levelId, activeCurPos)
                 || !BigWorldActors.TryGetPlaceId(session, levelId, BigWorldActors.SceneObjectType, actorUuid, out int placeId)
                 || !SceneObjectsOf(levelId).TryGetValue(placeId, out LevelSceneObjectTable? sceneObject))
                 return;
@@ -265,6 +305,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 }
                 if (!isMainline)
                     BigWorldQuestRuntime.OnPlayerEnterTrigger(session, levelId, placeId, triggerId);
+                if (!BigWorldActionHandlers.AreActorTriggersDisabled(session, levelId, BigWorldActors.SceneObjectType, placeId))
+                    BigWorldBtRuntime.OnPlayerEnterTrigger(session, levelId, BigWorldActors.SceneObjectType, placeId, triggerId);
             }
 
             if (sceneObject.IsOnlyClient != 1

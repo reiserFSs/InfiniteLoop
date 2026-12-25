@@ -17,6 +17,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
     internal sealed record ActorTriggerActionContext(int LauncherUuid, int ActorType, int ActorPlaceId, int LevelId, int TriggerId, int TriggerState) : LevelActionContext;
 
+    internal sealed record LevelPlayActionContext(int LevelId, int LevelPlayId, int State) : LevelActionContext;
+
+    internal sealed record SceneObjectConditionActionContext(int LevelId, int SceneObjectPlaceId, int ActionGroupIndex) : LevelActionContext;
+
     internal abstract record BtActionContextBase(int BtId, int BtHostId, int BtType, int NodeId, int LevelId) : LevelActionContext;
     internal sealed record BtObjectiveActionContext(int BtId, int BtHostId, int BtType, int NodeId, int ObjectiveState, int LevelId)
         : BtActionContextBase(BtId, BtHostId, BtType, NodeId, LevelId);
@@ -283,6 +287,8 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BtActionContextBase bt when bt.LevelId > 0 => bt.LevelId,
             ActorTriggerActionContext tr when tr.LevelId > 0 => tr.LevelId,
             ActorInteractActionContext ia when ia.LevelId > 0 => ia.LevelId,
+            LevelPlayActionContext lp when lp.LevelId > 0 => lp.LevelId,
+            SceneObjectConditionActionContext ca when ca.LevelId > 0 => ca.LevelId,
             QuestActionContext quest
                 when BigWorldQuestModule.Objectives.Value.TryGetValue(quest.ObjectiveId, out var cfg)
                 && cfg.LevelId is > 0 and var level => level,
@@ -337,6 +343,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
             ActorTriggerActionContext tr => ("XLevelLogicLaunchActorTriggerContext",
                 [("LauncherUUID", tr.LauncherUuid), ("ActorType", tr.ActorType), ("ActorPlaceId", tr.ActorPlaceId),
                  ("LevelId", tr.LevelId), ("TriggerId", tr.TriggerId), ("TriggerState", tr.TriggerState)]),
+            LevelPlayActionContext lp => ("XLevelLogicLaunchLevelPlayContext",
+                [("LevelId", lp.LevelId), ("LevelPlayId", lp.LevelPlayId), ("State", lp.State)]),
+            SceneObjectConditionActionContext ca => ("XLevelLogicLaunchSceneObjectConditionActionContext",
+                [("LevelId", ca.LevelId), ("SceneObjectPlaceId", ca.SceneObjectPlaceId), ("ActionGroupIndex", ca.ActionGroupIndex)]),
             BtObjectiveActionContext b => ("XLevelBtObjectiveContext",
                 [("BtId", b.BtId), ("BtHostId", b.BtHostId), ("BtType", b.BtType), ("NodeId", b.NodeId), ("ObjectiveState", b.ObjectiveState)]),
             BtActionNodeContext b => ("XLevelBtActionNodeContext",

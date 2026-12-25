@@ -239,26 +239,33 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
             int activeCurPos = isMainline ? BigWorldBtRuntime.GetMainlineCurNpcPos(session) : session.player.BigWorldState.CurNpcPos;
-            int targetUuid = BigWorldActors.TeamNpcUuid(session, levelId, activeCurPos);
+            int targetUuid = BigWorldActors.ActivePlayerNpcUuid(session, levelId, activeCurPos);
             if (targetUuid <= 0)
                 return;
 
+            Dictionary<int, int> energyTotals = new();
+            HashSet<int> appliedBuffs = [];
             foreach (int itemId in fightItemIds)
             {
                 if (!tables.FightItems.TryGetValue(itemId, out FightItemTable? item))
                     continue;
                 if (item.EnergyType > 0 && item.EnergyAmount > 0)
-                {
-                    session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
-                        "RpcChangeEnergyFloatRequest",
-                        BigWorldXRpc.Args(item.EnergyType, (float)item.EnergyAmount, targetUuid),
-                        levelId,
-                        targetUuid,
-                        BigWorldXRpc.PlayerControllerId));
-                }
+                    energyTotals[item.EnergyType] = energyTotals.GetValueOrDefault(item.EnergyType) + item.EnergyAmount;
                 if (item.BuffId > 0)
-                    BigWorldActionHandlers.SendBuffToUuid(session, levelId, targetUuid, item.BuffId, 1);
+                    appliedBuffs.Add(item.BuffId);
             }
+
+            foreach ((int energyType, int totalAmount) in energyTotals)
+            {
+                session.SendPush("XRpcComponentAction", BigWorldXRpc.ComponentAction(
+                    "RpcChangeEnergyFloatRequest",
+                    BigWorldXRpc.Args(energyType, (float)totalAmount, targetUuid),
+                    levelId,
+                    targetUuid,
+                    BigWorldXRpc.PlayerControllerId));
+            }
+            foreach (int buffId in appliedBuffs)
+                BigWorldActionHandlers.SendBuffToUuid(session, levelId, targetUuid, buffId, 1);
         }
     }
 }

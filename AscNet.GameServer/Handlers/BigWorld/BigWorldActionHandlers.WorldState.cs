@@ -89,6 +89,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // The player's persisted pose: the open-world pose, or the instance pose while inside an instance.
         private static void PersistPlayerPose(ActionEnv e, float[] position, float[]? euler)
         {
+            BigWorldActors.SetPlayerPosition(e.Session, e.LevelId, position[0], position[1], position[2]);
             if (BigWorldMainlineModule.IsMainlineWorld(e.Session.BigWorldWorldId))
                 return;
             BigWorldPlayerState state = e.Session.player.BigWorldState;
@@ -133,7 +134,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             float[] position = Vec(e.Params["Position"], "Position");
             float[]? euler = OptionalVec(e.Params["Rotation"], "Rotation");
             PersistPlayerPose(e, position, euler);
-            SendNpcPose(e, BigWorldActors.TeamNpcUuid(e.Session, e.LevelId, e.Session.player.BigWorldState.CurNpcPos), position, euler);
+            SendNpcPose(e, BigWorldActors.ActivePlayerNpcUuid(e.Session, e.LevelId, e.Session.player.BigWorldState.CurNpcPos), position, euler);
         }
 
         // 6003 FixSetNpcPosition [Position, Rotation?, PlaceId]: pose of a live level NPC. An NPC that is not loaded has
@@ -146,8 +147,19 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         // 20000 TeleportPlayer server half: the client half moves the avatar (black screen, streaming, camera); the server
         // records the destination so a relog resumes there.
-        private static void TeleportPlayer(ActionEnv e) =>
+        private static void TeleportPlayer(ActionEnv e)
+        {
+            if (e.Params.Value<bool>("IsUseSpot"))
+            {
+                if (e.Params.Value<int>("SpotId") is > 0 and var spotId
+                    && BigWorldMobSpawner.TryGetSpot(e.LevelId, spotId, out float[] spotPos, out float[] spotRot))
+                {
+                    PersistPlayerPose(e, spotPos, spotRot);
+                }
+                return;
+            }
             PersistPlayerPose(e, Vec(e.Params["Position"], "Position"), OptionalVec(e.Params["Rotation"], "Rotation"));
+        }
 
         #endregion
 
@@ -414,6 +426,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // 14001 NpcRelativeFollowMove -> XNpcRelativeFollowModeSaveData.
         private static void NpcRelativeFollowMove(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase) return;
             int placeId = e.Params.Value<int>("NpcPlaceId");
             Theatre5NpcSaveData save = NpcSave(e, placeId);
             ClearFollow(save);
@@ -440,6 +453,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // 14003 NpcStopFollow [NpcPlaceId]: no follow mode (native or tether) remains.
         private static void NpcStopFollow(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase) return;
             int placeId = e.Params.Value<int>("NpcPlaceId");
             ClearFollow(NpcSave(e, placeId));
             e.Session.player.BigWorldState.NpcFollowExtras.RemoveAll(x => x.LevelId == e.LevelId && x.PlaceId == placeId);
@@ -449,6 +463,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // 14004 NpcGuideMoveTo -> XNpcGuideMoveSaveData (WaitComplete belongs to the client run, not the save).
         private static void NpcGuideMoveTo(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase) return;
             float[] target = Vec(e.Params["TargetPosition"], "TargetPosition");
             NpcSave(e, e.Params.Value<int>("NpcPlaceId")).GuideMoveSaveData = new Theatre5NpcGuideMoveSaveData
             {
@@ -469,6 +484,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // 14008 NpcTetherFollowMove -> XNpcTetherFollowModeSaveData (replicated as ENpcFollowMode.TetherFollowNpc); replaces any other follow mode.
         private static void NpcTetherFollowMove(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase) return;
             int placeId = e.Params.Value<int>("NpcPlaceId");
             Theatre5NpcSaveData save = NpcSave(e, placeId);
             ClearFollow(save);
@@ -496,6 +512,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // 14010 NpcToggleFollowPauseState [NpcPlaceId, IsPause].
         private static void NpcToggleFollowPauseState(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase) return;
             FollowExtra(e, e.Params.Value<int>("NpcPlaceId")).Paused = e.Params.Value<bool>("IsPause");
             e.Session.player.Save();
         }
@@ -504,6 +521,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // quest; saved as XNpcSaveData.TipIconQuestId and replicated in RepNpc.TipIconQuestId (D:759854).
         private static void SetNpcQuestTipIconActive(ActionEnv e)
         {
+            if (e.Context is BtActionContextBase) return;
             int questId = RequireQuest(e).QuestId;
             NpcSave(e, e.Params.Value<int>("PlaceId")).TipIconQuestId = e.Params.Value<bool>("Active") ? questId : 0;
             e.Session.player.Save();

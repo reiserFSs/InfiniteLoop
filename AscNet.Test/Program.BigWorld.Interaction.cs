@@ -377,6 +377,90 @@ namespace AscNet.Test
             questRuntime(harness.Session);
             AssertFreshRun("after re-challenge", 36.6);
             AssertEqual(countBefore + 1, sl.InstLevelFinishedCounts.GetValueOrDefault(4008), "re-challenge keeps the finish history");
+
+            // ---- Standing PlayerSelfNpc on Commandant's Lounge (4003) with a constructs-only team:
+            // BuildRepLevel appends PlayerSelfNpc outside TeamUuids; RpcSwitchPlayerSelfNpcIn activates it.
+            {
+                const long selfNpcPlayerId = 99_922;
+                Player selfPlayer = CreateDrawCompatibilityPlayer(selfNpcPlayerId);
+                using LoopbackSessionHarness selfHarness = new(CreateDrawCompatibilityCharacter(selfNpcPlayerId), selfPlayer,
+                    CreateDrawCompatibilityInventory(selfNpcPlayerId, []), "big-world-player-self-npc");
+                BigWorldCoreClient selfClient = new(selfHarness);
+                AssertEqual(0, selfClient.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest", new BigWorldEnterWorldRequest()).Code, "self-npc enter world");
+
+                BigWorldPlayerState selfState = selfPlayer.BigWorldState;
+                selfState.Teams[selfState.CurrentTeamId] =
+                [
+                    new BigWorldTeamMemberState { CharacterId = 1021006, Pos = 0 },
+                    new BigWorldTeamMemberState { CharacterId = 1531005, Pos = 1 },
+                ];
+                int teamCount = selfState.Teams[selfState.CurrentTeamId].Count;
+                AssertEqual(0, selfClient.Call<XRpcCommonResponse>("XRpcCommon", Teleport(4001, 4003, [18.43, 1.144, 17.55], -95, 4001, 100008)).Code, "self-npc teleport to lounge 4003");
+                int selfUuid = AscNet.GameServer.Handlers.BigWorld.BigWorldModule.PlayerNpcUuid(teamCount);
+                int teamUuid = AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TeamNpcUuid(selfHarness.Session, 4003, selfState.CurNpcPos);
+                AssertEqual(true, selfUuid != teamUuid, "appended PlayerSelfNpc has its own uuid");
+                AssertEqual(teamCount, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.GetPlayerTeamUuids(selfHarness.Session, 4003).Count, "GetPlayerTeamUuids excludes backstage appended PlayerSelfNpc");
+                AssertEqual(true, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.IsPlayerTeamUuid(selfHarness.Session, 4003, selfUuid), "PlayerSelfNpc recognized as player team uuid");
+                AssertEqual(teamUuid, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.ActivePlayerNpcUuid(selfHarness.Session, 4003, selfState.CurNpcPos), "before switch-in active uuid is team member");
+
+                AssertEqual(0, selfClient.Call<XRpcCommonResponse>("XRpcCommon",
+                    new object[] { "RpcSwitchPlayerSelfNpcIn", MessagePackSerializer.Serialize(new object[] { 4003 }), (byte)1, 4003, (byte)15 }).Code, "RpcSwitchPlayerSelfNpcIn 4003");
+                AssertEqual(selfUuid, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.ActivePlayerNpcUuid(selfHarness.Session, 4003, selfState.CurNpcPos), "after switch-in active uuid is PlayerSelfNpc");
+
+                List<AscNet.Table.V2.share.statussyncfight.quest.DlcQuestObjectiveTable> q2002 = TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.quest.DlcQuestObjectiveTable>()
+                    .Where(row => row.QuestId == 2002).OrderBy(row => row.StepId).ThenBy(row => Convert.ToInt32(row.Order)).ToList();
+                foreach (IGrouping<int, AscNet.Table.V2.share.statussyncfight.quest.DlcQuestObjectiveTable> step in q2002.TakeWhile(row => row.Id != 2002054).GroupBy(row => row.StepId))
+                    AssertEqual(0, selfClient.Call<DlcQuestUpdateResponse>("DlcQuestUpdateRequest", new DlcQuestUpdateRequest
+                        { QuestStepObjectiveList = step.Select(row => new Theatre5DlcQuestStepObjective { Id = row.Id, ObjectiveState = 6 }).ToList() }).Code, $"self-npc 2002 step {step.Key}");
+                var photoWallObj = selfState.QuestData.ActiveQuests[2002].DynamicData!.Steps[200202].Objectives[2002054];
+                AssertEqual(3, photoWallObj.ObjectiveState, "self-npc 2002054 in progress");
+                AssertEqual(0, selfClient.Call<XRpcCommonResponse>("XRpcCommon",
+                    new object[] { "RpcPlayerEnterLevelComplete", MessagePackSerializer.Serialize(Array.Empty<object>()), (byte)1, 4003, (byte)15 }).Code, "self-npc lounge 4003 loaded");
+
+                AssertEqual(true, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TryGetUuid(selfHarness.Session, 4003, 2, 1, out int photoWallUuid), "lounge photo wall anchor uuid");
+                selfClient.Pushes.Clear();
+                AssertEqual(0, selfClient.Call<XRpcCommonResponse>("XRpcCommon",
+                    new object[] { "RpcPlayerInteractRequest", MessagePackSerializer.Serialize(new object[] { (int)selfNpcPlayerId, 1, selfUuid, photoWallUuid, 1, 2, 4003, 1 }), (byte)1, 4003, (byte)15 }).Code, "PlayerSelfNpc interact photo wall");
+                string[] selfInteractPushes = selfClient.Pushes.Where(p => p.Name.StartsWith("XRpc")).Select(p => (string)MessagePackSerializer.Deserialize<object?[]>(p.Content)[0]!).ToArray();
+                AssertEqual(true, selfInteractPushes.Contains("RpcNpcInteractStartNotify") && selfInteractPushes.Contains("RpcNpcInteractFinishNotify"), "PlayerSelfNpc interact pushed Start and Finish");
+                AssertEqual(6, photoWallObj.ObjectiveState, "PlayerSelfNpc photo wall interaction completes 2002054");
+
+                selfClient.Call<XRpcComponentActionResponse>("XRpcComponentAction",
+                    new object[] { "XRpcNpcPositionAndRotation", MessagePackSerializer.Serialize(new object[] { 12.5f, 1.25f, 14.75f, 0f, 0f, 0f, 1f, 0, 0, 0, 0 }), (byte)1, 4003, (byte)0, selfUuid });
+                AssertEqual(true, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TryGetPlayerPosition(selfHarness.Session, 4003, out (double X, double Y, double Z) selfLivePos), "PlayerSelfNpc live pose tracked");
+                AssertEqual((12.5, 1.25, 14.75), (Math.Round(selfLivePos.X, 2), Math.Round(selfLivePos.Y, 2), Math.Round(selfLivePos.Z, 2)), "PlayerSelfNpc live pose coordinates");
+                AssertEqual((12.5, 1.25, 14.75), (Math.Round(selfState.LastPosition!.X, 2), Math.Round(selfState.LastPosition.Y, 2), Math.Round(selfState.LastPosition.Z, 2)), "PlayerSelfNpc LastPosition updated");
+
+                selfClient.Pushes.Clear();
+                AssertEqual(4, selfClient.Call<XRpcCommonResponse>("XRpcCommon",
+                    new object[] { "RpcPlayerInteractRequest", MessagePackSerializer.Serialize(new object[] { (int)selfNpcPlayerId, 1, 12_345, photoWallUuid, 1, 2, 4003, 1 }), (byte)1, 4003, (byte)15 }).Code, "foreign launcher still rejected");
+                AssertEqual(0, selfClient.Pushes.Count, "foreign launcher pushes nothing");
+
+                AssertEqual(0, selfClient.Call<XRpcCommonResponse>("XRpcCommon",
+                    new object[] { "RpcSwitchPlayerSelfNpcOut", MessagePackSerializer.Serialize(new object[] { 4003 }), (byte)1, 4003, (byte)15 }).Code, "RpcSwitchPlayerSelfNpcOut 4003");
+                AssertEqual(teamUuid, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.ActivePlayerNpcUuid(selfHarness.Session, 4003, selfState.CurNpcPos), "after switch-out active uuid returns to team member");
+
+                // Adding Commandant via in-world team swap updates PlayerSelfUuid to the new team member's UUID.
+                AssertEqual(0, selfClient.Call<AscNet.GameServer.Handlers.BigWorld.BigWorldTeamChangeResponse>(
+                    nameof(AscNet.GameServer.Handlers.BigWorld.BigWorldTeamChangeRequest),
+                    new AscNet.GameServer.Handlers.BigWorld.BigWorldTeamChangeRequest
+                    {
+                        ChangeTeam = new BigWorldTeamData
+                        {
+                            TeamId = selfState.CurrentTeamId,
+                            CharacterList =
+                            [
+                                new BigWorldTeamCharacter { CharacterId = 2011001, Pos = 0 },
+                            ],
+                        },
+                    }).Code, "team swap adding commandant");
+                int swappedCmdUuid = AscNet.GameServer.Handlers.BigWorld.BigWorldActors.TeamNpcUuid(selfHarness.Session, 4003, 0);
+                AssertEqual(true, swappedCmdUuid != selfUuid, "team swap allocated new commandant uuid");
+                AssertEqual(0, selfClient.Call<XRpcCommonResponse>("XRpcCommon",
+                    new object[] { "RpcSwitchPlayerSelfNpcIn", MessagePackSerializer.Serialize(new object[] { 4003 }), (byte)1, 4003, (byte)15 }).Code, "RpcSwitchPlayerSelfNpcIn after swap");
+                AssertEqual(swappedCmdUuid, AscNet.GameServer.Handlers.BigWorld.BigWorldActors.ActivePlayerNpcUuid(selfHarness.Session, 4003, 0), "after team swap PlayerSelfUuid tracks swapped-in commandant");
+            }
+
             Console.WriteLine("BigWorld interaction validation passed.");
         }
     }

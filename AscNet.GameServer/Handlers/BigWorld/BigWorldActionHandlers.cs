@@ -146,8 +146,11 @@ namespace AscNet.GameServer.Handlers.BigWorld
         // unset vars read as the type default (XVarBlock.GetValueOrDefault); the result is stored in the ResultVarToken's type.
         private static void CalculateVar(ActionEnv e)
         {
-            int questId = RequireQuest(e).QuestId;
-            double left = Operand(e, questId, (JObject)e.Params["LeftVarToken"]!), right = Operand(e, questId, (JObject)e.Params["RightVarToken"]!);
+            BtActionContextBase? bt = e.Context as BtActionContextBase;
+            int questId = bt is null ? RequireQuest(e).QuestId : 0;
+            int? btId = bt?.BtId;
+            double left = Operand(e, questId, btId, (JObject)e.Params["LeftVarToken"]!);
+            double right = Operand(e, questId, btId, (JObject)e.Params["RightVarToken"]!);
             double result = e.Params.Value<int>("MathOp") switch
             {
                 1 => left + right,
@@ -158,6 +161,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
             };
             JObject target = (JObject)e.Params["ResultVarToken"]!;
             int type = target.Value<int>("VarType");
+            if (bt is not null)
+            {
+                if (type == IntVar)
+                    BigWorldBtRuntime.SetIntVar(e.Session, target.Value<string>("StrKey")!, (int)result);
+                return;
+            }
             object stored = type switch
             {
                 IntVar => (int)result,
@@ -168,10 +177,12 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldQuestRuntime.SetVar(e.Session, questId, type, target.Value<string>("StrKey")!, stored);
         }
 
-        private static double Operand(ActionEnv e, int questId, JObject token)
+        private static double Operand(ActionEnv e, int questId, int? btId, JObject token)
         {
             if (token["Literal"] is JObject literal)
                 return literal["Value"] is { Type: JTokenType.Boolean } flag ? (flag.Value<bool>() ? 1 : 0) : literal.Value<double>("Value");
+            if (btId is { } activeBtId)
+                return BigWorldBtRuntime.GetIntVar(e.Session, activeBtId, token.Value<string>("StrKey")!);
             object? value = BigWorldQuestRuntime.GetVar(e.Session.player, questId, token.Value<int>("VarType"), token.Value<string>("StrKey")!);
             return value switch { null => 0, bool b => b ? 1 : 0, _ => Convert.ToDouble(value) };
         }

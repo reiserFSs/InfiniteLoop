@@ -1,0 +1,3 @@
+Sector	ConfigGroupId	PlaceId	ActionGroupIndex	ActionsJson
+newscene0700	10010501	140000005	0	[{"ActionType":19018,"Params":{"$type":"XConfigLevelActionParamsSetSceneObjectCustomState","PlaceId":140000005,"State":3}}]
+newscene0700	10010501	140000005	1	[{"ActionType":19018,"Params":{"$type":"XConfigLevelActionParamsSetSceneObjectCustomState","PlaceId":140000005,"State":2}}]

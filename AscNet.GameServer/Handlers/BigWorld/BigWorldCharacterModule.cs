@@ -254,12 +254,97 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return npc;
         }
 
+        internal static (int FashionId, int FashionColorId, List<Theatre5BigWorldCommanderFashion> PartList) ResolveCommandantAppearance(BigWorldPlayerState s, int defaultFashionId)
+        {
+            List<BigWorldCommanderPartState>? worn = s.CommanderFashionOutfits.GetValueOrDefault(s.CurCommanderOutfitType);
+            List<(int TypeId, int PartId, int ColourId)> entries = new();
+            if (worn is { Count: > 0 })
+            {
+                foreach (BigWorldCommanderPartState p in worn)
+                    entries.Add((p.TypeId, p.PartId, p.ColourId));
+            }
+            else if (Outfits.Value.GetValueOrDefault(s.CurCommanderOutfitType)?.DefaultPartIds is { Count: > 0 } defaults)
+            {
+                foreach (int id in defaults)
+                {
+                    if (!Parts.Value.TryGetValue(id, out BigWorldDIYPartTable? part))
+                        continue;
+                    int color = TryGetRes(part, s.CommanderGender, out BigWorldDIYResTable? res) ? res.DefaultColorId : 0;
+                    entries.Add((part.TypeId, id, color));
+                }
+            }
+            else
+            {
+                return (defaultFashionId, 0, new());
+            }
+
+            // Expand suits before non-suit entries so custom parts (e.g. Type 4 accessories) override compatible suit defaults
+            // while stale persisted entries on IncompatibleType slots never overwrite the suit's locked slots.
+            Dictionary<int, (int PartId, int ColourId)> effective = new();
+            HashSet<int> suitIncompatible = new();
+            foreach ((int typeId, int partId, _) in entries)
+            {
+                if (!Types.Value.TryGetValue(typeId, out BigWorldDIYTypeTable? t) || t.IsSuit != 1
+                    || !Parts.Value.TryGetValue(partId, out BigWorldDIYPartTable? suitPart) || suitPart.Parts is null)
+                    continue;
+                if (suitPart.IncompatibleType is not null)
+                    foreach (int incType in suitPart.IncompatibleType)
+                        if (incType > 0)
+                            suitIncompatible.Add(incType);
+                foreach (int subPartId in suitPart.Parts)
+                {
+                    if (subPartId <= 0 || !Parts.Value.TryGetValue(subPartId, out BigWorldDIYPartTable? subPart))
+                        continue;
+                    int subColor = TryGetRes(subPart, s.CommanderGender, out BigWorldDIYResTable? subRes) ? subRes.DefaultColorId : 0;
+                    effective[subPart.TypeId] = (subPartId, subColor);
+                }
+            }
+            foreach ((int typeId, int partId, int colourId) in entries)
+            {
+                if ((!Types.Value.TryGetValue(typeId, out BigWorldDIYTypeTable? t) || t.IsSuit != 1)
+                    && !suitIncompatible.Contains(typeId)
+                    && Parts.Value.ContainsKey(partId))
+                    effective[typeId] = (partId, colourId);
+            }
+
+            int fashionId = defaultFashionId;
+            int fashionColorId = 0;
+            foreach ((int typeId, (int partId, int colourId)) in effective)
+            {
+                if (Types.Value.TryGetValue(typeId, out BigWorldDIYTypeTable? typeRow) && typeRow.IsFashion == 1)
+                {
+                    if (Parts.Value.TryGetValue(partId, out BigWorldDIYPartTable? fashionPart)
+                        && TryGetRes(fashionPart, s.CommanderGender, out BigWorldDIYResTable? fashionRes))
+                    {
+                        fashionId = fashionRes.FashionId > 0 ? fashionRes.FashionId : defaultFashionId;
+                        fashionColorId = colourId > 0 ? colourId : fashionRes.DefaultColorId;
+                    }
+                    break;
+                }
+            }
+
+            List<Theatre5BigWorldCommanderFashion> partList = effective
+                .Where(kv => Types.Value.TryGetValue(kv.Key, out BigWorldDIYTypeTable? typeRow) && typeRow.IsFashion != 1 && typeRow.IsSuit != 1)
+                .OrderBy(kv => kv.Key)
+                .Select(kv => new Theatre5BigWorldCommanderFashion { PartId = kv.Value.PartId, ColourId = kv.Value.ColourId })
+                .ToList();
+            return (fashionId, fashionColorId, partList);
+        }
+
         private static Theatre5WorldNpcData WorldNpc(BigWorldPlayerState s, int characterId, int pos, int universeType = BigWorldModule.UniverseTypeSkyGarden)
         {
             BigWorldCharacterTable row = Characters.Value[characterId];
             BigWorldCharacterFashionState? wear = s.CharacterFashions.GetValueOrDefault(characterId);
             bool commandant = row.IsCommandant == 1;
             int npcId = UniverseTypeNpcs.Value.TryGetValue((universeType, characterId), out int mappedNpcId) ? mappedNpcId : row.NpcId;
+            int fashionId = wear?.FashionId ?? row.DefaultFashionId;
+            int fashionColorId = wear?.FashionColorId ?? 0;
+            Theatre5WorldNpcPartData? partData = null;
+            if (commandant)
+            {
+                (fashionId, fashionColorId, List<Theatre5BigWorldCommanderFashion> partList) = ResolveCommandantAppearance(s, row.DefaultFashionId);
+                partData = new Theatre5WorldNpcPartData { PartList = partList };
+            }
             return new Theatre5WorldNpcData
             {
                 Id = npcId,
@@ -270,16 +355,10 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 Character = new Theatre5DlcCharacterData
                 {
                     Id = characterId,
-                    FashionId = wear?.FashionId ?? row.DefaultFashionId,
-                    FashionColorId = wear?.FashionColorId ?? 0
+                    FashionId = fashionId,
+                    FashionColorId = fashionColorId
                 },
-                PartData = commandant
-                    ? new Theatre5WorldNpcPartData
-                    {
-                        PartList = (s.CommanderFashionOutfits.GetValueOrDefault(s.CurCommanderOutfitType) ?? new())
-                            .Select(p => new Theatre5BigWorldCommanderFashion { PartId = p.PartId, ColourId = p.ColourId }).ToList()
-                    }
-                    : null,
+                PartData = partData,
                 // nil like retail: the engine builds attributes from tables. An empty blob makes XAttrib.Deserialize
                 // overrun when a drama clones the player NPC (XDrama.ClonePlayerNpc), locking the player mid-dialogue.
                 AttribsData = null
@@ -393,7 +472,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 uuids.Add(id.Uuid);
                 replicates.Add(BigWorldTrialTeam.BuildReplicate(player, team[i], levelId, id));
             }
-            BigWorldActors.SetTeamUuids(session, levelId, uuids);
+            BigWorldActors.SetTeamUuids(session, levelId, uuids, team);
             byte[] args = BigWorldModule.Pack((ref MessagePackWriter w) =>
             {
                 w.WriteArrayHeader(4);

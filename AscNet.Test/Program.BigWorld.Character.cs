@@ -135,9 +135,37 @@ namespace AscNet.Test
             string Parts(object? partData) => string.Join(",", ((IEnumerable<object?>)((IDictionary<object, object>)partData!)["PartList"])
                 .Select(p => (IDictionary<object, object>)p!).Select(p => $"{p["PartId"]}:{p["ColourId"]}"));
             var npcData = (IDictionary<object, object>)syncArgs[1]!;
-            AssertEqual(("RpcSyncPlayerSelfDIY", 4001L, true, true, 2L, "29001002:1002202,29002001:0,29003001:3001201", "29001002:1002202,29002001:0,29003001:3001201"),
-                ((string)sync[0], Convert.ToInt64(syncArgs[0]), (bool)npcData["IsPlayerSelf"], syncArgs[2] is null, Convert.ToInt64(diyData[1]), Parts(diyData[5]), Parts(npcData["PartData"])),
-                "outfit sync: level, IsPlayerSelf NpcData, nil replicate list, gender, parts");
+            AssertEqual(("RpcSyncPlayerSelfDIY", 4001L, true, true, 2L, 9999202L, 1002202L, "29002001:0,29003001:3001201", "29002001:0,29003001:3001201"),
+                ((string)sync[0], Convert.ToInt64(syncArgs[0]), (bool)npcData["IsPlayerSelf"], syncArgs[2] is null, Convert.ToInt64(diyData[1]), Convert.ToInt64(diyData[3]), Convert.ToInt64(diyData[4]), Parts(diyData[5]), Parts(npcData["PartData"])),
+                "outfit 1 sync: level, IsPlayerSelf NpcData, nil replicate list, gender, fashion+color, non-fashion parts");
+
+            // Switching to Tactical Uniform (Outfit 2, suit 29990001) expands suit subparts so Face/Hair/Armband replicate (never headless) and FashionId switches to 9999103/9999203.
+            Code(nameof(BigWorldCommanderFashionUpdateRequest), Diy(2, 1, (99, 29990001, 0)), 0, nameof(BigWorldCommanderFashionUpdateResponse));
+            object[] suitSyncMale = ReadPushPayload<object[]>(h, "XRpcCommon", "suit male sync push");
+            object?[] suitArgsMale = MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])suitSyncMale[1]);
+            object?[] suitDiyMale = (object?[])suitArgsMale[3]!;
+            var suitNpcMale = (IDictionary<object, object>)suitArgsMale[1]!;
+            AssertEqual((1L, 9999103L, 0L, "29002101:0,29003101:0,29004101:0", "29002101:0,29003101:0,29004101:0"),
+                (Convert.ToInt64(suitDiyMale[1]), Convert.ToInt64(suitDiyMale[3]), Convert.ToInt64(suitDiyMale[4]), Parts(suitDiyMale[5]), Parts(suitNpcMale["PartData"])),
+                "outfit 2 suit male: FashionId 9999103, expanded face+hair+armband");
+
+            Code(nameof(BigWorldCommanderFashionUpdateRequest), Diy(2, 2, (99, 29990001, 0)), 0, nameof(BigWorldCommanderFashionUpdateResponse));
+            object[] suitSyncFemale = ReadPushPayload<object[]>(h, "XRpcCommon", "suit female sync push");
+            object?[] suitArgsFemale = MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])suitSyncFemale[1]);
+            object?[] suitDiyFemale = (object?[])suitArgsFemale[3]!;
+            AssertEqual((2L, 9999203L, 0L, "29002101:0,29003101:0,29004101:0"),
+                (Convert.ToInt64(suitDiyFemale[1]), Convert.ToInt64(suitDiyFemale[3]), Convert.ToInt64(suitDiyFemale[4]), Parts(suitDiyFemale[5])),
+                "outfit 2 suit female: FashionId 9999203, expanded face+hair+armband");
+
+            // Suit + compatible Type 4 accessory override replaces 29004101 while keeping suit's Face/Hair/FashionId.
+            Code(nameof(BigWorldCommanderFashionUpdateRequest), Diy(2, 1, (99, 29990001, 0), (4, 29004002, 0)), 0, nameof(BigWorldCommanderFashionUpdateResponse));
+            object[] suitAccSync = ReadPushPayload<object[]>(h, "XRpcCommon", "suit + custom accessory sync push");
+            object?[] suitAccArgs = MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])suitAccSync[1]);
+            object?[] suitAccDiy = (object?[])suitAccArgs[3]!;
+            AssertEqual((1L, 9999103L, "29002101:0,29003101:0,29004002:0"),
+                (Convert.ToInt64(suitAccDiy[1]), Convert.ToInt64(suitAccDiy[3]), Parts(suitAccDiy[5])),
+                "outfit 2 suit + custom Type 4 accessory override");
+
             h.Session.BigWorldWorldId = 0;
             Code(nameof(BigWorldCommanderFashionUpdateRequest), Diy(1, 2, (1, 29001002, 1002202), (2, 29002001, 0), (3, 29003001, 3001201)), 0, nameof(BigWorldCommanderFashionUpdateResponse));
             Thread.Sleep(50);
@@ -163,7 +191,8 @@ namespace AscNet.Test
             AssertEqual(6006103, after.CharacterWearFashionDict[1021007].DlcCharacterHeadInfo!.HeadFashionId, "reload head");
             List<Theatre5WorldNpcData> npcs = (List<Theatre5WorldNpcData>)npcList.Invoke(null, [reloaded])!;
             AssertEqual(3004, npcs[0].Id, "commandant npc");
-            AssertEqual(4, npcs[0].PartData!.PartList.Count, "commandant parts from outfit 1");
+            AssertEqual((9999102, 1002102, 3), (npcs[0].Character!.FashionId, npcs[0].Character!.FashionColorId, npcs[0].PartData!.PartList.Count),
+                "commandant outfit 1 fashion, default color, and 3 non-fashion parts");
             AssertEqual(6004301, npcs[1].Character!.FashionId, "member fashion");
 
             // A handler reaching an unseeded player seeds team 1 and pushes BigWorldTeamNotify before the response.
@@ -281,7 +310,7 @@ namespace AscNet.Test
                         object?[] rep = MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])r[1]!);
                         var data = (IDictionary<object, object>)rep[0]!;
                         byte[]? move = MessagePack.MessagePackSerializer.Deserialize<object?[]>((byte[])r[7]!).Cast<object?[]>().Single(c => (string)c[1]! == "XNpcMoveComponent")[0] as byte[];
-                        return ((bool)data["IsPlayerSelf"], BwInt(data["Pos"]), BwInt(rep[12]), move is not null && MessagePack.MessagePackSerializer.Deserialize<object?[]>(move).Length == 5);
+                        return ((bool)data["IsPlayerSelf"], BwInt(data["Pos"]), BwInt(rep[12]), move is not null && MessagePack.MessagePackSerializer.Deserialize<object?[]>(move).Length == 7);
                     }).ToList();
                 AssertEqual("False:0:True;False:1:True;True:2:True", string.Join(";", actors.Select(a => $"{a.Self}:{a.Pos}:{a.Move}")), "constructs-only enter: two team members plus the standing self NPC outside the team");
                 AssertEqual(2L, actors.Single(a => a.Self).Hide, "the self NPC waits backstage (ENpcHideFlags.Backstage)");

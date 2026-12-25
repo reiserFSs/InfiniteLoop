@@ -23,9 +23,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
             public readonly Dictionary<(int Type, int PlaceId), int> Uuids = new();
             public List<int>? TeamUuids; // uuid per team index after an in-world team sync; null = the snapshot's PlayerNpcUuid(index)
             public List<(int Uuid, int NpcId)> InitialTeamMembers = []; // (uuid, npcId) replicated in BuildRepLevel for ScriptInit replay
+            // Live player-team actors on the client, keyed by XController.CompareNpcData (IsTrial, CharacterId, NpcId).
+            // Non-trial PlayerSelf survives Cover at Pos = -1 (XController.SyncTeamDataInternal 0x1824e1f59) unless replaced by a TrialPlayerSelfNpc.
+            public readonly Dictionary<(bool IsTrial, int CharacterId, int NpcId), (int Uuid, bool IsPlayerSelf)> LiveTeamActors = new();
             // KillEnemyGroup members alive in this view: uuid -> (objective id, 1-based spawn index).
             public readonly Dictionary<int, (int ObjectiveId, int Index)> Groups = new();
+            // Client-replicated child actors (e.g. XMissile) owned by an unloadable NPC: childUuid -> (parentUuid, launcherUuid).
+            public readonly Dictionary<int, (int ParentUuid, int LauncherUuid)> ClientChildActors = new();
+            public readonly Queue<int> ClientChildOrder = new();
+            // Live in-memory position of the active player avatar in this level (used by runtime systems like MobSpawner NearPlayer).
+            public volatile PlayerPos? PlayerPosition;
+            public volatile int PlayerSelfUuid;
+            public volatile bool PlayerSelfNpcActive;
         }
+
+        private sealed record PlayerPos(double X, double Y, double Z);
 
         private static readonly ConditionalWeakTable<Session, LevelView> Views = new();
 
@@ -38,10 +50,17 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Volatile.Write(ref view.LastSequence, lastSequence);
             view.TeamUuids = null;
             view.InitialTeamMembers = [];
+            view.LiveTeamActors.Clear();
             view.Uuids.Clear();
             view.Groups.Clear();
+            view.ClientChildActors.Clear();
+            view.ClientChildOrder.Clear();
+            view.PlayerPosition = null;
+            view.PlayerSelfUuid = 0;
+            view.PlayerSelfNpcActive = false;
             foreach ((int placeId, int uuid) in sceneObjects) view.Uuids[(SceneObjectType, placeId)] = uuid;
             foreach ((int placeId, int uuid) in npcs) view.Uuids[(NpcType, placeId)] = uuid;
+            BigWorldBtRuntime.ClearDeadPlayerUuids(session);
         }
 
         internal static void SetInitialTeamMembers(Session session, int levelId, IEnumerable<(int Uuid, int NpcId)> teamMembers)
@@ -53,6 +72,86 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static IReadOnlyList<(int Uuid, int NpcId)> InitialTeamMembers(Session session, int levelId) =>
             Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId ? view.InitialTeamMembers : [];
 
+        internal static void InitLiveTeamActors(Session session, int levelId, IEnumerable<(int Uuid, AscNet.Common.MsgPack.Theatre5WorldNpcData Npc)> teamMembers, int squadCount = -1)
+        {
+            if (!Views.TryGetValue(session, out LevelView? view) || view.LevelId != levelId)
+                return;
+            view.LiveTeamActors.Clear();
+            view.PlayerSelfUuid = 0;
+            List<int> squadUuids = [];
+            int index = 0;
+            foreach ((int uuid, AscNet.Common.MsgPack.Theatre5WorldNpcData npc) in teamMembers)
+            {
+                view.LiveTeamActors[(npc.TrialId > 0, npc.Character?.Id ?? 0, npc.Id)] = (uuid, npc.IsPlayerSelf);
+                if (npc.IsPlayerSelf)
+                    view.PlayerSelfUuid = uuid;
+                if (squadCount < 0 || index < squadCount)
+                    squadUuids.Add(uuid);
+                index++;
+            }
+            if (squadCount >= 0)
+                view.TeamUuids = squadUuids;
+        }
+
+        // Mirrors XController.SyncTeamDataInternal [7.0 0x24E18B0] + CompareNpcData [0x24D5B80]:
+        // reuses already-live actors (including non-trial PlayerSelf kept at Pos = -1 across Cover), replicates only
+        // genuinely new members, and drops members the client destroys.
+        internal static List<byte[]> SyncLiveMainlineTeam(Session session, int levelId, List<AscNet.Common.MsgPack.Theatre5WorldNpcData> team,
+            Func<AscNet.Common.MsgPack.Theatre5WorldNpcData, (int Uuid, int Sequence), byte[]> buildReplicate,
+            out List<int> uuids, out List<int> newIndices)
+        {
+            uuids = [];
+            newIndices = [];
+            List<byte[]> replicates = [];
+            if (!Views.TryGetValue(session, out LevelView? view) || view.LevelId != levelId)
+                return replicates;
+
+            HashSet<(bool IsTrial, int CharacterId, int NpcId)> nextKeys = [];
+            bool replacedPlayerSelf = false;
+            List<((bool IsTrial, int CharacterId, int NpcId) Key, int Uuid, bool IsPlayerSelf)> added = [];
+            for (int i = 0; i < team.Count; i++)
+            {
+                AscNet.Common.MsgPack.Theatre5WorldNpcData npc = team[i];
+                var key = (npc.TrialId > 0, npc.Character?.Id ?? 0, npc.Id);
+                nextKeys.Add(key);
+                if (view.LiveTeamActors.TryGetValue(key, out (int Uuid, bool IsPlayerSelf) existing))
+                {
+                    uuids.Add(existing.Uuid);
+                    continue;
+                }
+                if (npc.TrialId > 0 && npc.IsPlayerSelf)
+                    replacedPlayerSelf = true;
+                int sequence = Interlocked.Increment(ref view.LastSequence);
+                int uuid = BigWorldModule.ServerUuid(sequence);
+                uuids.Add(uuid);
+                newIndices.Add(i);
+                replicates.Add(buildReplicate(npc, (uuid, sequence)));
+                added.Add((key, uuid, npc.IsPlayerSelf));
+            }
+            foreach (var oldKey in view.LiveTeamActors.Keys.ToList())
+            {
+                if (nextKeys.Contains(oldKey))
+                    continue;
+                bool keepSelfOutOfTeam = !oldKey.IsTrial && view.LiveTeamActors[oldKey].IsPlayerSelf && !replacedPlayerSelf;
+                if (!keepSelfOutOfTeam)
+                    view.LiveTeamActors.Remove(oldKey);
+            }
+            int? addedPlayerSelfUuid = null;
+            foreach (var entry in added)
+            {
+                view.LiveTeamActors[entry.Key] = (entry.Uuid, entry.IsPlayerSelf);
+                if (entry.IsPlayerSelf)
+                    addedPlayerSelfUuid = entry.Uuid;
+            }
+            if (addedPlayerSelfUuid is { } selfUuid)
+                view.PlayerSelfUuid = selfUuid;
+            else if (!view.LiveTeamActors.Values.Any(v => v.IsPlayerSelf))
+                view.PlayerSelfUuid = 0;
+            view.TeamUuids = uuids;
+            BigWorldBtRuntime.ClearDeadPlayerUuids(session);
+            return replicates;
+        }
+
         internal static bool TryGetUuid(Session session, int levelId, int actorType, int placeId, out int uuid)
         {
             uuid = 0;
@@ -61,15 +160,114 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         internal static bool HasView(Session session, int levelId) => Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId;
 
+        internal static void SetPlayerPosition(Session session, int levelId, double x, double y, double z)
+        {
+            if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+                return;
+            if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId)
+                view.PlayerPosition = new PlayerPos(x, y, z);
+        }
+
+        internal static bool TryGetPlayerPosition(Session session, int levelId, out (double X, double Y, double Z) position)
+        {
+            if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId && view.PlayerPosition is { } p)
+            {
+                position = (p.X, p.Y, p.Z);
+                return true;
+            }
+            position = default;
+            return false;
+        }
+
         // Uuid of the player's team member at `index` as the client knows it.
         internal static int TeamNpcUuid(Session session, int levelId, int index) =>
             Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId && view.TeamUuids is { } uuids && index >= 0 && index < uuids.Count
                 ? uuids[index] : BigWorldModule.PlayerNpcUuid(index);
 
-        internal static void SetTeamUuids(Session session, int levelId, List<int> uuids)
+        internal static void SetPlayerSelfNpcActive(Session session, int levelId, bool active)
         {
             if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId)
+                view.PlayerSelfNpcActive = active;
+        }
+
+        internal static int ActivePlayerNpcUuid(Session session, int levelId, int curNpcPos) =>
+            Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId && view.PlayerSelfNpcActive && view.PlayerSelfUuid > 0
+                ? view.PlayerSelfUuid
+                : TeamNpcUuid(session, levelId, curNpcPos);
+
+        internal static List<int> GetPlayerTeamUuids(Session session, int levelId)
+        {
+            if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId)
+            {
+                if (view.TeamUuids is { Count: > 0 } uuids)
+                    return [.. uuids];
+                if (view.LiveTeamActors.Count > 0)
+                    return view.LiveTeamActors.Values.Select(v => v.Uuid).ToList();
+                if (view.InitialTeamMembers.Count > 0)
+                    return view.InitialTeamMembers.Select(m => m.Uuid).ToList();
+            }
+            return [];
+        }
+
+        internal static bool IsPlayerTeamUuid(Session session, int levelId, int actorUuid)
+        {
+            if (actorUuid <= 0 || !Views.TryGetValue(session, out LevelView? view) || view.LevelId != levelId)
+                return false;
+            if (view.TeamUuids is { Count: > 0 } uuids)
+                return uuids.Contains(actorUuid) || (view.PlayerSelfUuid > 0 && view.PlayerSelfUuid == actorUuid);
+            if (view.LiveTeamActors.Count > 0)
+            {
+                foreach ((int uuid, _) in view.LiveTeamActors.Values)
+                    if (uuid == actorUuid)
+                        return true;
+                return false;
+            }
+            foreach ((int uuid, _) in view.InitialTeamMembers)
+                if (uuid == actorUuid)
+                    return true;
+            return false;
+        }
+
+        internal static void SetTeamUuids(Session session, int levelId, List<int> uuids,
+            IReadOnlyList<AscNet.Common.MsgPack.Theatre5WorldNpcData>? team = null)
+        {
+            if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId)
+            {
                 view.TeamUuids = uuids;
+                if (team is not null && team.Count == uuids.Count)
+                {
+                    HashSet<(bool IsTrial, int CharacterId, int NpcId)> nextKeys = [];
+                    bool replacedPlayerSelf = false;
+                    for (int i = 0; i < team.Count; i++)
+                    {
+                        AscNet.Common.MsgPack.Theatre5WorldNpcData npc = team[i];
+                        var key = (npc.TrialId > 0, npc.Character?.Id ?? 0, npc.Id);
+                        nextKeys.Add(key);
+                        view.LiveTeamActors[key] = (uuids[i], npc.IsPlayerSelf);
+                        if (npc.IsPlayerSelf)
+                        {
+                            replacedPlayerSelf = true;
+                            view.PlayerSelfUuid = uuids[i];
+                        }
+                    }
+                    foreach (var oldKey in view.LiveTeamActors.Keys.ToList())
+                    {
+                        if (nextKeys.Contains(oldKey))
+                            continue;
+                        bool keepSelfOutOfTeam = !oldKey.IsTrial && view.LiveTeamActors[oldKey].IsPlayerSelf && !replacedPlayerSelf;
+                        if (!keepSelfOutOfTeam)
+                            view.LiveTeamActors.Remove(oldKey);
+                    }
+                    if (!replacedPlayerSelf)
+                    {
+                        int survivingSelf = 0;
+                        foreach ((int uuid, bool isPlayerSelf) in view.LiveTeamActors.Values)
+                            if (isPlayerSelf) { survivingSelf = uuid; break; }
+                        view.PlayerSelfUuid = survivingSelf;
+                    }
+                }
+                BigWorldBtRuntime.ClearDeadPlayerUuids(session);
+            }
         }
 
         // Reverse of TryGetUuid: the place id of a live actor of the replicated level.
@@ -147,10 +345,13 @@ namespace AscNet.GameServer.Handlers.BigWorld
                     s.log.Warn($"BigWorld LoadNpc: level {levelId} has no NPC placeId {placeId}.");
                     continue;
                 }
-                Load(s, levelId, NpcType, placeId, (uuid, sequence) =>
-                    BigWorldModule.BuildLevelNpcReplicate(s.player, levelId, row, uuid, BigWorldXRpc.ServerControllerId, sequence));
-                if (BigWorldModule.IsCombatEnemyLevelNpc(levelId, row) && TryGetUuid(s, levelId, NpcType, placeId, out int spawnedUuid))
-                    BigWorldBtRuntime.OnEnemySpawned(s, levelId, spawnedUuid);
+                if (Load(s, levelId, NpcType, placeId, (uuid, sequence) =>
+                    BigWorldModule.BuildLevelNpcReplicate(s.player, levelId, row, uuid, BigWorldXRpc.ServerControllerId, sequence)))
+                {
+                    BigWorldBtRuntime.ResetNpcAttribs(s, levelId, placeId);
+                    if (BigWorldModule.IsCombatEnemyLevelNpc(levelId, row) && TryGetUuid(s, levelId, NpcType, placeId, out int spawnedUuid))
+                        BigWorldBtRuntime.OnEnemySpawned(s, levelId, spawnedUuid);
+                }
             }
         }
 
@@ -165,25 +366,27 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 }
                 Load(s, levelId, SceneObjectType, placeId, (uuid, sequence) =>
                     BigWorldModule.BuildSceneObjectReplicate(s.player, levelId, row, uuid, BigWorldXRpc.ServerControllerId, sequence,
-                        BigWorldActionHandlers.TryGetSceneObjectCustomState(s, levelId, placeId, out int customState) ? customState : null));
+                        BigWorldActionHandlers.TryGetSceneObjectCustomState(s, levelId, placeId, out int customState) ? customState : null,
+                        BigWorldActionHandlers.GetRoadDynamicAppearState(s, levelId, placeId)));
                 if (BigWorldMobSpawner.HasConfig(levelId, placeId) && TryGetUuid(s, levelId, SceneObjectType, placeId, out _))
                     BigWorldMobSpawner.OnSceneObjectLoaded(s, levelId, placeId);
             }
         }
 
-        private static void Load(Session s, int levelId, int actorType, int placeId, Func<int, int, byte[]> build)
+        private static bool Load(Session s, int levelId, int actorType, int placeId, Func<int, int, byte[]> build)
         {
             BigWorldPlayerState state = s.player.BigWorldState;
             Touch(state, levelId, actorType, placeId).Loaded = true;
             s.player.Save();
             if (!Views.TryGetValue(s, out LevelView? view) || view.LevelId != levelId || view.Uuids.ContainsKey((actorType, placeId)))
-                return; // not in the replicated level (applied on its next enter) or already live
+                return false; // not in the replicated level (applied on its next enter) or already live
             int sequence = Interlocked.Increment(ref view.LastSequence);
             int uuid = BigWorldModule.ServerUuid(sequence);
             view.Uuids[(actorType, placeId)] = uuid;
             s.SendPush("XRpcActorReplicate", build(uuid, sequence));
             s.SendPush("XRpcCommon", BigWorldXRpc.Common("RpcActorChangeController",
                 BigWorldXRpc.Args(levelId, uuid, (int)BigWorldXRpc.PlayerControllerId, true, false, null), levelId, target: 0));
+            return true;
         }
 
         // Spawns one KillEnemyGroup member into the replicated level (same wire as LoadNpc). False when the level is not the session's
@@ -230,6 +433,71 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return true;
         }
 
+        private const int MaxClientChildActors = 256;
+
+        private static bool IsTrackedOwner(LevelView view, int ownerUuid) =>
+            ownerUuid > 0 && (view.ClientChildActors.ContainsKey(ownerUuid)
+                || view.Groups.ContainsKey(ownerUuid)
+                || view.Uuids.Any(kv => kv.Key.Type == NpcType && kv.Value == ownerUuid));
+
+        internal static void TrackClientChildActor(Session session, int levelId, int childUuid, int parentUuid, int launcherUuid)
+        {
+            if (childUuid <= 0 || (parentUuid <= 0 && launcherUuid <= 0))
+                return;
+            if (!Views.TryGetValue(session, out LevelView? view) || view.LevelId != levelId)
+                return;
+            if (!IsTrackedOwner(view, parentUuid) && !IsTrackedOwner(view, launcherUuid))
+                return;
+            bool isNew = !view.ClientChildActors.ContainsKey(childUuid);
+            view.ClientChildActors[childUuid] = (parentUuid, launcherUuid);
+            if (isNew)
+                view.ClientChildOrder.Enqueue(childUuid);
+            while (view.ClientChildActors.Count > MaxClientChildActors && view.ClientChildOrder.Count > 0)
+                view.ClientChildActors.Remove(view.ClientChildOrder.Dequeue());
+            while (view.ClientChildOrder.Count > MaxClientChildActors * 2 && !view.ClientChildActors.ContainsKey(view.ClientChildOrder.Peek()))
+                view.ClientChildOrder.Dequeue();
+        }
+
+        internal static void UntrackClientChildActor(Session session, int levelId, int childUuid)
+        {
+            if (childUuid <= 0)
+                return;
+            if (Views.TryGetValue(session, out LevelView? view) && view.LevelId == levelId)
+            {
+                view.ClientChildActors.Remove(childUuid);
+                if (view.ClientChildActors.Count == 0)
+                    view.ClientChildOrder.Clear();
+            }
+        }
+
+        // Remove client-spawned missiles/children (recursively, deepest-first) before their owning NPC so XMissileTimeComponent never dereferences a destroyed launcher.
+        private static void RemoveClientChildren(Session s, LevelView view, int ownerUuid)
+        {
+            if (view.ClientChildActors.Count == 0)
+                return;
+            List<int> toRemove = [];
+            Queue<int> queue = new();
+            queue.Enqueue(ownerUuid);
+            while (queue.Count > 0)
+            {
+                int current = queue.Dequeue();
+                foreach (int childUuid in view.ClientChildActors
+                    .Where(c => c.Value.ParentUuid == current || c.Value.LauncherUuid == current)
+                    .Select(c => c.Key)
+                    .ToList())
+                {
+                    view.ClientChildActors.Remove(childUuid);
+                    if (childUuid != ownerUuid)
+                    {
+                        toRemove.Add(childUuid);
+                        queue.Enqueue(childUuid);
+                    }
+                }
+            }
+            for (int i = toRemove.Count - 1; i >= 0; i--)
+                s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(view.LevelId, toRemove[i], false), view.LevelId, target: 0));
+        }
+
         // The members of an objective still alive in the view, removed from the client (the objective ended without killing them).
         internal static void DespawnGroup(Session s, int objectiveId)
         {
@@ -238,6 +506,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             foreach (int uuid in view.Groups.Where(g => g.Value.ObjectiveId == objectiveId).Select(g => g.Key).ToList())
             {
                 view.Groups.Remove(uuid);
+                RemoveClientChildren(s, view, uuid);
                 s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(view.LevelId, uuid, false), view.LevelId, target: 0));
             }
         }
@@ -262,9 +531,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 if (Views.TryGetValue(s, out LevelView? view) && view.LevelId == levelId && view.Uuids.Remove((actorType, placeId), out int uuid))
                 {
                     if (actorType == NpcType)
+                    {
                         BigWorldBtRuntime.OnEnemyRemoved(s, levelId, uuid);
+                        BigWorldBtRuntime.ResetNpcAttribs(s, levelId, placeId);
+                        RemoveClientChildren(s, view, uuid);
+                    }
                     else if (actorType == SceneObjectType)
+                    {
                         BigWorldMobSpawner.OnSceneObjectUnloaded(s, levelId, placeId);
+                        BigWorldActionHandlers.OnSceneObjectUnloaded(s, levelId, placeId);
+                    }
                     s.SendPush("XRpcCommon", BigWorldXRpc.Common("XRpcRemoveActor", BigWorldXRpc.Args(levelId, uuid, false), levelId, target: 0));
                 }
             }
