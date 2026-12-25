@@ -1266,6 +1266,15 @@ async fn peer_profile_persists_across_restart_while_peer_offline() {
     node_b1.shutdown().await.expect("shutdown b1");
     node_a1.shutdown().await.expect("shutdown a1");
 
+    // add_peer and fetch_profile can straddle a 1-second boundary; unchanged refreshes throttle disk writes,
+    // so compare post-restart updated_at against what was persisted on disk once A has shut down.
+    let persisted_before_restart = ascnet_p2p::identity::load_peer_profiles(&temp_dir)
+        .expect("load persisted peer profiles")
+        .get(&peer_b_id)
+        .expect("persisted peer b before restart")
+        .updated_at;
+    assert!(persisted_before_restart > 0 && persisted_before_restart <= before_restart.updated_at);
+
     let lookup_a2 = MemoryLookup::new();
     let node_a2 = make_node(85, lookup_a2.clone(), Some(temp_dir.clone())).await;
     let BridgeEvent::Status { peers, .. } = node_a2.status().await else {
@@ -1277,7 +1286,7 @@ async fn peer_profile_persists_across_restart_while_peer_offline() {
         .expect("peer b after restart");
     assert!(!offline_summary.online);
     assert_eq!(offline_summary.profile, Some(original_profile));
-    assert_eq!(offline_summary.updated_at, before_restart.updated_at);
+    assert_eq!(offline_summary.updated_at, persisted_before_restart);
 
     // When B comes back online with an updated profile, A must refresh it (probed_at was None).
     let lookup_b2 = MemoryLookup::new();
