@@ -450,7 +450,7 @@ namespace AscNet.Test
                 });
                 BuyResponse condFailResp = ReadResponsePayload<BuyResponse>(
                     harness, packetId, nameof(BuyResponse), "unsatisfied condition BuyRequest", maxPacketsToRead: 16);
-                AssertEqual(1, condFailResp.Code, "unsatisfied shop condition rejected");
+                AssertEqual(20030005, condFailResp.Code, "unsatisfied goods condition rejected with ShopManagerGoodsUnOpen");
                 AssertEqual(initialBalance, inventory.Items.Single(item => item.Id == consumeId).Count,
                     "unsatisfied condition does not mutate inventory");
 

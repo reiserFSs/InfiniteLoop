@@ -15575,6 +15575,38 @@ namespace AscNet.Test
             AssertEqual(0, shopInfoResponse.Code, "GetShopInfoResponse Code");
             AssertSupplyShopClientShop(shopInfoResponse.ClientShop, "GetShopInfoResponse ClientShop");
 
+            // Leap Shop 410 requires condition 770415 (any member reaches Lv.80): rejected until unlocked.
+            InvokeRegisteredRequestHandler(
+                nameof(GetShopInfoRequest),
+                harness.Session,
+                12_020,
+                new GetShopInfoRequest { Id = 410 });
+            GetShopInfoResponse lockedLeapShopResponse = ReadResponsePayload<GetShopInfoResponse>(
+                harness,
+                12_020,
+                nameof(GetShopInfoResponse),
+                "GetShopInfoRequest locked Leap Shop response");
+            AssertEqual(20030003, lockedLeapShopResponse.Code, "Locked Leap Shop returns ShopManagerShopUnOpen");
+
+            InvokeRegisteredRequestHandler(
+                nameof(GetFixedShopAllInfoRequest),
+                harness.Session,
+                12_021,
+                new GetFixedShopAllInfoRequest { IdList = [1, 410] });
+            GetFixedShopAllInfoResponse partialAllInfoResponse = ReadResponsePayload<GetFixedShopAllInfoResponse>(
+                harness,
+                12_021,
+                nameof(GetFixedShopAllInfoResponse),
+                "GetFixedShopAllInfoRequest with locked shop 410");
+            AssertEqual(0, partialAllInfoResponse.Code, "GetFixedShopAllInfoResponse with locked shop 410 does not fail batch");
+            AssertIntegerList([1], partialAllInfoResponse.ClientShopList.Select(s => (long)s.Id).ToArray(),
+                "GetFixedShopAllInfoResponse omits locked shop 410 from ClientShopList");
+            ShopValidInfo locked410Valid = partialAllInfoResponse.ShopValidInfos.Single(info => info.Id == 410);
+            AssertEqual(true, locked410Valid.IsUnShelve, "Locked shop 410 IsUnShelve");
+            AssertIntegerList([770415], locked410Valid.ConditionIds.Select(id => (long)id).ToArray(), "Locked shop 410 ConditionIds");
+
+            harness.Session.character.AddCharacter(checked((uint)TableReaderV2.Parse<CharacterTable>().First().Id)).Character.Level = 80;
+
             const int leapShopInfoPacketId = 12_006;
             InvokeRegisteredRequestHandler(
                 nameof(GetShopInfoRequest),
@@ -15586,6 +15618,7 @@ namespace AscNet.Test
                 leapShopInfoPacketId,
                 nameof(GetShopInfoResponse),
                 "GetShopInfoRequest Leap Shop response");
+            AssertEqual(0, leapShopInfoResponse.Code, "Unlocked Leap Shop GetShopInfoResponse Code");
             long[] leapWaferIds = leapShopInfoResponse.ClientShop.GoodsList
                 .Select(goods => (long)goods.RewardGoods.TemplateId)
                 .Order()
@@ -15922,8 +15955,6 @@ namespace AscNet.Test
             AssertEqual(40103, GetRequiredIntegerMember(boughtReward, "TemplateId"), "BuyResponse GoodList[0] TemplateId");
             AssertEqual(1, GetRequiredIntegerMember(boughtReward, "Count"), "BuyResponse GoodList[0] Count");
 
-            // Leap Shop 410 requires condition 770415 (any member reaches Lv.80).
-            harness.Session.character.AddCharacter(checked((uint)TableReaderV2.Parse<CharacterTable>().First().Id)).Character.Level = 80;
             SetRequiredIntegerMember(buyRequest, "ShopId", 410);
             SetRequiredIntegerMember(buyRequest, "GoodsId", 4_100_016);
             SetRequiredIntegerMember(buyRequest, "Count", 1);
@@ -15999,6 +16030,94 @@ namespace AscNet.Test
                 buyResponseType);
             AssertEqual(1, GetRequiredIntegerMember(insufficientFundsBuyResponse, "Code"), "Insufficient-funds BuyResponse Code");
             AssertEqual(975L, inventory.Items.Single(item => item.Id == 200).Count, "Insufficient-funds rejected purchase balance");
+
+            // New-account level gating for Recycle Shops (405/406 Lv.20, 402/403 Lv.40) and War Shop (2001 Lv.30).
+            const long freshId = 99_102;
+            AscNet.Common.Database.Player freshPlayer = CreateDrawCompatibilityPlayer(freshId);
+            freshPlayer.PlayerData.Level = 15;
+            AscNet.Common.Database.Inventory freshInventory = CreateDrawCompatibilityInventory(freshId,
+            [
+                new Item { Id = 23, Count = 1_000 }, // War Zone Influence
+                new Item { Id = 25, Count = 1_000 }, // 5★ Weapon Shard
+                new Item { Id = 26, Count = 1_000 }, // 6★ Weapon Shard
+                new Item { Id = 29, Count = 400 },   // 6★ Memory Shard
+            ]);
+            using LoopbackSessionHarness freshHarness = new(
+                CreateDrawCompatibilityCharacter(freshId),
+                freshPlayer,
+                freshInventory,
+                "shop-new-account-gate-test",
+                startClientLoop: false);
+            int freshPacketId = 12_100;
+
+            HashSet<uint> GetBaseShopIds()
+            {
+                InvokeRegisteredRequestHandler(nameof(GetShopBaseInfoRequest), freshHarness.Session, ++freshPacketId, new GetShopBaseInfoRequest());
+                GetShopBaseInfoResponse resp = ReadResponsePayload<GetShopBaseInfoResponse>(
+                    freshHarness, freshPacketId, nameof(GetShopBaseInfoResponse), "fresh GetShopBaseInfo");
+                return resp.ShopBaseInfoList.Select(row => Convert.ToUInt32(((IDictionary<object, object>)row)["Id"])).ToHashSet();
+            }
+            int CallShopInfo(uint shopId)
+            {
+                InvokeRegisteredRequestHandler(nameof(GetShopInfoRequest), freshHarness.Session, ++freshPacketId, new GetShopInfoRequest { Id = shopId });
+                return ReadResponsePayload<GetShopInfoResponse>(
+                    freshHarness, freshPacketId, nameof(GetShopInfoResponse), $"fresh GetShopInfo {shopId}").Code;
+            }
+            BuyResponse CallShopBuy(uint shopId, uint goodsId)
+            {
+                InvokeRegisteredRequestHandler(nameof(BuyRequest), freshHarness.Session, ++freshPacketId,
+                    new BuyRequest { ShopId = shopId, GoodsId = goodsId, Count = 1 });
+                return ReadResponsePayload<BuyResponse>(
+                    freshHarness, freshPacketId, nameof(BuyResponse), $"fresh Buy {shopId}:{goodsId}", maxPacketsToRead: 16);
+            }
+
+            // Lv.15: 405/406 (Lv.20), 2001 (Lv.30), 402/403 (Lv.40) all hidden from GetShopBaseInfo and reject with 20030003 (ShopManagerShopUnOpen).
+            HashSet<uint> lv15Bases = GetBaseShopIds();
+            AssertEqual((false, false, false, false, false),
+                (lv15Bases.Contains(402u), lv15Bases.Contains(403u), lv15Bases.Contains(405u), lv15Bases.Contains(406u), lv15Bases.Contains(2001u)),
+                "Lv.15 hides Recycle and War shops from GetShopBaseInfo");
+            AssertEqual(true, lv15Bases.Contains(1u) && lv15Bases.Contains(1422u), "Lv.15 still shows ungated Supply and Material shops");
+            AssertEqual((20030003, 20030003, 20030003), (CallShopInfo(406u), CallShopInfo(2001u), CallShopInfo(403u)),
+                "Lv.15 GetShopInfo returns ShopManagerShopUnOpen for locked Recycle/War shops");
+            AssertEqual(20030003, CallShopBuy(406u, 4060001u).Code, "Lv.15 BuyRequest on 6* Memory Shop returns ShopManagerShopUnOpen");
+            AssertEqual(20030003, CallShopBuy(2001u, 20010u).Code, "Lv.15 BuyRequest on War Shop returns ShopManagerShopUnOpen");
+            AssertEqual(20030003, CallShopBuy(403u, 4030001u).Code, "Lv.15 BuyRequest on 6* Weapon Shop returns ShopManagerShopUnOpen");
+            AssertEqual(400L, freshInventory.Items.Single(i => i.Id == 29).Count, "Rejected BuyRequest does not deduct 6* Memory Shards");
+
+            // Memory one-click fixed-list batch [1422, 4001] at Lv.15 still succeeds with Material Shop 1422.
+            InvokeRegisteredRequestHandler(nameof(GetFixedShopListRequest), freshHarness.Session, ++freshPacketId,
+                new GetFixedShopListRequest { IdList = [1422u, 4001u] });
+            GetFixedShopListResponse lv15Fixed = ReadResponsePayload<GetFixedShopListResponse>(
+                freshHarness, freshPacketId, nameof(GetFixedShopListResponse), "Lv.15 fixed shop list [1422, 4001]");
+            AssertEqual(0, lv15Fixed.Code, "Lv.15 GetFixedShopList [1422, 4001] succeeds");
+            AssertIntegerList([1422], lv15Fixed.ClientShopList.Select(s => (long)s.Id).ToArray(), "Lv.15 omits unopened guild personal shop 4001");
+
+            // Lv.20: 405/406 unlock and Condelina purchase succeeds; 2001 (Lv.30) and 402/403 (Lv.40) remain locked.
+            freshPlayer.PlayerData.Level = 20;
+            HashSet<uint> lv20Bases = GetBaseShopIds();
+            AssertEqual((false, false, true, true, false),
+                (lv20Bases.Contains(402u), lv20Bases.Contains(403u), lv20Bases.Contains(405u), lv20Bases.Contains(406u), lv20Bases.Contains(2001u)),
+                "Lv.20 unlocks Memory Recycle shops 405/406 only");
+            AssertEqual(0, CallShopInfo(406u), "Lv.20 GetShopInfo 406 succeeds");
+            AssertEqual(0, CallShopBuy(406u, 4060001u).Code, "Lv.20 buys Condelina from 6* Memory Shop");
+            AssertEqual(250L, freshInventory.Items.Single(i => i.Id == 29).Count, "Lv.20 Condelina deducts 150 6* Memory Shards");
+            AssertEqual(20030003, CallShopBuy(2001u, 20010u).Code, "Lv.20 War Shop still returns ShopManagerShopUnOpen");
+
+            // Lv.30: War Shop 2001 unlocks and purchase succeeds; Weapon Recycle shops 402/403 remain locked.
+            freshPlayer.PlayerData.Level = 30;
+            HashSet<uint> lv30Bases = GetBaseShopIds();
+            AssertEqual((false, false, true), (lv30Bases.Contains(402u), lv30Bases.Contains(403u), lv30Bases.Contains(2001u)),
+                "Lv.30 unlocks War Shop 2001 while Weapon Recycle shops stay hidden");
+            AssertEqual(0, CallShopBuy(2001u, 20010u).Code, "Lv.30 buys from War Shop 2001");
+            AssertEqual(500L, freshInventory.Items.Single(i => i.Id == 23).Count, "Lv.30 War Shop deducts 500 War Zone Influence");
+            AssertEqual(20030003, CallShopBuy(403u, 4030001u).Code, "Lv.30 6* Weapon Shop still returns ShopManagerShopUnOpen");
+
+            // Lv.40: Weapon Recycle shops 402/403 unlock and purchase succeeds.
+            freshPlayer.PlayerData.Level = 40;
+            HashSet<uint> lv40Bases = GetBaseShopIds();
+            AssertEqual((true, true), (lv40Bases.Contains(402u), lv40Bases.Contains(403u)), "Lv.40 unlocks Weapon Recycle shops 402/403");
+            AssertEqual(0, CallShopBuy(403u, 4030001u).Code, "Lv.40 buys from 6* Weapon Shop 403");
+            AssertEqual(550L, freshInventory.Items.Single(i => i.Id == 26).Count, "Lv.40 6* Weapon Shop deducts 450 6* Weapon Shards");
         }
 
         private static void AssertSupplyShopClientShop(GetShopInfoResponse.GetShopInfoResponseClientShop clientShop, string name)

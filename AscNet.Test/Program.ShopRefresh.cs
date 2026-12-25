@@ -78,13 +78,33 @@ internal partial class Program
             AssertEqual(80L, inventory.Items.Single(item => item.Id == Inventory.Coin).Count, "second catalog uses distinct cost");
             AssertEqual(0, Refresh(ids[1]).Code, "second catalog permits second refresh");
             AssertEqual(20030010, Refresh(ids[1]).Code, "second catalog own limit enforced");
-            InvokeRegisteredRequestHandler(nameof(GetShopBaseInfoRequest), harness.Session, ++packetId, new GetShopBaseInfoRequest());
-            GetShopBaseInfoResponse bases = ReadResponsePayload<GetShopBaseInfoResponse>(harness, packetId, nameof(GetShopBaseInfoResponse), "dorm base metadata");
-            AssertEqual(true, bases.ShopBaseInfoList.Any(row => Convert.ToInt32(row["Type"]) == 101), "dorm catalog tabs advertised");
-            HashSet<uint> shardShopIds = [];
-            foreach (dynamic row in bases.ShopBaseInfoList)
-                if (Convert.ToInt32(row["SecondType"]) == 500)
-                    shardShopIds.Add(Convert.ToUInt32(row["Id"]));
+            HashSet<uint> ReadShardShopBaseIds()
+            {
+                InvokeRegisteredRequestHandler(nameof(GetShopBaseInfoRequest), harness.Session, ++packetId, new GetShopBaseInfoRequest());
+                GetShopBaseInfoResponse resp = ReadResponsePayload<GetShopBaseInfoResponse>(harness, packetId, nameof(GetShopBaseInfoResponse), "shop base metadata");
+                AssertEqual(true, resp.ShopBaseInfoList.Any(row => Convert.ToInt32(row["Type"]) == 101), "dorm catalog tabs advertised");
+                HashSet<uint> idsSet = [];
+                foreach (dynamic row in resp.ShopBaseInfoList)
+                    if (Convert.ToInt32(row["SecondType"]) == 500)
+                        idsSet.Add(Convert.ToUInt32(row["Id"]));
+                return idsSet;
+            }
+            AssertEqual(0, ReadShardShopBaseIds().Count, "shard shop tabs hidden before any SSS+ construct");
+
+            // Condition 601 (B-rank+ SSS+) unlocks 601 only; 602/603 (base-S SSS+) stay hidden and return ShopManagerShopUnOpen (20030003).
+            harness.Session.character.Characters.Add(new CharacterData { Id = 1021001, Quality = 6 });
+            HashSet<uint> bRankShardTabs = ReadShardShopBaseIds();
+            AssertEqual((true, false, false), (bRankShardTabs.Contains(601u), bRankShardTabs.Contains(602u), bRankShardTabs.Contains(603u)),
+                "SSS+ B-rank unlocks shop 601 only, not 602/603");
+            InvokeRegisteredRequestHandler(nameof(GetShopInfoRequest), harness.Session, ++packetId, new GetShopInfoRequest { Id = 602 });
+            GetShopInfoResponse locked602 = ReadResponsePayload<GetShopInfoResponse>(harness, packetId, nameof(GetShopInfoResponse), "locked 602");
+            InvokeRegisteredRequestHandler(nameof(GetShopInfoRequest), harness.Session, ++packetId, new GetShopInfoRequest { Id = 603 });
+            GetShopInfoResponse locked603 = ReadResponsePayload<GetShopInfoResponse>(harness, packetId, nameof(GetShopInfoResponse), "locked 603");
+            AssertEqual((20030003, 20030003), (locked602.Code, locked603.Code), "shard shops 602 and 603 reject GetShopInfo before SSS+ base-S");
+
+            // Add SSS+ base-S (1021003): 601/602/603 all advertise and load.
+            harness.Session.character.Characters.Add(new CharacterData { Id = 1021003, Quality = 6 });
+            HashSet<uint> shardShopIds = ReadShardShopBaseIds();
             AssertEqual(true, shardShopIds.Contains(601u) && shardShopIds.Contains(602u) && shardShopIds.Contains(603u), "shard shop advertises A-rank, S-rank, and Uniframe tabs");
 
             // Shard Shop policy tabs 602 (item 35) and 603 (item 48): distinct currencies, non-collab shards, condition 11107 gate, and purchase deduction.
@@ -102,16 +122,17 @@ internal partial class Program
             var sShardGoods = shop602.ClientShop.GoodsList.First(g => g.RewardGoods.TemplateId != 29);
             var uShardGoods = shop603.ClientShop.GoodsList.First(g => g.RewardGoods.TemplateId != 29);
             AssertEqual((15u, 350, 15u, 350), (sShardGoods.ConsumeList[0].Count, sShardGoods.BuyTimesLimit, uShardGoods.ConsumeList[0].Count, uShardGoods.BuyTimesLimit), "shard shops use 15 material per shard with 350 cap");
-            // Condition 602/603 (Type 11107, Params=[1, 6, 3]): rejected with no SSS+ or only SSS+ B-rank (1021001), accepted with SSS+ base-S (1021003).
+            // Condition 602/603 (Type 11107, Params=[1, 6, 3]): rejected with only SSS+ B-rank (1021001), accepted with SSS+ base-S (1021003).
             inventory.Items.Add(new Item { Id = 35, Count = 30 });
             inventory.Items.Add(new Item { Id = 48, Count = 30 });
-            harness.Session.character.Characters.Add(new CharacterData { Id = 1021001, Quality = 6 });
+            CharacterData baseS = harness.Session.character.Characters.Single(c => c.Id == 1021003);
+            harness.Session.character.Characters.Remove(baseS);
             InvokeRegisteredRequestHandler(nameof(BuyRequest), harness.Session, ++packetId, new BuyRequest { ShopId = 602, GoodsId = sShardGoods.Id, Count = 1 });
             BuyResponse blocked602 = ReadResponsePayload<BuyResponse>(harness, packetId, nameof(BuyResponse), "602 requires SSS+ base-S");
             InvokeRegisteredRequestHandler(nameof(BuyRequest), harness.Session, ++packetId, new BuyRequest { ShopId = 603, GoodsId = uShardGoods.Id, Count = 1 });
             BuyResponse blocked603 = ReadResponsePayload<BuyResponse>(harness, packetId, nameof(BuyResponse), "603 requires SSS+ base-S");
-            AssertEqual((true, true), (blocked602.Code != 0, blocked603.Code != 0), "shops 602 and 603 reject purchase with only SSS+ B-rank character");
-            harness.Session.character.Characters.Add(new CharacterData { Id = 1021003, Quality = 6 });
+            AssertEqual((20030003, 20030003), (blocked602.Code, blocked603.Code), "shops 602 and 603 reject purchase with ShopManagerShopUnOpen for only SSS+ B-rank");
+            harness.Session.character.Characters.Add(baseS);
             InvokeRegisteredRequestHandler(nameof(BuyRequest), harness.Session, ++packetId, new BuyRequest { ShopId = 602, GoodsId = sShardGoods.Id, Count = 1 });
             BuyResponse bought602 = ReadResponsePayload<BuyResponse>(harness, packetId, nameof(BuyResponse), "602 buy shard", maxPacketsToRead: 64);
             InvokeRegisteredRequestHandler(nameof(BuyRequest), harness.Session, ++packetId, new BuyRequest { ShopId = 603, GoodsId = uShardGoods.Id, Count = 1 });
