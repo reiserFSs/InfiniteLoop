@@ -367,6 +367,15 @@ pub enum DirectWireMessage {
     LeaderboardSnapshot {
         envelopes_hex: Vec<String>,
     },
+    GetLeaderboardSnapshotPage {
+        #[serde(default)]
+        cursor: usize,
+    },
+    LeaderboardSnapshotPage {
+        envelopes_hex: Vec<String>,
+        #[serde(default)]
+        next_cursor: Option<usize>,
+    },
     GetProfileShowcase {
         section: String,
         #[serde(default)]

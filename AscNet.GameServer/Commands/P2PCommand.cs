@@ -1,3 +1,6 @@
+using AscNet.Common.MsgPack;
+using AscNet.GameServer.Game;
+using AscNet.GameServer.Handlers;
 using AscNet.GameServer.P2P;
 
 namespace AscNet.GameServer.Commands
@@ -7,9 +10,9 @@ namespace AscNet.GameServer.Commands
     {
         public P2PCommand(Session session, string[] args, bool validate = true) : base(session, args, validate) { }
 
-        public override string Help => "Manage federated P2P multiplayer (status|id|peers|add <node_id>|remove <node_id>).";
+        public override string Help => "Manage federated P2P multiplayer (status|id|peers|add <node_id>|remove <node_id>|check|sanitize).";
 
-        [Argument(0, @"^(status|id|peers|add|remove)$", "Operation: status, id, peers, add, or remove")]
+        [Argument(0, @"^(status|id|peers|add|remove|check|sanitize)$", "Operation: status, id, peers, add, remove, check, or sanitize")]
         string Op { get; set; } = string.Empty;
 
         [Argument(1, @"^\S+\z", "Target peer NodeId (required for add/remove)", ArgumentFlags.Optional)]
@@ -17,6 +20,31 @@ namespace AscNet.GameServer.Commands
 
         public override void Execute()
         {
+            if (Op == "check")
+            {
+                List<string> violations = CompetitiveLegitimacy.ValidateAllOwned(session);
+                if (violations.Count == 0)
+                    throw new CommandMessageCallbackException("All owned characters, skills, gear, and CUBs are within authoritative game limits.");
+                string preview = string.Join("; ", violations.Take(5));
+                string suffix = violations.Count > 5 ? $" (+{violations.Count - 5} more)" : string.Empty;
+                throw new CommandMessageCallbackException($"Found {violations.Count} over-cap entry/entries (run /p2p sanitize to clamp): {preview}{suffix}");
+            }
+
+            if (Op == "sanitize")
+            {
+                int fixes = CompetitiveLegitimacy.SanitizeAccount(session, out List<CharacterData> chars, out List<EquipData> equips, out List<PartnerData> partners);
+                if (fixes == 0)
+                    throw new CommandMessageCallbackException("Nothing to sanitize: all characters, skills, gear, and CUBs are already within game limits.");
+                session.character.SaveChecked();
+                if (chars.Count > 0)
+                    session.SendPush(new NotifyCharacterDataList { CharacterDataList = chars });
+                if (equips.Count > 0)
+                    session.SendPush(new NotifyEquipDataList { EquipDataList = equips });
+                if (partners.Count > 0)
+                    session.SendPush(new NotifyPartnerDataList { PartnerDataList = partners, OperateTypes = Enumerable.Repeat(2, partners.Count).ToList() });
+                throw new CommandMessageCallbackException($"Sanitized {fixes} over-cap field(s) across {chars.Count} character(s), {equips.Count} equip(s), and {partners.Count} CUB(s).");
+            }
+
             if (!P2PBridge.IsEnabled)
                 throw new CommandMessageCallbackException("P2P is disabled (set P2P.Enabled = true in config.json and start ascnet-p2p).");
 

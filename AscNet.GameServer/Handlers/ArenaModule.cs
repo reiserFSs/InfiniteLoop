@@ -279,8 +279,13 @@ namespace AscNet.GameServer.Handlers
                 RecordAreaLineup(session, state, areaId, point, session.fight.PreFight.PreFightData);
                 state.ArenaStageMaxPoints[result.StageId] = Math.Max(point, state.ArenaStageMaxPoints.GetValueOrDefault(result.StageId));
                 state.ArenaAreaMaxPoints[areaId] = point;
-                if (HasActiveScoreModifier(state, mark.MarkId))
+                List<string> teamViolations = CompetitiveLegitimacy.ValidateDeployedTeam(session, session.fight.PreFight.PreFightData.CardIds);
+                if (HasActiveScoreModifier(state, mark.MarkId) || teamViolations.Count > 0)
+                {
+                    if (teamViolations.Count > 0)
+                        session.log.Warn($"War Zone P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {teamViolations[0]}");
                     state.ArenaTaintedActivityNo = state.ArenaActivityNo;
+                }
                 state.ArenaPoint = activeAreas.Sum(activeAreaId => state.ArenaAreaMaxPoints.GetValueOrDefault(activeAreaId));
                 foreach (int type in activeAreas.SelectMany(activeAreaId => AreaStages.Value[activeAreaId].DistributeTypes).Distinct())
                     state.ArenaDistributeMaxPoints[type] = activeAreas
@@ -291,13 +296,16 @@ namespace AscNet.GameServer.Handlers
                 if (CanPublishP2PScore(state, mark.MarkId))
                 {
                     List<P2P.P2PArenaAreaRecord> arenaRecords = BuildP2PArenaRecords(state, activeAreas);
-                    List<int> deployedIds = arenaRecords
-                        .SelectMany(r => r.CharacterList)
-                        .Where(id => id > 0)
-                        .Distinct()
-                        .Take(12)
-                        .ToList();
-                    P2P.P2PBridge.PublishScore("warzone", state.ArenaChallengeId, state.ArenaActivityNo, state.ArenaPoint, deployedIds, session, state.ArenaLastPointTime, arenaRecords);
+                    if (IsValidP2PScore(state.ArenaChallengeId, state.ArenaActivityNo, state.ArenaPoint, arenaRecords))
+                    {
+                        List<int> deployedIds = arenaRecords
+                            .SelectMany(r => r.CharacterList)
+                            .Where(id => id > 0)
+                            .Distinct()
+                            .Take(12)
+                            .ToList();
+                        P2P.P2PBridge.PublishScore("warzone", state.ArenaChallengeId, state.ArenaActivityNo, state.ArenaPoint, deployedIds, session, state.ArenaLastPointTime, arenaRecords);
+                    }
                 }
             }
             int areaPoint = state.ArenaAreaMaxPoints.GetValueOrDefault(areaId);
@@ -627,10 +635,84 @@ namespace AscNet.GameServer.Handlers
             return info;
         }
 
+        internal static bool IsValidP2PScore(
+            int challengeId,
+            int activityNo,
+            long score,
+            IReadOnlyList<P2P.P2PArenaAreaRecord>? arenaRecords)
+        {
+            ChallengeAreaTable? challenge = Challenges.Value.SingleOrDefault(row => row.ChallengeId == challengeId);
+            return challenge is not null && IsValidP2PScore(challenge, activityNo, score, arenaRecords);
+        }
+
+        private static bool IsValidP2PScore(
+            ChallengeAreaTable challenge,
+            int activityNo,
+            long score,
+            IReadOnlyList<P2P.P2PArenaAreaRecord>? arenaRecords)
+        {
+            if (activityNo <= 0 || score <= 0 || score > int.MaxValue)
+                return false;
+
+            List<int> activeAreas;
+            try
+            {
+                activeAreas = SelectedAreas(activityNo, SharedP2PRotationSeed, challenge, 0);
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+
+            Dictionary<int, (int MinPoint, int MaxPoint)> areaBounds = new();
+            long maxTotal = 0;
+            foreach (int areaId in activeAreas)
+            {
+                if (!AreaStages.Value.TryGetValue(areaId, out AreaStageTable? areaStage)
+                    || !Marks.Value.TryGetValue(areaStage.MarkId, out MarkTable? mark))
+                    return false;
+                areaBounds[areaId] = (mark.MinPoint, mark.MaxPoint);
+                maxTotal += mark.MaxPoint;
+            }
+
+            if (maxTotal <= 0 || score > maxTotal)
+                return false;
+
+            if (arenaRecords is null || arenaRecords.Count == 0)
+                return true;
+
+            HashSet<int> seenAreas = [];
+            long recordedSum = 0;
+            foreach (P2P.P2PArenaAreaRecord rec in arenaRecords)
+            {
+                if (rec.AreaId <= 0
+                    || !areaBounds.TryGetValue(rec.AreaId, out (int MinPoint, int MaxPoint) bounds)
+                    || !seenAreas.Add(rec.AreaId))
+                    return false;
+                if (rec.Point <= 0 || rec.Point < bounds.MinPoint || rec.Point > bounds.MaxPoint)
+                    return false;
+                if (!CompetitiveLegitimacy.IsValidRemoteLineup(rec))
+                    return false;
+                recordedSum += rec.Point;
+            }
+
+            long unrecordedMax = 0;
+            foreach (KeyValuePair<int, (int MinPoint, int MaxPoint)> kvp in areaBounds)
+            {
+                if (!seenAreas.Contains(kvp.Key))
+                    unrecordedMax += kvp.Value.MaxPoint;
+            }
+
+            return recordedSum <= score && (score - recordedSum) <= unrecordedMax;
+        }
+
         private static List<dynamic> BuildGroupPlayerList(Session session)
         {
             var state = session.player.SimulatedBattlefield!;
             Dictionary<string, object> self = BuildPlayerInfo(session);
+            ChallengeAreaTable? challenge = Challenges.Value.SingleOrDefault(row => row.ChallengeId == state.ArenaChallengeId);
+            if (challenge is null)
+                return [self];
             IReadOnlyList<P2P.P2PScoreRecord> remote = P2P.P2PBridge.GetLeaderboardScores("warzone", state.ArenaChallengeId, state.ArenaActivityNo);
             if (remote.Count == 0)
                 return [self];
@@ -642,7 +724,8 @@ namespace AscNet.GameServer.Handlers
             ];
             foreach (P2P.P2PScoreRecord entry in remote)
             {
-                if (entry.Uid == selfId)
+                if (entry.Uid == selfId
+                    || !IsValidP2PScore(challenge, state.ArenaActivityNo, entry.Score, entry.ArenaRecords))
                     continue;
                 P2P.P2PPeerProfile? prof = entry.Profile;
                 combined.Add((entry.Uid, entry.Score, entry.Timestamp, new Dictionary<string, object>
@@ -682,7 +765,8 @@ namespace AscNet.GameServer.Handlers
         {
             ReconcileLive(session);
             SimulatedBattlefieldState state = session.player.SimulatedBattlefield!;
-            bool knownChallenge = Challenges.Value.Any(challenge => challenge.ChallengeId == challengeId);
+            ChallengeAreaTable? challenge = Challenges.Value.SingleOrDefault(row => row.ChallengeId == challengeId);
+            bool knownChallenge = challenge is not null;
             long beginTime = CycleTeamTime(null);
             ArenaChallengeGetRankResponse response = new()
             {
@@ -698,7 +782,7 @@ namespace AscNet.GameServer.Handlers
                 BeginTime = beginTime,
                 EndTime = checked(beginTime + RequiredLong(Config.Value, "CycleSeconds"))
             };
-            if (!knownChallenge)
+            if (challenge is null)
                 return response;
 
             List<(long Time, ArenaChallengeRankPlayer Row)> players = [];
@@ -725,7 +809,8 @@ namespace AscNet.GameServer.Handlers
             }
             foreach (P2P.P2PScoreRecord entry in P2P.P2PBridge.GetLeaderboardScores("warzone", challengeId, state.ArenaActivityNo))
             {
-                if (!seenIds.Add(entry.Uid))
+                if (!IsValidP2PScore(challenge, state.ArenaActivityNo, entry.Score, entry.ArenaRecords)
+                    || !seenIds.Add(entry.Uid))
                     continue;
                 P2P.P2PPeerProfile? prof = entry.Profile;
                 players.Add((entry.Timestamp, new ArenaChallengeRankPlayer
@@ -826,19 +911,50 @@ namespace AscNet.GameServer.Handlers
             if (challenge is null)
                 return;
 
-            List<int> activeAreas = SelectedAreas(
-                state.ArenaActivityNo,
-                player.PlayerData.Id,
-                challenge,
-                0);
+            List<int> activeAreas;
+            try
+            {
+                activeAreas = SelectedAreas(
+                    state.ArenaActivityNo,
+                    player.PlayerData.Id,
+                    challenge,
+                    0);
+            }
+            catch (InvalidDataException)
+            {
+                return;
+            }
+            long expectedPoint = 0;
             foreach (int areaId in activeAreas)
             {
-                if (AreaStages.Value.TryGetValue(areaId, out AreaStageTable? areaStage)
-                    && HasActiveScoreModifier(state, areaStage.MarkId))
+                if (!AreaStages.Value.TryGetValue(areaId, out AreaStageTable? areaStage)
+                    || !Marks.Value.TryGetValue(areaStage.MarkId, out MarkTable? mark)
+                    || HasActiveScoreModifier(state, areaStage.MarkId))
                     return;
+                int areaPoint = state.ArenaAreaMaxPoints?.GetValueOrDefault(areaId) ?? 0;
+                expectedPoint += Math.Clamp(areaPoint, 0, mark.MaxPoint);
             }
+            if (expectedPoint <= 0 || state.ArenaPoint != expectedPoint)
+                return;
 
             List<P2P.P2PArenaAreaRecord> arenaRecords = BuildP2PArenaRecords(state, activeAreas);
+            List<uint> deployedCardIds = arenaRecords
+                .SelectMany(r => r.CharacterList)
+                .Where(id => id > 0)
+                .Select(id => (uint)id)
+                .Distinct()
+                .ToList();
+            if (deployedCardIds.Count > 0)
+            {
+                List<string> teamViolations = CompetitiveLegitimacy.ValidateDeployedTeam(session, deployedCardIds);
+                if (teamViolations.Count > 0)
+                {
+                    session.log.Warn($"War Zone P2P republish suppressed (over-cap build; run /p2p check or /p2p sanitize): {teamViolations[0]}");
+                    return;
+                }
+            }
+            if (!IsValidP2PScore(challenge, state.ArenaActivityNo, state.ArenaPoint, arenaRecords))
+                return;
             List<int> deployedIds = arenaRecords
                 .SelectMany(r => r.CharacterList)
                 .Where(id => id > 0)

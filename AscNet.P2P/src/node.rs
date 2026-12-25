@@ -89,8 +89,10 @@ const MAX_LEADERBOARD_ENTRIES: usize = 1_024;
 // 16 KiB padded gossip bucket (16,384B) + 125B wire header + 16B GCM tag = 16,525B.
 const MAX_LEADERBOARD_ENVELOPE_BYTES: usize = 16_640;
 const MAX_LEADERBOARD_RESPONSE_HEX_BYTES: usize = 64_000;
+const MAX_LEADERBOARD_SYNC_PAGES: usize = 64;
 const LEADERBOARD_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
-const LEADERBOARD_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const LEADERBOARD_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const LEADERBOARD_PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_LEADERBOARD_PROBES_ON_JOIN: usize = 4;
 const MAX_PENDING_SHOWCASE: usize = 64;
 const SHOWCASE_LOCAL_TIMEOUT: Duration = Duration::from_secs(4);
@@ -207,11 +209,32 @@ struct StoredScoreEntry {
 }
 
 fn is_valid_score_entry(entry: &ScoreEntry) -> bool {
-    !entry.board.is_empty()
-        && entry.board.len() <= 64
-        && entry.score > 0
-        && entry.character_ids.len() <= 16
-        && entry.arena_records.len() <= 16
+    if entry.board.is_empty()
+        || entry.board.len() > 64
+        || entry.score <= 0
+        || entry.score > i32::MAX as i64
+        || entry.character_ids.len() > 16
+        || entry.arena_records.len() > 16
+    {
+        return false;
+    }
+    if !entry.arena_records.is_empty() {
+        let mut seen_areas = std::collections::HashSet::with_capacity(entry.arena_records.len());
+        let mut sum: i64 = 0;
+        for rec in &entry.arena_records {
+            if rec.area_id <= 0 || rec.point <= 0 || !seen_areas.insert(rec.area_id) {
+                return false;
+            }
+            let Some(next) = sum.checked_add(rec.point as i64) else {
+                return false;
+            };
+            sum = next;
+        }
+        if sum > entry.score {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_leaderboard_envelope_fresh(envelope_timestamp_ms: i64, now_ms: i64) -> bool {
@@ -234,10 +257,11 @@ fn is_better_score_entry(prev: &StoredScoreEntry, next: &ScoreEntry, next_env_ts
         && next.arena_records.len() >= prev.entry.arena_records.len()
 }
 
-fn pack_leaderboard_snapshot_hex(
+fn pack_leaderboard_snapshot_page_hex(
     entries: &BTreeMap<LeaderboardScoreKey, StoredScoreEntry>,
     now_ms: i64,
-) -> Vec<String> {
+    cursor: usize,
+) -> (Vec<String>, Option<usize>) {
     let mut ordered: Vec<&StoredScoreEntry> = entries
         .values()
         .filter(|e| is_leaderboard_envelope_fresh(e.envelope_timestamp_ms, now_ms))
@@ -252,16 +276,31 @@ fn pack_leaderboard_snapshot_hex(
     });
     let mut selected = Vec::new();
     let mut used_bytes = 0usize;
-    for item in ordered {
+    let mut idx = cursor.min(ordered.len());
+    while idx < ordered.len() {
         // Reserve 3 bytes per element for JSON quotes + comma separator.
-        let cost = item.envelope_hex.len().saturating_add(3);
-        if used_bytes.saturating_add(cost) > MAX_LEADERBOARD_RESPONSE_HEX_BYTES {
+        let cost = ordered[idx].envelope_hex.len().saturating_add(3);
+        if cost > MAX_LEADERBOARD_RESPONSE_HEX_BYTES {
+            idx += 1;
             continue;
         }
+        if !selected.is_empty() && used_bytes.saturating_add(cost) > MAX_LEADERBOARD_RESPONSE_HEX_BYTES
+        {
+            break;
+        }
         used_bytes = used_bytes.saturating_add(cost);
-        selected.push(item.envelope_hex.clone());
+        selected.push(ordered[idx].envelope_hex.clone());
+        idx += 1;
     }
-    selected
+    let next_cursor = (idx < ordered.len()).then_some(idx);
+    (selected, next_cursor)
+}
+
+fn pack_leaderboard_snapshot_hex(
+    entries: &BTreeMap<LeaderboardScoreKey, StoredScoreEntry>,
+    now_ms: i64,
+) -> Vec<String> {
+    pack_leaderboard_snapshot_page_hex(entries, now_ms, 0).0
 }
 
 fn guild_key_owned_by(guild_key: &str, peer: &EndpointId) -> bool {
@@ -1255,6 +1294,17 @@ impl DirectProtocol {
                 };
                 DirectWireMessage::LeaderboardSnapshot { envelopes_hex }
             }
+            DirectWireMessage::GetLeaderboardSnapshotPage { cursor } => {
+                let now_ms = unix_now_ms();
+                let (envelopes_hex, next_cursor) = {
+                    let guard = self.state.leaderboard_scores.read().await;
+                    pack_leaderboard_snapshot_page_hex(&guard, now_ms, cursor)
+                };
+                DirectWireMessage::LeaderboardSnapshotPage {
+                    envelopes_hex,
+                    next_cursor,
+                }
+            }
             DirectWireMessage::GetProfileShowcase {
                 section,
                 character_id,
@@ -1328,6 +1378,7 @@ impl DirectProtocol {
             DirectWireMessage::ProfileShowcase { .. }
             | DirectWireMessage::ChannelHistory { .. }
             | DirectWireMessage::LeaderboardSnapshot { .. }
+            | DirectWireMessage::LeaderboardSnapshotPage { .. }
             | DirectWireMessage::Ack => DirectWireMessage::Ack,
         }
     }
@@ -3831,16 +3882,84 @@ async fn fetch_leaderboard_snapshot_with(
     state: &SharedState,
     target: EndpointAddr,
 ) -> Result<usize> {
-    let reply = direct_rpc_with(
+    let mut envelopes_hex: Vec<String> = Vec::new();
+    match direct_rpc_with(
         endpoint,
         state,
-        target,
-        &DirectWireMessage::GetLeaderboardSnapshot,
+        target.clone(),
+        &DirectWireMessage::GetLeaderboardSnapshotPage { cursor: 0 },
     )
-    .await?;
-    let DirectWireMessage::LeaderboardSnapshot { envelopes_hex } = reply else {
-        return Err(anyhow!("unexpected leaderboard snapshot reply: {reply:?}"));
-    };
+    .await
+    {
+        Ok(DirectWireMessage::LeaderboardSnapshotPage {
+            envelopes_hex: first_page,
+            mut next_cursor,
+        }) => {
+            let mut prev_cursor = 0usize;
+            envelopes_hex.extend(first_page);
+            for _ in 1..MAX_LEADERBOARD_SYNC_PAGES {
+                let Some(cursor) = next_cursor else {
+                    break;
+                };
+                if cursor <= prev_cursor || envelopes_hex.len() >= MAX_LEADERBOARD_ENTRIES {
+                    break;
+                }
+                prev_cursor = cursor;
+                match tokio::time::timeout(
+                    LEADERBOARD_PAGE_TIMEOUT,
+                    direct_rpc_with(
+                        endpoint,
+                        state,
+                        target.clone(),
+                        &DirectWireMessage::GetLeaderboardSnapshotPage { cursor },
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(DirectWireMessage::LeaderboardSnapshotPage {
+                        envelopes_hex: page,
+                        next_cursor: next,
+                    })) => {
+                        if page.is_empty() {
+                            break;
+                        }
+                        envelopes_hex.extend(page);
+                        next_cursor = next;
+                    }
+                    Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break,
+                }
+            }
+        }
+        Ok(DirectWireMessage::LeaderboardSnapshot {
+            envelopes_hex: legacy,
+        }) => {
+            envelopes_hex = legacy;
+        }
+        Ok(other) => {
+            return Err(anyhow!("unexpected leaderboard snapshot reply: {other:?}"));
+        }
+        Err(err) => {
+            let msg = format!("{err:#}").to_ascii_lowercase();
+            if msg.contains("timeout") || msg.contains("timed out") {
+                return Err(err);
+            }
+            // Fallback for older peers that only implement GetLeaderboardSnapshot.
+            let reply = direct_rpc_with(
+                endpoint,
+                state,
+                target,
+                &DirectWireMessage::GetLeaderboardSnapshot,
+            )
+            .await?;
+            let DirectWireMessage::LeaderboardSnapshot {
+                envelopes_hex: legacy,
+            } = reply
+            else {
+                return Err(anyhow!("unexpected leaderboard snapshot reply: {reply:?}"));
+            };
+            envelopes_hex = legacy;
+        }
+    }
     let topic_id = leaderboard_topic();
     let self_id = endpoint.id();
     let mut accepted_count = 0usize;
@@ -4291,6 +4410,103 @@ mod tests {
             encoded.len(),
             MAX_DIRECT_PLAINTEXT_BYTES
         );
+
+        // Paginated snapshot covers every single entry across pages without gaps or duplicates.
+        let mut collected = Vec::new();
+        let mut cursor = 0usize;
+        let mut pages = 0usize;
+        loop {
+            let (page, next) = pack_leaderboard_snapshot_page_hex(&map, now_ms, cursor);
+            assert!(!page.is_empty());
+            let page_encoded = serde_json::to_vec(&DirectWireMessage::LeaderboardSnapshotPage {
+                envelopes_hex: page.clone(),
+                next_cursor: next,
+            })
+            .expect("serialize leaderboard snapshot page");
+            assert!(
+                page_encoded.len() <= MAX_DIRECT_PLAINTEXT_BYTES,
+                "page {pages} size {} exceeds MAX_DIRECT_PLAINTEXT_BYTES {}",
+                page_encoded.len(),
+                MAX_DIRECT_PLAINTEXT_BYTES
+            );
+            collected.extend(page);
+            pages += 1;
+            match next {
+                Some(next_cur) => {
+                    assert!(next_cur > cursor, "cursor must strictly advance");
+                    cursor = next_cur;
+                }
+                None => break,
+            }
+        }
+        assert!(pages >= 2, "expected multiple pages, got {pages}");
+        assert_eq!(collected.len(), map.len(), "pagination must deliver every fresh entry");
+
+        // Cursor past end returns empty page and None.
+        let (empty_page, end_next) = pack_leaderboard_snapshot_page_hex(&map, now_ms, map.len() + 5);
+        assert!(empty_page.is_empty());
+        assert_eq!(end_next, None);
+
+        // Oversized entry is skipped without stalling pagination.
+        let mut with_oversized = map.clone();
+        let big_peer = SecretKey::generate().public();
+        with_oversized.insert(
+            ("warzone".into(), 16, 496, big_peer),
+            StoredScoreEntry {
+                from_peer: big_peer,
+                envelope_timestamp_ms: now_ms + 1_000,
+                entry: ScoreEntry {
+                    board: "warzone".into(),
+                    bracket: 16,
+                    sub_key: 496,
+                    score: 999,
+                    character_ids: vec![],
+                    arena_records: vec![],
+                    timestamp: now_ms / 1000,
+                    profile: None,
+                },
+                envelope_hex: "cc".repeat(MAX_LEADERBOARD_RESPONSE_HEX_BYTES + 10),
+            },
+        );
+        let (after_skip, _) = pack_leaderboard_snapshot_page_hex(&with_oversized, now_ms, 0);
+        assert!(!after_skip.is_empty(), "oversized head entry must be skipped, not stall pagination");
+    }
+
+    #[test]
+    fn score_entry_structural_validation_rejects_malformed_or_overflow() {
+        let valid = ScoreEntry {
+            board: "warzone".into(),
+            bracket: 16,
+            sub_key: 496,
+            score: 133_597_219,
+            character_ids: vec![1021001],
+            arena_records: vec![crate::protocol::ArenaAreaRecord {
+                area_id: 14,
+                point: 38_558_794,
+                select_environment: 0,
+                character_list: vec![1021001],
+                head_fashion_ids: vec![],
+                head_fashion_types: vec![],
+                ability_list: vec![],
+                partner_list: vec![],
+                quality_list: vec![],
+            }],
+            timestamp: 1_700_000_000,
+            profile: None,
+        };
+        assert!(is_valid_score_entry(&valid));
+
+        let mut overflow = valid.clone();
+        overflow.score = (i32::MAX as i64) + 1;
+        assert!(!is_valid_score_entry(&overflow));
+
+        let mut dup_area = valid.clone();
+        dup_area.arena_records.push(dup_area.arena_records[0].clone());
+        assert!(!is_valid_score_entry(&dup_area));
+
+        let mut sum_exceeds = valid.clone();
+        sum_exceeds.score = 10_000_000;
+        assert!(!is_valid_score_entry(&sum_exceeds));
     }
 
     #[tokio::test]
@@ -4331,9 +4547,9 @@ mod tests {
         };
         let entry = ScoreEntry {
             board: "warzone".into(),
-            bracket: 106,
+            bracket: 16,
             sub_key: 486,
-            score: 4_500_000,
+            score: 7_000_000,
             character_ids: vec![1021001, 1021002, 1021003],
             arena_records: (0..12)
                 .map(|i| crate::protocol::ArenaAreaRecord {

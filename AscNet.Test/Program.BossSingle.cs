@@ -597,11 +597,13 @@ internal partial class Program
             List<AscNet.Common.Database.BossSingleChallengeHistoryRecordState> preIntensiveHistory = player.SimulatedBattlefield.BossChallengeHistory.ToList();
             player.SimulatedBattlefield.BossLevelType = grades.Where(row => row.GradeType >= challengeGrades.Single().NeedGradeType).OrderBy(row => row.GradeType).First().LevelType;
             player.SimulatedBattlefield.BossList = groups.Single(row => row.Id == grades.Single(value => value.LevelType == player.SimulatedBattlefield.BossLevelType).GroupId.First()).SectionId.ToList();
+            int maxSectionAfreshId = sections.Max(section => section.AfreshId);
+            int intensiveUnlockStageId = sections.First(row => row.SectionId == player.SimulatedBattlefield.BossList[0] && row.AfreshId == maxSectionAfreshId).StageId[0];
             player.SimulatedBattlefield.BossStageRecords =
             [
                 new AscNet.Common.Database.BossSingleStageRecordState
                 {
-                    StageId = stages.First().StageId,
+                    StageId = intensiveUnlockStageId,
                     Score = challengeGrades.Single().NeedScore,
                     MaxScore = challengeGrades.Single().NeedScore
                 }
@@ -3057,17 +3059,25 @@ internal partial class Program
         BossSingleSectionTable section = TableReaderV2.Parse<BossSingleSectionTable>()
             .First(row => row.AfreshId == TableReaderV2.Parse<BossSingleGradeTable>().Max(grade => grade.AfreshId)
                 && challengeGroup.SectionId.Contains(row.SectionId));
-        player.SimulatedBattlefield.BossLevelType = TableReaderV2.Parse<BossSingleGradeTable>()
+        int intensiveGradeLevelType = TableReaderV2.Parse<BossSingleGradeTable>()
             .Where(row => row.GradeType >= challengeGrade.NeedGradeType)
             .OrderBy(row => row.GradeType)
             .First()
             .LevelType;
+        int intensiveGradeSectionId = TableReaderV2.Parse<BossSingleGroupTable>()
+            .Single(row => row.Id == TableReaderV2.Parse<BossSingleGradeTable>().Single(g => g.LevelType == intensiveGradeLevelType).GroupId.First())
+            .SectionId.First();
+        int intensiveGradeStageId = TableReaderV2.Parse<BossSingleSectionTable>()
+            .First(row => row.SectionId == intensiveGradeSectionId && row.AfreshId == section.AfreshId)
+            .StageId[0];
+        player.SimulatedBattlefield.BossLevelType = intensiveGradeLevelType;
+        player.SimulatedBattlefield.BossList = [intensiveGradeSectionId];
         player.SimulatedBattlefield.BossTotalScore = challengeGrade.NeedScore;
         player.SimulatedBattlefield.BossStageRecords =
         [
             new BossSingleStageRecordState
             {
-                StageId = TableReaderV2.Parse<BossSingleStageTable>().First().StageId,
+                StageId = intensiveGradeStageId,
                 Score = challengeGrade.NeedScore,
                 MaxScore = challengeGrade.NeedScore
             }
@@ -3379,6 +3389,7 @@ internal partial class Program
             .OrderBy(row => row.GradeType)
             .First()
             .LevelType;
+        state.BossList = [2036, 2034, 2020];
         state.BossResetStageIds = [];
         state.BossStageRecords =
         [

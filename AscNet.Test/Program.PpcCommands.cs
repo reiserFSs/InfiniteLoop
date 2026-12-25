@@ -134,10 +134,13 @@ internal partial class Program
         DrainAvailable("intensive listing");
 
         // Weekly default with the score gate open, computed on a detached copy.
+        int unlockStageId = state.BossList.Count > 0
+            ? sections.First(row => row.SectionId == state.BossList[0] && row.AfreshId == currentAfreshId).StageId[0]
+            : stages.Keys.First();
         Player defaultProbe = MongoDB.Bson.Serialization.BsonSerializer.Deserialize<Player>(player.ToBsonDocument());
         defaultProbe.SimulatedBattlefield.BossStageRecords =
         [
-            new BossSingleStageRecordState { StageId = stages.Keys.First(), Score = challengeGrade.NeedScore, MaxScore = challengeGrade.NeedScore }
+            new BossSingleStageRecordState { StageId = unlockStageId, Score = challengeGrade.NeedScore, MaxScore = challengeGrade.NeedScore }
         ];
         NotifyFubenBossSingleData defaultLogin = BossModule.BuildLoginData(defaultProbe, null);
         int defaultSectionTableId = defaultLogin.FubenBossSingleData.ChallengeSectionId;
@@ -178,7 +181,7 @@ internal partial class Program
         // Unlock: the stored selection is what the client gets.
         state.BossStageRecords =
         [
-            new BossSingleStageRecordState { StageId = stages.Keys.First(), Score = challengeGrade.NeedScore, MaxScore = challengeGrade.NeedScore }
+            new BossSingleStageRecordState { StageId = unlockStageId, Score = challengeGrade.NeedScore, MaxScore = challengeGrade.NeedScore }
         ];
         NotifyFubenBossSingleData unlockedLogin = BossModule.BuildLoginData(player, null);
         AssertEqual(challengeGrade.LevelType, unlockedLogin.FubenBossSingleData.ChallengeLevelType, "unlocked Intensive level");
@@ -282,15 +285,30 @@ internal partial class Program
         AssertEqual(true, levelTypes.Length > 1, "PPC has several tiers for the test Commandant level");
         AssertEqual(true, Run("tiers").Contains(string.Join(", ", levelTypes), StringComparison.Ordinal), "/ppc tiers lists the valid LevelTypes");
 
-        // /ppc tier ignores the PreGradeType gate and swaps the boss list; two distinct tiers give two distinct lists.
+        // /ppc tier ignores the PreGradeType gate and swaps the boss list; two distinct tiers give two distinct lists
+        // and switching tiers resets current-tier records so old-tier scores cannot inflate the new tier total.
         int lowTier = levelTypes[0], highTier = levelTypes[^1];
         _ = Run("tier", highTier.ToString(CultureInfo.InvariantCulture));
         AssertEqual(highTier, player.SimulatedBattlefield.BossLevelType, "/ppc tier selects the highest tier");
         List<int> highBosses = player.SimulatedBattlefield.BossList.ToList();
+        int highStageId = TableReaderV2.Parse<BossSingleSectionTable>()
+            .First(s => s.SectionId == highBosses[0] && s.AfreshId == currentAfreshId)
+            .StageId[0];
+        player.SimulatedBattlefield.BossStageRecords.Add(new BossSingleStageRecordState
+        {
+            StageId = highStageId,
+            Score = 300_000,
+            MaxScore = 300_000
+        });
+        player.SimulatedBattlefield.BossTotalScore = 300_000;
+        player.SimulatedBattlefield.BossClaimedRewardIds.Add(999_001);
         Drain();
         _ = Run("tier", lowTier.ToString(CultureInfo.InvariantCulture));
         AssertEqual(lowTier, player.SimulatedBattlefield.BossLevelType, "/ppc tier selects the lowest tier");
         AssertEqual(false, highBosses.SequenceEqual(player.SimulatedBattlefield.BossList), "/ppc tier changes the boss list");
+        AssertEqual(0, player.SimulatedBattlefield.BossTotalScore, "/ppc tier resets total score on tier change");
+        AssertEqual(0, player.SimulatedBattlefield.BossStageRecords.Count, "/ppc tier clears old-tier stage records");
+        AssertEqual(true, player.SimulatedBattlefield.BossClaimedRewardIds.Contains(999_001), "/ppc tier preserves claimed weekly score rewards");
         Drain();
         AssertEqual(true, Run("tier", "999").Contains("not valid", StringComparison.Ordinal), "/ppc tier rejects an unknown LevelType");
         AssertEqual(lowTier, player.SimulatedBattlefield.BossLevelType, "rejected /ppc tier keeps the tier");

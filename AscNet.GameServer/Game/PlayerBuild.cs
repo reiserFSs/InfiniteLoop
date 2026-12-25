@@ -265,6 +265,19 @@ internal static class PlayerBuild
         return max;
     }
 
+    // Levels 1..N all present for this weapon template across any wearer (a harmonized weapon keeps its level when borrowed).
+    public static int MaxWeaponOverrunLevel(uint templateId)
+    {
+        HashSet<int> levels = TableReaderV2.Parse<WeaponOverrunTable>()
+            .Where(row => row.WeaponId == templateId)
+            .Select(row => row.Level)
+            .ToHashSet();
+        int max = 0;
+        while (levels.Contains(max + 1))
+            max++;
+        return max;
+    }
+
     public sealed record EquipMaxStep(EquipData Equip, EquipBreakThroughTable Step, int OverrunLevel);
 
     /// <summary>

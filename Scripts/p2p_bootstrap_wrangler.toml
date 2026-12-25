@@ -1,0 +1,12 @@
+name = "ascnet-p2p-bootstrap"
+main = "p2p_bootstrap_worker.js"
+compatibility_date = "2026-07-09"
+
+[durable_objects]
+bindings = [
+  { name = "PEERS_DO", class_name = "PeerRegistry" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PeerRegistry"]

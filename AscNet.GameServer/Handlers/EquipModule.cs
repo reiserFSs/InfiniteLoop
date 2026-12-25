@@ -1791,7 +1791,10 @@ namespace AscNet.GameServer.Handlers
             }
             else
             {
-                IEnumerable<int> attribPoolIds = equipResonance?.AttribPoolId ?? [];
+                int slotAttribPoolId = equipResonance?.AttribPoolId.ElementAtOrDefault(slot - 1) ?? 0;
+                IEnumerable<int> attribPoolIds = slotAttribPoolId > 0
+                    ? [slotAttribPoolId]
+                    : (equipResonance?.AttribPoolId ?? []).Where(id => id > 0);
                 if (!attribPoolIds.Any() && equipTable.Site == 0 && equipTable.Quality == 5)
                     attribPoolIds = [5, 8, 9];
                 foreach (int attribPoolId in attribPoolIds)

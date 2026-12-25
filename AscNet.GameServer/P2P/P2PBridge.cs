@@ -627,7 +627,7 @@ internal static class P2PBridge
         long? timestamp = null,
         IReadOnlyList<P2PArenaAreaRecord>? arenaRecords = null)
     {
-        if (!IsEnabled || !_connected || score <= 0)
+        if (!IsEnabled || !_connected || !IsValidLeaderboardScore(board, bracket, subKey, score, arenaRecords, characterIds))
             return;
         SendCommandFireAndForget(new
         {
@@ -654,32 +654,61 @@ internal static class P2PBridge
         return result;
     }
 
-    private static IReadOnlyList<P2PArenaAreaRecord> SanitizeArenaRecords(JToken? token)
+    private static bool TryParseArenaRecords(JToken? token, out IReadOnlyList<P2PArenaAreaRecord> records)
     {
-        if (token is not JArray arr || arr.Count == 0)
-            return Array.Empty<P2PArenaAreaRecord>();
-        List<P2PArenaAreaRecord> list = [];
-        foreach (JToken item in arr.Take(MaxArenaRecords))
+        if (token is null || token.Type == JTokenType.Null)
         {
-            if (item is not JObject obj)
-                continue;
-            int areaId = obj.Value<int>("area_id");
-            if (areaId <= 0)
-                continue;
-            list.Add(new P2PArenaAreaRecord
-            {
-                AreaId = areaId,
-                Point = Math.Max(0, obj.Value<int>("point")),
-                SelectEnvironment = Math.Max(0, obj.Value<int>("select_environment")),
-                CharacterList = NormalizeThreeSlots(obj["character_list"]?.ToObject<List<int>>()),
-                HeadFashionIds = NormalizeThreeSlots(obj["head_fashion_ids"]?.ToObject<List<int>>()),
-                HeadFashionTypes = NormalizeThreeSlots(obj["head_fashion_types"]?.ToObject<List<int>>()),
-                AbilityList = NormalizeThreeSlots(obj["ability_list"]?.ToObject<List<int>>()),
-                PartnerList = NormalizeThreeSlots(obj["partner_list"]?.ToObject<List<int>>()),
-                QualityList = NormalizeThreeSlots(obj["quality_list"]?.ToObject<List<int>>())
-            });
+            records = Array.Empty<P2PArenaAreaRecord>();
+            return true;
         }
-        return list;
+        if (token is not JArray arr || arr.Count > MaxArenaRecords)
+        {
+            records = Array.Empty<P2PArenaAreaRecord>();
+            return false;
+        }
+        if (arr.Count == 0)
+        {
+            records = Array.Empty<P2PArenaAreaRecord>();
+            return true;
+        }
+        List<P2PArenaAreaRecord> list = new(arr.Count);
+        try
+        {
+            foreach (JToken item in arr)
+            {
+                if (item is not JObject obj)
+                {
+                    records = Array.Empty<P2PArenaAreaRecord>();
+                    return false;
+                }
+                int areaId = obj.Value<int>("area_id");
+                int point = obj.Value<int>("point");
+                if (areaId <= 0 || point <= 0)
+                {
+                    records = Array.Empty<P2PArenaAreaRecord>();
+                    return false;
+                }
+                list.Add(new P2PArenaAreaRecord
+                {
+                    AreaId = areaId,
+                    Point = point,
+                    SelectEnvironment = Math.Max(0, obj.Value<int>("select_environment")),
+                    CharacterList = NormalizeThreeSlots(obj["character_list"]?.ToObject<List<int>>()),
+                    HeadFashionIds = NormalizeThreeSlots(obj["head_fashion_ids"]?.ToObject<List<int>>()),
+                    HeadFashionTypes = NormalizeThreeSlots(obj["head_fashion_types"]?.ToObject<List<int>>()),
+                    AbilityList = NormalizeThreeSlots(obj["ability_list"]?.ToObject<List<int>>()),
+                    PartnerList = NormalizeThreeSlots(obj["partner_list"]?.ToObject<List<int>>()),
+                    QualityList = NormalizeThreeSlots(obj["quality_list"]?.ToObject<List<int>>())
+                });
+            }
+        }
+        catch
+        {
+            records = Array.Empty<P2PArenaAreaRecord>();
+            return false;
+        }
+        records = list;
+        return true;
     }
 
     internal static void ReplyProfileShowcase(string requestId, int code, string payloadJson)
@@ -772,6 +801,31 @@ internal static class P2PBridge
         {
             PendingShowcaseRequests.TryRemove(reqId, out _);
         }
+    }
+
+    internal static bool IsValidLeaderboardScore(
+        string board,
+        int bracket,
+        int subKey,
+        long score,
+        IReadOnlyList<P2PArenaAreaRecord>? arenaRecords,
+        IReadOnlyList<int>? characterIds = null)
+    {
+        if (string.IsNullOrEmpty(board) || score <= 0 || score > int.MaxValue)
+            return false;
+        if (!Game.CompetitiveLegitimacy.AreValidRemoteCharacterIds(characterIds))
+            return false;
+        if (string.Equals(board, "warzone", StringComparison.Ordinal))
+            return ArenaModule.IsValidP2PScore(bracket, subKey, score, arenaRecords);
+        if (board.StartsWith("ppc:", StringComparison.Ordinal))
+            return int.TryParse(board.AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out int activityNo)
+                && activityNo > 0
+                && BossModule.IsValidP2PNormalScore(bracket, subKey, score);
+        if (board.StartsWith("ppc_challenge:", StringComparison.Ordinal))
+            return int.TryParse(board.AsSpan(14), NumberStyles.None, CultureInfo.InvariantCulture, out int activityNo)
+                && activityNo > 0
+                && BossModule.IsValidP2PChallengeScore(bracket, subKey, score);
+        return true;
     }
 
     internal static IReadOnlyList<P2PScoreRecord> GetLeaderboardScores(string board, int bracket, int subKey) =>
@@ -1690,7 +1744,7 @@ internal static class P2PBridge
                     long score = entry.Value<long>("score");
                     long ts = entry.Value<long?>("timestamp") ?? now;
                     List<int> charIds = (entry["character_ids"]?.ToObject<List<int>>() ?? []).Take(MaxScoreCharIds).ToList();
-                    IReadOnlyList<P2PArenaAreaRecord> arenaRecords = SanitizeArenaRecords(entry["arena_records"]);
+                    bool validArenaRecords = TryParseArenaRecords(entry["arena_records"], out IReadOnlyList<P2PArenaAreaRecord> arenaRecords);
                     P2PPeerProfile? profile = SanitizeProfile(entry["profile"]?.ToObject<P2PPeerProfile>());
                     if (!string.IsNullOrEmpty(fromPeer))
                     {
@@ -1699,7 +1753,9 @@ internal static class P2PBridge
                         else
                             CachePeerProfile(fromPeer, fromUid, true, profile, now);
                     }
-                    if (!string.IsNullOrEmpty(board) && score > 0)
+                    if (validArenaRecords
+                        && !string.IsNullOrEmpty(board)
+                        && IsValidLeaderboardScore(board, bracket, subKey, score, arenaRecords, charIds))
                     {
                         var key = (board, bracket, subKey, fromUid);
                         if (!Scores.ContainsKey(key) && Scores.Count >= MaxCachedScores)
