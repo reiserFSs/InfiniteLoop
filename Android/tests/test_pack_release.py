@@ -93,6 +93,8 @@ class ReleasePackagingTest(unittest.TestCase):
         android = Path(__file__).resolve().parents[1]
         pack = (android / 'pack.ps1').read_text(encoding='utf-8')
         workflow = (android.parent / '.github/workflows/android-release.yml').read_text(encoding='utf-8')
+        runtime_build = (android / 'ci/build-runtime.sh').read_text(encoding='utf-8')
+        p2p_build = (android / 'ci/build-p2p.sh').read_text(encoding='utf-8')
         pins = (android / 'runtime/requirements.txt').read_text(encoding='utf-8')
         self.assertIn('UnityPy==1.25.2', pins)
         self.assertNotIn('--hash', pins, 'hashes are generated from the bundled wheels, never written by hand')
@@ -101,9 +103,10 @@ class ReleasePackagingTest(unittest.TestCase):
             self.assertIn(step, pack)
         self.assertIn('6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f', pack)
         self.assertIn('1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28', pack)
-        for text in ('runs-on: ubuntu-24.04-arm', 'aarch64-unknown-linux-musl', 'wheelhouse.py native', 'debbundle.py build', 'docker run --rm --network none',
-                     'name: android-runtime'):
+        for text in ('runs-on: ubuntu-24.04-arm', 'name: android-runtime', 'Android/ci/build-runtime.sh', 'Android/ci/build-p2p.sh'):
             self.assertIn(text, workflow)
+        for text in ('aarch64-unknown-linux-musl', 'wheelhouse.py native', 'debbundle.py build', 'docker run --rm --network none'):
+            self.assertIn(text, runtime_build + p2p_build)
         tracked = subprocess.run(['git', 'ls-files', 'Android/runtime'], cwd=android.parent,
                                  capture_output=True, text=True, encoding='utf-8').stdout
         for name in ('moddetect-aarch64', 'ascnet-p2p-aarch64', 'rish_shizuku.dex', '.whl', 'runtime/debs', 'requirements.lock'):

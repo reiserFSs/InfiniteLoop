@@ -241,6 +241,7 @@ final class SystemEvents implements Application.ActivityLifecycleCallbacks, Comp
     }
 
     private void registerThermal() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         try {
             PowerManager power = app.getSystemService(PowerManager.class);
             power.addThermalStatusListener(handler::post, status -> {
@@ -250,7 +251,7 @@ final class SystemEvents implements Application.ActivityLifecycleCallbacks, Comp
                 LauncherLog.event("power", "thermal status " + SystemNames.thermalStatus(status)
                     + (before < 0 ? "" : " (was " + SystemNames.thermalStatus(before) + ")"));
             });
-        } catch (RuntimeException error) {
+        } catch (RuntimeException | LinkageError error) {
             LauncherLog.event("power", "thermal events unavailable: " + error);
         }
     }

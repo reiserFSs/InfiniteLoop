@@ -83,6 +83,21 @@ public static class OfflinePlayerRest
         return view! with { PeriodReset = outcome.Documents > 0 };
     }
 
+    /// <summary>
+    /// Builds the missions screen once on a copy of the player's data that is never saved, so the game's task tables and
+    /// code are ready when the screen is opened (the first build after a start takes most of a second). The daily and weekly
+    /// reset it runs on the copy is thrown away: the real one still happens when the screen is opened. A player with a
+    /// half-finished roguelike step is skipped, because finishing it there could reach other players' data.
+    /// </summary>
+    public static void WarmMissions(long uid) => OfflinePlayerBuild.Warm(uid, session =>
+    {
+        Player p = session.player;
+        if (p.Theatre?.PendingMutation is not null || p.BiancaTheatre?.PendingMutation is not null || p.Theatre3?.PendingMutation is not null
+            || p.Theatre4?.PendingMutation is not null || p.Theatre5?.PendingMutation is not null || p.Theatre6?.PendingMutation is not null)
+            return;
+        BuildMissions(session, "daily", null, null);
+    });
+
     private static List<(TaskTable Task, int Value, int State)> CurrentMissions(Session session)
     {
         List<(TaskTable, int, int)> rows = [];

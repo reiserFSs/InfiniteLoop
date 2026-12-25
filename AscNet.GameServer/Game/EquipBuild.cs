@@ -98,6 +98,101 @@ internal static class EquipBuild
         }
     }
 
+    /// <summary>Who wears each piece now, to compare against after a wearing change (<see cref="WornSkillOverflow"/>).</summary>
+    public static Dictionary<uint, int> Wearers(Session session) =>
+        session.character.Equips.GroupBy(equip => equip.Id).ToDictionary(group => group.Key, group => group.First().CharacterId);
+
+    /// <summary>The characters who took a piece off or put one on since <paramref name="wearersBefore"/> (a new piece counts as off before).</summary>
+    public static HashSet<int> Rewore(Session session, IReadOnlyDictionary<uint, int> wearersBefore)
+    {
+        HashSet<int> touched = [];
+        foreach (EquipData equip in session.character.Equips)
+        {
+            int was = wearersBefore.GetValueOrDefault(equip.Id);
+            if (was != equip.CharacterId)
+            {
+                touched.Add(was);
+                touched.Add(equip.CharacterId);
+            }
+        }
+        foreach ((uint id, int was) in wearersBefore)
+            if (was != 0 && !session.character.Equips.Any(equip => equip.Id == id))
+                touched.Add(was);
+        touched.Remove(0);
+        return touched;
+    }
+
+    /// <summary>
+    /// After pieces changed hands (<paramref name="wearersBefore"/> from <see cref="Wearers"/>): the first skill of a
+    /// character who now wears different gear whose base level passes the editing cap (base + resonance, overrun and Border
+    /// Pact within the client's effect table) where it did not before; null when none. An
+    /// edited skill can sit at 35 with no gear on, and wearing a memory that resonates it would take the battle past the
+    /// client's last effect row, where it hangs.
+    /// </summary>
+    public static (int CharacterId, int SkillId, int Level, int Cap)? WornSkillOverflow(Session session, IReadOnlyDictionary<uint, int> wearersBefore)
+    {
+        List<EquipData> after = session.character.Equips;
+        HashSet<int> touched = Rewore(session, wearersBefore);
+        if (touched.Count == 0)
+            return null;
+        List<EquipData> before = after.Select(equip => new EquipData
+        {
+            Id = equip.Id,
+            TemplateId = equip.TemplateId,
+            CharacterId = wearersBefore.GetValueOrDefault(equip.Id),
+            ResonanceInfo = equip.ResonanceInfo,
+            WeaponOverrunData = equip.WeaponOverrunData,
+        }).ToList();
+        foreach (int characterId in touched.Order())
+        {
+            CharacterData? character = session.character.Characters.Find(c => c.Id == (uint)characterId);
+            if (character is null)
+                continue;
+            IReadOnlyDictionary<int, int> plus = FightModule.BuildCharacterSkillPlus(session, character);
+            foreach (CharacterSkill skill in character.SkillList)
+            {
+                int skillId = (int)skill.Id;
+                if (Character.SkillLevelCeiling(skillId) <= 0)
+                    continue;
+                int capAfter = Character.EditingSkillCap(after, character, skillId, plus);
+                if (skill.Level > capAfter && capAfter < Character.EditingSkillCap(before, character, skillId, plus))
+                    return (characterId, skillId, skill.Level, Math.Max(capAfter, 0));
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Lowers the base skill levels of the given characters where base + gear bonuses would pass the editing cap, as
+    /// "max equipment" does for an overrun; returns the characters it lowered.
+    /// </summary>
+    public static List<CharacterData> ClampSkillsToCap(Session session, IEnumerable<int> characterIds)
+    {
+        List<CharacterData> lowered = [];
+        foreach (int characterId in characterIds.Where(id => id > 0).Distinct())
+        {
+            CharacterData? character = session.character.Characters.Find(c => c.Id == (uint)characterId);
+            if (character is null)
+                continue;
+            IReadOnlyDictionary<int, int> plus = FightModule.BuildCharacterSkillPlus(session, character);
+            bool changed = false;
+            foreach (CharacterSkill skill in character.SkillList)
+            {
+                if (Character.SkillLevelCeiling((int)skill.Id) <= 0)
+                    continue;
+                int cap = Math.Max(1, Character.EditingSkillCap(session.character.Equips, character, (int)skill.Id, plus));
+                if (skill.Level > cap)
+                {
+                    skill.Level = cap;
+                    changed = true;
+                }
+            }
+            if (changed)
+                lowered.Add(character);
+        }
+        return lowered;
+    }
+
     /// <summary>Resonance slots of the equip: 1-2 for memories, 1-3 for weapons.</summary>
     public static int ResonanceSlots(EquipTable row) => row.Site > 0 ? 2 : 3;
 

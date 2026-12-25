@@ -541,6 +541,19 @@ system_bind=()
             with self.assertRaisesRegex(RuntimeError, "exit 7"):
                 RishClient("rish").run("exit 7", verify_exit=True)
 
+    def test_verified_rish_failure_keeps_redacted_child_stdout(self):
+        marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
+        with patch("modctl.secrets.token_hex", return_value="a" * 32), patch("modctl.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "detector unavailable\ntoken=secret-value\n" + marker + "1\n"
+            run.return_value.stderr = ""
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured), self.assertRaisesRegex(RuntimeError, "exit 1"):
+                RishClient("rish").run("false", verify_exit=True)
+            self.assertIn("detector unavailable", captured.getvalue())
+            self.assertNotIn("secret-value", captured.getvalue())
+            self.assertNotIn("__ASCNET_EXIT_", captured.getvalue())
+
     def test_verified_rish_failure_preserves_stderr_and_redacts(self):
         marker = "__ASCNET_EXIT_" + "a" * 32 + "__:"
         cases = (

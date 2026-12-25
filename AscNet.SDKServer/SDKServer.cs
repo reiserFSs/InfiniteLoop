@@ -114,6 +114,13 @@ namespace AscNet.SDKServer
             private readonly RequestDelegate _next;
             private static readonly PathString[] suppressedRoutes = ["/feedback"];
 
+            /// <summary>
+            /// The database tool's page asks for its files and data many times a minute; a successful read says nothing worth
+            /// a log line. Its writes (journaled anyway) and every refusal or failure are still logged.
+            /// </summary>
+            private static bool QuietDbToolRead(HttpContext context) =>
+                context.Request.Path.StartsWithSegments("/dbtool") && HttpMethods.IsGet(context.Request.Method) && context.Response.StatusCode < 400;
+
             public RequestLoggingMiddleware(RequestDelegate next)
             {
                 _next = next;
@@ -132,7 +139,7 @@ namespace AscNet.SDKServer
                 }
                 finally
                 {
-                    if (!suppressedRoutes.Any(route => context.Request.Path == route))
+                    if (!suppressedRoutes.Any(route => context.Request.Path == route) && !QuietDbToolRead(context))
                         log.Info($"{context.Response.StatusCode} {context.Request.Method} {context.Request.Path}");
                 }
             }

@@ -34,7 +34,12 @@ namespace AscNet.SDKServer.Controllers
         {
             if (!long.TryParse(RequiredQuery(ctx, "uid"), out long uid))
                 throw new EditRejected("bad-uid", "'uid' must be a number.");
-            await WriteJson(ctx, new { ok = true, stages = StageEditor.Read(uid) });
+            PlayerStagesView stages = StageEditor.Read(uid);
+            // The player's screen shows one number (stages cleared); it asks without the stage lists.
+            if (ctx.Request.Query["summary"] == "1")
+                await WriteJson(ctx, new { ok = true, stages = new { stages.Uid, stages.HasStages, stages.Records, chapters = stages.Chapters.Select(c => new { c.Total, c.Cleared }) } });
+            else
+                await WriteJson(ctx, new { ok = true, stages });
         }
 
         private static async Task DeleteAccount(HttpContext ctx)

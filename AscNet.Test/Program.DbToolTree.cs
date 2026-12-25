@@ -96,7 +96,7 @@ namespace AscNet.Test
                 async Task Refused(string collection, BsonValue id, JsonObject op, string code, string name)
                 {
                     BsonDocument before = db.GetCollection<BsonDocument>(collection).Find(new BsonDocument("_id", id)).First();
-                    (HttpStatusCode status, JsonNode answer) = await Apply(collection, id, null, op);
+                    (HttpStatusCode status, JsonNode answer) = await Apply(collection, id, DataTree.Version(before), op);
                     AssertEqual(HttpStatusCode.BadRequest, status, name + ": " + answer.ToJsonString());
                     AssertEqual(code, answer["error"]!.GetValue<string>(), name + " (code)");
                     AssertEqual(true, before.Equals(db.GetCollection<BsonDocument>(collection).Find(new BsonDocument("_id", id)).First()), name + ": nothing was written");
@@ -145,6 +145,23 @@ namespace AscNet.Test
                 await Refused("players", playerId, Op("set", "{\"$oid\": \"0123456789abcdef01234567\"}", "_id"), "id-changed", "_id cannot change");
                 await Refused("players", playerId, Op("unset", null, "nothing_here"), "bad-path", "an unknown field cannot be removed");
 
+                // A save must name the document version the page loaded; without one a stale page would overwrite newer data.
+                BsonDocument current = db.GetCollection<BsonDocument>("players").Find(new BsonDocument("_id", playerId)).First();
+                (HttpStatusCode noVersionStatus, JsonNode noVersionAnswer) = await Apply("players", playerId, null, Op("set", "2", absentInt32.Name));
+                AssertEqual(HttpStatusCode.BadRequest, noVersionStatus, "a save without a version is refused: " + noVersionAnswer.ToJsonString());
+                AssertEqual("missing", noVersionAnswer["error"]!.GetValue<string>(), "and says the version is missing");
+                AssertEqual(true, current.Equals(db.GetCollection<BsonDocument>("players").Find(new BsonDocument("_id", playerId)).First()),
+                    "nothing was written without a version");
+
+                // The field that says whose document it is stays: changing it would hand the data to another player (or to
+                // nobody), and the game would then load a fresh or a doubled document at log-in.
+                await Refused("players", playerId, Op("set", (uid + 1).ToString(), "player_data", "_id"), "owner-changed", "the player id cannot change");
+                await Refused("players", playerId, Op("unset", null, "player_data"), "owner-changed", "the player data cannot be removed whole");
+                BsonDocument ownedBag = db.GetCollection<BsonDocument>("inventory").Find(new BsonDocument("uid", uid)).First();
+                await Refused("inventory", ownedBag["_id"], Op("set", (uid + 1).ToString(), "uid"), "owner-changed", "a bag cannot move to another player");
+                await Refused("inventory", ownedBag["_id"], Op("unset", null, "uid"), "owner-changed", "a bag cannot lose its owner");
+                await Refused("accounts", accountId, Op("set", (uid + 1).ToString(), "uid"), "owner-changed", "an account cannot point at another player");
+
                 // A change that passes the types but leaves a document the server cannot read is refused.
                 BsonDocument stageDoc = db.GetCollection<BsonDocument>("stages").Find(new BsonDocument("uid", uid)).First();
                 await Refused("stages", stageDoc["_id"], Op("set", "[{\"k\": 10010101, \"v\": {}}, {\"k\": 10010101, \"v\": {}}]", "stages"), "not-loadable",
@@ -154,7 +171,7 @@ namespace AscNet.Test
                 BsonDocument inventoryDoc = db.GetCollection<BsonDocument>("inventory").Find(new BsonDocument("uid", uid)).First();
                 JsonObject move = Op("move", null, "items", 1);
                 move["to"] = 0;
-                (HttpStatusCode insertStatus, JsonNode insertAnswer) = await Apply("inventory", inventoryDoc["_id"], null,
+                (HttpStatusCode insertStatus, JsonNode insertAnswer) = await Apply("inventory", inventoryDoc["_id"], DataTree.Version(inventoryDoc),
                     Op("insert", "{\"_id\": 2, \"Count\": 5}", "items", 1), move);
                 AssertEqual(HttpStatusCode.OK, insertStatus, "an item is added and moved: " + insertAnswer.ToJsonString());
                 BsonArray bag = db.GetCollection<BsonDocument>("inventory").Find(new BsonDocument("uid", uid)).First()["items"].AsBsonArray;

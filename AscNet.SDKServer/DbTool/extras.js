@@ -48,7 +48,7 @@
     });
     remove.addEventListener('click', async () => {
       if (!await confirm({ title: t('deleteMailTitle', m.title), body: t('undoable'), ok: t('deleteMail'), danger: true })) return;
-      if (await write(uid, '/player/mail/delete', { id: m.id }, null, t('mailDeleted')) !== undefined) s.close();
+      if (await write(uid, '/player/mail/delete', { id: m.id }, remove, t('mailDeleted')) !== undefined) s.close();
     });
   }
 
@@ -207,7 +207,7 @@
       const s = sheet({ title: label(o.id), sub: notes(o), body: blocked ? el('p', {}, o.inUse ? t('inUseHelp') : t('allPlaced')) : el('p', {}, t('removeLookHelp')), footer: [remove] });
       remove.addEventListener('click', async () => {
         if (!await confirm({ title: t('removeLookTitle', label(o.id)), body: t('undoable'), ok: t('removeLook'), danger: true })) return;
-        if (await cosWrite(uid, '/player/cosmetic/remove', { kind, id: o.id }, null) !== undefined) s.close();
+        if (await cosWrite(uid, '/player/cosmetic/remove', { kind, id: o.id }, remove) !== undefined) s.close();
       });
     }
     function unlockPicker() {
@@ -316,7 +316,7 @@
     });
     if (remove) remove.addEventListener('click', async () => {
       if (!await confirm({ title: t('removeRecordTitle', s.name), body: t('undoable'), ok: t('removeRecord'), danger: true })) return;
-      if (await write(uid, '/player/stage', { id: s.id, cleared: false }, null) !== undefined) sh.close();
+      if (await write(uid, '/player/stage', { id: s.id, cleared: false }, remove) !== undefined) sh.close();
     });
   }
 

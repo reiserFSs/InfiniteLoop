@@ -525,7 +525,7 @@ fi
 [[ -n $base_check ]] || start_download "$base_archive"
 if (( split )) && [[ -z $runtime_check ]]; then start_download "$runtime_archive"; archives+=("$runtime_archive"); fi
 if [[ -n $base_check ]]; then
-    if wait "$base_check" && [[ $(<"$work/.base-sum") == "$(listed "$base_archive")" ]] && ln -- "$cached_base" "$work/$base_archive"; then
+    if wait "$base_check" && [[ $(<"$work/.base-sum") == "$(listed "$base_archive")" ]] && { ln -- "$cached_base" "$work/$base_archive" 2>/dev/null || cp -- "$cached_base" "$work/$base_archive"; }; then
         cp -- "$work/.base-sum" "$work/.sum.$base_archive"
         trace cache "$base_archive: the kept copy matches its checksum and is used"
     else

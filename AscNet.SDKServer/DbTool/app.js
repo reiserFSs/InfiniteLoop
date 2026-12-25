@@ -80,7 +80,23 @@
   Element.prototype.fill = function (...list) { this.replaceChildren(...kids(list)); return this; };
   const fmt = n => n == null ? '—' : Number(n).toLocaleString(T.locale);
   const bytes = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-  const dateTime = d => d ? new Date(d).toLocaleString(T.locale, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+  // The page's two languages are written out by hand, as the browser writes them ("2026/12/24 09:04", "12/24/2026,
+  // 09:04 AM"): the browser's own date formatting loads its locale data on first use, a noticeable pause when the page
+  // opens on a phone. Other languages and odd years go through the browser, one formatter per language.
+  const dateFormats = new Map();
+  const two = n => (n < 10 ? '0' : '') + n;
+  const dateTime = d => {
+    if (!d) return '—';
+    const x = new Date(d);
+    const y = x.getFullYear(), mo = x.getMonth() + 1, day = x.getDate(), h = x.getHours(), mi = two(x.getMinutes());
+    if (y >= 1000 && y <= 9999) {
+      if (T.locale === 'ja-JP') return `${y}/${mo}/${day} ${two(h)}:${mi}`;
+      if (T.locale === 'en-US') return `${mo}/${day}/${y}, ${two(h % 12 || 12)}:${mi} ${h < 12 ? 'AM' : 'PM'}`;
+    }
+    let f = dateFormats.get(T.locale);
+    if (!f) dateFormats.set(T.locale, f = new Intl.DateTimeFormat(T.locale, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    return f.format(x);
+  };
   const unixTime = s => s ? dateTime(s * 1000) : '—';
 
   // ---- API ----
@@ -106,10 +122,15 @@
     }
     const data = await response.json().catch(() => ({ ok: false, error: response.status >= 500 ? 'server' : 'network' }));
     if (!data.ok) {
+      // A refused or failed change to a player means the page's copy of them may be out of date (the game or another
+      // tab changed them, or part of the change was written): it is read again on the next screen.
+      if (method !== 'GET' && !raw && body && body.uid != null && window.App && window.App.forgetPlayer) window.App.forgetPlayer(String(body.uid));
       if (response.status >= 500 && (!data.error || data.error === 'network')) data.error = 'server';
       // 'missing' means both "nothing changed" and "'x' is required"; the second has its own wording.
       const required = data.error === 'missing' && /^'([^']+)' is required/.exec(data.message || '');
       if (required) throw new ApiError('missing', t('errors.required') + required[1]);
+      // The game started, or an import is waiting for a restart: the banner says so at once, not at the next poll.
+      if (data.error === 'game-online' || data.error === 'restart-required') refreshStatus().catch(() => {});
       const known = T.errors[data.error];
       const detail = A_describe(data.detail) || data.message || '';
       const message = known ? (known.endsWith(': ') || known.endsWith('：') ? known + detail : known) : (detail || data.error);
@@ -117,6 +138,10 @@
     }
     return data;
   }
+
+  // A request the first screen will make, started together with the status check instead of after it.
+  const early = new Map();
+  const takeEarly = path => { const p = early.get(path); early.delete(path); return p; };
 
   // ---- feedback ----
   // The change group of the write that just finished, for the undo button on its toast.
@@ -154,6 +179,10 @@
     return node;
   }
   const fail = e => toast(e && e.message ? e.message : String(e), { bad: true });
+  // A tap whose loading failed and that had no handler of its own still says why, instead of doing nothing.
+  addEventListener('unhandledrejection', e => {
+    if (e.reason instanceof ApiError) { e.preventDefault(); if (e.reason.code !== 'forbidden') fail(e.reason); }
+  });
 
   async function busy(button, work) {
     if (!button) return work();
@@ -445,8 +474,14 @@
 
   // ---- status: who is playing, and whether a restart is needed ----
   let status = null;
+  // A game that was connected may have saved over what the page holds, so a change in connections (or a game still
+  // connected) drops every player copy and draws the player screen again from the database.
+  let lastSessions = null;
   async function refreshStatus() {
     status = await api('GET', '/status');
+    const was = lastSessions;
+    lastSessions = status.sessions;
+    if (was !== null && (was > 0 || status.sessions !== was)) dataMayHaveChanged();
     const banner = $('#banner');
     const blocked = status.restartRequired || status.sessions > 0;
     banner.hidden = !blocked;
@@ -455,8 +490,16 @@
     return status;
   }
 
+  function dataMayHaveChanged() {
+    if (!window.App || !window.App.forgetAllPlayers) return;
+    window.App.forgetAllPlayers();
+    // Not over an open sheet or unsaved edits: those keep what they show until the next save reloads it.
+    const typing = document.activeElement && document.activeElement.matches && document.activeElement.matches('#screen textarea, #screen input:not([type=search]):not([type=checkbox])');
+    if (!sheets.length && !dirty() && !typing && /^\/p\//.test(current.path) && pathNow() === current.path) render();
+  }
+
   function showLogin() {
-    // The status poll can land here every 10 seconds: keep the form (and what is typed in it) when it is already up.
+    // The status poll can land here again: keep the form (and what is typed in it) when it is already up.
     if ($('#screen form.login')) return;
     $('#nav').hidden = true; $('#actionbar').hidden = true; $('#banner').hidden = true;
     document.body.classList.remove('with-nav', 'has-bar');
@@ -491,14 +534,20 @@
   const matches = (q, x) => !q || String(x.id) === q || nameOf(x).toLowerCase().includes(q.toLowerCase());
 
   window.App = {
-    T, t, el, icon, $, fmt, bytes, dateTime, unixTime, api, toast, fail, busy, sheet, closeSheets, confirm, row, list, section, empty, skeleton,
+    T, t, el, icon, $, fmt, bytes, dateTime, unixTime, api, takeEarly, toast, fail, busy, sheet, closeSheets, confirm, row, list, section, empty, skeleton,
     searchField, stepper, linkLevelCap, segmented, chips, menu, stars, route, go, back, render, screen, setBar, refreshStatus, status: () => status, catalog, nameOf, matches,
     current, guard, leave, dirty, once, markGone,
   };
 
   async function start() {
     if (!token) { showLogin(); return; }
+    if (pathNow() === '/players') {
+      const players = api('GET', '/players');
+      players.catch(() => {}); // a failure is shown by the status check, or by the screen when it takes this answer
+      early.set('/players', players);
+    }
     try { await refreshStatus(); } catch (e) {
+      early.clear();
       // Only a refused token asks for a new one; an unreachable or failing server keeps the token and offers a retry.
       if (e.code !== 'forbidden') {
         $('#nav').hidden = true; $('#actionbar').hidden = true;
@@ -509,7 +558,18 @@
     }
     if (!location.hash.startsWith('#/')) history.replaceState({ depth: 0 }, '', '#/players');
     render();
-    if (!start.polling) start.polling = setInterval(() => refreshStatus().catch(() => {}), 10000);
+    // Whether the game is running: asked now and then while the page is shown, and at once when it is shown again
+    // (the game is started from the launcher, with this page in the background). Writes are refused while it runs anyway.
+    if (!start.polling) {
+      start.polling = setInterval(() => { if (!document.hidden) refreshStatus().catch(() => {}); }, 30000);
+      // Hidden means the game may have been played meanwhile (on a phone the launcher starts it over this page).
+      let wasHidden = false;
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) { wasHidden = true; return; }
+        if (wasHidden) { wasHidden = false; dataMayHaveChanged(); }
+        refreshStatus().catch(() => {});
+      });
+    }
   }
   // Wait for the screen scripts to register their routes.
   addEventListener('DOMContentLoaded', start);

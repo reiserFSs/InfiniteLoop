@@ -66,26 +66,52 @@ public static class GearEditor
     {
         Dictionary<int, string> wearers = [];
         List<GearRow> rows = [];
+        // The tables are read through their indexes rather than scanned once per piece: a player can hold a thousand pieces.
+        IReadOnlyDictionary<uint, IReadOnlyList<EquipBreakThroughTable>> breakthroughs =
+            TableReaderV2.GetOrBuildLookup<EquipBreakThroughTable, uint>("EquipId", static step => (uint)step.EquipId);
+        IReadOnlyDictionary<long, EquipResonanceTable> resonanceIds = TableReaderV2.GetOrBuildIndex<EquipResonanceTable, long>("Id", static r => r.Id);
+        IReadOnlyDictionary<long, EquipAwakeTable> awakeIds = TableReaderV2.GetOrBuildIndex<EquipAwakeTable, long>("Id", static r => r.Id);
+        IReadOnlyDictionary<int, IReadOnlyList<EquipTable>> suitMembers = TableReaderV2.GetOrBuildLookup<EquipTable, int>("SuitId", static r => r.SuitId);
+        // Suit names and overclock ceilings repeat across pieces; each is worked out once.
+        Dictionary<int, string> suitNames = [];
+        Dictionary<(uint, int), int> overrunMax = [];
         foreach (EquipData equip in session.character.Equips)
         {
             EquipTable? row = Character.ResolveEquipTemplate(equip.TemplateId);
             if (row is null)
                 continue;
             bool weapon = row.Site == 0;
-            int maxBt = PlayerBuild.MaxBreakthrough(equip.TemplateId);
-            bool resonant = TableReaderV2.Parse<EquipResonanceTable>().Any(table => table.Id == equip.TemplateId);
+            // The same answers as PlayerBuild.MaxBreakthrough, the resonance table and EquipBuild.CanHypertune.
+            int maxBt = breakthroughs.TryGetValue(equip.TemplateId, out IReadOnlyList<EquipBreakThroughTable>? steps)
+                ? steps.Max(step => step.Times) : 0;
+            bool resonant = resonanceIds.ContainsKey(equip.TemplateId);
+            bool canHypertune = row.Site > 0 && awakeIds.ContainsKey(equip.TemplateId);
             string? wearer = null;
             if (equip.CharacterId > 0 && !wearers.TryGetValue(equip.CharacterId, out wearer))
                 wearers[equip.CharacterId] = wearer = CharacterEditor.CharacterName((uint)equip.CharacterId);
             rows.Add(new GearRow(equip.Id, equip.TemplateId, row.Name, weapon ? "weapon" : "memory", row.Site, row.Quality,
-                row.SuitId, !weapon && row.SuitId > 0 ? CharacterEditor.SuitName(row.SuitId) : null,
+                row.SuitId, !weapon && row.SuitId > 0 ? SuitNameOf(row.SuitId) : null,
                 equip.Level, Character.ResolveEquipBreakThrough(equip.TemplateId, equip.Breakthrough)?.LevelLimit ?? equip.Level,
                 equip.Breakthrough, maxBt, AtMax(equip), equip.CharacterId, wearer, equip.IsLock, InTeam(session, equip),
                 equip.ResonanceInfo?.Count ?? 0, resonant ? EquipBuild.ResonanceSlots(row) : 0,
-                equip.AwakeSlotList?.Count ?? 0, EquipBuild.CanHypertune(equip),
+                equip.AwakeSlotList?.Count ?? 0, canHypertune,
                 weapon && row.WeaponSkillId > 0 ? equip.WeaponOverrunData?.Level ?? 0 : null,
-                weapon && row.WeaponSkillId > 0 ? PlayerBuild.MaxOverrunLevel(equip.TemplateId, equip.CharacterId) : null));
+                weapon && row.WeaponSkillId > 0 ? OverrunMaxOf(equip.TemplateId, equip.CharacterId) : null));
         }
+
+        // CharacterEditor.SuitName's answer (the first memory of the suit in table order), from the table's suit index.
+        string SuitNameOf(int suitId)
+        {
+            if (suitNames.TryGetValue(suitId, out string? name))
+                return name;
+            EquipTable? member = suitMembers.TryGetValue(suitId, out IReadOnlyList<EquipTable>? members) ? members.FirstOrDefault(m => m.Site > 0) : null;
+            return suitNames[suitId] = member?.Name ?? "#" + suitId;
+        }
+
+        int OverrunMaxOf(uint templateId, int characterId) =>
+            overrunMax.TryGetValue((templateId, characterId), out int max) ? max
+                : overrunMax[(templateId, characterId)] = PlayerBuild.MaxOverrunLevel(templateId, characterId);
+
         rows = rows.OrderBy(r => r.Kind == "weapon" ? 0 : 1).ThenByDescending(r => r.Quality).ThenBy(r => r.CharacterId == 0)
             .ThenBy(r => r.SuitId).ThenBy(r => r.Site).ThenByDescending(r => r.Level).ThenBy(r => r.Id).ToList();
         return new GearList(rows, wearers.OrderBy(pair => pair.Value).Select(pair => new Person((uint)pair.Key, pair.Value)).ToList());

@@ -36,7 +36,7 @@ public class ClientCdnTest {
 
     @Test public void downloadsEachRegionsVerifiedPreloadAndLaunchIndex() throws Exception {
         Map<String, String> hosts = Map.of("EN", "prod-encdn-ak.pgr-game.com",
-            "CN", "prod-zspnsalicdn.kurogame.com", "KR", "prod-krcdn-ak.pgr-game.com",
+            "KR", "prod-krcdn-ak.pgr-game.com",
             "TW", "prod-twcdn-ak.pgr-game.com");
         int revision = 200;
         for (var region : hosts.entrySet()) {
@@ -51,10 +51,6 @@ public class ClientCdnTest {
     }
 
     @Test public void readsOfficialApkLinksAndIgnoresUnapprovedHosts() throws Exception {
-        ClientCdn.Result cn = ClientCdn.fetch("CN", null,
-            officialFixture("prod-zspnsalicdn.kurogame.com", "202",
-                "{\"18\":\"http://zspms-txcdn-media.kurogame.com/sdk/official.apk\"}", "abc"));
-        assertEquals("https://zspms-txcdn-media.kurogame.com/sdk/official.apk", cn.androidSource.toString());
         ClientCdn.Result tw = ClientCdn.fetch("TW", null,
             officialFixture("prod-twcdn-ak.pgr-game.com", "203",
                 "{\"1776\":\"https://unrelated.example/unknown.apk\"}", "abc"));
@@ -97,14 +93,9 @@ public class ClientCdnTest {
     }
     @Test public void cachedOfficialDownloadMustMatchTheSelectedRegion() {
         String apk = "https://zspms-txcdn-media.kurogame.com/sdk/official.apk";
-        ClientCdn.Fetcher online = (url, limit) -> {
-            assertTrue(url.endsWith("/client/patch/config.js"));
-            return bytes("{\"18\":\"" + apk + "\"}");
-        };
-        assertEquals(apk, ClientCdn.fetchDownloadPage("CN", null, online).toString());
         ClientCdn.Fetcher offline = (url, limit) -> { throw new IOException(); };
-        assertEquals(apk, ClientCdn.fetchDownloadPage("CN", apk, offline).toString());
         assertEquals("play.google.com", ClientCdn.fetchDownloadPage("JP", apk, offline).getHost());
-        assertEquals("pns.kurogame.com", ClientCdn.fetchDownloadPage("CN", "file:///tmp/other.apk", offline).getHost());
+        assertThrows(IllegalArgumentException.class, () -> ClientCdn.fetchDownloadPage("CN", apk, offline));
+        assertThrows(IOException.class, () -> ClientCdn.fetch("CN", null, offline));
     }
 }

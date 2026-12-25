@@ -51,6 +51,11 @@ final class LauncherShortcuts {
         return kind;
     }
 
+    static int openFlags(String kind) {
+        int flags = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP;
+        return flags | (DB_TOOL.equals(kind) || LOGS.equals(kind) ? Intent.FLAG_ACTIVITY_CLEAR_TOP : Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+    }
+
     static String kind(String value) {
         return DB_TOOL.equals(value) || LOGS.equals(value) || PLAY.equals(value) || HOME.equals(value) ? value : null;
     }

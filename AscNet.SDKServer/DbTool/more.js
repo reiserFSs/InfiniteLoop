@@ -340,13 +340,11 @@
   A.hubAdd({ slot: 'recent', title: () => t('recent'), rows: (uid, p) => {
     if (!p.hasInventory || !p.hasCharacters) return null;
     const recent = el('div', {}, skeleton(2));
-    Promise.all([api('GET', '/history'), api('GET', '/tree/documents?' + new URLSearchParams({ uid })).then(d => d.items).catch(() => [])]).then(([r, docs]) => {
-      // Edits from "All data" and the raw view carry no "player N:" note; they count when they touched one of the
-      // player's own documents. One write can journal several documents (the player, their stages, a friend's record)
-      // under the same note; the hub shows it once.
-      const own = new Set(docs.map(d => `${d.collection}\n${d.id}`));
-      const mine = r.items.filter(h => (h.note && h.note.startsWith(`player ${uid}:`)) || own.has(`${h.collection}\n${h.docId}`))
-        .filter((h, i, all) => i === 0 || all[i - 1].note !== h.note || all[i - 1].action !== h.action).slice(0, 3);
+    // The server keeps the entries about this player: a "player N:" note, or (edits from "All data" and the raw view)
+    // a change to one of their documents. One write can journal several documents (the player, their stages, a
+    // friend's record) under the same note; the hub shows it once.
+    api('GET', '/history?' + new URLSearchParams({ uid, limit: 3 })).then(r => {
+      const mine = r.items.filter((h, i, all) => i === 0 || all[i - 1].note !== h.note || all[i - 1].action !== h.action).slice(0, 3);
       recent.fill(mine.length
         ? list(mine.map(h => row({ lead: 'history', title: A.noteText(h), meta: dateTime(h.at), chevron: true,
           onclick: () => A.go('/history') })))
@@ -363,7 +361,7 @@
   ].map(([path, key, ic]) => [path, t(key), ic]));
   A.route('/p/:uid/search', async ({ uid }, seq) => {
     A.screen(seq, { title: t('searchInPlayer'), back: `/p/${uid}`, body: skeleton(4) });
-    const p = await A.player(uid);
+    const [p, allEquips] = await Promise.all([A.player(uid), A.playerEquips(uid)]);
     const holder = el('div');
     const search = A.searchField(t('searchPlaceholder'), q => draw(q), { autofocus: true });
     const sheets = A.playerSheets;
@@ -376,7 +374,7 @@
         .map(x => row({ title: x.name, meta: `ID ${x.id}`, end: el('span', { class: 'value' }, fmt(x.count)), onclick: () => sheets.countSheet(uid, x, { removable: true }) }));
       const chars = p.characters.filter(c => A.matches(q, c)).slice(0, 20)
         .map(c => row({ title: A.nameOf(c), meta: `Lv ${c.level} · ID ${c.id}`, chevron: true, onclick: () => sheets.charSheet(uid, c) }));
-      const equips = p.equips.filter(x => A.matches(q, x) || String(x.templateId) === q).slice(0, 20)
+      const equips = allEquips.filter(x => A.matches(q, x) || String(x.templateId) === q).slice(0, 20)
         .map(x => row({ title: x.name, meta: `Lv ${x.level} · ID ${x.id}` + (x.wearer ? ` · ${x.wearer}` : ''), chevron: true, onclick: () => sheets.equipSheet(uid, x) }));
       const groups = [[t('groupScreens'), screens], [t('groupItems'), items], [t('groupChars'), chars], [t('groupEquips'), equips]].filter(([, r]) => r.length);
       holder.fill(groups.length ? groups.map(([label, rows]) => section(label, list(rows))) : empty(t('noMatch'), t('noOwnedMatch')));

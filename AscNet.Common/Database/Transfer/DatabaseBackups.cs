@@ -54,7 +54,12 @@ namespace AscNet.Common.Database.Transfer
             return new FileStream(path, options);
         }
 
-        public static async Task<BackupInfo> CreateAsync(IMongoDatabase db, string directory, string reason, CancellationToken ct = default)
+        /// <summary>
+        /// Takes a backup, then drops the oldest automatic ones beyond <see cref="KeepAutomatic"/>. <paramref name="inUse"/>
+        /// is never dropped: a restore takes a backup first, and the file it is about to read may be the oldest.
+        /// </summary>
+        public static async Task<BackupInfo> CreateAsync(IMongoDatabase db, string directory, string reason, CancellationToken ct = default,
+            string? inUse = null)
         {
             if (!Reason.IsMatch(reason))
                 throw new ArgumentException("Invalid backup reason.", nameof(reason));
@@ -69,7 +74,7 @@ namespace AscNet.Common.Database.Transfer
                 now = now.AddMilliseconds(1);
             } while (File.Exists(path));
             await DatabaseArchive.ExportToFileAsync(db, path, reason, ct);
-            Prune(directory);
+            Prune(directory, inUse);
             return Describe(path)!;
         }
 
@@ -116,10 +121,13 @@ namespace AscNet.Common.Database.Transfer
         }
 
         /// <summary>Keeps the newest automatic backups; ones the player made by hand stay until they delete them.</summary>
-        private static void Prune(string directory)
+        private static void Prune(string directory, string? inUse)
         {
+            string? kept = inUse is null ? null : Path.GetFullPath(inUse);
             foreach (BackupInfo old in List(directory).Where(b => b.Reason.StartsWith("before-", StringComparison.Ordinal)).Skip(KeepAutomatic))
             {
+                if (kept is not null && string.Equals(Path.GetFullPath(old.Path), kept, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    continue;
                 try
                 {
                     File.Delete(old.Path);

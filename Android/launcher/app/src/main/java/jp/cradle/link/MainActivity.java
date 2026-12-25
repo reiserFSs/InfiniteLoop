@@ -146,8 +146,9 @@ public final class MainActivity extends Activity {
         new RegionProfile("EN", "com.kurogame.punishing.grayraven.en"),
         new RegionProfile("JP", "com.herogame.gplay.punishing.grayraven.jp"),
         new RegionProfile("TW", "com.kurogame.punishing.grayraven.tw"),
-        new RegionProfile("KR", "com.kurogame.punishing.grayraven.kr"),
-        new RegionProfile("CN", "com.kurogame.haru.hero")
+        new RegionProfile("KR", "com.kurogame.punishing.grayraven.kr")
+        // CN は未対応。
+        // new RegionProfile("CN", "com.kurogame.haru.hero")
     };
 
     static volatile boolean foreground;
@@ -652,7 +653,8 @@ public final class MainActivity extends Activity {
         pal = Palette.of(this);
         w = new Widgets(this, pal);
         if (savedInstanceState != null) {
-            selectedRegionIndex = savedInstanceState.getInt("region", 1);
+            int restoredRegion = savedInstanceState.getInt("region", -1);
+            selectedRegionIndex = restoredRegion >= 0 && restoredRegion < REGIONS.length ? restoredRegion : startupRegion(-1);
             pendingCdnApply = savedInstanceState.getString("pendingCdnApply");
             clientCdnApplying = savedInstanceState.getString("clientCdnApplying");
             clientCdnJob = savedInstanceState.getString("clientCdnJob");
@@ -1903,7 +1905,8 @@ public final class MainActivity extends Activity {
     private int startupRegion(int saved) {
         String[] names = new String[REGIONS.length];
         for (int index = 0; index < REGIONS.length; index++) names[index] = REGIONS[index].name;
-        return ClientPackages.startupRegion(names, installedClients(), saved);
+        return ClientPackages.startupRegion(names, installedClients(), saved,
+            android.content.res.Resources.getSystem().getConfiguration().getLocales().get(0));
     }
 
     private void renderClientManagement() {

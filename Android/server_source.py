@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # copies from Resources, the Android helpers pack-server.ps1 adds, and the packers themselves).
 INPUTS = (
     "AscNet", "AscNet.Common", "AscNet.GameServer", "AscNet.SDKServer", "AscNet.Logging", "AscNet.Table", "AscNet.P2P", "Resources",
-    "Android/relay.py", "Android/outbound_proxy.py", "Android/pack-server.ps1", "Android/server_parts.py",
+    "Android/relay.py", "Android/outbound_proxy.py", "Android/ci/build-p2p.sh", "Android/pack-server.ps1", "Android/server_parts.py",
     "global.json", "NuGet.Config", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
 )
 SOURCE = re.compile(r"[0-9a-f]{64}")

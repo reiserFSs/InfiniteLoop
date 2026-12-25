@@ -332,5 +332,26 @@ internal partial class Program
         int reloadedGroupSkill = Reload().Characters.Single(c => c.Id == specificRow.CharacterId).SkillList.Single(s => s.Id == groupSkill).Level;
         AssertEqual(true, reloadedGroupSkill <= capOverrun,
             "/equip max clamps wearer base skill level so overrun bonus stays within client cap");
+
+        // The database tool edits up to the effect ceiling (35): gear steps from it leave a skill past the upgrade terminal
+        // alone unless base + bonuses would pass the ceiling. The same steps as commands hold it to the upgrade terminal.
+        CharacterSkill edited = specificChar.SkillList.Single(s => s.Id == groupSkill);
+        int EditingCap() => Character.EditingSkillCap(roster.Equips, specificChar, groupSkill);
+        AssertEqual(35, Character.SkillLevelCeiling(groupSkill), "the overrun skill has 35 levels");
+        const int PastTerminal = 25;
+        AssertEqual(true, PastTerminal > Character.SkillUpgradeTerminalLevel(groupSkill), "the edited level is past the upgrade terminal");
+        specific.WeaponOverrunData = new();
+        edited.Level = PastTerminal;
+        Rejected("allows at most", "command overrun with an edited skill", "overrun", specific.Id.ToString(), "max");
+        AscNet.GameServer.Game.EquipBuild.SetOverrunLevel(harness.Session, specific, int.MaxValue, editing: true);
+        AssertEqual((specificMax, PastTerminal), (specific.WeaponOverrunData.Level, edited.Level), "a tool overrun keeps the edited skill level");
+        AscNet.GameServer.Game.PlayerBuild.MaxEquips(harness.Session, [specific], out _, editing: true);
+        AssertEqual(PastTerminal, edited.Level, "the tool's equipment max keeps the edited skill level");
+        edited.Level = 35;
+        AscNet.GameServer.Game.PlayerBuild.MaxEquips(harness.Session, [specific], out _, editing: true);
+        AssertEqual(EditingCap(), edited.Level, "the tool's equipment max lowers a skill only to 35 minus its bonuses");
+        Run("max", $"c{specificRow.CharacterId}");
+        Drain();
+        AssertEqual(true, edited.Level <= Character.SkillUpgradeTerminalLevel(groupSkill), "/equip max holds the wearer's skill to the upgrade terminal");
     }
 }

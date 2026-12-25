@@ -411,8 +411,13 @@ public static class CharacterEditor
             Owned(session, characterId);
             EquipData equip = OwnedEquip(session, equipId);
             int site = Character.ResolveEquipTemplate(equip.TemplateId)?.Site ?? -1;
+            Dictionary<uint, int> wearers = EquipBuild.Wearers(session);
             Game(OfflineRequests.Call(session, new EquipPutOnRequest { CharacterId = (int)characterId, EquipId = (int)equipId, Site = site },
                 EquipModule.EquipPutOnRequestHandler), "wearing this equipment");
+            // The game's handler has saved by now; a refusal here is put back by the journal (PlayerEditor.JournalDocuments).
+            if (EquipBuild.WornSkillOverflow(session, wearers) is { } over)
+                throw new EditRejected("not-allowed", $"Character {over.CharacterId} skill {over.SkillId} is level {over.Level}; with this gear the client " +
+                    $"allows at most level {over.Cap} with its resonance and overclock bonuses. Lower the skill level first.");
         });
 
     /// <summary>Takes a memory off (EquipTakeOffRequest); a weapon cannot be taken off, only swapped.</summary>

@@ -56,7 +56,7 @@
       bosses: '解放したボス', noBosses: 'まだありません', difficulties: d => d.length ? `難易度 ${d.join('・')}` : '難易度なし',
       current: '選択中', findOption: '名前で絞り込む',
       errors: {
-        'bad-chapter': 'その章はありません。', 'not-cleared': '先にこの章をクリア済みにしてください。駐屯できるのはクリアした章だけです。',
+        'not-cleared': '先にこの章をクリア済みにしてください。駐屯できるのはクリアした章だけです。',
         'garrison-taken': 'このキャラは別の章に駐屯しています。先にそちらを外してください。',
         'mode-not-started': 'このモードはまだ始まっていません。', 'mode-closed': '今は開催されていないため、ゲームが受け付けません。',
         'no-run': '進行中の挑戦はありません。', unchanged: '変更はありませんでした。', 'bad-field': '変えられない項目です。',
@@ -104,7 +104,7 @@
       bosses: 'Unlocked bosses', noBosses: 'None yet', difficulties: d => d.length ? `Difficulty ${d.join(', ')}` : 'No difficulty',
       current: 'Chosen', findOption: 'Filter by name',
       errors: {
-        'bad-chapter': 'That chapter does not exist.', 'not-cleared': 'Mark this chapter cleared first; only a cleared chapter takes a garrison.',
+        'not-cleared': 'Mark this chapter cleared first; only a cleared chapter takes a garrison.',
         'garrison-taken': 'This character guards another chapter. Remove it there first.',
         'mode-not-started': 'This mode has not started yet.', 'mode-closed': 'It is not running now, so the game refuses this.',
         'no-run': 'There is no run in progress.', unchanged: 'Nothing changed.', 'bad-field': 'That cannot be changed.',

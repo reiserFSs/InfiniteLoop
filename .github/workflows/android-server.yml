@@ -18,6 +18,7 @@ on:
       - '!AscNet*/**/*.md'
       - 'Android/relay.py'
       - 'Android/outbound_proxy.py'
+      - 'Android/ci/build-p2p.sh'
       - 'Android/pack-server.ps1'
       - 'Android/publish-server.py'
       - 'Android/server_parts.py'
@@ -41,7 +42,7 @@ permissions:
 jobs:
   # Whether these server sources are already the published build (then there is nothing to build or publish).
   plan:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -63,8 +64,58 @@ jobs:
           [[ "$FORCE" != true ]] || args+=(--force)
           python3 Android/server_source.py "${args[@]}"
 
-  build:
+  # Online play for ARM64 phones, from the cache when AscNet.P2P did not change (shared with android-release.yml).
+  p2p:
     needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Cache the built program
+        id: cache-p2p
+        uses: actions/cache@v4
+        with:
+          path: p2p
+          key: arm-p2p-program-${{ hashFiles('Android/ci/build-p2p.sh', 'AscNet.P2P/**') }}
+      - name: Cache Cargo dependencies
+        if: steps.cache-p2p.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            AscNet.P2P/target
+          key: arm-p2p-release-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
+          restore-keys: arm-p2p-release-
+      - name: Build
+        if: steps.cache-p2p.outputs.cache-hit != 'true'
+        run: Android/ci/build-p2p.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-p2p
+          path: p2p
+          if-no-files-found: error
+          retention-days: 1
+
+  # Beside the build; publish waits for both.
+  p2p-tests:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/p2p-arm-tests.yml
+
+  packaging-tests:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test Android server packaging
+        run: |
+          python3 -m unittest discover -s Android/tests -p test_rolling_server.py
+          python3 -m unittest discover -s Android/tests -p test_server_parts.py
+
+  build:
+    needs: [plan, p2p]
     if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
@@ -77,54 +128,56 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            AscNet.P2P/target
-          key: ${{ runner.os }}-${{ runner.arch }}-p2p-cargo-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-p2p-cargo-
-      - name: Build P2P
-        env:
-          CC_aarch64_unknown_linux_musl: musl-gcc
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: s
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_STRIP: symbols
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-          rustup target add aarch64-unknown-linux-musl
-          cargo test --locked --manifest-path AscNet.P2P/Cargo.toml
-          cargo build --release --locked --manifest-path AscNet.P2P/Cargo.toml --target aarch64-unknown-linux-musl
-          ! readelf -l AscNet.P2P/target/aarch64-unknown-linux-musl/release/ascnet-p2p | grep -q INTERP
-      - uses: actions/cache@v4
-        with:
-          path: |
             ~/.nuget/packages
           key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Packages.props', 'NuGet.Config') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-nuget-
-      - uses: actions/cache@v4
+      # AscNet.Common holds the code generated from every table: a third of the build, and it seldom changes. The key is
+      # the exact content of all it is built from, so a build found here is the one these sources give. android-release.yml
+      # uses the same entry.
+      - name: Cache the built AscNet.Common
+        id: common
+        uses: actions/cache@v4
         with:
           path: |
             AscNet.Table/bin
             AscNet.Table/obj
-          key: ${{ runner.os }}-${{ runner.arch }}-table-${{ hashFiles('AscNet.Table/**', 'Resources/table/**/*.tsv') }}
-      - name: Test Android server packaging
+            AscNet.Logging/bin
+            AscNet.Logging/obj
+            AscNet.Common/bin
+            AscNet.Common/obj
+          key: ${{ runner.os }}-${{ runner.arch }}-common-release-${{ hashFiles('AscNet.Table/**', 'AscNet.Logging/**', 'AscNet.Common/**', 'Resources/table/**/*.tsv', 'global.json', 'NuGet.Config', 'Directory.*') }}
+      # The SDK writes the commit into every library, which would make each commit rebuild this one; AscNet and
+      # AscNet.SDKServer, which report it, keep it.
+      - name: Leave the commit out of AscNet.Common
         run: |
-          python3 -m unittest discover -s Android/tests -p test_rolling_server.py
-          python3 -m unittest discover -s Android/tests -p test_server_parts.py
+          for project in AscNet.Table AscNet.Logging AscNet.Common; do
+            echo '<Project><PropertyGroup><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion><EnableSourceLink>false</EnableSourceLink></PropertyGroup></Project>' > $project/Directory.Build.props
+          done
+      # MSBuild compares times: a checkout makes every source newer than the restored build of the same content.
+      - name: Mark the restored build as current
+        if: steps.common.outputs.cache-hit == 'true'
+        run: |
+          touch "$RUNNER_TEMP/now"
+          find AscNet.Table/{bin,obj} AscNet.Logging/{bin,obj} AscNet.Common/{bin,obj} -type f -exec touch -r "$RUNNER_TEMP/now" {} +
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-p2p
+          path: p2p
       - name: Record the server sources
         run: |
           python3 Android/server_source.py fingerprint > "$RUNNER_TEMP/source"
       - name: Package Android server
+        env:
+          # The analyzers only print warnings; the compiled server is the same without them.
+          RunAnalyzers: "false"
         run: |
           out="$PWD/dist/$GITHUB_SHA"
           mkdir -p "$out"
           payload="$out/server-$GITHUB_SHA.tar.gz"
           pwsh -NoProfile -File Android/pack-server.ps1 -Archive "$payload" -Revision "$GITHUB_SHA" \
             -PartsDirectory "$out" -Manifest "$out/server-$GITHUB_SHA.parts" \
-            -P2pBinary "$PWD/AscNet.P2P/target/aarch64-unknown-linux-musl/release/ascnet-p2p"
+            -P2pBinary "$PWD/p2p/ascnet-p2p-aarch64"
           digest=$(sha256sum "$payload" | cut -d' ' -f1)
           jq -n --arg commit "$GITHUB_SHA" --arg sha256 "$digest" --arg source "$(cat "$RUNNER_TEMP/source")" \
             '{commit:$commit,sha256:$sha256,source:$source}' > "$out/android-server.json"
@@ -138,7 +191,7 @@ jobs:
           retention-days: 2
 
   publish:
-    needs: build
+    needs: [build, p2p-tests, packaging-tests]
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:

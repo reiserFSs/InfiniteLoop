@@ -7,10 +7,11 @@ import static org.junit.Assert.assertTrue;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Locale;
 import org.junit.Test;
 
 public final class ClientPackagesTest {
-    private static final String[] REGIONS = {"EN", "JP", "TW", "KR", "CN"};
+    private static final String[] REGIONS = {"EN", "JP", "TW", "KR"};
 
     @Test
     public void everyRegionAndStoreBuildIsRecognised() {
@@ -22,8 +23,8 @@ public final class ClientPackagesTest {
         assertEquals("TW", ClientPackages.region("com.herogame.gplay.punishing.grayraven.tw"));
         assertEquals("KR", ClientPackages.region("com.kurogame.gplay.punishing.grayraven.kr"));
         assertEquals("KR", ClientPackages.region("com.herogame.gplay.punishing.grayraven.kr"));
-        assertEquals("CN", ClientPackages.region("com.kurogame.haru.kuro"));
-        assertEquals("CN", ClientPackages.region("com.kurogame.haru.hero"));
+        assertNull(ClientPackages.region("com.kurogame.haru.kuro"));
+        assertNull(ClientPackages.region("com.kurogame.haru.hero"));
     }
 
     @Test
@@ -58,10 +59,25 @@ public final class ClientPackagesTest {
     public void savedRegionIsKeptEvenWhenOnlyAnotherClientIsInstalled() {
         String en = "com.kurogame.gplay.punishing.grayraven.en";
         String jp = "com.herogame.gplay.punishing.grayraven.jp";
-        assertEquals(1, ClientPackages.startupRegion(REGIONS, Arrays.asList(en, jp), 1));
-        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.singletonList(en), 1));
-        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.singletonList(en), -1));
-        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), 1));
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Arrays.asList(en, jp), 1, Locale.ENGLISH));
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.singletonList(en), 1, Locale.ENGLISH));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.singletonList(en), -1, Locale.JAPANESE));
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), 1, Locale.ENGLISH));
+    }
+
+    @Test
+    public void initialRegionFollowsDeviceLanguageAndInstalledClients() {
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.JAPANESE));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.ENGLISH));
+        assertEquals(3, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.KOREAN));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.SIMPLIFIED_CHINESE));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.singletonList("com.kurogame.haru.hero"), -1, Locale.SIMPLIFIED_CHINESE));
+        assertEquals(2, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.TRADITIONAL_CHINESE));
+        assertEquals(2, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.forLanguageTag("zh-HK")));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.forLanguageTag("zh-Hans-HK")));
+        assertEquals(0, ClientPackages.startupRegion(REGIONS, Collections.emptyList(), -1, Locale.FRENCH));
+        assertEquals(1, ClientPackages.startupRegion(REGIONS, Arrays.asList("com.kurogame.gplay.punishing.grayraven.en",
+            "com.herogame.gplay.punishing.grayraven.jp"), -1, Locale.JAPANESE));
     }
 
     @Test
@@ -87,7 +103,7 @@ public final class ClientPackagesTest {
         assertEquals(1, ClientPackages.reconcileRegion(REGIONS, Collections.emptyList(), 1));
         assertEquals(1, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.termux"), 1));
         assertEquals(-1, ClientPackages.reconcileRegion(REGIONS, Collections.emptyList(), -1));
-        assertEquals(4, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.kurogame.haru.hero"), -1));
+        assertEquals(-1, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.kurogame.haru.hero"), -1));
         assertEquals(0, ClientPackages.reconcileRegion(REGIONS, Collections.singletonList("com.kurogame.punishing.grayraven.en"), 9));
     }
 
@@ -96,7 +112,7 @@ public final class ClientPackagesTest {
         java.util.List<String> installed = Arrays.asList("com.herogame.gplay.punishing.grayraven.jp", "com.kurogame.haru.hero",
             "com.example.other");
         assertTrue(ClientPackages.installedFor("JP", installed));
-        assertTrue(ClientPackages.installedFor("CN", installed));
+        assertFalse(ClientPackages.installedFor("CN", installed));
         assertFalse(ClientPackages.installedFor("EN", installed));
         assertFalse(ClientPackages.installedFor("KR", installed));
         assertFalse(ClientPackages.installedFor("JP", Collections.emptyList()));
