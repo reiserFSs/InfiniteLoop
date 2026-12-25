@@ -196,6 +196,7 @@ namespace AscNet.GameServer.Handlers
             if (actionPointCost <= 0 || count > int.MaxValue / actionPointCost)
                 return false;
             int totalCost = actionPointCost * count;
+            int teamExp = checked((data.StageData.TeamExp ?? 0) * count);
             long actionPoints = session.inventory.Items.FirstOrDefault(item => item.Id == Inventory.ActionPoint)?.Count ?? 0;
             if (actionPoints < totalCost)
                 return false;
@@ -210,8 +211,13 @@ namespace AscNet.GameServer.Handlers
             {
                 application = RewardHandler.ApplyRewards(all, session);
                 application.ItemData.ItemDataList.Add(session.inventory.Do(Inventory.ActionPoint, -totalCost));
-                if (RecordStageClear(session.player, (uint)data.Stage.Id, count))
-                    session.player.SaveChecked();
+                if (teamExp > 0)
+                {
+                    application.ItemData.ItemDataList.Add(session.inventory.Do(Inventory.TeamExp, teamExp));
+                    session.ExpSanityCheck();
+                }
+                RecordStageClear(session.player, (uint)data.Stage.Id, count);
+                session.player.SaveChecked();
                 session.inventory.Save();
                 session.character.Save();
             }

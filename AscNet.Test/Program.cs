@@ -25077,6 +25077,8 @@ namespace AscNet.Test
                 "Simulated Battlefield auto-clear visible reward goods");
             AssertEqual(0L, inventory.Items.Single(item => item.Id == Inventory.ActionPoint).Count,
                 "Simulated Battlefield auto-clear action-point cost");
+            AssertEqual(60L, inventory.Items.Single(item => item.Id == Inventory.TeamExp).Count,
+                "Simulated Battlefield auto-clear player EXP");
             player.SimulatedBattlefield.RepeatChallengeLevel = 1;
             player.SimulatedBattlefield.RepeatChallengeExp = 0;
             player.SimulatedBattlefield.RepeatChallengeCleared = false;
