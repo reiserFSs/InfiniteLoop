@@ -40,7 +40,7 @@ public final class TermuxCommandsTest {
         Path current = Files.createDirectories(home.resolve(".local/share/infinite-loop/current"));
         Files.write(current.resolve("setup.sh"), "echo \"online=${INFINITE_LOOP_ONLINE:-unset} arguments=$*\"\n".getBytes(StandardCharsets.UTF_8));
         assertEquals("online=1 arguments=start", run(home, TermuxCommands.start(true, "start")));
-        assertEquals("online=unset arguments=start http://proxy:1", run(home, TermuxCommands.start(false, "start", "http://proxy:1")));
+        assertEquals("online=0 arguments=start http://proxy:1", run(home, TermuxCommands.start(false, "start", "http://proxy:1")));
         assertEquals("setup start", TermuxCommands.describe(TermuxCommands.start(true, "start")));
     }
 
@@ -49,7 +49,7 @@ public final class TermuxCommandsTest {
         line.addAll(java.util.List.of(arguments));
         ProcessBuilder command = new ProcessBuilder(line).redirectErrorStream(true);
         command.environment().put("HOME", home.toString());
-        command.environment().remove("INFINITE_LOOP_ONLINE");
+        command.environment().put("INFINITE_LOOP_ONLINE", "1");
         Process process = command.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
         assertEquals(output, 0, process.waitFor());

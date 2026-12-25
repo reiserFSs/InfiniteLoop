@@ -164,10 +164,15 @@ namespace AscNet.Common.Database.Transfer
             Journal(db, "delete", collection, before["_id"], before, null);
         }
 
+        /// <summary>
+        /// The newest history entries, without the document pictures they keep for undo (each can be a whole player's
+        /// characters, so reading them would move megabytes for a list that shows a line per entry).
+        /// </summary>
         public static List<BsonDocument> History(IMongoDatabase db, int limit = 100)
         {
             return db.GetCollection<BsonDocument>(HistoryCollection).Find(FilterDefinition<BsonDocument>.Empty)
-                .Sort(new BsonDocument("_id", -1)).Limit(Math.Clamp(limit, 1, HistoryLimit)).ToList();
+                .Sort(new BsonDocument("_id", -1)).Limit(Math.Clamp(limit, 1, HistoryLimit))
+                .Project(Builders<BsonDocument>.Projection.Exclude("before").Exclude("after")).ToList();
         }
 
         /// <summary>The change group the current write records under; set by <see cref="BeginGroup"/>.</summary>
@@ -223,12 +228,15 @@ namespace AscNet.Common.Database.Transfer
                 throw new EditRejected("before-import", "This change was made before the data was imported or restored; it cannot be undone now.");
             if (entries.Any(e => e.GetValue("undone", false).ToBoolean()))
                 throw new EditRejected("already-undone", "This change was already undone.");
-            if (entries.Count > HistoryLimit)
+            // The history keeps its newest entries; an action whose oldest entries were dropped (a long one, or one that
+            // aged out) cannot be put back whole, and putting back part of it would leave its documents disagreeing.
+            if (entries.Any(e => e.GetValue("trimmed", false).ToBoolean()))
                 throw new EditRejected("group-changed", "Part of this change is no longer in the history.");
 
             // Walk the group backwards over a picture of each document, so a document changed twice in one action is
             // checked against its last state and put back to its first.
             Dictionary<(string Collection, BsonValue Id), BsonDocument?> state = new();
+            Dictionary<(string Collection, BsonValue Id), BsonDocument?> original = new();
             BsonDocument? Current(string collection, BsonValue id)
             {
                 if (!state.TryGetValue((collection, id), out BsonDocument? doc))
@@ -236,6 +244,7 @@ namespace AscNet.Common.Database.Transfer
                     CheckCollection(collection);
                     doc = db.GetCollection<BsonDocument>(collection).Find(new BsonDocument("_id", id)).FirstOrDefault();
                     state[(collection, id)] = doc;
+                    original[(collection, id)] = doc;
                 }
                 return doc;
             }
@@ -253,13 +262,32 @@ namespace AscNet.Common.Database.Transfer
                 state[(collection, id)] = before;
                 steps.Add((collection, id, current, before, e.GetValue("note", BsonNull.Value) is { IsString: true } note ? note.AsString : null));
             }
-            foreach (((string collection, BsonValue id), BsonDocument? final) in state)
+            // Removals first, so a document put back never collides with one the same action added in its place (a unique
+            // index); and all or nothing: when one write fails, the ones already made are reverted.
+            List<((string Collection, BsonValue Id) Key, BsonDocument? Final)> writes = state.Where(pair => pair.Value is null)
+                .Concat(state.Where(pair => pair.Value is not null)).Select(pair => (pair.Key, pair.Value)).ToList();
+            List<(string Collection, BsonValue Id)> applied = new();
+            void Put(string collection, BsonValue id, BsonDocument? doc)
             {
                 IMongoCollection<BsonDocument> target = db.GetCollection<BsonDocument>(collection);
-                if (final is null)
+                if (doc is null)
                     target.DeleteOne(new BsonDocument("_id", id));
                 else
-                    target.ReplaceOne(new BsonDocument("_id", id), final, new ReplaceOptions { IsUpsert = true });
+                    target.ReplaceOne(new BsonDocument("_id", id), doc, new ReplaceOptions { IsUpsert = true });
+            }
+            try
+            {
+                foreach (((string collection, BsonValue id), BsonDocument? final) in writes)
+                {
+                    applied.Add((collection, id));
+                    Put(collection, id, final);
+                }
+            }
+            catch (MongoException ex)
+            {
+                for (int i = applied.Count - 1; i >= 0; i--)
+                    Put(applied[i].Collection, applied[i].Id, original[applied[i]]);
+                throw new EditRejected("changed-since", "The change could not be undone; other data now conflicts with it: " + ex.Message);
             }
             history.UpdateMany(new BsonDocument("_id", new BsonDocument("$in", new BsonArray(entries.Select(e => e["_id"])))),
                 new BsonDocument("$set", new BsonDocument("undone", true)));
@@ -302,9 +330,17 @@ namespace AscNet.Common.Database.Transfer
             }
             history.InsertOne(entry);
             BsonDocument? oldest = history.Find(FilterDefinition<BsonDocument>.Empty).Sort(new BsonDocument("_id", -1))
-                .Skip(HistoryLimit).Limit(1).FirstOrDefault();
+                .Skip(HistoryLimit).Limit(1).Project(Builders<BsonDocument>.Projection.Include("_id")).FirstOrDefault();
             if (oldest is not null)
-                history.DeleteMany(new BsonDocument("_id", new BsonDocument("$lte", oldest["_id"])));
+            {
+                BsonDocument dropped = new("_id", new BsonDocument("$lte", oldest["_id"]));
+                List<BsonValue> groups = history.Distinct<BsonValue>("group", dropped).ToList().Where(g => g.IsObjectId).ToList();
+                history.DeleteMany(dropped);
+                // What is left of those actions can no longer be undone as a whole (see Undo).
+                if (groups.Count > 0)
+                    history.UpdateMany(new BsonDocument("group", new BsonDocument("$in", new BsonArray(groups))),
+                        new BsonDocument("$set", new BsonDocument("trimmed", true)));
+            }
         }
     }
 }

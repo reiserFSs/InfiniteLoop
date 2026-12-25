@@ -38,12 +38,9 @@ final class TermuxCommands {
         return command("", args);
     }
 
-    /**
-     * Starts the server, with online play when {@code online}. The choice travels as a variable: a setup.sh from before
-     * online play does not read it and starts offline, where an extra argument would stop it.
-     */
+    // 前回のオンライン設定を引き継がないよう、オフ時も明示する。
     static String[] start(boolean online, String... args) {
-        return command(online ? "export INFINITE_LOOP_ONLINE=1; " : "", args);
+        return command("export INFINITE_LOOP_ONLINE=" + (online ? "1; " : "0; "), args);
     }
 
     private static String[] command(String before, String... args) {

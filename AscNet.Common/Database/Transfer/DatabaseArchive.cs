@@ -366,7 +366,7 @@ namespace AscNet.Common.Database.Transfer
             ArchiveManifest manifest = Verify(archivePath, ct);
             string? backupPath = null;
             if (backupDirectory is not null)
-                backupPath = (await DatabaseBackups.CreateAsync(db, backupDirectory, "before-import", ct)).Path;
+                backupPath = (await DatabaseBackups.CreateAsync(db, backupDirectory, "before-import", ct, inUse: archivePath)).Path;
 
             await DropStagingAsync(db, ct);
             try

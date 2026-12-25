@@ -30,7 +30,8 @@ public static class RecommendedGear
     /// <param name="KeepBaseLevels">
     /// When a recommended skill resonance would take a skill past its cap (Lv 35 or the end of its table, bonuses counted):
     /// false (default) lowers that skill's base level just enough, so the level in battle stays at the cap and the loadout is
-    /// the recommended one; true keeps the base level and leaves that resonance out.
+    /// the recommended one; true keeps the base level and leaves that resonance out. A worn piece that already carries such a
+    /// resonance or overclock lowers the base level either way, as "max equipment" does: the battle cannot load past the cap.
     /// </param>
     public sealed record Options(bool AddMissing = true, WornByOther WornByOther = WornByOther.Skip, bool MaxPieces = true, bool Partner = true,
         bool KeepBaseLevels = false);
@@ -189,6 +190,7 @@ public static class RecommendedGear
         TeamRecommendBaseCharacterTable cfg = BaseRows.Value[target.Id];
         int changes = 0;
         Dictionary<uint, int> skillsBefore = character.SkillList.ToDictionary(skill => skill.Id, skill => skill.Level);
+        Dictionary<uint, int> wearers = EquipBuild.Wearers(session);
 
         // 1. Wear the weapon and the six memories.
         List<(int TemplateId, int Site)> loadout = [(cfg.WeaponId, 0)];
@@ -203,6 +205,9 @@ public static class RecommendedGear
             pieces.Add((view, equip));
         }
         EquipData? weapon = pieces.Find(piece => piece.View.Site == 0 && piece.Equip is not null).Equip;
+        // Worn pieces bring their skill resonance and overclock with them (a moved weapon also to whoever it swapped with):
+        // a base level that would pass the cap with them is lowered, as step 3 does for a raised overclock, and reported.
+        EquipBuild.ClampSkillsToCap(session, EquipBuild.Rewore(session, wearers));
 
         // 2. Resonance as the row recommends; a pick that would pass the skill cap (or is not in the slot's pool) is left out.
         List<ResonanceStep> resonances = [];

@@ -143,8 +143,6 @@ final class OfficialApkInstaller {
                             }
                             try {
                                 Part part = inspect(source, expectedSigner, Build.VERSION.SDK_INT);
-                                // Any build of the same region is accepted (e.g. CN ships as both haru.kuro and
-                                // haru.hero); all selected parts must still agree with each other on which one.
                                 String actual = parts.isEmpty() ? null : parts.get(0).packageName();
                                 boolean packageOk = actual == null
                                     ? java.util.Objects.equals(ClientPackages.region(packageName), ClientPackages.region(part.packageName()))

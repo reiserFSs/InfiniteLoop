@@ -7,6 +7,36 @@ namespace AscNet.SDKServer.Controllers
     /// <summary>The player page's missions, dormitory, teams, friends, research records and guild screens.</summary>
     public partial class DbToolController
     {
+        private static int missionsWarmed;
+
+        /// <summary>The background build of the missions screen started by the first player screen, if any (tests wait on it).</summary>
+        internal static Task? MissionsWarmup { get; private set; }
+
+        /// <summary>
+        /// The first build of the missions screen after a start reads the game's task tables and compiles their code, most of
+        /// a second, longer on a phone. The first player screen starts it in the background on a copy of that player's data
+        /// that is never saved, so the missions screen opens at its usual speed. Not while someone plays: the game is busy
+        /// then, and the missions screen cannot open anyway.
+        /// </summary>
+        private static void WarmMissions(long uid)
+        {
+            if (ActiveSessions() > 0 || DbMaintenance.RestartRequired || Interlocked.Exchange(ref missionsWarmed, 1) == 1)
+                return;
+            using (ExecutionContext.SuppressFlow())
+                MissionsWarmup = Task.Run(() =>
+                {
+                    try
+                    {
+                        OfflinePlayerRest.WarmMissions(uid);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Only a head start: the screen builds everything itself when it opens.
+                        SDKServer.log.Warn($"Database tool: missions warm-up failed: {ex.GetType().Name}: {ex.Message}");
+                    }
+                });
+        }
+
         private static void RegisterRestApi(WebApplication app)
         {
             // Reading missions runs the game's own daily and weekly reset, which saves, so it goes through the write gate.

@@ -49,8 +49,8 @@ final class ClientCdn {
             "clEoudH0zUSDQsQa", "1819", "com.kurogame.gplay.punishing.grayraven.en", ""),
         "JP", new Region("prod-jpcdn-ak.pgr-game.com", "com.kurogame.punishing.grayraven.jp",
             "u6ubWH4wy50y8LDz", "1806", "com.herogame.gplay.punishing.grayraven.jp", ""),
-        "CN", new Region("prod-zspnsalicdn.kurogame.com", "com.kurogame.haru.kuro",
-            "tAWC541FSRl5WHwq", "18", "", "zspms-txcdn-media.kurogame.com"),
+        // "CN", new Region("prod-zspnsalicdn.kurogame.com", "com.kurogame.haru.kuro",
+        //     "tAWC541FSRl5WHwq", "18", "", "zspms-txcdn-media.kurogame.com"),
         "KR", new Region("prod-krcdn-ak.pgr-game.com", "com.kurogame.punishing.grayraven.kr",
             "vxUrzyBXEyY1L5T8", "1815", "com.herogame.gplay.punishing.grayraven.kr", ""),
         "TW", new Region("prod-twcdn-ak.pgr-game.com", "com.kurogame.punishing.grayraven.tw",
@@ -95,6 +95,7 @@ final class ClientCdn {
 
     static URI fetchDownloadPage(String code, String cached, Fetcher fetcher) {
         Region region = REGIONS.get(code);
+        if (region == null) throw new IllegalArgumentException("Unsupported client region");
         byte[] catalog = optional(fetcher, region.origin() + "client/patch/config.js", TEXT_LIMIT);
         LogDetail.event("net", "client CDN " + code + ": download page from " + (catalog == null
             ? "the cached address (store catalog unavailable, cached " + (cached == null ? "none" : LogDetail.url(cached)) + ")"

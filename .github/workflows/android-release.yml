@@ -33,6 +33,7 @@ on:
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release.yml"
       - ".github/workflows/android-server.yml"
+      - ".github/workflows/p2p-arm-tests.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -134,91 +135,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: runtime
-          key: arm-runtime-${{ hashFiles('.github/workflows/android-release.yml', 'Android/moddetect/Cargo.toml', 'Android/moddetect/Cargo.lock', 'Android/moddetect/src/**', 'AscNet.Launcher/src/bundle.rs', 'Android/runtime/requirements.txt', 'Android/wheelhouse.py', 'Android/debbundle.py', 'Android/termuxbundle.py') }}
+          key: arm-runtime-${{ hashFiles('Android/ci/build-runtime.sh', 'Android/moddetect/Cargo.toml', 'Android/moddetect/Cargo.lock', 'Android/moddetect/src/**', 'AscNet.Launcher/src/bundle.rs', 'Android/runtime/requirements.txt', 'Android/wheelhouse.py', 'Android/debbundle.py', 'Android/termuxbundle.py') }}
 
-      - name: Cache Cargo dependencies
+      - name: Build the runtime bundle
         if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            Android/moddetect/target
-          key: arm-cargo-${{ hashFiles('Android/moddetect/Cargo.lock') }}
-          restore-keys: arm-cargo-
-
-      - name: Build the mod detector
-        if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-          rustup target add aarch64-unknown-linux-musl
-          cargo build --release --locked --manifest-path Android/moddetect/Cargo.toml --target aarch64-unknown-linux-musl
-          mkdir -p runtime
-          cp Android/moddetect/target/aarch64-unknown-linux-musl/release/ascnet-moddetect runtime/moddetect-aarch64
-          # Static: no dynamic loader, so it runs wherever the phone's kernel does.
-          ! readelf -l runtime/moddetect-aarch64 | grep -q INTERP
-
-      - name: Build and test offline Python and Ubuntu dependencies
-        if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          sudo apt-get install -y --no-install-recommends ubuntu-keyring gnupg
-          python -m pip install --upgrade pip setuptools wheel
-          python Android/wheelhouse.py build --pins Android/runtime/requirements.txt \
-            --wheels runtime/wheels --lock runtime/requirements.lock
-          python Android/wheelhouse.py native --wheels runtime/wheels --lock runtime/requirements.lock
-          python Android/debbundle.py build --out runtime/debs
-          docker run --rm --network none --platform linux/arm64 \
-            -v "$PWD/runtime/debs:/repo:ro" ubuntu:24.04 bash -ec '
-              printf "%s\n" "deb [trusted=yes] file:/repo ./" >/tmp/ascnet.list
-              apt=(-o Dir::Etc::sourcelist=/tmp/ascnet.list -o Dir::Etc::sourceparts=- -o Acquire::Languages=none)
-              apt-get "${apt[@]}" update
-              read -r -a roots </repo/install-roots.txt
-              apt-get "${apt[@]}" install -y --no-install-recommends "${roots[@]}"
-              dpkg-deb -x /repo/mongodb-org-server_*_arm64.deb /tmp/mongo
-              /tmp/mongo/usr/bin/mongod --version
-              dotnet --list-runtimes | grep Microsoft.AspNetCore.App
-              python3 -m venv /tmp/venv
-              # Storage the guest packages add to Ubuntu, for the free-space check.
-              du -smx / | sed "s/^/storage MB: guest system /"
-            '
-
-      - name: Bundle Termux packages and the Ubuntu image
-        if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          # The same ubuntu:24.04 the guest packages were resolved against above, saved as an OCI archive that
-          # proot-distro installs from a local path.
-          docker pull --platform linux/arm64 ubuntu:24.04
-          docker image inspect ubuntu:24.04 --format '{{.Os}}/{{.Architecture}} {{json .RepoDigests}}'
-          docker save ubuntu:24.04 | gzip -9n > "$RUNNER_TEMP/ubuntu-24.04.oci.tar.gz"
-          python Android/termuxbundle.py build --out runtime/termux --image "$RUNNER_TEMP/ubuntu-24.04.oci.tar.gz"
-          python Android/termuxbundle.py check --out runtime/termux
-
-      # The bundle installs in a real Termux with no network, the way setup.sh installs it on a fresh phone.
-      - name: Install the Termux bundle offline
-        if: steps.cache-arm-runtime.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          docker run --rm --network none --privileged -v "$PWD/runtime/termux:/repo:ro" termux/termux-docker:aarch64 \
-            bash -ec '
-              state=$(mktemp -d); mkdir -p "$state/lists/partial"
-              printf "%s\n" "deb [trusted=yes] file:/repo ./" >"$state/sources.list"
-              apt=(-o Dir::Etc::sourcelist="$state/sources.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$state/lists" -o Acquire::Languages=none)
-              apt-get "${apt[@]}" update
-              read -r -a roots </repo/install-roots.txt
-              DEBIAN_FRONTEND=noninteractive apt-get "${apt[@]}" install -y --no-install-recommends "${roots[@]}"
-              command -v proot-distro flock python3
-              python3 -c "import ssl, sqlite3, venv; print(\"python ok\")"
-              proot-distro --version || true
-              proot-distro install /repo/rootfs/ubuntu-24.04.oci.tar.gz --name il-test
-              proot-distro login il-test -- /bin/sh -c ". /etc/os-release; echo guest \$PRETTY_NAME"
-              # Storage a first install takes in Termux (packages and the bare Ubuntu container), for the free-space check.
-              du -sm "$PREFIX" "$PREFIX/var/lib/proot-distro" | sed "s/^/storage MB: /"
-            '
+        run: Android/ci/build-runtime.sh
 
       - uses: actions/upload-artifact@v4
         with:
@@ -245,7 +166,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: p2p
-          key: arm-p2p-${{ hashFiles('.github/workflows/android-release.yml', 'AscNet.P2P/Cargo.toml', 'AscNet.P2P/Cargo.lock', 'AscNet.P2P/src/**', 'AscNet.P2P/tests/**') }}
+          key: arm-p2p-program-${{ hashFiles('Android/ci/build-p2p.sh', 'AscNet.P2P/**') }}
 
       - name: Cache Cargo dependencies
         if: steps.cache-p2p.outputs.cache-hit != 'true'
@@ -255,23 +176,12 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             AscNet.P2P/target
-          key: arm-p2p-cargo-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
-          restore-keys: arm-p2p-cargo-
+          key: arm-p2p-release-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
+          restore-keys: arm-p2p-release-
 
-      - name: Test and build
+      - name: Build P2P
         if: steps.cache-p2p.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-          rustup target add aarch64-unknown-linux-musl
-          cargo test --locked --manifest-path AscNet.P2P/Cargo.toml
-          cargo build --release --locked --manifest-path AscNet.P2P/Cargo.toml --target aarch64-unknown-linux-musl
-          mkdir -p p2p
-          cp AscNet.P2P/target/aarch64-unknown-linux-musl/release/ascnet-p2p p2p/ascnet-p2p-aarch64
-          # Static: no dynamic loader, so it does not depend on the guest's libraries.
-          ! readelf -l p2p/ascnet-p2p-aarch64 | grep -q INTERP
-          ls -l p2p
+        run: Android/ci/build-p2p.sh
 
       - uses: actions/upload-artifact@v4
         with:
@@ -282,6 +192,11 @@ jobs:
   tests:
     needs: check
     uses: ./.github/workflows/android-ci.yml
+
+  p2p-tests:
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    uses: ./.github/workflows/p2p-arm-tests.yml
 
   # Builds and signs while the tests run; nothing is published until publish below, which waits for both.
   release:
@@ -425,7 +340,7 @@ jobs:
 
   # The only job that can write: it publishes the files the release job signed, after the shared Android tests passed.
   publish:
-    needs: [check, release, tests]
+    needs: [check, release, tests, p2p-tests]
     if: needs.check.outputs.should_release == 'true' && !inputs.prepare_only
     runs-on: ubuntu-latest
     permissions:
@@ -662,7 +577,7 @@ jobs:
   # id through iroh's public discovery and exchange a profile and a message. The meeting server is not used, so no test player
   # shows up among real ones. The network can fail for its own reasons, so this one only warns.
   online-play-smoke:
-    needs: release
+    needs: [arm-runtime, p2p-runtime]
     if: inputs.prepare_only
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20

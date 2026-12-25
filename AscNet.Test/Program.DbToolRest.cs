@@ -135,6 +135,17 @@ namespace AscNet.Test
                 await Refused("/player/dorm/room", new JsonObject { ["id"] = paidRoom.Id }, HttpStatusCode.BadRequest, "already", "opening it twice");
                 await Ok("/player/dorm/place", new JsonObject { ["characterId"] = ownable[0], ["roomId"] = paidRoom.Id }, "a character moves in");
                 AssertEqual(paidRoom.Id, Saved().Dorm.Characters.First(x => x.CharacterId == ownable[0]).DormitoryId, "the character lives there");
+                // A step the game refuses half-way leaves nothing behind: moving out of the room ran (and saved) before the
+                // closed target room was refused, and the refusal must put the character back.
+                int closedRoom = TableReaderV2.Parse<DormitoryTable>().First(row => Saved().Dorm.Rooms.All(x => x.Id != row.Id)).Id;
+                BsonDocument beforeRefusal = db.GetCollection<BsonDocument>("players").Find(new BsonDocument("player_data._id", uid)).First();
+                int historyBeforeRefusal = (await Get("/history"))["items"]!.AsArray().Count;
+                await Refused("/player/dorm/place", new JsonObject { ["characterId"] = ownable[0], ["roomId"] = closedRoom }, HttpStatusCode.BadRequest, "not-owned",
+                    "moving to a room that is not open");
+                AssertEqual(paidRoom.Id, Saved().Dorm.Characters.First(x => x.CharacterId == ownable[0]).DormitoryId, "a refused move leaves the character where it was");
+                AssertEqual(true, beforeRefusal.Equals(db.GetCollection<BsonDocument>("players").Find(new BsonDocument("player_data._id", uid)).First()),
+                    "a refused step leaves the player document as it was");
+                AssertEqual(historyBeforeRefusal, (await Get("/history"))["items"]!.AsArray().Count, "a refused step journals nothing");
                 await Refused("/player/dorm/place", new JsonObject { ["characterId"] = ownable[3], ["roomId"] = paidRoom.Id }, HttpStatusCode.BadRequest, "not-owned",
                     "a character the player lacks");
                 await Ok("/player/dorm/character", new JsonObject { ["characterId"] = ownable[0], ["mood"] = 42 }, "mood set");

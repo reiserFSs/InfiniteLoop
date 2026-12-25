@@ -35,6 +35,8 @@ namespace AscNet.SDKServer.Controllers
                 DbToolAccess.Start(Common.Common.db, port);
                 SDKServer.log.Info($"Database tool: http://127.0.0.1:{port}{Prefix}/ (token in {Path.Combine(DatabaseBackups.ToolDirectory, DbToolAccess.TokenFileName)})");
                 StartAutoBackups();
+                // The page's files are compressed once; do it now rather than while the first visit waits.
+                _ = Task.Run(() => PageFiles.Value);
             }
             catch (Exception ex)
             {
@@ -75,12 +77,11 @@ namespace AscNet.SDKServer.Controllers
                     ctx.Response.Redirect(Prefix + "/");
                     return Task.CompletedTask;
                 }
-                return Asset(ctx, "index.html", "text/html; charset=utf-8");
+                return Asset(ctx, "index.html");
             });
             // The page's own files, embedded in this assembly; nothing else is served from here.
-            foreach (string script in PageScripts)
-                app.MapGet(Prefix + "/" + script, (HttpContext ctx) => Asset(ctx, script, "text/javascript; charset=utf-8"));
-            app.MapGet(Prefix + "/app.css", (HttpContext ctx) => Asset(ctx, "app.css", "text/css; charset=utf-8"));
+            foreach (string script in PageScripts.Append("bundle.js").Append("app.css"))
+                app.MapGet(Prefix + "/" + script, (HttpContext ctx) => Asset(ctx, script));
 
             Api(app, "GET", "/status", Status);
             Api(app, "GET", "/docs", ListDocuments);
@@ -169,28 +170,6 @@ namespace AscNet.SDKServer.Controllers
             return DbToolAccess.IsValid(token);
         }
 
-        private static async Task Asset(HttpContext ctx, string name, string contentType)
-        {
-            if (!LocalOnly(ctx, out int status))
-            {
-                ctx.Response.StatusCode = status;
-                return;
-            }
-            using Stream? stream = typeof(DbToolController).Assembly.GetManifestResourceStream("AscNet.SDKServer.DbTool." + name);
-            if (stream is null || PublicHostingPolicy.IsPublicMode)
-            {
-                ctx.Response.StatusCode = 404;
-                return;
-            }
-            ctx.Response.ContentType = contentType;
-            ctx.Response.Headers.CacheControl = "no-store";
-            ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
-            ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
-            ctx.Response.Headers["Content-Security-Policy"] =
-                "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'";
-            await stream.CopyToAsync(ctx.Response.Body);
-        }
-
         private static bool LocalOnly(HttpContext ctx, out int status)
         {
             status = 404;
@@ -268,7 +247,16 @@ namespace AscNet.SDKServer.Controllers
                 // Everything this request journals is one change group: undoing it puts all its documents back together.
                 using IDisposable group = DocumentEditor.BeginGroup();
                 ReportGroup(ctx);
-                await work();
+                try
+                {
+                    await work();
+                }
+                finally
+                {
+                    // Still under the gate with the game closed: the next login reads what the tool wrote.
+                    if (refuseAfterImport)
+                        AscNet.GameServer.Game.DatabaseToolCaches.Forget();
+                }
             }
             finally
             {
@@ -434,8 +422,28 @@ namespace AscNet.SDKServer.Controllers
 
         private static async Task History(HttpContext ctx)
         {
+            // With a uid: only the entries about that player (a "player N:" note, or a change to one of their documents),
+            // so the player's screen does not fetch the whole list to show its last few.
+            Func<BsonDocument, bool> shown = _ => true;
+            if (ctx.Request.Query["uid"].FirstOrDefault() is { Length: > 0 } uidText)
+            {
+                if (!long.TryParse(uidText, out long uid))
+                    throw new EditRejected("bad-uid", "'uid' must be a number.");
+                HashSet<(string, BsonValue)> own = DataTree.DocumentIds(uid).ToHashSet();
+                string prefix = $"player {uid}:";
+                shown = entry => entry.GetValue("note", BsonNull.Value) is { IsString: true } note && note.AsString.StartsWith(prefix, StringComparison.Ordinal)
+                    || own.Contains((entry["collection"].AsString, entry["doc_id"]));
+            }
+            IEnumerable<BsonDocument> entries = DocumentEditor.History(Common.Common.db).Where(shown);
+            // ...and with a limit, one line per action (an action journals each document it changed under one note).
+            if (int.TryParse(ctx.Request.Query["limit"], out int limit))
+            {
+                static string Key(BsonDocument e) => e.GetValue("note", BsonNull.Value).ToString() + "\n" + e["action"].AsString;
+                List<BsonDocument> all = entries.ToList();
+                entries = all.Where((e, i) => i == 0 || Key(all[i - 1]) != Key(e)).Take(Math.Max(limit, 1));
+            }
             JsonArray items = new();
-            foreach (BsonDocument entry in DocumentEditor.History(Common.Common.db))
+            foreach (BsonDocument entry in entries)
                 items.Add(new JsonObject
                 {
                     ["id"] = entry["_id"].AsObjectId.ToString(),

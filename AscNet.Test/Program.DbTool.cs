@@ -16,7 +16,7 @@ namespace AscNet.Test
 {
     internal partial class Program
     {
-        private static void ValidateDbTool()
+        private static void ValidateDbTool(string? part = null)
         {
             string scratch = Path.Combine(Path.GetTempPath(), "ascnet-dbtool-" + Guid.NewGuid().ToString("N"));
             string? previousToolDir = Environment.GetEnvironmentVariable("ASCNET_DB_TOOL_DIR");
@@ -25,27 +25,50 @@ namespace AscNet.Test
             try
             {
                 db.Client.DropDatabase(db.DatabaseNamespace.DatabaseName);
-                ValidateDbToolWriteGate().GetAwaiter().GetResult();
-                ValidateDbArchiveRoundTrip(db, scratch).GetAwaiter().GetResult();
-                ValidateDbArchiveRejectsDamage(db, scratch).GetAwaiter().GetResult();
-                ValidateDbDocumentEditor(db);
-                ValidateDbPlayerEditor().GetAwaiter().GetResult();
-                ValidateDbPlayerBuild().GetAwaiter().GetResult();
-                ValidateDbStagesAndAccounts().GetAwaiter().GetResult();
-                ValidateDbToolTree().GetAwaiter().GetResult();
-                ValidateDbToolGrants().GetAwaiter().GetResult();
-                ValidateDbToolCharacter().GetAwaiter().GetResult();
-                ValidateDbToolRecommend().GetAwaiter().GetResult();
-                ValidateDbToolBulk().GetAwaiter().GetResult();
-                ValidateDbToolMore().GetAwaiter().GetResult();
-                ValidateDbToolGear().GetAwaiter().GetResult();
-                ValidateDbToolRest().GetAwaiter().GetResult();
-                ValidateDbToolContent().GetAwaiter().GetResult();
-                ValidateDbToolModesA().GetAwaiter().GetResult();
-                ValidateDbToolModesB().GetAwaiter().GetResult();
-                ValidateDbToolReview(scratch).GetAwaiter().GetResult();
-                ValidateDbToolConveniences(scratch).GetAwaiter().GetResult();
-                ValidateDbToolHttp(scratch).GetAwaiter().GetResult();
+                (string Name, Func<Task> Run)[] steps =
+                [
+                    (nameof(ValidateDbToolWriteGate), () => ValidateDbToolWriteGate()),
+                    (nameof(ValidateDbArchiveRoundTrip), () => ValidateDbArchiveRoundTrip(db, scratch)),
+                    (nameof(ValidateDbArchiveRejectsDamage), () => ValidateDbArchiveRejectsDamage(db, scratch)),
+                    (nameof(ValidateDbDocumentEditor), () => { ValidateDbDocumentEditor(db); return Task.CompletedTask; }),
+                    (nameof(ValidateDbToolRecovery), () => ValidateDbToolRecovery(db, scratch)),
+                    (nameof(ValidateDbToolGameCaches), () => ValidateDbToolGameCaches()),
+                    (nameof(ValidateDbPlayerEditor), () => ValidateDbPlayerEditor()),
+                    (nameof(ValidateDbPlayerBuild), () => ValidateDbPlayerBuild()),
+                    (nameof(ValidateDbStagesAndAccounts), () => ValidateDbStagesAndAccounts()),
+                    (nameof(ValidateDbToolTree), () => ValidateDbToolTree()),
+                    (nameof(ValidateDbToolGrants), () => ValidateDbToolGrants()),
+                    (nameof(ValidateDbToolCharacter), () => ValidateDbToolCharacter()),
+                    (nameof(ValidateDbToolRecommend), () => ValidateDbToolRecommend()),
+                    (nameof(ValidateDbToolBulk), () => ValidateDbToolBulk()),
+                    (nameof(ValidateDbToolMore), () => ValidateDbToolMore()),
+                    (nameof(ValidateDbToolGear), () => ValidateDbToolGear()),
+                    (nameof(ValidateDbToolRest), () => ValidateDbToolRest()),
+                    (nameof(ValidateDbToolLighter), () => ValidateDbToolLighter()),
+                    (nameof(ValidateDbToolContent), () => ValidateDbToolContent()),
+                    (nameof(ValidateDbToolModesA), () => ValidateDbToolModesA()),
+                    (nameof(ValidateDbToolModesB), () => ValidateDbToolModesB()),
+                    (nameof(ValidateDbToolReview), () => ValidateDbToolReview(scratch)),
+                    (nameof(ValidateDbToolConveniences), () => ValidateDbToolConveniences(scratch)),
+                    (nameof(ValidateDbToolAuditB), () => ValidateDbToolAuditB()),
+                    (nameof(ValidateDbToolHttp), () => ValidateDbToolHttp(scratch)),
+                ];
+                // "--dbtool-only=2/3" runs the second of three shares of the steps, so CI can run the shares side by side.
+                // No step uses what an earlier one left behind.
+                int share = 1, shares = 1;
+                if (part is not null)
+                {
+                    string[] numbers = part.Split('/');
+                    share = int.Parse(numbers[0]);
+                    shares = int.Parse(numbers[1]);
+                    if (share < 1 || share > shares) throw new ArgumentException($"Invalid share {part}");
+                }
+                for (int i = share - 1; i < steps.Length; i += shares)
+                {
+                    var time = System.Diagnostics.Stopwatch.StartNew();
+                    steps[i].Run().GetAwaiter().GetResult();
+                    Console.WriteLine($"[step] {steps[i].Name} {time.Elapsed.TotalSeconds:0.0}s");
+                }
                 Console.WriteLine("Database tool checks passed.");
             }
             finally
@@ -330,6 +353,7 @@ namespace AscNet.Test
 
             List<BsonDocument> history = DocumentEditor.History(db);
             AssertEqual("delete,insert,update", string.Join(",", history.Select(h => h["action"].AsString)), "each write is journaled, newest first");
+            AssertEqual(false, history.Any(h => h.Contains("before") || h.Contains("after")), "the list is read without the documents kept for undo");
 
             DocumentEditor.Undo(db, history[0]["_id"].AsObjectId);
             AssertEqual(1L, db.GetCollection<BsonDocument>("inventory").CountDocuments(new BsonDocument("_id", 5)), "undo puts a deleted document back");
@@ -384,14 +408,18 @@ namespace AscNet.Test
                 AssertEqual(HttpStatusCode.OK, page.StatusCode, "the page itself loads: " + await page.Content.ReadAsStringAsync());
                 // Every file the page names is served, under the page's content security policy.
                 string pageHtml = await page.Content.ReadAsStringAsync();
-                var named = System.Text.RegularExpressions.Regex.Matches(pageHtml, "(?:src|href)=\"([a-z0-9]+\\.(?:js|css))\"").Select(m => m.Groups[1].Value).ToList();
-                AssertEqual(true, named.Count >= 3, "the page names its scripts and style sheet");
+                var named = System.Text.RegularExpressions.Regex.Matches(pageHtml, "(?:src|href)=\"([a-z0-9]+\\.(?:js|css)(?:\\?v=[0-9a-f]+)?)\"").Select(m => m.Groups[1].Value).ToList();
+                AssertEqual(2, named.Count, "the page names one script and its style sheet: " + string.Join(", ", named));
+                AssertEqual(true, named.All(f => f.Contains("?v=")), "both by version");
                 foreach (string file in named)
                 {
                     HttpResponseMessage asset = await anonymous.GetAsync("/dbtool/" + file);
                     AssertEqual(HttpStatusCode.OK, asset.StatusCode, file + " loads");
                     AssertEqual(true, asset.Headers.TryGetValues("Content-Security-Policy", out var csp) && csp.First().Contains("script-src 'self'"), file + " carries the policy");
+                    AssertEqual(true, asset.Headers.CacheControl?.ToString().Contains("immutable") == true, file + " is kept by the browser: " + asset.Headers.CacheControl);
                 }
+                await CheckPageCaching(anonymous, pageHtml, page);
+                await CheckPageErrorTexts(anonymous);
                 AssertEqual(HttpStatusCode.Forbidden, (await anonymous.GetAsync("/dbtool/api/status")).StatusCode, "the API needs the token");
                 using (HttpClient wrong = new() { BaseAddress = new Uri(BoundAddress(app)) })
                 {
@@ -557,8 +585,37 @@ namespace AscNet.Test
                 // Every change is in the history and can be undone, newest first.
                 JsonArray history = (await Get("/dbtool/api/history"))["items"]!.AsArray();
                 AssertEqual(true, history[0]!["note"]!.GetValue<string>().Contains("removed"), "the history says what changed");
+                // The player's own history (the hub's "recent changes") is the same entries, filtered on the server.
+                JsonArray mine = (await Get($"/dbtool/api/history?uid={uid}"))["items"]!.AsArray();
+                AssertEqual(history[0]!["id"]!.GetValue<string>(), mine[0]!["id"]!.GetValue<string>(), "the player's newest change heads their history");
+                HashSet<string> ownDocs = (await Get($"/dbtool/api/tree/documents?uid={uid}"))["items"]!.AsArray().Select(d => d!["collection"]!.GetValue<string>() + "\n" + d!["id"]!.GetValue<string>()).ToHashSet();
+                AssertEqual(true, mine.All(h => h!["note"]?.GetValue<string>().StartsWith($"player {uid}:") == true
+                    || ownDocs.Contains(h!["collection"]!.GetValue<string>() + "\n" + h!["docId"]!.GetValue<string>())), "only entries about the player");
+                AssertEqual(history.Count(h => h!["note"]?.GetValue<string>().StartsWith($"player {uid}:") == true
+                    || ownDocs.Contains(h!["collection"]!.GetValue<string>() + "\n" + h!["docId"]!.GetValue<string>())), mine.Count, "and all of them");
+                AssertEqual(0, (await Get($"/dbtool/api/history?uid={uid + 1}"))["items"]!.AsArray().Count, "another player's history is empty");
+                AssertEqual(1, (await Get($"/dbtool/api/history?uid={uid}&limit=1"))["items"]!.AsArray().Count, "a limit is kept");
                 await Ok("/dbtool/api/history/undo", new JsonObject { ["id"] = history[0]!["id"]!.GetValue<string>() }, "the removal is undone");
                 AssertEqual(true, Raw("characters")["equips"].AsBsonArray.Any(x => x["_id"].ToInt64() == equipId), "the equipment is back");
+                JsonArray afterUndo = (await Get($"/dbtool/api/history?uid={uid}&limit=3"))["items"]!.AsArray();
+                AssertEqual("undo", afterUndo[0]!["action"]!.GetValue<string>(), "the undo is listed as soon as it is made");
+                JsonNode lite = (await Get($"/dbtool/api/player?uid={uid}&equips=0"))["player"]!;
+                JsonNode full = (await Get($"/dbtool/api/player?uid={uid}"))["player"]!;
+                AssertEqual(0, lite["equips"]!.AsArray().Count, "the light player view leaves the equipment list out");
+                AssertEqual(full["equips"]!.AsArray().Count, lite["equipCount"]!.GetValue<int>(), "but counts it");
+                AssertEqual(full["equipCount"]!.GetValue<int>(), full["equips"]!.AsArray().Count, "the full view counts the same");
+                AssertEqual(full["items"]!.ToJsonString() + full["characters"]!.ToJsonString(), lite["items"]!.ToJsonString() + lite["characters"]!.ToJsonString(),
+                    "the rest of the view is the same");
+                (HttpStatusCode _, JsonNode another) = await Post("/dbtool/api/player/equip", new JsonObject { ["id"] = template });
+                AssertEqual(full["equips"]!.AsArray().Count + 1, (await Get($"/dbtool/api/player?uid={uid}&equips=0"))["player"]!["equipCount"]!.GetValue<int>(),
+                    "the count follows a write at once");
+                await Ok("/dbtool/api/player/equip/remove", new JsonObject { ["equipId"] = another["result"]!["equipId"]!.GetValue<uint>() }, "it is removed again");
+                JsonNode stagesFull = (await Get($"/dbtool/api/player/stages?uid={uid}"))["stages"]!;
+                JsonNode stagesShort = (await Get($"/dbtool/api/player/stages?uid={uid}&summary=1"))["stages"]!;
+                AssertEqual(stagesFull["hasStages"]!.GetValue<bool>(), stagesShort["hasStages"]!.GetValue<bool>(), "the stage summary says whether there are stages");
+                AssertEqual(stagesFull["chapters"]!.AsArray().Sum(c => c!["cleared"]!.GetValue<int>()), stagesShort["chapters"]!.AsArray().Sum(c => c!["cleared"]!.GetValue<int>()),
+                    "and counts the same clears");
+                AssertEqual(true, stagesShort["chapters"]!.AsArray().All(c => c!["stages"] is null), "without the stage lists");
             }
         }
 

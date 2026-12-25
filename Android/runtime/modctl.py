@@ -910,6 +910,9 @@ class RishClient:
         if nonce:
             def fail(message: str) -> None:
                 diagnostic = safe("\n".join(line for line in stderr.splitlines() if not line.startswith("__ASCNET_EXIT_")))
+                output = redact_client_log("\n".join(line for line in stdout.splitlines() if not line.startswith("__ASCNET_EXIT_")))
+                if output.strip():
+                    print("rish stdout:\n" + output[-8192:], file=sys.stderr)
                 if diagnostic:
                     print(diagnostic, file=sys.stderr)
                 raise RuntimeError(message)

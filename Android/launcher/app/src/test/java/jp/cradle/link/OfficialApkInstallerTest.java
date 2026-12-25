@@ -23,7 +23,6 @@ public final class OfficialApkInstallerTest {
         String[] packages = {
             "com.herogame.gplay.punishing.grayraven.jp",
             "com.kurogame.punishing.grayraven.en",
-            "com.kurogame.haru.kuro",
             "com.kurogame.punishing.grayraven.kr",
             "com.kurogame.punishing.grayraven.tw"
         };
@@ -36,6 +35,10 @@ public final class OfficialApkInstallerTest {
         var bad = new OfficialApkInstaller.Part(new File("fixture.apk"), unrelated, "", 1, false,
             Set.of(), Set.of(), Set.of());
         assertThrows(IOException.class, () -> OfficialApkInstaller.verifySet(List.of(bad), unrelated));
+        String cn = "com.kurogame.haru.kuro";
+        var unsupported = new OfficialApkInstaller.Part(new File("fixture.apk"), cn, "", 1, false,
+            Set.of(), Set.of(), Set.of());
+        assertThrows(IOException.class, () -> OfficialApkInstaller.verifySet(List.of(unsupported), cn));
     }
 
     @Test

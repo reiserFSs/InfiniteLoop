@@ -266,7 +266,9 @@
     }));
     if (del) del.addEventListener('click', async () => {
       if (!await confirm({ title: t('deleteDocTitle'), body: t('undoable'), ok: t('delete'), danger: true })) return;
-      try { await api('DELETE', '/doc?' + new URLSearchParams({ c, id })); A.forgetAllPlayers(); toast(t('deleted')); await s.close(); A.render(); } catch (e) { error.textContent = e.message; }
+      await busy(del, async () => {
+        try { await api('DELETE', '/doc?' + new URLSearchParams({ c, id })); A.forgetAllPlayers(); toast(t('deleted')); await s.close(); A.render(); } catch (e) { error.textContent = e.message; }
+      });
     });
   }
 })();

@@ -32,7 +32,7 @@ namespace AscNet.Common.Database.Transfer
 
     public sealed record PlayerView(ProfileView Profile, IReadOnlyList<ItemView> Currencies, IReadOnlyList<ItemView> Items,
         IReadOnlyList<CharacterView> Characters, IReadOnlyList<EquipView> Equips, bool HasInventory, bool HasCharacters,
-        IReadOnlyList<long> Fashions);
+        IReadOnlyList<long> Fashions, int EquipCount);
 
     /// <summary>
     /// The player page of the database tool. Reads go straight to the documents and change nothing; writes go through the
@@ -135,7 +135,11 @@ namespace AscNet.Common.Database.Transfer
 
         // ---- reading ----
 
-        public static PlayerView Read(long uid)
+        /// <summary>
+        /// The player as the tool's screens show them. <paramref name="withEquips"/> false leaves the equipment list out
+        /// (only <see cref="PlayerView.EquipCount"/> is filled): it is most of the answer and only the search needs it.
+        /// </summary>
+        public static PlayerView Read(long uid, bool withEquips = true)
         {
             BsonDocument player = PlayerDocument(uid);
             BsonDocument data = player["player_data"].AsBsonDocument;
@@ -171,7 +175,8 @@ namespace AscNet.Common.Database.Transfer
                         (int)Long(c, "Grade"), GradesByCharacter.Value.GetValueOrDefault(id) ?? [], (int)Long(c, "LiberateLv")));
                 }
             List<EquipView> equips = new();
-            if (characters?.GetValue("equips", BsonNull.Value) is BsonArray equipList)
+            int equipCount = characters?.GetValue("equips", BsonNull.Value) is BsonArray all ? all.OfType<BsonDocument>().Count() : 0;
+            if (withEquips && characters?.GetValue("equips", BsonNull.Value) is BsonArray equipList)
                 foreach (BsonDocument e in equipList.OfType<BsonDocument>())
                 {
                     uint template = (uint)Long(e, "TemplateId");
@@ -187,7 +192,7 @@ namespace AscNet.Common.Database.Transfer
                 ? fashionList.OfType<BsonDocument>().Select(IdOf).Where(id => id > 0).Distinct().Order().ToList()
                 : new();
             return new PlayerView(profile, currencies, items, owned.OrderBy(x => x.Id).ToList(), equips.OrderBy(x => x.Id).ToList(),
-                inventory is not null, characters is not null, fashions);
+                inventory is not null, characters is not null, fashions, equipCount);
         }
 
         /// <summary>The driver stores a nested class's <c>Id</c> property as <c>_id</c>; older or hand-made documents may say <c>Id</c>.</summary>
@@ -393,6 +398,10 @@ namespace AscNet.Common.Database.Transfer
                 ?? throw new EditRejected("not-owned", $"Player {uid} has no equipment {equipId}.");
             if (equip.CharacterId != 0)
                 throw new EditRejected("equipped", "Take the equipment off its character in the game first.");
+            // A saved team or chip group that names a missing piece is what the game's own dismantling refuses to leave behind.
+            Player? owner = Player.TryFromPlayerId(uid);
+            if (owner is not null && (owner.IsEquipInTeamPrefab(equipId) || owner.IsEquipInChipGroup(equipId)))
+                throw new EditRejected("in-team", "This equipment is in a saved team or chip group; take it out of it in the game first.");
             Journaled("characters", character.Id, $"player {uid}: equipment {equipId} removed", () =>
             {
                 character.Equips.Remove(equip);
@@ -431,7 +440,23 @@ namespace AscNet.Common.Database.Transfer
                     ?? throw new EditRejected("not-found", "The document no longer exists.");
                 snapshots.Add((collection, id, before));
             }
-            change();
+            try
+            {
+                change();
+            }
+            catch
+            {
+                // A step that saved one document and then failed (a refusal after the game's own handler saved, a later save
+                // that threw) must not leave that document changed with nothing in the history: put every listed document
+                // back as it was, then report the failure.
+                foreach ((string collection, ObjectId id, BsonDocument before) in snapshots)
+                {
+                    IMongoCollection<BsonDocument> target = Db.GetCollection<BsonDocument>(collection);
+                    if (!before.Equals(target.Find(new BsonDocument("_id", id)).FirstOrDefault()))
+                        target.ReplaceOne(new BsonDocument("_id", id), before, new ReplaceOptions { IsUpsert = true });
+                }
+                throw;
+            }
             int changed = 0;
             foreach ((string collection, ObjectId id, BsonDocument before) in snapshots)
             {

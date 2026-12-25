@@ -160,6 +160,30 @@ public static class OfflinePlayerBuild
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="read"/> on the player's saved data inside a dry run (every save of the player's documents writes
+    /// nothing), under the player's operation lock like every other step, so it never runs the game's code for that player
+    /// beside an edit. Skipped when an edit holds the lock: it only warms the game's tables and code before a screen needs
+    /// them, and what <paramref name="read"/> changes is thrown away.
+    /// </summary>
+    internal static void Warm(long uid, Action<Session> read)
+    {
+        object gate = Session.GetPlayerOperationLock(uid);
+        if (!Monitor.TryEnter(gate))
+            return;
+        try
+        {
+            using IDisposable dry = DryRun.Begin();
+            Session session = Load(uid, out _, out _, out _, out TcpClient unconnected);
+            using TcpClient socket = unconnected;
+            read(session);
+        }
+        finally
+        {
+            Monitor.Exit(gate);
+        }
+    }
+
     static Session Load(long uid, out Player player, out Character character, out Inventory inventory, out TcpClient unconnected)
     {
         player = Player.TryFromPlayerId(uid) ?? throw new EditRejected("no-player", $"There is no player {uid}.");

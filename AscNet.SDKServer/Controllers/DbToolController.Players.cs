@@ -78,7 +78,8 @@ namespace AscNet.SDKServer.Controllers
         {
             if (!long.TryParse(RequiredQuery(ctx, "uid"), out long uid))
                 throw new EditRejected("bad-uid", "'uid' must be a number.");
-            await WriteJson(ctx, new { ok = true, player = PlayerEditor.Read(uid) });
+            await WriteJson(ctx, new { ok = true, player = PlayerEditor.Read(uid, withEquips: ctx.Request.Query["equips"] != "0") });
+            WarmMissions(uid);
         }
 
         /// <summary>Reads the body first, so a malformed request is refused without closing the game.</summary>

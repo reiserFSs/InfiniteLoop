@@ -11,6 +11,7 @@ on:
       - ".github/workflows/android-ci.yml"
       - ".github/workflows/android-release.yml"
       - ".github/workflows/android-server.yml"
+      - ".github/workflows/p2p-arm-tests.yml"
   workflow_call:
 
 permissions:
@@ -21,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The three suites do not depend on each other, so they run side by side.
+  # The suites do not depend on each other, so they run side by side.
   jvm:
     runs-on: ubuntu-latest
     steps:
@@ -36,11 +37,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - run: gradle -p Android/launcher :app:testDebugUnitTest --console=plain
+
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4.0.4
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
-      - run: gradle -p Android/launcher :app:testDebugUnitTest :app:assembleDebug --console=plain
+      - run: gradle -p Android/launcher :app:assembleDebug --console=plain
 
   python:
     runs-on: ubuntu-latest
@@ -56,12 +73,26 @@ jobs:
           cache-dependency-path: .github/workflows/android-ci.yml
       - name: Install test dependencies
         run: python -m pip install PyYAML==6.0.2 lz4==4.4.5
-      # Same modules as `python -m unittest discover -s Android/tests`, each in its own process, four at a time.
+      # Same modules as `python -m unittest discover -s Android/tests`, each in its own process, six at a time (they mostly wait).
       - name: Run Android script tests
-        run: python Android/tests/run_parallel.py --jobs 4
+        run: python Android/tests/run_parallel.py --jobs 6
 
   rust:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: moddetect
+            manifest: Android/moddetect/Cargo.toml
+          - name: p2p
+            manifest: AscNet.P2P/Cargo.toml
+    name: rust (${{ matrix.name }})
+    env:
+      # Debug symbols only slow these builds down and make the cache larger.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache@v4
@@ -69,9 +100,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            Android/moddetect/target
-            AscNet.P2P/target
-          key: android-ci-cargo-${{ hashFiles('Android/moddetect/Cargo.lock', 'AscNet.P2P/Cargo.lock') }}
-          restore-keys: android-ci-cargo-
-      - run: cargo test --locked --manifest-path Android/moddetect/Cargo.toml
-      - run: cargo test --locked --manifest-path AscNet.P2P/Cargo.toml
+            target-${{ matrix.name }}
+          key: android-ci-${{ matrix.name }}-${{ hashFiles('.github/workflows/android-ci.yml', 'Android/moddetect/Cargo.lock', 'AscNet.P2P/Cargo.lock') }}
+          restore-keys: android-ci-${{ matrix.name }}-
+      - run: cargo test --locked --manifest-path ${{ matrix.manifest }} ${{ matrix.args }}

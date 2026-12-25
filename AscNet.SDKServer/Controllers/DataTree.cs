@@ -167,6 +167,17 @@ namespace AscNet.SDKServer.Controllers
             return documents;
         }
 
+        /// <summary>The ids of the documents <see cref="Documents"/> lists, read without the documents themselves.</summary>
+        public static IReadOnlyList<(string Collection, BsonValue Id)> DocumentIds(long uid)
+        {
+            List<(string, BsonValue)> ids = new();
+            foreach (PlayerCollection collection in PlayerCollections)
+                foreach (BsonDocument doc in Db.GetCollection<BsonDocument>(collection.Name).Find(collection.Filter(uid))
+                             .Sort(new BsonDocument("_id", 1)).Limit(200).Project(Builders<BsonDocument>.Projection.Include("_id")).ToList())
+                    ids.Add((collection.Name, doc["_id"]));
+            return ids;
+        }
+
         private static string Summary(string collection, BsonDocument doc)
         {
             List<string> parts = new();
@@ -551,8 +562,11 @@ namespace AscNet.SDKServer.Controllers
             Type model = ModelOf(collection);
             SchemaView schema = Schema(collection);
             BsonDocument before = Load(collection, id);
+            // The page must name the version it loaded: without one a page left open across a game session would overwrite it.
+            if (version is null)
+                throw new EditRejected("missing", "'version' is required: open the document again.");
             // The check and the replace run under the tool's single write lock with the game closed, so nothing can save in between.
-            if (version is not null && version != Version(before))
+            if (version != Version(before))
                 throw new EditRejected("changed-since", "The document changed after the page loaded it; open it again.");
             BsonDocument after = before.DeepClone().AsBsonDocument;
             SchemaNode rootNode = new() { Kind = "object", Type = schema.Root };
@@ -560,6 +574,7 @@ namespace AscNet.SDKServer.Controllers
                 ApplyOne(collection, schema, rootNode, after, op);
             if (after.Equals(before))
                 throw new EditRejected("missing", "Nothing changed.");
+            CheckOwner(collection, before, after);
             CheckLoads(model, before, after);
             IMongoCollection<BsonDocument> target = Db.GetCollection<BsonDocument>(collection);
             ReplaceOneResult result = target.ReplaceOne(F.Eq("_id", before["_id"]), after);
@@ -568,6 +583,47 @@ namespace AscNet.SDKServer.Controllers
             DocumentEditor.Record(Db, "update", collection, before["_id"], before, after, Note(collection, ops));
             (BsonDocument shown, List<string> hidden) = Redact(collection, after);
             return new TreeSaved(shown.ToJson(Canonical), Version(after), hidden);
+        }
+
+        /// <summary>
+        /// Where each collection says whose document it is (the <c>_id</c> of the others is already fixed). Changing it would
+        /// hand the data to another player, who would then own two, or to nobody, and the game would start the owner afresh.
+        /// </summary>
+        private static readonly Dictionary<string, string[][]> OwnerPaths = new()
+        {
+            ["players"] = [["player_data", "_id"], ["player_data", "Id"]],
+            ["inventory"] = [["uid"]],
+            ["characters"] = [["uid"]],
+            ["stages"] = [["uid"]],
+            ["boss_activity_stories"] = [["uid"]],
+            ["accounts"] = [["uid"]],
+            ["boss_inshot_rank_entries"] = [["player_id"]],
+            ["transfinite_tower_rank_entries"] = [["player_id"]],
+            ["same_color_game_rank_entries"] = [["player_id"]],
+        };
+
+        private static BsonValue? At(BsonDocument doc, string[] path)
+        {
+            BsonValue current = doc;
+            foreach (string part in path)
+            {
+                if (current is not BsonDocument d || !d.TryGetValue(part, out BsonValue next))
+                    return null;
+                current = next;
+            }
+            return current;
+        }
+
+        private static void CheckOwner(string collection, BsonDocument before, BsonDocument after)
+        {
+            if (!OwnerPaths.TryGetValue(collection, out string[][]? paths))
+                return;
+            foreach (string[] path in paths)
+            {
+                BsonValue? was = At(before, path);
+                if (was is not null && !was.Equals(At(after, path)))
+                    throw new EditRejected("owner-changed", $"{string.Join(".", path)} says whose document this is, so it cannot change.");
+            }
         }
 
         private static string Note(string collection, IReadOnlyList<TreeOp> ops)
