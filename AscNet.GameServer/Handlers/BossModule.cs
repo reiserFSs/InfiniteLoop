@@ -469,7 +469,7 @@ namespace AscNet.GameServer.Handlers
             };
             bool isFirstClear = !session.stage.Stages.TryGetValue((uint)request.StageId, out StageDatum? previousStageData)
                 || !previousStageData.Passed;
-            if (!TryCommitScore(session, pending, true, out StageDatum? stageData))
+            if (!TryCommitScore(session, pending, true, out StageDatum? stageData, history.IsTainted))
             {
                 session.SendResponse(new BossSingleAutoFightResponse { Code = 1 }, packet.Id);
                 return;
@@ -1026,7 +1026,11 @@ namespace AscNet.GameServer.Handlers
                 state.BossStageRecords.Clear();
                 state.BossResetStageIds.Clear();
                 state.BossCharacterPoints.Clear();
-                state.BossNormalTaintedActivityNo = 0;
+                if (state.BossActivityNo > 0)
+                {
+                    state.BossNormalTaintedActivityNo = state.BossActivityNo;
+                    state.BossChallengeTaintedActivityNo = state.BossActivityNo;
+                }
                 state.BossLastScoreTime = 0;
                 session.PendingBossSingleScore = null;
             }
@@ -1059,6 +1063,11 @@ namespace AscNet.GameServer.Handlers
 
             state.BossChallengeCount = attempts;
             state.BossChallengeResetDay = CurrentResetDay(now);
+            if (state.BossActivityNo > 0)
+            {
+                state.BossNormalTaintedActivityNo = state.BossActivityNo;
+                state.BossChallengeTaintedActivityNo = state.BossActivityNo;
+            }
             session.player.Save();
             session.SendPush(BuildLoginData(session.player, now));
             throw new CommandMessageCallbackException($"PPC attempts used set to {attempts}/{limit} (today's limit).");
@@ -1216,6 +1225,8 @@ namespace AscNet.GameServer.Handlers
             BossSingleChallengeGradeTable challengeGrade = CommandIntensiveGrade(state);
             (int LogicalId, int TableId) section = ResolveIntensiveBossQuery(IntensiveSections(challengeGrade), query);
             state.BossChallengeSelectedSection = section.TableId;
+            if (state.BossActivityNo > 0)
+                state.BossChallengeTaintedActivityNo = state.BossActivityNo;
             PushIntensiveSelection(session, now);
             throw new CommandMessageCallbackException(
                 $"Intensive boss set to {IntensiveBossName(section.LogicalId)} (SectionId {section.LogicalId}). "
@@ -1231,6 +1242,8 @@ namespace AscNet.GameServer.Handlers
                 ?? throw new CommandMessageCallbackException(
                     $"Weakness group {featureGroupId} is not usable for Intensive Battle. Use /ppc intensive weaknesses.");
             state.BossChallengeSelectedFeatureGroup = group.Id;
+            if (state.BossActivityNo > 0)
+                state.BossChallengeTaintedActivityNo = state.BossActivityNo;
             PushIntensiveSelection(session, now);
             throw new CommandMessageCallbackException(
                 $"Intensive weakness set to group {group.Id}: {DescribeFeatureGroup(group)}. "
@@ -1623,7 +1636,15 @@ namespace AscNet.GameServer.Handlers
             Session session,
             BossSinglePendingScore pending,
             bool isAutoFight,
-            out StageDatum? stageData)
+            out StageDatum? stageData) =>
+            TryCommitScore(session, pending, isAutoFight, out stageData, historyTainted: false);
+
+        private static bool TryCommitScore(
+            Session session,
+            BossSinglePendingScore pending,
+            bool isAutoFight,
+            out StageDatum? stageData,
+            bool historyTainted)
         {
             stageData = null;
             SimulatedBattlefieldState state = session.player.SimulatedBattlefield;
@@ -1668,7 +1689,7 @@ namespace AscNet.GameServer.Handlers
                 }
                 List<string> challengeViolations = CompetitiveLegitimacy.ValidateDeployedTeam(
                     session, pending.Characters.Where(id => id > 0).Select(id => (uint)id));
-                if (!IsUsingWeeklyDefaultIntensive(state) || challengeViolations.Count > 0)
+                if (!P2P.P2PBridge.IsEnabled || !IsUsingWeeklyDefaultIntensive(state) || challengeViolations.Count > 0)
                 {
                     if (challengeViolations.Count > 0)
                         session.log.Warn($"Intensive PPC P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {challengeViolations[0]}");
@@ -1681,6 +1702,7 @@ namespace AscNet.GameServer.Handlers
             if (pending.StageType != 1)
                 return false;
             BossSingleGradeTable grade = ResolveGrade(state.BossLevelType);
+            bool wasChallengeUnlocked = ResolveChallengeData(state, grade) is not null;
             int stageStatus = DetermineStageStatus(state, pending.StageId, pending.Characters);
             if (!CanConsumeAttempt(state, grade, pending.Characters, stageStatus))
                 return false;
@@ -1707,10 +1729,13 @@ namespace AscNet.GameServer.Handlers
             state.BossNormalStageTeams[pending.SectionId] = pending.Characters.ToList();
             List<string> normalViolations = CompetitiveLegitimacy.ValidateDeployedTeam(
                 session, pending.Characters.Where(id => id > 0).Select(id => (uint)id));
-            if (normalViolations.Count > 0)
+            if (!P2P.P2PBridge.IsEnabled || historyTainted || normalViolations.Count > 0)
             {
-                session.log.Warn($"Normal PPC P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {normalViolations[0]}");
+                if (normalViolations.Count > 0)
+                    session.log.Warn($"Normal PPC P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {normalViolations[0]}");
                 state.BossNormalTaintedActivityNo = state.BossActivityNo;
+                if (!wasChallengeUnlocked || !P2P.P2PBridge.IsEnabled)
+                    state.BossChallengeTaintedActivityNo = state.BossActivityNo;
             }
             RecalculateNormalTotals(state);
             TaskModule.RecordBossSectionScore(session, sectionId,
@@ -2241,6 +2266,7 @@ namespace AscNet.GameServer.Handlers
             history.Score = record.MaxScore;
             history.Characters = record.MaxCharacters.ToList();
             history.Partners = record.MaxPartners.ToList();
+            history.IsTainted = state.BossActivityNo > 0 && state.BossNormalTaintedActivityNo == state.BossActivityNo;
         }
 
         private static Dictionary<int, List<int>> BuildBossListOptions(

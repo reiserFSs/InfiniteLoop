@@ -75,6 +75,9 @@ namespace AscNet.Common.Database
 
         [BsonElement("partners")]
         public List<int> Partners { get; set; } = new();
+
+        [BsonElement("is_tainted")]
+        public bool IsTainted { get; set; }
     }
 
     public class BossSingleChallengeHistoryRecordState

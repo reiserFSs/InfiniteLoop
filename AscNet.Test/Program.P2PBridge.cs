@@ -926,6 +926,274 @@ internal partial class Program
             ppcState.BossActivityNo = activityNo - 1;
             BossModule.PublishCurrentScoresIfEligible(harness.Session);
             AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "previous-week PPC scores skipped on auto-republish");
+
+            // Offline-to-P2P loophole closures (non-vacuous with positive controls):
+            // 1. Offline WZ commands (/warzone tier, zone auto, reset, fluctuation) taint the current cycle and never clear taint.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            var wzChal = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>()
+                .Where(c => localPlayer.PlayerData.Level >= c.MinLv && localPlayer.PlayerData.Level <= c.MaxLv)
+                .OrderByDescending(c => c.ArenaLv)
+                .First();
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaFluctuationLevel = 0;
+            ArenaModule.SetTierFromCommand(harness.Session, "Legend");
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "offline /warzone tier taints current WZ cycle");
+            ArenaModule.SetZoneFromCommand(harness.Session, 0);
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "/warzone zone auto cannot clear WZ taint");
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "/warzone reset cannot clear WZ taint");
+            ppcState.ArenaTaintedActivityNo = 0;
+            ArenaModule.SetFluctuationFromCommand(harness.Session, 1);
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "offline /warzone fluctuation taints current WZ cycle");
+            ArenaModule.SetFluctuationFromCommand(harness.Session, 0);
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "turning fluctuation back off does not clear WZ taint");
+
+            // Non-vacuous WZ publish suppression + positive control: populate valid seed-1 area score, verify tainted blocks publish and untainted publishes.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            int seed1AreaId = ArenaModule.SelectedAreas(currentArenaActivity, localPlayer.PlayerData.Id, wzChal, 0)[0];
+            ppcState.ArenaChallengeId = wzChal.ChallengeId;
+            ppcState.ArenaLevel = wzChal.ArenaLv;
+            ppcState.ArenaZoneOverrideAreaId = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[seed1AreaId] = 500_000;
+            ppcState.ArenaPoint = 500_000;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "tainted WZ cycle after offline commands cannot publish on P2P");
+            ppcState.ArenaTaintedActivityNo = 0;
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string wzPosCmd) && wzPosCmd.Contains("\"board\":\"warzone\"", StringComparison.Ordinal),
+                "positive control: same WZ state publishes when untainted");
+
+            // 2. Offline PPC commands (/ppc tier, /ppc attempts, /ppc intensive boss & weakness) taint BOTH Normal and Intensive where applicable,
+            //    and /ppc intensive reset does not clear Intensive taint.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossLevelType = 8;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            int altPpcTier = BossModule.GetTierTypesForCommand(harness.Session).First(t => t != ppcState.BossLevelType);
+            BossModule.SetTierFromCommand(harness.Session, altPpcTier);
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "offline /ppc tier taints current Normal PPC cycle");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "offline /ppc tier also taints current Intensive PPC cycle");
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            try { BossModule.SetChallengeAttemptsFromCommand(harness.Session, 0); } catch (CommandMessageCallbackException) { }
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "offline /ppc attempts/reset taints current Normal PPC cycle");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "offline /ppc attempts/reset also taints current Intensive PPC cycle");
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            try { BossModule.SetIntensiveBossFromCommand(harness.Session, challengeSectionRow.SectionId.ToString()); } catch (CommandMessageCallbackException) { }
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "offline /ppc intensive boss taints current Intensive PPC cycle");
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            try { BossModule.SetIntensiveWeaknessFromCommand(harness.Session, defaultFeatureGroup); } catch (CommandMessageCallbackException) { }
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "offline /ppc intensive weakness taints current Intensive PPC cycle");
+            try { BossModule.ResetIntensiveFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "/ppc intensive reset cannot clear Intensive PPC taint");
+
+            // Non-vacuous PPC publish suppression + positive control: restore full valid Ultimate + Intensive state while tainted.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            ppcState.BossLevelType = 8;
+            ppcState.BossList = bossSectionRows.Select(s => s.SectionId).ToList();
+            ppcState.BossStageRecords = bossSectionRows
+                .Select(s => new AscNet.Common.Database.BossSingleStageRecordState { StageId = s.StageId[0], Score = 620_000, MaxScore = 620_000, Characters = [ownedCharId], MaxCharacters = [ownedCharId] })
+                .ToList();
+            ppcState.BossTotalScore = 1_860_000;
+            ppcState.BossChallengeSelectedSection = defaultSection;
+            ppcState.BossChallengeSelectedFeatureGroup = defaultFeatureGroup;
+            ppcState.BossChallengeHistory = [new AscNet.Common.Database.BossSingleChallengeHistoryRecordState { StageId = challengeStageId, Score = 405_000, Characters = [ownedCharId] }];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "tainted PPC cycles after offline commands cannot publish on P2P");
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            List<string> ppcPosCmds = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd)) ppcPosCmds.Add(cmd);
+            AssertEqual(true, ppcPosCmds.Any(c => c.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal)), "positive control: untainted Normal PPC publishes");
+            AssertEqual(true, ppcPosCmds.Any(c => c.Contains($"\"board\":\"ppc_challenge:{activityNo}\"", StringComparison.Ordinal)), "positive control: untainted Intensive PPC publishes");
+
+            // 3. Offline fights (recorded while ASCNET_P2P_ENABLED=0) taint WZ, Normal PPC, and Intensive PPC cycles,
+            //    and archived tainted Normal PPC records carry IsTainted through rollover so next-week Auto Clear stays tainted.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaChallengeId = wzChal.ChallengeId;
+            ppcState.ArenaLevel = wzChal.ArenaLv;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaZoneOverrideAreaId = 0;
+            ppcState.ArenaFluctuationLevel = 0;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            int offlineAreaId = ArenaModule.SelectedAreas(currentArenaActivity, localPlayer.PlayerData.Id, wzChal, 0)[0];
+            var offlineAreaStage = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.AreaStageTable>().Single(a => a.Id == offlineAreaId);
+            uint offlineStageId = checked((uint)offlineAreaStage.StageId[0]);
+            harness.Session.fight = new Fight(new PreFightRequest
+            {
+                PreFightData = new PreFightRequest.PreFightRequestPreFightData
+                {
+                    ChallengeCount = 1, StageId = offlineStageId, SelectAreaId = offlineAreaId,
+                    ArenaSelectIndex = 0, CardIds = [harness.Session.character.Characters[0].Id, 0u, 0u], RobotIds = []
+                }
+            }, 1);
+            ArenaResult? offlineArenaResult = ArenaModule.RecordFightResult(harness.Session, new FightSettleResult
+            {
+                IsWin = true, StageId = offlineStageId, StartFrame = 1, SettleFrame = 3825, PauseFrame = 1423,
+                LeftTime = 179, DeathTotalEnemy = 5, TotalDamage = 5_000_000L,
+                StringToIntRecord = new Dictionary<string, int> { ["NpcGroup"] = 5 },
+                NpcHpInfo = new() { [1] = new NpcHp { Type = 1, AttrTable = new() { [1] = new Dictionary<object, object> { ["Value"] = 100, ["MaxValue"] = 100 } }, BuffIds = [] } }
+            });
+            AssertEqual(true, offlineArenaResult is not null && ppcState.ArenaPoint > 0, "offline WZ fight settles locally");
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "WZ fight recorded while P2P is disabled taints current cycle");
+
+            // Offline Normal PPC & Intensive PPC commits via BossSingleSaveScoreRequest taint their cycles.
+            int normalStageId = bossSectionRows[0].StageId[0];
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossLevelType = 8;
+            ppcState.BossList = bossSectionRows.Select(s => s.SectionId).ToList();
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossHistory.Clear();
+            ppcState.BossCharacterPoints.Clear();
+            ppcState.BossChallengeCount = 0;
+            ppcState.BossAutoFightCount = 0;
+            ppcState.BossTotalScore = 0;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            harness.Session.PendingBossSingleScore = new BossSinglePendingScore
+            {
+                StageId = normalStageId, StageType = 1, IsWin = true, SectionId = ppcSectionId,
+                Characters = [ownedCharId], Partners = [],
+                Result = new BossSingleFightResult { TotalScore = 25_000, StageStatus = 1 }
+            };
+            while (harness.TryReadAvailablePacket("drain before offline Normal PPC save", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleSaveScoreRequest), harness.Session, 77_301, new BossSingleSaveScoreRequest { StageId = normalStageId });
+            AssertEqual(0, ReadResponsePayload<BossSingleSaveScoreResponse>(harness, 77_301, nameof(BossSingleSaveScoreResponse), "offline Normal PPC save", maxPacketsToRead: 8).Code, "offline Normal PPC save commits locally");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "offline Normal PPC commit taints Normal cycle");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "offline Normal PPC commit also taints Intensive cycle");
+
+            // Unlock Intensive Battle (1.8M+ Normal PPC score in Ultimate) before saving Intensive score offline.
+            ppcState.BossStageRecords = bossSectionRows
+                .Select(s => new AscNet.Common.Database.BossSingleStageRecordState { StageId = s.StageId[0], Score = 620_000, MaxScore = 620_000, Characters = [ownedCharId], MaxCharacters = [ownedCharId] })
+                .ToList();
+            ppcState.BossTotalScore = 1_860_000;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossChallengeHistory.Clear();
+            harness.Session.PendingBossSingleScore = new BossSinglePendingScore
+            {
+                StageId = challengeStageId, StageType = 3, IsWin = true, SectionId = defaultSection,
+                Characters = [ownedCharId], Partners = [],
+                Result = new BossSingleFightResult { TotalScore = 300_000, StageStatus = 1 }
+            };
+            while (harness.TryReadAvailablePacket("drain before offline Intensive PPC save", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleSaveScoreRequest), harness.Session, 77_302, new BossSingleSaveScoreRequest { StageId = challengeStageId });
+            AssertEqual(0, ReadResponsePayload<BossSingleSaveScoreResponse>(harness, 77_302, nameof(BossSingleSaveScoreResponse), "offline Intensive PPC save", maxPacketsToRead: 8).Code, "offline Intensive PPC save commits locally");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "offline Intensive PPC commit taints Intensive cycle");
+
+            // Archive tainted Normal PPC record (simulating weekly rollover via SetTierFromCommand -> ArchiveCurrentRecords),
+            // then switch to clean untainted P2P week and run BossSingleAutoFightRequest -> must carry taint and NOT publish!
+            BossModule.SetTierFromCommand(harness.Session, altPpcTier);
+            var archivedTainted = ppcState.BossHistory.Single(h => h.StageId == normalStageId);
+            AssertEqual(true, archivedTainted.IsTainted, "archived record from tainted Normal PPC cycle preserves IsTainted=true");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            ppcState.BossLevelType = 8;
+            ppcState.BossList = bossSectionRows.Select(s => s.SectionId).ToList();
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossCharacterPoints.Clear();
+            ppcState.BossChallengeCount = 0;
+            ppcState.BossAutoFightCount = 0;
+            ppcState.BossTotalScore = 0;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            while (harness.TryReadAvailablePacket("drain before tainted auto-clear", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleAutoFightRequest), harness.Session, 77_303, new BossSingleAutoFightRequest { StageId = normalStageId });
+            AssertEqual(0, ReadResponsePayload<BossSingleAutoFightResponse>(harness, 77_303, nameof(BossSingleAutoFightResponse), "auto-clear tainted history", maxPacketsToRead: 8).Code, "auto-clear from tainted history still works locally");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "auto-clear from tainted BossHistory taints current Normal PPC cycle");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "auto-clear from tainted BossHistory before Intensive unlock also taints Intensive cycle");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "auto-clear from tainted BossHistory publishes nothing to P2P");
+
+            // 4. Non-regression: transient P2P sidecar disconnect (ASCNET_P2P_ENABLED=1, IsConnected=false) does NOT taint clean fights,
+            //    and scores publish normally once the sidecar reconnects.
+            P2PBridge.SetConnectedForTests(false);
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaChallengeId = wzChal.ChallengeId;
+            ppcState.ArenaLevel = wzChal.ArenaLv;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaZoneOverrideAreaId = 0;
+            ppcState.ArenaFluctuationLevel = 0;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            var seed1AreaStage = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.AreaStageTable>().Single(a => a.Id == seed1AreaId);
+            uint seed1StageId = checked((uint)seed1AreaStage.StageId[0]);
+            harness.Session.fight = new Fight(new PreFightRequest
+            {
+                PreFightData = new PreFightRequest.PreFightRequestPreFightData
+                {
+                    ChallengeCount = 1, StageId = seed1StageId, SelectAreaId = seed1AreaId,
+                    ArenaSelectIndex = 0, CardIds = [harness.Session.character.Characters[0].Id, 0u, 0u], RobotIds = []
+                }
+            }, 1);
+            ArenaModule.RecordFightResult(harness.Session, new FightSettleResult
+            {
+                IsWin = true, StageId = seed1StageId, StartFrame = 1, SettleFrame = 3825, PauseFrame = 1423,
+                LeftTime = 179, DeathTotalEnemy = 5, TotalDamage = 5_000_000L,
+                StringToIntRecord = new Dictionary<string, int> { ["NpcGroup"] = 5 },
+                NpcHpInfo = new() { [1] = new NpcHp { Type = 1, AttrTable = new() { [1] = new Dictionary<object, object> { ["Value"] = 100, ["MaxValue"] = 100 } }, BuffIds = [] } }
+            });
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "transient sidecar disconnect does NOT taint clean online WZ fight");
+
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossCharacterPoints.Clear();
+            ppcState.BossChallengeCount = 0;
+            ppcState.BossTotalScore = 0;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossChallengeSelectedSection = defaultSection;
+            ppcState.BossChallengeSelectedFeatureGroup = defaultFeatureGroup;
+            ppcState.BossChallengeHistory.Clear();
+            harness.Session.PendingBossSingleScore = new BossSinglePendingScore
+            {
+                StageId = normalStageId, StageType = 1, IsWin = true, SectionId = ppcSectionId,
+                Characters = [ownedCharId], Partners = [],
+                Result = new BossSingleFightResult { TotalScore = 25_000, StageStatus = 1 }
+            };
+            while (harness.TryReadAvailablePacket("drain before online disconnected Normal PPC save", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleSaveScoreRequest), harness.Session, 77_304, new BossSingleSaveScoreRequest { StageId = normalStageId });
+            AssertEqual(0, ReadResponsePayload<BossSingleSaveScoreResponse>(harness, 77_304, nameof(BossSingleSaveScoreResponse), "online disconnected Normal PPC save", maxPacketsToRead: 8).Code, "online disconnected Normal PPC save succeeds");
+            AssertEqual(0, ppcState.BossNormalTaintedActivityNo, "transient sidecar disconnect does NOT taint clean online Normal PPC fight");
+
+            // Restore 1.8M+ Normal PPC score for Intensive unlock before testing online disconnected Intensive save.
+            ppcState.BossStageRecords = bossSectionRows
+                .Select(s => new AscNet.Common.Database.BossSingleStageRecordState { StageId = s.StageId[0], Score = 620_000, MaxScore = 620_000, Characters = [ownedCharId], MaxCharacters = [ownedCharId] })
+                .ToList();
+            ppcState.BossTotalScore = 1_860_000;
+            harness.Session.PendingBossSingleScore = new BossSinglePendingScore
+            {
+                StageId = challengeStageId, StageType = 3, IsWin = true, SectionId = defaultSection,
+                Characters = [ownedCharId], Partners = [],
+                Result = new BossSingleFightResult { TotalScore = 300_000, StageStatus = 1 }
+            };
+            while (harness.TryReadAvailablePacket("drain before online disconnected Intensive PPC save", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleSaveScoreRequest), harness.Session, 77_305, new BossSingleSaveScoreRequest { StageId = challengeStageId });
+            AssertEqual(0, ReadResponsePayload<BossSingleSaveScoreResponse>(harness, 77_305, nameof(BossSingleSaveScoreResponse), "online disconnected Intensive PPC save", maxPacketsToRead: 8).Code, "online disconnected Intensive PPC save succeeds");
+            AssertEqual(0, ppcState.BossChallengeTaintedActivityNo, "transient sidecar disconnect does NOT taint clean online Intensive PPC fight");
+
+            // Once sidecar reconnects, all three clean scores auto-republish!
+            P2PBridge.SetConnectedForTests(true);
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            List<string> reconnCmds = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string cmd)) reconnCmds.Add(cmd);
+            AssertEqual(true, reconnCmds.Any(c => c.Contains("\"board\":\"warzone\"", StringComparison.Ordinal)), "clean WZ fight during transient disconnect publishes after reconnect");
+            AssertEqual(true, reconnCmds.Any(c => c.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal)), "clean Normal PPC fight during transient disconnect publishes after reconnect");
+            AssertEqual(true, reconnCmds.Any(c => c.Contains($"\"board\":\"ppc_challenge:{activityNo}\"", StringComparison.Ordinal)), "clean Intensive PPC fight during transient disconnect publishes after reconnect");
             P2PBridge.SetConnectedForTests(false);
         }
         finally

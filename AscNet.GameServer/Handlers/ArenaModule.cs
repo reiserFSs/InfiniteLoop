@@ -280,7 +280,7 @@ namespace AscNet.GameServer.Handlers
                 state.ArenaStageMaxPoints[result.StageId] = Math.Max(point, state.ArenaStageMaxPoints.GetValueOrDefault(result.StageId));
                 state.ArenaAreaMaxPoints[areaId] = point;
                 List<string> teamViolations = CompetitiveLegitimacy.ValidateDeployedTeam(session, session.fight.PreFight.PreFightData.CardIds);
-                if (HasActiveScoreModifier(state, mark.MarkId) || teamViolations.Count > 0)
+                if (!P2P.P2PBridge.IsEnabled || HasActiveScoreModifier(state, mark.MarkId) || teamViolations.Count > 0)
                 {
                     if (teamViolations.Count > 0)
                         session.log.Warn($"War Zone P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {teamViolations[0]}");
@@ -1043,7 +1043,10 @@ namespace AscNet.GameServer.Handlers
                     $"Fluctuation level must be 0 (off) or 1-{MaxFluctuationLevel} ({BaselineFluctuationLevel} = the tier's base enemy level).");
 
             ReconcileLive(session);
-            session.player.SimulatedBattlefield!.ArenaFluctuationLevel = level;
+            SimulatedBattlefieldState state = session.player.SimulatedBattlefield!;
+            state.ArenaFluctuationLevel = level;
+            if (level != 0 && state.ArenaActivityNo > 0)
+                state.ArenaTaintedActivityNo = state.ArenaActivityNo;
             session.player.Save();
         }
 
@@ -1063,7 +1066,7 @@ namespace AscNet.GameServer.Handlers
             throw new CommandMessageCallbackException("Warzone reset: tier restored to your initial tier, score/progress cleared, zone set to auto, and fluctuation turned off.");
         }
 
-        // A tier/zone change invalidates the current room and scores; the player re-enters Warzone to load it.
+        // A tier/zone/reset command invalidates the current room and taints the current cycle for P2P.
         private static void ResetForCommand(SimulatedBattlefieldState state)
         {
             state.ArenaContributeScore = 0;
@@ -1071,6 +1074,8 @@ namespace AscNet.GameServer.Handlers
             state.ArenaJoined = false;
             state.ArenaJoinActivity = 0;
             ResetPoints(state);
+            if (state.ArenaActivityNo > 0)
+                state.ArenaTaintedActivityNo = state.ArenaActivityNo;
         }
 
         // Every zone a command may select: supported zones from the tier's AreaIdGroup slots, plus (Hero+) any supported
