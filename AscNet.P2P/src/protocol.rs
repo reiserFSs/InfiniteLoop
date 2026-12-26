@@ -670,7 +670,10 @@ pub enum BridgeCommand {
         #[serde(default)]
         payload_json: String,
     },
-    Status,
+    Status {
+        #[serde(default)]
+        inbound_queue: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -916,6 +919,8 @@ pub enum BridgeEvent {
     Error {
         message: String,
     },
+    #[serde(skip)]
+    RetryableSend { message: String },
 }
 
 #[cfg(test)]

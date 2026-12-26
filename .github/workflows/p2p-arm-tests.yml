@@ -28,7 +28,7 @@ jobs:
             ~/.cargo/git
             AscNet.P2P/target
             AscNet.P2P/vendor/netwatch/target
-          key: arm-p2p-test-${{ hashFiles('AscNet.P2P/Cargo.lock', 'AscNet.P2P/vendor/netwatch/Cargo.toml') }}
+          key: arm-p2p-test-${{ hashFiles('AscNet.P2P/Cargo.lock', 'AscNet.P2P/vendor/netwatch/Cargo.toml', 'AscNet.P2P/vendor/netwatch/Cargo.lock') }}
           restore-keys: arm-p2p-test-
       - name: Test
         if: steps.passed.outputs.cache-hit != 'true'

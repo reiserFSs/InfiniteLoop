@@ -410,6 +410,8 @@ class AutoFollowTests(unittest.TestCase):
             fetch.assert_not_called()
         publish, = [c for c in commands if "--publish-missing" in c]
         self.assertIn("preserve()", publish)
+        self.assertIn('2>/dev/null || cp -f "$1" "$1.preserved.$i"', publish)
+        self.assertIn(f"chmod o+r /sdcard/Android/data/{self.PKG}/files/document/matrix/{row.name}", publish)
         self.assertIn(".preserved.", publish)
         self.assertIn("mv -f", publish)
         self.assertIn("if pidof", publish)

@@ -2882,9 +2882,8 @@ public final class MainActivity extends Activity {
         }
         String cachedKey = prefs.getString(prefix + "configKey", "");
         if (cachedKey.matches("[A-Za-z0-9_-]{16}")) {
-            String[] withKey = java.util.Arrays.copyOf(args, args.length + 2);
-            withKey[args.length] = "--config-key";
-            withKey[args.length + 1] = cachedKey;
+            String[] withKey = java.util.Arrays.copyOf(args, args.length + 1);
+            withKey[args.length] = "--config-key=" + cachedKey;
             args = withKey;
         }
         String job = java.util.UUID.randomUUID().toString().replace("-", "");
@@ -8628,7 +8627,8 @@ public final class MainActivity extends Activity {
         for (int index = next; index < args.length; index++) {
             if (text.length() > 0) text.append(' ');
             String value = args[index] == null ? "" : args[index];
-            text.append(index > next && privateArguments ? "<" + value.length() + " chars>" : argument(value));
+            if (value.startsWith("--config-key=")) text.append("--config-key=<redacted>");
+            else text.append(index > next && privateArguments ? "<" + value.length() + " chars>" : argument(value));
         }
         return text.toString();
     }

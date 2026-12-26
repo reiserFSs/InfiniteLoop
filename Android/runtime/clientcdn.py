@@ -1091,7 +1091,8 @@ def recover_missing_lua_backup(partner, detector: str, package: str, region: str
         candidate = backup + ".repair-" + secrets.token_hex(8)
         preserve = ('preserve() { if [ -f "$1" ]; then i=0; '
                     'while [ -e "$1.preserved.$i" ] || [ -L "$1.preserved.$i" ]; do i=$((i+1)); done; '
-                    'cp -p "$1" "$1.preserved.$i"; cmp -s "$1" "$1.preserved.$i"; fi; }; ')
+                    'cp -p "$1" "$1.preserved.$i" 2>/dev/null || cp -f "$1" "$1.preserved.$i"; '
+                    'cmp -s "$1" "$1.preserved.$i"; fi; }; ')
         replace_target = ""
         if repair_target:
             replace_target = (
@@ -1100,7 +1101,8 @@ def recover_missing_lua_backup(partner, detector: str, package: str, region: str
                 f"if [ -f {q(target)} ]; then cp {q(candidate)} {q(candidate + '.target')}; "
                 f' test "$(sha1sum {q(candidate + ".target")} | cut -d " " -f1)" = {q(row.sha)}; '
                 f"chmod o+r {q(candidate + '.target')}; mv -f {q(candidate + '.target')} {q(target)}; else "
-                f"{q(detector)} --publish-missing {q(str(source))} {q(target)} {row.size} {q(row.sha)}; fi; "
+                f"{q(detector)} --publish-missing {q(str(source))} {q(target)} {row.size} {q(row.sha)}; "
+                f"chmod o+r {q(target)}; fi; "
                 f'test "$(sha1sum {q(target)} | cut -d " " -f1)" = {q(row.sha)}; fi; ')
         try:
             partner.run(

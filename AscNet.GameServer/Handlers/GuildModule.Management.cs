@@ -236,7 +236,10 @@ internal partial class GuildModule
             if (!gotReply || !approved || snapshot is null)
             {
                 if (gotReply && !approved)
+                {
+                    P2P.P2PBridge.ConsumeOutboundGuildApply(remoteInvite.HostPeerId, remoteInvite.GuildKey, out _);
                     P2P.P2PBridge.RemoveInboundGuildInvite(remoteInvite.GuildKey);
+                }
                 session.SendResponse(new GuildAckRecruitResponse { Code = 20063169 }, packet.Id);
                 return;
             }
@@ -245,6 +248,7 @@ internal partial class GuildModule
             lock (MembershipLock)
             {
                 applied = ApplyP2PShadowGuildLocked(uid, remoteInvite.HostPeerId, remoteInvite.GuildKey, snapshot, out failedCollision);
+                P2P.P2PBridge.ConsumeOutboundGuildApply(remoteInvite.HostPeerId, remoteInvite.GuildKey, out _);
             }
             P2P.P2PBridge.RemoveInboundGuildInvite(remoteInvite.GuildKey);
             if (!applied || failedCollision)

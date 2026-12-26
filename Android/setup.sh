@@ -2339,12 +2339,16 @@ prune_releases_later() {
     done
     for retired in "$termux_dir/releases"/runtime.*; do
         [[ -d $retired && ! -L $retired && ! $retired -ef $release ]] || continue
-        trash=$(mktemp -d "$termux_dir/releases/.trash.XXXXXXXX" 2>/dev/null) || return 0
         if [[ $retired/system -ef $release/system && ! -L $retired/system ]]; then
+            trash=
             for component in server builder runtime rish Mods setup.sh version; do
-                [[ ! -e $retired/$component && ! -L $retired/$component ]] || mv -- "$retired/$component" "$trash/" 2>/dev/null || true
+                [[ -e $retired/$component || -L $retired/$component ]] || continue
+                [[ -n $trash ]] || trash=$(mktemp -d "$termux_dir/releases/.trash.XXXXXXXX" 2>/dev/null) || return 0
+                mv -- "$retired/$component" "$trash/" 2>/dev/null || true
             done
+            [[ -n $trash ]] || continue
         else
+            trash=$(mktemp -d "$termux_dir/releases/.trash.XXXXXXXX" 2>/dev/null) || return 0
             mv -T -- "$retired" "$trash/release" 2>/dev/null || true
         fi
         moved=$((moved + 1))

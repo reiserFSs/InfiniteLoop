@@ -326,15 +326,18 @@ internal partial class GuildModule
 
     internal static void OnP2PGuildApplyAck(string fromPeer, string guildKey, bool approved, P2PGuildSnapshot? snapshot)
     {
-        if (!P2PBridge.ConsumeOutboundGuildApply(fromPeer, guildKey, out long applicantUid))
-            return;
-        P2PBridge.RemoveInboundGuildInvite(guildKey);
-        if (!approved || snapshot is null)
-            return;
-        bool applied;
-        bool failedCollision;
+        long applicantUid;
+        bool applied = false;
+        bool failedCollision = false;
         lock (MembershipLock)
-            applied = ApplyP2PShadowGuildLocked(applicantUid, fromPeer, guildKey, snapshot, out failedCollision);
+        {
+            if (!P2PBridge.TryGetOutboundGuildApplicant(fromPeer, guildKey, out applicantUid)) return;
+            if (approved && snapshot is not null)
+                applied = ApplyP2PShadowGuildLocked(applicantUid, fromPeer, guildKey, snapshot, out failedCollision);
+            P2PBridge.ConsumeOutboundGuildApply(fromPeer, guildKey, out _);
+            P2PBridge.RemoveInboundGuildInvite(guildKey);
+        }
+        if (!approved || snapshot is null) return;
         // The host already counts this player as a member, for example of the second of two guilds applied to.
         if (!applied || failedCollision)
         {

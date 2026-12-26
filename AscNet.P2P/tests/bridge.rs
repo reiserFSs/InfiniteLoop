@@ -87,6 +87,31 @@ async fn incoming_messages_wait_on_disk_until_the_game_server_acknowledges_them(
     let ack = serde_json::json!({"op":"ack_inbound", "ids":ids}).to_string() + "\n";
     bridge.get_mut().write_all(ack.as_bytes()).await.unwrap();
     assert!(inbox_batch(&mut bridge).await.is_empty());
+
+    bridge.get_mut().write_all(b"{\"op\":\"status\"}\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(bridge.read_line(&mut line).await.unwrap() > 0);
+            if matches!(serde_json::from_str::<BridgeEvent>(&line), Ok(BridgeEvent::Status { .. })) {
+                break;
+            }
+        }
+    }).await.unwrap();
+    lookup.add_endpoint_info(receiver.addr());
+    sender.send_friend_apply(receiver.addr()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(bridge.read_line(&mut line).await.unwrap() > 0);
+            if matches!(serde_json::from_str::<BridgeEvent>(&line), Ok(BridgeEvent::FriendApply { .. })) {
+                break;
+            }
+        }
+    }).await.unwrap();
+    assert!(inbox_batch(&mut bridge).await.is_empty());
     drop(bridge);
     drop(receiver);
     std::fs::remove_dir_all(dir).unwrap();

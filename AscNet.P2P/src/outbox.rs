@@ -26,7 +26,7 @@ pub struct Waiting {
 
 pub struct Outbox {
     path: Option<PathBuf>,
-    items: Mutex<Vec<Waiting>>,
+    state: Mutex<(u64, Vec<Waiting>)>,
     peers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -60,7 +60,7 @@ fn matter(cmd: &BridgeCommand) -> Option<Option<String>> {
 impl Outbox {
     pub fn load(data_dir: Option<PathBuf>) -> Self {
         let path = data_dir.map(|dir| dir.join(OUTBOX_FILE));
-        let items = path
+        let items: Vec<Waiting> = path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| {
@@ -69,7 +69,8 @@ impl Outbox {
                     .ok()
             })
             .unwrap_or_default();
-        Self { path, items: Mutex::new(items), peers: Mutex::new(HashMap::new()) }
+        let last_id = items.iter().map(|item| item.id).max().unwrap_or(0);
+        Self { path, state: Mutex::new((last_id, items)), peers: Mutex::new(HashMap::new()) }
     }
 
     pub fn accepts(cmd: &BridgeCommand) -> bool {
@@ -87,7 +88,11 @@ impl Outbox {
         let Some(matter_of_new) = matter(&command) else {
             return;
         };
-        self.change(|items| {
+        self.change(|last_id, items| {
+            let Some(id) = last_id.checked_add(1) else {
+                warn!("outbound P2P delivery ID exhausted");
+                return;
+            };
             if matter_of_new.is_some() {
                 items.retain(|w| w.peer != peer || matter(&w.command) != Some(matter_of_new.clone()));
             }
@@ -99,38 +104,40 @@ impl Outbox {
             } else if items.len() >= MAX_TOTAL {
                 items.remove(0);
             }
-            let id = items.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+            *last_id = id;
             items.push(Waiting { id, peer: peer.to_owned(), queued_at: unix_now(), command });
         });
     }
 
     pub fn waiting_for(&self, peer: &str) -> Vec<Waiting> {
         let now = unix_now();
-        let items = self.items.lock().unwrap();
+        let state = self.state.lock().unwrap();
+        let items = &state.1;
         items.iter().filter(|w| w.peer == peer && now - w.queued_at <= OUTBOX_TTL_SECS).cloned().collect()
     }
 
     pub fn peers(&self) -> Vec<String> {
-        let mut peers: Vec<String> = self.items.lock().unwrap().iter().map(|w| w.peer.clone()).collect();
+        let mut peers: Vec<String> = self.state.lock().unwrap().1.iter().map(|w| w.peer.clone()).collect();
         peers.sort();
         peers.dedup();
         peers
     }
 
-    pub fn delivered(&self, id: u64) {
-        self.change(|items| items.retain(|w| w.id != id));
+    pub fn remove(&self, peer: &str, id: u64) {
+        self.change(|_, items| items.retain(|w| w.id != id || w.peer != peer));
     }
 
     pub fn expire(&self) {
         let now = unix_now();
-        if self.items.lock().unwrap().iter().any(|w| now - w.queued_at > OUTBOX_TTL_SECS) {
-            self.change(|items| items.retain(|w| now - w.queued_at <= OUTBOX_TTL_SECS));
+        if self.state.lock().unwrap().1.iter().any(|w| now - w.queued_at > OUTBOX_TTL_SECS) {
+            self.change(|_, items| items.retain(|w| now - w.queued_at <= OUTBOX_TTL_SECS));
         }
     }
 
-    fn change(&self, change: impl FnOnce(&mut Vec<Waiting>)) {
-        let mut items = self.items.lock().unwrap();
-        change(&mut items);
+    fn change(&self, change: impl FnOnce(&mut u64, &mut Vec<Waiting>)) {
+        let mut state = self.state.lock().unwrap();
+        let (last_id, items) = &mut *state;
+        change(last_id, items);
         if let Some(path) = &self.path {
             let saved = serde_json::to_vec(&*items)
                 .map_err(anyhow::Error::from)
@@ -139,5 +146,23 @@ impl Outbox {
                 warn!("failed to save {OUTBOX_FILE}: {err:#}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_send_cannot_remove_a_new_delivery_for_another_peer() {
+        let outbox = Outbox::load(None);
+        outbox.put("first", BridgeCommand::SendFriendDelete { peer_id: "first".into() });
+        let first_id = outbox.waiting_for("first")[0].id;
+        outbox.remove("first", first_id);
+        outbox.put("second", BridgeCommand::SendFriendDelete { peer_id: "second".into() });
+        let second_id = outbox.waiting_for("second")[0].id;
+        assert!(second_id > first_id);
+        outbox.remove("first", second_id);
+        assert_eq!(outbox.waiting_for("second").len(), 1);
     }
 }

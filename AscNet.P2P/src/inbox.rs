@@ -11,6 +11,7 @@ use crate::outbox::{unix_now, OUTBOX_TTL_SECS};
 use crate::protocol::{BridgeEvent, InboundDelivery};
 
 const CAPACITY: usize = 500;
+const MAX_PER_PEER: usize = 50;
 const BATCH_SIZE: usize = 16;
 
 pub struct Inbox {
@@ -29,19 +30,30 @@ impl Inbox {
         }
         builder.recursive(true).create(&dir)?;
         let mut deliveries = BTreeMap::new();
+        let mut last = 0;
         for file in fs::read_dir(&dir)? {
-            let path = file?.path();
+            let path = match file {
+                Ok(file) => file.path(),
+                Err(err) => {
+                    tracing::warn!("could not inspect inbound P2P file: {err}");
+                    continue;
+                }
+            };
             let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok()) else {
                 continue;
             };
-            if path.extension().is_some_and(|ext| ext == "json") {
-                let record: InboundDelivery = serde_json::from_slice(&fs::read(&path)?)
-                    .with_context(|| format!("reading P2P delivery {id}"))?;
-                ensure!(record.id == id, "P2P delivery ID does not match its file");
-                deliveries.insert(id, record);
+            last = last.max(id);
+            if path.extension().is_none_or(|ext| ext != "json") { continue; }
+            let record = fs::read(&path).map_err(anyhow::Error::from)
+                .and_then(|bytes| Ok(serde_json::from_slice::<InboundDelivery>(&bytes)?));
+            match record {
+                Ok(record) if record.id == id && sender(&record.payload).is_some() => {
+                    deliveries.insert(id, record);
+                }
+                Ok(_) => tracing::warn!("skipping inbound P2P file with mismatched ID or event: {id}"),
+                Err(err) => tracing::warn!("skipping unreadable inbound P2P delivery {id}: {err}"),
             }
         }
-        let last = deliveries.last_key_value().map_or(0, |(&id, _)| id);
         Ok(Self { dir, state: Mutex::new((last, deliveries)) })
     }
 
@@ -74,6 +86,9 @@ impl Inbox {
         let now = unix_now();
         self.expire(items, now);
         ensure!(items.len() < CAPACITY, "inbound P2P queue is full");
+        let from_peer = sender(&payload).context("expected a direct P2P delivery")?;
+        ensure!(items.values().filter(|item| sender(&item.payload) == Some(from_peer)).count() < MAX_PER_PEER,
+            "inbound P2P queue is full for this peer");
         let id = last.checked_add(1).context("inbound P2P delivery ID overflow")?;
         let item = InboundDelivery { id, received_at: now, payload };
         write_durably(&self.file(id), &serde_json::to_vec(&item)?)?;
@@ -99,5 +114,53 @@ impl Inbox {
         for &id in ids.iter().take(BATCH_SIZE) {
             self.remove(&mut state.1, id);
         }
+    }
+}
+
+fn sender(event: &BridgeEvent) -> Option<&str> {
+    match event {
+        BridgeEvent::DirectChat { from_peer, .. }
+        | BridgeEvent::FriendApply { from_peer, .. }
+        | BridgeEvent::FriendAccepted { from_peer, .. }
+        | BridgeEvent::FriendRefused { from_peer, .. }
+        | BridgeEvent::FriendDeleted { from_peer, .. }
+        | BridgeEvent::MentorApply { from_peer, .. }
+        | BridgeEvent::MentorAccepted { from_peer, .. }
+        | BridgeEvent::MentorRefused { from_peer, .. }
+        | BridgeEvent::MentorDismissed { from_peer, .. }
+        | BridgeEvent::MentorChat { from_peer, .. }
+        | BridgeEvent::GuildApply { from_peer, .. }
+        | BridgeEvent::GuildApplyAck { from_peer, .. }
+        | BridgeEvent::GuildMemberLeft { from_peer, .. }
+        | BridgeEvent::GuildMemberKicked { from_peer, .. }
+        | BridgeEvent::GuildInvite { from_peer, .. }
+        | BridgeEvent::GuildInviteAck { from_peer, .. } => Some(from_peer),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_files_do_not_stop_recovery_or_reuse_ids_and_each_peer_has_its_own_limit() {
+        let root = std::env::temp_dir().join(format!("ascnet-inbox-test-{}", rand::random::<u64>()));
+        let event = |peer: &str| BridgeEvent::FriendApply {
+            from_peer: peer.into(), from_uid: 1, profile: Default::default(),
+        };
+        let inbox = Inbox::load(&root).unwrap();
+        for _ in 0..MAX_PER_PEER {
+            inbox.push(event("first")).unwrap();
+        }
+        let corrupt_id = MAX_PER_PEER as u64 + 4;
+        fs::write(inbox.file(corrupt_id), b"{truncated").unwrap();
+        let inbox = Inbox::load(&root).unwrap();
+        assert!(inbox.push(event("first")).is_err());
+        inbox.push(event("second")).unwrap();
+        let deliveries = inbox.read(corrupt_id);
+        assert_eq!(deliveries[0].id, corrupt_id + 1);
+        assert_eq!(sender(&deliveries[0].payload), Some("second"));
+        fs::remove_dir_all(root).unwrap();
     }
 }

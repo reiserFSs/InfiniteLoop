@@ -690,6 +690,10 @@ internal static class P2PBridge
     internal static bool ConsumeOutboundFriendApply(long localPlayerId, uint fromUid) =>
         ConsumeOutboundApply(OutboundFriendApplies, localPlayerId, fromUid);
 
+    internal static bool HasOutboundFriendApply(long localPlayerId, uint fromUid) =>
+        OutboundFriendApplies.TryGetValue((localPlayerId, fromUid), out long createdAt)
+        && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - createdAt <= PendingApplyTtlSeconds;
+
     internal static bool SendFriendAccept(uint targetUid) => SendFriendOp("send_friend_accept", targetUid);
     internal static bool SendFriendRefuse(uint targetUid) => SendFriendOp("send_friend_refuse", targetUid);
     internal static bool SendFriendDelete(uint targetUid) => SendFriendOp("send_friend_delete", targetUid);
@@ -1060,6 +1064,18 @@ internal static class P2PBridge
         if (found)
             SaveOutboundApplies();
         if (found && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - entry.CreatedAt <= PendingApplyTtlSeconds)
+        {
+            localPlayerId = entry.LocalPlayerId;
+            return true;
+        }
+        localPlayerId = 0;
+        return false;
+    }
+
+    internal static bool TryGetOutboundGuildApplicant(string hostPeerId, string guildKey, out long localPlayerId)
+    {
+        if (OutboundGuildApplies.TryGetValue((hostPeerId, guildKey), out var entry)
+            && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - entry.CreatedAt <= PendingApplyTtlSeconds)
         {
             localPlayerId = entry.LocalPlayerId;
             return true;
@@ -1543,7 +1559,7 @@ internal static class P2PBridge
                     await SendCommandAsync(new { op = "join_bigworld", level_id = bwLevel, bootstrap_peers = Array.Empty<string>() }, ct);
                 Handlers.BigWorld.BigWorldP2PHub.OnBridgeReconnected();
                 _ = Task.Run(RepublishActiveSessionScores);
-                await SendCommandAsync(new { op = "status" }, ct);
+                await SendCommandAsync(new { op = "status", inbound_queue = true }, ct);
 
                 using CancellationTokenSource connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 Task pumpTask = PumpOutboundCommandsAsync(connCts.Token);
@@ -1678,7 +1694,7 @@ internal static class P2PBridge
         using PeriodicTimer timer = new(TimeSpan.FromSeconds(1));
         while (await timer.WaitForNextTickAsync(ct))
         {
-            if (!_hasInboundQueue || !Server.Instance.Sessions.Values.Any(s => s.State is SessionState.Authenticated))
+            if (!_hasInboundQueue)
                 continue;
 
             TaskCompletionSource<JArray> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1692,36 +1708,65 @@ internal static class P2PBridge
             catch (TimeoutException) { continue; }
             finally { Volatile.Write(ref _pendingInboundBatch, null); }
 
-            List<long> completed = [];
-            foreach (JObject delivery in deliveries.OfType<JObject>())
-            {
-                long id = delivery.Value<long>("id");
-                if (id <= 0 || delivery["payload"] is not JObject payload)
-                    continue;
-                cursor = id;
-                try
-                {
-                    if (TryHandleInboundDelivery(payload))
-                        completed.Add(id);
-                }
-                catch (Exception ex) { Log.Warn($"P2P delivery {id} will be retried: {ex.Message}"); }
-            }
+            List<long> completed = ProcessInboundBatch(deliveries, ref cursor);
             if (completed.Count > 0)
                 await SendCommandAsync(new { op = "ack_inbound", ids = completed }, ct);
         }
     }
 
+    internal static List<long> ProcessInboundBatch(JArray deliveries, ref long cursor)
+    {
+        List<long> completed = [];
+        List<(long Id, JObject Payload)> remaining = [];
+        foreach (JObject delivery in deliveries.OfType<JObject>())
+        {
+            long id = delivery.Value<long>("id");
+            if (id <= 0) continue;
+            cursor = id;
+            try
+            {
+                if (delivery["payload"] is not JObject payload)
+                    completed.Add(id);
+                else
+                {
+                    TryCompleteInboundGuildWaiter(payload);
+                    remaining.Add((id, payload));
+                }
+            }
+            catch (Exception ex) when (MalformedInboundPayload(ex))
+            {
+                Log.Warn($"Ignoring malformed P2P delivery {id}: {ex.Message}");
+                completed.Add(id);
+            }
+        }
+
+        foreach (var (id, payload) in remaining)
+        {
+            try
+            {
+                if (TryHandleInboundDelivery(payload)) completed.Add(id);
+            }
+            catch (Exception ex) { Log.Warn($"P2P delivery {id} will be retried: {ex.Message}"); }
+        }
+        return completed;
+    }
+
+    private static bool TryCompleteInboundGuildWaiter(JObject payload) =>
+        payload.Value<string>("event") == "guild_apply_ack"
+        && CompleteGuildApplyWaiter(payload.Value<string>("from_peer") ?? string.Empty,
+            payload.Value<string>("guild_key") ?? string.Empty, payload.Value<bool>("approved"),
+            SanitizeGuildSnapshot(payload["snapshot"]?.ToObject<P2PGuildSnapshot>()));
+
+    private static bool MalformedInboundPayload(Exception ex) =>
+        ex is JsonException or FormatException or InvalidCastException;
+
     internal static bool TryHandleInboundDelivery(JObject payload)
     {
-        if (payload.Value<string>("event") == "guild_apply_ack"
-            && CompleteGuildApplyWaiter(payload.Value<string>("from_peer") ?? string.Empty,
-                payload.Value<string>("guild_key") ?? string.Empty, payload.Value<bool>("approved"),
-                SanitizeGuildSnapshot(payload["snapshot"]?.ToObject<P2PGuildSnapshot>())))
-            return true;
-
         lock (GuildModule.MembershipLock)
         {
-            if (!Server.Instance.Sessions.Values.Any(s => s.State is SessionState.Authenticated))
+            bool serverEvent = payload.Value<string>("event") is "guild_apply" or "guild_apply_ack" or
+                "guild_invite_ack" or "guild_member_left" or "guild_member_kicked";
+            if (!serverEvent && !Server.Instance.Sessions.Values.Any(s => s.State is SessionState.Authenticated))
                 return false;
 
             return DispatchBridgeEvent(payload, asyncStateEvents: false, fromInbox: true);
@@ -1732,7 +1777,6 @@ internal static class P2PBridge
     {
         if (!PendingGuildInviteAccepts.TryRemove((fromPeer, guildKey), out var waiter))
             return false;
-        ConsumeOutboundGuildApply(fromPeer, guildKey, out _);
         waiter.TrySetResult((approved, snapshot));
         return true;
     }
@@ -1827,7 +1871,7 @@ internal static class P2PBridge
                     P2PPeerProfile? profile = ExtractChatProfile(msgObj);
                     CachePeerProfile(fromPeer, fromUid, true, profile, now);
                     NotifyChatMessage chat = BuildIncomingNotify(ChatChannelType.Private, fromPeer, fromUid, 0, msgObj, now);
-                    if (!ChatModule.DeliverP2PDirectChat(chat) && fromInbox)
+                    if (!ChatModule.HandleP2PDirectChat(chat) && fromInbox)
                         return false;
                     break;
                 }
@@ -2312,7 +2356,7 @@ internal static class P2PBridge
                     break;
             }
         }
-        catch (Exception ex) when (ex is JsonException or FormatException or InvalidCastException or ArgumentException or OverflowException)
+        catch (Exception ex) when (MalformedInboundPayload(ex) || (!fromInbox && ex is ArgumentException or OverflowException))
         {
             Log.Warn($"Ignoring malformed P2P event payload: {ex.Message}");
         }

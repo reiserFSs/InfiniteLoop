@@ -57,7 +57,7 @@ internal partial class Program
             // 6. Native SocialModule friend lifecycle with a remote P2P peer.
             var deferred = Newtonsoft.Json.Linq.JObject.Parse("""{"event":"friend_apply","from_peer":"peerB","from_uid":1300000002,"profile":{"name":"Luna","level":95}}""");
             AssertEqual(false, P2PBridge.TryHandleInboundDelivery(deferred), "durable friend request waits until login");
-            using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out _, out _, out _);
+            using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(out var playerWrites, out _, out _);
             AscNet.Common.Database.Player localPlayer = CreateDrawCompatibilityPlayer(55_001);
             localPlayer.PlayerData.Level = 80;
             AscNet.Common.Database.Character localCharacter = CreateTestCharacterRoster(1_021_001, 80);
@@ -92,9 +92,27 @@ internal partial class Program
             sessions[deferredSession] = harness.Session;
             try
             {
+                var batch = new Newtonsoft.Json.Linq.JArray(new Newtonsoft.Json.Linq.JObject
+                {
+                    ["id"] = 1, ["payload"] = deferred,
+                });
+                long cursor = 0;
+                playerWrites.ThrowOnReplaceOne = true;
+                try
+                {
+                    AssertEqual(0, P2PBridge.ProcessInboundBatch(batch, ref cursor).Count, "failed database write is not acknowledged");
+                    AssertEqual(false, localPlayer.Social.Applications.ContainsKey(1300000002u), "failed save does not leave an application in memory");
+                }
+                finally { playerWrites.ThrowOnReplaceOne = false; }
                 AssertEqual(true, P2PBridge.TryHandleInboundDelivery(deferred), "durable friend request is consumed after login");
                 AssertEqual(true, localPlayer.Social.Applications.ContainsKey(1300000002u), "durable friend request reaches the player");
                 ReadPushPayload<NotifyAddApply>(harness, "NotifyAddApply", "durable friend request push", maxPacketsToRead: 4);
+
+                var dm = Newtonsoft.Json.Linq.JObject.Parse("""{"event":"direct_chat","from_peer":"blocked","from_uid":1300000011,"msg":{"msg_type":1,"content":"hello"}}""");
+                localPlayer.Social.Blocked[1300000011u] = 1;
+                AssertEqual(true, P2PBridge.TryHandleInboundDelivery(dm), "blocked message is acknowledged and discarded");
+                localPlayer.Social.Blocked.Remove(1300000011u);
+                AssertNoAvailablePacket(harness, "blocked P2P message");
             }
             finally { sessions.TryRemove(deferredSession, out _); }
             InvokeRegisteredRequestHandler(nameof(OperationApplyFriendRequest), harness.Session, 77_002,
@@ -2286,8 +2304,13 @@ internal partial class Program
                 harness, 80_003, nameof(GuildRecruitRecommendResponse), "guild recruit recommend after invite", maxPacketsToRead: 8);
             AssertEqual(false, recAfter.RecommendData.Any(p => p.PlayerId == eligibleUid), "invited peer hidden from recommend");
 
-            // 3. Decline clears host P2PInvites.
-            P2PBridge.HandleEventLine($$"""{"event":"guild_invite_ack","from_peer":"{{eligiblePeer}}","from_uid":{{eligibleUid}},"guild_key":"{{hostedKey}}","accepted":false,"profile":{"name":"FreePeer","level":120} }""");
+            origSessions.TryRemove(sessionKey, out _);
+            try
+            {
+                var decline = Newtonsoft.Json.Linq.JObject.Parse($$"""{"event":"guild_invite_ack","from_peer":"{{eligiblePeer}}","from_uid":{{eligibleUid}},"guild_key":"{{hostedKey}}","accepted":false,"profile":{"name":"FreePeer","level":120} }""");
+                AssertEqual(true, P2PBridge.TryHandleInboundDelivery(decline), "host processes the invitation reply without a logged-in player");
+            }
+            finally { origSessions[sessionKey] = harness.Session; }
             AssertEqual(0, AscNet.Common.Database.Guild.FindById(hostSourceGuildId)!.P2PInvites.Count, "decline clears host P2PInvite");
 
             // Re-invite so we can test accept + synchronous shadow guild admission.
@@ -2333,9 +2356,13 @@ internal partial class Program
                         var j = Newtonsoft.Json.Linq.JObject.Parse(cmd);
                         if (j.Value<string>("op") == "send_guild_invite_ack" && j.Value<bool>("accepted"))
                         {
-                            // Interleave an unrelated guild_member_left on the reader path (asyncStateEvents: true) ahead of guild_apply_ack to prove no deadlock.
-                            P2PBridge.HandleEventLine($$"""{"event":"guild_member_left","from_peer":"{{verifiedGmNodeId}}","from_uid":{{remoteLeaderUid}},"guild_key":"{{remoteGuildKey}}"}""", asyncStateEvents: true);
-                            P2PBridge.HandleEventLine($$"""{"event":"guild_apply_ack","from_peer":"{{verifiedGmNodeId}}","guild_key":"{{remoteGuildKey}}","approved":true,"snapshot":{"summary":{"guild_key":"{{remoteGuildKey}}","host_peer_id":"{{verifiedGmNodeId}}","guild_id":{{remoteFedGuildId}},"source_guild_id":{{remoteSrcGuildId}},"name":"RemoteSquad","icon_id":1,"level":3,"option":2,"min_level":1,"member_count":2,"max_members":40,"leader_name":"reiserFS","active":true},"members":[{"peer_id":"{{verifiedGmNodeId}}","uid":{{remoteLeaderUid}},"rank":1,"profile":{"name":"reiserFS","level":120} },{"peer_id":"{{localNode}}","uid":1200000700,"rank":4,"profile":{"name":"LocalTest","level":120} }] } }""", asyncStateEvents: true);
+                            var deliveries = new Newtonsoft.Json.Linq.JArray
+                            {
+                                new Newtonsoft.Json.Linq.JObject { ["id"] = 1, ["payload"] = Newtonsoft.Json.Linq.JObject.Parse($$"""{"event":"guild_member_left","from_peer":"{{verifiedGmNodeId}}","from_uid":{{remoteLeaderUid}},"guild_key":"{{remoteGuildKey}}"}""") },
+                                new Newtonsoft.Json.Linq.JObject { ["id"] = 2, ["payload"] = Newtonsoft.Json.Linq.JObject.Parse($$"""{"event":"guild_apply_ack","from_peer":"{{verifiedGmNodeId}}","guild_key":"{{remoteGuildKey}}","approved":true,"snapshot":{"summary":{"guild_key":"{{remoteGuildKey}}","host_peer_id":"{{verifiedGmNodeId}}","guild_id":{{remoteFedGuildId}},"source_guild_id":{{remoteSrcGuildId}},"name":"RemoteSquad","icon_id":1,"level":3,"option":2,"min_level":1,"member_count":2,"max_members":40,"leader_name":"reiserFS","active":true},"members":[{"peer_id":"{{verifiedGmNodeId}}","uid":{{remoteLeaderUid}},"rank":1,"profile":{"name":"reiserFS","level":120} },{"peer_id":"{{localNode}}","uid":1200000700,"rank":4,"profile":{"name":"LocalTest","level":120} }] } }""") },
+                            };
+                            long cursor = 0;
+                            P2PBridge.ProcessInboundBatch(deliveries, ref cursor);
                         }
                     }
                     else

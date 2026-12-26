@@ -337,8 +337,15 @@ internal static class SocialModule
                 return;
             }
             if (!p.Social.Applications.ContainsKey(fromUid) && p.Social.Applications.Count >= Setting("FriendMaxAcceptApplyCount")) return;
+            bool hadApplication = p.Social.Applications.TryGetValue(fromUid, out uint application);
             p.Social.Applications[fromUid] = now;
-            p.Save();
+            try { p.SaveChecked(); }
+            catch
+            {
+                if (hadApplication) p.Social.Applications[fromUid] = application;
+                else p.Social.Applications.Remove(fromUid);
+                throw;
+            }
             session.SendPush(new NotifyAddApply { ApplyId = fromUid, CreateTime = now });
         });
     }
@@ -348,38 +355,55 @@ internal static class SocialModule
         uint now = Now;
         ForEachPlayerLocked((session, p) =>
         {
-            if (!P2P.P2PBridge.ConsumeOutboundFriendApply(p.PlayerData.Id, fromUid)) return;
-            if (p.Social.Friends.ContainsKey(fromUid)) return;
+            long playerId = p.PlayerData.Id;
+            if (!P2P.P2PBridge.HasOutboundFriendApply(playerId, fromUid)) return;
+            if (p.Social.Friends.ContainsKey(fromUid))
+            {
+                P2P.P2PBridge.ConsumeOutboundFriendApply(playerId, fromUid);
+                return;
+            }
             if (p.Social.Blocked.ContainsKey(fromUid) || p.Social.Friends.Count >= Capacity(p))
             {
                 // They already list this player as a friend.
                 P2P.P2PBridge.SendFriendDelete(fromUid);
+                P2P.P2PBridge.ConsumeOutboundFriendApply(playerId, fromUid);
                 return;
             }
             p.Social.Friends[fromUid] = now;
-            p.Social.Applications.Remove(fromUid);
-            p.Save();
+            bool hadApplication = p.Social.Applications.Remove(fromUid, out uint application);
+            try { p.SaveChecked(); }
+            catch
+            {
+                p.Social.Friends.Remove(fromUid);
+                if (hadApplication) p.Social.Applications[fromUid] = application;
+                throw;
+            }
+            P2P.P2PBridge.ConsumeOutboundFriendApply(playerId, fromUid);
             session.SendPush(new NotifyAddFriend { PlayerId = fromUid, CreateTime = now });
         });
     }
 
-    internal static void OnP2PFriendRefused(uint fromUid)
-    {
-        foreach (Session session in Server.Instance.Sessions.Values)
+    internal static void OnP2PFriendRefused(uint fromUid) =>
+        ForEachPlayerLocked((session, p) =>
         {
-            if (session.player is null) continue;
-            if (!P2P.P2PBridge.ConsumeOutboundFriendApply(session.player.PlayerData.Id, fromUid)) continue;
-            session.SendPush(new NotifyRefuseApply());
-        }
-    }
+            if (P2P.P2PBridge.ConsumeOutboundFriendApply(p.PlayerData.Id, fromUid))
+                session.SendPush(new NotifyRefuseApply());
+        });
 
     internal static void OnP2PFriendDeleted(uint fromUid) =>
         ForEachPlayerLocked((session, p) =>
         {
-            if (!p.Social.Friends.Remove(fromUid)) return;
-            p.Social.Remarks.Remove(fromUid);
-            p.Social.Applications.Remove(fromUid);
-            p.Save();
+            if (!p.Social.Friends.Remove(fromUid, out uint friend)) return;
+            bool hadRemark = p.Social.Remarks.Remove(fromUid, out var remark);
+            bool hadApplication = p.Social.Applications.Remove(fromUid, out uint application);
+            try { p.SaveChecked(); }
+            catch
+            {
+                p.Social.Friends[fromUid] = friend;
+                if (hadRemark) p.Social.Remarks[fromUid] = remark!;
+                if (hadApplication) p.Social.Applications[fromUid] = application;
+                throw;
+            }
             session.SendPush(new NotifyDeleteFriend { PlayerId = fromUid });
         });
 }

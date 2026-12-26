@@ -1,4 +1,5 @@
 //! Linux-specific network interfaces implementations.
+//! Modified for AscNet to bound Linux route discovery and fall back to procfs.
 
 use n0_error::{e, stack_error};
 use tokio::{

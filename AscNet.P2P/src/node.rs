@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
 use futures_lite::StreamExt;
-use iroh::endpoint::{presets, Connection};
+use iroh::endpoint::{presets, Connection, ReadToEndError};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
@@ -46,6 +46,17 @@ const ONLINE_CHECKS_AT_ONCE: usize = 8;
 const MAX_ONLINE_CHECK_GROUPS: usize = 8;
 const PROFILE_UPDATED_AT_PERSIST_INTERVAL_SECS: i64 = 300;
 const PROFILE_DUPLICATE_BROADCAST_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Debug)]
+pub(crate) struct RetryableDirectError(pub anyhow::Error);
+
+impl std::fmt::Display for RetryableDirectError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for RetryableDirectError {}
 
 fn unix_now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -468,6 +479,7 @@ struct ActiveChannel {
 
 struct SharedState {
     inbox: Option<crate::inbox::Inbox>,
+    legacy_bridge_clients: AtomicUsize,
     data_dir: Option<PathBuf>,
     crypto: Arc<CryptoEngine>,
     peer_kem_keys: RwLock<HashMap<EndpointId, (EncapsulationKey<MlKem1024>, Instant)>>,
@@ -496,6 +508,14 @@ struct SharedState {
     pending_showcase_replies: RwLock<HashMap<String, tokio::sync::oneshot::Sender<(i32, String)>>>,
     showcase_seq: AtomicU64,
     events: broadcast::Sender<BridgeEvent>,
+}
+
+struct LegacyBridge<'a>(&'a AtomicUsize);
+
+impl Drop for LegacyBridge<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl SharedState {
@@ -1003,13 +1023,22 @@ impl SharedState {
     }
 
     fn receive_delivery(&self, event: BridgeEvent) -> DirectWireMessage {
-        if let Some(inbox) = &self.inbox {
-            if let Err(err) = inbox.push(event) {
+        if self.legacy_bridge_clients.load(Ordering::Relaxed) != 0 {
+            match self.events.send(event) {
+                Ok(_) => return DirectWireMessage::Ack,
+                Err(err) => return self.store_delivery(err.0),
+            }
+        }
+        self.store_delivery(event)
+    }
+
+    fn store_delivery(&self, event: BridgeEvent) -> DirectWireMessage {
+        match &self.inbox {
+            Some(inbox) => if let Err(err) = inbox.push(event) {
                 warn!("could not store inbound P2P delivery: {err:#}");
                 return DirectWireMessage::RetryLater;
-            }
-        } else {
-            let _ = self.events.send(event);
+            },
+            None => { let _ = self.events.send(event); }
         }
         DirectWireMessage::Ack
     }
@@ -1798,6 +1827,7 @@ impl P2PNode {
         let outbox = crate::outbox::Outbox::load(data_dir.clone());
         let state = Arc::new(SharedState {
             inbox,
+            legacy_bridge_clients: AtomicUsize::new(0),
             data_dir,
             crypto,
             peer_kem_keys: RwLock::new(HashMap::new()),
@@ -1891,6 +1921,12 @@ impl P2PNode {
 
     pub fn has_inbound_queue(&self) -> bool {
         self.state.inbox.is_some()
+    }
+
+    pub(crate) fn legacy_bridge(&self) -> impl Drop + '_ {
+        let clients = &self.state.legacy_bridge_clients;
+        clients.fetch_add(1, Ordering::Relaxed);
+        LegacyBridge(clients)
     }
 
     pub fn ack_inbound(&self, ids: &[u64]) {
@@ -2789,7 +2825,10 @@ impl P2PNode {
         target: impl Into<EndpointAddr>,
         req: &DirectWireMessage,
     ) -> Result<DirectWireMessage> {
-        direct_rpc_with(&self.endpoint, &self.state, target.into(), req).await
+        match direct_rpc_with(&self.endpoint, &self.state, target.into(), req).await? {
+            DirectWireMessage::RetryLater => Err(RetryableDirectError(anyhow!("peer asked to retry later")).into()),
+            reply => Ok(reply),
+        }
     }
 
     pub async fn status(&self) -> BridgeEvent {
@@ -3767,22 +3806,31 @@ async fn direct_frame_rpc_with(
     frame: &DirectFrame,
 ) -> Result<DirectFrame> {
     let encoded = frame.to_wire_bytes()?;
-    let conn = tokio::time::timeout(DIRECT_RPC_TIMEOUT, endpoint.connect(target, DIRECT_ALPN))
-        .await
-        .context("direct_frame_rpc connect timeout")??;
-    let (mut send, mut recv) = tokio::time::timeout(DIRECT_RPC_TIMEOUT, conn.open_bi())
-        .await
-        .context("direct_frame_rpc open_bi timeout")??;
-    tokio::time::timeout(DIRECT_RPC_TIMEOUT, send.write_all(&encoded))
-        .await
-        .context("direct_frame_rpc write timeout")??;
-    send.finish()?;
+    ensure_direct_frame_size(&encoded)?;
+    let (conn, mut recv) = async {
+        let conn = tokio::time::timeout(DIRECT_RPC_TIMEOUT, endpoint.connect(target, DIRECT_ALPN))
+            .await.context("direct_frame_rpc connect timeout")??;
+        let (mut send, recv) = tokio::time::timeout(DIRECT_RPC_TIMEOUT, conn.open_bi())
+            .await.context("direct_frame_rpc open_bi timeout")??;
+        tokio::time::timeout(DIRECT_RPC_TIMEOUT, send.write_all(&encoded))
+            .await.context("direct_frame_rpc write timeout")??;
+        send.finish()?;
+        Ok((conn, recv))
+    }.await.map_err(RetryableDirectError)?;
     let raw = tokio::time::timeout(DIRECT_RPC_TIMEOUT, recv.read_to_end(MAX_WIRE_BYTES))
-        .await
-        .context("direct_frame_rpc read timeout")??;
+        .await.context("direct_frame_rpc read timeout").map_err(RetryableDirectError)?
+        .map_err(|err| match err {
+            ReadToEndError::TooLong => anyhow::Error::from(err),
+            ReadToEndError::Read(_) => RetryableDirectError(err.into()).into(),
+        })?;
     let reply = DirectFrame::from_wire_bytes(&raw)?;
     conn.close(0u32.into(), b"done");
     Ok(reply)
+}
+
+fn ensure_direct_frame_size(encoded: &[u8]) -> Result<()> {
+    anyhow::ensure!(encoded.len() <= MAX_WIRE_BYTES, "direct frame exceeds wire size limit");
+    Ok(())
 }
 
 async fn ensure_peer_kem_key_with(
@@ -4310,6 +4358,7 @@ mod tests {
         let (events, _) = broadcast::channel(64);
         let state = SharedState {
             inbox: None,
+            legacy_bridge_clients: AtomicUsize::new(0),
             data_dir: Some(temp_dir.clone()),
             crypto: Arc::clone(&crypto),
             peer_kem_keys: RwLock::new(HashMap::new()),
@@ -4457,6 +4506,7 @@ mod tests {
         let (events, _) = broadcast::channel(64);
         let state = SharedState {
             inbox: None,
+            legacy_bridge_clients: AtomicUsize::new(0),
             data_dir: Some(temp_dir.clone()),
             crypto,
             peer_kem_keys: RwLock::new(HashMap::new()),
@@ -4719,6 +4769,7 @@ mod tests {
         let (events, _) = broadcast::channel(16);
         let state = SharedState {
             inbox: None,
+            legacy_bridge_clients: AtomicUsize::new(0),
             data_dir: None,
             crypto: Arc::clone(&crypto),
             peer_kem_keys: RwLock::new(HashMap::new()),
@@ -4816,6 +4867,7 @@ mod tests {
         let (events, _) = broadcast::channel(64);
         let state = SharedState {
             inbox: None,
+            legacy_bridge_clients: AtomicUsize::new(0),
             data_dir: Some(temp_dir.clone()),
             crypto: Arc::clone(&crypto_self),
             peer_kem_keys: RwLock::new(HashMap::new()),

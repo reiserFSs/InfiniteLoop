@@ -339,6 +339,7 @@ public static class GuildDormRoomWorld
                     if (pair.Key.Guild == guildId && string.IsNullOrEmpty(pair.Value.GuildKey))
                     {
                         pair.Value.GuildKey = guildKey;
+                        pair.Value.NextP2PSync = 0;
                         joins.Add((pair.Value.Data.ThemeId, pair.Value.Data.ChannelId));
                     }
             foreach ((int themeId, int channelId) in joins)
@@ -793,7 +794,7 @@ public static class GuildDormRoomWorld
                     foreach (Npc npc in room.Npcs.Values)
                         if (AdvanceNpc(npc, now)) (changed ??= new()).Add(Delta(npc.Data));
                     if (changed is not null) Send(room, new NotifyGuildDormSyncEntities { NpcDatas = changed });
-                    if (P2PBridge.IsConnected && now >= room.NextP2PSync)
+                    if (P2PBridge.IsConnected && !string.IsNullOrEmpty(room.GuildKey) && now >= room.NextP2PSync)
                     {
                         room.NextP2PSync = now + P2PSyncIntervalMs;
                         foreach (Presence player in room.Players.Values)
