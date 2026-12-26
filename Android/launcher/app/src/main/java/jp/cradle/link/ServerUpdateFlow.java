@@ -28,6 +28,17 @@ final class ServerUpdateFlow {
     }
 
     /**
+     * Whether other work keeps a server update from starting now. Each holds the server or its files: a server start or
+     * stop, the uninstall steps, database maintenance, an account change, a MOD change, and a game-files job in Termux, which
+     * holds the runtime files for as long as it runs (the update's install would wait 10 s for them and fail after the whole
+     * download).
+     */
+    static boolean waitsForOtherWork(boolean serverStartOrStop, boolean uninstalling, boolean maintenance,
+            boolean accountChanging, boolean modChange, boolean gameFiles) {
+        return serverStartOrStop || uninstalling || maintenance || accountChanging || modChange || gameFiles;
+    }
+
+    /**
      * Whether PLAY should update the server first: the installed server was made for another launcher version (the
      * launcher updated itself since). Not with a custom server (PLAY does not use this one), not when the launcher's own
      * version is unknown (there is no release to fetch), and only once per launcher version per launcher run: after an
@@ -51,5 +62,22 @@ final class ServerUpdateFlow {
         if (!success || !visible || askedAt <= 0 || updateStartedAt <= 0) return false;
         long delay = updateStartedAt - askedAt;
         return delay >= 0 && delay <= PLAY_START_WINDOW_MS;
+    }
+
+    /**
+     * Whether the server update's wait has run out. {@code deadline} is on the monotonic clock (elapsedRealtime), so a clock
+     * change on the phone neither ends the wait early nor stretches it; after a reboot that clock starts again, and a
+     * deadline further ahead than the whole timeout counts as passed (as BusyDeadline does). An update started by an older
+     * launcher kept only the wall-clock {@code expires} (deadline 0): that one goes by the wall clock as before.
+     */
+    static boolean updateTimedOut(long deadline, long elapsedNow, long expires, long wallNow, long timeout) {
+        if (deadline > 0) return BusyDeadline.expired(deadline, elapsedNow, timeout);
+        return expires <= wallNow;
+    }
+
+    /** When a resumed update began, on the monotonic clock: from its deadline, or from the wall-clock one without it. */
+    static long updateStartedAt(long deadline, long elapsedNow, long expires, long wallNow, long timeout) {
+        if (deadline > 0 && deadline - elapsedNow <= timeout) return deadline - timeout;
+        return elapsedNow - Math.max(0, timeout - (expires - wallNow));
     }
 }

@@ -731,38 +731,54 @@ namespace AscNet.GameServer.Handlers
             }
         }
 
-        internal static void DeliverP2PDirectChat(NotifyChatMessage message)
+        internal static bool HandleP2PDirectChat(NotifyChatMessage message)
         {
-            List<Session> active = Server.Instance.Sessions.Values
-                .Where(s => s.player is not null && !s.player.Social.Blocked.ContainsKey((uint)message.SenderId))
-                .ToList();
-            List<Session> matched = active
-                .Where(s => s.player!.Social.Friends.ContainsKey((uint)message.SenderId)
-                    || s.player.Social.Applications.ContainsKey((uint)message.SenderId))
-                .ToList();
-            List<Session> recipients = matched.Count > 0 ? matched : (active.Count == 1 ? active : []);
+            uint sender = (uint)message.SenderId;
+            bool inspected = false;
+            List<Session> eligible = [];
+            List<Session> matched = [];
+            foreach (Session session in Server.Instance.Sessions.Values)
+            {
+                inspected |= session.TryExecuteLocked(() =>
+                {
+                    var social = session.player.Social;
+                    if (social.Blocked.ContainsKey(sender)) return;
+                    eligible.Add(session);
+                    if (social.Friends.ContainsKey(sender) || social.Applications.ContainsKey(sender))
+                        matched.Add(session);
+                });
+            }
+            List<Session> recipients = matched.Count > 0 ? matched : (eligible.Count == 1 ? eligible : []);
+            if (recipients.Count == 0) return inspected;
+
+            bool delivered = false;
             foreach (Session session in recipients)
             {
-                NotifyChatMessage copy = new()
+                delivered |= session.TryExecuteLocked(() =>
                 {
-                    MessageId = message.MessageId,
-                    ChannelType = ChatChannelType.Private,
-                    MsgType = message.MsgType,
-                    SenderId = message.SenderId,
-                    TargetId = session.player.PlayerData.Id,
-                    Icon = message.Icon,
-                    HeadFrameId = message.HeadFrameId,
-                    CreateTime = message.CreateTime,
-                    NickName = message.NickName,
-                    NameplateId = message.NameplateId,
-                    Content = message.Content,
-                    CurrMedalId = message.CurrMedalId,
-                    GuildRankLevel = message.GuildRankLevel,
-                    GuildName = message.GuildName,
-                    ChatBoardId = message.ChatBoardId
-                };
-                session.SendPush(copy);
+                    if (session.player.Social.Blocked.ContainsKey(sender)) return;
+                    NotifyChatMessage copy = new()
+                    {
+                        MessageId = message.MessageId,
+                        ChannelType = ChatChannelType.Private,
+                        MsgType = message.MsgType,
+                        SenderId = message.SenderId,
+                        TargetId = session.player.PlayerData.Id,
+                        Icon = message.Icon,
+                        HeadFrameId = message.HeadFrameId,
+                        CreateTime = message.CreateTime,
+                        NickName = message.NickName,
+                        NameplateId = message.NameplateId,
+                        Content = message.Content,
+                        CurrMedalId = message.CurrMedalId,
+                        GuildRankLevel = message.GuildRankLevel,
+                        GuildName = message.GuildName,
+                        ChatBoardId = message.ChatBoardId
+                    };
+                    session.SendPush(copy);
+                });
             }
+            return delivered;
         }
 
         public static ChatData MakeLuciaMessage(string content, string? region = null)

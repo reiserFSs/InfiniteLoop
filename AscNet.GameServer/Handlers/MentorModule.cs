@@ -2333,131 +2333,142 @@ namespace AscNet.GameServer.Handlers
             };
         }
 
+        // What a peer sends changes and saves the same player that a request may be working on, so it waits its turn.
+        private static void ForEachPlayerLocked(Action<Session, Player> action)
+        {
+            foreach (Session session in Server.Instance.Sessions.Values)
+                session.TryExecuteLocked(() =>
+                {
+                    lock (MentorLock)
+                        action(session, session.player);
+                });
+        }
+
         internal static void OnP2PMentorApply(uint fromUid, bool isTeacherApplying)
         {
             long now = NowUnix();
             long applyTimeoutSec = Cfg("ApplyTimeout") * 60L;
-            lock (MentorLock)
+            ForEachPlayerLocked((session, p) =>
             {
-                foreach (Session session in Server.Instance.Sessions.Values)
+                MentorState state = EnsureState(p);
+                if (p.Social.Blocked.ContainsKey(fromUid)) return;
+                bool taken = isTeacherApplying
+                    ? state.TeacherId == fromUid
+                    : state.Students.Any(s => s.PlayerId == fromUid && !s.IsGraduate);
+                if (taken)
                 {
-                    if (session.player is null) continue;
-                    Player p = session.player;
-                    MentorState state = EnsureState(p);
-                    if (p.Social.Blocked.ContainsKey(fromUid)) continue;
-                    int playerType = ComputePlayerType(p);
-                    bool compatible = isTeacherApplying ? playerType == TypeStudent : playerType == TypeTeacher;
-                    if (!compatible) continue;
-                    if (playerType == TypeStudent && state.TeacherId != 0) continue;
-                    if (playerType == TypeTeacher && (CountActiveStudents(state) >= Cfg("MaxStudentCount") || state.MonthlyStudentCount >= Cfg("MonthlyStudentCount"))) continue;
-                    state.ApplyList.RemoveAll(a => now - a.CreateTime > applyTimeoutSec);
-                    if (state.RejectedApplyCooldowns.TryGetValue(fromUid, out long cdUntil) && cdUntil > now) continue;
-                    if (state.ApplyList.Any(a => a.ApplyId == fromUid)) continue;
-                    if (state.ApplyList.Count >= Cfg("MaxApplyCount")) continue;
-                    state.ApplyList.Add(new MentorApply { ApplyId = fromUid, CreateTime = now });
-                    p.Save();
-                    session.SendPush(new NotifyAddMentorApply { ApplyId = fromUid, CreateTime = now });
-                    session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
+                    // Accepted before, but they never heard of it: they were offline or have started again since.
+                    P2P.P2PBridge.SendMentorAccept(fromUid, isTeacherAccepting: !isTeacherApplying);
+                    return;
                 }
-            }
+                int playerType = ComputePlayerType(p);
+                bool compatible = isTeacherApplying ? playerType == TypeStudent : playerType == TypeTeacher;
+                if (!compatible) return;
+                if (playerType == TypeStudent && state.TeacherId != 0) return;
+                if (playerType == TypeTeacher && (CountActiveStudents(state) >= Cfg("MaxStudentCount") || state.MonthlyStudentCount >= Cfg("MonthlyStudentCount"))) return;
+                if (state.RejectedApplyCooldowns.TryGetValue(fromUid, out long cdUntil) && cdUntil > now) return;
+                List<MentorApply> original = state.ApplyList;
+                List<MentorApply> applications = original.Where(a => now - a.CreateTime <= applyTimeoutSec).ToList();
+                if (applications.Any(a => a.ApplyId == fromUid) || applications.Count >= Cfg("MaxApplyCount")) return;
+                applications.Add(new MentorApply { ApplyId = fromUid, CreateTime = now });
+                state.ApplyList = applications;
+                try { p.SaveChecked(); }
+                catch { state.ApplyList = original; throw; }
+                session.SendPush(new NotifyAddMentorApply { ApplyId = fromUid, CreateTime = now });
+                session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
+            });
         }
 
         internal static void OnP2PMentorAccepted(uint fromUid, bool isTeacherAccepting)
         {
             long now = NowUnix();
-            lock (MentorLock)
+            ForEachPlayerLocked((session, p) =>
             {
-                foreach (Session session in Server.Instance.Sessions.Values)
+                long playerId = p.PlayerData.Id;
+                if (!P2P.P2PBridge.HasOutboundMentorApply(playerId, fromUid)) return;
+                MentorState state = EnsureState(p);
+                bool becomesStudent = isTeacherAccepting && state.PlayerType == TypeStudent && state.TeacherId == 0;
+                bool becomesTeacher = !isTeacherAccepting && state.PlayerType == TypeTeacher && CountActiveStudents(state) < Cfg("MaxStudentCount");
+                if (p.Social.Blocked.ContainsKey(fromUid) || (!becomesStudent && !becomesTeacher))
                 {
-                    if (session.player is null) continue;
-                    Player p = session.player;
-                    if (!P2P.P2PBridge.ConsumeOutboundMentorApply(p.PlayerData.Id, fromUid)) continue;
-                    MentorState state = EnsureState(p);
-                    if (p.Social.Blocked.ContainsKey(fromUid)) continue;
-                    if (isTeacherAccepting && state.PlayerType == TypeStudent && state.TeacherId == 0)
-                    {
-                        state.TeacherId = fromUid;
-                        state.ApplyList.RemoveAll(a => a.ApplyId == fromUid);
-                        p.Save();
-                        session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
-                    }
-                    else if (!isTeacherAccepting && state.PlayerType == TypeTeacher && CountActiveStudents(state) < Cfg("MaxStudentCount"))
-                    {
-                        if (!state.Students.Any(s => s.PlayerId == fromUid))
-                        {
-                            state.Students.Add(new MentorStudentRecord { PlayerId = fromUid, ReachTime = now });
-                            state.MonthlyStudentCount++;
-                        }
-                        state.ApplyList.RemoveAll(a => a.ApplyId == fromUid);
-                        p.Save();
-                        session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
-                    }
+                    P2P.P2PBridge.ConsumeOutboundMentorApply(playerId, fromUid);
+                    return;
                 }
-            }
+
+                long teacherId = state.TeacherId;
+                int monthlyCount = state.MonthlyStudentCount;
+                List<MentorApply> applications = state.ApplyList;
+                MentorStudentRecord? student = null;
+                if (becomesStudent) state.TeacherId = fromUid;
+                else if (state.Students.All(s => s.PlayerId != fromUid))
+                {
+                    student = new MentorStudentRecord { PlayerId = fromUid, ReachTime = now };
+                    state.Students.Add(student);
+                    state.MonthlyStudentCount++;
+                }
+                state.ApplyList = applications.Where(a => a.ApplyId != fromUid).ToList();
+                try { p.SaveChecked(); }
+                catch
+                {
+                    if (student is not null) state.Students.Remove(student);
+                    state.TeacherId = teacherId;
+                    state.MonthlyStudentCount = monthlyCount;
+                    state.ApplyList = applications;
+                    throw;
+                }
+                P2P.P2PBridge.ConsumeOutboundMentorApply(playerId, fromUid);
+                session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
+            });
         }
 
         internal static void OnP2PMentorRefused(uint fromUid)
         {
-            lock (MentorLock)
+            ForEachPlayerLocked((session, p) =>
             {
-                foreach (Session session in Server.Instance.Sessions.Values)
-                {
-                    if (session.player is null) continue;
-                    Player p = session.player;
-                    if (P2P.P2PBridge.ConsumeOutboundMentorApply(p.PlayerData.Id, fromUid))
-                        session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
-                }
-            }
+                if (P2P.P2PBridge.ConsumeOutboundMentorApply(p.PlayerData.Id, fromUid))
+                    session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
+            });
         }
 
         internal static void OnP2PMentorDismissed(uint fromUid)
         {
-            lock (MentorLock)
+            ForEachPlayerLocked((session, p) =>
             {
-                foreach (Session session in Server.Instance.Sessions.Values)
+                MentorState state = EnsureState(p);
+                long teacherId = state.TeacherId;
+                List<MentorStudentRecord> students = state.Students;
+                if (state.PlayerType == TypeStudent && state.TeacherId == fromUid)
+                    state.TeacherId = 0;
+                else if (state.PlayerType == TypeTeacher && students.Any(s => s.PlayerId == fromUid && !s.IsGraduate))
+                    state.Students = students.Where(s => s.PlayerId != fromUid || s.IsGraduate).ToList();
+                else return;
+
+                try { p.SaveChecked(); }
+                catch
                 {
-                    if (session.player is null) continue;
-                    Player p = session.player;
-                    MentorState state = EnsureState(p);
-                    bool changed = false;
-                    if (state.PlayerType == TypeStudent && state.TeacherId == fromUid)
-                    {
-                        state.TeacherId = 0;
-                        changed = true;
-                    }
-                    else if (state.PlayerType == TypeTeacher)
-                    {
-                        changed = state.Students.RemoveAll(s => s.PlayerId == fromUid && !s.IsGraduate) > 0;
-                    }
-                    if (changed)
-                    {
-                        p.Save();
-                        session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
-                    }
+                    state.TeacherId = teacherId;
+                    state.Students = students;
+                    throw;
                 }
-            }
+                session.SendPush(BuildNotifyMentorChangeDataLocked(p, session));
+            });
         }
 
         internal static void OnP2PMentorChat(uint fromUid, NotifyChatMessage message)
         {
-            lock (MentorLock)
+            int maxCount = Cfg("MentorChatMaxCount");
+            MentorChatMessage record = ToMentorChatMessage(message);
+            ForEachPlayerLocked((session, p) =>
             {
-                int maxCount = Cfg("MentorChatMaxCount");
-                MentorChatMessage record = ToMentorChatMessage(message);
-                foreach (Session session in Server.Instance.Sessions.Values)
-                {
-                    if (session.player is null) continue;
-                    Player p = session.player;
-                    MentorState state = EnsureState(p);
-                    bool related = state.TeacherId == fromUid || state.Students.Any(s => s.PlayerId == fromUid && !s.IsGraduate);
-                    if (!related) continue;
-                    state.MentorChatHistory.Add(record);
-                    while (state.MentorChatHistory.Count > maxCount)
-                        state.MentorChatHistory.RemoveAt(0);
-                    p.Save();
-                    session.SendPush(message);
-                }
-            }
+                MentorState state = EnsureState(p);
+                bool related = state.TeacherId == fromUid || state.Students.Any(s => s.PlayerId == fromUid && !s.IsGraduate);
+                if (!related) return;
+                List<MentorChatMessage> history = state.MentorChatHistory;
+                state.MentorChatHistory = history.Append(record).TakeLast(maxCount).ToList();
+                try { p.SaveChecked(); }
+                catch { state.MentorChatHistory = history; throw; }
+                session.SendPush(message);
+            });
         }
     }
 }

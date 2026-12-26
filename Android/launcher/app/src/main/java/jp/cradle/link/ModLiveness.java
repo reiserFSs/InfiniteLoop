@@ -1,7 +1,7 @@
 package jp.cradle.link;
 
 /**
- * Noticing, within a minute or two, a MOD apply or restore whose answer will never come. When Termux is force-stopped or
+ * Reporting the current MOD phase and noticing a MOD apply or restore whose answer will never come. When Termux is force-stopped or
  * killed while it builds, the result it would send is lost and the launcher would show "Building…" until
  * {@link BusyDeadline#MOD_MS}. So while the screen shows, the launcher asks {@code setup.sh mod-alive} every
  * {@link #INTERVAL_MS} (the first time {@link #FIRST_PROBE_MS} after the command was sent; asking also starts a Termux that
@@ -14,9 +14,9 @@ package jp.cradle.link;
  */
 final class ModLiveness {
     /** The first question, after the command was sent: a MOD run records itself in the lock within seconds of starting. */
-    static final long FIRST_PROBE_MS = 60_000L;
+    static final long FIRST_PROBE_MS = 15_000L;
     /** Between two questions; also the least time between the two "over" answers that end the wait. */
-    static final long INTERVAL_MS = 45_000L;
+    static final long INTERVAL_MS = 15_000L;
     /** A question with no answer after this counts as unanswered (a running Termux answers in well under a second). */
     static final long ANSWER_MS = 30_000L;
     /** "Over" answers in a row that end the wait as interrupted. */
@@ -37,7 +37,7 @@ final class ModLiveness {
     /** One parsed answer of {@code setup.sh mod-alive}. */
     static final class Answer {
         final Run run;
-        /** For the log only: the command the record names, the last step its log names, the age of that log in seconds. */
+        /** The command, latest progress phase, and log age in seconds. */
         final String command;
         final String phase;
         final String logAge;

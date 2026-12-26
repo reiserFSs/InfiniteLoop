@@ -21,6 +21,7 @@ if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualHash -ne $expectedHash) { throw "Gradle $version distribution checksum mismatch." }
         Expand-Archive -LiteralPath $archive -DestinationPath $destination
+        if ($IsLinux -or $IsMacOS) { & chmod +x (Join-Path $destination "gradle-$version/bin/gradle") }
         $null = New-Item -ItemType Directory -Force -Path $cacheRoot
         if (Test-Path -LiteralPath $installed) { Remove-Item -LiteralPath $installed -Recurse -Force }
         Move-Item -LiteralPath (Join-Path $destination "gradle-$version") -Destination $installed

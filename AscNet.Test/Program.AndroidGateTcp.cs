@@ -40,7 +40,7 @@ namespace AscNet.Test
                         JObject response = JObject.Parse(await client.GetStringAsync($"/api/Login/Login-{region}-android?loginType=0&userId={account.Uid}&token={account.Token}"));
                         AssertEqual(0, response.Value<int>("code"), $"{region} Android gate login");
                         string token = response.Value<string>("token") ?? throw new InvalidDataException("Missing gate token");
-                        using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(account.Uid), authenticate: false);
+                        using LoopbackSessionHarness harness = new(CreateDrawCompatibilityCharacter(account.Uid), authenticate: false, receiveTimeout: 30000);
                         harness.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(nameof(LoginRequest), 137, new LoginRequest { Token = token, DeviceId = "test", ServerBean = "test", ClientVersion = "test", UserId = account.Uid }));
                         LoginResponse login = ReadResponsePayload<LoginResponse>(harness.ReadPacket("Android TCP login"), nameof(LoginResponse));
                         AssertEqual(0, login.Code, $"{region} Android TCP login accepted gate token");

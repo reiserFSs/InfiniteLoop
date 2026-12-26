@@ -161,6 +161,19 @@ class ModControlTests(unittest.TestCase):
             self.assertIn("before", str(failure.exception))
             self.assertIn("problem", str(failure.exception))
 
+    def test_rish_timeout_stops_the_rish_client_it_started(self):
+        # rish runs app_process as a child of its shell script: killing only that script left the client (and with it the
+        # command Shizuku runs for it) going, so a timed-out step kept changing the game's files under the next attempt.
+        with tempfile.TemporaryDirectory() as directory:
+            mark = Path(directory) / "still-running"
+            rish = Path(directory) / "rish"
+            rish.write_text(f'#!/bin/sh\nsh -c \'sleep 1.5; touch "{mark}"\'\n')
+            rish.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                RishClient(str(rish)).run("test", timeout=0.3)
+            time.sleep(2.5)
+            self.assertFalse(mark.exists())
+
     def test_classic_selection_keeps_regular_mods_available(self):
         setup = (Path(__file__).parents[1] / "setup.sh").read_text()
         apply = setup[setup.index("apply_mods() {"):setup.index("\nprune_releases() {")]
@@ -181,6 +194,8 @@ python3() {
     esac
 }
 proot-distro() { printf 'proot %s\n' "$*" >> "$TRACE"; }
+# The build's time limit (timeout -k G N command...): timeout(1) cannot start the proot-distro function above.
+timeout() { [[ $1 != -k ]] || shift 2; shift; "$@"; }
 active=/test/runtime
 termux_dir=/test/runtime
 guest_app=/test/app
@@ -238,6 +253,33 @@ system_bind=()
         connect.assert_called_once_with(os.path.expanduser("~/.local/share/infinite-loop/rish/rish"))
         copyfile.assert_not_called()
         self.assertIn("CRADLE_AUDIT_SHIZUKU_UNAVAILABLE", output.getvalue())
+
+    def test_locked_commands_clear_what_a_killed_run_left_in_the_cdn_stage(self):
+        # A run killed with Termux never leaves its TemporaryDirectory: a client-files download batch stayed for good.
+        with tempfile.TemporaryDirectory() as temporary:
+            share = Path(temporary) / "cdn-stage"
+            batch = share / "jp-1829549-abc" / "batch"
+            batch.mkdir(parents=True)
+            (batch / "0123456789abcdef.uab").write_bytes(b"x" * 4096)
+            (share / "classic-lobby-xyz").mkdir()
+            (share / "stray.tmp").write_bytes(b"x")
+            outside = Path(temporary) / "keep"
+            outside.mkdir()
+            (share / "link").symlink_to(outside)
+            argv = ["modctl", "--verified", "cdn-audit", "com.herogame.gplay.punishing.grayraven.jp", "jp", "4.9.1"]
+            import clientcdn
+            with patch.object(sys, "argv", argv), patch.object(clientcdn, "SHARE", share), \
+                    patch.object(modctl, "connected_client", side_effect=ShizukuUnavailable("unavailable")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                modctl.main()
+            self.assertEqual([], list(share.iterdir()))
+            self.assertTrue(outside.is_dir())
+            # Commands that run without the MOD lock never touch it.
+            (share / "live").mkdir()
+            with patch.object(sys, "argv", ["modctl", "mod-list"]), patch.object(clientcdn, "SHARE", share), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                modctl.main()
+            self.assertTrue((share / "live").is_dir())
 
     def test_logcat_follows_the_game_process_or_filters_by_package(self):
         script = logcat_script("com.kurogame.punishing.grayraven.en")
@@ -727,6 +769,33 @@ system_bind=()
                 detected_bundle(result.stdout)
             self.assertEqual([], list(root.glob("detector.*")))
 
+    def test_detector_script_removes_scratch_files_a_killed_detector_left(self):
+        # The detector's copy (mktemp) and its head copies of bundles inside the game app are removed by the detector itself;
+        # one killed meanwhile (a reboot, Shizuku stopped) left them in /data/local/tmp for good.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            matrix = root / "matrix"
+            matrix.mkdir()
+            (matrix / "index").write_bytes(b"index")
+            shared = root / "detector-source"
+            shared.write_text("#!/bin/sh\necho e6b53fac297abd1a.uab\n")
+            executable = root / "infinite-loop-moddetect"
+            leftovers = [root / "infinite-loop-moddetect.Ab3dE6gH", root / "cradle-detect-head-6f1c0d3e-2a4b-4c5d-8e9f-0a1b2c3d4e5f"]
+            for leftover in leftovers:
+                leftover.write_bytes(b"x")
+            kept = root / "cradle-other"
+            kept.write_bytes(b"x")
+            package = "com.herogame.gplay.punishing.grayraven.jp"
+            with patch.object(modctl, "DETECTOR_SHARED", str(shared)), \
+                    patch.object(modctl, "DETECTOR_EXECUTABLE", str(executable)):
+                script = detector_script(package, hashlib.sha256(shared.read_bytes()).hexdigest())
+            script = script.replace(f"/sdcard/Android/data/{package}/files/document/matrix", str(matrix))
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("e6b53fac297abd1a.uab", detected_bundle(result.stdout))
+            self.assertEqual([], [leftover for leftover in leftovers if leftover.exists()])
+            self.assertTrue(kept.exists())
+
     def test_detector_failure_survives_verified_rish_transport(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1074,7 +1143,7 @@ system_bind=()
     def test_verified_commands_do_not_start_rish_a_second_time_for_the_check(self):
         package = "com.kurogame.punishing.grayraven.en"
         for verb in ("stage", "remove"):
-            for verified, expected in ((True, ["sh -c"]), (False, ["id", "sh -c"])):
+            for verified, expected in ((True, ["cradle_busy="]), (False, ["id", "cradle_busy="])):
                 with self.subTest(command=verb, verified=verified):
                     argv = ["modctl", "--rish", "rish"] + (["--verified"] if verified else []) + [verb, "--package", package, "--bundle", "e6b53fac297abd1a.uab"]
                     with patch("modctl.subprocess.run") as run, patch.object(sys, "argv", argv):
@@ -2027,6 +2096,142 @@ class RealDeviceRouteTests(unittest.TestCase):
         client.run.return_value = "e6b53fac297abd1a.uab"
         self.assertEqual("e6b53fac297abd1a.uab", modctl.discover_bundle(client, "script"))
         self.assertGreaterEqual(client.run.call_args.kwargs["timeout"], 900)
+# A rish that behaves like Shizuku: the command runs on the phone's side, in a session of its own that the local rish client
+# does not reach (stopping the client, as a timeout does, leaves it running as the shell user), and its output comes back
+# through pipes. DEVICE_SH is the shell the phone runs it with (Android's sh is mksh).
+SHIZUKU_LIKE_RISH = r"""#!/bin/sh
+if [ "$2" = id ]; then echo "uid=2000(shell)"; exit 0; fi
+pipes=$(mktemp -d)
+mkfifo "$pipes/out" "$pipes/err"
+setsid "$DEVICE_SH" -c "$2" > "$pipes/out" 2> "$pipes/err" &
+remote=$!
+cat "$pipes/err" >&2 &
+err_reader=$!
+cat "$pipes/out"
+wait "$remote"; status=$?
+wait "$err_reader" || true
+rm -rf "$pipes"
+exit $status
+"""
+
+
+@unittest.skipUnless(shutil.which("setsid") and shutil.which("mkfifo") and Path("/proc/self/fd").is_dir(),
+                     "needs setsid, mkfifo and /proc")
+class DeviceGuardTests(unittest.TestCase):
+    """A command Shizuku runs outlives a rish timeout; the next one must not run over what it left running."""
+
+    SHELLS = [name for name in ("mksh", "dash", "bash") if shutil.which(name)]
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.rish = self.root / "rish"
+        self.rish.write_text(SHIZUKU_LIKE_RISH)
+        self.rish.chmod(0o755)
+        self.log = self.root / "log"
+        self.leftover = self.root / "leftover"
+        patcher = patch.object(modctl, "DEVICE_RUN_DIR", str(self.root / "device"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.directory.cleanup)
+        self.addCleanup(self.stop_leftover)
+
+    def stop_leftover(self):
+        try:
+            os.kill(int(self.leftover.read_text()), 9)
+        except (OSError, ValueError):
+            pass
+
+    def client(self, shell):
+        os.environ["DEVICE_SH"] = shutil.which(shell)
+        self.addCleanup(os.environ.pop, "DEVICE_SH", None)
+        return RishClient(str(self.rish))
+
+    def time_out(self, client, seconds):
+        """A step that outlives rish's limit: it logs 'start', keeps running, then logs 'first-end'."""
+        script = (f"echo start >> '{self.log}'; sleep {seconds} & echo $! > '{self.leftover}'; wait; "
+                  f"echo first-end >> '{self.log}'")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(RuntimeError, "rish timed out"):
+            client.run(script, verify_exit=True, timeout=0.5)
+        self.assertEqual(["start"], self.log.read_text().split())
+
+    def test_the_next_command_waits_for_what_a_timed_out_one_left_running(self):
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                self.log.unlink(missing_ok=True)
+                client = self.client(shell)
+                self.time_out(client, 2)
+                began = time.monotonic()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual("second", client.run(f"echo second >> '{self.log}'; echo second", verify_exit=True,
+                                                          timeout=30))
+                self.assertEqual(["start", "first-end", "second"], self.log.read_text().split())
+                self.assertLess(time.monotonic() - began, 10)
+
+    def test_a_leftover_that_outlasts_the_wait_refuses_the_next_command_with_a_reason(self):
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                self.log.unlink(missing_ok=True)
+                client = self.client(shell)
+                self.time_out(client, 6)
+                began = time.monotonic()
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(RuntimeError) as refused:
+                    client.run(f"echo second >> '{self.log}'", verify_exit=True, timeout=3)
+                self.assertEqual(f"{modctl.DEVICE_BUSY} (rish command failed with exit {modctl.DEVICE_BUSY_STATUS})",
+                                 str(refused.exception))
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertEqual(["start"], self.log.read_text().split())
+                # The earlier step is left to finish: it is never stopped half-way.
+                os.kill(int(self.leftover.read_text()), 0)
+                self.stop_leftover()
+                for _ in range(100):
+                    if "first-end" in self.log.read_text():
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(["start", "first-end"], self.log.read_text().split())
+                time.sleep(0.3)
+
+    def test_a_hung_leftover_is_stopped_and_the_next_command_runs(self):
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell), patch.object(modctl, "DEVICE_HUNG_SECONDS", 1):
+                self.log.unlink(missing_ok=True)
+                client = self.client(shell)
+                self.time_out(client, 60)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual("second", client.run(f"echo second >> '{self.log}'; echo second", verify_exit=True,
+                                                          timeout=30))
+                self.assertEqual(["start", "second"], self.log.read_text().split())
+                pid = int(self.leftover.read_text())
+                for _ in range(20):
+                    try:
+                        os.kill(pid, 0)
+                    except OSError:
+                        break
+                    stat = Path(f"/proc/{pid}/stat")
+                    if stat.exists() and stat.read_text().split(") ", 1)[1].startswith("Z "):
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail("the timed-out device command is still running")
+
+    def test_a_read_only_command_does_not_wait(self):
+        client = self.client(self.SHELLS[0])
+        self.time_out(client, 6)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual("log", client.run("echo log", verify_exit=True, timeout=30, exclusive=False))
+        self.assertEqual(["start"], self.log.read_text().split())
+
+    def test_the_launcher_says_to_wait_for_the_refusal(self):
+        hints = (Path(__file__).parents[1] / "launcher/app/src/main/java/jp/cradle/link/ErrorHints.java").read_text()
+        self.assertIn('detail.contains("still running on the phone")) return R.string.err_mod_busy;', hints)
+        self.assertIn("still running on the phone", modctl.DEVICE_BUSY)
+
+    def test_a_phone_without_the_guard_folder_still_runs_the_command(self):
+        (self.root / "device").write_text("not a folder")
+        client = self.client(self.SHELLS[0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual("ran", client.run("echo ran", verify_exit=True, timeout=30))
+
 
 if __name__ == "__main__":
     unittest.main()

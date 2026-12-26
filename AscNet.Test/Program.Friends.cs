@@ -34,8 +34,8 @@ internal partial class Program
                 sessions.Add(harness);
                 return harness;
             }
-            var a = Create(1800000101, "Friend Alpha");
-            var b = Create(1800000102, "Friend Beta");
+            var a = Create(800000101, "Friend Alpha");
+            var b = Create(800000102, "Friend Beta");
             uint A = (uint)a.Session.player.PlayerData.Id, B = (uint)b.Session.player.PlayerData.Id;
             JObject Rpc(LoopbackSessionHarness h, string name, object data) => GuildRpc(h, name + "Request", data);
             void Code(JObject result, int expected, string scenario) => GuildAssert(result.Value<int>("Code") == expected, scenario + ": " + result);

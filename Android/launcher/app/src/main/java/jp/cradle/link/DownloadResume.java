@@ -32,11 +32,18 @@ final class DownloadResume {
         final String validator;
         /** The whole file's length, or -1 when the server did not say. */
         final long length;
+        /** The transfer finished; only the release's checksum list was missing when the earlier try ended. */
+        final boolean finished;
 
         Saved(String source, String validator, long length) {
+            this(source, validator, length, false);
+        }
+
+        Saved(String source, String validator, long length, boolean finished) {
             this.source = source;
             this.validator = validator;
             this.length = length;
+            this.finished = finished;
         }
     }
 
@@ -45,11 +52,18 @@ final class DownloadResume {
         final long from;
         final String validator;
         final String reason;
+        /** The whole file is already on disk: it is hashed again and compared with the checksum list, without a transfer. */
+        final boolean finished;
 
         private Plan(long from, String validator, String reason) {
+            this(from, validator, reason, false);
+        }
+
+        private Plan(long from, String validator, String reason, boolean finished) {
             this.from = from;
             this.validator = validator;
             this.reason = reason;
+            this.finished = finished;
         }
     }
 
@@ -89,6 +103,12 @@ final class DownloadResume {
         if (onDisk <= 0) return new Plan(0, null, "no partial file");
         if (saved == null) return new Plan(0, null, "no resume note");
         if (source == null || !source.equals(saved.source)) return new Plan(0, null, "the partial file is of another release or asset");
+        if (saved.finished) {
+            if (saved.length > 0 && onDisk == saved.length) {
+                return new Plan(onDisk, null, "the whole file (" + onDisk + " bytes) arrived in an earlier try; only its checksum is left", true);
+            }
+            return new Plan(0, null, "the finished file changed size (" + onDisk + " of " + saved.length + " bytes)");
+        }
         if (saved.validator == null) return new Plan(0, null, "the server gave no ETag or Last-Modified");
         if (saved.length > 0 && onDisk >= saved.length) {
             return new Plan(0, null, "the partial file is not shorter than the whole file (" + onDisk + " of " + saved.length + " bytes)");
@@ -111,6 +131,15 @@ final class DownloadResume {
         return true;
     }
 
+    /**
+     * Whether a whole file whose checks could not run keeps its bytes for the next tap: only when the transfer finished and
+     * then the checksum list itself could not be fetched for a passing reason (the same ones {@link #keepPartial} keeps).
+     * The next tap hashes the file again and compares it with the list before anything uses it.
+     */
+    static boolean keepFinished(boolean transferFinished, boolean checksumRead, Throwable checksumFailure) {
+        return transferFinished && !checksumRead && keepPartial(false, checksumFailure);
+    }
+
     /** The note beside {@code target}, or null when there is none or it cannot be read. */
     static Saved load(File target) {
         File note = noteFile(target);
@@ -130,7 +159,17 @@ final class DownloadResume {
         } catch (NumberFormatException malformed) {
             length = -1;
         }
-        return new Saved(source, usable(validator) ? validator.trim() : null, length > 0 ? length : -1);
+        return new Saved(source, usable(validator) ? validator.trim() : null, length > 0 ? length : -1,
+            "true".equals(values.getProperty("finished")));
+    }
+
+    /** Notes that {@code target} holds the whole of {@code source} ({@code length} bytes), still to be checked. */
+    static void saveFinished(File target, String source, long length) throws IOException {
+        Properties values = new Properties();
+        values.setProperty("source", source);
+        values.setProperty("length", Long.toString(length));
+        values.setProperty("finished", "true");
+        write(target, values);
     }
 
     /** Writes the note beside {@code target}; a null validator removes it, since such a file cannot be continued later. */
@@ -143,6 +182,10 @@ final class DownloadResume {
         values.setProperty("source", source);
         values.setProperty("validator", validator.trim());
         values.setProperty("length", Long.toString(length > 0 ? length : -1));
+        write(target, values);
+    }
+
+    private static void write(File target, Properties values) throws IOException {
         File note = noteFile(target);
         File temporary = new File(note.getPath() + ".tmp");
         try (OutputStream out = new FileOutputStream(temporary)) {

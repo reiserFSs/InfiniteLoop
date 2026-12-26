@@ -9,6 +9,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -273,6 +274,9 @@ def detector_script(package_name: str, expected_hash: str, allow_in_package: boo
         + f"if [ ! -s '{root}/index' ] && [ ! -s '{root}/InPkgIndex' ]; then " + missing_index_script(package_name, root) + "fi; "
         + f"if [ ! -f '{DETECTOR_SHARED}' ]; then echo 'DETECTOR_ERROR: detector file is missing'; exit 0; fi; "
         + "if ! command -v sha256sum >/dev/null 2>&1; then echo 'DETECTOR_ERROR: sha256sum unavailable'; exit 0; fi; "
+        # Scratch files of a detector that was killed (a reboot, Shizuku stopped): its own copy, and the head copies of
+        # bundles inside the game app (moddetect's scratch_dir, beside the executable). MOD runs come one at a time.
+        + f"rm -f '{DETECTOR_EXECUTABLE}'.???????? '{os.path.dirname(DETECTOR_EXECUTABLE)}'/cradle-detect-head-* 2>/dev/null || true; "
         + f"tmp=$(mktemp '{DETECTOR_EXECUTABLE}.XXXXXXXX') || {{ echo 'DETECTOR_ERROR: cannot create detector file'; exit 0; }}; "
         + "trap 'rm -f \"$tmp\"' EXIT; "
         + f"if ! cp -f '{DETECTOR_SHARED}' \"$tmp\" 2>/dev/null; then echo 'DETECTOR_ERROR: cannot copy detector'; exit 0; fi; "
@@ -386,6 +390,81 @@ def discover(client: RishClient, script: str, allow_in_package: bool = False) ->
             continue
         raise RuntimeError("MOD detector returned no result; check Shizuku and game data")
     raise RuntimeError("MOD detector returned no result; check Shizuku and game data")
+
+
+def missing_lua_backup(error: str) -> str | None:
+    # Only a single, unambiguous Lua candidate identified by moddetect is eligible.
+    reason = "the game Lua bundle does not match the game index and no saved original matches it:"
+    tail = next((line.split(reason, 1)[1].strip() for line in reversed(error.splitlines()) if reason in line), "")
+    if not tail or "; " in tail:
+        return None
+    filename = r"((?:[0-9a-f]{16}|[0-9a-f]{40})\.uab)"
+    missing = re.fullmatch(r"(?:" + filename + r": )?verify original backup [^\n]+/" + filename
+                           + r"\.ascnet-backup: No such file or directory \(os error 2\)", tail)
+    if missing and (missing[1] is None or missing[1] == missing[2]):
+        return missing[2]
+    damaged = re.fullmatch(r"(?:" + filename + r": )?bundle and backup do not match index: [^\n]+/" + filename, tail)
+    if damaged and (damaged[1] is None or damaged[1] == damaged[2]):
+        return damaged[2]
+    return None
+
+
+def recover_lua(client, package: str, bundle: str, *, repair_target: bool = False) -> None:
+    import clientcdn
+    text = client.run(f"dumpsys package {shlex.quote(package)} | grep -m 1 versionName=", verify_exit=True)
+    match = re.search(r"(?m)^\s*versionName=([0-9]{1,3}(?:\.[0-9]{1,3}){2})(?:\.[0-9]+)?\s*$", text)
+    if not match:
+        raise ValueError("MOD_CLIENT_VERSION: Could not identify the installed Android application version")
+    version = match.group(1)
+    region = "cn" if package.endswith((".haru.kuro", ".haru.hero")) else package.rsplit(".", 1)[-1]
+    trace("discover", f"recovering verified Lua original {bundle}")
+    clientcdn.recover_missing_lua_backup(client, DETECTOR_EXECUTABLE, package, region, version, bundle,
+                                        repair_target=repair_target)
+
+
+def discover_with_recovery(client, package: str, script: str, allow_in_package: bool) -> tuple[str, bool]:
+    try:
+        return discover(client, script, allow_in_package)
+    except RuntimeError as original:
+        bundle = missing_lua_backup(str(original))
+        repair_target = False
+        # If the Lua header itself is unreadable, detector's previously verified name is a hint only.
+        # Recovery must independently find that same name in the current index and verify its Lua logical name.
+        if bundle is None and "no Lua bundle in the game folder" in str(original):
+            cache = f"/sdcard/Download/InfiniteLoop/moddetect-{package}.txt"
+            previous = client.run(f"if [ -f {shlex.quote(cache)} ]; then head -n 1 {shlex.quote(cache)}; fi", verify_exit=True).strip()
+            if BUNDLE_NAME.fullmatch(previous):
+                bundle, repair_target = previous, True
+        if bundle is None:
+            raise
+        try:
+            recover_lua(client, package, bundle, repair_target=repair_target)
+        except (OSError, ValueError, RuntimeError) as repair:
+            trace("discover", f"original recovery refused or failed: {repair}")
+            raise RuntimeError(f"{original}\nOriginal recovery failed: {repair}") from original
+        import clientcdn
+        clientcdn.recovery_phase("Rechecking repaired Lua bundle")
+        return discover(client, script, allow_in_package)
+
+
+def stage_with_recovery(partner, package: str, bundle: str, in_package: bool) -> None:
+    """A corrupt sidecar or its metadata may be noticed only by --stage-original."""
+    import clientcdn
+    script = stage_bundle_script(package, bundle, in_package=in_package)
+    try:
+        partner.run(script, verify_exit=True, label="stage")
+    except RuntimeError as error:
+        message = str(error)
+        if "backup does not match current index" not in message and not (".ascnet-backup" in message and "No such file" in message):
+            raise
+        recover_lua(partner, package, bundle)
+        clientcdn.recovery_phase("Staging original Lua bundle")
+        partner.run(script, verify_exit=True, label="stage")
+    try:
+        clientcdn.cache_original(package, bundle, Path(SOURCE_STAGING) / bundle)
+    except (OSError, ValueError) as error:
+        trace("stage", f"independent original cache could not be saved: {error}")
+
 
 
 def recover_bundle_script(target: str, root: str, cache: str, bundle_name: str) -> str:
@@ -790,6 +869,84 @@ def shizuku_reason(output: str) -> str:
 SYSTEM_SHELL = "/system/bin/sh"
 
 
+def stop_output_holders(*files) -> list[int]:
+    """Kills the processes, other than this one, that still have one of these open files: what a timed-out rish started
+    and that writes its output there. Only this user's processes can be seen; never fails."""
+    try:
+        wanted = {(stat.st_dev, stat.st_ino) for stat in (os.fstat(file.fileno()) for file in files)}
+        entries = [entry.name for entry in os.scandir("/proc") if entry.name.isdigit()]
+    except OSError:
+        return []
+    stopped = []
+    for pid in entries:
+        if int(pid) == os.getpid():
+            continue
+        try:
+            descriptors = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                stat = os.stat(f"/proc/{pid}/fd/{descriptor}")
+            except OSError:
+                continue
+            if (stat.st_dev, stat.st_ino) in wanted:
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                    stopped.append(int(pid))
+                except OSError:
+                    pass
+                break
+    return stopped
+
+
+# One device-side MOD step at a time, also across a rish timeout. A timeout stops only the local rish client
+# (stop_output_holders): the shell Shizuku started on the phone, and the cp, detector or unzip it runs, go on as the shell
+# user, out of Termux's reach, and the next attempt (an install's rollback included) would run over them. So a guarded step
+# runs with DEVICE_RUN_DIR/busy open as fd 9, which everything it starts inherits, and the next one first waits while any
+# process still has that file open. It waits at most a third of its own rish limit (never past it: an unwatched step must not
+# start after the launcher gave up), then refuses with DEVICE_BUSY; a holder that started more than DEVICE_HUNG_SECONDS ago
+# (longer than any step's limit) is hung and is stopped. Holders are found through /proc/<pid>/fd with one `ls`, which
+# needs no process group (Shizuku's own children share Shizuku's), no setsid and nothing mksh or toybox may lack. A phone
+# where the folder cannot be written runs the step unguarded, as before.
+DEVICE_RUN_DIR = "/data/local/tmp/infinite-loop-mod"
+DEVICE_WAIT_SECONDS = 120
+DEVICE_HUNG_SECONDS = 3600
+DEVICE_BUSY_STATUS = 75
+DEVICE_BUSY = "An earlier MOD step is still running on the phone; wait a minute, then try again."
+
+
+def guarded_script(script: str, wait: int) -> str:
+    """A device-script fragment that runs `script` in `sh -c` under the device guard (see DEVICE_RUN_DIR) and leaves its exit
+    status, or DEVICE_BUSY_STATUS when it was refused, in $status."""
+    folder = shlex.quote(DEVICE_RUN_DIR)
+    return (
+        f"cradle_busy={shlex.quote(DEVICE_RUN_DIR + '/busy')}; cradle_held=/dev/null; "
+        # The processes with the busy file open: `ls -l` names each /proc/<pid>/fd folder before its entries. grep keeps only
+        # those names and the busy file's entries (a root Shizuku sees every process's descriptors: tens of thousands of lines).
+        "cradle_holders() { ls -l /proc/[0-9]*/fd 2>/dev/null | grep -F -e /fd: -e \" -> $cradle_busy\" | "
+        "while read -r line; do case \"$line\" in "
+        "/proc/*/fd:) pid=${line#/proc/}; pid=${pid%/fd:} ;; "
+        "*\" -> $cradle_busy\"|*\" -> $cradle_busy (deleted)\") echo \"$pid\" ;; esac; done; }; "
+        "cradle_guard() { "
+        # Only the last folder is made: /data/local/tmp is the shell user's own and always there on a phone.
+        f"if ! {{ mkdir {folder} 2>/dev/null || [ -d {folder} ]; }} || ! : >> \"$cradle_busy\" 2>/dev/null; then "
+        f"echo \"{DIAG}guard: {DEVICE_RUN_DIR} cannot be written; running without waiting for earlier steps\"; return 0; fi; "
+        "waited=0; while holders=$(cradle_holders); [ -n \"$holders\" ]; do "
+        "holders=$(echo $holders); started=$(cat \"$cradle_busy\" 2>/dev/null); now=$(date +%s 2>/dev/null); age=0; "
+        "case \"$started\" in ''|*[!0-9]*) ;; *) case \"$now\" in ''|*[!0-9]*) ;; *) age=$((now - started)) ;; esac ;; esac; "
+        f"if [ \"$age\" -ge {int(DEVICE_HUNG_SECONDS)} ]; then "
+        f"echo \"{DIAG}guard: stopping what an earlier MOD step left running for $age s (pids $holders)\"; kill -9 $holders 2>/dev/null; "
+        f"elif [ \"$waited\" -eq 0 ]; then echo \"{DIAG}guard: waiting for what an earlier MOD step left running for $age s (pids $holders)\"; fi; "
+        f"if [ \"$waited\" -ge {int(wait)} ]; then "
+        f"echo \"{DIAG}guard: an earlier MOD step still runs after $waited s (pids $holders)\"; "
+        f"echo {shlex.quote(DEVICE_BUSY)} >&2; return {DEVICE_BUSY_STATUS}; fi; "
+        "sleep 1; waited=$((waited + 1)); done; "
+        "date +%s > \"$cradle_busy\" 2>/dev/null || :; cradle_held=$cradle_busy; }; "
+        f"if cradle_guard; then sh -c {shlex.quote(script)} 9<\"$cradle_held\"; status=$?; else status=$?; fi"
+    )
+
+
 def rish_environment() -> dict:
     """Termux's environment for rish, without what must not reach Android's own programs or the shell Shizuku starts."""
     env = os.environ.copy()
@@ -833,6 +990,11 @@ class RishClient:
                 result = subprocess.run(self._command(script), check=False, stdin=subprocess.DEVNULL,
                                         stdout=stdout, stderr=stderr, env=env, timeout=timeout)
             except subprocess.TimeoutExpired as error:
+                # The timeout ends only rish's own script; its app_process child (the Shizuku client) would go on, and
+                # with it the command Shizuku runs for it, overlapping the next attempt.
+                stopped = stop_output_holders(stdout, stderr)
+                if stopped:
+                    trace("rish", f"timed out: stopped {len(stopped)} leftover rish process(es)")
                 raise subprocess.TimeoutExpired(error.cmd, error.timeout,
                                                 output=read_output(stdout) or error.stdout,
                                                 stderr=read_output(stderr) or error.stderr) from None
@@ -870,12 +1032,18 @@ class RishClient:
         raise ShizukuUnavailable(reason)
 
     def run(self, script: str, redact: bool = False, verify_exit: bool = False, timeout: int = 300, *, _retried: bool = False,
-            label: str = "command") -> str:
+            label: str = "command", exclusive: bool = True) -> str:
+        """exclusive=False: a step that only reads (the client log) neither waits for an earlier step nor makes the next one
+        wait; every other verified step runs under the device guard (see DEVICE_RUN_DIR)."""
         env = rish_environment()
         original = script
         nonce = secrets.token_hex(16) if verify_exit else None
         if nonce:
-            script = f"sh -c {shlex.quote(script)}; status=$?; printf '\\n__ASCNET_EXIT_{nonce}__:%s\\n' \"$status\""
+            if exclusive:
+                started = guarded_script(script, max(0, min(DEVICE_WAIT_SECONDS, int(timeout) // 3)))
+            else:
+                started = f"sh -c {shlex.quote(script)}; status=$?"
+            script = f"{started}; printf '\\n__ASCNET_EXIT_{nonce}__:%s\\n' \"$status\""
         def safe(value: str | bytes | None) -> str:
             value = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else value or ""
             return redact_client_log(value) if redact else value
@@ -896,7 +1064,7 @@ class RishClient:
             refused = re.search(r"(?i)server is not running|not authorized|securityexception", stdout + "\n" + stderr)
             self.connect()
             if refused and not _retried:
-                return self.run(original, redact, verify_exit, timeout, _retried=True, label=label)
+                return self.run(original, redact, verify_exit, timeout, _retried=True, label=label, exclusive=exclusive)
         if result.returncode != 0:
             stderr = safe(stderr)
             if stderr:
@@ -1051,6 +1219,31 @@ def mod_list(bundled: Path | None, own: Path | None, builder: Path | None = None
     return "\n".join(lines) + "\n"
 
 
+# The commands setup.sh runs under its MOD lock that may use clientcdn.SHARE (directly or through a preload or the classic lobby).
+STAGE_USERS = ("install", "remove", "stage", "classic-lobby", "cdn-apply", "cdn-audit")
+
+
+def clear_stale_stage() -> None:
+    """Removes what earlier runs left in clientcdn.SHARE. Its only users run one at a time under setup.sh's MOD lock and
+    remove their own folder when they end, so anything there now was left by a run that was killed (with Termux): a
+    client-files download batch can be hundreds of MB. Never fails the command; links are removed, never followed."""
+    import clientcdn
+
+    try:
+        entries = list(clientcdn.SHARE.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+            trace("stage", f"removed {entry.name}, left in {clientcdn.SHARE} by an earlier run that was stopped")
+        except OSError as error:
+            trace("stage", f"could not remove {entry.name}: {error.strerror or error}")
+
+
 def connected_client(executable: str, verified: bool = False) -> RishClient:
     """The check costs a rish start (over a second): a caller that has just run one passes verified=True to skip it."""
     client = RishClient(executable)
@@ -1121,6 +1314,8 @@ def main() -> int:
         sys.stdout.write(mod_list(args.bundled, args.own, args.builder))
         return 0
     try:
+        if args.command in STAGE_USERS:
+            clear_stale_stage()
         if args.command == "ping":
             connected_client(args.rish)
             print(json.dumps({"ok": True}))
@@ -1163,7 +1358,15 @@ def main() -> int:
                     script = remove_bundle_script(args.package, args.bundle, in_package=args.in_package)
             else:
                 script = remove_script(args.package)
-            partner.run(script, verify_exit=True, label="restore")
+            try:
+                partner.run(script, verify_exit=True, label="restore")
+            except RuntimeError as error:
+                if not args.bundle or args.in_package or compatible or RESTORE_FAILED not in str(error):
+                    raise
+                recover_lua(partner, args.package, args.bundle)
+                import clientcdn
+                clientcdn.recovery_phase("Restoring original Lua bundle")
+                partner.run(script, verify_exit=True, label="restore")
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "installed": False}))
             return 0
         if args.command == "classic-lobby":
@@ -1178,13 +1381,14 @@ def main() -> int:
             if compatible:
                 stage_preload_mod_source(partner, args.package, compatible[0], compatible[1])
             else:
-                partner.run(stage_bundle_script(args.package, args.bundle, in_package=args.in_package), verify_exit=True, label="stage")
+                stage_with_recovery(partner, args.package, args.bundle, args.in_package)
             print(json.dumps({"ok": True, "package": args.package, "bundle": args.bundle, "staged": True}))
             return 0
         if args.command == "logcat":
             if args.capture_id is not None and not re.fullmatch(r"[0-9a-f]{32}", args.capture_id):
                 raise ValueError("invalid capture id")
-            output = connected_client(args.rish).run(logcat_script(args.package), redact=True, verify_exit=True)
+            output = connected_client(args.rish).run(logcat_script(args.package), redact=True, verify_exit=True,
+                                                     label="logcat", exclusive=False)
             if not re.search(r"(?m)^=== (?:logcat pid [0-9]+|/sdcard/Android/data/[^\r\n]+) ===$", output):
                 raise RuntimeError("No client logs available")
             target = Path(CLIENT_LOG) if args.capture_id is None else Path(CLIENT_LOG).with_name(f"client-{args.capture_id}.log")
@@ -1223,11 +1427,12 @@ def main() -> int:
             client.run(f"set -eu; cp -f '{DETECTOR_SHARED}' '{DETECTOR_EXECUTABLE}'; "
                        f"test \"$(sha256sum '{DETECTOR_EXECUTABLE}' | cut -d ' ' -f1)\" = '{digest}'; "
                        f"chmod 0755 '{DETECTOR_EXECUTABLE}'", verify_exit=True)
+            keys = clientcdn.installed_config_keys(client, args.package, args.region, args.version)
             if args.command == "cdn-apply":
                 clientcdn.apply(client, DETECTOR_EXECUTABLE, args.package, args.region, args.version,
-                                args.build, args.matrix_sha.lower())
+                                args.build, args.matrix_sha.lower(), keys=keys)
             else:
-                clientcdn.audit(client, DETECTOR_EXECUTABLE, args.package, args.region, args.version, args.plan, args.selected, args.missing_only, args.close_game)
+                clientcdn.audit(client, DETECTOR_EXECUTABLE, args.package, args.region, args.version, args.plan, args.selected, args.missing_only, args.close_game, keys=keys)
             return 0
         if args.command == "discover":
             detector = Path(__file__).with_name("moddetect-aarch64")
@@ -1235,8 +1440,8 @@ def main() -> int:
                 raise ValueError(f"MOD detector missing: {detector}")
             client = connected_client(args.rish, args.verified)
             expected_hash = publish_detector(detector, Path(DETECTOR_SHARED))
-            bundle_name, in_package = discover(client, detector_script(args.package, expected_hash, args.allow_in_package),
-                                               args.allow_in_package)
+            bundle_name, in_package = discover_with_recovery(client, args.package,
+                detector_script(args.package, expected_hash, args.allow_in_package), args.allow_in_package)
             if in_package:
                 trace("discover", f"{bundle_name}: the original is only inside the game app; it is copied out of the app")
             if args.plain:

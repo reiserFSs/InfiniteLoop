@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the app icon: PLAY, open the database tool, or go straight to exporting the logs. MainActivity reads the
+     extra through LauncherShortcuts; nothing else in these intents is trusted. All go through QuickPlayActivity: Android
+     starts a static shortcut with FLAG_ACTIVITY_CLEAR_TASK, which would close the open launcher (and a start, PLAY or export
+     under way); the trampoline opens the running one instead. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:enabled="true"

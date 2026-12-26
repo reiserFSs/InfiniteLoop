@@ -42,7 +42,7 @@ PRELUDE = ("set -Eeuo pipefail\ncurrent_phase=initializing\n" + diagnostics(SETU
 class ModLockTests(unittest.TestCase):
     """One MOD operation at a time, and a run that was killed never blocks the next one."""
 
-    LOCK = functions("mod_lock_record", "mod_lock_holders", "mod_operation_lock")
+    LOCK = functions("mod_lock_record", "mod_lock_overdue", "mod_lock_takeable", "mod_lock_holders", "mod_operation_lock")
 
     def run_lock(self, lock, extra="", env=None, timeout=30):
         script = PRELUDE + self.LOCK + f"mod_operation_lock {shlex.quote(str(lock))}\necho acquired\n" + extra
@@ -162,6 +162,73 @@ class ModLockTests(unittest.TestCase):
             self.assertEqual(2, len(record))
             self.assertTrue(all(part.isdigit() for part in record))
 
+    def start_mod_apply(self, lock):
+        """A mod-apply that holds the lock and records itself, as the logged wrapper does, then hangs."""
+        script = PRELUDE + self.LOCK + f"mod_operation_lock {shlex.quote(str(lock))}\necho held\nsleep 60 & wait\n"
+        holder = subprocess.Popen([BASH, "-c", script, "setup.sh", "mod-apply", "com.kurogame.gplay.punishing.grayraven.en",
+                                   "mods", "gm-menu"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(holder.stdout.close)
+        self.addCleanup(self.kill_quietly, holder.pid)
+        self.assertEqual("held", holder.stdout.readline().strip())
+        return holder
+
+    def mod_alive(self, lock):
+        script = functions("mod_lock_alive") + f"mod_lock_alive {shlex.quote(str(lock))} /nonexistent\n"
+        return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=10).stdout
+
+    def test_a_hung_mod_apply_past_the_launchers_deadline_is_stopped_and_taken_over(self):
+        # A build that hangs keeps the lock while its process lives: without this every retry was refused until Termux
+        # restarted. Once the launcher has given up on it (BusyDeadline.MOD_MS), its result reaches no one.
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "mod.lock"
+            holder = self.start_mod_apply(lock)
+            self.assertIn("mod-run=running", self.mod_alive(lock))
+            time.sleep(2.1)
+            result = self.run_lock(lock, env={"INFINITE_LOOP_MOD_LOCK_GRACE": "1", "INFINITE_LOOP_MOD_HUNG_SECONDS": "2"},
+                                   extra="cat " + shlex.quote(str(lock)) + "\n")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("Stopping an earlier MOD change that stopped responding.", result.stderr)
+            holder.wait(timeout=10)
+            # The hung run's own wrapper is left to end by itself (closing its log) once what it ran was stopped.
+            self.assertNotEqual(-signal.SIGTERM, holder.returncode)
+            self.assertNotEqual(str(holder.pid), result.stdout.split("acquired\n", 1)[1].split()[0])
+
+    def test_a_mod_apply_within_the_launchers_deadline_is_never_taken_over(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "mod.lock"
+            holder = self.start_mod_apply(lock)
+            result = self.run_lock(lock, env={"INFINITE_LOOP_MOD_LOCK_GRACE": "1"})
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("Another MOD operation is active.", result.stderr)
+            self.assertNotIn("Stopping", result.stderr)
+            self.assertIsNone(holder.poll(), "a MOD change the launcher still waits for was stopped")
+            # The launcher's liveness question still sees it running.
+            self.assertIn("mod-run=running", self.mod_alive(lock))
+
+    def test_only_a_mod_apply_is_taken_over_by_age(self):
+        # Another MOD-lock command (an older launcher's mod-install, a client-files check) is never stopped for its age.
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "mod.lock"
+            script = PRELUDE + self.LOCK + f"mod_operation_lock {shlex.quote(str(lock))}\necho held\nsleep 60 & wait\n"
+            holder = subprocess.Popen([BASH, "-c", script, "setup.sh", "cdn-audit"], stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL, text=True)
+            self.addCleanup(holder.stdout.close)
+            self.addCleanup(self.kill_quietly, holder.pid)
+            self.assertEqual("held", holder.stdout.readline().strip())
+            time.sleep(2.1)
+            result = self.run_lock(lock, env={"INFINITE_LOOP_MOD_LOCK_GRACE": "1", "INFINITE_LOOP_MOD_HUNG_SECONDS": "2"})
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("Another MOD operation is active.", result.stderr)
+            self.assertIsNone(holder.poll())
+
+    def test_the_takeover_age_is_past_the_launchers_deadline_and_the_build_limit_within_it(self):
+        deadline = (ANDROID / "launcher/app/src/main/java/jp/cradle/link/BusyDeadline.java").read_text(encoding="utf-8")
+        minutes = int(re.search(r"static final long MOD_MS = (\d+) \* 60_000L;", deadline).group(1))
+        hung = int(re.search(r"hung=\$\{INFINITE_LOOP_MOD_HUNG_SECONDS:-(\d+)\}", function("mod_lock_overdue")).group(1))
+        build = int(re.search(r"local build_seconds=\$\{INFINITE_LOOP_MOD_BUILD_SECONDS:-(\d+)\}", SETUP).group(1))
+        self.assertGreater(hung, minutes * 60)
+        self.assertLess(build, minutes * 60)
+
     def test_a_mod_change_waits_for_no_update_and_an_update_waits_for_it(self):
         guard = function("mod_update_guard") + "\n"
         with tempfile.TemporaryDirectory() as directory:
@@ -194,8 +261,10 @@ class ModLockTests(unittest.TestCase):
         self.assertIn('exec 5>"$cache/infinite-loop-update-serial.lock"', update)
         # The uninstall steps that delete what a MOD change uses take its lock too.
         activity = (ANDROID / "launcher/app/src/main/java/jp/cradle/link/MainActivity.java").read_text(encoding="utf-8")
-        for method in ("private void deleteServerData()", "private void deleteSharedFiles()"):
-            body = activity[activity.index(method):]
+        uninstall = (ANDROID / "launcher/app/src/main/java/jp/cradle/link/UninstallState.java").read_text(encoding="utf-8")
+        self.assertIn("UninstallState.sharedFilesScript(UninstallState.SHARED_FOLDER)", activity)
+        for source, method in ((activity, "private void deleteServerData()"), (uninstall, "static String sharedFilesScript(")):
+            body = source[source.index(method):]
             body = body[:body.index("\n    }\n")]
             self.assertIn('exec 6>>\\"$HOME/.cache/infinite-loop-mod.lock\\"', body, method)
             self.assertIn("flock -n 6 || { echo 'Another MOD operation is active.' >&2; exit 1; }; : > ", body, method)
@@ -235,6 +304,8 @@ python3() {
             printf 'installed %s\n' "$(cat "$mod_staging/bundles/e6b53fac297abd1a.uab")" >> "$TRACE" ;;
     esac
 }
+# The build's time limit (timeout -k G N command...): the guest stubs here are shell functions, which timeout(1) cannot start.
+timeout() { [[ $1 != -k ]] || shift 2; shift; "$@"; }
 proot-distro() {
     printf 'proot\n' >> "$TRACE"
     case $BUILD in
@@ -387,6 +458,25 @@ system_bind=()
         self.assertNotIn(" install ", calls)
         self.assertFalse((self.staging / "bundles").exists())
         self.assertFalse((self.staging / "source").exists())
+
+    def test_a_build_that_hangs_is_stopped_at_its_time_limit_and_leaves_nothing(self):
+        # Without a limit a hung build kept the MOD lock (and the launcher's "Building") until Termux was restarted.
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        guest = self.root / "guest-pid"
+        (bin_dir / "proot-distro").write_text('#!/bin/sh\nprintf partial > "$MOD_STAGING/bundles/e6b53fac297abd1a.uab"\n'
+                                              f'sleep 30 & echo $! > {shlex.quote(str(guest))}\nwait\n')
+        (bin_dir / "proot-distro").chmod(0o755)
+        began = time.monotonic()
+        result, calls = self.run_apply(["com.kurogame.gplay.punishing.grayraven.en", "1", "0"], before="unset -f timeout proot-distro\n",
+                                       env={"PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "MOD_STAGING": str(self.staging),
+                                            "INFINITE_LOOP_MOD_BUILD_SECONDS": "1"})
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertFailedWith(result, "Building the selected MODs failed (exit 124 (timed out)).")
+        self.assertIn("phase=Building selected MODs status=failed", result.stderr)
+        self.assertNotIn(" install ", calls)
+        self.assertFalse((self.staging / "bundles").exists())
+        self.assertFalse(running(int(guest.read_text())), "the hung guest process still runs")
 
     def test_a_build_that_writes_nothing_installs_nothing(self):
         result, calls = self.run_apply(["com.kurogame.gplay.punishing.grayraven.en", "1", "0"], build="nothing",

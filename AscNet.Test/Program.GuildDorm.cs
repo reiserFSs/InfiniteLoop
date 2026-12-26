@@ -1,3 +1,4 @@
+using AscNet.GameServer.P2P;
 using AscNet.Common.Database;
 using AscNet.Common.Util;
 using AscNet.GameServer;
@@ -115,6 +116,8 @@ namespace AscNet.Test
                 GuildAssert(DormObjects(DormObject(joined["RoomData"], "RoomData")["PlayerDatas"]).Select(player => player.Value<long>("PlayerId"))
                     .Order().SequenceEqual(new[] { leaderUid, memberUid }.Order()), "Dorm peer join snapshot");
                 leaderRoom.Push("NotifyGuildDormSyncEntities", data => DormHasPlayer(data, memberUid));
+
+                ValidateGuildDormOnline(leaderRoom, guild);
 
                 JObject channelConnect = PreEnter(otherChannel, 2);
                 using var isolatedChannel = new GuildDormTcpClient(channelConnect);
@@ -382,6 +385,53 @@ namespace AscNet.Test
             fields.ToDictionary(field => field.Name, field => field.Value);
 
         // Unlike the main-session fixture, this client connects to the real room listener.
+        /// <summary>A member on another device: a room opened before the online id was known, and who sees whom.</summary>
+        private static void ValidateGuildDormOnline(GuildDormTcpClient leaderRoom, Guild guild)
+        {
+            string? enabled = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+            try
+            {
+                P2PBridge.ResetForTests();
+                Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+                P2PBridge.SetConnectedForTests(true);
+                string node = new('d', 64);
+                string guildKey = $"{node}:{guild.Id}";
+                List<JObject> commands = [];
+                JObject? Command(string op, TimeSpan wait)
+                {
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    while (true)
+                    {
+                        while (P2PBridge.TryDequeueOutboundCommandForTests(out string line)) commands.Add(JObject.Parse(line));
+                        JObject? found = commands.FirstOrDefault(command => command.Value<string>("op") == op
+                            && (command.Value<string>("guild_key") ?? command["state"]?.Value<string>("guild_key")) == guildKey);
+                        if (found is not null || clock.Elapsed > wait) return found;
+                        Thread.Sleep(20);
+                    }
+                }
+
+                P2PBridge.HandleEventLine($$"""{"event":"ready","node_id":"{{node}}","synthetic_uid":1200000900}""");
+                JObject? join = Command("join_dorm", TimeSpan.FromSeconds(2));
+                GuildAssert(join is not null, "Dorm room opened before the online id was known goes online once it is");
+                Thread.Sleep(300);
+                while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+                commands.Clear();
+
+                int characterId = TableReaderV2.Parse<AscNet.Table.V2.share.guilddorm.GuildDormRoleTable>().First().Id;
+                P2PBridge.HandleEventLine($$"""{"event":"dorm_sync","from_peer":"{{new string('f', 64)}}","from_uid":1300000901,"state":{"guild_key":"{{guildKey}}","theme_id":{{join!.Value<int>("theme_id")}},"channel_id":{{join.Value<int>("channel_id")}},"player_name":"Remote","character_id":{{characterId}},"x":1.0,"y":0.0,"z":1.0,"angle":0.0,"state":0} }""");
+                leaderRoom.Push("NotifyGuildDormSyncEntities", data => DormHasPlayer(data, 1300000901));
+                GuildAssert(Command("publish_dorm_sync", TimeSpan.FromSeconds(2)) is not null,
+                    "Dorm occupants who stand still are announced to a member who comes in later");
+                P2PBridge.HandleEventLine($$"""{"event":"dorm_exit","from_peer":"{{new string('f', 64)}}","from_uid":1300000901,"guild_key":"{{guildKey}}","theme_id":{{join.Value<int>("theme_id")}},"channel_id":{{join.Value<int>("channel_id")}} }""");
+                leaderRoom.Push("NotifyGuildDormPlayerExit", data => data.Value<long>("PlayerId") == 1300000901);
+            }
+            finally
+            {
+                P2PBridge.ResetForTests();
+                Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", enabled);
+            }
+        }
+
         private sealed class GuildDormTcpClient : IDisposable
         {
             private static readonly MessagePackSerializerOptions PlainOptions =

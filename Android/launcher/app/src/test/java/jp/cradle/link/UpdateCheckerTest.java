@@ -49,6 +49,7 @@ public final class UpdateCheckerTest {
         assertTrue(UpdateChecker.compare("1.1.0-1", "1.1.0") > 0);
         assertEquals(0, UpdateChecker.compare("1.1.0-1", "1.1.0.1"));
         assertTrue(UpdateChecker.compare("1.1.1", "1.1.0-1") > 0);
+        assertTrue(UpdateChecker.compare("1.1.1.1", "1.1.1") > 0);
         assertTrue(UpdateChecker.compare("dev1.1.1", "1.1.1") < 0);
         assertTrue(UpdateChecker.compare("1.12.0-dev.7", "1.12.0-dev.6") > 0);
         assertTrue(UpdateChecker.compare("1.12.0-dev.7", "1.12.0") < 0);
@@ -73,6 +74,12 @@ public final class UpdateCheckerTest {
     public void newestPublishedReleaseWins() {
         List<UpdateChecker.ReleaseInfo> releases = Arrays.asList(good("android-v0.2.1"), good("android-v0.4.0"), good("android-v0.3.0"));
         assertEquals("android-v0.4.0", UpdateChecker.newest(REPO, "0.2.0", releases));
+    }
+
+    @Test
+    public void installedBaseVersionCanReceiveNumericFix() {
+        assertEquals("android-v1.1.1.1", UpdateChecker.newest(REPO, "1.1.1",
+            Collections.singletonList(good("android-v1.1.1.1"))));
     }
 
     @Test

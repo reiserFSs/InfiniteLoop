@@ -65,8 +65,35 @@ final class RuntimeState {
         return deadline != 0 && online > seenOnline ? Math.max(deadline, now + window) : deadline;
     }
 
+    /** How long every port must have answered the same way before the state is asked less often (see stateInterval). */
+    static final long STEADY_AFTER_MS = 60_000;
+    /** How often the state is asked while the ports are steady: each ask runs setup.sh in Termux. */
+    static final long STEADY_INTERVAL_MS = 60_000;
+
+    /**
+     * How often the runtime state is asked from Termux. {@code interval} while anything is under way ({@code busy}), while
+     * the last state and the ports do not agree on a settled server (every port down and stopped, or every port up and
+     * local; a start, a recovery, maintenance and the remote relay are none of these), or for {@link #STEADY_AFTER_MS}
+     * after the ports last changed. Once settled, the state can only change with the ports, so it is asked every
+     * {@link #STEADY_INTERVAL_MS}. {@code portsSince} is when the ports were last seen to change (0: not since the screen
+     * showed), on the same clock as {@code now}.
+     */
+    static long stateInterval(long interval, boolean busy, Mode mode, int online, int ports, long now, long portsSince) {
+        boolean settled = online == 0 && mode == Mode.STOPPED || online >= ports && mode == Mode.LOCAL;
+        if (busy || !settled || portsSince <= 0 || now < portsSince || now - portsSince < STEADY_AFTER_MS) return interval;
+        return Math.max(interval, STEADY_INTERVAL_MS);
+    }
+
     static boolean probeDue(long now, long lastAttempt, boolean pending, long interval) {
         return lastAttempt < 0 || now < lastAttempt || now - lastAttempt >= (pending ? 60_000L : interval);
+    }
+
+    /**
+     * During a start, the probe that first finds every port answering leaves the runtime state as the one thing to confirm:
+     * it is asked for at once, instead of at the next probe half a second or more later. Not while an earlier question waits.
+     */
+    static boolean confirmAtOnce(boolean starting, int before, int online, int ports, boolean matches, boolean pending) {
+        return starting && before < ports && online == ports && !matches && !pending;
     }
 
     static int playStepAfterVpnFailure(int step) {

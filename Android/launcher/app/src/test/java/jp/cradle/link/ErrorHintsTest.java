@@ -34,6 +34,14 @@ public class ErrorHintsTest {
     }
 
     @Test
+    public void anEarlierStepStillRunningOnThePhoneSaysToWait() {
+        // modctl.py DEVICE_BUSY, as a refused install reports it.
+        String busy = "{\"ok\": false, \"error\": \"An earlier MOD step is still running on the phone; wait a minute, then try again."
+            + " (rish command failed with exit 75)\"}\nphase=Installing selected MODs status=failed exit=1 line=2166 command=python3";
+        assertEquals(R.string.err_mod_busy, ErrorHints.messageFor("MOD_APPLY", busy));
+    }
+
+    @Test
     public void eachLuaBundleDetectionFailureGetsTheMatchingHint() {
         String trailer = "\nphase=Detecting client Lua bundle status=failed exit=1 line=1897 command=return 1";
         String json = "{\"ok\": false, \"error\": \"DETECTOR_ERROR: detector failed (exit 1)\\nmoddetect: ";

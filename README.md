@@ -42,9 +42,9 @@ The server runs inside [Termux](https://f-droid.org/packages/com.termux/). Clien
 Install `Infinite-Loop.apk` and open it. The big button at the top always shows the one thing to do next:
 
 1. **Install Termux** downloads Termux and opens the Android installer. The first time, Android asks you to allow installs from Infinite Loop. Tap Install and come back.
-2. **Allow Termux control** asks for the permission that lets this app run commands in Termux.
-3. **Copy command and open Termux** copies one short line and opens Termux. Wait for the `$` prompt, long-press, Paste, press Enter, and tap Allow if Android asks for storage access. Termux refuses commands from other apps until this is done, and an app cannot do it for you.
-4. **I pasted it — continue** (later **Install server**) downloads the server from this app's release, checks it and installs it. This takes a few minutes.
+2. **Allow Termux control** asks for the permission that lets this app run commands in Termux. Right after a Termux install the app started, the question opens by itself.
+3. **Copy command and open Termux** copies one short line and opens Termux. The first time, Termux needs about a minute before it shows the `$` prompt; then long-press, Paste, press Enter, and tap Allow if Android asks for storage access. Termux refuses commands from other apps until this is done, and an app cannot do it for you.
+4. Coming back to the app, it checks that the command ran and installs the server by itself; **I pasted it — continue** (later **Install server**) is the fallback. Before the first server install, Android asks to let Termux and Infinite Loop run in the background (if restricted). Allow both to reduce background interruptions; setup continues even if you decline. It downloads the server from this app's release, checks it and installs it. This takes a few minutes.
 5. **PLAY** starts the server and the relay and opens the game. The relay redirects the game's traffic through Android's VPN service, so Android asks you once to allow a VPN connection. Tap it again while it is working to cancel.
 
 The region is chosen from the game build installed on the phone. The list below the big button changes it.
@@ -96,14 +96,18 @@ Running step 4 again updates the server. It keeps the database and your own mods
 
 ## Client mods
 
-Stop the game, keep the server and the relay running, switch **GM Menu** and/or **Lua Mods** on or off, and tap **Apply Mods**. Turning both off restores the original game files. Restart the game afterwards.
+Stop the game, keep the server and the relay running, switch each MOD on or off, and tap **Apply Mods**. Turning every MOD off restores the original game files. Restart the game afterwards. Put your own MODs in Termux's `~/.local/share/infinite-loop/Mods` folder, one folder with a `mod.json` per MOD.
+
+If a game update invalidates the Lua backup, **Apply Mods** verifies and restores the original before rebuilding.
 
 Mods need Shizuku to be installed and running. The app shows **Install Shizuku** when it is missing. The server also sends the game its debug setting every time it starts; without it the game ignores the mods.
 
 By hand, with the server and the relay running (use the package name of your region's client):
 
 ```sh
-bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> <gm:0|1> <lua:0|1>
+bash ~/.local/share/infinite-loop/setup.sh mod-list                      # the MODs you can choose
+bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> mods gm-menu,arena-forge
+bash ~/.local/share/infinite-loop/setup.sh mod-apply <package> mods -    # restore the original game
 ```
 
 ## Updates

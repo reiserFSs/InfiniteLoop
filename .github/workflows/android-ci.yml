@@ -85,6 +85,9 @@ jobs:
         include:
           - name: moddetect
             manifest: Android/moddetect/Cargo.toml
+          - name: netwatch
+            manifest: AscNet.P2P/vendor/netwatch/Cargo.toml
+            args: --lib bounded_tests
           - name: p2p
             manifest: AscNet.P2P/Cargo.toml
     name: rust (${{ matrix.name }})
@@ -101,6 +104,6 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target-${{ matrix.name }}
-          key: android-ci-${{ matrix.name }}-${{ hashFiles('.github/workflows/android-ci.yml', 'Android/moddetect/Cargo.lock', 'AscNet.P2P/Cargo.lock') }}
+          key: android-ci-${{ matrix.name }}-${{ hashFiles('.github/workflows/android-ci.yml', 'Android/moddetect/Cargo.lock', 'AscNet.P2P/Cargo.lock', 'AscNet.P2P/vendor/*/Cargo.toml', 'AscNet.P2P/vendor/*/Cargo.lock') }}
           restore-keys: android-ci-${{ matrix.name }}-
       - run: cargo test --locked --manifest-path ${{ matrix.manifest }} ${{ matrix.args }}

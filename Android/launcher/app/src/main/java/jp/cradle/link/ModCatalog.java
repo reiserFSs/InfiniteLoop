@@ -22,9 +22,10 @@ final class ModCatalog {
     /** The only game the classic lobby is built for (setup.sh apply_mods, modctl.py CLASSIC_PACKAGE). */
     static final String CLASSIC_PACKAGE = "com.herogame.gplay.punishing.grayraven.jp";
     static final String HIDDEN_COATINGS = "hidden-coatings";
+    static final String BABYLONIA_SOCIAL = "babylonia-social";
     /** The bundled MODs in the order the MOD screen shows them; any other bundled MOD follows, then the player's own. */
     private static final List<String> BUNDLED_ORDER =
-        java.util.Arrays.asList(GM_MENU, "ascnet-menu", "arena-forge", HIDDEN_COATINGS, CLASSIC_LOBBY);
+        java.util.Arrays.asList(GM_MENU, "ascnet-menu", "arena-forge", HIDDEN_COATINGS, BABYLONIA_SOCIAL, CLASSIC_LOBBY);
     /**
      * The bundled MODs the earlier "Lua MODs" switch built in (every bundled MOD but the GM menu, before MODs got their own
      * switches). A bundled MOD added since was never under that switch, so it starts off until the player turns it on.
