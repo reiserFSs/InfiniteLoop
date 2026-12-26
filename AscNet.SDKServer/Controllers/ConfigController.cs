@@ -21,6 +21,11 @@ namespace AscNet.SDKServer.Controllers
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Version, string Package, string Region), CachedCompressedPayload> GameNoticeCache = new();
         private sealed record NoticeDirsCache(string Root, string[] Dirs);
         private static volatile NoticeDirsCache? CachedNoticeVersionDirs;
+        // Configs/Notices/aliases.json ({"7.0.0": "4.9.0"}): the server packer stores identical notice version folders once
+        // and lists the left-out versions here, so they are answered from the kept folder (Android/server_parts.py).
+        private const string NoticeAliasesFileName = "aliases.json";
+        private sealed record NoticeAliasesCache(string Root, IReadOnlyDictionary<string, string> Aliases);
+        private static volatile NoticeAliasesCache? CachedNoticeAliases;
 
         private sealed class CachedCompressedPayload
         {
@@ -567,6 +572,20 @@ namespace AscNet.SDKServer.Controllers
                 }
             }
 
+            // A version the packer stored once under another version's folder (its own folder, when present, wins above).
+            IReadOnlyDictionary<string, string> aliases = NoticeAliases(noticesRoot);
+            if (aliases.TryGetValue(version, out string? aliasTarget))
+            {
+                foreach (string candidate in topDirectories)
+                {
+                    if (string.Equals(Path.GetFileName(candidate), aliasTarget, StringComparison.OrdinalIgnoreCase))
+                    {
+                        versionDirectory = candidate;
+                        return true;
+                    }
+                }
+            }
+
             if (Version.TryParse(version, out Version? requestedVersion))
             {
                 string? bestMatch = null;
@@ -583,6 +602,20 @@ namespace AscNet.SDKServer.Controllers
                         bestMatch = candidate;
                     }
                 }
+                foreach ((string alias, string target) in aliases)
+                {
+                    if (!Version.TryParse(alias, out Version? aliasVersion) || aliasVersion > requestedVersion
+                        || bestVersion is not null && aliasVersion <= bestVersion)
+                        continue;
+
+                    string? targetDirectory = Array.Find(topDirectories, directory =>
+                        string.Equals(Path.GetFileName(directory), target, StringComparison.OrdinalIgnoreCase));
+                    if (targetDirectory is null)
+                        continue;
+
+                    bestVersion = aliasVersion;
+                    bestMatch = targetDirectory;
+                }
                 if (bestMatch is not null)
                 {
                     versionDirectory = bestMatch;
@@ -593,6 +626,45 @@ namespace AscNet.SDKServer.Controllers
             versionDirectory = string.Empty;
             return false;
         }
+
+        private static IReadOnlyDictionary<string, string> NoticeAliases(string noticesRoot)
+        {
+            NoticeAliasesCache? cached = CachedNoticeAliases;
+            if (cached is not null && string.Equals(cached.Root, noticesRoot, StringComparison.Ordinal))
+                return cached.Aliases;
+
+            Dictionary<string, string> aliases = new(StringComparer.OrdinalIgnoreCase);
+            string path = Path.Combine(noticesRoot, NoticeAliasesFileName);
+            if (File.Exists(path))
+            {
+                try
+                {
+                    if (JToken.Parse(File.ReadAllText(path)) is JObject map)
+                    {
+                        foreach (JProperty alias in map.Properties())
+                        {
+                            // Plain folder names only: an alias never reaches outside Configs/Notices.
+                            if (alias.Value.Type == JTokenType.String && alias.Value.Value<string>() is { } target
+                                && IsPlainNoticeFolderName(alias.Name) && IsPlainNoticeFolderName(target))
+                                aliases[alias.Name] = target;
+                        }
+                    }
+                }
+                catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+                {
+                    // Unreadable: no version is aliased, each is answered from its own folder or the nearest lower one.
+                }
+            }
+
+            CachedNoticeAliases = new NoticeAliasesCache(noticesRoot, aliases);
+            return aliases;
+        }
+
+        private static bool IsPlainNoticeFolderName(string name) =>
+            !string.IsNullOrWhiteSpace(name)
+            && name is not "." and not ".."
+            && name.IndexOfAny(['/', '\\', ':']) < 0
+            && string.Equals(Path.GetFileName(name), name, StringComparison.Ordinal);
 
         private static bool TryBuildNoticeHtml(string fileName, out string html)
         {

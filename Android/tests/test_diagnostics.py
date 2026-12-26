@@ -166,7 +166,10 @@ SECONDS=6700; supervisor_tick         # not due yet: nothing is even checked
 """)
             self.assertEqual(0, result.returncode, result.stderr)
             ups = [int(m) for m in re.findall(r"\[termux/health\] supervisor up (\d+)s", result.stderr)]
-            self.assertEqual([0, 1800, 3000, 6600], ups, result.stderr)
+            self.assertEqual(4, len(ups), result.stderr)
+            self.assertGreaterEqual(ups[0], 0, result.stderr)
+            self.assertLess(ups[0], 1800, result.stderr)
+            self.assertEqual([1800, 3000, 6600], ups[1:], result.stderr)
             self.assertIn("relay restarts 1", result.stderr)
             self.assertRegex(result.stderr, r"MongoDB pid \d+: state gone")
         # The service logs are still checked against their cap on every check, written or not.

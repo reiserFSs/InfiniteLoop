@@ -1005,6 +1005,7 @@ namespace AscNet.Test
                     ValidateAndroidSdkConfig().GetAwaiter().GetResult();
                     ValidateAndroidNotifyLoginSerializer();
                     ValidateAndroidConfigTab().GetAwaiter().GetResult();
+                    ValidateNoticeAliases().GetAwaiter().GetResult();
                     ValidateAndroidLocalModeAccounts().GetAwaiter().GetResult();
                     ValidateAndroidGateTcpLogin().GetAwaiter().GetResult();
                     ValidateGateLoginCompatibility().GetAwaiter().GetResult();
@@ -27922,7 +27923,8 @@ namespace AscNet.Test
                 AscNet.Common.Database.Inventory? inventory = null,
                 string sessionId = "equip-put-on-test",
                 bool startClientLoop = true,
-                bool authenticate = true)
+                bool authenticate = true,
+                int receiveTimeout = 5000)
             {
                 listener = new TcpListener(IPAddress.Loopback, port: 0);
                 listener.Start();
@@ -27930,7 +27932,7 @@ namespace AscNet.Test
                 clientSide = new TcpClient(AddressFamily.InterNetwork)
                 {
                     NoDelay = true,
-                    ReceiveTimeout = 5000
+                    ReceiveTimeout = receiveTimeout
                 };
                 clientSide.Connect((IPEndPoint)listener.LocalEndpoint);
 

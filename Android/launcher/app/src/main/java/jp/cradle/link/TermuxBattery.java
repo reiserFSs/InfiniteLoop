@@ -11,16 +11,28 @@ final class TermuxBattery {
     private TermuxBattery() {}
 
     static boolean limited(Context context) {
+        return limited(context, TermuxCommands.PACKAGE, "termux-battery", "Termux");
+    }
+
+    static boolean launcherLimited(Context context) {
+        return limited(context, context.getPackageName(), "launcher-battery", "Launcher");
+    }
+
+    private static boolean limited(Context context, String packageName, String key, String name) {
         PowerManager power = context.getSystemService(PowerManager.class);
-        boolean limited = power != null && !power.isIgnoringBatteryOptimizations(TermuxCommands.PACKAGE);
-        LogDetail.changed("state", "termux-battery", String.valueOf(limited), "Termux battery optimisation: "
-            + (power == null ? "no power service" : limited ? "ON (Android may close Termux in the background)" : "off (Termux may run)"));
+        boolean limited = power != null && !power.isIgnoringBatteryOptimizations(packageName);
+        LogDetail.changed("state", key, String.valueOf(limited), name + " battery optimisation: "
+            + (power == null ? "no power service" : limited ? "ON (Android may close " + name + " in the background)" : "off (" + name + " may run)"));
         return limited;
     }
 
     /** Android's own Allow/Deny question for Termux (Termux declares the permission it needs). */
     static Intent request() {
-        return new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + TermuxCommands.PACKAGE));
+        return request(TermuxCommands.PACKAGE);
+    }
+
+    static Intent request(String packageName) {
+        return new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName));
     }
 
     /** Where a phone has no such question: its list of battery settings, where Termux can be set by hand. */

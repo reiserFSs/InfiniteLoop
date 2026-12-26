@@ -24,7 +24,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * memory and was gone after Android killed the app, which is exactly when a log is needed. Every line is redacted before it is
  * written, and the files rotate, so the log never holds more than {@link #FILES} times {@link #FILE_LIMIT} bytes.
  *
- * <p>{@link #event} never waits for the disk: it hands the line to a lock-free queue that one background thread writes out.
+ * <p>{@link #event} never waits for the disk, and does not build the line either: it hands what was noted to a lock-free
+ * queue, and the one background thread that writes it out redacts and formats it (about 0.2 ms of regular expressions per
+ * line, which used to run on the caller's thread, mostly the UI's).
  * Only that thread and {@link #read} take the file lock. Lines noted before {@link #init} wait in memory (at most
  * {@link #EARLY_LIMIT}) and are written once the folder is known. When the disk falls far behind, the oldest waiting lines
  * are dropped and the log says how many.
@@ -40,7 +42,10 @@ final class LauncherLog {
     private static final Object EARLY_LOCK = new Object();
     /** Held by the writer thread and by readers of the files; never by {@link #event}. */
     private static final Object FILE_LOCK = new Object();
-    private static final ArrayDeque<String> early = new ArrayDeque<>();
+    private static final ArrayDeque<Object> early = new ArrayDeque<>();
+    /** One date format per thread (SimpleDateFormat is not thread-safe); in practice only the writer's is used. */
+    private static final ThreadLocal<SimpleDateFormat> DATE = ThreadLocal.withInitial(
+        () -> new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSSZ", Locale.ROOT));
     private static final LineQueue pending = new LineQueue(PENDING_LIMIT);
     private static final AtomicBoolean drainScheduled = new AtomicBoolean();
     private static final AtomicLong sequence = new AtomicLong();
@@ -68,8 +73,8 @@ final class LauncherLog {
 
     /** Notes one event. tag says where it comes from (app, termux, vpn, net...), message what happened. */
     static void event(String tag, String message) {
-        String line = line(new Date(), android.os.SystemClock.elapsedRealtime(), android.os.Process.myPid(),
-            Thread.currentThread().getName(), tag, message);
+        Entry line = new Entry(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime(), android.os.Process.myPid(),
+            Thread.currentThread().getName(), sequence.incrementAndGet(), tag, message);
         if (folder == null) {
             synchronized (EARLY_LOCK) {
                 if (folder == null) {
@@ -85,12 +90,49 @@ final class LauncherLog {
 
     /** Builds one log line: local time with milliseconds and zone, time since boot, process, thread, sequence and tag. */
     static String line(Date now, long sinceBoot, int pid, String thread, String tag, String message) {
-        long number = sequence.incrementAndGet();
+        return format(now, sinceBoot, pid, thread, sequence.incrementAndGet(), tag, message);
+    }
+
+    private static String format(Date now, long sinceBoot, int pid, String thread, long number, String tag, String message) {
         String text = LogRedaction.text(message == null ? "null" : message);
         // A message of several lines stays one entry: the continuation lines are indented under it.
         text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\n    ");
-        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSSZ", Locale.ROOT).format(now)
+        return DATE.get().format(now)
             + " +" + sinceBoot + "ms pid=" + pid + " [" + thread + "] #" + number + " " + tag + ": " + text + "\n";
+    }
+
+    /**
+     * One event as it was noted, with its time, process, thread and number taken at once: its line (see {@link #line}) is
+     * built by {@link #toString}, which the writer thread calls when it takes the entry from the queue.
+     */
+    static final class Entry {
+        private final long wallMillis;
+        private final long sinceBoot;
+        private final int pid;
+        private final String thread;
+        private final long number;
+        private final String tag;
+        private final String message;
+
+        Entry(long wallMillis, long sinceBoot, int pid, String thread, long number, String tag, String message) {
+            this.wallMillis = wallMillis;
+            this.sinceBoot = sinceBoot;
+            this.pid = pid;
+            this.thread = thread;
+            this.number = number;
+            this.tag = tag;
+            this.message = message;
+        }
+
+        @Override public String toString() {
+            try {
+                return format(new Date(wallMillis), sinceBoot, pid, thread, number, tag, message);
+            } catch (RuntimeException | StackOverflowError failed) {
+                // The message is left out: it could not be redacted. The writer must go on with the next lines.
+                return format(new Date(wallMillis), sinceBoot, pid, thread, number, tag,
+                    "[line left out: it could not be redacted (" + failed.getClass().getSimpleName() + ")]");
+            }
+        }
     }
 
     private static void scheduleDrain() {
@@ -211,7 +253,8 @@ final class LauncherLog {
      */
     static final class LineQueue {
         private final int limit;
-        private final ConcurrentLinkedQueue<String> lines = new ConcurrentLinkedQueue<>();
+        /** Built lines, or {@link Entry}s whose line is built only when drained. */
+        private final ConcurrentLinkedQueue<Object> lines = new ConcurrentLinkedQueue<>();
         private final AtomicInteger size = new AtomicInteger();
         private final AtomicInteger dropped = new AtomicInteger();
 
@@ -219,7 +262,7 @@ final class LauncherLog {
             this.limit = limit;
         }
 
-        void offer(String line) {
+        void offer(Object line) {
             lines.add(line);
             if (size.incrementAndGet() <= limit) return;
             while (size.get() > limit && lines.poll() != null) {
@@ -230,7 +273,7 @@ final class LauncherLog {
 
         /** Moves waiting lines into {@code into} until about {@code maxChars}; returns how many were dropped since the last call. */
         int drainTo(StringBuilder into, int maxChars) {
-            String line;
+            Object line;
             while (into.length() < maxChars && (line = lines.poll()) != null) {
                 size.decrementAndGet();
                 into.append(line);

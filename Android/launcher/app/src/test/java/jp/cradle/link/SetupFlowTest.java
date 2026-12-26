@@ -173,6 +173,19 @@ public final class SetupFlowTest {
     }
 
     @Test
+    public void batteryQuestionsAreOrderedAndOnlyAskedForLimitedAppsBeforeTheFirstInstall() {
+        assertEquals(SetupFlow.BatteryTarget.TERMUX, SetupFlow.nextBatteryTarget(false, false, true, false, true));
+        assertEquals(SetupFlow.BatteryTarget.LAUNCHER, SetupFlow.nextBatteryTarget(false, true, false, false, true));
+        // A denial still moves on to the next app, or to the install, instead of repeating the question.
+        assertEquals(SetupFlow.BatteryTarget.LAUNCHER, SetupFlow.nextBatteryTarget(false, true, true, false, true));
+        assertEquals(SetupFlow.BatteryTarget.NONE, SetupFlow.nextBatteryTarget(false, true, true, true, true));
+        assertEquals(SetupFlow.BatteryTarget.NONE, SetupFlow.nextBatteryTarget(false, false, false, false, false));
+        assertEquals(SetupFlow.BatteryTarget.LAUNCHER, SetupFlow.nextBatteryTarget(false, false, false, false, true));
+        assertEquals(SetupFlow.BatteryTarget.TERMUX, SetupFlow.nextBatteryTarget(false, false, true, false, false));
+        assertEquals(SetupFlow.BatteryTarget.NONE, SetupFlow.nextBatteryTarget(true, false, true, false, true));
+    }
+
+    @Test
     public void aReturnCheckShowsCheckingInsteadOfTheQuestion() {
         SetupFlow.State state = new SetupFlow.State();
         state.termuxInstalled = true;

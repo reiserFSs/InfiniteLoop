@@ -1,4 +1,3 @@
-
 plugins {
     id("com.android.application")
 }
@@ -39,8 +38,8 @@ android {
         applicationId = "jp.cradle.link"
         minSdk = 29
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.1.1"
+        versionCode = 17
+        versionName = "1.1.1.1"
         // GitHub repository whose Releases the launcher updates from. Set in gradle.properties; override with -PupdateRepository=owner/name.
         resValue("string", "update_repository", project.property("updateRepository") as String)
     }
@@ -51,6 +50,13 @@ android {
 
     buildFeatures {
         resValues = true
+    }
+
+    packaging {
+        // The APK is downloaded from GitHub as is (no store recompresses it): compressed dex is about 1.9 MB smaller.
+        dex {
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {

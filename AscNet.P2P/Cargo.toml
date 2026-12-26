@@ -25,3 +25,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "1.0"
 zeroize = "1.9"
+
+[patch.crates-io]
+netwatch = { path = "vendor/netwatch" }

@@ -92,6 +92,8 @@ public final class MainActivity extends Activity {
     /** The VPN consent asked at the PLAY tap (see {@link #askPlayQuestions}); {@link #VPN_REQUEST} is the later fallback. */
     private static final int PLAY_VPN_REQUEST = 22;
     private static final int DB_TOOL_REQUEST = 23;
+    private static final int TERMUX_BATTERY_SETUP_REQUEST = 24;
+    private static final int LAUNCHER_BATTERY_SETUP_REQUEST = 25;
     private static final String CLIENT_CDN_PROGRESS_RESULT = "jp.cradle.link.CLIENT_CDN_PROGRESS_RESULT";
     private static final String CLIENT_CDN_APPLY_RESULT = "jp.cradle.link.CLIENT_CDN_APPLY_RESULT";
     private static final String PRELOAD_COMPAT_RESULT = "jp.cradle.link.PRELOAD_COMPAT_RESULT";
@@ -291,6 +293,8 @@ public final class MainActivity extends Activity {
     private boolean runtimeStatusInstalled;
     /** termuxStatusReady came from the last answer, kept in the setup prefs, and this Activity has not heard Termux yet. */
     private boolean termuxStatusAssumed;
+    /** When Termux last answered the status check in this screen (elapsedRealtime, 0: not yet; see PollPlan). */
+    private long termuxStatusAt;
     private String dependencyStatus = "";
     private SetupFlow.Step wizardStep = SetupFlow.Step.BUSY;
     private SetupFlow.Step wizardBase = SetupFlow.Step.BUSY;
@@ -307,6 +311,9 @@ public final class MainActivity extends Activity {
      * wizard shows "Checking…" meanwhile instead of asking "Did you paste it?"; with no answer the question comes back.
      */
     private boolean installWhenTermuxAnswers;
+    /** The first install waits until the battery questions have been answered or skipped. */
+    private boolean batteryInstallPending;
+    private int batteryQuestion;
     private final Runnable pasteReturnTimeout = () -> {
         LauncherLog.event("timer", "Return check fired after " + timerAge("pasteReturn")
             + (installWhenTermuxAnswers ? ": Termux has not answered; the I pasted it button is back" : ": Termux already answered"));
@@ -372,6 +379,8 @@ public final class MainActivity extends Activity {
      */
     private String updateExitDetail;
     private long updateExitSeenAt;
+    /** Status answers in a row that found neither the update's journal nor its process (UpdateStatus.neverStarted). */
+    private int updateMissingAnswers;
     /** When the update's progress was last read from the log folder (elapsedRealtime); the poll itself ticks every second. */
     private long updateFolderReadAt;
     /** A read of the update's progress from the log folder is running on the executor (set on the UI thread). */
@@ -400,6 +409,9 @@ public final class MainActivity extends Activity {
     private long playAfterRestartAt;
     private RuntimeState runtimeState = RuntimeState.read("");
     private long runtimeProbeAt = -1;
+    /** When the port check last saw another answer (elapsedRealtime; 0: not since the screen showed), for stateInterval. */
+    private long portsChangedAt;
+    private boolean stateSteady;
     private volatile boolean visible;
     private boolean probing;
     private long lastServiceCheckAt;
@@ -478,6 +490,7 @@ public final class MainActivity extends Activity {
     private boolean shizukuRecheck;
     private boolean modRestoring;
     private int modLabelRes = R.string.apply_mods;
+    private int modProgressPhase;
     private boolean collectingClientLog;
     private byte[] inAppLogcat;
     private boolean freshClientLog;
@@ -513,8 +526,9 @@ public final class MainActivity extends Activity {
             // In the background nothing here can be shown and Termux's answers wait for the screen anyway: onStart starts
             // this again, and its first run checks the deadline and asks for the status at once.
             if (!visible) return;
-            long expires = runtimeUpdate.expires();
-            if (expires <= System.currentTimeMillis()) {
+            // On the monotonic clock: a time correction on the phone must not end (or stretch) the wait.
+            if (ServerUpdateFlow.updateTimedOut(runtimeUpdate.deadline(), SystemClock.elapsedRealtime(), runtimeUpdate.expires(),
+                    System.currentTimeMillis(), RuntimeUpdate.TIMEOUT_MS)) {
                 LauncherLog.event("timer", "Runtime update deadline passed after "
                     + seconds(SystemClock.elapsedRealtime() - updateStartedAt) + " (step: " + clip(updateDetail, 120)
                     + ", install phase " + installPhase + ")");
@@ -655,6 +669,8 @@ public final class MainActivity extends Activity {
         if (savedInstanceState != null) {
             int restoredRegion = savedInstanceState.getInt("region", -1);
             selectedRegionIndex = restoredRegion >= 0 && restoredRegion < REGIONS.length ? restoredRegion : startupRegion(-1);
+            batteryInstallPending = savedInstanceState.getBoolean("batteryInstallPending");
+            batteryQuestion = savedInstanceState.getInt("batteryQuestion");
             pendingCdnApply = savedInstanceState.getString("pendingCdnApply");
             clientCdnApplying = savedInstanceState.getString("clientCdnApplying");
             clientCdnJob = savedInstanceState.getString("clientCdnJob");
@@ -714,6 +730,8 @@ public final class MainActivity extends Activity {
             }
             playStep = savedInstanceState.getInt("playStep");
             vpnStartDeadline = savedInstanceState.getLong("vpnStartDeadline");
+            // A relay start Android refused in the background runs when the launcher is in front again (onResume).
+            relayStartPending = savedInstanceState.getBoolean("relayStartPending");
             playSawStart = savedInstanceState.getBoolean("playSawStart");
             modBusy = savedInstanceState.getBoolean("modBusy");
             modRestoring = savedInstanceState.getBoolean("modRestoring");
@@ -739,7 +757,8 @@ public final class MainActivity extends Activity {
         if (expires > 0) {
             updatePhase = Phase.INSTALLING;
             if (runtimeFlow == null) runtimeFlow = LogFlow.start("runtime-update", "resumed: an update was already running when this screen started");
-            updateStartedAt = SystemClock.elapsedRealtime() - Math.max(0, RuntimeUpdate.TIMEOUT_MS - (expires - System.currentTimeMillis()));
+            updateStartedAt = ServerUpdateFlow.updateStartedAt(runtimeUpdate.deadline(), SystemClock.elapsedRealtime(), expires,
+                System.currentTimeMillis(), RuntimeUpdate.TIMEOUT_MS);
             updateDetail = getString(R.string.updating_runtime_to);
             updateStepLabel = null;
             ui.postDelayed(updateProgressPoll, 500);
@@ -1050,7 +1069,7 @@ public final class MainActivity extends Activity {
             .add(errorText).add(System.identityHashCode(errorText)).add(errorText != null && errorText == errorFixText)
             .add(errorFix).add(lastErrorCode).add(dependencyManualUrl).add(notice)
             .add(termuxStatusReady).add(termuxStatusAssumed).add(runtimeStatusInstalled).add(clientInstalled)
-            .add(installAfterStatus).add(runtimeMetadataChecking).add(installWhenTermuxAnswers)
+            .add(installAfterStatus).add(runtimeMetadataChecking).add(installWhenTermuxAnswers).add(batteryInstallPending)
             .add(playerSynced).add(playerSyncing).add(accountChanging).add(accountDeleting).add(maintenanceRequested)
             .add(playerNames).add(playerLabels).add(playerCurrent)
             .add(runtimeState.mode).add(runtimeState.address).add(runtimeState.databasePassword != null).add(vpnConnected)
@@ -1711,8 +1730,13 @@ public final class MainActivity extends Activity {
 
     /** Whether the server update can start now; a MOD change builds with the server's files, so it waits for its answer. */
     private boolean canRequestRuntimeUpdate() {
-        return startDeadline == 0 && playStep == 0 && !runtimeMetadataChecking && unBusy == 0 && !maintenanceRequested && !accountChanging
-            && !modBusy;
+        return playStep == 0 && !runtimeMetadataChecking && !batteryInstallPending && !runtimeUpdateWaits();
+    }
+
+    /** Other work that keeps the server update from starting (ServerUpdateFlow.waitsForOtherWork). */
+    private boolean runtimeUpdateWaits() {
+        return ServerUpdateFlow.waitsForOtherWork(startDeadline != 0, unBusy != 0, maintenanceRequested, accountChanging, modBusy,
+            clientCdnApplying != null);
     }
 
     private void renderUpdates() {
@@ -1765,7 +1789,8 @@ public final class MainActivity extends Activity {
             updatesProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             lines.addView(updatesProgress, w.params(Widgets.MATCH, w.dp(6), 12, 0));
         }
-        if (updatePhase == Phase.IDLE && modBusy && modAuto) w.statusDetail(lines, getString(R.string.mods_updating), pal.sub);
+        if (updatePhase == Phase.IDLE && modBusy && modAuto) w.statusDetail(lines, modProgressPhase == 0 ? getString(R.string.mods_updating)
+            : getString(R.string.mod_progress_phase, getString(modProgressPhase)), pal.sub);
         long lastSuccess = getSharedPreferences("app-update", MODE_PRIVATE).getLong("lastSuccess", 0);
         if (lastSuccess > 0) w.statusDetail(lines, getString(R.string.update_last_success,
             java.text.DateFormat.getDateTimeInstance().format(new Date(lastSuccess))), pal.sub);
@@ -2752,11 +2777,19 @@ public final class MainActivity extends Activity {
         setClientCdnNotice(region.name, null, false);
         executeIfActive(updateExecutor, () -> {
             try {
-                ClientCdn.Result result = ClientCdn.fetchMetadata(region.name, installed.versionName);
+                java.util.ArrayList<String> apkPaths = new java.util.ArrayList<>();
+                if (installed.applicationInfo != null) {
+                    apkPaths.add(installed.applicationInfo.sourceDir);
+                    if (installed.applicationInfo.splitSourceDirs != null)
+                        java.util.Collections.addAll(apkPaths, installed.applicationInfo.splitSourceDirs);
+                }
+                ClientCdn.Result result = ClientCdn.fetchMetadata(region.name, installed.versionName, gamePackage,
+                    apkPaths.toArray(new String[0]));
                 String prefix = region.name + ".";
                 clientCdnPrefs().edit()
                     .putString(prefix + "live", result.liveBuild)
                     .putString(prefix + "applicationVersion", result.applicationVersion)
+                    .putString(prefix + "configKey", result.configKey)
                     .putString(prefix + "matrixHash", result.matrixHash)
                     .putString(prefix + "preload", result.preloadBuild)
                     .putString(prefix + "launch", result.launchBuild)
@@ -2777,7 +2810,9 @@ public final class MainActivity extends Activity {
                     }
                     runClientCdn(region, null);
                 });
-            } catch (java.io.IOException error) {
+            } catch (java.io.IOException | RuntimeException error) {
+                // A RuntimeException (HttpURLConnection can throw one; ClientCdn.read passes it on) would otherwise end the
+                // launcher with this check's flag still set.
                 logThrowable("client", "Client update metadata for " + region.name + " could not be fetched", error);
                 postIfActive(() -> {
                     clientCdnWorking = null;
@@ -2844,6 +2879,12 @@ public final class MainActivity extends Activity {
             clientAuditPlan = null;
             clientAuditRegion = null;
             args = new String[] {"quick".equals(operation) ? "quick" : "audit", gamePackage, regionKey, version};
+        }
+        String cachedKey = prefs.getString(prefix + "configKey", "");
+        if (cachedKey.matches("[A-Za-z0-9_-]{16}")) {
+            String[] withKey = java.util.Arrays.copyOf(args, args.length + 1);
+            withKey[args.length] = "--config-key=" + cachedKey;
+            args = withKey;
         }
         String job = java.util.UUID.randomUUID().toString().replace("-", "");
         Intent result = new Intent(CLIENT_CDN_APPLY_RESULT).putExtra("cdnRegion", region.name)
@@ -3585,6 +3626,11 @@ public final class MainActivity extends Activity {
             segStates, new float[] {-1f, -1f, -1f});
         card.addView(chain, w.params(Widgets.MATCH, Widgets.WRAP, 12, 0));
         addModStatus(card, view, shizukuSub, shizukuColor);
+        if (modBusy && modProgressPhase != 0) {
+            TextView progress = w.paragraph(getString(R.string.mod_progress_phase, getString(modProgressPhase)), pal.sub);
+            progress.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            card.addView(progress, w.params(Widgets.MATCH, Widgets.WRAP, 8, 0));
+        }
         content.addView(card, w.cardParams());
 
         LinearLayout actions = w.actions();
@@ -3736,6 +3782,7 @@ public final class MainActivity extends Activity {
                 case "ascnet-menu": return getString(R.string.mod_ascnet_menu);
                 case "arena-forge": return getString(R.string.mod_arena_forge);
                 case ModCatalog.HIDDEN_COATINGS: return getString(R.string.mod_hidden_coatings);
+                case ModCatalog.BABYLONIA_SOCIAL: return getString(R.string.mod_babylonia_social);
                 case ModCatalog.CLASSIC_LOBBY: return getString(R.string.mod_classic_lobby);
                 default: break;
             }
@@ -3750,6 +3797,7 @@ public final class MainActivity extends Activity {
                 case "ascnet-menu": return getString(R.string.mod_ascnet_menu_desc);
                 case "arena-forge": return getString(R.string.mod_arena_forge_desc);
                 case ModCatalog.HIDDEN_COATINGS: return getString(R.string.mod_hidden_coatings_desc);
+                case ModCatalog.BABYLONIA_SOCIAL: return getString(R.string.mod_babylonia_social_desc);
                 case ModCatalog.CLASSIC_LOBBY: return getString(R.string.mod_classic_lobby_desc);
                 default: break;
             }
@@ -4218,8 +4266,10 @@ public final class MainActivity extends Activity {
         content.addView(w.divider());
         content.addView(restoreModsRow());
         content.addView(w.divider());
-        content.addView(unRow(getString(R.string.un_data), getString(R.string.un_data_hint), serverDataGone(), getString(unBusy == 3 ? R.string.un_deleting : R.string.un_delete), serverDataDeletable(), () ->
-            showDialog(getString(R.string.un_confirm_title), getString(R.string.un_confirm_body), getString(R.string.un_delete), this::deleteServerData, true, true)));
+        // Read after restoreModsRow above: while the restore is still to be done, it comes first.
+        boolean restoreFirst = UninstallState.restoreFirst(shownRestore);
+        content.addView(unRow(getString(R.string.un_data), getString(restoreFirst ? R.string.un_data_mods_first : R.string.un_data_hint), serverDataGone(),
+            getString(unBusy == 3 ? R.string.un_deleting : R.string.un_delete), serverDataDeletable(), this::confirmDeleteServerData));
         content.addView(w.divider());
         content.addView(unRow(getString(R.string.un_files), "Download/InfiniteLoop", unFilesDone, getString(unBusy == 4 ? R.string.un_deleting : R.string.un_delete),
             unBusy == 0 && !modBusy, () ->
@@ -4600,7 +4650,7 @@ public final class MainActivity extends Activity {
      */
     private boolean updateServerBeforePlay() {
         // Other work that holds the server: PLAY handles it as before (it says busy) rather than an update that cannot start.
-        if (unBusy != 0 || maintenanceRequested || accountChanging || startDeadline != 0 || updatePhase != Phase.IDLE) return false;
+        if (updatePhase != Phase.IDLE || runtimeUpdateWaits()) return false;
         SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
         String runtime = setup.getString("runtimeVersion", "");
         String app = currentVersion();
@@ -4643,7 +4693,17 @@ public final class MainActivity extends Activity {
         // Once every port answers during a start, the runtime state is the last thing to confirm: ask sooner.
         boolean confirming = startDeadline != 0 && !stopping && onlineServices == SERVICE_PORTS.length
             && !runtimeState.matches(customServer(), customAddress());
-        if (RuntimeState.probeDue(now, runtimeProbeAt, pending, confirming ? ACTIVE_PROBE_INTERVAL_MS : PROBE_INTERVAL_MS)) {
+        boolean busy = startDeadline != 0 || stopping || maintenanceRequested || playStep != 0 || updatePhase != Phase.IDLE
+            || accountChanging || accountDeleting || playerSyncing;
+        long stateInterval = RuntimeState.stateInterval(confirming ? ACTIVE_PROBE_INTERVAL_MS : PROBE_INTERVAL_MS, busy,
+            runtimeState.mode, onlineServices, SERVICE_PORTS.length, now, portsChangedAt);
+        boolean steady = stateInterval >= RuntimeState.STEADY_INTERVAL_MS;
+        if (steady != stateSteady) {
+            stateSteady = steady;
+            LauncherLog.event("probe", steady ? "Ports and runtime state settled (" + runtimeState.mode + ", " + onlineServices
+                + " services): the state is asked from Termux every " + seconds(stateInterval) : "Runtime state asked at every port check again");
+        }
+        if (RuntimeState.probeDue(now, runtimeProbeAt, pending, stateInterval)) {
             runtimeProbeAt = now;
             queryRuntimeState();
         }
@@ -4678,13 +4738,22 @@ public final class MainActivity extends Activity {
         ui.removeCallbacks(probe);
         ui.postDelayed(probe, startDeadline != 0 || maintenanceRequested ? ACTIVE_PROBE_INTERVAL_MS : IDLE_PROBE_INTERVAL_MS);
         if (onlineServices != online) record("Services: " + online + "/" + SERVICE_PORTS.length + " online");
+        if (portsChangedAt == 0 || !details.equals(probeSeen)) portsChangedAt = lastServiceCheckAt;
         if (!details.equals(probeSeen)) {
             LauncherLog.event("probe", details + " (was " + (probeSeen == null ? "unknown" : probeSeen) + ", probe took "
                 + probeMillis + " ms, runtime " + runtimeState.mode + ")");
             probeSeen = details;
         }
         heartbeat();
+        int before = onlineServices;
         onlineServices = online;
+        if (RuntimeState.confirmAtOnce(startDeadline != 0 && !stopping, before, online, SERVICE_PORTS.length,
+                runtimeState.matches(customServer(), customAddress()),
+                getSharedPreferences("termux-operations", MODE_PRIVATE).contains(RUNTIME_STATE_ACTION))) {
+            LogFlow.step(serverFlow, "every port answers: asking for the runtime state now");
+            runtimeProbeAt = SystemClock.elapsedRealtime();
+            queryRuntimeState();
+        }
         if (servicesReady()) {
             if (runningSince == 0) runningSince = SystemClock.elapsedRealtime();
         } else {
@@ -5251,6 +5320,11 @@ public final class MainActivity extends Activity {
         long now = SystemClock.elapsedRealtime();
         ModLiveness before = ModLiveness.restore(deadlines.getString(BUSY_MOD + BUSY_LIVENESS, null), now);
         ModLiveness live = before.answered(answer.run);
+        int oldPhase = modProgressPhase;
+        if (answer.run == ModLiveness.Run.RUNNING && answer.phase != null) {
+            int phase = ErrorHints.modPhase(answer.phase);
+            if (phase != 0) modProgressPhase = phase;
+        }
         deadlines.edit().putString(BUSY_MOD + BUSY_LIVENESS, live.save()).apply();
         LauncherLog.event("mod", "MOD check answered " + answer.describe() + (before.lastProbeAt == 0 ? ""
             : " in " + (now - before.lastProbeAt) + " ms") + " -> " + live
@@ -5260,7 +5334,7 @@ public final class MainActivity extends Activity {
             endModInterrupted(answer.describe());
             return;
         }
-        if (before.termuxSilent() != live.termuxSilent()) render();
+        if (before.termuxSilent() != live.termuxSilent() || oldPhase != modProgressPhase) render();
         checkModLiveness();
     }
 
@@ -5732,7 +5806,7 @@ public final class MainActivity extends Activity {
             UpdateChecker.ServerBuild selected = choice;
             postIfActive(() -> {
                 runtimeMetadataChecking = false;
-                if (updatePhase != Phase.IDLE || startDeadline != 0 || unBusy != 0 || maintenanceRequested || accountChanging) {
+                if (updatePhase != Phase.IDLE || runtimeUpdateWaits()) {
                     runtimeFlow = LogFlow.end(runtimeFlow, "not started: busy" + busyFlags());
                     refreshWizard();
                     return;
@@ -5895,7 +5969,7 @@ public final class MainActivity extends Activity {
         wizardBase = SetupFlow.next(base);
         current.busy = updatePhase != Phase.IDLE || startDeadline != 0;
         current.playing = playStep != 0;
-        current.checking = installAfterStatus || runtimeMetadataChecking || installWhenTermuxAnswers;
+        current.checking = installAfterStatus || runtimeMetadataChecking || installWhenTermuxAnswers || batteryInstallPending;
         wizardStep = SetupFlow.next(current);
         boolean pending = SetupFlow.setupPending(current) && !setup.getBoolean("setupSkipped", false);
         boolean noClient = wizardBase == SetupFlow.Step.NO_CLIENT && !noClientDismissed && playStep == 0;
@@ -5950,6 +6024,22 @@ public final class MainActivity extends Activity {
 
     private boolean typingAddress() {
         return screen == Screen.REGION && renderedScreen == Screen.REGION && addressField != null && addressField.hasFocus();
+    }
+
+    /** Whether coming back to the launcher asks Termux for the status again (see PollPlan.statusCheckDue). */
+    private boolean termuxStatusDueOnReturn(SharedPreferences setup) {
+        long now = SystemClock.elapsedRealtime();
+        boolean answeredHere = termuxStatusReady && !termuxStatusAssumed;
+        boolean setupPending = setup.getBoolean("bootstrapOpened", false) || installAfterStatus || installWhenTermuxAnswers
+            || updatePhase != Phase.IDLE;
+        boolean sameTermux = setup.getLong("termuxReadyInstall", -2) == termuxInstallTime();
+        // The uninstall screen's server-data step clears the kept answer: that asks again too.
+        boolean installed = runtimeStatusInstalled && setup.getBoolean("runtimeInstalled", false)
+            && !setup.getBoolean("serverDataDeleted", false);
+        if (PollPlan.statusCheckDue(answeredHere, installed, setupPending, sameTermux, now, termuxStatusAt)) return true;
+        LauncherLog.event("termux", "Back in front: Termux's status from " + seconds(now - termuxStatusAt)
+            + " ago is kept (server installed, same Termux); asked again after " + seconds(PollPlan.STATUS_FRESH_MS));
+        return false;
     }
 
     /** Asks Termux for the server's status (answered as STATUS_ACTION); false when the question could not be sent. */
@@ -6579,7 +6669,7 @@ public final class MainActivity extends Activity {
     }
 
     private void requestRuntimeUpdate() {
-        if (updatePhase != Phase.IDLE || startDeadline != 0 || unBusy != 0 || maintenanceRequested || accountChanging || modBusy) {
+        if (batteryInstallPending || updatePhase != Phase.IDLE || runtimeUpdateWaits()) {
             LauncherLog.event("update", "Runtime update not started: busy" + busyFlags());
             return;
         }
@@ -6591,6 +6681,7 @@ public final class MainActivity extends Activity {
         // A phone that cannot run the server gets its answer straight away (dispatchRuntimeUpdate), not questions about a
         // download that never happens.
         boolean deviceFits = Dependencies.serverIssue(android.os.Build.SUPPORTED_ABIS) == null;
+        if (deviceFits && askBatteryBeforeFirstInstall()) return;
         // Asked before the close-the-game question, so "Continue" there carries on without asking this again.
         String meteredJob = "server files for " + currentVersion();
         if (deviceFits && askBeforeMeteredDownload(meteredJob, -1, this::requestRuntimeUpdate)) return;
@@ -6598,6 +6689,56 @@ public final class MainActivity extends Activity {
         if (deviceFits && askBeforeClosingGame(GameGuard.Action.SERVER_UPDATE, this::requestRuntimeUpdate)) return;
         meteredDownload.finished(meteredJob);
         selectRuntimeUpdate();
+    }
+
+    /** Before the first server install, ask for both exemptions once, in order, before downloading anything. */
+    private boolean askBatteryBeforeFirstInstall() {
+        if (!termuxStatusReady || runtimeStatusInstalled) return false;
+        SharedPreferences setup = getSharedPreferences("setup", MODE_PRIVATE);
+        while (true) {
+            SetupFlow.BatteryTarget target = SetupFlow.nextBatteryTarget(runtimeStatusInstalled,
+                setup.getBoolean("batteryAsked", false), TermuxBattery.limited(this),
+                setup.getBoolean("launcherBatteryAsked", false), TermuxBattery.launcherLimited(this));
+            if (target == SetupFlow.BatteryTarget.NONE) return false;
+            batteryInstallPending = true;
+            // A status answer can arrive before the launcher is in front; do not open system UI over another app.
+            if (!visible || !windowFocused) {
+                refreshWizard();
+                return true;
+            }
+            boolean termux = target == SetupFlow.BatteryTarget.TERMUX;
+            String packageName = termux ? TERMUX_PACKAGE : getPackageName();
+            String app = termux ? "Termux" : getApplicationInfo().loadLabel(getPackageManager()).toString();
+            setup.edit().putBoolean(termux ? "batteryAsked" : "launcherBatteryAsked", true).apply();
+            batteryQuestion = termux ? TERMUX_BATTERY_SETUP_REQUEST : LAUNCHER_BATTERY_SETUP_REQUEST;
+            LauncherLog.event("wizard", "Before first install: asking to let " + packageName + " run in the background");
+            refreshWizard();
+            try {
+                startActivityForResult(TermuxBattery.request(packageName), batteryQuestion);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                logThrowable("wizard", "Battery question unavailable for " + packageName, unavailable);
+                try {
+                    startActivityForResult(TermuxBattery.settings(), batteryQuestion);
+                    Toast.makeText(this, getString(R.string.battery_setup_settings, app), Toast.LENGTH_LONG).show();
+                    return true;
+                } catch (ActivityNotFoundException | SecurityException missing) {
+                    logThrowable("wizard", "Battery settings unavailable; continuing setup", missing);
+                }
+            }
+            // Neither screen exists on this device. Do not leave the first install stuck on Checking.
+            batteryQuestion = 0;
+            batteryInstallPending = false;
+            refreshWizard();
+        }
+    }
+
+    private void resumeBatteryInstall() {
+        if (!batteryInstallPending || batteryQuestion != 0 || !visible || !windowFocused || destroyed || isFinishing()) return;
+        batteryInstallPending = false;
+        // Recheck actual Termux readiness and eligibility after returning, rather than treating consent as success.
+        if (termuxStatusReady && !runtimeStatusInstalled) requestRuntimeUpdate();
+        refreshWizard();
     }
 
     private void dispatchRuntimeUpdate() {
@@ -6628,6 +6769,7 @@ public final class MainActivity extends Activity {
         updateStartedAt = SystemClock.elapsedRealtime();
         logFolderReadable = false;
         updateStatusProbeAt = 0;
+        updateMissingAnswers = 0;
         updateFolderReadAt = 0;
         ui.removeCallbacks(updateProgressPoll);
         ui.postDelayed(updateProgressPoll, 2000);
@@ -6800,6 +6942,7 @@ public final class MainActivity extends Activity {
                 + "; MOD state before: " + (previousState == null ? "none" : ModSelection.PENDING.equals(previousState) ? "pending"
                     : ModSelection.leftoverConnection(previousState) ? "applied, with an older server connection MOD" : "applied"));
             modBusy = true;
+            modProgressPhase = R.string.mod_phase_detect;
             modRestoring = restoring;
             modAuto = auto;
             // A new command starts its checks afresh: what an earlier one counted, or asked, is not about it.
@@ -7406,6 +7549,19 @@ public final class MainActivity extends Activity {
             && !maintenanceRequested && !accountChanging && !accountDeleting;
     }
 
+    /**
+     * "Restore MODs" runs in the server's files: deleting them first leaves the MODs in the game until it is reinstalled. While
+     * the restore is still to be done, the one question says so and its button reads "Delete anyway".
+     */
+    private void confirmDeleteServerData() {
+        boolean restoreFirst = UninstallState.restoreFirst(restoreModsState());
+        if (restoreFirst) LauncherLog.event("uninstall", "Delete server data tapped before Restore MODs: the question says the MODs stay in the game");
+        String body = getString(R.string.un_confirm_body);
+        if (restoreFirst) body = getString(R.string.un_confirm_mods_left) + "\n\n" + body;
+        showDialog(getString(R.string.un_confirm_title), body, getString(restoreFirst ? R.string.un_delete_anyway : R.string.un_delete),
+            this::deleteServerData, true, true);
+    }
+
     private void deleteServerData() {
         if (!serverDataDeletable()) return;
         errorText = null;
@@ -7438,12 +7594,7 @@ public final class MainActivity extends Activity {
         // MOD staging lives in this folder: never delete it under a MOD operation.
         if (unBusy != 0 || modBusy) return;
         errorText = null;
-        // The lock a MOD change holds while it runs (setup.sh mod_operation_lock), also one started before the launcher restarted.
-        // Emptied once held: this step does not record itself, so no MOD command takes it for an ended run's.
-        String script = "if command -v flock >/dev/null; then mkdir -p -- \"$HOME/.cache\" "
-            + "&& exec 6>>\"$HOME/.cache/infinite-loop-mod.lock\" || exit $?; "
-            + "flock -n 6 || { echo 'Another MOD operation is active.' >&2; exit 1; }; : > \"$HOME/.cache/infinite-loop-mod.lock\"; fi; "
-            + "rm -rf /sdcard/Download/InfiniteLoop";
+        String script = UninstallState.sharedFilesScript(UninstallState.SHARED_FOLDER);
         if (termuxScript(script, 4)) {
             unBusy = 4;
             getSharedPreferences(BUSY_DEADLINES, MODE_PRIVATE).edit().putInt(BUSY_UNINSTALL + ".step", 4).apply();
@@ -7539,7 +7690,10 @@ public final class MainActivity extends Activity {
                 org.json.JSONObject status = new org.json.JSONObject(output);
                 termuxStatusReady = true;
                 answered = true;
+                termuxStatusAt = SystemClock.elapsedRealtime();
                 runtimeStatusInstalled = status.getBoolean("installed");
+                if (!status.optBoolean("verified", true))
+                    LauncherLog.event("termux", "Status: the server check ran out of time; the installed release still counts as installed");
                 SharedPreferences.Editor setup = getSharedPreferences("setup", MODE_PRIVATE).edit();
                 setup.putBoolean("termuxReady", true).putLong("termuxReadyInstall", termuxInstallTime())
                     .putBoolean("runtimeInstalled", runtimeStatusInstalled);
@@ -7593,7 +7747,17 @@ public final class MainActivity extends Activity {
             }
             Bundle result = intent.getBundleExtra("result");
             UpdateStatus status = UpdateStatus.parse(result == null ? "" : result.getString("stdout", ""));
-            if (status.awaitsTermuxResult()) {
+            updateMissingAnswers = status.journalMissing ? updateMissingAnswers + 1 : 0;
+            if (status.journalMissing) {
+                // Termux was closed in the update's first second, or never ran it: no journal, no process, no lock. Such an
+                // update never answers, so the wait ends now with "Try again" instead of after the whole timeout.
+                long since = SystemClock.elapsedRealtime() - updateStartedAt;
+                if (UpdateStatus.neverStarted(updateMissingAnswers, since)) {
+                    LauncherLog.event("update", "No journal and no process of the update " + seconds(since) + " after it was sent ("
+                        + updateMissingAnswers + " answers in a row): it never started in Termux");
+                    finishRuntimeUpdate(false, UpdateStatus.NEVER_STARTED);
+                }
+            } else if (status.awaitsTermuxResult()) {
                 // The script writes "finished" before its cleanup ends, so Termux's result, with the whole output, usually
                 // follows within seconds: wait for it, and fall back to the journal's own reason only if it never comes.
                 if (updateExitDetail == null) {
@@ -8201,7 +8365,13 @@ public final class MainActivity extends Activity {
                 + (resultCode == RESULT_OK ? "OK" : resultCode == RESULT_CANCELED ? "CANCELED" : String.valueOf(resultCode))
                 + " data=" + (data != null) + " playStep=" + playStep);
         }
-        if (requestCode == OFFICIAL_APK_REQUEST) {
+        if (requestCode == TERMUX_BATTERY_SETUP_REQUEST || requestCode == LAUNCHER_BATTERY_SETUP_REQUEST) {
+            if (requestCode != batteryQuestion) return;
+            batteryQuestion = 0;
+            LauncherLog.event("wizard", "Battery setup returned: Termux limited=" + TermuxBattery.limited(this)
+                + ", launcher limited=" + TermuxBattery.launcherLimited(this));
+            ui.post(this::resumeBatteryInstall);
+        } else if (requestCode == OFFICIAL_APK_REQUEST) {
             // このクソを戻すな
             // prepareOfficialApks(resultCode == RESULT_OK ? data : null);
         } else if (requestCode == OFFICIAL_UNINSTALL_REQUEST) {
@@ -8457,7 +8627,8 @@ public final class MainActivity extends Activity {
         for (int index = next; index < args.length; index++) {
             if (text.length() > 0) text.append(' ');
             String value = args[index] == null ? "" : args[index];
-            text.append(index > next && privateArguments ? "<" + value.length() + " chars>" : argument(value));
+            if (value.startsWith("--config-key=")) text.append("--config-key=<redacted>");
+            else text.append(index > next && privateArguments ? "<" + value.length() + " chars>" : argument(value));
         }
         return text.toString();
     }
@@ -8755,6 +8926,8 @@ public final class MainActivity extends Activity {
             case NOTIFICATION_PERMISSION_REQUEST: return "NOTIFICATION_PERMISSION";
             case PLAY_VPN_REQUEST: return "PLAY_VPN";
             case DB_TOOL_REQUEST: return "DB_TOOL";
+            case TERMUX_BATTERY_SETUP_REQUEST: return "TERMUX_BATTERY_SETUP";
+            case LAUNCHER_BATTERY_SETUP_REQUEST: return "LAUNCHER_BATTERY_SETUP";
             default: return "request";
         }
     }
@@ -8898,6 +9071,12 @@ public final class MainActivity extends Activity {
             playQuestion = 0;
         }
         resumePendingRelayStart();
+        // A vendor may close the settings screen without delivering a result. Recorded attempts prevent a loop.
+        if (batteryInstallPending && batteryQuestion != 0) {
+            LauncherLog.event("wizard", "Battery question returned without a result; checking actual battery settings");
+            batteryQuestion = 0;
+        }
+        ui.post(this::resumeBatteryInstall);
     }
 
     /** A relay start Android refused while the launcher was in the background runs once, now that it is in front. */
@@ -8929,7 +9108,10 @@ public final class MainActivity extends Activity {
         // A PLAY from the shortcut or the tile waits for the launcher to be in front: go on now rather than at the next try.
         if (hasFocus && QuickPlay.needsArming(shortcut)) runShortcut();
         // Back in front after the system installer (or from elsewhere) with Termux now installed: the next question follows.
-        if (hasFocus) askTermuxPermissionIfJustInstalled("launcher in front");
+        if (hasFocus) {
+            askTermuxPermissionIfJustInstalled("launcher in front");
+            resumeBatteryInstall();
+        }
     }
 
     @Override
@@ -9324,7 +9506,7 @@ public final class MainActivity extends Activity {
         // as "I pasted it" would have started it, and the wizard says "Checking…" meanwhile. If it does not answer yet,
         // nothing is said; the "I pasted it" button comes back.
         assumeLastTermuxStatus(setupState);
-        boolean statusSent = checkTermuxStatus();
+        boolean statusSent = termuxStatusDueOnReturn(setupState) && checkTermuxStatus();
         installWhenTermuxAnswers = SetupFlow.checkPasteOnReturn(setupState.getBoolean("bootstrapOpened", false),
             setupState.getBoolean("termuxReady", false), statusSent);
         ui.removeCallbacks(pasteReturnTimeout);
@@ -9371,6 +9553,8 @@ public final class MainActivity extends Activity {
         visible = false;
         windowFocused = false;
         lastServiceCheckAt = 0;
+        // Back in front, the state is asked at the usual pace until the ports have been steady again (see stateInterval).
+        portsChangedAt = 0;
         foreground = false;
         TermuxResultReceiver.detach(this);
         BackgroundJobs.unwatch(jobWatcher);
@@ -9397,6 +9581,8 @@ public final class MainActivity extends Activity {
             + " play=" + playStep + " start=" + deadline(startDeadline, SystemClock.elapsedRealtime())
             + " maintenance=" + maintenanceRequested + " mod=" + modBusy + " export=" + exportPhase);
         outState.putInt("region", selectedRegionIndex);
+        outState.putBoolean("batteryInstallPending", batteryInstallPending);
+        outState.putInt("batteryQuestion", batteryQuestion);
         outState.putString("pendingCdnApply", pendingCdnApply);
         outState.putString("clientCdnApplying", clientCdnApplying);
         outState.putString("clientCdnJob", clientCdnJob);
@@ -9446,6 +9632,7 @@ public final class MainActivity extends Activity {
         }
         outState.putInt("playStep", playStep);
         outState.putLong("vpnStartDeadline", vpnStartDeadline);
+        outState.putBoolean("relayStartPending", relayStartPending);
         outState.putBoolean("playSawStart", playSawStart);
         outState.putBoolean("modBusy", modBusy);
         outState.putBoolean("modRestoring", modRestoring);

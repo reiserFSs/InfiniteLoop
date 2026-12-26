@@ -62,6 +62,47 @@ public final class DownloadResumeTest {
         assertFalse(DownloadResume.keepPartial(true, new SocketTimeoutException("checksum list timed out")));
     }
 
+    @Test public void aWholeFileWhoseChecksumListDidNotArriveIsKeptForTheNextTap() {
+        // The transfer finished, then SHA256SUMS timed out: the next tap must not download the whole APK again.
+        assertTrue(DownloadResume.keepFinished(true, false, new SocketTimeoutException("checksum list timed out")));
+        assertTrue(DownloadResume.keepFinished(true, false, new UnknownHostException("github.com")));
+        assertTrue(DownloadResume.keepFinished(true, false, new Retry.HttpStatus(502)));
+        // A list the release does not have, a failed comparison or a bug start over.
+        assertFalse(DownloadResume.keepFinished(true, false, new Retry.HttpStatus(404)));
+        assertFalse(DownloadResume.keepFinished(true, true, new IOException("Checksum mismatch")));
+        assertFalse(DownloadResume.keepFinished(true, false, new IllegalStateException("bug")));
+        // A transfer that did not finish goes by keepPartial instead.
+        assertFalse(DownloadResume.keepFinished(false, false, new SocketTimeoutException("read timed out")));
+    }
+
+    @Test public void aFinishedFileIsOnlyCheckedOnTheNextTapWhileItIsWholeAndOfTheSameAsset() throws IOException {
+        File folder = Files.createTempDirectory("resume").toFile();
+        File apk = new File(folder, "Infinite-Loop.apk");
+        try (FileOutputStream out = new FileOutputStream(apk)) {
+            out.write(new byte[4321]);
+        }
+        DownloadResume.saveFinished(apk, URL, apk.length());
+        DownloadResume.Saved saved = DownloadResume.load(apk);
+        assertNotNull(saved);
+        assertTrue(saved.finished);
+        assertNull(saved.validator);
+        DownloadResume.Plan plan = DownloadResume.plan(saved, URL, apk.length());
+        assertTrue(plan.finished);
+        assertEquals(4321, plan.from);
+        // Another release, or a file whose size changed, downloads again from the start.
+        assertFalse(DownloadResume.plan(saved, URL.replace("1.2.3", "1.2.4"), apk.length()).finished);
+        assertEquals(0, DownloadResume.plan(saved, URL.replace("1.2.3", "1.2.4"), apk.length()).from);
+        assertFalse(DownloadResume.plan(saved, URL, 4000).finished);
+        assertEquals(0, DownloadResume.plan(saved, URL, 4000).from);
+        // An ordinary note is never read as a finished one.
+        DownloadResume.save(apk, URL, "\"etag\"", 4321);
+        assertFalse(DownloadResume.load(apk).finished);
+        assertFalse(DownloadResume.plan(DownloadResume.load(apk), URL, apk.length()).finished);
+        assertTrue(DownloadResume.discard(apk));
+        assertFalse(DownloadResume.noteFile(apk).exists());
+        folder.delete();
+    }
+
     @Test public void theNoteSurvivesAndIsRemovedWithThePartialFile() throws IOException {
         File folder = Files.createTempDirectory("resume").toFile();
         File apk = new File(folder, "Infinite-Loop.apk");

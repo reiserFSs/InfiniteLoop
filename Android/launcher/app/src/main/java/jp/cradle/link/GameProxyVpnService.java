@@ -102,6 +102,14 @@ public final class GameProxyVpnService extends VpnService {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (intent != null && RelayStart.startedBySystem(intent.getAction(), intent.getStringExtra("gamePackage"))) {
+            // Set as the always-on VPN: Android starts the service with no game, at boot too. Nothing to route, and nothing
+            // the player did wrong, so no error is left for the launcher.
+            LogDetail.event("vpn", "started by Android as the always-on VPN with no game to route: "
+                + (tunnel == null ? "stopping" : "the tunnel for " + appliedPackage + " stays open"));
+            if (tunnel == null) stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         try {
             String gamePackage = intent == null ? "" : intent.getStringExtra("gamePackage");
             if (gamePackage == null || gamePackage.isBlank()) throw new IllegalArgumentException("Game package missing");

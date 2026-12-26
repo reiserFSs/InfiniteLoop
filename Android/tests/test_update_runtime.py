@@ -1,4 +1,5 @@
 import hashlib
+import importlib.util
 import io
 import tarfile
 import os
@@ -28,12 +29,13 @@ FAKE_CURL = """#!/usr/bin/env bash
 out=
 url=
 head=0
+resume=0
 while [[ $# -gt 0 ]]; do
     case $1 in
         --version) [[ -z ${FAKE_CURL_BROKEN:-} || -f $FAKE_REPAIRED ]] && exit 0; echo 'CANNOT LINK EXECUTABLE "curl"' >&2; exit 127 ;;
         -o) out=$2; shift 2 ;;
         -fsSLI) head=1; shift ;;
-        -C) shift 2 ;;
+        -C) resume=1; shift 2 ;;
         --proto|--proto-redir|--max-redirs|--retry|--connect-timeout|--speed-limit|--speed-time|--max-time|--retry-max-time) shift 2 ;;
         -*) shift ;;
         *) url=$1; shift ;;
@@ -55,9 +57,30 @@ if [[ -n ${FAKE_STARTED:-} ]]; then
     fi
 fi
 [[ -f $src ]] || exit 22
+# A download that never ends (a stalled connection): its process id is noted, and it lets go of the test's output.
+if [[ -n ${FAKE_HANG:-} && ${url##*/} == "$FAKE_HANG" ]]; then
+    printf '%s\n' "$$" > "$FAKE_HANG_PID"
+    exec sleep 120 </dev/null >/dev/null 2>&1
+fi
 if [[ -n ${FAKE_DOWNLOAD_MARKER:-} && $url == */Infinite-Loop-Android.zip ]]; then
     : > "$FAKE_DOWNLOAD_MARKER"
     while [[ ! -e $FAKE_DOWNLOAD_CONTINUE ]]; do sleep .05; done
+fi
+# A connection that breaks once, after FAKE_CUT_BYTES bytes of FAKE_CUT.
+if [[ -n ${FAKE_CUT:-} && ${url##*/} == "$FAKE_CUT" && ! -e $FAKE_CUT_DONE ]]; then
+    : > "$FAKE_CUT_DONE"
+    head -c "$FAKE_CUT_BYTES" "$src" > "$out"
+    exit 18
+fi
+# -C -: the rest of a file already begun, as a server answering a range request does (or curl's "cannot resume").
+if [[ $resume == 1 && -s $out && -n ${FAKE_NO_RANGES:-} ]]; then
+    exit 33
+fi
+if [[ $resume == 1 && -s $out ]]; then
+    have=$(stat -c %s "$out")
+    printf '%s %s\n' "${url##*/}" "$have" >> "$FAKE_LOG.resumed"
+    tail -c +$(( have + 1 )) "$src" >> "$out"
+    exit 0
 fi
 cp "$src" "$out"
 """
@@ -258,6 +281,36 @@ class UpdateRuntimeScriptTests(unittest.TestCase):
         self.assertEqual(("finished", str(result.returncode)), (phase, status))
         self.assertEqual("Another runtime operation is active.", reason)
 
+    def test_an_update_waits_for_the_server_that_is_still_stopping(self):
+        # The launcher starts the update once the server's ports have closed; the stopping server holds the runtime lock until
+        # its last service ended. A 10-second wait ended the update with "Another runtime operation is active." when MongoDB
+        # took longer than that.
+        stop = self.home / ".local/share/infinite-loop/control/stop"
+        stop.parent.mkdir(parents=True)
+        stop.touch()
+        calls = self.root / "lock-calls"
+        flock = self.bin / "flock"
+        # Busy for the runtime lock (fd 8) for 15 tries (seconds), and the stop request is gone 2 tries before it is free.
+        flock.write_text('''#!/usr/bin/env bash
+[[ ${!#} == 8 ]] || exit 0
+n=$(( $(cat "$LOCK_CALLS" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOCK_CALLS"
+(( n < 13 )) || rm -f "$STOP_FILE"
+(( n >= 15 ))
+''', encoding="utf-8")
+        self.publish()
+        result = self.run_script(LOCK_CALLS=str(calls), STOP_FILE=str(stop))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual("15", calls.read_text(encoding="utf-8").strip())
+        stop.touch()
+        calls.unlink()
+        self.marker.unlink()
+        flock.write_text('#!/usr/bin/env bash\n[[ ${!#} != 8 ]]\n', encoding="utf-8")
+        result = self.run_script()
+        self.assertNotEqual(0, result.returncode, "a stop request that never ends does not hold the update forever")
+        self.assertIn("Another runtime operation is active", result.stderr)
+        self.assertFalse(self.marker.exists())
+
     def test_abandoned_work_is_removed_only_after_lock_acquisition(self):
         cache = self.home / ".cache"
         cache.mkdir()
@@ -378,6 +431,47 @@ ln -s releases/test "$root/current"
         self.assertEqual([], self.urls())
         self.assertFalse(self.marker.exists())
         self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-update.*")))
+
+    def fake_free_storage(self, free_mb):
+        df = self.bin / "df"
+        df.write_text(f"#!/usr/bin/env bash\nprintf 'Filesystem blocks used available capacity mount\\n/dev/test 0 0 {free_mb * 1024} 0%% /\\n'\n",
+                      encoding="utf-8")
+        df.chmod(stat.S_IRWXU)
+
+    def test_unrelated_downloads_do_not_count_as_free_space(self):
+        self.publish()
+        self.fake_free_storage(100)
+        cache = self.home / ".cache/infinite-loop-downloads"
+        cache.mkdir(parents=True)
+        (cache / ("a" * 64)).write_bytes(b"x" * (2 * 1024 * 1024))
+
+        result = self.run_script(INFINITE_LOOP_MIN_FREE_MB="101")
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("No space left on device: 100 MB free, 101 MB needed", result.stderr)
+        self.assertTrue(any(url.endswith("/SHA256SUMS") for url in self.urls()))
+        self.assertFalse(any(url.endswith("/" + ARCHIVE) for url in self.urls()))
+        self.assertFalse(self.marker.exists())
+
+    def test_cached_bytes_of_the_planned_download_count_as_free_space(self):
+        self.publish()
+        self.fake_free_storage(100)
+        archive = self.release / ARCHIVE
+        with zipfile.ZipFile(archive, "a") as bundle:
+            bundle.writestr("fixture-padding", b"x" * (3 * 1024 * 1024))
+        data = archive.read_bytes()
+        checksum = hashlib.sha256(data).hexdigest()
+        (self.release / "SHA256SUMS").write_text(f"{checksum}  {ARCHIVE}\n", encoding="utf-8")
+        cache = self.home / ".cache/infinite-loop-downloads"
+        cache.mkdir(parents=True)
+        offset = 2 * 1024 * 1024
+        (cache / checksum).write_bytes(data[:offset])
+
+        result = self.run_script(INFINITE_LOOP_MIN_FREE_MB="101")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(f"{ARCHIVE} {offset}\n", (self.root / "curl.log.resumed").read_text(encoding="utf-8"))
+        self.assertTrue(self.marker.exists())
 
     def test_a_phone_that_cannot_run_the_server_downloads_nothing(self):
         self.publish()
@@ -516,6 +610,94 @@ ln -s releases/test "$root/current"
         names = [line.split()[2] for line in manifest.read_text(encoding="utf-8").splitlines()]
         return archive, hashlib.sha256(archive.read_bytes()).hexdigest(), names
 
+    def pack_notice_server(self, commit, code=b"code", dedupe=True, seven=b"[49]"):
+        """A server build whose 4.9.0 and 7.0.0 notice sets are identical (unless seven differs), packed by server_parts.py
+        as builds before notice aliases did (dedupe=False: both folders) or as it does now."""
+        source = self.root / f"src-{commit}"
+        shutil.rmtree(source, ignore_errors=True)
+        for version, notice in (("4.9.0", b"[49]"), ("7.0.0", seven)):
+            (source / "Configs/Notices" / version / "client/notice/pic").mkdir(parents=True)
+            (source / "Configs/Notices" / version / "GameNotice.json").write_bytes(notice)
+            (source / "Configs/Notices" / version / "client/notice/pic/a.png").write_bytes(b"\x89PNG" + bytes(range(256)) * 64)
+        (source / "table").mkdir()
+        (source / "table/a.tsv").write_bytes(b"table")
+        (source / "AscNet.dll").write_bytes(code)
+        (source / "server-revision").write_text(commit + "\n", encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("server_parts_for_tests", PARTS_SCRIPT)
+        packer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packer)
+        archive = self.release / f"server-{commit}.tar.gz"
+        listed = packer.pack(source, archive, self.release, self.release / f"server-{commit}.parts", dedupe_notices=dedupe)
+        return archive, hashlib.sha256(archive.read_bytes()).hexdigest(), [name for _, _, name in listed]
+
+    def test_an_update_from_both_notice_copies_downloads_no_notices_again(self):
+        captured = self.root / "installed.tar.gz"
+        self.publish(setup_extra=f'cp -- "$2" "{captured.as_posix()}"\n')
+        first = "a" * 40
+        _, digest, old = self.pack_notice_server(first, dedupe=False)
+        self.assertEqual(4, len(old))
+        self.assertEqual(0, self.run_script(rolling_args=(first, digest)).returncode)
+        kept = self.home / ".cache/infinite-loop-server-parts"
+        self.assertEqual(sorted(old), sorted(path.name for path in kept.iterdir()))
+        # The first build that stores 7.0.0 as an alias of 4.9.0: the phone has the 4.9.0 and table parts already.
+        (self.root / "curl.log").unlink()
+        second = "b" * 40
+        archive, digest, new = self.pack_notice_server(second, code=b"code 2")
+        self.assertEqual([old[0], old[2]], new[:2])
+        result = self.run_script(rolling_args=(second, digest))
+        self.assertEqual(0, result.returncode, result.stderr)
+        paths = [url.rsplit("/", 1)[-1] for url in self.urls()]
+        self.assertEqual([new[2]], [name for name in paths if name.startswith("server-part-")])
+        self.assertNotIn(archive.name, paths)
+        self.assertEqual(archive.read_bytes(), captured.read_bytes())
+        # The 7.0.0 part is no longer kept once the new archive is made.
+        self.assertEqual(sorted(new), sorted(path.name for path in kept.iterdir()))
+        with tarfile.open(captured) as installed:
+            names = installed.getnames()
+        self.assertIn("./Configs/Notices/aliases.json", names)
+        self.assertFalse(any(name.startswith("./Configs/Notices/7.0.0") for name in names))
+
+    def test_a_failed_install_keeps_the_parts_and_the_retry_downloads_nothing(self):
+        captured = self.root / "installed.tar.gz"
+        failing = self.root / "fail-install"
+        self.publish(setup_extra=f'[[ ! -e "{failing.as_posix()}" ]] || exit 7\ncp -- "$2" "{captured.as_posix()}"\n')
+        first = "c" * 40
+        old_archive, digest, _ = self.pack_notice_server(first, dedupe=False)
+        self.assertEqual(0, self.run_script(rolling_args=(first, digest)).returncode)
+        second = "d" * 40
+        archive, digest, new = self.pack_notice_server(second, code=b"code 2")
+        failing.touch()
+        self.assertEqual(7, self.run_script(rolling_args=(second, digest)).returncode)
+        # setup.sh installs nothing then: the running release (with both copies) stays as it was.
+        self.assertEqual(old_archive.read_bytes(), captured.read_bytes())
+        failing.unlink()
+        (self.root / "curl.log").unlink()
+        result = self.run_script(rolling_args=(second, digest))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([], [url for url in self.urls() if "server-part-" in url or url.endswith(archive.name)])
+        self.assertEqual(archive.read_bytes(), captured.read_bytes())
+
+    def test_notice_sets_that_differ_again_download_only_the_new_set(self):
+        captured = self.root / "installed.tar.gz"
+        self.publish(setup_extra=f'cp -- "$2" "{captured.as_posix()}"\n')
+        first = "e" * 40
+        _, digest, aliased = self.pack_notice_server(first)
+        self.assertEqual(3, len(aliased))
+        self.assertEqual(0, self.run_script(rolling_args=(first, digest)).returncode)
+        (self.root / "curl.log").unlink()
+        second = "f" * 40
+        archive, digest, both = self.pack_notice_server(second, code=b"code 2", seven=b"[70]")
+        self.assertEqual(4, len(both))
+        self.assertEqual(aliased[:1], both[:1])
+        result = self.run_script(rolling_args=(second, digest))
+        self.assertEqual(0, result.returncode, result.stderr)
+        paths = [url.rsplit("/", 1)[-1] for url in self.urls()]
+        self.assertEqual(sorted([both[1], both[3]]), sorted(name for name in paths if name.startswith("server-part-")))
+        self.assertEqual(archive.read_bytes(), captured.read_bytes())
+        with tarfile.open(captured) as installed:
+            self.assertEqual(b"[70]", installed.extractfile("./Configs/Notices/7.0.0/GameNotice.json").read())
+            self.assertNotIn("./Configs/Notices/aliases.json", installed.getnames())
+
     def test_rolling_server_downloads_only_the_parts_it_does_not_have(self):
         captured = self.root / "installed.tar.gz"
         self.publish(setup_extra=f'cp -- "$2" "{captured.as_posix()}"\n')
@@ -627,6 +809,94 @@ ln -s releases/test "$root/current"
         self.assertFalse(self.marker.exists())
         self.assertFalse((self.home / ".cache/infinite-loop-runtime-cache").exists())
         self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-update.*")))
+
+    def test_a_download_cut_off_continues_on_the_next_try(self):
+        # A slow or broken connection ends the update part-way (each file has 15 minutes): the next try goes on from the
+        # bytes it has, and a file that did arrive whole is not downloaded again.
+        base = f"https://github.com/{REPO}/releases/download/{TAG}"
+        self.publish_split()
+        size = (self.release / RUNTIME_ARCHIVE).stat().st_size
+        cut = size // 2
+        result = self.run_script(FAKE_CUT=RUNTIME_ARCHIVE, FAKE_CUT_BYTES=str(cut), FAKE_CUT_DONE=str(self.root / "cut"))
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn(f"Download failed: {RUNTIME_ARCHIVE}", result.stderr)
+        self.assertFalse(self.marker.exists())
+        (self.root / "curl.log").unlink()
+        result = self.run_script()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(f"{RUNTIME_ARCHIVE} {cut}\n", (self.root / "curl.log.resumed").read_text(encoding="utf-8"))
+        self.assertNotIn(f"{base}/{SERVER_ARCHIVE}", self.urls())
+        self.assertEqual("lock-1", (self.root / "seen-runtime").read_text(encoding="utf-8").splitlines()[0])
+        # Nothing of the finished update stays behind.
+        self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-downloads*")))
+
+    def test_a_kept_download_starts_over_where_ranges_are_refused(self):
+        # A proxy on the way may not serve the rest of a file: the bytes kept must not stop every later try.
+        self.publish_split()
+        size = (self.release / RUNTIME_ARCHIVE).stat().st_size
+        self.assertNotEqual(0, self.run_script(FAKE_CUT=RUNTIME_ARCHIVE, FAKE_CUT_BYTES=str(size // 2),
+                                               FAKE_CUT_DONE=str(self.root / "cut")).returncode)
+        result = self.run_script(FAKE_NO_RANGES="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual("lock-1", (self.root / "seen-runtime").read_text(encoding="utf-8").splitlines()[0])
+
+    def test_a_whole_download_that_fails_its_checksum_is_downloaded_from_the_start_next_time(self):
+        self.publish_split()
+        good = (self.release / RUNTIME_ARCHIVE).read_bytes()
+        (self.release / RUNTIME_ARCHIVE).write_bytes(bytes(len(good)))
+        result = self.run_script()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Checksum mismatch", result.stderr)
+        (self.release / RUNTIME_ARCHIVE).write_bytes(good)
+        result = self.run_script()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse((self.root / "curl.log.resumed").exists())
+        self.assertTrue(self.marker.exists())
+
+    def test_a_kept_partial_download_of_another_file_is_not_used(self):
+        self.publish_split()
+        size = (self.release / RUNTIME_ARCHIVE).stat().st_size
+        self.assertNotEqual(0, self.run_script(FAKE_CUT=RUNTIME_ARCHIVE, FAKE_CUT_BYTES=str(size // 2),
+                                               FAKE_CUT_DONE=str(self.root / "cut")).returncode)
+        # The release is published again with another runtime: the bytes kept belong to a file it no longer has.
+        self.publish_split(runtime_id="b" * 64, lock="lock-2")
+        result = self.run_script()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse((self.root / "curl.log.resumed").exists())
+        self.assertEqual("lock-2", (self.root / "seen-runtime").read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual([], list((self.home / ".cache").glob("infinite-loop-downloads*")))
+
+    def test_a_failed_download_stops_the_downloads_still_running(self):
+        # The server archive is missing while the runtime archive is still coming in: the update stops, and the runtime
+        # download must stop with it rather than go on for up to 15 minutes, using data and space for nothing.
+        self.publish_split()
+        (self.release / SERVER_ARCHIVE).unlink()
+        hung = self.root / "hung-download"
+        with self.start_script(FAKE_HANG=RUNTIME_ARCHIVE, FAKE_HANG_PID=str(hung)) as process:
+            try:
+                # Not communicate(): a download left running keeps the output open, as it does Termux's.
+                process.wait(timeout=30)
+                self.assertTrue(hung.exists())
+                pid = int(hung.read_text(encoding="utf-8"))
+                deadline = time.monotonic() + 5
+                while Path(f"/proc/{pid}").exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                alive = Path(f"/proc/{pid}").exists()
+            finally:
+                if hung.exists():
+                    try:
+                        os.kill(int(hung.read_text(encoding="utf-8")), 9)
+                    except (OSError, ValueError):
+                        pass
+                if process.poll() is None:
+                    process.kill()
+            _, stderr = process.communicate(timeout=10)
+        self.assertFalse(alive, "the runtime download outlived the update")
+        self.assertNotEqual(0, process.returncode)
+        self.assertIn(f"Download failed: {SERVER_ARCHIVE}", stderr)
+        self.assertFalse(self.marker.exists())
 
     def test_parallel_runtime_digest_matches_the_file_by_file_digest(self):
         script = SCRIPT.read_text(encoding="utf-8")

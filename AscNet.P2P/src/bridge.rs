@@ -1,5 +1,6 @@
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use iroh::EndpointId;
@@ -8,10 +9,180 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Semaphore};
 use tracing::{info, warn};
 
-use crate::node::P2PNode;
+use crate::node::{P2PNode, RetryableDirectError};
+use crate::outbox::Outbox;
 use crate::protocol::{BridgeCommand, BridgeEvent, MAX_WIRE_BYTES};
 
-const MAX_CONCURRENT_COMMANDS: usize = 16;
+/// Peers talked to at once. An offline one keeps its place until the connection attempt times out.
+const MAX_CONCURRENT_PEERS: usize = 32;
+const MAX_QUEUED_PER_PEER: usize = 64;
+const MAX_QUEUED_IN_ORDER: usize = 1_024;
+/// Beyond this many waiting commands a movement update is dropped: the next one replaces it anyway.
+const MAX_QUEUED_BEFORE_DROPPING_MOVEMENT: usize = 256;
+
+/// The peer a command opens a connection to, or `None` for one that is done locally or over gossip.
+fn target_peer(cmd: &BridgeCommand) -> Option<&str> {
+    match cmd {
+        BridgeCommand::SendDm { peer_id, .. }
+        | BridgeCommand::AddPeer { peer_id }
+        | BridgeCommand::RemovePeer { peer_id }
+        | BridgeCommand::GetProfile { peer_id }
+        | BridgeCommand::SendFriendApply { peer_id }
+        | BridgeCommand::SendFriendAccept { peer_id }
+        | BridgeCommand::SendFriendRefuse { peer_id }
+        | BridgeCommand::SendFriendDelete { peer_id }
+        | BridgeCommand::SendMentorApply { peer_id, .. }
+        | BridgeCommand::SendMentorAccept { peer_id, .. }
+        | BridgeCommand::SendMentorRefuse { peer_id }
+        | BridgeCommand::SendMentorDismiss { peer_id }
+        | BridgeCommand::SendMentorChat { peer_id, .. }
+        | BridgeCommand::SendGuildApply { peer_id, .. }
+        | BridgeCommand::SendGuildApplyAck { peer_id, .. }
+        | BridgeCommand::SendGuildLeave { peer_id, .. }
+        | BridgeCommand::SendGuildKick { peer_id, .. }
+        | BridgeCommand::SendGuildInvite { peer_id, .. }
+        | BridgeCommand::SendGuildInviteAck { peer_id, .. } => Some(peer_id),
+        _ => None,
+    }
+}
+
+fn is_movement(cmd: &BridgeCommand) -> bool {
+    matches!(
+        cmd,
+        BridgeCommand::PublishDormSync { .. } | BridgeCommand::PublishBigWorldSync { .. }
+    )
+}
+
+/// Runs the commands for one peer in the order they came, and different peers side by side, so that one that is
+/// offline holds up nobody else.
+struct PeerLanes {
+    node: Arc<P2PNode>,
+    replies: mpsc::Sender<BridgeEvent>,
+    waiting: Mutex<HashMap<String, VecDeque<BridgeCommand>>>,
+    slots: Semaphore,
+}
+
+impl PeerLanes {
+    fn submit(self: &Arc<Self>, peer: String, cmd: BridgeCommand) -> bool {
+        let mut waiting = self.waiting.lock().unwrap();
+        if let Some(queue) = waiting.get_mut(&peer) {
+            if queue.len() >= MAX_QUEUED_PER_PEER {
+                return false;
+            }
+            queue.push_back(cmd);
+            return true;
+        }
+        waiting.insert(peer.clone(), VecDeque::from([cmd]));
+        drop(waiting);
+        let lanes = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(cmd) = lanes.next(&peer) {
+                let Ok(_slot) = lanes.slots.acquire().await else {
+                    break;
+                };
+                if let Some(reply) = deliver(&lanes.node, &peer, Some(cmd)).await {
+                    let reply = match reply {
+                        BridgeEvent::RetryableSend { message } => BridgeEvent::Error { message },
+                        other => other,
+                    };
+                    let _ = lanes.replies.send(reply).await;
+                }
+            }
+        });
+        true
+    }
+
+    /// The next command for this peer. Its lane is removed once none is left.
+    fn next(&self, peer: &str) -> Option<BridgeCommand> {
+        let mut waiting = self.waiting.lock().unwrap();
+        let cmd = waiting.get_mut(peer).and_then(VecDeque::pop_front);
+        if cmd.is_none() {
+            waiting.remove(peer);
+        }
+        cmd
+    }
+}
+
+/// Runs a command for one peer after what still waits for them.
+async fn deliver(node: &P2PNode, peer: &str, cmd: Option<BridgeCommand>) -> Option<BridgeEvent> {
+    if peer.parse::<EndpointId>().is_err() {
+        return dispatch_command(node, cmd?).await;
+    }
+    let lock = node.outbox().peer_lock(peer);
+    let _in_order = lock.lock().await;
+    let cmd = match cmd {
+        Some(cmd) if !Outbox::accepts(&cmd) => return dispatch_command(node, cmd).await,
+        Some(cmd) if node.outbox().waiting_for(peer).is_empty() => {
+            let reply = dispatch_command(node, cmd.clone()).await;
+            if matches!(reply, Some(BridgeEvent::RetryableSend { .. })) {
+                node.outbox().put(peer, cmd);
+            }
+            return reply;
+        }
+        cmd => cmd,
+    };
+    if let Some(cmd) = cmd {
+        node.outbox().put(peer, cmd);
+    }
+    drain_waiting(node.outbox(), peer, |cmd| dispatch_command(node, cmd)).await
+}
+
+async fn drain_waiting<F>(
+    outbox: &Outbox,
+    peer: &str,
+    mut send: impl FnMut(BridgeCommand) -> F,
+) -> Option<BridgeEvent>
+where
+    F: std::future::Future<Output = Option<BridgeEvent>>,
+{
+    let mut rejected = None;
+    for waiting in outbox.waiting_for(peer) {
+        match send(waiting.command).await {
+            Some(error @ BridgeEvent::RetryableSend { .. }) => return Some(error),
+            Some(error @ BridgeEvent::Error { .. }) => {
+                if let BridgeEvent::Error { message } = &error {
+                    warn!("discarding rejected outbound P2P delivery {}: {message}", waiting.id);
+                }
+                rejected = Some(error);
+            }
+            _ => {}
+        }
+        outbox.remove(peer, waiting.id);
+    }
+    rejected
+}
+
+fn send_failure(error: anyhow::Error, operation: &str, peer: &str) -> BridgeEvent {
+    let message = format!("{operation} to '{peer}' failed: {error:#}");
+    if error.is::<RetryableDirectError>() {
+        BridgeEvent::RetryableSend { message }
+    } else {
+        BridgeEvent::Error { message }
+    }
+}
+
+/// Sends what waits for peers that are online, or for all of them.
+pub async fn deliver_waiting(node: &Arc<P2PNode>, also_offline: bool) {
+    node.outbox().expire();
+    let slots = Arc::new(Semaphore::new(MAX_CONCURRENT_PEERS));
+    let mut sending = tokio::task::JoinSet::new();
+    for peer in node.outbox().peers() {
+        let online = match peer.parse::<EndpointId>() {
+            Ok(id) => node.is_online(&id).await,
+            Err(_) => false,
+        };
+        if !online && !also_offline {
+            continue;
+        }
+        let node = Arc::clone(node);
+        let slots = Arc::clone(&slots);
+        sending.spawn(async move {
+            let _slot = slots.acquire_owned().await;
+            deliver(&node, &peer, None).await;
+        });
+    }
+    while sending.join_next().await.is_some() {}
+}
 
 /// Runs the local loopback NDJSON TCP bridge for `AscNet.GameServer`.
 pub async fn serve_bridge(node: Arc<P2PNode>, bind_addr: SocketAddr) -> Result<()> {
@@ -45,8 +216,25 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut lines = BufReader::new(read_half).lines();
     let mut events = node.subscribe_events();
+    let mut legacy = None;
     let (reply_tx, mut reply_rx) = mpsc::channel::<BridgeEvent>(256);
-    let cmd_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_COMMANDS));
+    let peer_lanes = Arc::new(PeerLanes {
+        node: Arc::clone(&node),
+        replies: reply_tx.clone(),
+        waiting: Mutex::new(HashMap::new()),
+        slots: Semaphore::new(MAX_CONCURRENT_PEERS),
+    });
+    // Everything else runs one after another: a join has to come before what is published there, a leave after it.
+    let (ordered_tx, mut ordered_rx) = mpsc::channel::<BridgeCommand>(MAX_QUEUED_IN_ORDER);
+    let ordered_node = Arc::clone(&node);
+    let ordered_replies = reply_tx.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = ordered_rx.recv().await {
+            if let Some(reply) = dispatch_command(&ordered_node, cmd).await {
+                let _ = ordered_replies.send(reply).await;
+            }
+        }
+    });
     let showcase_slots = Arc::new(Semaphore::new(8));
 
     write_event(
@@ -54,6 +242,7 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
         &BridgeEvent::Ready {
             node_id: node.id().to_string(),
             synthetic_uid: node.synthetic_uid(),
+            inbound_queue: node.has_inbound_queue(),
         },
     )
     .await?;
@@ -97,6 +286,20 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
                     continue;
                 }
                 match serde_json::from_str::<BridgeCommand>(&line) {
+                    Ok(cmd @ BridgeCommand::Status { inbound_queue }) => {
+                        if inbound_queue {
+                            legacy = None;
+                        } else if legacy.is_none() {
+                            legacy = Some(node.legacy_bridge());
+                        }
+                        let _ = ordered_tx.try_send(cmd);
+                    }
+                    Ok(cmd @ (BridgeCommand::ReadInbound { .. } | BridgeCommand::AckInbound { .. })) => {
+                        legacy = None;
+                        if let Some(reply) = dispatch_command(&node, cmd).await {
+                            write_event(&mut write_half, &reply).await?;
+                        }
+                    }
                     Ok(BridgeCommand::ReplyProfileShowcase {
                         request_id,
                         code,
@@ -136,20 +339,26 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
                         });
                     }
                     Ok(cmd) => {
-                        let Ok(permit) = Arc::clone(&cmd_slots).try_acquire_owned() else {
-                            let _ = reply_tx.try_send(BridgeEvent::Error {
-                                message: "too many concurrent P2P commands".into(),
-                            });
-                            continue;
-                        };
-                        let node_ref = Arc::clone(&node);
-                        let tx = reply_tx.clone();
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            if let Some(reply) = dispatch_command(&node_ref, cmd).await {
-                                let _ = tx.send(reply).await;
+                        let accepted = if let Some(peer) = target_peer(&cmd).map(str::to_owned) {
+                            if let BridgeCommand::SendGuildLeave { guild_key, .. } = &cmd {
+                                // The members hear it over the guild's topic, which the next command leaves.
+                                let _ = ordered_tx.try_send(BridgeCommand::AnnounceGuildLeave {
+                                    guild_key: guild_key.clone(),
+                                });
                             }
-                        });
+                            peer_lanes.submit(peer, cmd)
+                        } else {
+                            let waiting = ordered_tx.max_capacity() - ordered_tx.capacity();
+                            if is_movement(&cmd) && waiting >= MAX_QUEUED_BEFORE_DROPPING_MOVEMENT {
+                                continue;
+                            }
+                            ordered_tx.try_send(cmd).is_ok()
+                        };
+                        if !accepted {
+                            let _ = reply_tx.try_send(BridgeEvent::Error {
+                                message: "too many waiting P2P commands".into(),
+                            });
+                        }
                     }
                     Err(err) => {
                         write_event(
@@ -187,6 +396,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             Some(BridgeEvent::Ready {
                 node_id: node.id().to_string(),
                 synthetic_uid: node.synthetic_uid(),
+                inbound_queue: node.has_inbound_queue(),
             })
         }
         BridgeCommand::UpdateProfile { profile } => {
@@ -224,9 +434,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendDm { peer_id, msg } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_dm(id, msg).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_dm to {peer_id} failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_dm", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -268,9 +476,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendFriendApply { peer_id } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_friend_apply(id).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_friend_apply '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_friend_apply", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -279,9 +485,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendFriendAccept { peer_id } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_friend_accept(id).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_friend_accept '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_friend_accept", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -290,9 +494,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendFriendRefuse { peer_id } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_friend_refuse(id).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_friend_refuse '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_friend_refuse", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -301,9 +503,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendFriendDelete { peer_id } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_friend_delete(id).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_friend_delete '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_friend_delete", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -321,9 +521,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_mentor_apply(id, is_teacher_applying).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_mentor_apply '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_mentor_apply", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -335,9 +533,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_mentor_accept(id, is_teacher_accepting).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_mentor_accept '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_mentor_accept", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -346,9 +542,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendMentorRefuse { peer_id } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_mentor_refuse(id).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_mentor_refuse '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_mentor_refuse", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -357,9 +551,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendMentorDismiss { peer_id } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_mentor_dismiss(id).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_mentor_dismiss '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_mentor_dismiss", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -368,9 +560,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendMentorChat { peer_id, msg } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_mentor_chat(id, msg).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_mentor_chat '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_mentor_chat", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -519,6 +709,10 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             node.leave_guild(guild_key).await;
             None
         }
+        BridgeCommand::AnnounceGuildLeave { guild_key } => {
+            node.announce_guild_leave(guild_key).await;
+            None
+        }
         BridgeCommand::PublishGuildState { snapshot } => {
             match node.publish_guild_state(snapshot).await {
                 Ok(()) => None,
@@ -548,9 +742,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendGuildApply { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_guild_apply(id, guild_key).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_guild_apply '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_guild_apply", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -567,9 +759,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 .await
             {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_guild_apply_ack '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_guild_apply_ack", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -578,9 +768,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendGuildLeave { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_guild_leave(id, guild_key).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_guild_leave '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_guild_leave", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -589,9 +777,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         BridgeCommand::SendGuildKick { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_guild_kick(id, guild_key).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_guild_kick '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_guild_kick", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -604,9 +790,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
         } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_guild_invite(id, summary, inviter).await {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_guild_invite '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_guild_invite", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -623,9 +807,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 .await
             {
                 Ok(()) => None,
-                Err(err) => Some(BridgeEvent::Error {
-                    message: format!("send_guild_invite_ack '{peer_id}' failed: {err:#}"),
-                }),
+                Err(err) => Some(send_failure(err, "send_guild_invite_ack", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -670,6 +852,82 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             node.reply_profile_showcase(request_id, code, payload_json).await;
             None
         }
-        BridgeCommand::Status => Some(node.status().await),
+        BridgeCommand::ReadInbound { after } => Some(node.read_inbound(after)),
+        BridgeCommand::AckInbound { ids } => {
+            node.ack_inbound(&ids);
+            None
+        }
+        BridgeCommand::Status { .. } => Some(node.status().await),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ChatPayload;
+
+    #[tokio::test]
+    async fn a_failed_send_waits_for_recovery_without_losing_its_place() {
+        let outbox = Outbox::load(None);
+        let peer = "receiver";
+        for content in ["first", "second"] {
+            outbox.put(
+                peer,
+                BridgeCommand::SendDm {
+                    peer_id: peer.to_owned(),
+                    msg: ChatPayload { content: content.into(), ..Default::default() },
+                },
+            );
+        }
+
+        for _ in 0..6 {
+            let result = drain_waiting(&outbox, peer, |cmd| {
+                let BridgeCommand::SendDm { msg, .. } = cmd else {
+                    panic!("expected a direct message");
+                };
+                assert_eq!(msg.content, "first");
+                std::future::ready(Some(BridgeEvent::RetryableSend { message: "connection timed out".into() }))
+            }).await;
+            assert!(matches!(result, Some(BridgeEvent::RetryableSend { .. })));
+            assert_eq!(outbox.waiting_for(peer).len(), 2);
+        }
+
+        let mut delivered = Vec::new();
+        let result = drain_waiting(&outbox, peer, |cmd| {
+            let BridgeCommand::SendDm { msg, .. } = cmd else {
+                panic!("expected a direct message");
+            };
+            delivered.push(msg.content);
+            std::future::ready(None)
+        }).await;
+        assert!(result.is_none());
+        assert_eq!(delivered, ["first", "second"]);
+        assert!(outbox.waiting_for(peer).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_permanently_rejected_send_does_not_block_the_next_one() {
+        let outbox = Outbox::load(None);
+        let peer = "receiver";
+        for content in ["oversize", "valid"] {
+            outbox.put(peer, BridgeCommand::SendDm {
+                peer_id: peer.into(),
+                msg: ChatPayload { content: content.into(), ..Default::default() },
+            });
+        }
+        let mut sent = Vec::new();
+        let result = drain_waiting(&outbox, peer, |cmd| {
+            let BridgeCommand::SendDm { msg, .. } = cmd else { panic!("expected a direct message") };
+            let reply = if msg.content == "oversize" {
+                Some(send_failure(anyhow::anyhow!("invalid payload"), "send_dm", peer))
+            } else {
+                sent.push(msg.content);
+                None
+            };
+            std::future::ready(reply)
+        }).await;
+        assert!(matches!(result, Some(BridgeEvent::Error { .. })));
+        assert_eq!(sent, ["valid"]);
+        assert!(outbox.waiting_for(peer).is_empty());
     }
 }

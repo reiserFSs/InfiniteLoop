@@ -217,6 +217,16 @@ public static class GuildDormRoomService
             lock (Session.GetPlayerOperationLock(connection.PlayerId)) GuildDormRoomWorld.Exit(connection);
     }
 
+    /// <summary>
+    /// The check for movement and other room messages, which arrive many times a second: no database read. Every
+    /// membership change goes through <see cref="ReconcileMembership"/>, which drops the connection.
+    /// </summary>
+    internal static void RequireLive(GuildDormConnection connection)
+    {
+        if (!IsCurrent(connection) || !Authenticated(connection.Actor, connection.PlayerId))
+            throw new ServerCodeException("Guild dorm connection is no longer valid", 20173010);
+    }
+
     internal static void RequireCurrent(GuildDormConnection connection)
     {
         if (!IsCurrent(connection) || !Authenticated(connection.Actor, connection.PlayerId)
@@ -241,6 +251,7 @@ public sealed class GuildDormConnection
         public sealed record Closed(DormIdentity? LastIdentity) : DormConnectionState;
     }
 
+    private const int SendBufferBytes = 128 * 1024;
     private readonly TcpClient client;
     private readonly object outbound = new();
     private int sequence;
@@ -270,6 +281,9 @@ public sealed class GuildDormConnection
         this.client = client;
         RemoteIp = remoteIp;
         client.NoDelay = true;
+        // Left to itself the kernel grows this to megabytes, so a peer that stopped reading stays in the room for
+        // minutes before a write blocks and the writer's timeout can drop it.
+        client.SendBufferSize = SendBufferBytes;
         writer = new PacketWriter(client, _ => Close(), encrypted: false);
     }
 
@@ -460,7 +474,7 @@ public sealed class GuildDormConnection
                         ?? throw new InvalidDataException("Decoded guild dorm push is null.");
                     lock (Session.GetPlayerOperationLock(PlayerId))
                     {
-                        GuildDormRoomService.RequireCurrent(this);
+                        GuildDormRoomService.RequireLive(this);
                         GuildDormRoomWorld.Message(this, message.Name ?? string.Empty, message.Content ?? []);
                     }
                 }

@@ -70,7 +70,10 @@ async fn main() -> Result<()> {
         }
     }
 
-    let node = Arc::new(P2PNode::start(Some(data_dir)).await?);
+    let node = Arc::new(tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        P2PNode::start(Some(data_dir)),
+    ).await.map_err(|_| anyhow::anyhow!("P2P initialization timed out"))??);
     if let Some(url) = bootstrap_url {
         ascnet_p2p::bootstrap::spawn_bootstrap_loop(Arc::clone(&node), url);
     }
@@ -80,6 +83,21 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
             friends.reach_saved_peers().await;
+        }
+    });
+    let present = Arc::clone(&node);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            present.check_online_peers().await;
+        }
+    });
+    let undelivered = Arc::clone(&node);
+    tokio::spawn(async move {
+        for round in 1u32.. {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            // Friends who come back are noticed by the rounds above. Others are tried now and then.
+            ascnet_p2p::bridge::deliver_waiting(&undelivered, round % 20 == 1).await;
         }
     });
     let waiting = Arc::clone(&node);

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -13,6 +13,7 @@ const KEY_FILE: &str = "node.key";
 const PEERS_FILE: &str = "peers.json";
 const CHAT_HISTORY_FILE: &str = "chat_history.json";
 const LEADERBOARD_SCORES_FILE: &str = "leaderboard_scores.json";
+const PENDING_APPLIES_FILE: &str = "pending_applies.json";
 const PROFILE_FILE: &str = "profile.json";
 const PEER_PROFILES_FILE: &str = "peer_profiles.json";
 
@@ -102,10 +103,47 @@ pub fn save_peers(data_dir: &Path, peers: &BTreeSet<EndpointId>) -> Result<()> {
     fs::create_dir_all(data_dir)?;
     let list: Vec<String> = peers.iter().map(|id| id.to_string()).collect();
     let json = serde_json::to_string_pretty(&list)?;
-    let tmp = data_dir.join("peers.json.tmp");
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, data_dir.join(PEERS_FILE))?;
-    Ok(())
+    write_durably(&data_dir.join(PEERS_FILE), json.as_bytes())
+}
+
+/// Replaces a file in one step and only once the new content is on the disk, so that a power cut leaves the old or the
+/// new one and never an empty one.
+pub fn write_durably(path: &Path, content: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&tmp).with_context(|| format!("failed to create {}", tmp.display()))?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path).with_context(|| format!("failed to commit {}", path.display()))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredPendingApplies {
+    #[serde(default)]
+    friend: BTreeMap<String, i64>,
+    #[serde(default)]
+    mentor: BTreeMap<String, i64>,
+}
+
+pub type PendingApplies = HashMap<EndpointId, i64>;
+
+/// Who was asked to be a friend or mentor and when. Their answer may come after a restart of this device.
+pub fn load_pending_applies(data_dir: &Path) -> (PendingApplies, PendingApplies) {
+    let stored: StoredPendingApplies = fs::read(data_dir.join(PENDING_APPLIES_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let parse = |map: BTreeMap<String, i64>| {
+        map.into_iter().filter_map(|(id, at)| Some((id.parse().ok()?, at))).collect()
+    };
+    (parse(stored.friend), parse(stored.mentor))
+}
+
+pub fn save_pending_applies(data_dir: &Path, friend: &PendingApplies, mentor: &PendingApplies) -> Result<()> {
+    let text = |map: &PendingApplies| map.iter().map(|(id, at)| (id.to_string(), *at)).collect();
+    let stored = StoredPendingApplies { friend: text(friend), mentor: text(mentor) };
+    write_durably(&data_dir.join(PENDING_APPLIES_FILE), &serde_json::to_vec(&stored)?)
 }
 
 pub fn load_chat_history(data_dir: &Path) -> Result<BTreeMap<i32, Vec<String>>> {

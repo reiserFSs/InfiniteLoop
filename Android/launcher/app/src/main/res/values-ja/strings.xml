@@ -46,6 +46,8 @@
     <string name="mod_arena_forge_desc">自分だけのウェーブやボス戦を作り、コードで共有できます。</string>
     <string name="mod_hidden_coatings">隠しコーティング</string>
     <string name="mod_hidden_coatings_desc">地域限定で隠れているコーティング、武器コーティング、プロフィールアイコン、チャット枠を表示します。</string>
+    <string name="mod_babylonia_social">バビロニア交流</string>
+    <string name="mod_babylonia_social_desc">バビロニアでチャットとプレイヤー名を表示します。</string>
     <string name="mod_classic_lobby">旧ロビー</string>
     <string name="mod_classic_lobby_desc">ロビーの選択肢に旧ロビーを追加します。</string>
     <string name="mod_own_desc">自分で追加したMOD</string>
@@ -146,6 +148,7 @@
     <string name="err_server_dropped">プレイ中にゲームサーバーが止まりました。Android が電池節約のために Termux を閉じた可能性があります。Termux をバックグラウンドで動かせるようにしてから「サーバーを起動」をタップしてください。</string>
     <string name="fix_vpn_settings">VPN設定</string>
     <string name="fix_termux_battery">Termux を動かし続ける</string>
+    <string name="battery_setup_settings">%1$s の電池最適化を解除してから戻ってください。</string>
     <string name="err_account">アカウントを切り替えられませんでした。「サーバーを再起動」をタップし、起動が終わったらもう一度試してください。</string>
     <string name="err_launch">ゲームを開けませんでした。ホーム画面から一度ゲームを開いてから戻り、もう一度「プレイ」をタップしてください。</string>
     <string name="err_mod_shizuku">Shizukuが動いていません。「Shizukuを開く」をタップして開始し、もう一度MODを適用してください。</string>
@@ -158,6 +161,7 @@
     <string name="mod_phase_install">MODのインストール</string>
     <string name="err_mod_generic">MODの適用に失敗しました。ログを書き出してファイルを送ってください。</string>
     <string name="err_mod_running">ゲームが動作中です。ゲームを完全に終了してから、MODを変更してください。</string>
+    <string name="err_mod_busy">前回のMOD変更がまだ終わっていません。1分ほど待ってから、もう一度お試しください。</string>
     <string name="err_mod_resources_missing">ゲームを起動してデータ取得を完了してから、もう一度試してください。</string>
     <string name="err_mod_lua_in_package">ゲームのデータフォルダに Lua ファイルが見つかりませんでした(ゲームアプリ本体の中にあります)。ゲームは変更していません。ゲームを一度起動してから、もう一度試してください。続く場合はログを書き出してファイルを送ってください。</string>
     <string name="err_mod_no_access">Shizukuがゲームのファイルを読めませんでした。「Shizukuを開く」をタップし、いったん停止してから開始し直して、もう一度MODを適用してください。繰り返す場合はログを書き出してファイルを送ってください。</string>
@@ -324,6 +328,7 @@
     <string name="un_mod_needs_shizuku">Shizuku が必要です</string>
     <string name="un_data">サーバーのデータを削除</string>
     <string name="un_data_hint">プレイヤーのデータも消えます</string>
+    <string name="un_data_mods_first">先に MOD を元に戻してください</string>
     <string name="un_files">ログと一時ファイルを削除</string>
     <string name="un_app">アプリを削除</string>
     <string name="un_app_hint">Android の削除画面を開きます</string>
@@ -334,7 +339,9 @@
     <string name="un_open">開く</string>
     <string name="un_note">Termux と Shizuku は別のアプリです。不要な場合は Android の設定から削除してください。</string>
     <string name="un_confirm_title">サーバーのデータを削除</string>
-    <string name="un_confirm_body">アカウントと進行状況が消えます。元に戻せません。</string>
+    <string name="un_confirm_body">アカウント、進行状況、自分の MOD が消えます。元に戻せません。</string>
+    <string name="un_confirm_mods_left">MOD はゲームを入れ直すまで残ります。</string>
+    <string name="un_delete_anyway">このまま削除</string>
     <string name="un_confirm_files">Download/InfiniteLoop のログと MOD の作業ファイルを削除します。</string>
     <string name="un_failed">削除に失敗しました。ログを書き出してファイルを送ってください。</string>
     <string name="cancel">キャンセル</string>
@@ -532,6 +539,8 @@
     <string name="dbtool_busy">いまの処理が終わるまでお待ちください。</string>
     <string name="dbtool_retry">もう一度</string>
     <string name="dbtool_close">閉じる</string>
+    <string name="diagnostic_sign_saved">署名済み APK を保存しました</string>
+    <string name="diagnostic_sign_failed">APK の署名または保存に失敗しました</string>
     <string name="set_online">オンラインプレイ</string>
     <string name="online_setting_on">オン</string>
     <string name="online_setting_off">オフ</string>
@@ -562,4 +571,22 @@
     <string name="online_copy_uid">UID をコピー</string>
     <string name="online_copied">コピーしました</string>
     <string name="online_ok">OK</string>
+    <string name="mod_phase_original_check">Lua原本を照合</string>
+    <string name="mod_phase_original_cache">保存済みのLua原本を確認</string>
+    <string name="mod_phase_cdn_resolve">公式CDNを解決</string>
+    <string name="mod_phase_original_download">Lua原本をダウンロード</string>
+    <string name="mod_phase_original_verify">復旧したLua原本を検証</string>
+    <string name="mod_phase_original_restore">検証済みLua原本を復元</string>
+    <string name="mod_phase_original_recheck">復旧後のLuaバンドルを再検出</string>
+    <string name="mod_phase_restore">Lua原本を復元</string>
+    <string name="err_mod_client_version">ゲームのバージョンを取得できませんでした。インストール状態を確認して再試行してください。</string>
+    <string name="err_mod_index_invalid">ゲームのリソースインデックスが欠損または破損しています。ゲームのデータ更新を完了してから再試行してください。</string>
+    <string name="err_mod_index_changed">修復中にリソースインデックスが変更されました。ゲームを終了して再試行してください。</string>
+    <string name="err_mod_index_unadvertised">現在のリソース世代が公式CDNに掲載されていません。ゲームのデータを更新して再試行してください。</string>
+    <string name="err_mod_cdn_config">このゲーム世代の検証可能なCDN設定を取得できませんでした。通信状態を確認して再試行してください。</string>
+    <string name="err_mod_cdn_download">Lua原本を取得できませんでした。通信状態を確認して再試行してください。</string>
+    <string name="err_mod_original_hash">取得したLua原本がインデックスと一致しません。未検証の原本は適用していません。</string>
+    <string name="err_mod_original_publish">検証済みLua原本を安全に復元できませんでした。空き容量とShizukuを確認して再試行してください。</string>
+    <string name="err_mod_original_id">Lua原本を安全に特定できないか、空き容量が不足しています。解消しない場合はログを出力してください。</string>
+    <string name="mod_progress_phase">現在の処理：%1$s</string>
 </resources>

@@ -51,6 +51,11 @@ final class LauncherShortcuts {
         return kind;
     }
 
+    /**
+     * How QuickPlayActivity opens the launcher for {@code kind}, always on the running one (never a new task, which a
+     * static shortcut aimed at MainActivity would get). PLAY and home bring it forward and keep what is open above it; the
+     * database tool and the log export close what is above it (an older database tool) and open their screen there.
+     */
     static int openFlags(String kind) {
         int flags = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP;
         return flags | (DB_TOOL.equals(kind) || LOGS.equals(kind) ? Intent.FLAG_ACTIVITY_CLEAR_TOP : Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);

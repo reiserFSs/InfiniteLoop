@@ -51,4 +51,16 @@ final class RelayStart {
     static boolean retryOnReturn(boolean pending, int playStep, boolean relayConnected, boolean destroyed) {
         return pending && playStep == 2 && !relayConnected && !destroyed;
     }
+
+    /** The action Android starts a VPN app's service with ({@code VpnService.SERVICE_INTERFACE}). */
+    static final String SYSTEM_START_ACTION = "android.net.VpnService";
+
+    /**
+     * Whether the service was started by Android itself (this app set as the always-on VPN, at boot or when it is turned on)
+     * rather than by PLAY, which always names the game. There is no game to route then: the service stops quietly instead
+     * of leaving a relay error for the launcher to show the next time it is opened.
+     */
+    static boolean startedBySystem(String action, String gamePackage) {
+        return SYSTEM_START_ACTION.equals(action) && (gamePackage == null || gamePackage.isBlank());
+    }
 }

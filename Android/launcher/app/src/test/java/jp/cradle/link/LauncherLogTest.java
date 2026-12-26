@@ -21,6 +21,32 @@ public class LauncherLogTest {
     }
 
     @Test
+    public void aQueuedEntryIsRedactedAndFormattedOnlyWhenTheWriterTakesIt() {
+        LauncherLog.Entry entry = new LauncherLog.Entry(0, 1234, 42, "main", 7, "termux", "password=hunter2\nsecond line");
+        LauncherLog.LineQueue queue = new LauncherLog.LineQueue(5);
+        queue.offer(entry);
+        StringBuilder out = new StringBuilder();
+        queue.drainTo(out, 1 << 16);
+        String line = out.toString();
+        // The number is the one taken when the event was noted, not when it was written.
+        assertTrue(line, line.contains(" +1234ms pid=42 [main] #7 termux: "));
+        assertTrue(line, line.endsWith("\n    [redacted sensitive line]\n"));
+        assertFalse(line, line.contains("hunter2"));
+        String direct = LauncherLog.line(new Date(0), 1234, 42, "main", "termux", "password=hunter2\nsecond line");
+        assertEquals(direct.replaceFirst(" #\\d+ ", " #7 "), line);
+    }
+
+    @Test
+    public void aHugeQueuedEntryStillHidesItsSecret() {
+        StringBuilder huge = new StringBuilder();
+        for (int index = 0; index < 200_000; index++) huge.append("\\u0041");
+        LauncherLog.Entry entry = new LauncherLog.Entry(0, 1, 1, "main", 1, "app", "token=" + huge);
+        String line = entry.toString();
+        assertTrue(line, line.contains(" #1 app: "));
+        assertFalse(line, line.contains("token=AAAA"));
+    }
+
+    @Test
     public void theLogRotatesAndNeverHoldsMoreThanItsFiles() throws Exception {
         File logs = Files.createTempDirectory("launcher-log").toFile();
         try {

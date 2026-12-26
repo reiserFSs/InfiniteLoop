@@ -90,6 +90,7 @@ final class ErrorHints {
             return Fix.UPDATE_SERVER;
         if (hint == R.string.err_server_timeout || hint == R.string.err_termux_no_answer || hint == R.string.err_server_start || hint == R.string.err_mod_phase || hint == R.string.err_mod_generic
             || hint == R.string.err_mod_lua_in_package || hint == R.string.err_mod_index_unknown
+            || hint == R.string.err_mod_original_id || hint == R.string.err_mod_original_hash
             || hint == R.string.err_update_packages || hint == R.string.err_update_failed || hint == R.string.err_install_failed
             || hint == R.string.err_generic) return Fix.EXPORT_LOGS;
         return Fix.NONE;
@@ -187,6 +188,14 @@ final class ErrorHints {
             case "Staging original Lua bundle": return R.string.mod_phase_stage;
             case "Building selected MODs": return R.string.mod_phase_build;
             case "Installing selected MODs": return R.string.mod_phase_install;
+            case "Checking Lua original": return R.string.mod_phase_original_check;
+            case "Checking saved Lua originals": return R.string.mod_phase_original_cache;
+            case "Resolving official CDN for Lua repair": return R.string.mod_phase_cdn_resolve;
+            case "Downloading original Lua bundle": return R.string.mod_phase_original_download;
+            case "Verifying recovered Lua original": return R.string.mod_phase_original_verify;
+            case "Restoring verified Lua original": return R.string.mod_phase_original_restore;
+            case "Rechecking repaired Lua bundle": return R.string.mod_phase_original_recheck;
+            case "Restoring original Lua bundle": return R.string.mod_phase_restore;
             default: return 0;
         }
     }
@@ -295,6 +304,17 @@ final class ErrorHints {
 
     private static int modApply(String detail) {
         String lower = detail.toLowerCase(java.util.Locale.ROOT);
+        // Check recovery codes before the detector error that caused the recovery.
+        if (detail.contains("MOD_CLIENT_VERSION:")) return R.string.err_mod_client_version;
+        if (detail.contains("MOD_INDEX_INVALID:")) return R.string.err_mod_index_invalid;
+        if (detail.contains("MOD_INDEX_CHANGED:")) return R.string.err_mod_index_changed;
+        if (detail.contains("MOD_INDEX_UNADVERTISED:")) return R.string.err_mod_index_unadvertised;
+        if (detail.contains("MOD_CDN_CONFIG:")) return R.string.err_mod_cdn_config;
+        if (detail.contains("MOD_CDN_DOWNLOAD:")) return R.string.err_mod_cdn_download;
+        if (detail.contains("MOD_ORIGINAL_HASH:")) return R.string.err_mod_original_hash;
+        if (detail.contains("MOD_ORIGINAL_PUBLISH:")) return R.string.err_mod_original_publish;
+        if (detail.contains("MOD_ORIGINAL_ID:")) return R.string.err_mod_original_id;
+
         // A MOD deleted from Termux's Mods folder after the list was read: the list is read again, so applying again works.
         if (detail.contains("A chosen MOD is no longer on the phone")) return R.string.err_mod_missing;
         // An older server knows only the GM and Lua switches: updating it brings MODs chosen one by one.
@@ -325,6 +345,8 @@ final class ErrorHints {
         // An index still being written, or a game file the install expected and the download has not finished.
         if (detail.contains("finish its data download")) return R.string.err_mod_resources_missing;
         if (detail.contains("Close PGR")) return R.string.err_mod_running;
+        // A step from an earlier attempt (one that outlasted its time limit) still runs on the phone: waiting is the fix.
+        if (detail.contains("still running on the phone")) return R.string.err_mod_busy;
         if (detail.contains("Run install first") || detail.contains("setup.sh: No such file or directory")) return R.string.err_run_install;
         // The phone is full: staging, building or installing could not write. Freeing space fixes it, a retry does not.
         if (lower.contains("no space left") || lower.contains("enospc") || lower.contains("disk quota")) return R.string.err_no_space;

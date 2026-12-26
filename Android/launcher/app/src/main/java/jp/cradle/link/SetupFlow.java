@@ -98,6 +98,17 @@ final class SetupFlow {
         return bootstrapOpened && !termuxReady && statusSent;
     }
 
+    enum BatteryTarget { NONE, TERMUX, LAUNCHER }
+
+    /** Optional first-install preflight: never repeat a question the user declined, and never ask on a normal update. */
+    static BatteryTarget nextBatteryTarget(boolean runtimeInstalled, boolean termuxAsked, boolean termuxLimited,
+                                           boolean launcherAsked, boolean launcherLimited) {
+        if (runtimeInstalled) return BatteryTarget.NONE;
+        if (!termuxAsked && termuxLimited) return BatteryTarget.TERMUX;
+        if (!launcherAsked && launcherLimited) return BatteryTarget.LAUNCHER;
+        return BatteryTarget.NONE;
+    }
+
     private static Step decide(State state) {
         if (state.playing) return Step.CANCEL;
         if (state.busy) return Step.BUSY;

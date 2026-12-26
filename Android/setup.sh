@@ -385,6 +385,28 @@ find_silent_port() {
         trace port "port check of $* took $elapsed_ms ms"
     fi
 }
+# Sets busy_port to the first of the given ports that already accepts a connection, or to nothing. Checked before a start, under
+# proot, where each program start is slow: one program checks them all. Only a connection that was made counts. When that program
+# runs out of time (a connect that hangs, or a phone so slow that bash itself took that long), the ports it did not get to are
+# checked one by one.
+find_busy_port() {
+    local answered port
+    local -a seen
+    busy_port=
+    answered=$(timeout 3 bash -c 'for p; do if : </dev/tcp/127.0.0.1/$p; then printf "%s " "$p"; exit; fi; printf ". "; done; printf done' \
+        _ "$@" 2>/dev/null) || true
+    read -r -a seen <<< "$answered" || true
+    if (( ${#seen[@]} )); then
+        case ${seen[-1]} in
+            done) return 0 ;;
+            .) ;;
+            *) busy_port=${seen[-1]}; return 0 ;;
+        esac
+    fi
+    for port in "${@:${#seen[@]}+1}"; do
+        if listening "$port"; then busy_port=$port; return 0; fi
+    done
+}
 # A child that died stays a zombie until bash reaps it, and kill -0 still succeeds on it. The Ubuntu guest has no ps (procps is
 # not installed), so the state comes from /proc: without it a crashed service looked alive until its wait ran out.
 process_alive() {
@@ -413,30 +435,68 @@ service_exited() {
     trace svc "$name (pid $pid) ended after ${p_age}s, state $p_state: $exit_text$hint"
     die "$name exited unexpectedly (exit $code)."
 }
-# Waits while the service's process lives until all its ports answer, checking every 0.2 s. A service that dies is reported at
+# Sets ports_up to how many of the given ports, from the first on, accept a connection. Under proot every program start is slow
+# and takes CPU time from the services that are starting, so one program checks them every 0.05 s for up to $1 seconds, until
+# they all answer, process $2 ends or a stop is asked for. Its timeout also ends a connect that hangs (a full backlog). Without
+# the nap pipe there is no way to wait inside it without starting a program: it then checks once.
+poll_ports() {
+    local window=$1 pid=$2 answered
+    shift 2
+    [[ -n ${nap_fd:-} ]] || window=0
+    answered=$(timeout $(( window + 2 )) bash -c '
+        window=$1 pid=$2 stop=$3 fd=$4
+        shift 4
+        now=${EPOCHREALTIME/[^0-9]/}
+        end=$(( now + window * 1000000 )) up=0
+        while :; do
+            while (( up < $# )); do
+                : </dev/tcp/127.0.0.1/${@:up+1:1} || break
+                up=$((up + 1))
+                printf .
+            done
+            (( up < $# )) || exit 0
+            kill -0 "$pid" && { read -r state < "/proc/$pid/stat" || state=; } && [[ ${state##*) } != Z* ]] || exit 0
+            [[ -z $stop || ! -e $stop ]] || exit 0
+            now=${EPOCHREALTIME/[^0-9]/}
+            (( now < end )) || exit 0
+            read -r -t 0.05 -u "$fd" _
+        done' _ "$window" "$pid" "${control:+$control/stop}" "${nap_fd:-0}" "$@" 2>/dev/null) || true
+    ports_up=${#answered}
+}
+# Waits while the service's process lives until all its ports answer (see poll_ports). A service that dies is reported at
 # once, so the limit only catches one that hangs: a slow phone, or MongoDB recovering after Android killed it, is given time.
 wait_listening() {
-    local name=$1 pid=$2 limit=$3 deadline=$((SECONDS + $3)) port started checks
+    local name=$1 pid=$2 limit=$3 deadline=$((SECONDS + $3)) started checks=0 ready=0 up
     shift 3
+    local -a ports=("$@")
     trace_clock
     started=$trace_us
     trace svc "$name (pid $pid): waiting up to ${limit}s for port $*"
-    for port; do
-        checks=0
-        until listening "$port"; do
-            process_alive "$pid" || service_exited "$name" "$pid"
-            if (( SECONDS >= deadline )); then
-                proc_info "$pid"
-                elapsed_since "$started"
-                trace svc "$name (pid $pid): port $port still silent after $elapsed_ms ms and $checks checks; state $p_state," \
-                    "rss $p_rss kB, cpu ${p_cpu}s, threads $p_threads"
-                return 1
-            fi
-            checks=$((checks + 1))
-            nap 0.2
+    while :; do
+        poll_ports 1 "$pid" "${ports[@]:ready}"
+        up=$ports_up
+        if (( up )); then elapsed_since "$started"; fi
+        for (( ; up > 0; up-- )); do
+            trace svc "$name (pid $pid): port ${ports[ready]} answered after $elapsed_ms ms ($checks checks before)"
+            ready=$((ready + 1))
         done
-        elapsed_since "$started"
-        trace svc "$name (pid $pid): port $port answered after $elapsed_ms ms ($checks silent checks before)"
+        (( ready < ${#ports[@]} )) || return 0
+        process_alive "$pid" || service_exited "$name" "$pid"
+        # A stop asked for meanwhile (the launcher gave up on a slow start) ends the start now, through the exit trap,
+        # instead of after the wait: until then the runtime lock stays held and the next start fails as busy.
+        if [[ -n ${control:-} && -e $control/stop ]]; then
+            trace stop "$name (pid $pid): a stop was requested while waiting for port ${ports[ready]}: stopping the start"
+            exit 0
+        fi
+        if (( SECONDS >= deadline )); then
+            proc_info "$pid"
+            elapsed_since "$started"
+            trace svc "$name (pid $pid): port ${ports[ready]} still silent after $elapsed_ms ms and $checks checks; state $p_state," \
+                "rss $p_rss kB, cpu ${p_cpu}s, threads $p_threads"
+            return 1
+        fi
+        checks=$((checks + 1))
+        [[ -n ${nap_fd:-} ]] || nap 0.2
     done
 }
 # Waits $1 seconds without starting a process. The supervisor checks its services twice a second for hours, and under proot
@@ -789,12 +849,14 @@ PY
 }
 
 # Sets stopped_code to the exit status of the process it waited for.
+# Waits up to $2 seconds for process $1 to end. Each check is builtins only, so with the nap pipe it looks every 0.05 s: a stop
+# (the player's, a restart's or an update's) waits for each service in turn, and most end within moments of SIGTERM.
 wait_until_stopped() {
     local pid=$1 deadline=$((SECONDS + $2))
     stopped_code=
     while process_alive "$pid"; do
         (( SECONDS < deadline )) || return 1
-        nap .2
+        if [[ -n ${nap_fd:-} ]]; then nap .05; else nap .2; fi
     done
     stopped_code=0
     wait "$pid" || stopped_code=$?
@@ -1212,21 +1274,27 @@ supervise_services() {
 # ports, and every later start would stop at "port in use" until the phone restarts. run.lock is held now, and the services
 # never inherit it, so any process still running this runtime's database, game server, relay or proxy is such an orphan:
 # it is stopped the way the supervisor would have stopped it. Nothing else is touched.
+# It runs before every start, through every process this app can see, and under proot each program start is slow: the
+# command lines are read with builtins (one NUL-separated argument per element), so the scan starts no program.
 reclaim_orphans() {
-    local entry pid command environment stat kind found=() kinds=()
+    local entry pid command environment stat kind argument found=() kinds=()
+    local -a arguments
     for entry in /proc/[0-9]*; do
         pid=${entry#/proc/}
         [[ $pid != "$$" && $pid != "$BASHPID" ]] || continue
-        command=$(tr '\0' '\n' 2>/dev/null < "$entry/cmdline") || continue
-        command=$'\n'$command$'\n'
+        { mapfile -d '' -t arguments < "$entry/cmdline"; } 2>/dev/null || continue
+        command=$'\n'
+        for argument in "${arguments[@]}"; do command+=$argument$'\n'; done
         case $command in
             *$'\n--dbpath\n'"$base/db"$'\n'*) kind=MongoDB ;;
             *$'\n--listen-port\n18084\n'*relay.py*) kind=Relay ;;
             *outbound_proxy.py$'\n'*$'\n18087'*) kind='Outbound proxy' ;;
             *ascnet-p2p-aarch64$'\n--port\n2336\n--data-dir\n'"$base/p2p"$'\n'*) kind='Online play' ;;
             *$'\n./AscNet.dll\n--urls\nhttp://127.0.0.1:8080'*)
-                environment=$(tr '\0' '\n' 2>/dev/null < "$entry/environ") || continue
-                [[ $'\n'$environment$'\n' == *$'\n'ASCNET_ANDROID_LOCAL_MODE=1$'\n'* ]] || continue
+                { mapfile -d '' -t arguments < "$entry/environ"; } 2>/dev/null || continue
+                environment=$'\n'
+                for argument in "${arguments[@]}"; do environment+=$argument$'\n'; done
+                [[ $environment == *$'\n'ASCNET_ANDROID_LOCAL_MODE=1$'\n'* ]] || continue
                 kind=AscNet ;;
             *) continue ;;
         esac
@@ -1242,7 +1310,7 @@ reclaim_orphans() {
     for index in "${!found[@]}"; do
         pid=${found[index]}
         # A process that has exited but not been reaped yet (state Z) no longer holds anything.
-        while (( SECONDS < deadline )) && stat=$(cat 2>/dev/null < "/proc/$pid/stat") && [[ ${stat##*) } != Z* ]]; do
+        while (( SECONDS < deadline )) && { read -r stat < "/proc/$pid/stat"; } 2>/dev/null && [[ ${stat##*) } != Z* ]]; do
             sleep .2
         done
         if kill -KILL "$pid" 2>/dev/null; then
@@ -1250,6 +1318,16 @@ reclaim_orphans() {
         else
             trace orphan "${kinds[index]} (pid $pid) ended after SIGTERM"
         fi
+    done
+}
+
+# Each start makes $base/.run.XXXXXXXX for the game server's command pipe, and cleanup_services removes it. A supervisor that
+# was killed runs no cleanup, and its folder stayed: run.lock is held now, so every such folder is one of those.
+remove_stale_fifos() {
+    local stale
+    for stale in "$base"/.run.????????; do
+        [[ -d $stale && ! -L $stale ]] || continue
+        rm -rf -- "$stale" 2>/dev/null || true
     done
 }
 
@@ -1267,10 +1345,10 @@ guest_start() {
     runtime_control
     [[ ! -e $control/stop ]] || { trace stop "a stop was requested before the server started: nothing is started"; return 0; }
     reclaim_orphans
+    remove_stale_fifos
     need_free_space
-    for port in 27017 8080 2335 18084; do
-        if listening "$port"; then port_owner "$port"; die "Port $port is already in use."; fi
-    done
+    find_busy_port 27017 8080 2335 18084
+    if [[ -n $busy_port ]]; then port_owner "$busy_port"; die "Port $busy_port is already in use."; fi
     supervise_services
     fifo=$(mktemp -d "$base/.run.XXXXXXXX")
     mkfifo -m 600 "$fifo/commands"
@@ -1398,9 +1476,8 @@ guest_maintenance() (
     runtime_control
     reclaim_orphans
     need_free_space
-    for port in 27017 8080 2335 18084; do
-        if listening "$port"; then port_owner "$port"; die "Port $port is already in use."; fi
-    done
+    find_busy_port 27017 8080 2335 18084
+    if [[ -n $busy_port ]]; then port_owner "$busy_port"; die "Port $busy_port is already in use."; fi
     supervise_services
     [[ $logs != "$base" ]] || rotate_log "$logs/mongodb.log"
     start_database
@@ -1667,6 +1744,41 @@ mod_lock_record() {
     fi
     mod_lock_holder_gone=1
 }
+# Sets mod_lock_holder_overdue when the lock file $1 names a mod-apply that is still alive (as mod_lock_record reads it) and
+# started more than INFINITE_LOOP_MOD_HUNG_SECONDS ago, by the boot clock: longer than the launcher waits for its answer
+# (BusyDeadline.MOD_MS), so that answer reaches no one, and longer than its build may take (apply_mods' build_seconds), so
+# it is hung. Only a mod-apply: another MOD-lock command (a client-files check, an older launcher's mod-install) is never
+# stopped for its age.
+mod_lock_overdue() {
+    local holder= started= stat= uptime= ticks= arg hung=${INFINITE_LOOP_MOD_HUNG_SECONDS:-2100}
+    local -a fields args
+    mod_lock_holder_overdue=0
+    { read -r holder started < "$1"; } 2>/dev/null || true
+    [[ $holder =~ ^[0-9]+$ && $started =~ ^[0-9]+$ ]] || return 0
+    { read -r stat < "/proc/$holder/stat"; } 2>/dev/null || return 0
+    read -r -a fields <<< "${stat##*) }"
+    [[ ${fields[19]:-} == "$started" && ${fields[0]:-} != Z ]] || return 0
+    { read -r uptime _ < /proc/uptime; } 2>/dev/null || return 0
+    uptime=${uptime%%.*}
+    ticks=$(getconf CLK_TCK 2>/dev/null) || ticks=
+    [[ $ticks =~ ^[1-9][0-9]*$ ]] || ticks=100
+    [[ $uptime =~ ^[0-9]+$ ]] || return 0
+    (( uptime - started / ticks >= hung )) || return 0
+    args=()
+    { mapfile -d '' -t args < "/proc/$holder/cmdline"; } 2>/dev/null || return 0
+    for arg in "${args[@]}"; do
+        if [[ $arg == mod-apply ]]; then mod_lock_holder_overdue=1; return 0; fi
+    done
+}
+# Whether the MOD lock $1 may be taken over: the run it records has ended (mod_lock_record) or is a hung mod-apply
+# (mod_lock_overdue).
+mod_lock_takeable() {
+    mod_lock_holder_overdue=0
+    mod_lock_record "$1"
+    (( ! mod_lock_holder_gone )) || return 0
+    mod_lock_overdue "$1"
+    (( mod_lock_holder_overdue ))
+}
 # What `setup.sh mod-alive` prints about the run recorded in the MOD lock $1 (see mod_lock_record), for a launcher whose
 # answer never came (Termux was force-stopped or killed under the run). "mod-run=running": the recorded run is a mod-apply
 # still alive (its PID with the same start time, not a zombie; one whose command line names no MOD command counts too).
@@ -1727,9 +1839,10 @@ mod_lock_holders() {
 # One MOD, game-files or uninstall operation at a time. A second one while the first still runs (a double tap, the launcher
 # asking again after it was restarted) is refused at once. The kernel lets go of the lock when the run that took it ends; only
 # programs that run started and that outlived it (its Termux session closed under it) can still hold it, and their results
-# reach no one: they are stopped and the lock is taken over, so a killed run never blocks the next one.
+# reach no one: they are stopped and the lock is taken over, so a killed run never blocks the next one. A mod-apply that hangs
+# long past the launcher's wait (mod_lock_overdue) is stopped and taken over the same way.
 mod_operation_lock() {
-    local mod_lock=$1 signal stat=
+    local mod_lock=$1 signal stat= recorded= pid
     local -a fields
     command -v flock >/dev/null || die 'MOD operation lock is unavailable.'
     mkdir -p -- "${mod_lock%/*}"
@@ -1740,19 +1853,27 @@ mod_operation_lock() {
     fi
     exec 6>>"$mod_lock"
     if ! flock -n 6; then
-        mod_lock_record "$mod_lock"
-        (( mod_lock_holder_gone )) || die 'Another MOD operation is active.'
+        mod_lock_takeable "$mod_lock" || die 'Another MOD operation is active.'
         # The run that took it has ended: what it started may be about to end too.
         if ! flock -w "${INFINITE_LOOP_MOD_LOCK_GRACE:-2}" 6; then
-            mod_lock_record "$mod_lock"
-            (( mod_lock_holder_gone )) || die 'Another MOD operation is active.'
-            printf 'Stopping the MOD change left behind by a closed Termux session.\n' >&2
+            mod_lock_takeable "$mod_lock" || die 'Another MOD operation is active.'
+            if (( mod_lock_holder_overdue )); then
+                printf 'Stopping an earlier MOD change that stopped responding.\n' >&2
+            else
+                printf 'Stopping the MOD change left behind by a closed Termux session.\n' >&2
+            fi
             for signal in TERM KILL; do
                 # Whatever took the lock once those programs let go (a client-files job, another MOD command) is no leftover.
-                mod_lock_record "$mod_lock"
-                (( mod_lock_holder_gone )) || die 'Another MOD operation is active.'
+                mod_lock_takeable "$mod_lock" || die 'Another MOD operation is active.'
                 mod_lock_holders "$mod_lock"
-                trace mod "the MOD lock is held by what an ended run left behind (pids: ${lock_holders[*]:-none}): sending SIG$signal"
+                trace mod "the MOD lock is held by $( (( mod_lock_holder_overdue )) && echo 'a hung mod-apply' || echo 'what an ended run left behind') (pids: ${lock_holders[*]:-none}): sending SIG$signal"
+                if [[ $signal == TERM ]] && (( mod_lock_holder_overdue )); then
+                    # The hung run's logged wrapper ends by itself once its command has, closing its log and log copier.
+                    { read -r recorded _ < "$mod_lock"; } 2>/dev/null || recorded=
+                    for pid in "${!lock_holders[@]}"; do
+                        [[ ${lock_holders[pid]} != "$recorded" ]] || unset 'lock_holders[pid]'
+                    done
+                fi
                 (( ${#lock_holders[@]} == 0 )) || kill "-$signal" "${lock_holders[@]}" 2>/dev/null || true
                 if flock -w "${INFINITE_LOOP_MOD_TAKEOVER_SECONDS:-5}" 6; then break; fi
             done
@@ -1770,6 +1891,23 @@ mod_update_guard() {
     if [[ ! /proc/$$/fd/5 -ef $update_lock ]]; then exec 5>>"$update_lock"; fi
     flock -s -n 5 || die 'Another runtime update is still active.'
 }
+# Takes the runtime lock open on fd 8: within 10 seconds, or for as long as the run that holds it is a server stopping.
+# The launcher's restart (and its update after a stop) sends the next command once the server's ports have closed, but the
+# server lets go of the lock only after its last service has ended, its guest has exited and its log was copied: MongoDB
+# alone may take 7 seconds after its port closed (SIGTERM, then SIGKILL), longer on a busy phone. While the stop request is
+# there (the stopping server removes it last), the wait goes on, up to a minute, and 5 seconds more once it is gone.
+wait_for_runtime_lock() {
+    local waited=0 limit=${INFINITE_LOOP_RUNTIME_LOCK_SECONDS:-10}
+    runtime_lock_stopping=
+    until flock -w 1 8; do
+        waited=$((waited + 1))
+        if [[ -e $control/stop ]] && (( waited < 60 )); then
+            runtime_lock_stopping=' (held by a server that was stopping)'
+            (( limit >= waited + 5 )) || limit=$((waited + 5))
+        fi
+        (( waited < limit )) || return 1
+    done
+}
 lock_waits=
 case ${1:-} in
     install|start|relay-only|maintenance)
@@ -1780,8 +1918,8 @@ case ${1:-} in
             exec 8>"$lock"
         fi
         trace_clock; lock_began=$trace_us
-        flock -w 10 8 || die 'Another runtime operation is active.'
-        elapsed_since "$lock_began"; lock_waits+=" runtime lock ${elapsed_ms} ms"
+        wait_for_runtime_lock || die 'Another runtime operation is active.'
+        elapsed_since "$lock_began"; lock_waits+=" runtime lock ${elapsed_ms} ms$runtime_lock_stopping"
         # Nothing else runs under this lock, so a runtime state left here belongs to a server whose session was closed:
         # it would show that server as online while this start is still taking over from it.
         [[ $1 == install ]] || rm -f -- "$control/runtime-state"
@@ -1807,7 +1945,12 @@ case ${1:-} in
             mode=-s
             [[ $1 != install ]] || mode=-x
             trace_clock; lock_began=$trace_us
-            flock "$mode" -w 10 7 || die 'Another operation is using the runtime files.'
+            if ! flock "$mode" -w 10 7; then
+                # status --json is the launcher's question whether a server is installed. An install holds these files for
+                # minutes; no answer then reads to the launcher as a Termux whose setup is gone (its first steps come back).
+                [[ $1 == status && ${2:-} == --json ]] || die 'Another operation is using the runtime files.'
+                components_busy=1
+            fi
             elapsed_since "$lock_began"; lock_waits+=" components lock ($mode) ${elapsed_ms} ms"
         fi
         ;;
@@ -1863,7 +2006,9 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             publish() { cap_command_log; cp -f -- "$work_log" "$share/$1" 2>/dev/null || true; }
             rm -f -- "$share/$log_name.log.tmp" 2>/dev/null || true
             # An idle server writes nothing: copying an unchanged log to shared storage every 15 seconds only wears the flash.
-            ( while sleep 15; do [[ $work_log -nt $share/$log_name.log.tmp ]] && publish "$log_name.log.tmp"; done ) 5>&- 6>&- 7>&- 8>&- >/dev/null 2>&1 </dev/null &
+            # Android can kill this wrapper on its own (SIGKILL, so no kill below): once it is gone, so is the loop. Its parent
+            # (field 4 of /proc/PID/stat) is then no longer this shell, whose PID may meanwhile belong to another process.
+            ( while sleep 15; do { read -r syncer_stat < "/proc/$BASHPID/stat"; } 2>/dev/null && [[ ${syncer_stat##*) } =~ ^[A-Za-z]\ $$\  ]] || exit 0; [[ $work_log -nt $share/$log_name.log.tmp ]] && publish "$log_name.log.tmp"; done ) 5>&- 6>&- 7>&- 8>&- >/dev/null 2>&1 </dev/null &
             syncer=$!
             # The inner run reports its own failure. Without this, the ERR trap would report the pipeline's last command
             # (tee) as the one that failed, whichever side of the pipe really did.
@@ -1875,6 +2020,10 @@ if [[ ${INFINITE_LOOP_LOGGED:-0} != 1 ]]; then
             code=${PIPESTATUS[0]}
             set -e
             describe_exit "$code"
+            # A start that failed may have met a broken runtime: the launcher's next status check runs in full.
+            case $1 in
+                start|relay-only|maintenance) (( code == 0 )) || rm -f -- "$control/status-verified" 2>/dev/null || true ;;
+            esac
             elapsed_since "$wrapper_began"
             trace end "setup.sh $1 ended: $exit_text after ${elapsed_ms} ms" 2>> "$work_log" || true
             kill "$syncer" 2>/dev/null || true
@@ -1982,6 +2131,9 @@ apply_mods() {
     local package=$1 gm=0 lua=0 selected= selection=legacy mod_id bundle detect_output in_package=() stop_args=()
     [[ ${4:-} != keep-game ]] || stop_args=(--keep-running)
     local staging=${mod_staging:-/sdcard/Download/InfiniteLoop/mod-staging} source_kb build_code=0
+    # The build's time limit: a hung one would keep the MOD lock and the launcher's wait. Well within the launcher's wait
+    # (BusyDeadline.MOD_MS) and far beyond any build seen (a few minutes).
+    local build_seconds=${INFINITE_LOOP_MOD_BUILD_SECONDS:-1200} build_began
     # Every argument is checked before anything changes: the game is not stopped for a request that cannot run.
     [[ $package =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]] || die 'Invalid game package name.'
     if [[ ${2:-} == mods ]]; then
@@ -2032,6 +2184,7 @@ apply_mods() {
     [[ $bundle =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || die 'Could not identify the client Lua bundle.'
     (( ${#in_package[@]} == 0 )) || trace mod "Lua bundle $bundle is not in the game data folder: its original comes from the game app"
     if [[ $gm == 0 && $lua == 0 ]]; then
+        phase 'Restoring original Lua bundle' running
         python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" --verified \
             remove --package "$package" --bundle "$bundle" "${in_package[@]}"
         return
@@ -2065,7 +2218,9 @@ apply_mods() {
             managed+=(--bind "$mod_dir:/mnt/mods/$name")
         done
     fi
-    proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" \
+    build_began=$SECONDS
+    # timeout stops the whole guest (its own process group), with SIGKILL if SIGTERM is not enough within 30 s.
+    timeout -k 30 "$build_seconds" proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" \
         --bind "$active/builder:/mnt/mod-builder" \
         --bind "$termux_dir/Mods:/mnt/mods" "${managed[@]}" \
         --bind "$staging:/mnt/mod-staging" \
@@ -2089,7 +2244,10 @@ apply_mods() {
     if (( build_code != 0 )); then
         # A build that failed or was killed half-way leaves a partial bundle: it goes, and nothing is installed.
         rm -f -- "$staging/bundles/$bundle" || true
+        # Killed after the grace of its time limit: still the time limit, not Android stopping it.
+        (( build_code != 137 || SECONDS - build_began < build_seconds )) || build_code=124
         describe_exit "$build_code"
+        (( build_code != 124 )) || trace mod "the MOD build did not end within its limit of $build_seconds s"
         die "Building the selected MODs failed ($exit_text)."
     fi
     [[ -s $staging/bundles/$bundle ]] || die 'Building the selected MODs produced no bundle.'
@@ -2099,6 +2257,59 @@ apply_mods() {
     [[ $classic == 0 ]] || classic_install+=(--classic-verified)
     python3 "$active/runtime/modctl.py" --rish "$active/rish/rish" --verified \
         install --package "$package" --bundle "$bundle" "${classic_install[@]}" "${in_package[@]}"
+}
+
+# status --json is asked every time the launcher comes to the front, and its check of the server runtime (a proot login that
+# starts MongoDB, Python with its packages, pip and .NET) takes seconds of the phone's CPU, while the game may be running. A
+# check that passed is remembered with what it checked: the release, the server's files, the guest system and the Python
+# runtime, by device, inode, size, time and mode, read from Termux without proot. Any change there, a failed start (see the
+# logged command wrapper) or 12 hours make the next status check run in full again.
+status_cache=$control/status-verified
+status_cache_seconds=43200
+# Sets runtime_stamp to the description of the installed runtime that a passed check is remembered with; fails when it cannot
+# tell (no release, no guest system found, a link it does not recognise): the check then always runs.
+make_runtime_stamp() {
+    local rootfs venv system dependency_stamp
+    runtime_stamp=
+    [[ $active != "$termux_dir" && -d $control ]] || return 1
+    rootfs=${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro/containers/$distro/rootfs
+    [[ -d $rootfs ]] || rootfs=${PREFIX:-/data/data/com.termux/files/usr}/var/lib/proot-distro/installed-rootfs/$distro
+    [[ -d $rootfs/root ]] || return 1
+    # The server's Python runtime is a link to a folder in the guest's home: /root/.local/share/infinite-loop/venvs/runtime.*
+    venv=$(stat -c %N -- "$active/server/.venv" 2>/dev/null) || return 1
+    [[ $venv =~ \ -\>\ [\'\"]?(/root/\.local/share/infinite-loop/venvs/[A-Za-z0-9._-]+)[\'\"]?$ ]] || return 1
+    venv=$rootfs${BASH_REMATCH[1]}
+    system=$active/system
+    [[ -d $system/usr ]] || system=$rootfs
+    runtime_stamp=$(stat -L -c '%n %d:%i:%s:%Y:%a' -- "$release" "$active/version" "$active/setup.sh" \
+        "$active/server/.runtime-verified" "$active/server/AscNet.dll" "$active/server/relay.py" "$active/server/Configs" \
+        "$active/server/table" "$active/server/mongo/usr/bin/mongod" "$system/usr/bin" "$system/usr/lib" "$system/usr/share" \
+        2>/dev/null && stat -c '%n %d:%i:%s:%Y:%a' -- "$release" "$active/server/.venv" "$rootfs" "$venv" "$venv/bin" \
+        "$venv/bin/python" "$venv/lib" 2>/dev/null) || { runtime_stamp=; return 1; }
+    # Metadata for nested dependencies detects removals without importing the whole runtime through proot.
+    dependency_stamp=$(LC_ALL=C find "$venv/bin" "$venv/lib" "$system/usr/bin" "$system/usr/lib" "$system/usr/share" \
+        -printf '%p\t%y\t%i\t%s\t%T@\t%m\t%l\0' 2>/dev/null | LC_ALL=C sort -z | sha256sum) \
+        || { runtime_stamp=; return 1; }
+    runtime_stamp+=$'\n'${dependency_stamp%% *}
+}
+# Whether a passed check was remembered for exactly this runtime_stamp, less than status_cache_seconds ago.
+runtime_check_remembered() {
+    local -a lines
+    local now
+    [[ -n $runtime_stamp && -f $status_cache ]] || return 1
+    { mapfile -t lines < "$status_cache"; } 2>/dev/null || return 1
+    (( ${#lines[@]} > 1 )) && [[ ${lines[0]} =~ ^checked\ ([0-9]+)$ ]] || return 1
+    printf -v now '%(%s)T' -1
+    (( now >= BASH_REMATCH[1] && now - BASH_REMATCH[1] < status_cache_seconds )) || return 1
+    local IFS=$'\n'
+    [[ "${lines[*]:1}" == "$runtime_stamp" ]]
+}
+remember_runtime_check() {
+    local now
+    [[ -n $runtime_stamp ]] || return 0
+    printf -v now '%(%s)T' -1
+    { printf 'checked %s\n%s\n' "$now" "$runtime_stamp" > "$status_cache.$$" && mv -f -- "$status_cache.$$" "$status_cache"; } 2>/dev/null \
+        || rm -f -- "$status_cache.$$" 2>/dev/null || true
 }
 
 prune_releases() {
@@ -2112,6 +2323,52 @@ prune_releases() {
         else
             rm -rf -- "$retired" || true
         fi
+    done
+}
+# An install that was cut off (Termux swiped away, the phone switched off) runs no cleanup: its stage, with a whole copy of the
+# guest system (about 1 GB), stayed in releases/ until the next install. Called with the runtime lock held, which every install
+# holds from start to end, so every release but the current one is such a leftover (or one an install did not get to prune).
+# What prune_releases would delete is moved out of releases/ at once (a rename on the same storage) and deleted in the
+# background, so the start does not wait for it; whatever a killed deletion leaves is deleted the next time.
+prune_releases_later() {
+    local retired component trash moved=0
+    local -a nice_command=()
+    [[ -d $termux_dir/releases ]] || return 0
+    for retired in "$termux_dir"/.next.????????; do
+        [[ ! -L $retired ]] || rm -f -- "$retired" 2>/dev/null || true
+    done
+    for retired in "$termux_dir/releases"/runtime.*; do
+        [[ -d $retired && ! -L $retired && ! $retired -ef $release ]] || continue
+        if [[ $retired/system -ef $release/system && ! -L $retired/system ]]; then
+            trash=
+            for component in server builder runtime rish Mods setup.sh version; do
+                [[ -e $retired/$component || -L $retired/$component ]] || continue
+                [[ -n $trash ]] || trash=$(mktemp -d "$termux_dir/releases/.trash.XXXXXXXX" 2>/dev/null) || return 0
+                mv -- "$retired/$component" "$trash/" 2>/dev/null || true
+            done
+            [[ -n $trash ]] || continue
+        else
+            trash=$(mktemp -d "$termux_dir/releases/.trash.XXXXXXXX" 2>/dev/null) || return 0
+            mv -T -- "$retired" "$trash/release" 2>/dev/null || true
+        fi
+        moved=$((moved + 1))
+        trace runtime "${retired##*/} is not the installed release (an install cut off, or not pruned): deleting it in the background"
+    done
+    for trash in "$termux_dir/releases"/.trash.????????; do
+        [[ -d $trash && ! -L $trash ]] || continue
+        (( moved )) || trace runtime "deleting what an earlier deletion of old releases left (${trash##*/})"
+        command -v nice >/dev/null && nice_command=(nice -n 19)
+        # Holds no lock and no output of this command: the launcher's answer and the next runtime command never wait for it.
+        (
+            exec 9>>"$termux_dir/releases/.trash.lock" && flock -n 9 || exit 0
+            for trash in "$termux_dir/releases"/.trash.????????; do
+                [[ -d $trash && ! -L $trash ]] || continue
+                # A copied guest system has read-only folders, whose files cannot be deleted until they are writable.
+                "${nice_command[@]}" rm -rf -- "$trash" 2>/dev/null \
+                    || { chmod -R u+rwX -- "$trash"; "${nice_command[@]}" rm -rf -- "$trash"; } 2>/dev/null || true
+            done
+        ) </dev/null >/dev/null 2>&1 5>&- 6>&- 7>&- 8>&- &
+        return 0
     done
 }
 
@@ -2264,6 +2521,7 @@ case ${1:-} in
         command -v proot-distro >/dev/null || die 'Run install first.'
         [[ $# == 1 || ( $1 == start && $# == 2 ) || ( $1 == relay-only && ( $# == 2 || $# == 3 ) ) ]] || die 'Invalid runtime arguments.'
         mkdir -p "$control"
+        prune_releases_later
         log_dir=/sdcard/Download/InfiniteLoop
         if ! mkdir -p "$log_dir" 2>/dev/null || ! probe=$(mktemp "$log_dir/.write.XXXXXXXX" 2>/dev/null); then
             log_dir=$HOME/.cache/infinite-loop-logs
@@ -2324,10 +2582,29 @@ case ${1:-} in
                 read -r version < "$active/version"
             fi
             [[ $version =~ ^[A-Za-z0-9.-]+$ ]] || version=unknown
-            if command -v proot-distro >/dev/null && timeout -k 5 25 \
-                proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" -- env INFINITE_LOOP_APP="$guest_app" \
-                /bin/bash -s -- --guest verify < "$0" >/dev/null 2>&1; then
+            if (( ${components_busy:-0} )) && [[ $active != "$termux_dir" ]]; then
+                # An install is replacing the release: the one in place verified itself when it was installed.
+                printf '{"installed":true,"version":"%s","verified":false}\n' "$version"
+                exit
+            fi
+            verify_code=127
+            if command -v proot-distro >/dev/null; then
+                verify_code=0
+                make_runtime_stamp || true
+                if ! runtime_check_remembered; then
+                    timeout -k 5 25 \
+                        proot-distro login "$distro" "${release_bind[@]}" "${system_bind[@]}" -- env INFINITE_LOOP_APP="$guest_app" \
+                        /bin/bash -s -- --guest verify < "$0" >/dev/null 2>&1 || verify_code=$?
+                    # What was described before the check is what it checked: a change meanwhile shows at the next one.
+                    if (( verify_code == 0 )); then remember_runtime_check; else rm -f -- "$status_cache" 2>/dev/null || true; fi
+                fi
+            fi
+            if (( verify_code == 0 )); then
                 printf '{"installed":true,"version":"%s"}\n' "$version"
+            elif (( verify_code == 124 || verify_code == 137 )) && [[ $active != "$termux_dir" ]]; then
+                # The check ran out of time (a busy phone, the game running) on a release that verified itself when it was
+                # installed: not a missing server, which would put the setup screen and "Install server" back up.
+                printf '{"installed":true,"version":"%s","verified":false}\n' "$version"
             else
                 printf '{"installed":false}\n'
             fi

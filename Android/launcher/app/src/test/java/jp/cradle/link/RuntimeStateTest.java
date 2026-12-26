@@ -80,6 +80,61 @@ public class RuntimeStateTest {
         assertTrue(RuntimeState.probeDue(50, 100, true, 2000));
     }
 
+    /** Termux state asks over ten minutes of 15 s port checks, the ports changing at {@code changeAt} (-1: never). */
+    private static int stateAsks(boolean busy, RuntimeState.Mode mode, int online, long changeAt) {
+        long asked = -1;
+        long portsSince = 0;
+        int asks = 0;
+        for (long now = 1_000; now <= 600_000; now += 15_000) {
+            if (portsSince == 0 || changeAt >= 0 && now >= changeAt && now - 15_000 < changeAt) portsSince = now;
+            long interval = RuntimeState.stateInterval(2_000, busy, mode, online, 4, now, portsSince);
+            if (RuntimeState.probeDue(now, asked, false, interval)) {
+                asked = now;
+                asks++;
+            }
+        }
+        return asks;
+    }
+
+    @Test
+    public void aSettledServerIsAskedForItsStateOnceAMinute() {
+        // Before: every 15 s port check asked Termux, 40 times in ten minutes; settled now about once a minute.
+        assertEquals(13, stateAsks(false, RuntimeState.Mode.STOPPED, 0, -1));
+        assertEquals(13, stateAsks(false, RuntimeState.Mode.LOCAL, 4, -1));
+        // Anything under way, or ports and state that do not agree on a settled server: every port check, as before.
+        assertEquals(40, stateAsks(true, RuntimeState.Mode.LOCAL, 4, -1));
+        assertEquals(40, stateAsks(false, RuntimeState.Mode.REMOTE, 1, -1));
+        assertEquals(40, stateAsks(false, RuntimeState.Mode.RECOVERY, 2, -1));
+        assertEquals(40, stateAsks(false, RuntimeState.Mode.STOPPED, 4, -1));
+        assertEquals(40, stateAsks(false, RuntimeState.Mode.LOCAL, 0, -1));
+        // A change of the ports brings back every port check for a minute.
+        assertTrue(stateAsks(false, RuntimeState.Mode.STOPPED, 0, 300_000) > 13);
+    }
+
+    @Test
+    public void theStateIsAskedAtTheUsualPaceForAMinuteAfterThePortsChange() {
+        assertEquals(2_000, RuntimeState.stateInterval(2_000, false, RuntimeState.Mode.LOCAL, 4, 4, 59_999, 1));
+        assertEquals(60_000, RuntimeState.stateInterval(2_000, false, RuntimeState.Mode.LOCAL, 4, 4, 60_001, 1));
+        // Not seen since the screen showed, or a clock that went back: the usual pace.
+        assertEquals(2_000, RuntimeState.stateInterval(2_000, false, RuntimeState.Mode.LOCAL, 4, 4, 100_000, 0));
+        assertEquals(2_000, RuntimeState.stateInterval(2_000, false, RuntimeState.Mode.LOCAL, 4, 4, 100, 5_000));
+        // Ports not checked yet.
+        assertEquals(2_000, RuntimeState.stateInterval(2_000, false, RuntimeState.Mode.STOPPED, -1, 4, 100_000, 1));
+    }
+
+    @Test
+    public void theRuntimeStateIsAskedForAsSoonAsEveryPortAnswersDuringAStart() {
+        assertTrue(RuntimeState.confirmAtOnce(true, 3, 4, 4, false, false));
+        assertTrue(RuntimeState.confirmAtOnce(true, 0, 4, 4, false, false));
+        // Only on the probe that first finds them all: later probes follow the usual interval.
+        assertFalse(RuntimeState.confirmAtOnce(true, 4, 4, 4, false, false));
+        assertFalse(RuntimeState.confirmAtOnce(true, 2, 3, 4, false, false));
+        // Not outside a start, not once it is confirmed, not while a question is still on its way.
+        assertFalse(RuntimeState.confirmAtOnce(false, 3, 4, 4, false, false));
+        assertFalse(RuntimeState.confirmAtOnce(true, 3, 4, 4, true, false));
+        assertFalse(RuntimeState.confirmAtOnce(true, 3, 4, 4, false, true));
+    }
+
     @Test
     public void vpnFailureReleasesOnlyTheVpnWaitStep() {
         assertEquals(0, RuntimeState.playStepAfterVpnFailure(2));

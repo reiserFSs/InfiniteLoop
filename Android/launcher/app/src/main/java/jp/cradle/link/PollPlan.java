@@ -16,7 +16,26 @@ final class PollPlan {
      */
     static final long SERVER_CHECK_FRESH_MS = 5 * 60_000L;
 
+    /**
+     * Coming back to the launcher asks Termux for the server's status again (setup.sh status --json, which checks the
+     * installed server under proot: Python imports, pip check, mongod and dotnet, seconds of work) only when the last
+     * answer in this screen is older than this.
+     */
+    static final long STATUS_FRESH_MS = 5 * 60_000L;
+
     private PollPlan() { }
+
+    /**
+     * Whether coming back to the launcher asks Termux for the server's status. Always while it has not answered in this
+     * screen (an answer assumed from an earlier run does not count), while it says no server is installed, while setup or a
+     * server install or update is under way ({@code setupPending}), when Termux is another copy than the one that answered,
+     * and once the answer ({@code lastAnswerAt}, same clock as {@code now}) is {@link #STATUS_FRESH_MS} old.
+     */
+    static boolean statusCheckDue(boolean answeredHere, boolean installed, boolean setupPending, boolean sameTermux,
+                                  long now, long lastAnswerAt) {
+        return !answeredHere || !installed || setupPending || !sameTermux || lastAnswerAt <= 0 || now < lastAnswerAt
+            || now - lastAnswerAt >= STATUS_FRESH_MS;
+    }
 
     /** The delay before the next relay check. */
     static long vpnRefreshMs(int playStep, long vpnStartDeadline) {

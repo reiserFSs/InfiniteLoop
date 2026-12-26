@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 from unittest import mock
 
-from setup_snippets import diagnostics
+from setup_snippets import POLL_PORTS_BY_LISTENING, diagnostics
 
 
 ANDROID = Path(__file__).parents[1]
@@ -100,10 +100,12 @@ bash -c 'mod_operation_lock "$1"' _ {shlex.quote(str(lock))}
         match = re.search(r"(?ms)^" + name + r"\(\) " + delimiters, setup)
         self.assertIsNotNone(match, f"missing {name} helper")
         helpers = match.group()
-        if name == "wait_listening":
-            helpers += "\n" + re.search(r"(?ms)^nap\(\) \{\n.*?^\}", setup).group()
+        if name in ("wait_listening", "poll_ports"):
+            for helper in ("nap", "open_nap", "poll_ports"):
+                if helper != name:
+                    helpers += "\n" + re.search(r"(?ms)^" + helper + r"\(\) \{\n.*?^\}", setup).group()
         if name == "mod_operation_lock":
-            for helper in ("mod_lock_record", "mod_lock_holders"):
+            for helper in ("mod_lock_record", "mod_lock_overdue", "mod_lock_takeable", "mod_lock_holders"):
                 helpers += "\n" + re.search(r"(?ms)^" + helper + r"\(\) \{\n.*?^\}", setup).group()
         if name in ("guest_install", "runtime_control"):
             helpers += "\n" + re.search(r"(?ms)^take_over_run_lock\(\) \{\n.*?^\}", setup).group()
@@ -160,7 +162,7 @@ process_alive() { kill -0 "$1" 2>/dev/null; }
 service_exited() { local code=0; wait "$2" || code=$?; die "$1 exited unexpectedly (exit $code)."; }
 flag=$(mktemp -u)
 listening() { [[ -e $flag.$1 ]]; }
-"""
+""" + POLL_PORTS_BY_LISTENING
         # Up after 2 s, far past the old 20-poll budget per check in a slow phone's terms, and both ports are needed.
         slow = self.run_setup_helper("wait_listening", prelude + """
 ( sleep 1; : > "$flag.8080"; sleep 1; : > "$flag.2335"; exec sleep 30 ) >/dev/null 2>&1 &
@@ -240,6 +242,148 @@ rm -f "$flag".*
                         "'Outbound proxy stopped listening.'"):
             self.assertIn(message, setup)
 
+    def test_a_starting_service_is_awaited_by_one_program_per_second(self):
+        # Under proot every program start is slow and takes CPU time from the services that are starting: a wait checked
+        # its port by starting two programs every 0.2 s. One program now checks every 0.05 s for up to a second.
+        import socket
+        import time
+
+        def poll(*lines):
+            with tempfile.TemporaryDirectory() as base:
+                script = f"base={base}\ntimeout() {{ echo started >> {base}/programs; command timeout \"$@\"; }}\n" + "\n".join(lines) + \
+                    f"\nprintf 'up=%s programs=%s\\n' \"$ports_up\" \"$(wc -l < {base}/programs)\"\n"
+                started = time.monotonic()
+                result = self.run_setup_helper("poll_ports", "set -u\n" + script)
+                self.assertEqual(0, result.returncode, result.stderr)
+                return result.stdout.strip().splitlines()[-1], time.monotonic() - started
+
+        def free_port():
+            probe = socket.socket()
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            return port
+
+        port, other = free_port(), free_port()
+        late = f"python3 -c 'import socket, time; time.sleep(0.4); s = socket.socket(); s.bind((\"127.0.0.1\", {port})); s.listen(); time.sleep(3)' &"
+        # The port opens 0.4 s in: seen by the same program, well before its 2 s are up.
+        output, elapsed = poll("open_nap", late, "service=$!", f"poll_ports 2 $service {port}", "kill $service")
+        self.assertEqual("up=1 programs=1", output)
+        self.assertLess(elapsed, 1.8)
+        # Ports count from the first on: the second, closed, ends the count.
+        output, _ = poll("open_nap", late, "service=$!", "sleep 0.6", f"poll_ports 1 $service {port} {other}", "kill $service")
+        self.assertEqual("up=1 programs=1", output)
+        # The service ends, or a stop is asked for: the check ends at once instead of after its window.
+        output, elapsed = poll("open_nap", "sleep 0.3 & service=$!", f"poll_ports 5 $service {other}")
+        self.assertEqual("up=0 programs=1", output)
+        self.assertLess(elapsed, 2.5)
+        output, elapsed = poll("open_nap", "control=$base", "( sleep 0.3; : > $base/stop ) &", "sleep 30 & service=$!",
+                               f"poll_ports 5 $service {other}", "kill $service")
+        self.assertEqual("up=0 programs=1", output)
+        self.assertLess(elapsed, 2.5)
+        # Without the nap pipe there is no way to wait without a program: one check.
+        output, elapsed = poll("sleep 30 & service=$!", f"poll_ports 5 $service {other}", "kill $service")
+        self.assertEqual("up=0 programs=1", output)
+        self.assertLess(elapsed, 1.5)
+        # A connect that hangs (a listener whose backlog is full) cannot hold it past its timeout.
+        full = socket.socket()
+        full.bind(("127.0.0.1", 0))
+        full.listen(0)
+        clients = []
+        try:
+            for _ in range(4):
+                client = socket.socket()
+                client.setblocking(False)
+                client.connect_ex(full.getsockname())
+                clients.append(client)
+            time.sleep(0.2)
+            output, elapsed = poll("open_nap", "sleep 30 & service=$!", f"poll_ports 1 $service {full.getsockname()[1]}", "kill $service")
+            self.assertEqual("up=0 programs=1", output)
+            self.assertLess(elapsed, 4.5)
+        finally:
+            for item in clients + [full]:
+                item.close()
+
+        # wait_listening itself, with the real check: a service up after 1.2 s takes two or three programs, not a dozen.
+        port = free_port()
+        with tempfile.TemporaryDirectory() as base:
+            result = self.run_setup_helper("wait_listening", f"""
+base={base}
+die() {{ echo "$*" >&2; exit 1; }}
+process_alive() {{ kill -0 "$1" 2>/dev/null; }}
+timeout() {{ echo started >> {base}/programs; command timeout "$@"; }}
+open_nap
+python3 -c 'import socket, time; time.sleep(1.2); s = socket.socket(); s.bind(("127.0.0.1", {port})); s.listen(); time.sleep(5)' &
+wait_listening Test $! 10 {port} && echo online
+kill $!
+echo "programs=$(wc -l < {base}/programs)"
+""")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("online", result.stdout)
+            programs = int(result.stdout.split("programs=")[1])
+            self.assertLessEqual(programs, 3)
+
+    def test_ports_in_use_before_a_start_are_found_by_one_program(self):
+        import socket
+        import time
+
+        def free_port():
+            probe = socket.socket()
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            return port
+
+        def busy(*ports, prelude=""):
+            with tempfile.TemporaryDirectory() as base:
+                body = (f"base={base}\ntimeout() {{ echo started >> {base}/programs; command timeout \"$@\"; }}\n"
+                        "listening() { timeout 1 bash -c ': </dev/tcp/127.0.0.1/$1' _ \"$1\" 2>/dev/null; }\n" + prelude
+                        + "find_busy_port " + " ".join(map(str, ports))
+                        + f"\nprintf 'busy=%s programs=%s\\n' \"$busy_port\" \"$(wc -l < {base}/programs)\"\n")
+                result = self.run_setup_helper("find_busy_port", "set -u\n" + body)
+                self.assertEqual(0, result.returncode, result.stderr)
+                return result.stdout.strip()
+
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        try:
+            open_port, closed, other = server.getsockname()[1], free_port(), free_port()
+            self.assertEqual("busy= programs=1", busy(closed, other))
+            self.assertEqual(f"busy={open_port} programs=1", busy(closed, open_port, other))
+            self.assertEqual(f"busy={open_port} programs=1", busy(open_port, closed))
+            # A check that runs out of time (here: bash too slow to start) goes on port by port, and still finds it.
+            slow = "timeout() { echo started >> $base/programs; if [[ $1 == 3 ]]; then return 124; fi; command timeout \"$@\"; }\n"
+            self.assertEqual(f"busy={open_port} programs=3", busy(closed, open_port, prelude=slow))
+            self.assertEqual("busy= programs=3", busy(closed, other, prelude=slow))
+        finally:
+            server.close()
+
+    def test_a_stopped_service_is_noticed_at_once(self):
+        # A stop waits for each service in turn (AscNet, the relay, MongoDB), and a restart or an update waits for the stop.
+        setup = (ANDROID / "setup.sh").read_text(encoding="utf-8")
+        functions = "\n".join(re.search(r"(?ms)^" + name + r"\(\) \{\n.*?^\}", setup).group()
+                              for name in ("process_alive", "nap", "open_nap", "wait_until_stopped", "stop_child"))
+        with tempfile.TemporaryDirectory() as base:
+            script = "set -Eeuo pipefail\n" + diagnostics(setup) + functions + f"""
+base={base}
+sleep() {{ echo sleep >> {base}/programs; command sleep "$@"; }}
+service_line() {{ :; }}
+open_nap
+python3 -c 'import signal, sys, time; signal.signal(signal.SIGTERM, lambda *a: sys.exit(0)); time.sleep(30)' &
+service=$!
+command sleep 0.5
+began=$EPOCHREALTIME
+stop_child Test "$service"
+echo "took=$(( (${{EPOCHREALTIME/./}} - ${{began/./}}) / 1000 )) code=$stopped_code"
+"""
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, result.returncode, result.stderr)
+            took, code = re.search(r"took=(\d+) code=(\S+)", result.stdout).groups()
+            self.assertEqual("0", code)
+            self.assertLess(int(took), 150)
+            self.assertFalse(Path(base, "programs").exists())
+
     def test_a_silent_relay_port_restarts_the_relay(self):
         stubs = """
 die() { echo "$*" >&2; exit 1; }
@@ -309,6 +453,149 @@ INFINITE_LOOP_TAKEOVER_SECONDS=1 runtime_control
             stuck_result = self.run_setup_helper("runtime_control", stuck)
             self.assertNotEqual(0, stuck_result.returncode)
             self.assertIn("Already running.", stuck_result.stderr)
+
+    def run_status_json(self, verify, install_running=False):
+        """setup.sh status --json against an installed release, with the guest check ending as `verify` says."""
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            release = root / "home/.local/share/infinite-loop/releases/runtime.a1b2c3d4"
+            (release / "server").mkdir(parents=True)
+            (release / "server/.runtime-verified").write_text("verified\n", encoding="utf-8")
+            (release / "version").write_text("1.8.5\n", encoding="utf-8")
+            (root / "home/.local/share/infinite-loop/current").symlink_to("releases/runtime.a1b2c3d4")
+            tools = root / "bin"
+            tools.mkdir()
+            # timeout stands in for the whole guest check: 124 is what it returns when the check ran out of time.
+            (tools / "timeout").write_text(f"#!/usr/bin/env bash\nexit {verify}\n", encoding="utf-8")
+            (tools / "proot-distro").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            env = dict(os.environ, HOME=str(root / "home"), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+            command = ["bash", str(ANDROID / "setup.sh"), "status", "--json"]
+            if not install_running:
+                return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+            # An install holds the runtime files (the components lock) for as long as it runs.
+            import fcntl
+            (root / "home/.cache").mkdir(parents=True)
+            with open(root / "home/.cache/infinite-loop-components.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+
+    def test_a_server_check_that_runs_out_of_time_does_not_call_the_server_missing(self):
+        # The launcher asks this every time it comes to the front. On a busy phone (the game running) the guest check can
+        # take longer than its 25 seconds: "not installed" then put the setup screen with "Install server" back up.
+        self.assertEqual('{"installed":true,"version":"1.8.5"}', self.run_status_json(0).stdout.strip())
+        for ran_out in (124, 137):
+            result = self.run_status_json(ran_out)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual('{"installed":true,"version":"1.8.5","verified":false}', result.stdout.strip())
+        # A check that ran and failed still says so.
+        self.assertEqual('{"installed":false}', self.run_status_json(1).stdout.strip())
+
+    @unittest.skipUnless(shutil.which("flock"), "flock unavailable")
+    def test_the_server_status_during_an_install_answers_with_the_release_in_place(self):
+        # Asked while an update installs (the launcher restarted meanwhile): no answer made the launcher show its first
+        # Termux steps again, as if Termux had been reset.
+        result = self.run_status_json(1, install_running=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual('{"installed":true,"version":"1.8.5","verified":false}', result.stdout.strip())
+
+    def test_a_passed_server_check_is_remembered_until_the_runtime_changes(self):
+        # status --json is asked every time the launcher comes to the front; its guest check (a proot login running MongoDB,
+        # Python with its packages, pip and .NET) costs seconds of the phone's CPU each time.
+        import time
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            home = root / "home"
+            termux = home / ".local/share/infinite-loop"
+            release = termux / "releases/runtime.a1b2c3d4"
+            server = release / "server"
+            for folder in ("Configs", "table", "mongo/usr/bin"):
+                (server / folder).mkdir(parents=True)
+            (termux / "control").mkdir()
+            (server / ".runtime-verified").write_text("verified\n", encoding="utf-8")
+            (server / "AscNet.dll").write_text("x", encoding="utf-8")
+            (server / "relay.py").write_text("", encoding="utf-8")
+            (server / "mongo/usr/bin/mongod").write_text("", encoding="utf-8")
+            (release / "version").write_text("1.8.5\n", encoding="utf-8")
+            script = root / "setup.sh"
+            script.write_text((ANDROID / "setup.sh").read_text(encoding="utf-8").replace("/sdcard/Download", (root / "shared").as_posix()),
+                              encoding="utf-8")
+            (release / "setup.sh").symlink_to(script)
+            (termux / "current").symlink_to("releases/runtime.a1b2c3d4")
+            rootfs = root / "usr/var/lib/proot-distro/containers/infinite-loop/rootfs"
+            venv = rootfs / "root/.local/share/infinite-loop/venvs/runtime.x1"
+            for folder in ("bin", "lib", "usr/bin", "usr/lib", "usr/share"):
+                (venv / folder if folder in ("bin", "lib") else rootfs / folder).mkdir(parents=True, exist_ok=True)
+            (venv / "bin/python").symlink_to("/usr/bin/python3.12")
+            (server / ".venv").symlink_to("/root/.local/share/infinite-loop/venvs/runtime.x1")
+            nested_dependencies = (venv / "lib/python3.12/site-packages/UnityPy/__init__.py",
+                                   rootfs / "usr/share/dotnet/shared/Microsoft.AspNetCore.App/8.0.0/Microsoft.AspNetCore.dll")
+            for dependency in nested_dependencies:
+                dependency.parent.mkdir(parents=True)
+                dependency.write_text("dependency", encoding="utf-8")
+            tools = root / "bin"
+            tools.mkdir()
+            # timeout stands in for the whole guest check, as in run_status_json; each run is counted.
+            (tools / "timeout").write_text(f"#!/usr/bin/env bash\necho run >> {root}/checks\nexit $(cat {root}/verify)\n", encoding="utf-8")
+            (tools / "proot-distro").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            env = dict(os.environ, HOME=str(home), PREFIX=str(root / "usr"), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+            cache = termux / "control/status-verified"
+
+            def status(verify=0):
+                (root / "verify").write_text(str(verify), encoding="utf-8")
+                before = len((root / "checks").read_text().split()) if (root / "checks").exists() else 0
+                result = subprocess.run(["bash", str(script), "status", "--json"], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, result.returncode, result.stderr)
+                after = len((root / "checks").read_text().split()) if (root / "checks").exists() else 0
+                return result.stdout.strip(), after - before
+
+            installed = '{"installed":true,"version":"1.8.5"}'
+            self.assertEqual((installed, 1), status())
+            self.assertTrue(cache.is_file())
+            self.assertEqual((installed, 0), status())
+            self.assertEqual((installed, 0), status())
+            # A changed server file, Python runtime, or guest system: checked again.
+            for changed in (server / "AscNet.dll", venv / "lib", rootfs / "usr/lib"):
+                with self.subTest(changed=changed.name):
+                    stamp = changed.stat().st_mtime + 5
+                    os.utime(changed, (stamp, stamp))
+                    self.assertEqual((installed, 1), status())
+                    self.assertEqual((installed, 0), status())
+            for dependency in nested_dependencies:
+                with self.subTest(missing=dependency.name):
+                    dependency.unlink()
+                    self.assertEqual(('{"installed":false}', 1), status(1))
+                    self.assertFalse(cache.exists())
+                    dependency.write_text("dependency", encoding="utf-8")
+                    self.assertEqual((installed, 1), status())
+                    self.assertEqual((installed, 0), status())
+            # A check that failed is not remembered, and forgets the one before it.
+            os.utime(server / "AscNet.dll", (time.time() + 20, time.time() + 20))
+            self.assertEqual(('{"installed":false}', 1), status(1))
+            self.assertFalse(cache.exists())
+            self.assertEqual((installed, 1), status())
+            # One that ran out of time is not remembered either.
+            cache.unlink()
+            self.assertEqual(('{"installed":true,"version":"1.8.5","verified":false}', 1), status(124))
+            self.assertEqual((installed, 1), status())
+            self.assertEqual((installed, 0), status())
+            # After 12 hours the check runs again.
+            lines = cache.read_text().splitlines()
+            cache.write_text("\n".join([f"checked {int(time.time()) - 43201}"] + lines[1:]) + "\n")
+            self.assertEqual((installed, 1), status())
+            self.assertEqual((installed, 0), status())
+            # A start that failed: the next status check runs in full.
+            started = subprocess.run(["bash", str(script), "start"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(0, started.returncode)
+            self.assertFalse(cache.exists())
+            self.assertEqual((installed, 1), status())
+            # Without a guest system to describe (proot-distro's folder elsewhere), every status check runs in full.
+            env["PREFIX"] = str(root / "elsewhere")
+            self.assertEqual((installed, 1), status())
+            self.assertEqual((installed, 1), status())
 
     def test_an_install_takes_over_from_a_server_whose_termux_session_was_closed(self):
         # The update and the first install hold the Termux-side runtime lock, so a run.lock holder is a server left behind
