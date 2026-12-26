@@ -93,8 +93,6 @@ class ReleasePackagingTest(unittest.TestCase):
         android = Path(__file__).resolve().parents[1]
         pack = (android / 'pack.ps1').read_text(encoding='utf-8')
         workflow = (android.parent / '.github/workflows/android-release.yml').read_text(encoding='utf-8')
-        runtime_build = (android / 'ci/build-runtime.sh').read_text(encoding='utf-8')
-        p2p_build = (android / 'ci/build-p2p.sh').read_text(encoding='utf-8')
         pins = (android / 'runtime/requirements.txt').read_text(encoding='utf-8')
         self.assertIn('UnityPy==1.25.2', pins)
         self.assertNotIn('--hash', pins, 'hashes are generated from the bundled wheels, never written by hand')
@@ -103,10 +101,11 @@ class ReleasePackagingTest(unittest.TestCase):
             self.assertIn(step, pack)
         self.assertIn('6e273ab0e991c4e79bc8b1bbb9b9dd739ccac1a8712a541a214078886b7b790f', pack)
         self.assertIn('1953c1fd9708904f8fc1f67774843b4cc3d03e5f2a578ff4d654d0625456bc28', pack)
-        for text in ('runs-on: ubuntu-24.04-arm', 'name: android-runtime', 'Android/ci/build-runtime.sh', 'Android/ci/build-p2p.sh'):
+        for text in ('runs-on: ubuntu-24.04-arm', 'Android/ci/build-runtime.sh', 'name: android-runtime'):
             self.assertIn(text, workflow)
+        runtime = (android / 'ci/build-runtime.sh').read_text(encoding='utf-8')
         for text in ('aarch64-unknown-linux-musl', 'wheelhouse.py native', 'debbundle.py build', 'docker run --rm --network none'):
-            self.assertIn(text, runtime_build + p2p_build)
+            self.assertIn(text, runtime)
         tracked = subprocess.run(['git', 'ls-files', 'Android/runtime'], cwd=android.parent,
                                  capture_output=True, text=True, encoding='utf-8').stdout
         for name in ('moddetect-aarch64', 'ascnet-p2p-aarch64', 'rish_shizuku.dex', '.whl', 'runtime/debs', 'requirements.lock'):
@@ -148,7 +147,8 @@ class ReleasePackagingTest(unittest.TestCase):
             package = root / 'package'
             files = {'setup.sh': b'setup', 'server-arm64.tar.gz': b'server', 'runtime/modctl.py': b'modctl', 'runtime/outbound_proxy.py': b'proxy',
                      'runtime/debs/Packages': b'packages', 'runtime/debs/a.deb': b'deb',
-                     'runtime/wheels/one.whl': b'wheel', 'runtime/requirements.lock': b'lock', 'SHA256SUMS': b'sums'}
+                     'runtime/wheels/one.whl': b'wheel', 'runtime/requirements.lock': b'lock', 'SHA256SUMS': b'sums',
+                     'Infinite-Loop.apk': b'apk'}
             for name, body in files.items():
                 path = package / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,6 +185,7 @@ class ReleasePackagingTest(unittest.TestCase):
                 setup = set(archive.namelist())
             with zipfile.ZipFile(root / 'first' / 'Infinite-Loop-Runtime.zip') as archive:
                 runtime = set(archive.namelist())
+            # The phone already has the app: it is not downloaded again with every server update.
             self.assertEqual({'setup.sh', 'server-arm64.tar.gz', 'runtime/modctl.py', 'runtime/outbound_proxy.py'}, server)
             self.assertEqual({'setup.sh', 'runtime/modctl.py', 'runtime/outbound_proxy.py'}, setup)
             self.assertEqual({'runtime/debs/Packages', 'runtime/debs/a.deb', 'runtime/wheels/one.whl', 'runtime/requirements.lock'}, runtime)

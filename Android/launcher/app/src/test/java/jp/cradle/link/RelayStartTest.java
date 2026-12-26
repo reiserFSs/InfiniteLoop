@@ -56,4 +56,16 @@ public class RelayStartTest {
         assertFalse(RelayStart.retryOnReturn(true, 2, true, false));
         assertFalse(RelayStart.retryOnReturn(true, 2, false, true));
     }
+
+    @Test
+    public void anAlwaysOnStartByAndroidNamesNoGameAndIsNotAFailure() {
+        // Android starts the service of the always-on VPN app at boot with only the VpnService action and no extras.
+        assertTrue(RelayStart.startedBySystem("android.net.VpnService", null));
+        assertTrue(RelayStart.startedBySystem("android.net.VpnService", ""));
+        // PLAY always names the game; any other start without one is still a real failure.
+        assertFalse(RelayStart.startedBySystem("android.net.VpnService", "com.kurogame.haru.hero"));
+        assertFalse(RelayStart.startedBySystem(null, "com.kurogame.haru.hero"));
+        assertFalse(RelayStart.startedBySystem(null, null));
+        assertFalse(RelayStart.startedBySystem("jp.cradle.link.STOP_RELAY", null));
+    }
 }

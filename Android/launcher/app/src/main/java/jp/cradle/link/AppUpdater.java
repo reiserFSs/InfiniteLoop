@@ -144,24 +144,30 @@ final class AppUpdater {
             FutureTask<byte[]> sums = new FutureTask<>(() -> read(sumsUrl, MAX_SUMS_BYTES));
             new Thread(sums, "update-checksums").start();
             boolean transferred = false;
+            boolean checksumRead = false;
+            String url = UpdateChecker.assetUrl(repository, tag, UpdateChecker.APK);
             try {
-                String url = UpdateChecker.assetUrl(repository, tag, UpdateChecker.APK);
                 String actual = downloadTo(url, apk, MAX_APK_BYTES, "Update is too large", 64 << 10, progress);
                 transferred = true;
-                String expected = UpdateChecker.expectedHash(new String(await(sums), StandardCharsets.UTF_8), UpdateChecker.APK);
+                byte[] list = await(sums);
+                checksumRead = true;
+                String expected = UpdateChecker.expectedHash(new String(list, StandardCharsets.UTF_8), UpdateChecker.APK);
                 LogDetail.event("net", "app update checksum: " + UpdateChecker.APK + " size " + LogDetail.bytes(apk.length())
                     + ", expected " + (expected == null ? "none listed" : LogDetail.prefix(expected)) + ", actual " + LogDetail.prefix(actual)
                     + " -> " + (expected == null ? "NO CHECKSUM" : actual.equals(expected) ? "match" : "MISMATCH"));
                 if (expected == null) throw new IOException("Release has no checksum for " + UpdateChecker.APK);
                 if (!actual.equals(expected)) throw new IOException("Checksum mismatch");
                 verifyPackage(context, apk);
+                DownloadResume.clear(apk);
                 LogDetail.event("net", "app update download: " + tag + " ready, " + LogDetail.bytes(apk.length()) + " in "
                     + (LogDetail.now() - started) + " ms");
                 return apk;
             } catch (IOException | RuntimeException exception) {
                 sums.cancel(true);
-                // A cut-off transfer keeps its bytes for the next tap; a file that failed its checks starts over.
-                boolean kept = DownloadResume.keepPartial(transferred, exception) && apk.exists();
+                // A cut-off transfer keeps its bytes for the next tap, and so does a whole file whose checksum list did not
+                // arrive (it is checked on that tap); a file that failed its checks starts over.
+                boolean kept = (DownloadResume.keepPartial(transferred, exception)
+                    || DownloadResume.keepFinished(transferred, checksumRead, exception) && keepFinished(apk, url)) && apk.exists();
                 boolean deleted = !kept && DownloadResume.discard(apk);
                 LogDetail.event("net", "app update download failed after " + (LogDetail.now() - started) + " ms (partial file "
                     + DownloadResume.describe(kept, deleted) + "): " + LogDetail.throwable(exception));
@@ -244,11 +250,14 @@ final class AppUpdater {
             String actual;
             String expected = null;
             boolean transferred = false;
+            boolean checksumRead = false;
             try {
                 actual = downloadTo(asset.url, apk, MAX_DEPENDENCY_BYTES, "Download is too large", 128 << 10, progress);
                 transferred = true;
                 if (sums != null) {
-                    expected = UpdateChecker.expectedHash(new String(await(sums), StandardCharsets.UTF_8), asset.name);
+                    byte[] list = await(sums);
+                    checksumRead = true;
+                    expected = UpdateChecker.expectedHash(new String(list, StandardCharsets.UTF_8), asset.name);
                     if (expected == null) {
                         LogDetail.event("net", "dependency checksum: " + asset.name + " is not listed in " + choice.checksum.name);
                         throw new IOException(kind.title + " release has no checksum for its APK");
@@ -256,7 +265,8 @@ final class AppUpdater {
                 }
             } catch (IOException | RuntimeException exception) {
                 if (sums != null) sums.cancel(true);
-                boolean kept = DownloadResume.keepPartial(transferred, exception) && apk.exists();
+                boolean kept = (DownloadResume.keepPartial(transferred, exception)
+                    || DownloadResume.keepFinished(transferred, checksumRead, exception) && keepFinished(apk, asset.url)) && apk.exists();
                 boolean deleted = !kept && DownloadResume.discard(apk);
                 LogDetail.event("net", "dependency download of " + kind.title + " failed after " + (LogDetail.now() - started)
                     + " ms (partial file " + DownloadResume.describe(kept, deleted) + "): " + LogDetail.throwable(exception));
@@ -266,7 +276,7 @@ final class AppUpdater {
                 + (expected == null ? "none (release publishes no checksums)" : LogDetail.prefix(expected)) + ", actual "
                 + LogDetail.prefix(actual) + " -> " + (expected == null ? "not checked" : actual.equals(expected) ? "match" : "MISMATCH"));
             if (expected != null && !actual.equals(expected)) {
-                apk.delete();
+                DownloadResume.discard(apk);
                 throw new IOException("Checksum mismatch");
             }
             PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
@@ -274,9 +284,10 @@ final class AppUpdater {
                 + (archive == null ? "unreadable" : archive.packageName + " version " + archive.versionName + " (" + archive.getLongVersionCode() + ")")
                 + ", expected " + kind.packageName);
             if (archive == null || !kind.packageName.equals(archive.packageName)) {
-                apk.delete();
+                DownloadResume.discard(apk);
                 throw new IOException("Download is not " + kind.title);
             }
+            DownloadResume.clear(apk);
             LogDetail.event("net", "dependency download: " + kind.title + " ready, " + LogDetail.bytes(apk.length()) + " in "
                 + (LogDetail.now() - started) + " ms");
             return apk;
@@ -434,7 +445,26 @@ final class AppUpdater {
     private static String downloadTo(String url, File target, long limit, String tooLarge, int step, Progress progress) throws IOException {
         long onDisk = target.exists() ? target.length() : 0;
         DownloadResume.Plan plan = DownloadResume.plan(DownloadResume.load(target), url, onDisk);
-        if (plan.from > 0 && plan.from < limit) {
+        if (plan.finished && onDisk <= limit) {
+            // The note stays until the caller has checked the file; a failed check deletes both.
+            LogDetail.event("net", "download: " + target.getName() + ": " + plan.reason + "; hashing it instead of downloading again");
+            MessageDigest digest;
+            try {
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException exception) {
+                throw new IOException(exception);
+            }
+            try {
+                hashPrefix(target, onDisk, digest);
+            } catch (IOException unreadable) {
+                // A file that cannot be read back is not kept for yet another try: the caller deletes it and its note.
+                LogDetail.event("net", "download: the finished " + target.getName() + " cannot be read: " + LogDetail.brief(unreadable));
+                throw new DownloadResume.Unusable("Cannot read the finished download");
+            }
+            progress.update(onDisk, onDisk);
+            return hex(digest.digest());
+        }
+        if (plan.from > 0 && plan.from < limit && !plan.finished) {
             LogDetail.event("net", "download: " + target.getName() + " has " + LogDetail.bytes(onDisk) + " from an earlier try: " + plan.reason);
         } else {
             if (target.exists()) {
@@ -458,6 +488,20 @@ final class AppUpdater {
         });
         DownloadResume.clear(target);
         return hash;
+    }
+
+    /** Notes that {@code apk} is the whole of {@code url}, so the next tap only checks it; false when the note cannot be written. */
+    private static boolean keepFinished(File apk, String url) {
+        if (!apk.isFile()) return false;
+        try {
+            DownloadResume.saveFinished(apk, url, apk.length());
+            LogDetail.event("net", "download: " + apk.getName() + " finished but its checksum list did not arrive; kept whole ("
+                + LogDetail.bytes(apk.length()) + ") for the next tap, which checks it before use");
+            return true;
+        } catch (IOException | RuntimeException error) {
+            LogDetail.event("net", "download: note for the finished " + apk.getName() + " not saved: " + LogDetail.brief(error));
+            return false;
+        }
     }
 
     /** Claims {@code file} for one download in this process; a second claim fails before anything touches the file. */

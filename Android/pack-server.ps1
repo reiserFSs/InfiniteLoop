@@ -15,6 +15,12 @@ try {
     if ($P2pBinary) {
         if (-not (Test-Path -LiteralPath $P2pBinary -PathType Leaf)) { throw 'P2P binary is missing.' }
         Copy-Item -LiteralPath $P2pBinary -Destination (Join-Path $publish 'ascnet-p2p-aarch64')
+        $licenses = Join-Path $publish 'licenses/netwatch'
+        $null = New-Item -ItemType Directory -Force -Path $licenses
+        $sourceLicenses = Join-Path $PSScriptRoot '../AscNet.P2P/vendor/netwatch'
+        foreach ($name in 'LICENSE-APACHE', 'LICENSE-MIT') {
+            Copy-Item -LiteralPath (Join-Path $sourceLicenses $name) -Destination $licenses
+        }
         if (-not $IsWindows) {
             & chmod 755 (Join-Path $publish 'ascnet-p2p-aarch64')
             if ($LASTEXITCODE -ne 0) { throw 'Could not mark P2P binary executable.' }

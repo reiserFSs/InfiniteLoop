@@ -5,10 +5,11 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
-from setup_snippets import diagnostics
+from setup_snippets import POLL_PORTS_BY_LISTENING, diagnostics
 
 
 class RelayRuntimeTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class RelayRuntimeTests(unittest.TestCase):
             executable.chmod(0o755)
             script = "set -e\n" + diagnostics(setup) + relay + "\n" + alive + '''
 listening() { sleep .1; timeout 1 bash -c ': </dev/tcp/127.0.0.1/$1' _ "$1"; }
-service_exited() { wait "$2" || exit "$?"; exit 1; }
+''' + POLL_PORTS_BY_LISTENING + '''service_exited() { wait "$2" || exit "$?"; exit 1; }
 die() { exit 1; }
 phase() { echo "$1"; }
 relay_start "" local
@@ -62,7 +63,7 @@ relay_start "" local
             script = diagnostics(setup) + functions + '''
 set -eu
 listening() { timeout 1 bash -c ': </dev/tcp/127.0.0.1/$1' _ "$1" 2>/dev/null; }
-die() { echo "$1" >&2; exit 1; }
+''' + POLL_PORTS_BY_LISTENING + '''die() { echo "$1" >&2; exit 1; }
 service_exited() { die "$1 exited"; }
 trap 'if [[ -n ${outbound_pid:-} ]]; then kill "$outbound_pid"; wait "$outbound_pid" || :; fi' EXIT
 relay_spawn "" local
@@ -115,8 +116,52 @@ listening "$target"
 
     def test_the_log_is_copied_to_shared_storage_only_when_it_changed(self):
         setup = (Path(__file__).parents[1] / "setup.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
-        loop = re.search(r"\( while sleep 15; do (.*?); done \)", setup).group(1)
-        self.assertEqual('[[ $work_log -nt $share/$log_name.log.tmp ]] && publish "$log_name.log.tmp"', loop)
+        loop = re.search(r"\( while sleep 15; do (.*); done \)", setup).group(1)
+        self.assertTrue(loop.endswith('; [[ $work_log -nt $share/$log_name.log.tmp ]] && publish "$log_name.log.tmp"'), loop)
+
+    def test_the_log_syncer_ends_when_its_wrapper_is_killed(self):
+        # Android can SIGKILL the logged wrapper on its own (its children live on): the background loop then copied the log
+        # to shared storage every 15 seconds for as long as the phone stayed on.
+        setup = (Path(__file__).parents[1] / "setup.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+        line = re.search(r"(?m)^\s*(\( .*?while sleep 15; do .*; done \).*&)$", setup).group(1)
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash unavailable")
+        script = (
+            'work_log=$1/work.log; share=$1/share; log_name=start-cradle\n'
+            'mkdir -p "$share"; : > "$work_log"\n'
+            'publish() { : > "$share/$1"; }\n'
+            + line.replace("sleep 15", "sleep .1") + '\n'
+            'echo "$!"\n'
+            'exec sleep 30\n'
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = subprocess.Popen([bash, "-c", script, "_", directory], stdout=subprocess.PIPE, text=True)
+            try:
+                syncer = int(wrapper.stdout.readline())
+                time.sleep(.3)
+                self.assertTrue(self._running(syncer), "the syncer runs while its wrapper does")
+                wrapper.kill()
+                wrapper.wait(5)
+                deadline = time.monotonic() + 3
+                while self._running(syncer) and time.monotonic() < deadline:
+                    time.sleep(.05)
+                outlived = self._running(syncer)
+                if outlived:
+                    os.kill(syncer, 9)
+                self.assertFalse(outlived, "the syncer outlived its wrapper")
+            finally:
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                wrapper.stdout.close()
+
+    @staticmethod
+    def _running(pid):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
     def test_stop_request_survives_guest_startup(self):
         setup = (Path(__file__).parents[1] / "setup.sh").read_text(encoding="utf-8")
@@ -141,6 +186,39 @@ test -f "$1/control/stop"
             self.assertEqual(0, result.returncode, result.stderr)
             section = setup[setup.index("    start|relay-only|maintenance)\n        command -v proot-distro"):]
             self.assertLess(section.index('rm -f -- "$control/stop"'), section.index('proot-distro login'))
+
+    def test_a_stop_request_ends_a_service_wait_at_once(self):
+        # The launcher asks a start that did not come up in time to stop, so that Try again finds the runtime free. A start
+        # still waiting for a port (up to 180 s for MongoDB) did not see the request until its wait ran out, and the next
+        # start then failed with "Another runtime operation is active."
+        setup = (Path(__file__).parents[1] / "setup.sh").read_text(encoding="utf-8")
+        functions = "\n".join(re.search(r"(?ms)^" + name + r"\(\) \{\n.*?^\}", setup).group()
+                              for name in ("wait_listening", "process_alive", "nap"))
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            script = "set -Eeuo pipefail\n" + diagnostics(setup) + functions + '''
+control=$1
+listening() { return 1; }
+''' + POLL_PORTS_BY_LISTENING + '''service_exited() { echo "exited:$1"; exit 3; }
+die() { echo "died:$*"; exit 1; }
+sleep 30 >/dev/null 2>&1 & service=$!
+trap 'echo cleanup; kill "$service" 2>/dev/null || true' EXIT
+( sleep .5; : > "$control/stop" ) >/dev/null 2>&1 &
+wait_listening MongoDB "$service" 20 27017 || die 'MongoDB did not start.'
+echo "carried on"
+'''
+            started = time.monotonic()
+            result = subprocess.run([bash, "-c", script, "_", directory], capture_output=True, text=True, timeout=30)
+            elapsed = time.monotonic() - started
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertLess(elapsed, 5)
+            self.assertNotIn("died:", result.stdout)
+            self.assertNotIn("carried on", result.stdout)
+            self.assertIn("cleanup", result.stdout)
+            # The request stays for the supervisor's exit trap, which reads it to log why it stopped and then removes it.
+            self.assertTrue((Path(directory) / "stop").exists())
 
     def test_remote_origin_is_normalized_and_paths_are_rejected(self):
         setup = (Path(__file__).parents[1] / "setup.sh").read_text(encoding="utf-8")

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zipfile
 from collections.abc import Callable
 from contextlib import contextmanager
 from http.client import HTTPException, HTTPSConnection, RemoteDisconnected
@@ -31,6 +32,134 @@ REGIONS = {
     "tw": ("com.kurogame.punishing.grayraven.tw", "KaWGXt8A8wm5iqm5",
            "prod-twcdn-ak.pgr-game.com", "prod-twcdn-aliyun.kurogame.net"),
 }
+# Compatibility hints only. The current installed APK is authoritative; never pin a future client to these values.
+# The 7.0 hints are from supported-client.json (PC); Android must confirm them against official metadata.
+KEY_70 = {"en": "O7flkAzXnuVnBmYk", "jp": "PmbFdeo7JRE4Z47K", "tw": "03uQL9cxI4DIJHTn",
+          "kr": "52z50zHrAOOW8xqo", "cn": "5gzSUOFaooIZ6Qmd"}
+APK_CONFIG_LIMIT = 128 * 1024 * 1024
+KEY_PATTERN = re.compile(rb"\x07\x00\x00\x00Release\x00{0,3}\x10\x00\x00\x00([A-Za-z0-9_-]{16})")
+
+
+def config_keys(data: bytes, packages: tuple[str, ...], version: str) -> list[str]:
+    """Unity serialized XBuildConfig: package, app version, Release, CDNKey (length-prefixed strings)."""
+    result = []
+    marker = b"XBuildConfig"
+    family = version.rsplit(".", 1)[0] + ".0"
+    pos = 0
+    while (pos := data.find(marker, pos)) != -1:
+        next_marker = data.find(marker, pos + len(marker))
+        end = min(pos + 4096, next_marker) if next_marker != -1 else pos + 4096
+        block = data[pos:end]
+        if any(pkg.encode() in block for pkg in packages) and any(v.encode() in block for v in (version, family)):
+            for key in KEY_PATTERN.findall(block):
+                if (value := key.decode("ascii")) not in result:
+                    result.append(value)
+                    if len(result) >= 4:
+                        return result
+        pos += len(marker)
+    return result
+
+
+def stream_config_keys(stream, packages: tuple[str, ...], version: str) -> list[str]:
+    keys = []
+    tail = b""
+    remaining = APK_CONFIG_LIMIT
+    while remaining > 0 and (chunk := stream.read(min(1024 * 1024, remaining))):
+        remaining -= len(chunk)
+        block = tail + chunk
+        for key in config_keys(block, packages, version):
+            if key not in keys:
+                keys.append(key)
+                if len(keys) >= 4:
+                    return keys
+        tail = block[-4112:]
+    return keys
+
+
+def apk_config_keys(apks: list[str], packages: tuple[str, ...], version: str) -> list[str]:
+    keys = []
+    for apk in apks:
+        try:
+            with zipfile.ZipFile(apk) as archive:
+                for entry in archive.infolist():
+                    if entry.filename.rsplit("/", 1)[-1] not in ("resources.assets", "globalgamemanagers.assets", "data.unity3d"):
+                        continue
+                    if not 0 < entry.file_size:
+                        continue
+                    with archive.open(entry) as stream:
+                        for key in stream_config_keys(stream, packages, version):
+                            if key not in keys:
+                                keys.append(key)
+                                if len(keys) >= 4:
+                                    return keys
+        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+            continue
+    return keys
+
+
+def installed_config_keys(partner, package: str, region: str, version: str) -> list[str]:
+    canonical = REGIONS[region][0]
+    try:
+        paths = partner.run(f"pm path {shlex.quote(package)}", verify_exit=True).splitlines()
+        apks = [line.removeprefix("package:").strip() for line in paths if line.startswith("package:/")]
+        keys = apk_config_keys(apks, (canonical, package), version)
+        # Termux may not be allowed to open an installed APK directly; Shizuku can read the same bounded entry.
+        if keys:
+            return keys
+        if not apks or all(os.access(apk, os.R_OK) for apk in apks):
+            return []
+        SHARE.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SHARE, prefix="apk-config-") as directory:
+            target = Path(directory) / "resources.assets"
+            q = shlex.quote
+            for apk in apks[:16]:
+                for entry in ("assets/bin/Data/resources.assets", "assets/bin/Data/globalgamemanagers.assets", "assets/bin/Data/data.unity3d"):
+                    # 'head -c' bounds the scratch file even if the APK is malformed.
+                    partner.run(f"unzip -p {q(apk)} {q(entry)} 2>/dev/null | head -c {APK_CONFIG_LIMIT} > {q(str(target))}",
+                                verify_exit=True)
+                    if target.is_file():
+                        with target.open("rb") as stream:
+                            keys = stream_config_keys(stream, (canonical, package), version)
+                        if keys:
+                            return keys
+        return []
+    except (OSError, RuntimeError):
+        return []
+
+
+def config_routes(package: str, region: str, version: str, keys: list[str] | None = None):
+    canonical, legacy, *hosts = REGIONS[region]
+    hint = KEY_70[region]
+    preferred = (hint, legacy) if version.startswith("7.") else (legacy, hint)
+    for key in dict.fromkeys([*(keys or []), *preferred]):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16}", key):
+            continue
+        for identifier in dict.fromkeys((canonical, package)):
+            for candidate in dict.fromkeys((version, version.rsplit(".", 1)[0] + ".0")):
+                route = f"{key}/{identifier}/{candidate}/android"
+                yield tuple(hosts), route
+
+
+def config_candidates(package: str, region: str, version: str, keys: list[str] | None = None):
+    """Try each verified official host/route. A 404 must not pin a whole region to obsolete metadata."""
+    errors = []
+    found = False
+    for hosts, route in config_routes(package, region, version, keys):
+        path = f"client/config/{route}/config.tab"
+        try:
+            raw = fetch(hosts, path, 256 * 1024).decode("utf-8")
+            config = {row[0]: row[2].strip() for line in raw.splitlines() if len(row := line.split("\t", 3)) >= 3}
+            if not SHA1.fullmatch(config.get("IndexSha1", "")):
+                raise ValueError("missing official matrix checksum")
+        except (OSError, ValueError) as exc:
+            errors.append(f"{route}: {exc}")
+            continue
+        found = True
+        yield hosts, f"client/patch/{route}/Release", config
+    if not found:
+        raise OSError("No verified official Android configuration: " + "; ".join(errors))
+
+
 INDEX_LIMIT = 32 * 1024 * 1024
 WORK_LIMIT = 20_000_000_000
 DOWNLOAD_WORKERS = 24
@@ -565,16 +694,14 @@ def verify_ready_launch(partner, detector: str, package: str, launch_build: str,
                 verify_exit=True)
     print(f"Verified startup {launch_build}: {len(expected)} files ({profile_name})", flush=True)
 
-def apply(partner, detector: str, package: str, region: str, version: str, target: str, matrix_sha: str) -> None:
+def apply(partner, detector: str, package: str, region: str, version: str, target: str, matrix_sha: str,
+          *, keys: list[str] | None = None) -> None:
     report_progress("connect")
-    config_package, key, *hosts_list = REGIONS[region]
-    hosts = tuple(hosts_list)
-    release = f"client/patch/{key}/{config_package}/{version}/android/Release"
-    config_path = f"client/config/{key}/{config_package}/{version}/android/config.tab"
-    raw = fetch(hosts, config_path, 256 * 1024).decode("utf-8")
-    config = {row[0]: row[2] for line in raw.splitlines() if len(row := line.split("\t", 3)) >= 3}
-    if (config.get("PreloadEnable") != "1" or config.get("PreloadSvnVersion") != target
-            or config.get("PreloadSha", "").lower() != matrix_sha):
+    for hosts, release, config in config_candidates(package, region, version, keys):
+        if (config.get("PreloadEnable") == "1" and config.get("PreloadSvnVersion") == target
+                and config.get("PreloadSha", "").lower() == matrix_sha):
+            break
+    else:
         raise ValueError("The official preload has changed. Refresh the CDN information first.")
     old_sha = config.get("IndexSha1", "").lower()
     if not SHA1.fullmatch(old_sha):
@@ -835,39 +962,183 @@ def repair_plan(index_sha: str, rows: dict[str, Row]) -> str:
     return hashlib.sha256(json.dumps([index_sha, data], separators=(",", ":")).encode()).hexdigest()
 
 
+# Keep verified originals outside both the game's updater-managed matrix and Cradle's replaced release tree.
+ORIGINAL_VAULT = Path.home() / ".local/share/cradle-mod-originals"
+ORIGINAL_LIMIT = 256 * 1024 * 1024
+RECOVERY_PACKAGE = re.compile(r"com\.(?:kurogame|herogame)\.(?:gplay\.)?(?:punishing\.grayraven\.(?:en|jp|tw|kr)|haru\.(?:kuro|hero))")
+
+
+def recovery_phase(phase: str) -> None:
+    # setup.sh's logged-command wrapper keeps stderr in mod-apply.log, and mod-alive reads phase= lines.
+    import sys
+    print(f"phase={phase} status=running", file=sys.stderr, flush=True)
+
+
+def cache_original(package: str, bundle: str, source: Path) -> None:
+    """Only call after --stage-original succeeded; sources are verified against the active index there."""
+    if not RECOVERY_PACKAGE.fullmatch(package) or not re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{40})\.uab", bundle):
+        raise ValueError("Invalid original-cache address")
+    size = source.stat().st_size
+    if not 0 < size <= ORIGINAL_LIMIT:
+        raise ValueError("Original exceeds cache size limit")
+    with source.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha1").hexdigest()
+    folder = ORIGINAL_VAULT / package
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination = folder / f"{bundle}.{digest}"
+    if sha_matches(destination, size, digest):
+        return
+    if shutil.disk_usage(folder).free < size + 64 * 1024 * 1024:
+        raise OSError("Insufficient space for an independent MOD original")
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".original-", delete=False) as tmp:
+        temporary = Path(tmp.name)
+    try:
+        shutil.copyfile(source, temporary)
+        if not sha_matches(temporary, size, digest):
+            raise ValueError("MOD original changed while archiving")
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    # Keep the newest two verified copies per client, including different physical bundle names.
+    retained = sorted((f for f in folder.iterdir() if f.is_file() and not f.is_symlink()
+                       and re.fullmatch(r"[0-9a-f]{16}(?:[0-9a-f]{24})?\.uab\.[0-9a-f]{40}", f.name)),
+                      key=lambda f: f.stat().st_mtime_ns, reverse=True)
+    for old in retained[2:]:
+        old.unlink(missing_ok=True)
+
+
+def recover_missing_lua_backup(partner, detector: str, package: str, region: str, version: str,
+                               bundle: str, *, keys: list[str] | None = None, repair_target: bool = False) -> None:
+    """Recover a uniquely identified Lua original, using only its current index row.
+    Retain invalid files; replace a damaged game target only if its Lua structure is not readable.
+    """
+    if (not RECOVERY_PACKAGE.fullmatch(package) or region not in REGIONS
+            or (region != "cn" and not package.endswith("." + region))
+            or (region == "cn" and not package.endswith((".haru.hero", ".haru.kuro")))
+            or not re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{40})\.uab", bundle)):
+        raise ValueError("MOD_ORIGINAL_ID: Invalid Lua recovery address")
+    q = shlex.quote
+    root = f"/sdcard/Android/data/{package}/files/document/matrix"
+    installed = root + "/index"
+    target = root + "/" + bundle
+    backup = target + ".ascnet-backup"
+    meta = backup + ".meta"
+    stopped = f"if pidof {q(package)} >/dev/null 2>&1; then echo 'MOD_GAME_RUNNING: Close PGR before repairing MODs.' >&2; exit 20; fi"
+    recovery_phase("Checking Lua original")
+    output = partner.run(f"sha1sum {q(installed)}", verify_exit=True)
+    digest = next((m.group(1).lower() for line in output.splitlines()
+                   if (m := re.match(r"^([a-fA-F0-9]{40})\s", line.strip()))), "")
+    if not SHA1.fullmatch(digest):
+        raise ValueError("MOD_INDEX_INVALID: Invalid installed matrix SHA-1")
+    unchanged = f'test "$(sha1sum {q(installed)} | cut -d " " -f1)" = {q(digest)}'
+    partner.run(f"set -eu; {stopped}; {unchanged}; test ! -L {q(backup)}; test ! -L {q(target)}; test ! -L {q(meta)}", verify_exit=True)
+
+    SHARE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SHARE, prefix="lua-original-") as tmp:
+        index = Path(tmp) / "index"
+        partner.run(f"set -eu; {stopped}; {unchanged}; cp {q(installed)} {q(str(index))}", verify_exit=True)
+        if index.stat().st_size > INDEX_LIMIT or not sha_matches(index, index.stat().st_size, digest):
+            raise ValueError("MOD_INDEX_CHANGED: The active matrix index changed during Lua recovery")
+        row = index_rows(partner, detector, index).get(bundle)
+        if row is None or not 0 < row.size <= min(ORIGINAL_LIMIT, shutil.disk_usage(tmp).free // 2):
+            raise ValueError("MOD_ORIGINAL_ID: Invalid original Lua bundle or insufficient recovery space")
+        source = Path(tmp) / bundle
+        recovery_phase("Checking saved Lua originals")
+        cached = ORIGINAL_VAULT / package / f"{bundle}.{row.sha}"
+        if sha_matches(cached, row.size, row.sha):
+            shutil.copyfile(cached, source)
+        else:
+            # A good backup with damaged metadata needs no network; the original game file is equally valid.
+            for existing in (backup, target):
+                partner.run(f"set -eu; {stopped}; {unchanged}; if [ -f {q(existing)} ] && [ ! -L {q(existing)} ] "
+                            f'&& [ "$(stat -c %s {q(existing)})" = {row.size} ] '
+                            f'&& [ "$(sha1sum {q(existing)} | cut -d " " -f1)" = {q(row.sha)} ]; then '
+                            f"cp {q(existing)} {q(str(source))}; fi", verify_exit=True)
+                if sha_matches(source, row.size, row.sha):
+                    break
+        if not sha_matches(source, row.size, row.sha):
+            recovery_phase("Resolving official CDN for Lua repair")
+            try:
+                for hosts, release, config in config_candidates(package, region, version,
+                        keys if keys is not None else installed_config_keys(partner, package, region, version)):
+                    official = {config.get("IndexSha1", "").lower(): config.get("LeastVersionFile", "")}
+                    if config.get("PreloadEnable") == "1":
+                        official[config.get("PreloadSha", "").lower()] = config.get("PreloadSvnVersion", "")
+                    revision = official.get(digest, "")
+                    if re.fullmatch(r"[0-9]{1,10}", revision):
+                        break
+                else:
+                    raise ValueError("MOD_INDEX_UNADVERTISED: No official CDN configuration matches the installed matrix index")
+            except OSError as error:
+                raise ValueError(f"MOD_CDN_CONFIG: {str(error)[-800:]}") from error
+            recovery_phase("Downloading original Lua bundle")
+            try:
+                metadata = json.loads(fetch(hosts, f"{release}/{revision}/LastBuildVersion.json", 256 * 1024))
+                if str(metadata["LeastVersionFile"]) != revision or revision not in metadata["VersionOrder"]:
+                    raise ValueError("Recovery metadata does not match the applied build")
+                fetch(hosts, build_path(release, metadata["VersionPath"], row, "matrix"), row.size,
+                      destination=source, sha=row.sha)
+            except (OSError, KeyError, ValueError) as error:
+                raise ValueError(f"MOD_CDN_DOWNLOAD: {str(error)[-800:]}") from error
+        recovery_phase("Verifying recovered Lua original")
+        if not sha_matches(source, row.size, row.sha):
+            raise ValueError("MOD_ORIGINAL_HASH: Original Lua recovery failed verification")
+
+        # Stage a verified replacement before moving anything. Preserve old backups/metadata and damaged targets.
+        # Recheck stopped state and index immediately before the atomic rename. A valid MOD is never replaced here.
+        recovery_phase("Restoring verified Lua original")
+        import secrets
+        candidate = backup + ".repair-" + secrets.token_hex(8)
+        preserve = ('preserve() { if [ -f "$1" ]; then i=0; '
+                    'while [ -e "$1.preserved.$i" ] || [ -L "$1.preserved.$i" ]; do i=$((i+1)); done; '
+                    'cp -p "$1" "$1.preserved.$i"; cmp -s "$1" "$1.preserved.$i"; fi; }; ')
+        replace_target = ""
+        if repair_target:
+            replace_target = (
+                f"if [ ! -f {q(target)} ] || ! {q(detector)} --verify {q(target)} >/dev/null 2>&1; then "
+                f"preserve {q(target)}; {stopped}; {unchanged}; "
+                f"if [ -f {q(target)} ]; then cp {q(candidate)} {q(candidate + '.target')}; "
+                f' test "$(sha1sum {q(candidate + ".target")} | cut -d " " -f1)" = {q(row.sha)}; '
+                f"chmod o+r {q(candidate + '.target')}; mv -f {q(candidate + '.target')} {q(target)}; else "
+                f"{q(detector)} --publish-missing {q(str(source))} {q(target)} {row.size} {q(row.sha)}; fi; "
+                f'test "$(sha1sum {q(target)} | cut -d " " -f1)" = {q(row.sha)}; fi; ')
+        try:
+            partner.run(
+                f"set -eu; {stopped}; {unchanged}; test ! -L {q(backup)}; test ! -L {q(meta)}; test ! -L {q(target)}; "
+                f"{q(detector)} --verify {q(str(source))}; {preserve}"
+                f"trap 'rm -f {q(candidate)} {q(candidate + '.target')}' EXIT; "
+                f"{q(detector)} --publish-missing {q(str(source))} {q(candidate)} {row.size} {q(row.sha)}; "
+                f'test "$(sha1sum {q(candidate)} | cut -d " " -f1)" = {q(row.sha)}; '
+                + replace_target
+                + f"preserve {q(backup)}; preserve {q(meta)}; {stopped}; {unchanged}; "
+                f"mv -f {q(candidate)} {q(backup)}; rm -f {q(meta)}; "
+                f'test "$(sha1sum {q(backup)} | cut -d " " -f1)" = {q(row.sha)}',
+                verify_exit=True)
+        except RuntimeError as error:
+            raise ValueError(f"MOD_ORIGINAL_PUBLISH: {error}") from error
+        try:
+            cache_original(package, bundle, source)
+        except (OSError, ValueError):
+            pass
+
+
 def audit(partner, detector: str, package: str, region: str, version: str, plan: str | None, selected: str | None = None, missing_only: bool = False,
-          close_game: bool = False) -> None:
+          close_game: bool = False, *, keys: list[str] | None = None) -> None:
     report_progress("connect")
-    config_package, key, *host_names = REGIONS[region]
-    hosts = tuple(host_names)
     q = shlex.quote
     root = f"/sdcard/Android/data/{package}/files/document/matrix"
     installed = f"{root}/index"
     digest = partner.run(f"sha1sum {q(installed)}", verify_exit=True).split()[0].lower()
     if not SHA1.fullmatch(digest):
         raise ValueError("Invalid installed matrix SHA-1")
-    found_config = False
-    family = version.rsplit(".", 1)[0] + ".0"
-    for candidate in dict.fromkeys((version, family)):
-        config_path = f"client/config/{key}/{config_package}/{candidate}/android/config.tab"
-        try:
-            raw = fetch(hosts, config_path, 256 * 1024).decode("utf-8")
-        except OSError:
-            if candidate == family and not found_config:
-                raise
-            continue
-        config = {row[0]: row[2].strip() for line in raw.splitlines() if len(row := line.split("\t", 3)) >= 3}
-        found_config = found_config or bool(config.get("IndexSha1"))
+    for hosts, release, config in config_candidates(package, region, version, keys):
         official = {config.get("IndexSha1", "").lower(): config.get("LeastVersionFile", "")}
         if config.get("PreloadEnable") == "1":
             official[config.get("PreloadSha", "").lower()] = config.get("PreloadSvnVersion", "")
         revision = official.get(digest, "")
         if re.fullmatch(r"[0-9]{1,10}", revision):
-            release = f"client/patch/{key}/{config_package}/{candidate}/android/Release"
             break
     else:
-        if not found_config:
-            raise ValueError("No verified official matrix metadata")
         print("CRADLE_AUDIT_INDEX_DIFFERENT", flush=True)
         return
 
@@ -994,7 +1265,10 @@ def main() -> None:
     parser.add_argument("region", choices=REGIONS)
     parser.add_argument("version")
     parser.add_argument("parameters", nargs="*")
+    parser.add_argument("--config-key")
     args = parser.parse_args()
+    if args.config_key is not None and not re.fullmatch(r"[A-Za-z0-9_-]{16}", args.config_key):
+        parser.error("Invalid CDN key hint")
     if (not PACKAGE.fullmatch(args.package)
             or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){2}", args.version)):
         parser.error("Invalid Android client or application version")
@@ -1034,12 +1308,15 @@ def main() -> None:
                 f'test "$(sha256sum {q(remote)} | cut -d " " -f1)" = {expected}; chmod 700 {q(remote)}',
                 verify_exit=True)
             common = (partner, remote, args.package, args.region, args.version)
+            keys = installed_config_keys(partner, args.package, args.region, args.version)
+            if args.config_key and args.config_key not in keys:
+                keys.append(args.config_key)
             if args.operation == "apply":
                 target, sha = args.parameters
-                apply(*common, target, sha.lower())
+                apply(*common, target, sha.lower(), keys=keys)
             else:
                 plan = args.parameters[0] if args.operation == "repair" else None
-                audit(*common, plan, missing_only=args.operation == "quick", close_game=plan is not None)
+                audit(*common, plan, missing_only=args.operation == "quick", close_game=plan is not None, keys=keys)
         finally:
             partner.run(f"rm -f {q(remote)}", verify_exit=True)
 

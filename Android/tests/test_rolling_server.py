@@ -57,6 +57,9 @@ class RollingPackageTests(unittest.TestCase):
                 self.assertEqual(relay.read_bytes(), archive.extractfile("./relay.py").read())
                 self.assertEqual(outbound.read_bytes(), archive.extractfile("./outbound_proxy.py").read())
                 self.assertEqual(p2p.read_bytes(), archive.extractfile("./ascnet-p2p-aarch64").read())
+                licenses = Path(__file__).resolve().parents[2] / "AscNet.P2P/vendor/netwatch"
+                for name in ("LICENSE-APACHE", "LICENSE-MIT"):
+                    self.assertEqual((licenses / name).read_bytes(), archive.extractfile(f"./licenses/netwatch/{name}").read())
                 if os.name != "nt":
                     self.assertTrue(archive.getmember("./ascnet-p2p-aarch64").mode & 0o111)
                 self.assertTrue(archive.getmember("./table").isdir())

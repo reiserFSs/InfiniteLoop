@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Launcher smoke test on an emulator: first start, rotation, and the process being killed in the background. There is no
-# Termux here, so the launcher stays on its first setup screen; what this checks is that it never crashes or loses its state.
-# Then a player who skips setup: the main button must be Set up and lead back to setup, and Export Logs must open.
+# Launcher smoke test on an emulator, in two parts that android-release.yml runs on two machines.
+#   emulator-smoke.sh APK OUT          the launcher alone: first start, rotation, and the process being killed in the
+#       background (it stays on its first setup screen; what this checks is that it never crashes or loses its state).
+#       Then a player who skips setup: the main button must be Set up and lead back to setup, and Export Logs must open.
+#   emulator-smoke.sh APK OUT TERMUX   the setup steps with Termux, up to installing the server.
 set -euo pipefail
 apk=$1 out=$2 termux=${3:-}
 package=jp.cradle.link
@@ -49,44 +51,6 @@ PY
     adb shell input tap $point
 }
 
-launch
-shot 0-notification-question
-# The player answers Allow; the rest of the test looks at the launcher itself.
-tap_text "Allow" "$out/0-notification-question.xml" || adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
-sleep 3
-shot 1-first-start
-alive || { echo "the launcher is not running after it was opened"; exit 1; }
-first_pid=$(adb shell pidof "$package")
-
-adb shell settings put system accelerometer_rotation 0
-adb shell settings put system user_rotation 1
-sleep 4
-shot 2-landscape
-adb shell settings put system user_rotation 0
-sleep 4
-shot 3-portrait
-[[ $(adb shell pidof "$package") == "$first_pid" ]] || { echo "turning the phone restarted the launcher"; exit 1; }
-
-# Android kills a launcher in the background when it needs memory; coming back must restore it, not crash.
-adb shell input keyevent KEYCODE_HOME
-sleep 2
-adb shell am kill "$package"
-sleep 2
-! alive || { echo "the background launcher was not killed"; exit 1; }
-launch
-shot 4-after-process-death
-alive || { echo "the launcher did not come back after being killed"; exit 1; }
-
-# A rotation right after coming back, while the restored screen is still settling.
-adb shell settings put system user_rotation 1
-sleep 3
-adb shell settings put system user_rotation 0
-sleep 3
-shot 5-rotated-after-restore
-alive || { echo "the launcher died when turned after a restore"; exit 1; }
-
-# With Termux (its x86_64 build, as this emulator runs x86_64): the setup steps a player takes, up to installing the
-# server, which then stops because the server needs a 64-bit ARM phone. This checks the launcher and Termux talk.
 screen_has() { grep -qF "$1" "$out/$2.xml" 2>/dev/null; }
 wait_for_text() {
     local text=$1 name=$2 until=$((SECONDS + $3))
@@ -156,74 +120,113 @@ tap_on_screen() {
     tap_text "$text" "$out/$name.xml"
 }
 
-# A player who taps "Skip setup" lands on the main screen. Without Termux nothing can start, so its one main button
-# must be "Set up" (no PLAY that can only fail), there must be exactly one such fix button, and it must bring them back
-# to the step that is missing. This runs before Termux is installed and ends back on the first setup step.
-fix_labels=("Set up" "Allow" "Open Termux" "Open Termux settings" "Fix in Termux" "Open Shizuku" "Free up space" "VPN settings" "Let Termux run" "Restart Server" "Open MOD settings" "Try again")
-tap_on_screen "Skip setup" 5a-first-step || { echo "the first setup step offers no Skip setup"; exit 1; }
-wait_for_text "Set up" 5b-setup-skipped 15 || { echo "Skip setup did not lead to a main screen whose button is Set up"; exit 1; }
-! screen_has "PLAY" 5b-setup-skipped || { echo "the main screen offers PLAY although Termux is missing"; exit 1; }
-fixes=$(count_buttons 5b-setup-skipped "${fix_labels[@]}")
-[[ $fixes == 1 ]] || { echo "the main screen offers $fixes fix buttons instead of one"; exit 1; }
-# Turning the phone keeps the screen and its button.
-adb shell settings put system user_rotation 1
+launch
+shot 0-notification-question
+# The player answers Allow; the rest of the test looks at the launcher itself.
+tap_text "Allow" "$out/0-notification-question.xml" || adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
 sleep 3
-adb shell settings put system user_rotation 0
-sleep 3
-shot 5d-main-rotated
-alive || { echo "the launcher died when turned on the main screen"; exit 1; }
-[[ $(count_buttons 5d-main-rotated "Set up") == 1 ]] || { echo "turning the phone lost the Set up button"; exit 1; }
+shot 1-first-start
+alive || { echo "the launcher is not running after it was opened"; exit 1; }
 
-# Export Logs on the same screen must open something: the folder picker, or a share sheet once a zip is written. A
-# different export screen is only noted here; the launcher staying in front with nothing opened is a failure.
-if tap_on_screen "Export Logs" 5e-export; then
-    if wait_for_text "Write to zip" 5e-export 10; then
-        tap_text "Write to zip" "$out/5e-export.xml"
-        opened=
-        until=$((SECONDS + 20))
-        while ((SECONDS < until)); do
-            sleep 2
-            other_app_in_front && { opened=1; break; }
-            shot 5f-export-written >/dev/null
-            if screen_has "Share" 5f-export-written; then
-                tap_text "Share" "$out/5f-export-written.xml" || true
-            fi
-        done
-        [[ -n $opened ]] || { shot 5f-export-written; echo "Write to zip opened neither a folder picker nor a share sheet"; exit 1; }
-        shot 5f-export-opened
-        # Back closes it, as a player would; a Back is only sent while the other app still has the screen.
+if [[ -z $termux ]]; then
+    first_pid=$(adb shell pidof "$package")
+
+    adb shell settings put system accelerometer_rotation 0
+    adb shell settings put system user_rotation 1
+    sleep 4
+    shot 2-landscape
+    adb shell settings put system user_rotation 0
+    sleep 4
+    shot 3-portrait
+    [[ $(adb shell pidof "$package") == "$first_pid" ]] || { echo "turning the phone restarted the launcher"; exit 1; }
+
+    # Android kills a launcher in the background when it needs memory; coming back must restore it, not crash.
+    adb shell input keyevent KEYCODE_HOME
+    sleep 2
+    adb shell am kill "$package"
+    sleep 2
+    ! alive || { echo "the background launcher was not killed"; exit 1; }
+    launch
+    shot 4-after-process-death
+    alive || { echo "the launcher did not come back after being killed"; exit 1; }
+
+    # A rotation right after coming back, while the restored screen is still settling.
+    adb shell settings put system user_rotation 1
+    sleep 3
+    adb shell settings put system user_rotation 0
+    sleep 3
+    shot 5-rotated-after-restore
+    alive || { echo "the launcher died when turned after a restore"; exit 1; }
+
+    # A player who taps "Skip setup" lands on the main screen. Without Termux nothing can start, so its one main button
+    # must be "Set up" (no PLAY that can only fail), there must be exactly one such fix button, and it must bring them back
+    # to the step that is missing. This runs before Termux is installed and ends back on the first setup step.
+    fix_labels=("Set up" "Allow" "Open Termux" "Open Termux settings" "Fix in Termux" "Open Shizuku" "Free up space" "VPN settings" "Let Termux run" "Restart Server" "Open MOD settings" "Try again")
+    tap_on_screen "Skip setup" 5a-first-step || { echo "the first setup step offers no Skip setup"; exit 1; }
+    wait_for_text "Set up" 5b-setup-skipped 15 || { echo "Skip setup did not lead to a main screen whose button is Set up"; exit 1; }
+    ! screen_has "PLAY" 5b-setup-skipped || { echo "the main screen offers PLAY although Termux is missing"; exit 1; }
+    fixes=$(count_buttons 5b-setup-skipped "${fix_labels[@]}")
+    [[ $fixes == 1 ]] || { echo "the main screen offers $fixes fix buttons instead of one"; exit 1; }
+    # Turning the phone keeps the screen and its button.
+    adb shell settings put system user_rotation 1
+    sleep 3
+    adb shell settings put system user_rotation 0
+    sleep 3
+    shot 5d-main-rotated
+    alive || { echo "the launcher died when turned on the main screen"; exit 1; }
+    [[ $(count_buttons 5d-main-rotated "Set up") == 1 ]] || { echo "turning the phone lost the Set up button"; exit 1; }
+
+    # Export Logs on the same screen must open something: the folder picker, or a share sheet once a zip is written. A
+    # different export screen is only noted here; the launcher staying in front with nothing opened is a failure.
+    if tap_on_screen "Export Logs" 5e-export; then
+        if wait_for_text "Write to zip" 5e-export 10; then
+            tap_text "Write to zip" "$out/5e-export.xml"
+            opened=
+            until=$((SECONDS + 20))
+            while ((SECONDS < until)); do
+                sleep 2
+                other_app_in_front && { opened=1; break; }
+                shot 5f-export-written >/dev/null
+                if screen_has "Share" 5f-export-written; then
+                    tap_text "Share" "$out/5f-export-written.xml" || true
+                fi
+            done
+            [[ -n $opened ]] || { shot 5f-export-written; echo "Write to zip opened neither a folder picker nor a share sheet"; exit 1; }
+            shot 5f-export-opened
+            # Back closes it, as a player would; a Back is only sent while the other app still has the screen.
+            for _ in 1 2 3; do
+                other_app_in_front || break
+                adb shell input keyevent KEYCODE_BACK
+                sleep 3
+            done
+            until=$((SECONDS + 10))
+            until launcher_in_front || ((SECONDS >= until)); do sleep 1; done
+            launcher_in_front || { echo "Back did not return to the launcher from the export"; exit 1; }
+        else
+            echo "note: the export screen has no Write to zip button; the export was not opened"
+        fi
+        # Back from the export screen (and only from there: Back on the main screen would leave the launcher).
         for _ in 1 2 3; do
-            other_app_in_front || break
+            shot 5g-back-from-export >/dev/null
+            screen_has "Set up" 5g-back-from-export && break
+            launcher_in_front || break
             adb shell input keyevent KEYCODE_BACK
             sleep 3
         done
-        until=$((SECONDS + 10))
-        until launcher_in_front || ((SECONDS >= until)); do sleep 1; done
-        launcher_in_front || { echo "Back did not return to the launcher from the export"; exit 1; }
+        wait_for_text "Set up" 5g-back-from-export 10 || { echo "Back did not return to the main screen after the export"; exit 1; }
     else
-        echo "note: the export screen has no Write to zip button; the export was not opened"
+        echo "note: no Export Logs entry on the main screen"
     fi
-    # Back from the export screen (and only from there: Back on the main screen would leave the launcher).
-    for _ in 1 2 3; do
-        shot 5g-back-from-export >/dev/null
-        screen_has "Set up" 5g-back-from-export && break
-        launcher_in_front || break
-        adb shell input keyevent KEYCODE_BACK
-        sleep 3
-    done
-    wait_for_text "Set up" 5g-back-from-export 10 || { echo "Back did not return to the main screen after the export"; exit 1; }
+    alive || { echo "the launcher died during the log export"; exit 1; }
+
+    # The main button takes the player back to the guided setup, on the step that is missing.
+    shot 5h-main >/dev/null
+    tap_on_screen "Set up" 5h-main || { echo "the Set up button could not be tapped"; exit 1; }
+    wait_for_text "Install Termux" 5i-back-to-setup 15 || { echo "Set up did not lead back to the Install Termux step"; exit 1; }
+    screen_has "Skip setup" 5i-back-to-setup || { echo "Set up did not open the guided setup"; exit 1; }
 else
-    echo "note: no Export Logs entry on the main screen"
-fi
-alive || { echo "the launcher died during the log export"; exit 1; }
-
-# The main button takes the player back to the guided setup, on the step that is missing.
-shot 5h-main >/dev/null
-tap_on_screen "Set up" 5h-main || { echo "the Set up button could not be tapped"; exit 1; }
-wait_for_text "Install Termux" 5i-back-to-setup 15 || { echo "Set up did not lead back to the Install Termux step"; exit 1; }
-screen_has "Skip setup" 5i-back-to-setup || { echo "Set up did not open the guided setup"; exit 1; }
-
-if [[ -n $termux ]]; then
+    # With Termux (its x86_64 build, as this emulator runs x86_64): the setup steps a player takes, up to installing the
+    # server, which then stops because the server needs a 64-bit ARM phone. This checks the launcher and Termux talk.
     adb install -r "$termux"
     # Termux asks for storage itself in the pasted command; granting it here keeps the test to the launcher's steps.
     adb shell pm grant com.termux android.permission.READ_EXTERNAL_STORAGE || true
@@ -235,8 +238,13 @@ if [[ -n $termux ]]; then
     tap_text "Allow" "$out/7-permission-question.xml"
     wait_for_text "Copy command and open Termux" 8-permission-given 20 || { echo "the launcher did not move on after Allow"; exit 1; }
     tap_text "Copy command and open Termux" "$out/8-permission-given.xml"
-    # Termux unpacks its own system on first start.
-    sleep 90
+    # Termux unpacks its own system on first start; its shell runs once that is done.
+    until=$((SECONDS + 120))
+    until adb shell ps -A -o USER,NAME 2>/dev/null | tr -d '\r' | awk '$2 ~ /(^|\/)-?bash$/ && $1 ~ /^u0_a/ { found = 1 } END { exit !found }'; do
+        ((SECONDS < until)) || { echo "note: no Termux shell after 2 minutes"; break; }
+        sleep 2
+    done
+    sleep 5
     shot 9-termux
     # Termux asks for notifications on its first start; a player taps Allow, as the step's hint says.
     if screen_has "Allow" 9-termux; then

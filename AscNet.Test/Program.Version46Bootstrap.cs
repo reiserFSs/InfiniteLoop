@@ -296,6 +296,7 @@ internal partial class Program
         }
         ValidateEn49ConfigTab();
         ValidateEn49NoticeEndpoints().GetAwaiter().GetResult();
+        ValidateNoticeAliases().GetAwaiter().GetResult();
         ValidateRegions49().GetAwaiter().GetResult();
     }
 

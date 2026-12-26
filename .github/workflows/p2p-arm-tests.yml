@@ -27,11 +27,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             AscNet.P2P/target
-          key: arm-p2p-test-${{ hashFiles('AscNet.P2P/Cargo.lock') }}
+            AscNet.P2P/vendor/netwatch/target
+          key: arm-p2p-test-${{ hashFiles('AscNet.P2P/Cargo.lock', 'AscNet.P2P/vendor/netwatch/Cargo.toml') }}
           restore-keys: arm-p2p-test-
       - name: Test
         if: steps.passed.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          cargo test --locked --manifest-path AscNet.P2P/vendor/netwatch/Cargo.toml --lib bounded_tests
           cargo test --locked --manifest-path AscNet.P2P/Cargo.toml
           echo "$GITHUB_SHA" > p2p-passed

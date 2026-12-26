@@ -390,6 +390,7 @@ pub enum DirectWireMessage {
         payload: Option<serde_json::Value>,
     },
     Ack,
+    RetryLater,
 }
 
 /// Wire message broadcast over `iroh-gossip` channel topics.
@@ -467,6 +468,8 @@ pub enum GossipWireMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum BridgeCommand {
+    ReadInbound { after: u64 },
+    AckInbound { ids: Vec<u64> },
     Hello {
         profile: PeerProfile,
     },
@@ -607,6 +610,11 @@ pub enum BridgeCommand {
     LeaveGuild {
         guild_key: String,
     },
+    /// Never read from the wire: the part of `SendGuildLeave` that has to run before a following `LeaveGuild`.
+    #[serde(skip)]
+    AnnounceGuildLeave {
+        guild_key: String,
+    },
     PublishGuildState {
         snapshot: GuildSnapshot,
     },
@@ -676,13 +684,23 @@ pub struct PeerSummary {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboundDelivery {
+    pub id: u64,
+    pub received_at: i64,
+    pub payload: BridgeEvent,
+}
+
 /// NDJSON events pushed by `ascnet-p2p` to `AscNet.GameServer` over loopback TCP.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum BridgeEvent {
+    InboundPending { deliveries: Vec<InboundDelivery> },
     Ready {
         node_id: String,
         synthetic_uid: u32,
+        #[serde(default)]
+        inbound_queue: bool,
     },
     WorldChat {
         channel: i32,

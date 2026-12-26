@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from setup_snippets import diagnostics
+from setup_snippets import POLL_PORTS_BY_LISTENING, diagnostics
 
 
 class MongoCredentialRecoveryTests(unittest.TestCase):
@@ -24,7 +24,7 @@ logs={str(root / 'logs')!r}
 phase() {{ :; }}
 die() {{ exit 44; }}
 listening() {{ return 0; }}
-process_alive() {{ kill -0 "$1" 2>/dev/null; }}
+{POLL_PORTS_BY_LISTENING}process_alive() {{ kill -0 "$1" 2>/dev/null; }}
 wait_until_stopped() {{ wait "$1" 2>/dev/null || true; }}
 service_exited() {{ exit 45; }}
 trap '[[ -z ${{db_pid:-}} ]] || kill "$db_pid" 2>/dev/null || true' EXIT

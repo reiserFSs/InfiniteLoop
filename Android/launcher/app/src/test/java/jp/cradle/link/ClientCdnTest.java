@@ -87,6 +87,14 @@ public class ClientCdnTest {
         assertEquals("203", result.launchBuild);
     }
 
+    @Test public void aRuntimeFailureOfTheConnectionReachesTheCaller() {
+        // Not only IOException comes out of a metadata check: the game files screen catches both, or its "checking" state
+        // (clientCdnWorking) would outlive the check and the uncaught exception would end the launcher.
+        assertThrows(IllegalStateException.class, () -> ClientCdn.fetchMetadata("JP", null, (url, limit) -> {
+            throw new IllegalStateException("connection broke inside HttpURLConnection");
+        }));
+    }
+
     @Test public void aMismatchedIndexCannotBePassedToTheGameUpdater() {
         assertThrows(IOException.class, () -> ClientCdn.fetch("EN", null,
             officialFixture("prod-encdn-ak.pgr-game.com", "203", "{}", "xyz")));
@@ -98,4 +106,26 @@ public class ClientCdnTest {
         assertThrows(IllegalArgumentException.class, () -> ClientCdn.fetchDownloadPage("CN", apk, offline));
         assertThrows(IOException.class, () -> ClientCdn.fetch("CN", null, offline));
     }
+    @Test public void readsNewKeyFromInstalledClientWithoutVersionTable() {
+        String pkg = "com.herogame.gplay.punishing.grayraven.jp";
+        String canonical = "com.kurogame.punishing.grayraven.jp";
+        String marker = "\007\000\000\000Release\000\020\000\000\000";
+        String record = "XBuildConfig\0" + pkg + "\0" + "8.1.0" + "\0" + marker + "FutureCdnKey1234";
+        String unrelated = "XBuildConfig\0com.other.game\08.1.0\0" + marker + "InvalidKey123456";
+        assertEquals(java.util.Set.of("FutureCdnKey1234"),
+            ClientCdn.configKeys((record + unrelated).getBytes(StandardCharsets.ISO_8859_1), canonical, pkg, "8.1.0"));
+        assertTrue(ClientCdn.configKeys(record.getBytes(StandardCharsets.ISO_8859_1), canonical, pkg, "9.1.0").isEmpty());
+    }
+
+    @Test public void discoveredCdnKeyIsUsedBeforeCompatibilityKeys() throws Exception {
+        ClientCdn.Fetcher fixture = officialFixture("prod-jpcdn-ak.pgr-game.com", "203", "{}", "abc");
+        ClientCdn.Result result = ClientCdn.fetchMetadata("JP", "8.1.0.2000000000",
+            "com.herogame.gplay.punishing.grayraven.jp", java.util.Set.of("FutureCdnKey1234"), (url, limit) -> {
+                if (url.endsWith("/config.tab")) assertTrue(url.contains("/FutureCdnKey1234/"));
+                return fixture.read(url, limit);
+            });
+        assertEquals("FutureCdnKey1234", result.configKey);
+        assertEquals("8.1.0", result.applicationVersion);
+    }
+
 }

@@ -18,6 +18,11 @@ final class UpdateStatus {
     final List<String> phases;
     /** The one-line reason a failed update gave for stopping (update-runtime.sh's die message), or null. */
     final String reason;
+    /**
+     * The update has written no journal and no process of it runs (Termux was closed in its first seconds, or never ran the
+     * command): it will never answer, so the launcher stops waiting for it (see {@link #neverStarted}).
+     */
+    final boolean journalMissing;
 
     /**
      * How long a failed result read from the journal waits for Termux's own result, which carries the update's whole
@@ -25,11 +30,29 @@ final class UpdateStatus {
      */
     static final long RESULT_GRACE_MS = 6_000;
 
-    private UpdateStatus(String result, String step, List<String> phases, String reason) {
+    /** What the status command prints for an update with no journal and no process (RuntimeUpdate.statusCommand). */
+    static final String MISSING = "missing";
+    /** The failure detail of an update that never started in Termux. */
+    static final String NEVER_STARTED = "Runtime update never started in Termux";
+    /**
+     * How long after the update was sent a missing journal ends the wait. The script writes its journal within a second of
+     * starting, and while it installs a missing tool first its process is seen, so this is a wide margin.
+     */
+    static final long NEVER_STARTED_MS = 30_000;
+    /** Missing answers in a row needed, so one probe that raced the script's first second cannot end it. */
+    static final int NEVER_STARTED_ANSWERS = 2;
+
+    private UpdateStatus(String result, String step, List<String> phases, String reason, boolean journalMissing) {
         this.result = result;
         this.step = step;
         this.phases = Collections.unmodifiableList(phases);
         this.reason = reason;
+        this.journalMissing = journalMissing;
+    }
+
+    /** Whether {@code missingAnswers} missing answers in a row, {@code sinceSent} ms after the update was sent, end the wait. */
+    static boolean neverStarted(int missingAnswers, long sinceSent) {
+        return missingAnswers >= NEVER_STARTED_ANSWERS && sinceSent >= NEVER_STARTED_MS;
     }
 
     /** Whether the update ended with a failure whose full output Termux's result is still about to bring. */
@@ -55,6 +78,7 @@ final class UpdateStatus {
         String result = null;
         String step = null;
         String reason = null;
+        boolean missing = false;
         List<String> phases = new ArrayList<>();
         for (String raw : (output == null ? "" : output).split("\\r?\\n")) {
             String line = raw.trim();
@@ -67,14 +91,16 @@ final class UpdateStatus {
             } else if (line.startsWith("reason=")) {
                 String text = line.substring("reason=".length()).trim();
                 if (!text.isEmpty()) reason = text.length() > 300 ? text.substring(0, 300) : text;
+            } else if (MISSING.equals(line) && result == null) {
+                missing = true;
             } else if (result == null) {
                 result = line;
             }
         }
         String last = phases.isEmpty() ? "none" : phases.get(phases.size() - 1);
-        String summary = "result " + (result == null ? "running" : result) + (reason == null ? "" : " (" + reason + ")") + ", step " + step + ", "
+        String summary = "result " + (result == null ? (missing ? "no journal and no update process" : "running") : result) + (reason == null ? "" : " (" + reason + ")") + ", step " + step + ", "
             + phases.size() + " phase line(s), last " + last;
         LogDetail.changed("state", "runtime-update-status", summary, "runtime update status: " + summary);
-        return new UpdateStatus(result, step, phases, reason);
+        return new UpdateStatus(result, step, phases, reason, missing);
     }
 }

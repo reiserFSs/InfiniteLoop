@@ -316,42 +316,51 @@ internal static class SocialModule
         session.SendResponse(response, packet.Id);
     }
 
+    // What a peer sends arrives while the player's own requests are being handled. It changes and saves the same player,
+    // so it waits its turn like a request does.
+    private static void ForEachPlayerLocked(Action<Session, Player> action)
+    {
+        foreach (Session session in Server.Instance.Sessions.Values)
+            session.TryExecuteLocked(() => action(session, session.player));
+    }
+
     internal static void OnP2PFriendApply(uint fromUid)
     {
         uint now = Now;
-        lock (GuildModule.MembershipLock)
+        ForEachPlayerLocked((session, p) =>
         {
-            foreach (Session session in Server.Instance.Sessions.Values)
+            if (p.Social.Blocked.ContainsKey(fromUid)) return;
+            if (p.Social.Friends.ContainsKey(fromUid))
             {
-                if (session.player is null) continue;
-                Player p = session.player;
-                if (p.Social.Blocked.ContainsKey(fromUid) || p.Social.Friends.ContainsKey(fromUid)) continue;
-                if (!p.Social.Applications.ContainsKey(fromUid) && p.Social.Applications.Count >= Setting("FriendMaxAcceptApplyCount")) continue;
-                p.Social.Applications[fromUid] = now;
-                p.Save();
-                session.SendPush(new NotifyAddApply { ApplyId = fromUid, CreateTime = now });
+                // Accepted before, but they never heard of it: they were offline or have started again since.
+                P2P.P2PBridge.SendFriendAccept(fromUid);
+                return;
             }
-        }
+            if (!p.Social.Applications.ContainsKey(fromUid) && p.Social.Applications.Count >= Setting("FriendMaxAcceptApplyCount")) return;
+            p.Social.Applications[fromUid] = now;
+            p.Save();
+            session.SendPush(new NotifyAddApply { ApplyId = fromUid, CreateTime = now });
+        });
     }
 
     internal static void OnP2PFriendAccepted(uint fromUid)
     {
         uint now = Now;
-        lock (GuildModule.MembershipLock)
+        ForEachPlayerLocked((session, p) =>
         {
-            foreach (Session session in Server.Instance.Sessions.Values)
+            if (!P2P.P2PBridge.ConsumeOutboundFriendApply(p.PlayerData.Id, fromUid)) return;
+            if (p.Social.Friends.ContainsKey(fromUid)) return;
+            if (p.Social.Blocked.ContainsKey(fromUid) || p.Social.Friends.Count >= Capacity(p))
             {
-                if (session.player is null) continue;
-                Player p = session.player;
-                if (!P2P.P2PBridge.ConsumeOutboundFriendApply(p.PlayerData.Id, fromUid)) continue;
-                if (p.Social.Blocked.ContainsKey(fromUid) || p.Social.Friends.ContainsKey(fromUid)) continue;
-                if (p.Social.Friends.Count >= Capacity(p)) continue;
-                p.Social.Friends[fromUid] = now;
-                p.Social.Applications.Remove(fromUid);
-                p.Save();
-                session.SendPush(new NotifyAddFriend { PlayerId = fromUid, CreateTime = now });
+                // They already list this player as a friend.
+                P2P.P2PBridge.SendFriendDelete(fromUid);
+                return;
             }
-        }
+            p.Social.Friends[fromUid] = now;
+            p.Social.Applications.Remove(fromUid);
+            p.Save();
+            session.SendPush(new NotifyAddFriend { PlayerId = fromUid, CreateTime = now });
+        });
     }
 
     internal static void OnP2PFriendRefused(uint fromUid)
@@ -364,20 +373,13 @@ internal static class SocialModule
         }
     }
 
-    internal static void OnP2PFriendDeleted(uint fromUid)
-    {
-        lock (GuildModule.MembershipLock)
+    internal static void OnP2PFriendDeleted(uint fromUid) =>
+        ForEachPlayerLocked((session, p) =>
         {
-            foreach (Session session in Server.Instance.Sessions.Values)
-            {
-                if (session.player is null) continue;
-                Player p = session.player;
-                if (!p.Social.Friends.Remove(fromUid)) continue;
-                p.Social.Remarks.Remove(fromUid);
-                p.Social.Applications.Remove(fromUid);
-                p.Save();
-                session.SendPush(new NotifyDeleteFriend { PlayerId = fromUid });
-            }
-        }
-    }
+            if (!p.Social.Friends.Remove(fromUid)) return;
+            p.Social.Remarks.Remove(fromUid);
+            p.Social.Applications.Remove(fromUid);
+            p.Save();
+            session.SendPush(new NotifyDeleteFriend { PlayerId = fromUid });
+        });
 }

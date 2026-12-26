@@ -249,8 +249,7 @@ internal partial class GuildModule
             P2P.P2PBridge.RemoveInboundGuildInvite(remoteInvite.GuildKey);
             if (!applied || failedCollision)
             {
-                if (failedCollision)
-                    P2P.P2PBridge.SendGuildLeave(remoteInvite.HostPeerId, remoteInvite.GuildKey);
+                P2P.P2PBridge.SendGuildLeave(remoteInvite.HostPeerId, remoteInvite.GuildKey);
                 session.SendResponse(new GuildAckRecruitResponse { Code = 20063167 }, packet.Id);
                 return;
             }

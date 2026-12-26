@@ -295,3 +295,170 @@ class ClientCdnAuditTests(unittest.TestCase):
         self.assertIn("--publish-missing", script)
         self.assertNotIn("two.uab", script)
         self.assertNotIn("am force-stop", script)
+
+
+class AutoFollowTests(unittest.TestCase):
+    PKG = "com.herogame.gplay.punishing.grayraven.jp"
+    KEY = "FutureCdnKey1234"
+
+    @staticmethod
+    def record(package, version, key):
+        return (b"XBuildConfig\0" + package.encode() + b"\0" + version.encode()
+                + b"\0\x07\x00\x00\x00Release\x00\x10\x00\x00\x00" + key.encode())
+
+    def test_unknown_version_key_is_discovered_from_split_apk(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            apk = Path(folder) / "split_AssetPack.apk"
+            # Include decoys and straddle a streaming buffer boundary.
+            record = self.record(self.PKG, "8.1.0", self.KEY)
+            decoy = self.record("com.other.game", "8.1.0", "InvalidKey123456")
+            with zipfile.ZipFile(apk, "w") as archive:
+                archive.writestr("assets/bin/Data/resources.assets", b"x" * (1024 * 1024 - 4) + record + decoy)
+            self.assertEqual([self.KEY], clientcdn.apk_config_keys([str(apk)], (self.PKG,), "8.1.0"))
+            self.assertEqual([], clientcdn.apk_config_keys([str(apk)], (self.PKG,), "9.1.0"))
+
+    def test_dynamic_route_precedes_legacy_key_and_selects_matching_variant(self):
+        digest = "a" * 40
+        attempted = []
+        def fetch(hosts, path, size):
+            attempted.append(path)
+            if self.KEY not in path or self.PKG not in path:
+                raise OSError("404")
+            return f"IndexSha1\tstring\t{digest}\nLeastVersionFile\tstring\t123\n".encode()
+        with patch.object(clientcdn, "fetch", side_effect=fetch):
+            hosts, release, fields = next(clientcdn.config_candidates(self.PKG, "jp", "8.1.0", [self.KEY]))
+        self.assertIn(self.KEY, attempted[0])
+        self.assertIn(self.PKG, release)
+        self.assertIn(self.KEY, release)
+        self.assertEqual("123", fields["LeastVersionFile"])
+
+    def test_backup_recovery_only_publishes_index_verified_original(self):
+        payload = b"original Lua"
+        index = b"current index"
+        digest = hashlib.sha1(index).hexdigest()
+        row = clientcdn.Row("e6b53fac297abd1a.uab", hashlib.sha1(payload).hexdigest(), len(payload), "125", 0)
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            if command.startswith("sha1sum "):
+                return digest + " index"
+            if "; cp " in command and shlex.split(command)[-1].endswith("/index"):
+                Path(shlex.split(command)[-1]).write_bytes(index)
+            return ""
+        def fetch(hosts, path, size, **kwargs):
+            if path.endswith("config.tab"):
+                return f"IndexSha1\tstring\t{digest}\nLeastVersionFile\tstring\t125\n".encode()
+            if path.endswith("LastBuildVersion.json"):
+                return json.dumps({"LeastVersionFile": "125", "VersionOrder": ["125"], "VersionPath": {}}).encode()
+            kwargs["destination"].write_bytes(payload)
+            return b""
+        with tempfile.TemporaryDirectory() as folder, patch.object(clientcdn, "SHARE", Path(folder)), \
+                patch.object(clientcdn, "ORIGINAL_VAULT", Path(folder) / "vault"), \
+                patch.object(clientcdn, "index_rows", return_value={row.name: row}), \
+                patch.object(clientcdn, "fetch", side_effect=fetch):
+            clientcdn.recover_missing_lua_backup(Mock(run=run), "/detector", self.PKG, "jp", "8.1.0", row.name, keys=[self.KEY])
+        publish = [c for c in commands if "--publish-missing" in c]
+        self.assertEqual(1, len(publish))
+        self.assertIn(row.name + ".ascnet-backup", publish[0])
+        self.assertIn(row.sha, publish[0])
+        self.assertIn("sha1sum", publish[0])
+        self.assertNotIn("am force-stop", publish[0])
+        self.assertIn("--verify", publish[0])
+
+    def test_backup_recovery_refuses_different_index(self):
+        index = b"installed index"
+        digest = hashlib.sha1(index).hexdigest()
+        row = clientcdn.Row("e6b53fac297abd1a.uab", "a" * 40, 12, "125", 0)
+        def run(command, **kwargs):
+            if command.startswith("sha1sum "):
+                return digest + " index"
+            if "; cp " in command and shlex.split(command)[-1].endswith("/index"):
+                Path(shlex.split(command)[-1]).write_bytes(index)
+            return ""
+        partner = Mock(run=Mock(side_effect=run))
+        config = b"IndexSha1\tstring\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nLeastVersionFile\tstring\t125\n"
+        with tempfile.TemporaryDirectory() as folder, patch.object(clientcdn, "SHARE", Path(folder)), \
+                patch.object(clientcdn, "ORIGINAL_VAULT", Path(folder) / "vault"), \
+                patch.object(clientcdn, "index_rows", return_value={row.name: row}), \
+                patch.object(clientcdn, "fetch", return_value=config):
+            with self.assertRaisesRegex(ValueError, "No official CDN configuration matches"):
+                clientcdn.recover_missing_lua_backup(partner, "/detector", self.PKG, "jp", "8.1.0", row.name, keys=[self.KEY])
+        self.assertFalse(any("--publish-missing" in call.args[0] for call in partner.run.call_args_list))
+
+    def test_damaged_backup_uses_independent_original_without_network(self):
+        payload = b"correct Lua"
+        index = b"updated index"
+        digest = hashlib.sha1(index).hexdigest()
+        row = clientcdn.Row("e6b53fac297abd1a.uab", hashlib.sha1(payload).hexdigest(), len(payload), "125", 0)
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            if command.startswith("sha1sum "):
+                return digest + " index"
+            if "; cp " in command and shlex.split(command)[-1].endswith("/index"):
+                Path(shlex.split(command)[-1]).write_bytes(index)
+            return ""
+        with tempfile.TemporaryDirectory() as folder, patch.object(clientcdn, "SHARE", Path(folder)), \
+                patch.object(clientcdn, "ORIGINAL_VAULT", Path(folder) / "vault"), \
+                patch.object(clientcdn, "index_rows", return_value={row.name: row}), \
+                patch.object(clientcdn, "fetch") as fetch:
+            original = Path(folder) / row.name
+            original.write_bytes(payload)
+            clientcdn.cache_original(self.PKG, row.name, original)
+            clientcdn.recover_missing_lua_backup(Mock(run=run), "/detector", self.PKG, "jp", "8.1.0", row.name, repair_target=True)
+            fetch.assert_not_called()
+        publish, = [c for c in commands if "--publish-missing" in c]
+        self.assertIn("preserve()", publish)
+        self.assertIn(".preserved.", publish)
+        self.assertIn("mv -f", publish)
+        self.assertIn("if pidof", publish)
+        self.assertIn("--verify", publish)
+
+    def test_corrupt_download_never_reaches_publish(self):
+        index = b"index"
+        digest = hashlib.sha1(index).hexdigest()
+        row = clientcdn.Row("e6b53fac297abd1a.uab", hashlib.sha1(b"right").hexdigest(), 5, "125", 0)
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            if command.startswith("sha1sum "):
+                return digest + " index"
+            if "; cp " in command and shlex.split(command)[-1].endswith("/index"):
+                Path(shlex.split(command)[-1]).write_bytes(index)
+            return ""
+        def fetch(hosts, path, bound, **kwargs):
+            if path.endswith("config.tab"):
+                return f"IndexSha1\tstring\t{digest}\nLeastVersionFile\tstring\t125\n".encode()
+            if path.endswith("LastBuildVersion.json"):
+                return json.dumps({"LeastVersionFile": "125", "VersionOrder": ["125"], "VersionPath": {}}).encode()
+            kwargs["destination"].write_bytes(b"wrong")
+            return b""
+        with tempfile.TemporaryDirectory() as folder, patch.object(clientcdn, "SHARE", Path(folder)), \
+                patch.object(clientcdn, "ORIGINAL_VAULT", Path(folder) / "vault"), \
+                patch.object(clientcdn, "index_rows", return_value={row.name: row}), \
+                patch.object(clientcdn, "fetch", side_effect=fetch):
+            with self.assertRaisesRegex(ValueError, "MOD_ORIGINAL_HASH"):
+                clientcdn.recover_missing_lua_backup(Mock(run=run), "/detector", self.PKG, "jp", "8.1.0", row.name, keys=[self.KEY])
+        self.assertFalse(any("--publish-missing" in c for c in commands))
+
+    def test_discovery_retries_after_repair_once(self):
+        from Android.runtime import modctl
+        error = ("the game Lua bundle does not match the game index and no saved original matches it: "
+                 "e6b53fac297abd1a.uab: bundle and backup do not match index: /matrix/e6b53fac297abd1a.uab")
+        with patch.object(modctl, "discover", side_effect=[RuntimeError(error), ("e6b53fac297abd1a.uab", False)]) as discover, \
+                patch.object(modctl, "recover_lua") as repair, \
+                patch.dict("sys.modules", {"clientcdn": clientcdn}):
+            self.assertEqual(("e6b53fac297abd1a.uab", False), modctl.discover_with_recovery(Mock(), self.PKG, "scan", True))
+            self.assertEqual(2, discover.call_count)
+            repair.assert_called_once()
+        self.assertIsNone(modctl.missing_lua_backup(error + "; 1234567890abcdef.uab: other candidate"))
+
+    def test_only_exact_missing_backup_error_is_recoverable(self):
+        from Android.runtime import modctl
+        error = ("the game Lua bundle does not match the game index and no saved original matches it: "
+                 "e6b53fac297abd1a.uab: verify original backup /some/path/e6b53fac297abd1a.uab.ascnet-backup: "
+                 "No such file or directory (os error 2)")
+        self.assertEqual("e6b53fac297abd1a.uab", modctl.missing_lua_backup(error))
+        self.assertIsNone(modctl.missing_lua_backup(error.replace("No such file or directory (os error 2)", "Permission denied")))
+        self.assertIsNone(modctl.missing_lua_backup(error + "; " + error))

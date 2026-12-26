@@ -18,7 +18,9 @@ class Bridge:
                     raise
                 time.sleep(0.5)
         self.lines = self.socket.makefile("r", encoding="utf-8")
-        self.id = self.event("ready", 10)["node_id"]
+        ready = self.event("ready", 10)
+        self.id = ready["node_id"]
+        self.inbound_queue = ready.get("inbound_queue", False)
 
     def send(self, **command):
         self.socket.sendall((json.dumps(command) + "\n").encode())
@@ -46,6 +48,23 @@ class Bridge:
             time.sleep(1)
         return False
 
+    def direct_chat(self, sender, seconds):
+        if not self.inbound_queue:
+            return self.event("direct_chat", seconds, lambda event: event["from_peer"] == sender)
+        deadline = time.monotonic() + seconds
+        cursor = 0
+        while time.monotonic() < deadline:
+            self.send(op="read_inbound", after=cursor)
+            batch = self.event("inbound_pending", min(5, max(0.1, deadline - time.monotonic())))
+            for delivery in batch["deliveries"]:
+                cursor = delivery["id"]
+                event = delivery["payload"]
+                if event["event"] == "direct_chat" and event["from_peer"] == sender:
+                    self.send(op="ack_inbound", ids=[cursor])
+                    return event
+            time.sleep(0.5)
+        raise TimeoutError("direct_chat")
+
 
 def pair(first, second):
     begin = time.monotonic()
@@ -62,7 +81,7 @@ def pair(first, second):
         profile = sender.event("peer_profile", 60, lambda event: event["peer_id"] == receiver.id)["profile"]
         assert profile["name"] == name, profile
         sender.send(op="send_dm", peer_id=receiver.id, msg={"msg_type": 1, "content": f"to {name}", "nick_name": "x"})
-        message = receiver.event("direct_chat", 60, lambda event: event["from_peer"] == sender.id)["msg"]
+        message = receiver.direct_chat(sender.id, 60)["msg"]
         assert message["content"] == f"to {name}", message
         print(f"profile and message to {name} in {time.monotonic() - begin:.1f} s")
 

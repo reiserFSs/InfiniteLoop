@@ -68,4 +68,20 @@ public class UpdateStatusTest {
         assertNull(UpdateStatus.parse(null).result);
         assertNull(UpdateStatus.parse("step=\n").step);
     }
+
+    @Test
+    public void anUpdateThatNeverStartedIsToldApartFromOneStillRunning() {
+        UpdateStatus missing = UpdateStatus.parse("missing\n");
+        assertTrue(missing.journalMissing);
+        assertNull(missing.result);
+        assertFalse(missing.awaitsTermuxResult());
+        assertFalse(UpdateStatus.parse("").journalMissing);
+        assertFalse(UpdateStatus.parse("step=Installing").journalMissing);
+        assertFalse(UpdateStatus.parse("interrupted").journalMissing);
+        // Termux died in the first seconds, or never ran the command: the wait ends after two such answers, not 50 minutes.
+        assertFalse(UpdateStatus.neverStarted(1, 120_000));
+        assertFalse(UpdateStatus.neverStarted(2, UpdateStatus.NEVER_STARTED_MS - 1));
+        assertTrue(UpdateStatus.neverStarted(2, UpdateStatus.NEVER_STARTED_MS));
+        assertTrue(UpdateStatus.neverStarted(5, 600_000));
+    }
 }

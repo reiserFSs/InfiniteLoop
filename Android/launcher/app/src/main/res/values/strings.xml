@@ -46,6 +46,8 @@
     <string name="mod_arena_forge_desc">Build your own waves and boss fights, and share them with codes.</string>
     <string name="mod_hidden_coatings">Hidden Coatings</string>
     <string name="mod_hidden_coatings_desc">Shows coatings, weapon coatings, profile portraits and a chat frame that are hidden in your region.</string>
+    <string name="mod_babylonia_social">Babylonia Social</string>
+    <string name="mod_babylonia_social_desc">Chat and player names in Babylonia.</string>
     <string name="mod_classic_lobby">Classic lobby</string>
     <string name="mod_classic_lobby_desc">Adds the old lobby to the lobby choices.</string>
     <string name="mod_own_desc">A MOD you added yourself</string>
@@ -158,6 +160,7 @@
     <string name="err_server_dropped">The game server stopped while you played. Android likely closed Termux to save battery. Let Termux run in the background, then tap Start Server.</string>
     <string name="fix_vpn_settings">VPN settings</string>
     <string name="fix_termux_battery">Let Termux run</string>
+    <string name="battery_setup_settings">Set %1$s to unrestricted battery use, then return here.</string>
     <string name="err_account">Could not switch the account. Tap Restart Server, wait until it is running, then try again.</string>
     <string name="err_launch">The game could not be opened. Open it once from the home screen, come back, then tap PLAY again.</string>
     <string name="err_mod_shizuku">Shizuku is not running. Tap Open Shizuku, start it, then apply MODs again.</string>
@@ -170,6 +173,7 @@
     <string name="mod_phase_install">installing the MODs</string>
     <string name="err_mod_generic">Applying MODs failed. Tap Export Logs and send the file.</string>
     <string name="err_mod_running">The game is running. Close it completely, then change MODs.</string>
+    <string name="err_mod_busy">An earlier MOD change is still finishing. Wait a minute, then try again.</string>
     <string name="err_mod_resources_missing">Open the game and finish its data download, then try again.</string>
     <string name="err_mod_lua_in_package">The Lua file wasn\'t found in the game\'s data folder (the game app itself holds it). Nothing was changed. Open the game once, then try again. If this keeps happening, tap Export Logs and send the file.</string>
     <string name="err_mod_no_access">Shizuku was not allowed to read the game\'s files. Tap Open Shizuku, stop and start it, then apply MODs again. If this comes back, tap Export Logs and send the file.</string>
@@ -336,6 +340,7 @@
     <string name="un_mod_needs_shizuku">Needs Shizuku</string>
     <string name="un_data">Delete server data</string>
     <string name="un_data_hint">Player data is deleted too</string>
+    <string name="un_data_mods_first">Restore MODs first</string>
     <string name="un_files">Delete logs and temporary files</string>
     <string name="un_app">Delete the app</string>
     <string name="un_app_hint">Opens Android\'s uninstall screen</string>
@@ -346,7 +351,9 @@
     <string name="un_open">Open</string>
     <string name="un_note">Termux and Shizuku are separate apps. Remove them in Android Settings if you do not need them.</string>
     <string name="un_confirm_title">Delete server data</string>
-    <string name="un_confirm_body">Accounts and progress are deleted. This cannot be undone.</string>
+    <string name="un_confirm_body">Accounts, progress and your MODs are deleted. This cannot be undone.</string>
+    <string name="un_confirm_mods_left">MODs stay in the game until it is reinstalled.</string>
+    <string name="un_delete_anyway">Delete anyway</string>
     <string name="un_confirm_files">Logs and MOD working files in Download/InfiniteLoop are deleted.</string>
     <string name="un_failed">Deleting failed. Export the logs and send the file.</string>
     <string name="cancel">Cancel</string>
@@ -533,6 +540,8 @@
     <string name="dbtool_busy">Wait for the current step to finish.</string>
     <string name="dbtool_retry">Try again</string>
     <string name="dbtool_close">Close</string>
+    <string name="diagnostic_sign_saved">Signed APK saved</string>
+    <string name="diagnostic_sign_failed">Could not sign or save APK</string>
     <string name="set_online">Online play</string>
     <string name="online_setting_on">On</string>
     <string name="online_setting_off">Off</string>
@@ -563,4 +572,22 @@
     <string name="online_copy_uid">Copy UID</string>
     <string name="online_copied">Copied</string>
     <string name="online_ok">OK</string>
+    <string name="mod_phase_original_check">checking the Lua original</string>
+    <string name="mod_phase_original_cache">checking saved Lua originals</string>
+    <string name="mod_phase_cdn_resolve">resolving the official CDN</string>
+    <string name="mod_phase_original_download">downloading the original Lua bundle</string>
+    <string name="mod_phase_original_verify">verifying the recovered Lua original</string>
+    <string name="mod_phase_original_restore">restoring the verified Lua original</string>
+    <string name="mod_phase_original_recheck">rechecking the repaired Lua bundle</string>
+    <string name="mod_phase_restore">restoring the original Lua bundle</string>
+    <string name="err_mod_client_version">The game version could not be read. Confirm the game is installed, then try again.</string>
+    <string name="err_mod_index_invalid">The game resource index is missing or invalid. Finish the game data update, then try again.</string>
+    <string name="err_mod_index_changed">The resource index changed during repair. Close the game and try again.</string>
+    <string name="err_mod_index_unadvertised">The current resource generation is no longer listed by the official CDN. Update the game data before trying again.</string>
+    <string name="err_mod_cdn_config">Could not find verified CDN configuration for this game version. Check the connection and try again.</string>
+    <string name="err_mod_cdn_download">Could not download the original Lua bundle. Check the connection and try again.</string>
+    <string name="err_mod_original_hash">The retrieved Lua original did not match the game index. No unverified original was installed.</string>
+    <string name="err_mod_original_publish">Could not safely restore the verified Lua file. Check storage and Shizuku, then try again.</string>
+    <string name="err_mod_original_id">The Lua original could not be identified safely, or storage is insufficient. Export logs if this persists.</string>
+    <string name="mod_progress_phase">Current step: %1$s</string>
 </resources>

@@ -26,6 +26,32 @@ public final class PollPlanTest {
         assertTrue("a clock that went back asks", PollPlan.serverCheckDue(false, 30_000, 40_000));
     }
 
+    @Test public void comingBackAsksForTheStatusOnlyWhenTheLastAnswerIsOldOrSetupIsNotDone() {
+        long fresh = PollPlan.STATUS_FRESH_MS;
+        assertFalse("just answered", PollPlan.statusCheckDue(true, true, false, true, 50_000, 40_000));
+        assertFalse(PollPlan.statusCheckDue(true, true, false, true, 40_000 + fresh - 1, 40_000));
+        assertTrue(PollPlan.statusCheckDue(true, true, false, true, 40_000 + fresh, 40_000));
+        assertTrue("not answered in this screen, or only assumed", PollPlan.statusCheckDue(false, true, false, true, 50_000, 40_000));
+        assertTrue("no server installed yet", PollPlan.statusCheckDue(true, false, false, true, 50_000, 40_000));
+        assertTrue("setup, install or update under way", PollPlan.statusCheckDue(true, true, true, true, 50_000, 40_000));
+        assertTrue("another copy of Termux", PollPlan.statusCheckDue(true, true, false, false, 50_000, 40_000));
+        assertTrue("never answered", PollPlan.statusCheckDue(true, true, false, true, 50_000, 0));
+        assertTrue("a clock that went back", PollPlan.statusCheckDue(true, true, false, true, 30_000, 40_000));
+    }
+
+    @Test public void returnsEveryHalfMinuteRunTheServerCheckAboutOnceInFiveMinutes() {
+        // Before: every return to the launcher (from the game, Termux, a dialog) ran setup.sh status --json.
+        int asked = 0;
+        long answeredAt = 0;
+        for (long now = 1_000; now <= 30 * 60_000L; now += 30_000) {
+            if (PollPlan.statusCheckDue(answeredAt > 0, true, false, true, now, answeredAt)) {
+                asked++;
+                answeredAt = now + 5_000;
+            }
+        }
+        assertEquals(6, asked);
+    }
+
     @Test public void aFolderReadStartsOnlyWhenNoneRunsAndItsIntervalPassed() {
         assertTrue(PollPlan.readMayStart(false, 10_000, 0, 2_000));
         assertFalse("one at a time", PollPlan.readMayStart(true, 10_000, 0, 2_000));

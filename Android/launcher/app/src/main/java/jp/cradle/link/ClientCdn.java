@@ -3,12 +3,16 @@ package jp.cradle.link;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.File;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipEntry;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
@@ -64,6 +68,88 @@ final class ClientCdn {
         "prod-krcdn-ak.pgr-game.com", "prod-krcdn-aliyun.kurogame.net",
         "prod-twcdn-ak.pgr-game.com", "prod-twcdn-aliyun.kurogame.net");
 
+    // APK-derived XBuildConfig is preferred; these are compatibility hints, not a version pin.
+    // The 7.0 hints from supported-client.json are tried only against official Android metadata.
+    private static final Map<String, String> KEY_70 = Map.of(
+        "EN", "O7flkAzXnuVnBmYk", "JP", "PmbFdeo7JRE4Z47K",
+        "KR", "52z50zHrAOOW8xqo", "TW", "03uQL9cxI4DIJHTn");
+    private static final int APK_CONFIG_LIMIT = 128 * 1024 * 1024;
+    private static final Pattern APK_KEY = Pattern.compile(
+        "\\x07\\x00\\x00\\x00Release\\x00{0,3}\\x10\\x00\\x00\\x00([A-Za-z0-9_-]{16})");
+
+    static Set<String> configKeys(byte[] data, String canonical, String installedPackage, String versionName) {
+        Set<String> keys = new LinkedHashSet<>();
+        String text = new String(data, StandardCharsets.ISO_8859_1);
+        for (int pos = text.indexOf("XBuildConfig"); pos >= 0; pos = text.indexOf("XBuildConfig", pos + 12)) {
+            int next = text.indexOf("XBuildConfig", pos + 12);
+            int end = Math.min(text.length(), pos + 4096);
+            if (next >= 0) end = Math.min(end, next);
+            String block = text.substring(pos, end);
+            if (!block.contains(canonical) && !block.contains(installedPackage)) continue;
+            if (configVersions(versionName).stream().noneMatch(block::contains)) continue;
+            Matcher matcher = APK_KEY.matcher(block);
+            while (matcher.find()) {
+                keys.add(matcher.group(1));
+                if (keys.size() >= 4) return keys;
+            }
+        }
+        return keys;
+    }
+
+    static Set<String> apkConfigKeys(String code, String version, String installedPackage, String[] paths) {
+        Region region = REGIONS.get(code);
+        Set<String> keys = new LinkedHashSet<>();
+        if (region == null || paths == null || installedPackage == null) return keys;
+        for (String path : paths) {
+            if (path == null) continue;
+            try (ZipFile apk = new ZipFile(new File(path))) {
+                java.util.Enumeration<? extends ZipEntry> entries = apk.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String base = entry.getName().substring(entry.getName().lastIndexOf('/') + 1);
+                    if (!(base.equals("resources.assets") || base.equals("globalgamemanagers.assets") || base.equals("data.unity3d"))
+                        || entry.getSize() <= 0) continue;
+                    try (InputStream input = apk.getInputStream(entry)) {
+                        byte[] buffer = new byte[1024 * 1024 + 4112];
+                        int tail = 0, remaining = APK_CONFIG_LIMIT;
+                        for (int n; remaining > 0 && (n = input.read(buffer, tail, Math.min(1024 * 1024, remaining))) > 0;) {
+                            remaining -= n;
+                            int length = tail + n;
+                            keys.addAll(configKeys(Arrays.copyOf(buffer, length), region.identifier, installedPackage, version));
+                            if (keys.size() >= 4) return keys;
+                            tail = Math.min(4112, length);
+                            System.arraycopy(buffer, length - tail, buffer, 0, tail);
+                        }
+                    }
+                }
+            } catch (IOException | RuntimeException unavailable) {
+                LogDetail.event("net", "client CDN " + code + ": installed APK configuration unavailable");
+            }
+        }
+        return keys;
+    }
+
+    private static Set<String> configRoutes(String code, String installedVersion, String installedPackage,
+                                            Set<String> discovered) {
+        Region region = REGIONS.get(code);
+        Set<String> keys = new LinkedHashSet<>(discovered);
+        String hint = KEY_70.get(code);
+        if (installedVersion != null && installedVersion.startsWith("7.") && hint != null) keys.add(hint);
+        keys.add(region.key);
+        if (hint != null) keys.add(hint);
+        Set<String> identifiers = new LinkedHashSet<>();
+        identifiers.add(region.identifier);
+        if (installedPackage != null && code.equals(ClientPackages.region(installedPackage))) identifiers.add(installedPackage);
+        Set<String> routes = new LinkedHashSet<>();
+        for (String key : keys) {
+            if (!key.matches("[A-Za-z0-9_-]{16}")) continue;
+            for (String identifier : identifiers) {
+                for (String version : configVersions(installedVersion)) routes.add(key + "/" + identifier + "/" + version + "/android/");
+            }
+        }
+        return routes;
+    }
+
     @FunctionalInterface
     interface Fetcher {
         byte[] read(String url, int limit) throws IOException;
@@ -71,14 +157,16 @@ final class ClientCdn {
 
     static final class Result {
         final String applicationVersion;
+        final String configKey;
         final String liveBuild;
         final String preloadBuild;
         final String matrixHash;
         final String launchBuild;
         final URI androidSource;
 
-        Result(String applicationVersion, String liveBuild, String preloadBuild, String matrixHash, String launchBuild, URI androidSource) {
+        Result(String applicationVersion, String configKey, String liveBuild, String preloadBuild, String matrixHash, String launchBuild, URI androidSource) {
             this.applicationVersion = applicationVersion;
+            this.configKey = configKey;
             this.liveBuild = liveBuild;
             this.preloadBuild = preloadBuild;
             this.matrixHash = matrixHash;
@@ -108,14 +196,25 @@ final class ClientCdn {
     }
 
     static Result fetchMetadata(String code, String installedVersion, Fetcher fetcher) throws IOException {
-        return fetch(code, installedVersion, fetcher, false);
+        return fetch(code, installedVersion, fetcher, false, null, Set.of());
     }
 
     static Result fetch(String code, String installedVersion, Fetcher fetcher) throws IOException {
-        return fetch(code, installedVersion, fetcher, true);
+        return fetch(code, installedVersion, fetcher, true, null, Set.of());
     }
 
-    private static Result fetch(String code, String installedVersion, Fetcher fetcher, boolean verifyIndexes) throws IOException {
+    static Result fetchMetadata(String code, String installedVersion, String installedPackage, String[] apkPaths) throws IOException {
+        return fetch(code, installedVersion, ClientCdn::readWithMirror, false, installedPackage,
+                     apkConfigKeys(code, installedVersion, installedPackage, apkPaths));
+    }
+
+    static Result fetchMetadata(String code, String installedVersion, String installedPackage, Set<String> keys,
+                                Fetcher fetcher) throws IOException {
+        return fetch(code, installedVersion, fetcher, false, installedPackage, keys);
+    }
+
+    private static Result fetch(String code, String installedVersion, Fetcher fetcher, boolean verifyIndexes,
+                                String installedPackage, Set<String> keys) throws IOException {
         Region region = REGIONS.get(code);
         if (region == null) {
             LogDetail.event("net", "client CDN: unsupported region " + code);
@@ -127,17 +226,25 @@ final class ClientCdn {
         byte[] config = null;
         String route = null;
         String appVersion = null;
-        for (String version : configVersions(installedVersion)) {
-            String candidate = region.key + "/" + region.identifier + "/" + version + "/android/";
+        String configKey = null;
+        for (String candidate : configRoutes(code, installedVersion, installedPackage, keys)) {
+            String version = candidate.split("/")[2];
             try {
                 byte[] body = fetcher.read(region.origin() + "client/config/" + candidate + "config.tab", TEXT_LIMIT);
-                if (build(rows(body).get("LeastVersionFile")) == null) {
+                Map<String, String> offered = rows(body);
+                String offeredLive = build(offered.get("LeastVersionFile"));
+                String offeredTarget = build(offered.get("PreloadSvnVersion"));
+                boolean offeredPreload = offeredLive != null && offeredTarget != null
+                    && "1".equals(offered.get("PreloadEnable")) && Long.parseLong(offeredTarget) > Long.parseLong(offeredLive);
+                String offeredSha = offered.get(offeredPreload ? "PreloadSha" : "IndexSha1");
+                if (offeredLive == null || offeredSha == null || !offeredSha.matches("(?i)[a-f0-9]{40}")) {
                     LogDetail.event("net", "client CDN " + code + ": config " + version + " (" + body.length + " bytes, "
                         + rows(body).size() + " rows) has no valid LeastVersionFile");
                     continue;
                 }
                 config = body;
                 appVersion = version;
+                configKey = candidate.split("/")[0];
                 route = region.origin() + "client/patch/" + candidate + "Release/";
                 break;
             } catch (IOException ignored) {
@@ -205,7 +312,7 @@ final class ClientCdn {
         LogDetail.event("net", "client CDN " + code + ": done in " + (LogDetail.now() - started) + " ms; app version " + appVersion
             + ", launch build " + launchBuild + " (" + launchSource + "), store catalog " + (store == null ? "unavailable" : store.length + " bytes")
             + ", Android source " + LogDetail.url(source.toString()));
-        return new Result(appVersion, live, preloading ? target : null, sha, launchBuild, source);
+        return new Result(appVersion, configKey, live, preloading ? target : null, sha, launchBuild, source);
     }
 
     private static Set<String> configVersions(String installedVersion) {
