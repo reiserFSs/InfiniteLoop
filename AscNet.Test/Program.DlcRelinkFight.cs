@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Reflection;
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
@@ -37,6 +38,7 @@ internal partial class Program
             ValidatePhase2FinalRankingMultiStageSwitch();
             ValidatePhase3CoopRelayAndDisconnects();
             ValidateReviewHardeningScenarios();
+            ValidatePlaintextFightWireAndHostResolution();
             Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
         }
         finally
@@ -94,8 +96,8 @@ internal partial class Program
             AssertEqual(902, joinNotify.WorldId, "NewJoinWorldNotify WorldId is 902");
             AssertTrue(joinNotify.WorldNo > 0 && !string.IsNullOrEmpty(joinNotify.Token), "NewJoinWorldNotify carries WorldNo + Token");
 
-            // 2. Open SECOND unauthenticated fight socket -> reject bad token, accept valid JoinWorldRequest.
-            using var fightHarness = new LoopbackSessionHarness(ch1, player1, inv1, "relink-p2-fight", startClientLoop: true, authenticate: false);
+            // 2. Open SECOND unauthenticated fight socket using real 7.0 CS.XFightNetwork plaintext framing -> reject bad token, accept valid JoinWorldRequest.
+            using var fightHarness = new LoopbackSessionHarness(ch1, player1, inv1, "relink-p2-fight", startClientLoop: true, authenticate: false, encrypted: false);
             Server.Instance.Sessions[fightHarness.Session.id] = fightHarness.Session;
 
             SendHarnessRequest(fightHarness, nameof(JoinWorldRequest), 10, new JoinWorldRequest
@@ -339,7 +341,7 @@ internal partial class Program
         player.Save();
 
         using var mainHarness = new LoopbackSessionHarness(ch, player, inv, "relink-rank-main", startClientLoop: true, authenticate: true);
-        using var fightHarness = new LoopbackSessionHarness(ch, player, inv, "relink-rank-fight", startClientLoop: true, authenticate: false);
+        using var fightHarness = new LoopbackSessionHarness(ch, player, inv, "relink-rank-fight", startClientLoop: true, authenticate: false, encrypted: false);
 
         string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
         Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
@@ -497,8 +499,8 @@ internal partial class Program
 
         using var hostMain = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "p3-host-main", startClientLoop: true, authenticate: true);
         using var guestMain = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "p3-guest-main", startClientLoop: true, authenticate: true);
-        using var hostFight = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "p3-host-fight", startClientLoop: true, authenticate: false);
-        using var guestFight = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "p3-guest-fight", startClientLoop: true, authenticate: false);
+        using var hostFight = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "p3-host-fight", startClientLoop: true, authenticate: false, encrypted: false);
+        using var guestFight = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "p3-guest-fight", startClientLoop: true, authenticate: false, encrypted: false);
 
         // In-process P2P bus bridging Host DlcFightSession ("fight-p3-a") and Guest DlcFightSession ("fight-p3-a-guest").
         // Because both live in one process during the test, route frames between Host fightId and Guest fightId cleanly.
@@ -737,8 +739,8 @@ internal partial class Program
 
         using var m1 = new LoopbackSessionHarness(c1, p1, i1, "late-m1", true, true);
         using var m2 = new LoopbackSessionHarness(c2, p2, i2, "late-m2", true, true);
-        using var f1 = new LoopbackSessionHarness(c1, p1, i1, "late-f1", true, false);
-        using var f2 = new LoopbackSessionHarness(c2, p2, i2, "late-f2", true, false);
+        using var f1 = new LoopbackSessionHarness(c1, p1, i1, "late-f1", true, false, encrypted: false);
+        using var f2 = new LoopbackSessionHarness(c2, p2, i2, "late-f2", true, false, encrypted: false);
 
         try
         {
@@ -815,8 +817,8 @@ internal partial class Program
 
         using var m1 = new LoopbackSessionHarness(c1, p1, i1, "dc-m1", true, true);
         using var m2 = new LoopbackSessionHarness(c2, p2, i2, "dc-m2", true, true);
-        using var f1 = new LoopbackSessionHarness(c1, p1, i1, "dc-f1", true, false);
-        using var f2 = new LoopbackSessionHarness(c2, p2, i2, "dc-f2", true, false);
+        using var f1 = new LoopbackSessionHarness(c1, p1, i1, "dc-f1", true, false, encrypted: false);
+        using var f2 = new LoopbackSessionHarness(c2, p2, i2, "dc-f2", true, false, encrypted: false);
 
         try
         {
@@ -885,7 +887,7 @@ internal partial class Program
             bool guestLeftP2P = false;
             P2PBridge.LeaveRelinkFightOverride = fid => { if (fid == "guest-hostdrop") guestLeftP2P = true; return true; };
             DlcFightManager.LocalMainSessionResolverOverride = _ => m2.Session;
-            using var gf = new LoopbackSessionHarness(CreateDrawCompatibilityCharacter(g2Uid), p2, CreateDrawCompatibilityInventory(g2Uid, []), "dc-gf", true, false);
+            using var gf = new LoopbackSessionHarness(CreateDrawCompatibilityCharacter(g2Uid), p2, CreateDrawCompatibilityInventory(g2Uid, []), "dc-gf", true, false, encrypted: false);
             string startJson = Newtonsoft.Json.JsonConvert.SerializeObject(new
             {
                 FightId = "guest-hostdrop",
@@ -965,8 +967,8 @@ internal partial class Program
 
         using var hostMain = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "hard-h-main", true, true);
         using var guestMain = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "hard-g-main", true, true);
-        using var hostFight = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "hard-h-fight", true, false);
-        using var guestFight = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "hard-g-fight", true, false);
+        using var hostFight = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "hard-h-fight", true, false, encrypted: false);
+        using var guestFight = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "hard-g-fight", true, false, encrypted: false);
 
         string? capturedStart = null;
         string hostFid = "hard-fight-host";
@@ -1168,7 +1170,7 @@ internal partial class Program
         var ds = DlcRelinkModule.EnsureState(dp, DlcRelinkModule.Clock(), out _);
         dp.Save();
         using var dMain = new LoopbackSessionHarness(dch, dp, dinv, "def-m", true, true);
-        using var dFight = new LoopbackSessionHarness(dch, dp, dinv, "def-f", true, false);
+        using var dFight = new LoopbackSessionHarness(dch, dp, dinv, "def-f", true, false, encrypted: false);
         try
         {
             DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
@@ -1224,7 +1226,7 @@ internal partial class Program
         frGuestPlayer.Save();
 
         using var frGuestMain = new LoopbackSessionHarness(frGuestChar, frGuestPlayer, frGuestInv, "fr-sh-gm", true, true);
-        using var frGuestFight = new LoopbackSessionHarness(frGuestChar, frGuestPlayer, frGuestInv, "fr-sh-gf", true, false);
+        using var frGuestFight = new LoopbackSessionHarness(frGuestChar, frGuestPlayer, frGuestInv, "fr-sh-gf", true, false, encrypted: false);
 
         try
         {
@@ -1308,6 +1310,148 @@ internal partial class Program
         }
     }
 
+    /// <summary>
+    /// Regression coverage for live matchmaking disconnect (7.0 CS.XFightNetwork sends plain uncompressed
+    /// MessagePack without HaruCrypt or LZ4, unlike main XMessagePacketHandler), plus fight-socket auth
+    /// isolation and ResolveFightNotifyHost across Android local / LAN / URI / hosted configs.
+    /// </summary>
+    private static void ValidatePlaintextFightWireAndHostResolution()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        const long uid = 98_420;
+        CleanupRelinkFightTestPlayer(uid);
+        (Player player, Inventory inv, Character ch) = CreateAndInsertRelinkFightPlayer(uid, "PlaintextFightHost");
+
+        using var mainHarness = new LoopbackSessionHarness(ch, player, inv, "pt-main", startClientLoop: true, authenticate: true, encrypted: true);
+        Server.Instance.Sessions[mainHarness.Session.id] = mainHarness.Session;
+
+        try
+        {
+            // 1. Launch Relink fight -> main socket stays encrypted+LZ4, delivers NewJoinWorldNotify.
+            SendHarnessRequest(mainHarness, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 1,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            AssertEqual(0, ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(mainHarness, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse)).Code,
+                "Plaintext regression: create room succeeds");
+            var room = DlcRoomModule.GetRoomForPlayer(uid) ?? throw new InvalidDataException("Player must be in room");
+            SendHarnessRequest(mainHarness, nameof(DlcMatchRoomRequest), 2, new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            AssertEqual(0, ReadHarnessResponse<DlcMatchRoomResponse>(mainHarness, nameof(DlcMatchRoomResponse)).Code,
+                "Plaintext regression: match room succeeds");
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(room.RoomId), "Plaintext regression: prep launch fires");
+            var joinNotify = ReadHarnessPush<NewJoinWorldNotify>(mainHarness, nameof(NewJoinWorldNotify));
+
+            // 2. Verify raw outbound wire format on plaintext fight socket: NO HaruCrypt, NO LZ4 (starts with 0x93 fixarray(3)).
+            using var fightHarness = new LoopbackSessionHarness(ch, player, inv, "pt-fight", startClientLoop: true, authenticate: false, encrypted: false);
+            Server.Instance.Sessions[fightHarness.Session.id] = fightHarness.Session;
+
+            SendHarnessRequest(fightHarness, nameof(JoinWorldRequest), 1, new JoinWorldRequest
+            {
+                WorldNo = joinNotify.WorldNo,
+                PlayerId = uid,
+                Token = "invalid-token",
+                IsRejoin = false
+            });
+            byte[] badRawBody = fightHarness.ReadRawPacketBody("pt-bad-join-raw");
+            AssertEqual((byte)0x93, badRawBody[0], "Plaintext JoinWorldResponse error frame starts with uncompressed MsgPack fixarray(3)");
+            Packet badOuter = MessagePackSerializer.Deserialize<Packet>(badRawBody, Packet.PlaintextInboundOptions);
+            AssertEqual(Packet.ContentType.Response, badOuter.Type, "Plaintext error frame is Response");
+            Packet.Response badInner = MessagePackSerializer.Deserialize<Packet.Response>(badOuter.Content, Packet.PlaintextInboundOptions);
+            AssertEqual(nameof(JoinWorldResponse), badInner.Name, "Plaintext error frame name is JoinWorldResponse");
+            JoinWorldResponse badPayload = MessagePackSerializer.Deserialize<JoinWorldResponse>(badInner.Content, Packet.PlaintextInboundOptions);
+            AssertEqual(1023, badPayload.Code, "Plaintext bad-token JoinWorldRequest returns Code 1023");
+            AssertEqual(true, fightHarness.Session.IsPlaintextFightTransport, "Fight socket locked to plaintext transport");
+
+            // 3. Security invariant: plaintext fight socket MUST reject main-game pre-login HandshakeRequest/LoginRequest.
+            SendHarnessRequest(fightHarness, "HandshakeRequest", 2, new HandshakeRequest
+            {
+                ApplicationVersion = "7.0.0",
+                DocumentVersion = "7.0.0",
+                Sha1 = ""
+            });
+            byte[] handshakeRejectRaw = fightHarness.ReadRawPacketBody("pt-handshake-reject");
+            AssertEqual((byte)0x93, handshakeRejectRaw[0], "Rejected pre-login response on plaintext fight socket stays plaintext");
+            Packet hsOuter = MessagePackSerializer.Deserialize<Packet>(handshakeRejectRaw, Packet.PlaintextInboundOptions);
+            Packet.Response hsInner = MessagePackSerializer.Deserialize<Packet.Response>(hsOuter.Content, Packet.PlaintextInboundOptions);
+            var hsDict = MessagePackSerializer.Deserialize<Dictionary<string, int>>(hsInner.Content, Packet.PlaintextInboundOptions);
+            AssertEqual(1, hsDict["Code"], "Plaintext fight socket rejects HandshakeRequest with Code 1");
+            AssertEqual(SessionState.Created.Instance, fightHarness.Session.State, "Rejected HandshakeRequest does not transition fight socket state");
+
+            // 4. Valid plaintext JoinWorldRequest succeeds with uncompressed JoinWorldResponse + FightHeartbeatResponse.
+            SendHarnessRequest(fightHarness, nameof(JoinWorldRequest), 3, new JoinWorldRequest
+            {
+                WorldNo = joinNotify.WorldNo,
+                PlayerId = uid,
+                Token = joinNotify.Token,
+                IsRejoin = false
+            });
+            byte[] okRawBody = fightHarness.ReadRawPacketBody("pt-ok-join-raw");
+            AssertEqual((byte)0x93, okRawBody[0], "Plaintext JoinWorldResponse success frame starts with uncompressed MsgPack fixarray(3)");
+            Packet okOuter = MessagePackSerializer.Deserialize<Packet>(okRawBody, Packet.PlaintextInboundOptions);
+            Packet.Response okInner = MessagePackSerializer.Deserialize<Packet.Response>(okOuter.Content, Packet.PlaintextInboundOptions);
+            AssertEqual(nameof(JoinWorldResponse), okInner.Name, "Plaintext success frame is JoinWorldResponse");
+            var okDict = MessagePackSerializer.Deserialize<Dictionary<object, object?>>(okInner.Content, Packet.PlaintextInboundOptions);
+            AssertEqual(0, BigWorldXRpc.ToInt(okDict["Code"]), "Plaintext valid JoinWorldRequest succeeds with Code 0");
+            AssertEqual(true, fightHarness.Session.IsFightAttached, "Plaintext fight socket transitions to FightAttached");
+
+            SendHarnessRequest(fightHarness, nameof(FightHeartbeatRequest), 4, new FightHeartbeatRequest());
+            AssertEqual(0, ReadHarnessResponse<FightHeartbeatResponse>(fightHarness, nameof(FightHeartbeatResponse)).Code,
+                "Plaintext FightHeartbeatRequest succeeds");
+
+            // 5. Main game session remains live and encrypted throughout fight-socket traffic and disconnect.
+            SendHarnessRequest(mainHarness, nameof(DlcPreCheckReconnectRequest), 3, new DlcPreCheckReconnectRequest());
+            AssertEqual(0, ReadHarnessResponse<DlcPreCheckReconnectResponse>(mainHarness, nameof(DlcPreCheckReconnectResponse)).Code,
+                "Encrypted main session stays healthy while plaintext fight socket is active");
+
+            // 6. Plaintext CancelJoinWorldRequest on a fresh socket (including > int.MaxValue PlayerId decoding cleanly as long).
+            using var cancelHarness = new LoopbackSessionHarness(ch, player, inv, "pt-cancel", startClientLoop: true, authenticate: false, encrypted: false);
+            Server.Instance.Sessions[cancelHarness.Session.id] = cancelHarness.Session;
+            SendHarnessRequest(cancelHarness, nameof(CancelJoinWorldRequest), 1, new CancelJoinWorldRequest
+            {
+                WorldNo = joinNotify.WorldNo,
+                PlayerId = (long)int.MaxValue + 42L,
+                Token = "unused"
+            });
+            byte[] cancelRaw = cancelHarness.ReadRawPacketBody("pt-cancel-raw");
+            AssertEqual((byte)0x93, cancelRaw[0], "Plaintext CancelJoinWorldResponse starts with uncompressed MsgPack fixarray(3)");
+            Packet cancelOuter = MessagePackSerializer.Deserialize<Packet>(cancelRaw, Packet.PlaintextInboundOptions);
+            Packet.Response cancelInner = MessagePackSerializer.Deserialize<Packet.Response>(cancelOuter.Content, Packet.PlaintextInboundOptions);
+            AssertEqual(0, MessagePackSerializer.Deserialize<CancelJoinWorldResponse>(cancelInner.Content, Packet.PlaintextInboundOptions).Code,
+                "Plaintext CancelJoinWorldRequest returns Code 0");
+
+            // 7. ResolveFightNotifyHost distinct-input coverage across Android local / URI / explicit / LAN / loopback modes.
+            AssertEqual("127.0.0.1",
+                DlcFightManager.ResolveFightNotifyHost("127.0.0.1", androidLocalMode: false, isAndroidClient: false, IPAddress.Loopback, IPAddress.Loopback),
+                "Loopback default config resolves to 127.0.0.1");
+            AssertEqual("127.0.0.1",
+                DlcFightManager.ResolveFightNotifyHost("192.168.1.50", androidLocalMode: true, isAndroidClient: true, IPAddress.Loopback, IPAddress.Loopback),
+                "Android local mode always resolves to 127.0.0.1");
+            AssertEqual("play.example.com",
+                DlcFightManager.ResolveFightNotifyHost("http://play.example.com/", androidLocalMode: false, isAndroidClient: false, IPAddress.Parse("203.0.113.10"), IPAddress.Parse("10.0.0.5")),
+                "URI-formatted configured host strips scheme and trailing slash");
+            AssertEqual("192.168.1.50",
+                DlcFightManager.ResolveFightNotifyHost("127.0.0.1", androidLocalMode: false, isAndroidClient: false, IPAddress.Parse("192.168.1.25"), IPAddress.Parse("192.168.1.50")),
+                "Non-loopback LAN client with default 127.0.0.1 config resolves server LocalEndPoint IP");
+            AssertEqual("192.168.1.50",
+                DlcFightManager.ResolveFightNotifyHost("0.0.0.0", androidLocalMode: false, isAndroidClient: false, IPAddress.Parse("::ffff:192.168.1.25"), IPAddress.Parse("::ffff:192.168.1.50")),
+                "IPv4-mapped IPv6 LAN client with wildcard config resolves IPv4 LocalEndPoint");
+            AssertEqual("192.168.1.50",
+                DlcFightManager.ResolveFightNotifyHost("http://[::1]:2335/", androidLocalMode: false, isAndroidClient: false, IPAddress.Parse("192.168.1.25"), IPAddress.Parse("192.168.1.50")),
+                "Bracketed IPv6 loopback URI strips brackets and falls back to LAN LocalEndPoint");
+            AssertEqual("127.0.0.1",
+                DlcFightManager.ResolveFightNotifyHost("0.0.0.0", androidLocalMode: false, isAndroidClient: false, IPAddress.Parse("2001:db8::2"), IPAddress.Parse("fe80::1%4")),
+                "Link-local IPv6 LocalEndPoint is skipped rather than emitting server ScopeId");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(uid);
+        }
+    }
+
     // ---- Test Helpers ----
 
     private static void AssertTrue(bool condition, string message) =>
@@ -1339,7 +1483,7 @@ internal partial class Program
     }
 
     private static void SendHarnessRequest(LoopbackSessionHarness harness, string name, int id, object payload) =>
-        harness.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(name, id, payload));
+        harness.SendClientRequest(name, id, payload);
 
     private static byte[] ReadHarnessResponseBytes(LoopbackSessionHarness harness, string expectedName, int maxPackets = 64)
     {

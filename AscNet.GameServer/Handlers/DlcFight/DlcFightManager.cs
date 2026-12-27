@@ -1,9 +1,12 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using AscNet.Common.MsgPack;
 using AscNet.Common.MsgPack.DlcFight;
 using AscNet.GameServer.P2P;
+using MessagePack;
 using Newtonsoft.Json;
 
 namespace AscNet.GameServer.Handlers.DlcFight;
@@ -154,13 +157,12 @@ public static class DlcFightManager
         }
 
         // Push NewJoinWorldNotify on every local participant's main session (Host in P2P, or all local sessions in tests).
-        string notifyHost = ResolveFightNotifyHost();
         int tcpPort = Common.Common.config.GameServer.Port;
         foreach (var localP in participants.Where(p => p.IsLocal && p.MainSession is not null))
         {
             localP.MainSession!.SendPush(new NewJoinWorldNotify
             {
-                IpAddress = notifyHost,
+                IpAddress = ResolveFightNotifyHost(localP.MainSession),
                 Port = tcpPort,
                 WorldNo = fight.WorldNo,
                 Token = localP.Token,
@@ -271,7 +273,7 @@ public static class DlcFightManager
         long nowUnix = DlcRelinkModule.Clock().ToUnixTimeSeconds();
         localMain.SendPush(new NewJoinWorldNotify
         {
-            IpAddress = ResolveFightNotifyHost(),
+            IpAddress = ResolveFightNotifyHost(localMain),
             Port = Common.Common.config.GameServer.Port,
             WorldNo = fight.WorldNo,
             Token = localToken,
@@ -310,7 +312,10 @@ public static class DlcFightManager
 
     public static void HandleJoinWorld(Session session, Packet.Request packet)
     {
-        JoinWorldRequest req = packet.Deserialize<JoinWorldRequest>();
+        MessagePackSerializerOptions opts = session.IsPlaintextFightTransport
+            ? Packet.PreLoginPlaintextInboundOptions
+            : Packet.PreLoginInboundOptions;
+        JoinWorldRequest req = packet.Deserialize<JoinWorldRequest>(opts);
         if (req is null
             || !FightsByWorldNo.TryGetValue(req.WorldNo, out var fight)
             || !fight.HandleJoinWorld(session, packet, req))
@@ -321,7 +326,10 @@ public static class DlcFightManager
 
     public static void HandleCancelJoinWorld(Session session, Packet.Request packet)
     {
-        CancelJoinWorldRequest req = packet.Deserialize<CancelJoinWorldRequest>();
+        MessagePackSerializerOptions opts = session.IsPlaintextFightTransport
+            ? Packet.PreLoginPlaintextInboundOptions
+            : Packet.PreLoginInboundOptions;
+        CancelJoinWorldRequest req = packet.Deserialize<CancelJoinWorldRequest>(opts);
         if (req is not null
             && FightsByWorldNo.TryGetValue(req.WorldNo, out var fight)
             && fight.TryAuthenticateJoin(req.WorldNo, req.PlayerId, req.Token, out var matched)
@@ -409,12 +417,61 @@ public static class DlcFightManager
         return null;
     }
 
-    private static string ResolveFightNotifyHost()
+    internal static string ResolveFightNotifyHost(Session? mainSession = null)
     {
-        string? configured = Common.Common.config.GameServer.Host;
-        if (string.IsNullOrWhiteSpace(configured) || configured is "0.0.0.0" or "::" or "*")
+        IPAddress? localBindAddress = null;
+        if (mainSession is not null)
+        {
+            try { localBindAddress = (mainSession.client?.Client?.LocalEndPoint as IPEndPoint)?.Address; }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+        }
+
+        return ResolveFightNotifyHost(
+            Common.Common.config.GameServer.Host,
+            androidLocalMode: Environment.GetEnvironmentVariable("ASCNET_ANDROID_LOCAL_MODE") == "1",
+            isAndroidClient: mainSession?.IsAndroidClient == true,
+            remoteAddress: mainSession?.RemoteAddress,
+            localBindAddress: localBindAddress);
+    }
+
+    internal static string ResolveFightNotifyHost(
+        string? configuredHost,
+        bool androidLocalMode,
+        bool isAndroidClient,
+        IPAddress? remoteAddress,
+        IPAddress? localBindAddress)
+    {
+        if (isAndroidClient && androidLocalMode)
             return "127.0.0.1";
-        return configured.Trim();
+
+        string host = (configuredHost ?? string.Empty).Trim().TrimEnd('/');
+        if (Uri.TryCreate(host, UriKind.Absolute, out Uri? uri) && !string.IsNullOrEmpty(uri.DnsSafeHost))
+            host = uri.DnsSafeHost;
+
+        bool isWildcardOrLoopback = string.IsNullOrEmpty(host)
+            || host is "0.0.0.0" or "::" or "*" or "127.0.0.1" or "::1"
+            || string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase);
+
+        if (!isWildcardOrLoopback)
+            return host;
+
+        IPAddress? normalizedRemote = remoteAddress is not null && remoteAddress.IsIPv4MappedToIPv6
+            ? remoteAddress.MapToIPv4()
+            : remoteAddress;
+        if (normalizedRemote is not null && !IPAddress.IsLoopback(normalizedRemote) && localBindAddress is not null)
+        {
+            IPAddress normalizedLocal = localBindAddress.IsIPv4MappedToIPv6
+                ? localBindAddress.MapToIPv4()
+                : localBindAddress;
+            if (!normalizedLocal.Equals(IPAddress.Any)
+                && !normalizedLocal.Equals(IPAddress.IPv6Any)
+                && !IPAddress.IsLoopback(normalizedLocal)
+                && !normalizedLocal.IsIPv6LinkLocal)
+                return normalizedLocal.ToString();
+        }
+
+        return "127.0.0.1";
     }
 
     private static RemoteFightStartWirePayload BuildRemoteFightStartPayload(DlcFightSession fight, byte targetCtrlId)

@@ -9,7 +9,7 @@ namespace AscNet.GameServer.Handlers
     public class JoinWorldRequest
     {
         public long WorldNo;
-        public int PlayerId;
+        public long PlayerId;
         public string Token;
         public bool IsRejoin;
     }
@@ -28,7 +28,7 @@ namespace AscNet.GameServer.Handlers
     public class CancelJoinWorldRequest
     {
         public long WorldNo;
-        public int PlayerId;
+        public long PlayerId;
         public string Token;
     }
 

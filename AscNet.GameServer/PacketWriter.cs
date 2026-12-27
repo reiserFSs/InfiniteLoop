@@ -13,7 +13,7 @@ internal sealed class PacketWriter
 
     private readonly TcpClient client;
     private readonly Action<Exception?> onClosed;
-    private readonly bool encrypted;
+    private volatile bool encrypted;
     private readonly object gate = new();
     private readonly Channel<(Packet Packet, TaskCompletionSource? Written, Action? OnWritten)> outgoing =
         Channel.CreateBounded<(Packet, TaskCompletionSource?, Action?)>(new BoundedChannelOptions(PacketCodec.MaxFrameLength / PacketOverhead)
@@ -29,6 +29,16 @@ internal sealed class PacketWriter
         this.client = client;
         this.onClosed = onClosed;
         this.encrypted = encrypted;
+    }
+
+    internal void SetEncrypted(bool value)
+    {
+        lock (gate)
+        {
+            if (worker is not null)
+                throw new InvalidOperationException("Cannot change PacketWriter encryption after outbound traffic has started.");
+            encrypted = value;
+        }
     }
 
     internal Task? Enqueue(Packet packet, bool trackCompletion = false, Action? onWritten = null)
@@ -109,6 +119,7 @@ internal sealed class PacketWriter
 
         try
         {
+            bool frameEncrypted = encrypted;
             NetworkStream stream = client.GetStream();
             ChannelReader<(Packet Packet, TaskCompletionSource? Written, Action? OnWritten)> reader = outgoing.Reader;
 
@@ -122,7 +133,7 @@ internal sealed class PacketWriter
                 {
                     batch.Add(entry);
                     batchBytes += entry.Packet.EffectiveContentLength + PacketOverhead;
-                    batchWriter.AppendPacket(entry.Packet, encrypted);
+                    batchWriter.AppendPacket(entry.Packet, frameEncrypted);
                     entry.Packet.ReleasePooledContent();
                 }
 

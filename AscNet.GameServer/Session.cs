@@ -760,6 +760,17 @@ namespace AscNet.GameServer
                     authenticated.Context.GuildIdentityReady = value;
             }
         }
+        private enum FrameTransportMode
+        {
+            Undecided = 0,
+            Encrypted = 1,
+            PlaintextFight = 2
+        }
+
+        private int frameTransportMode = (int)FrameTransportMode.Undecided;
+        internal bool IsPlaintextFightTransport =>
+            Volatile.Read(ref frameTransportMode) == (int)FrameTransportMode.PlaintextFight;
+
         private bool archiveReconcilePendingRetry;
         private bool maintainerActionUnlockPendingRetry;
         public readonly Logger log;
@@ -935,6 +946,9 @@ namespace AscNet.GameServer
             }
         }
 
+        private static bool IsFightPreJoinRequest(string? requestName) =>
+            requestName is "JoinWorldRequest" or "CancelJoinWorldRequest";
+
         private static bool IsAllowedBeforeLogin(string? requestName) =>
             requestName is "HandshakeRequest"
                 or "LoginRequest"
@@ -944,6 +958,49 @@ namespace AscNet.GameServer
                 or "GetWorldChannelInfoRequest"
                 or "JoinWorldRequest"
                 or "CancelJoinWorldRequest";
+
+        // CS.XFightNetwork uses unencrypted, uncompressed MessagePack on the fight socket (unlike XMessagePacketHandler's
+        // HaruCrypt + LZ4 main socket). Peek without mutating buffer so encrypted main-socket traffic falls through intact.
+        private static bool TryDecodePlaintextFightPreJoin(byte[] buffer, int offset, int length, out Packet? packet)
+        {
+            packet = null;
+            if (length < 1 || buffer[offset] != 0x93)
+                return false;
+
+            try
+            {
+                ReadOnlyMemory<byte> slice = new(buffer, offset, length);
+                MessagePackReader reader = new(slice);
+                if (reader.ReadArrayHeader() != 3)
+                    return false;
+                if (reader.NextMessagePackType != MessagePackType.Integer)
+                    return false;
+                _ = reader.ReadInt32();
+                if (reader.NextMessagePackType != MessagePackType.Integer
+                    || reader.ReadInt32() != (int)Packet.ContentType.Request)
+                    return false;
+                if (reader.NextMessagePackType != MessagePackType.Binary)
+                    return false;
+                reader.Skip();
+                if ((int)reader.Consumed != length)
+                    return false;
+
+                Packet? candidate = MessagePackSerializer.Deserialize<Packet>(slice, Packet.PreLoginPlaintextInboundOptions);
+                if (candidate is null || candidate.Type != Packet.ContentType.Request || candidate.Content is not { Length: > 0 })
+                    return false;
+
+                Packet.Request? request = MessagePackSerializer.Deserialize<Packet.Request>(candidate.Content, Packet.PreLoginPlaintextInboundOptions);
+                if (request is null || !IsFightPreJoinRequest(request.Name))
+                    return false;
+
+                packet = candidate;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         private static bool IsGuildDomainRequest(string? requestName) =>
             requestName is not null
@@ -1128,7 +1185,8 @@ namespace AscNet.GameServer
             }
             if (currentState is not SessionState.Authenticated { Context: var auth })
             {
-                if (!IsAllowedBeforeLogin(request.Name))
+                if (!IsAllowedBeforeLogin(request.Name)
+                    || (IsPlaintextFightTransport && !IsFightPreJoinRequest(request.Name)))
                 {
                     log.Warn($"Rejected pre-login request: name={request.Name ?? string.Empty}, id={request.Id}");
                     if (request.Name is { Length: > 0 and <= 128 } rejectedName
@@ -1418,10 +1476,39 @@ namespace AscNet.GameServer
                                 readbytes += 4;
                                 try
                                 {
-                                    MessagePackSerializerOptions decodeOpts = elevatedFrameLimits
-                                        ? Packet.InboundOptions
-                                        : Packet.PreLoginInboundOptions;
-                                    packets.Add(PacketCodec.DecodeSlice(msg, readbytes, packetLen, decodeOpts));
+                                    FrameTransportMode transport = (FrameTransportMode)Volatile.Read(ref frameTransportMode);
+                                    if (transport == FrameTransportMode.Undecided)
+                                    {
+                                        if (State is SessionState.Created
+                                            && TryDecodePlaintextFightPreJoin(msg, readbytes, packetLen, out Packet? fightPreJoinPacket))
+                                        {
+                                            Volatile.Write(ref frameTransportMode, (int)FrameTransportMode.PlaintextFight);
+                                            writer.SetEncrypted(false);
+                                            packets.Add(fightPreJoinPacket!);
+                                        }
+                                        else
+                                        {
+                                            Volatile.Write(ref frameTransportMode, (int)FrameTransportMode.Encrypted);
+                                            MessagePackSerializerOptions decodeOpts = elevatedFrameLimits
+                                                ? Packet.InboundOptions
+                                                : Packet.PreLoginInboundOptions;
+                                            packets.Add(PacketCodec.DecodeSlice(msg, readbytes, packetLen, decodeOpts, encrypted: true));
+                                        }
+                                    }
+                                    else if (transport == FrameTransportMode.PlaintextFight)
+                                    {
+                                        MessagePackSerializerOptions decodeOpts = elevatedFrameLimits
+                                            ? Packet.PlaintextInboundOptions
+                                            : Packet.PreLoginPlaintextInboundOptions;
+                                        packets.Add(PacketCodec.DecodeSlice(msg, readbytes, packetLen, decodeOpts, encrypted: false));
+                                    }
+                                    else
+                                    {
+                                        MessagePackSerializerOptions decodeOpts = elevatedFrameLimits
+                                            ? Packet.InboundOptions
+                                            : Packet.PreLoginInboundOptions;
+                                        packets.Add(PacketCodec.DecodeSlice(msg, readbytes, packetLen, decodeOpts, encrypted: true));
+                                    }
                                 }
                                 catch (Exception ex)
                                 {
@@ -1474,9 +1561,9 @@ namespace AscNet.GameServer
                                 try
                                 {
                                     bool elevatedDispatch = IsAuthenticated || IsFightAttached;
-                                    MessagePackSerializerOptions innerOpts = elevatedDispatch
-                                        ? Packet.InboundOptions
-                                        : Packet.PreLoginInboundOptions;
+                                    MessagePackSerializerOptions innerOpts = IsPlaintextFightTransport
+                                        ? (elevatedDispatch ? Packet.PlaintextInboundOptions : Packet.PreLoginPlaintextInboundOptions)
+                                        : (elevatedDispatch ? Packet.InboundOptions : Packet.PreLoginInboundOptions);
                                     switch (packet.Type)
                                     {
                                         case Packet.ContentType.Request:

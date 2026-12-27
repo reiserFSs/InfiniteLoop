@@ -16,6 +16,15 @@ namespace AscNet.GameServer
             .WithCompression(MessagePackCompression.Lz4Block)
             .WithSecurity(MessagePackSecurity.UntrustedData.WithMaximumDecompressedSize(64 * 1024));
 
+        // CS.XFightNetwork sends plain uncompressed MessagePack without HaruCrypt or LZ4.
+        public static readonly MessagePackSerializerOptions PlaintextInboundOptions = MessagePackSerializerOptions.Standard
+            .WithCompression(MessagePackCompression.None)
+            .WithSecurity(MessagePackSecurity.UntrustedData.WithMaximumDecompressedSize(64 * 1024 * 1024));
+
+        public static readonly MessagePackSerializerOptions PreLoginPlaintextInboundOptions = MessagePackSerializerOptions.Standard
+            .WithCompression(MessagePackCompression.None)
+            .WithSecurity(MessagePackSecurity.UntrustedData.WithMaximumDecompressedSize(64 * 1024));
+
         [Key(0)]
         public int No;
 
@@ -71,9 +80,11 @@ namespace AscNet.GameServer
             [IgnoreMember]
             private Type? _cachedDeserializedType;
 
-            public T Deserialize<T>()
+            public T Deserialize<T>() => Deserialize<T>(InboundOptions);
+
+            public T Deserialize<T>(MessagePackSerializerOptions options)
             {
-                if (_cachedDeserializedType == typeof(T))
+                if (_cachedDeserializedType == typeof(T) && ReferenceEquals(options, InboundOptions))
                     return (T)_cachedDeserialized!;
 
                 // XMessagePack encodes an empty Lua table {} as nil (0xC0) or empty bytes; return a fresh DTO instead of null/throwing.
@@ -85,12 +96,15 @@ namespace AscNet.GameServer
                 }
                 else
                 {
-                    value = MessagePackSerializer.Deserialize<T>(Content, InboundOptions);
+                    value = MessagePackSerializer.Deserialize<T>(Content, options);
                     if (value is null && TryCreateDefault<T>(out T created))
                         value = created;
                 }
-                _cachedDeserialized = value;
-                _cachedDeserializedType = typeof(T);
+                if (ReferenceEquals(options, InboundOptions))
+                {
+                    _cachedDeserialized = value;
+                    _cachedDeserializedType = typeof(T);
+                }
                 return value;
             }
 
