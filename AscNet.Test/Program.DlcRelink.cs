@@ -2,8 +2,10 @@ using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.GameServer;
 using AscNet.GameServer.Handlers;
+using AscNet.GameServer.P2P;
 using MessagePack;
 using MongoDB.Driver;
+using Newtonsoft.Json.Linq;
 
 namespace AscNet.Test;
 
@@ -754,13 +756,30 @@ internal partial class Program
             AssertEqual(0, CallOn<DlcRelinkFinalRankingSetExactMatchResponse>(harness1, nameof(DlcRelinkFinalRankingSetExactMatchRequest),
                 new DlcRelinkFinalRankingSetExactMatchRequest { Enable = true }).Response.Code, "ExactMatch enabled");
 
-            // AnnounceRecruit with high AbilityLimit rejects low-score joiner, then AbilityLimit=0 lets player2 join.
+            // AnnounceRecruit rejects invalid channel (System=1), then with World + high AbilityLimit rejects low-score joiner.
+            AssertEqual(DlcRelinkModule.CodeRelinkMatchParamError,
+                CallOn<DlcRoomAnnounceRecruitResponse>(harness1, nameof(DlcRoomAnnounceRecruitRequest),
+                    new DlcRoomAnnounceRecruitRequest { Title = "Bad channel", ChannelList = [(int)ChatChannelType.System], AbilityLimit = 0, SubMode = DlcRelinkModule.RoomSubModeRank }).Response.Code,
+                "AnnounceRecruit rejects non-World/Guild channels");
             var announceRes = CallOn<DlcRoomAnnounceRecruitResponse>(harness1, nameof(DlcRoomAnnounceRecruitRequest),
-                new DlcRoomAnnounceRecruitRequest { Title = "Rank run", ChannelList = [1, 2], AbilityLimit = 1000, SubMode = DlcRelinkModule.RoomSubModeRank }).Response;
+                new DlcRoomAnnounceRecruitRequest { Title = "Rank run", ChannelList = [(int)ChatChannelType.World], AbilityLimit = 1000, SubMode = DlcRelinkModule.RoomSubModeRank }).Response;
             AssertEqual(0, announceRes.Code, "AnnounceRecruit succeeded");
-            AssertEqual(2, announceRes.ChannelList.Count, "AnnounceRecruit echoed ChannelList");
-            AssertEqual(0, CallOn<DlcRoomAnnounceRecruitActResponse>(harness1, nameof(DlcRoomAnnounceRecruitActRequest),
-                new DlcRoomAnnounceRecruitActRequest()).Response.Code, "AnnounceRecruitAct succeeded");
+            AssertEqual(1, announceRes.ChannelList.Count, "AnnounceRecruit echoed ChannelList");
+            var (announceActRes, announceActPushes) = CallOn<DlcRoomAnnounceRecruitActResponse>(harness1, nameof(DlcRoomAnnounceRecruitActRequest),
+                new DlcRoomAnnounceRecruitActRequest());
+            AssertEqual(0, announceActRes.Code, "AnnounceRecruitAct succeeded");
+            var rankRecruitPush = FindPush<NotifyChatMessage>(announceActPushes, nameof(NotifyChatMessage));
+            AssertEqual(ChatChannelType.World, rankRecruitPush.ChannelType, "Rank recruit pushed to World channel");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, rankRecruitPush.MsgType, "Rank recruit uses ChatMsgType.DlcRoomRecruit");
+            AssertEqual("Rank run", rankRecruitPush.Content, "Rank recruit Content matches Title");
+            AssertEqual(true, rankRecruitPush.DlcRoomRecruitInfo is not null, "Rank recruit carries DlcRoomRecruitInfo");
+            AssertEqual(rankRoomId, rankRecruitPush.DlcRoomRecruitInfo!.RoomId, "Rank recruit RoomId");
+            AssertEqual(902, rankRecruitPush.DlcRoomRecruitInfo.World, "Rank recruit World");
+            AssertEqual(0, rankRecruitPush.DlcRoomRecruitInfo.Level, "Rank recruit Level = 0");
+            AssertEqual(DlcRelinkModule.RoomSubModeRank, rankRecruitPush.DlcRoomRecruitInfo.SubMode, "Rank recruit SubMode = Rank");
+            AssertEqual(1000, rankRecruitPush.DlcRoomRecruitInfo.AbilityLimit, "Rank recruit AbilityLimit = 1000");
+            AssertEqual(1, rankRecruitPush.DlcRoomRecruitInfo.CurNum, "Rank recruit CurNum = 1");
+            AssertEqual(DlcRoomModule.RelinkMaxRoomPlayers, rankRecruitPush.DlcRoomRecruitInfo.MaxNum, "Rank recruit MaxNum = 3");
 
             AssertEqual(DlcRelinkModule.CodeRelinkConditionError,
                 CallOn<DlcEnterTargetRoomResponse>(harness2, nameof(DlcEnterTargetRoomRequest),
@@ -917,6 +936,9 @@ internal partial class Program
             AssertEqual(true, rState.FinalRankingTopTeams.Count >= 1 && rState.FinalRankingTopTeams[0].Score == 5200, "Persisted FinalRankingTopTeams");
             AssertEqual(true, rState.RelinkItems[34000000] > 0, "Persisted RelinkItems");
 
+            // ---- 11. Phase 1 P2P FinalRanking Leaderboards + Host-Authoritative Rooms & Matchmaking ----
+            ValidateDlcRelink70P2PPhase1(harness1, harness2, pinnedNow);
+
             Console.WriteLine("DlcRelink 7.0 compatibility check passed.");
         }
         finally
@@ -924,6 +946,704 @@ internal partial class Program
             DlcRelinkModule.Clock = savedClock;
             DlcRelinkModule.FinalRankingVoteEnabledOverride = savedVoteOverride;
             DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+        }
+    }
+
+    private static void ValidateDlcRelink70P2PPhase1(
+        LoopbackSessionHarness harness1,
+        LoopbackSessionHarness harness2,
+        DateTimeOffset pinnedNow)
+    {
+        Session s1 = harness1.Session;
+        Session s2 = harness2.Session;
+        int nextPacketId = 98_500;
+
+        (T Response, List<(string Name, byte[] Content)> Pushes) CallOn<T>(LoopbackSessionHarness h, string requestName, object request)
+        {
+            int id = nextPacketId++;
+            InvokeRegisteredRequestHandler(requestName, h.Session, id, request);
+            List<(string Name, byte[] Content)> pushes = [];
+            for (int i = 0; i < 64; i++)
+            {
+                Packet packet = h.ReadPacket($"DlcRelinkP2P {requestName} pkt {i}");
+                if (packet.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                    pushes.Add((push.Name, push.Content));
+                    continue;
+                }
+                AssertEqual(id, MessagePackSerializer.Deserialize<Packet.Response>(packet.Content).Id, $"{requestName} response id");
+                return (ReadResponsePayload<T>(packet, requestName.Replace("Request", "Response")), pushes);
+            }
+            throw new InvalidDataException($"Missing {requestName} response.");
+        }
+
+        List<(string Name, byte[] Content)> DrainAvailablePushes(LoopbackSessionHarness h, int expectedCount)
+        {
+            List<(string Name, byte[] Content)> pushes = [];
+            for (int i = 0; i < expectedCount; i++)
+            {
+                Packet packet = h.ReadPacket($"DlcRelinkP2P drain push {i}");
+                AssertEqual(Packet.ContentType.Push, packet.Type, "drained packet is push");
+                Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                pushes.Add((push.Name, push.Content));
+            }
+            return pushes;
+        }
+
+        T FindPush<T>(List<(string Name, byte[] Content)> pushes, string name) =>
+            MessagePackSerializer.Deserialize<T>(pushes.Last(p => p.Name == name).Content);
+
+        List<JObject> DrainOutboundCommands()
+        {
+            List<JObject> list = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string line))
+                list.Add(JObject.Parse(line));
+            return list;
+        }
+
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        const string hostNodeId = "1111111111111111111111111111111111111111111111111111111111111111";
+        const uint hostSyntheticUid = 0x4000_1111u;
+        const string guest1NodeId = "2222222222222222222222222222222222222222222222222222222222222222";
+        const uint guest1Uid = 0x4000_2222u;
+        const string guest2NodeId = "3333333333333333333333333333333333333333333333333333333333333333";
+        const uint guest2Uid = 0x4000_3333u;
+        const string guest3NodeId = "4444444444444444444444444444444444444444444444444444444444444444";
+        const uint guest3Uid = 0x4000_4444u;
+
+        try
+        {
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            P2PBridge.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.SetLocalIdentityForTests(hostNodeId, hostSyntheticUid);
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+
+            // ---- 11A. FinalRanking P2P Leaderboard publish, taint filtering & deterministic merge ----
+            // 1. Clean 2-player team clear publishes signed score entry with relink_final_ranking payload.
+            DrainOutboundCommands();
+            var teamMembers = new List<DlcRelinkRankPlayerRecord>
+            {
+                new() { PlayerId = s1.player.PlayerData.Id, Name = "RelinkTester1", CharacterId = 1051005, StyleType = 1, TeamId = 1 },
+                new() { PlayerId = guest1Uid, Name = "RemoteGuest1", CharacterId = 1021005, StyleType = 2, TeamId = 2 }
+            };
+            DlcRelinkModule.RecordFinalRankingResult(s1, challengeRankId: 3, isWin: true, finishTimeSeconds: 140, teamScore: 7000, teamMembers: teamMembers, publishToP2P: true);
+            _ = DrainAvailablePushes(harness1, 1);
+            var pubCmds = DrainOutboundCommands();
+            var pubScoreCmd = pubCmds.Single(c => c.Value<string>("op") == "publish_score");
+            AssertEqual(P2PBridge.RelinkFinalRankingBoard, pubScoreCmd["entry"]!.Value<string>("board"), "FinalRanking board key");
+            AssertEqual(2, pubScoreCmd["entry"]!.Value<int>("bracket"), "FinalRanking bracket = activityId 2");
+            AssertEqual(3, pubScoreCmd["entry"]!.Value<int>("sub_key"), "FinalRanking sub_key = challengeRankId 3");
+            AssertEqual(7000L, pubScoreCmd["entry"]!.Value<long>("score"), "FinalRanking score = 7000");
+            AssertEqual(140, pubScoreCmd["entry"]!["relink_final_ranking"]!.Value<int>("finish_time"), "FinalRanking finish_time = 140");
+            AssertEqual(2, ((JArray)pubScoreCmd["entry"]!["relink_final_ranking"]!["players"]!).Count, "FinalRanking published 2 players");
+
+            // 2. Tainted run (isTainted=true) AND over-cap Relink build suppress P2P publish AND never leak on reconnect republish.
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            DlcRelinkModule.RecordFinalRankingResult(s1, challengeRankId: 3, isWin: true, finishTimeSeconds: 90, teamScore: 8000, teamMembers: null, publishToP2P: true, isTainted: true);
+            _ = DrainAvailablePushes(harness1, 1);
+            AssertEqual(0, DrainOutboundCommands().Count(c => c.Value<string>("op") == "publish_score"), "Explicit isTainted suppresses P2P publish");
+            DlcRelinkModule.PublishCurrentFinalRankingScoresIfEligible(s1);
+            AssertEqual(0, DrainOutboundCommands().Count(c => c.Value<string>("op") == "publish_score"), "Reconnect republish never leaks isTainted run");
+
+            int origLv = s1.player.DlcRelink.Characters[1051005].Level;
+            s1.player.DlcRelink.Characters[1051005].Level = 999;
+            DlcRelinkModule.RecordFinalRankingResult(s1, challengeRankId: 3, isWin: true, finishTimeSeconds: 80, teamScore: 8500, teamMembers: null, publishToP2P: true);
+            _ = DrainAvailablePushes(harness1, 1);
+            AssertEqual(0, DrainOutboundCommands().Count(c => c.Value<string>("op") == "publish_score"), "Over-cap Relink level suppresses P2P publish");
+            s1.player.DlcRelink.Characters[1051005].Level = origLv;
+
+            // 3. Invalid remote FinalRanking score_update rejected (invalid rankId / finish_time=0 / >3 players).
+            P2PBridge.HandleEventLine($$"""
+                {"event":"score_update","from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"entry":{
+                    "board":"relink_final_ranking","bracket":2,"sub_key":999,"score":9000,"character_ids":[1021005],"timestamp":1766400100,
+                    "relink_final_ranking":{"challenge_rank_id":999,"finish_time":100,"member_key":"bad-rank","players":[{"player_id":{{guest1Uid}},"peer_id":"{{guest1NodeId}}","name":"Bad","character_id":1021005,"style_type":1,"team_id":1}]}
+                } }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"score_update","from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"entry":{
+                    "board":"relink_final_ranking","bracket":2,"sub_key":3,"score":9000,"character_ids":[1021005],"timestamp":1766400101,
+                    "relink_final_ranking":{"challenge_rank_id":3,"finish_time":0,"member_key":"bad-time","players":[{"player_id":{{guest1Uid}},"peer_id":"{{guest1NodeId}}","name":"Bad","character_id":1021005,"style_type":1,"team_id":1}]}
+                } }
+                """);
+            AssertEqual(0, P2PBridge.GetRelinkFinalRankingScores(2).Count, "Invalid remote FinalRanking records rejected");
+
+            // 4. Valid remote records merged with deterministic tie-break + co-op dedup + spoof protection.
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            DlcRelinkModule.RecordFinalRankingResult(s1, challengeRankId: 3, isWin: true, finishTimeSeconds: 120, teamScore: 9000, teamMembers: teamMembers, publishToP2P: false);
+            _ = DrainAvailablePushes(harness1, 1);
+            // Same co-op team reported by teammate guest1 (using hostSyntheticUid + guest1Uid) must DEDUP with local row!
+            // Plus 2 distinct remote teams with score 9000 & finish 100s ("aaa-team" < "zzz-team").
+            // Plus a spoof attempt by guest3 using local's MemberKey but NOT listing itself as a member (must NOT evict local!).
+            P2PBridge.HandleEventLine($$"""
+                {"event":"leaderboard_snapshot","entries":[
+                    {"from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"entry":{
+                        "board":"relink_final_ranking","bracket":2,"sub_key":3,"score":9000,"character_ids":[1051005,1021005],"timestamp":1766400190,
+                        "relink_final_ranking":{"challenge_rank_id":3,"finish_time":120,"member_key":"{{hostSyntheticUid}}_{{guest1Uid}}","players":[
+                            {"player_id":{{hostSyntheticUid}},"peer_id":"{{hostNodeId}}","name":"RelinkTester1","character_id":1051005,"style_type":1,"team_id":1},
+                            {"player_id":{{guest1Uid}},"peer_id":"{{guest1NodeId}}","name":"RemoteGuest1","character_id":1021005,"style_type":2,"team_id":2}
+                        ]}
+                    } },
+                    {"from_peer":"{{guest2NodeId}}","from_uid":{{guest2Uid}},"entry":{
+                        "board":"relink_final_ranking","bracket":2,"sub_key":3,"score":9000,"character_ids":[1031004],"timestamp":1766400250,
+                        "relink_final_ranking":{"challenge_rank_id":3,"finish_time":100,"member_key":"aaa-team","players":[{"player_id":{{guest2Uid}},"peer_id":"{{guest2NodeId}}","name":"Alpha","character_id":1031004,"style_type":1,"team_id":1}]}
+                    } },
+                    {"from_peer":"{{guest3NodeId}}","from_uid":{{guest3Uid}},"entry":{
+                        "board":"relink_final_ranking","bracket":2,"sub_key":3,"score":9000,"character_ids":[1021005],"timestamp":1766400200,
+                        "relink_final_ranking":{"challenge_rank_id":3,"finish_time":100,"member_key":"zzz-team","players":[{"player_id":{{guest3Uid}},"peer_id":"{{guest3NodeId}}","name":"Zeta","character_id":1021005,"style_type":1,"team_id":1}]}
+                    } }
+                ]}
+                """);
+            var mergedRank = CallOn<DlcRelinkFinalRankingQueryRankResponse>(harness1, nameof(DlcRelinkFinalRankingQueryRankRequest),
+                new DlcRelinkFinalRankingQueryRankRequest()).Response;
+            AssertEqual(3, mergedRank.TotalCount, "Co-op team deduped across local DB and P2P (3 unique teams total)");
+            AssertEqual("aaa-team", mergedRank.RankTeamInfos[0].MemberKey, "Tie-break #1: RecordId 'aaa-team' before 'zzz-team'");
+            AssertEqual("zzz-team", mergedRank.RankTeamInfos[1].MemberKey, "Tie-break #2: faster finish 100s before co-op 120s");
+            AssertEqual(3, mergedRank.SelfRank, "SelfRank updated to 3 after remote merge & co-op dedup");
+
+            // ---- 11B. Host-Authoritative P2P Relink Rooms, Validation, Recruit Gossip & Launch Hook ----
+            DrainOutboundCommands();
+            var (hostCreate, hostCreatePushes) = CallOn<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(harness1,
+                nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest),
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            AssertEqual(0, hostCreate.Code, "Host created P2P Relink room");
+            var hostRoomDto = FindPush<DlcRoomDataNotify>(hostCreatePushes, nameof(DlcRoomDataNotify)).RoomData;
+            AssertEqual(hostNodeId, hostRoomDto.NodeId, "P2P room stamps Host NodeId");
+
+            // Verify P2P room target encoding/resolution for remote client.
+            string encodedRoom = DlcRoomModule.EncodeP2PRoomId(guest1NodeId, "relink-77");
+            AssertEqual(true, DlcRoomModule.TryResolveRemoteHostTarget(encodedRoom, null, out string parsedHost, out string parsedRoom)
+                && parsedHost == guest1NodeId && parsedRoom == "relink-77", "EncodeP2PRoomId resolves host & room");
+            AssertEqual(true, DlcRoomModule.TryResolveRemoteHostTarget("relink-88", guest1NodeId, out parsedHost, out parsedRoom)
+                && parsedHost == guest1NodeId && parsedRoom == "relink-88", "NodeId + RoomId resolves remote host");
+
+            // AnnounceRecruit + Act publishes BOTH relink_recruit gossip listing AND P2P World Recruit channel (ch 8) chat!
+            AssertEqual(0, CallOn<DlcRoomAnnounceRecruitResponse>(harness1, nameof(DlcRoomAnnounceRecruitRequest),
+                new DlcRoomAnnounceRecruitRequest { Title = "P2P Casual", ChannelList = [(int)ChatChannelType.World], AbilityLimit = 500, SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelId = 9002 }).Response.Code, "AnnounceRecruit ok");
+            DrainOutboundCommands();
+            var (p2pActRes, p2pActPushes) = CallOn<DlcRoomAnnounceRecruitActResponse>(harness1, nameof(DlcRoomAnnounceRecruitActRequest),
+                new DlcRoomAnnounceRecruitActRequest());
+            AssertEqual(0, p2pActRes.Code, "AnnounceRecruitAct ok");
+            var p2pLocalChat = FindPush<NotifyChatMessage>(p2pActPushes, nameof(NotifyChatMessage));
+            AssertEqual(ChatMsgType.DlcRoomRecruit, p2pLocalChat.MsgType, "P2P AnnounceRecruitAct pushes local DlcRoomRecruit");
+            AssertEqual(hostNodeId, p2pLocalChat.DlcRoomRecruitInfo!.NodeId, "P2P DlcRoomRecruitInfo carries Host NodeId");
+            AssertEqual(9002, p2pLocalChat.DlcRoomRecruitInfo.Level, "P2P Casual DlcRoomRecruitInfo carries Level = 9002");
+            var recruitCmds = DrainOutboundCommands();
+            var pubRecruit = recruitCmds.Single(c => c.Value<string>("op") == "publish_relink_recruit");
+            AssertEqual(hostNodeId, pubRecruit["listing"]!.Value<string>("host_peer_id"), "Recruit host_peer_id");
+            AssertEqual(hostRoomDto.Id, pubRecruit["listing"]!.Value<string>("room_id"), "Recruit room_id");
+            AssertEqual(902, pubRecruit["listing"]!.Value<int>("world_id"), "Recruit world_id = 902");
+            AssertEqual(500, pubRecruit["listing"]!.Value<int>("ability_limit"), "Recruit ability_limit = 500");
+            var pubChat = recruitCmds.Single(c => c.Value<string>("op") == "publish_chat");
+            AssertEqual(ChatModule.RecruitWorldChannelId, pubChat.Value<int>("channel"), "Relink recruit publishes to P2P World Recruit channel 8");
+            AssertEqual((int)ChatMsgType.DlcRoomRecruit, pubChat["msg"]!.Value<int>("msg_type"), "P2P publish_chat msg_type = DlcRoomRecruit (9)");
+            var pubChatInfo = pubChat["msg"]!["dlc_room_recruit_info"] as JObject;
+            AssertEqual(true, pubChatInfo is not null, "P2P publish_chat includes dlc_room_recruit_info");
+            AssertEqual(hostNodeId, pubChatInfo!.Value<string>("node_id"), "P2P publish_chat recruit node_id");
+            AssertEqual(hostRoomDto.Id, pubChatInfo.Value<string>("room_id"), "P2P publish_chat recruit room_id");
+            AssertEqual("P2P Casual", pubChatInfo.Value<string>("title"), "P2P publish_chat recruit title");
+            AssertEqual(902, pubChatInfo.Value<int>("world"), "P2P publish_chat recruit world");
+            AssertEqual(9002, pubChatInfo.Value<int>("level"), "P2P publish_chat recruit level");
+            AssertEqual(500, pubChatInfo.Value<int>("ability_limit"), "P2P publish_chat recruit ability_limit");
+            AssertEqual(DlcRelinkModule.RoomSubModeCasual, pubChatInfo.Value<int>("sub_mode"), "P2P publish_chat recruit sub_mode");
+
+            // Authoritative AbilityLimit check on Host: remote Guest below 500 is rejected!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join","from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"room_id":"{{hostRoomDto.Id}}",
+                 "profile":{"name":"LowPower","level":80},"payload_json":"{\"ability_score\":100,\"final_ranking_id\":1}"}
+                """);
+            var rejectAck = DrainOutboundCommands().Single(c => c.Value<string>("op") == "send_relink_room_join_ack");
+            AssertEqual(false, rejectAck.Value<bool>("accepted"), "Host rejected under-ability remote guest");
+            AssertEqual(DlcRelinkModule.CodeRelinkConditionError, rejectAck.Value<int>("code"), "Host rejected with CodeRelinkConditionError");
+
+            // Remote Guest 1 & Guest 2 join with >= 500 ability -> accepted; Guest 3 rejected (capacity <= 3)!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join","from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"room_id":"{{hostRoomDto.Id}}",
+                 "profile":{"name":"GuestOne","level":80},"payload_json":"{\"ability_score\":800,\"final_ranking_id\":2,\"player_data\":{\"Name\":\"GuestOne\",\"Level\":80,\"WorldNpcData\":{\"Id\":1051,\"Character\":{\"Id\":1021005,\"StyleType\":1} } } }"}
+                """);
+            var g1EnterPush = FindPush<DlcPlayerEnterNotify>(DrainAvailablePushes(harness1, 1), nameof(DlcPlayerEnterNotify));
+            AssertEqual((long)guest1Uid, g1EnterPush.PlayerData.Id, "Host received DlcPlayerEnterNotify for Guest 1");
+            var g1Cmds = DrainOutboundCommands();
+            AssertEqual(true, g1Cmds.Any(c => c.Value<string>("op") == "send_relink_room_join_ack" && c.Value<bool>("accepted")), "Host sent join ack to Guest 1");
+            AssertEqual(true, g1Cmds.Any(c => c.Value<string>("op") == "watch_relink_room"), "Host started watching Guest 1");
+
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join","from_peer":"{{guest2NodeId}}","from_uid":{{guest2Uid}},"room_id":"{{hostRoomDto.Id}}",
+                 "profile":{"name":"GuestTwo","level":80},"payload_json":"{\"ability_score\":900,\"final_ranking_id\":2}"}
+                """);
+            _ = DrainAvailablePushes(harness1, 1);
+            var g2Cmds = DrainOutboundCommands();
+            AssertEqual(true, g2Cmds.Any(c => c.Value<string>("op") == "send_relink_room_join_ack" && c.Value<bool>("accepted")), "Host accepted Guest 2 (3/3)");
+            AssertEqual(true, g2Cmds.Any(c => c.Value<string>("op") == "send_relink_room_state" && c.Value<string>("peer_id") == guest1NodeId), "Host pushed updated room state to Guest 1");
+
+            // 4th player rejected (capacity <= 3).
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join","from_peer":"{{guest3NodeId}}","from_uid":{{guest3Uid}},"room_id":"{{hostRoomDto.Id}}",
+                 "profile":{"name":"GuestThree","level":80},"payload_json":"{\"ability_score\":900,\"final_ranking_id\":2}"}
+                """);
+            var fullAck = DrainOutboundCommands().Single(c => c.Value<string>("op") == "send_relink_room_join_ack");
+            AssertEqual(false, fullAck.Value<bool>("accepted"), "Host rejected 4th player");
+            AssertEqual(DlcRelinkModule.CodeMatchRoomIsFull, fullAck.Value<int>("code"), "Host rejected with CodeMatchRoomIsFull");
+
+            // Non-leader remote Guest cannot kick or change AbilityLimit!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_action","from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"room_id":"{{hostRoomDto.Id}}",
+                 "action":"set_ability_limit","payload_json":"{\"ability_limit\":0}"}
+                """);
+            AssertEqual(500, DlcRoomModule.GetRoomForPlayer(s1.player.PlayerData.Id)!.AbilityLimit, "Non-leader guest cannot mutate AbilityLimit");
+
+            // Valid remote Guest ready + kick + room state sync.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_action","from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"room_id":"{{hostRoomDto.Id}}",
+                 "action":"ready","payload_json":"{}"}
+                """);
+            var g1ReadyPush = FindPush<DlcPlayerSyncInfoNotify>(DrainAvailablePushes(harness1, 1), nameof(DlcPlayerSyncInfoNotify));
+            AssertEqual(DlcRoomModule.PlayerStateReady, g1ReadyPush.PlayerInfoList[0].State, "Host synced Guest 1 Ready state");
+            AssertEqual(true, DrainOutboundCommands().Any(c => c.Value<string>("op") == "send_relink_room_state"), "Host replicated ready state to remote peers");
+
+            // Host kicks Guest 2 -> send_relink_room_kick emitted with integer reason (matching Rust i32) + Guest 2 removed.
+            var (kickG2Res, kickG2Pushes) = CallOn<DlcKickOutResponse>(harness1, nameof(DlcKickOutRequest), new DlcKickOutRequest { PlayerId = guest2Uid });
+            AssertEqual(0, kickG2Res.Code, "Host kicked remote Guest 2");
+            AssertEqual((long)guest2Uid, FindPush<DlcPlayerLeaveNotify>(kickG2Pushes, nameof(DlcPlayerLeaveNotify)).Players[0], "Host broadcast Guest 2 leave");
+            var kickCmds = DrainOutboundCommands();
+            var kickCmd = kickCmds.Single(c => c.Value<string>("op") == "send_relink_room_kick" && c.Value<string>("peer_id") == guest2NodeId);
+            AssertEqual(JTokenType.Integer, kickCmd["reason"]!.Type, "send_relink_room_kick reason is JSON integer (matches Rust i32)");
+            AssertEqual(DlcRelinkModule.CodeMatchRoomLeaderForceLeave, kickCmd.Value<int>("reason"), "send_relink_room_kick carries kick error code");
+
+            // Host launches fight via Prep Lock + OnRoomReadyToLaunchFight hook (2 players: Host Ctrl 1, Guest 1 Ctrl 2).
+            DlcRoomFightLaunchSpec? capturedLaunch = null;
+            DlcRoomModule.OnRoomReadyToLaunchFight = spec => capturedLaunch = spec;
+            AssertEqual(0, CallOn<DlcRelinkSetNeedMatchTeammateResponse>(harness1, nameof(DlcRelinkSetNeedMatchTeammateRequest),
+                new DlcRelinkSetNeedMatchTeammateRequest { Enable = false }).Response.Code, "Disable NeedMatchTeammate for pre-made squad launch");
+            _ = DrainAvailablePushes(harness1, 0);
+            var (premadeMatchRes, premadeMatchPushes) = CallOn<DlcMatchRoomResponse>(harness1, nameof(DlcMatchRoomRequest),
+                new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            AssertEqual(0, premadeMatchRes.Code, "Pre-made 2-player squad entered Casual Prep");
+            AssertEqual(true, premadeMatchPushes.Any(p => p.Name == nameof(NotifyDlcRelinkCasualEnterPrep)), "CasualEnterPrep pushed");
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(hostRoomDto.Id), "TriggerPrepLaunchNow invoked hook");
+            AssertEqual(true, capturedLaunch is not null, "Launch hook received DlcRoomFightLaunchSpec");
+            AssertEqual(2, capturedLaunch!.Participants.Count, "Launch spec includes Host + Guest 1");
+            AssertEqual((byte)1, capturedLaunch.Participants[0].ControllerId, "Host is ControllerId 1");
+            AssertEqual(true, capturedLaunch.Participants[0].IsLocal, "Host is local");
+            AssertEqual((byte)2, capturedLaunch.Participants[1].ControllerId, "Guest 1 is ControllerId 2");
+            AssertEqual(guest1NodeId, capturedLaunch.Participants[1].PeerId, "Guest 1 peer_id preserved");
+            _ = DrainAvailablePushes(harness1, 1); // DlcRoomStateNotify Fight
+
+            // OnFightFinished returns room to Normal and pushes DlcRebuildRoomAfterFight.
+            capturedLaunch.OnFightFinished(new DlcRoomFightFinishedInfo { RoomId = hostRoomDto.Id, FightId = capturedLaunch.FightId, IsWin = true });
+            var rebuildPush = FindPush<DlcRebuildRoomAfterFight>(DrainAvailablePushes(harness1, 1), nameof(DlcRebuildRoomAfterFight));
+            AssertEqual(DlcRoomModule.RoomStateNormal, rebuildPush.RoomData.State, "OnFightFinished rebuilt room to Normal");
+            DlcRoomModule.OnRoomReadyToLaunchFight = null;
+
+            // Guest 1 disconnects during normal room -> cleanly removed on Host.
+            P2PBridge.HandleEventLine($$"""{"event":"relink_room_peer_disconnected","room_id":"{{hostRoomDto.Id}}","peer_id":"{{guest1NodeId}}","uid":{{guest1Uid}},"reason":"timeout"}""");
+            var g1DcPushes = DrainAvailablePushes(harness1, 2);
+            AssertEqual((long)guest1Uid, FindPush<DlcPlayerLeaveNotify>(g1DcPushes, nameof(DlcPlayerLeaveNotify)).Players[0], "Guest 1 disconnect removed from Host room");
+            AssertEqual(1, DlcRoomModule.GetRoomForPlayer(s1.player.PlayerData.Id)!.Members.Count, "Host room back to 1 member");
+
+            // ---- 11C. Guest Shadow Room Join, Action Forwarding, State Diffing & Host Disconnect ----
+            // Switch identity to Guest node and join remote host room via DlcEnterTargetRoomRequest!
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.SetLocalIdentityForTests(guest1NodeId, guest1Uid);
+            const string remoteHostRoomId = "relink-remote-9";
+
+            // Seed a matching recruit listing to also verify DlcMatchRoomRequest auto-match -> remote join!
+            string remoteAckSnap = $$"""
+                {"room_id":"{{remoteHostRoomId}}","host_peer_id":"{{hostNodeId}}","world_id":902,"level_id":9002,"is_online":true,"auto_match":true,
+                 "state":0,"ability_limit":0,"sub_mode":0,"preferred_level_ids":[9002],"need_match_teammate":true,
+                 "leader_wire_uid":{{hostSyntheticUid}},"original_leader_wire_uid":{{hostSyntheticUid}},
+                 "members":[
+                    {"peer_id":"{{hostNodeId}}","wire_uid":{{hostSyntheticUid}},"state":0,"show_state":1,"character_id":1051005,"final_ranking_id":1,"player_data":{"Id":{{hostSyntheticUid}},"Name":"RemoteHost","Level":80} },
+                    {"peer_id":"{{guest1NodeId}}","wire_uid":{{guest1Uid}},"state":0,"show_state":1,"character_id":1021005,"final_ranking_id":1,"player_data":{"Id":{{guest1Uid}},"Name":"RelinkTester2","Level":80} }
+                 ]}
+                """.Replace("\n", "").Replace("\r", "");
+
+            // Background task answers the synchronous join wait with relink_room_join_ack as soon as send_relink_room_join is queued.
+            _ = Task.Run(() =>
+            {
+                for (int i = 0; i < 200; i++)
+                {
+                    if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmdLine)
+                        && cmdLine.Contains("\"send_relink_room_join\"", StringComparison.Ordinal))
+                    {
+                        string escapedSnap = Newtonsoft.Json.JsonConvert.ToString(remoteAckSnap);
+                        P2PBridge.HandleEventLine($$"""
+                            {"event":"relink_room_join_ack","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                             "room_id":"{{remoteHostRoomId}}","accepted":true,"code":0,"payload_json":{{escapedSnap}}}
+                            """);
+                        return;
+                    }
+                    Thread.Sleep(5);
+                }
+            });
+
+            var guestEnterRes = CallOn<DlcEnterTargetRoomResponse>(harness2, nameof(DlcEnterTargetRoomRequest),
+                new DlcEnterTargetRoomRequest { RoomId = remoteHostRoomId, NodeId = hostNodeId, WorldId = 902, LevelId = 9002 }).Response;
+            AssertEqual(0, guestEnterRes.Code, "Guest joined remote Host room over P2P");
+            AssertEqual(2, guestEnterRes.RoomData!.PlayerDataList.Count, "Guest shadow room has 2 members");
+            AssertEqual(true, guestEnterRes.RoomData.PlayerDataList.Any(p => p.Id == s2.player.PlayerData.Id), "Guest own PlayerId remapped from SyntheticUid to local DB UID");
+            AssertEqual(true, guestEnterRes.RoomData.PlayerDataList.Any(p => p.Id == hostSyntheticUid && p.Leader), "Remote Host keeps synthetic UID and Leader=true");
+
+            // Guest Ready forwards action to Host instead of mutating locally.
+            DrainOutboundCommands();
+            AssertEqual(0, CallOn<DlcReadyResponse>(harness2, nameof(DlcReadyRequest), new DlcReadyRequest()).Response.Code, "Guest Ready forwarded to Host");
+            var fwdReady = DrainOutboundCommands().Single(c => c.Value<string>("op") == "send_relink_room_action");
+            AssertEqual("ready", fwdReady.Value<string>("action"), "Forwarded action = ready");
+            AssertEqual(hostNodeId, fwdReady.Value<string>("peer_id"), "Forwarded to Host peer_id");
+
+            // Host pushes authoritative relink_room_state (seq=2) with AbilityLimit=750, Guest Ready, and Prep Enter -> Guest client gets all standard notifies!
+            string updatedSnap = $$"""
+                {"room_id":"{{remoteHostRoomId}}","host_peer_id":"{{hostNodeId}}","world_id":902,"level_id":9002,"is_online":true,"auto_match":true,
+                 "state":5,"ability_limit":750,"sub_mode":0,"preferred_level_ids":[9002],"need_match_teammate":true,
+                 "leader_wire_uid":{{hostSyntheticUid}},"original_leader_wire_uid":{{hostSyntheticUid}},
+                 "prep_stage":2,"prep_start_time":1766401000,"lock_time":1766401025,"prep_end_time":1766401030,
+                 "members":[
+                    {"peer_id":"{{hostNodeId}}","wire_uid":{{hostSyntheticUid}},"state":0,"show_state":1,"character_id":1051005,"final_ranking_id":1,"player_data":{"Id":{{hostSyntheticUid}},"Name":"RemoteHost","Level":80} },
+                    {"peer_id":"{{guest1NodeId}}","wire_uid":{{guest1Uid}},"state":1,"show_state":1,"character_id":1021005,"final_ranking_id":1,"player_data":{"Id":{{guest1Uid}},"Name":"RelinkTester2","Level":80} }
+                 ]}
+                """.Replace("\n", "").Replace("\r", "");
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                 "room_id":"{{remoteHostRoomId}}","seq":2,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(updatedSnap)}}}
+                """);
+            var statePushes = DrainAvailablePushes(harness2, 4); // PlayerSync + InfoChange + RoomState + CasualEnterPrep
+            AssertEqual(750, FindPush<DlcRoomInfoChangeNotify>(statePushes, nameof(DlcRoomInfoChangeNotify)).AbilityLimit, "Guest received DlcRoomInfoChangeNotify");
+            AssertEqual(DlcRoomModule.RoomStateMatchSucceed, FindPush<DlcRoomStateNotify>(statePushes, nameof(DlcRoomStateNotify)).State, "Guest received DlcRoomStateNotify");
+            AssertEqual(1766401030L, FindPush<NotifyDlcRelinkCasualEnterPrep>(statePushes, nameof(NotifyDlcRelinkCasualEnterPrep)).PrepEndTime, "Guest received CasualEnterPrep");
+
+            // Stale state seq=1 AND seq=0 ignored; mismatched snap.RoomId ignored!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                 "room_id":"{{remoteHostRoomId}}","seq":1,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(remoteAckSnap)}}}
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                 "room_id":"{{remoteHostRoomId}}","seq":0,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(remoteAckSnap)}}}
+                """);
+            AssertEqual(false, harness2.TryReadAvailablePacket("stale seq=1/0 ignored", out _), "Stale relink_room_state seq <= StateSeq (including seq=0) ignored");
+
+            // Unsolicited relink_room_join_ack from another peer must NOT hijack the local player's room!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join_ack","from_peer":"{{guest3NodeId}}","from_uid":{{guest3Uid}},
+                 "room_id":"hijack-room","accepted":true,"code":0,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(remoteAckSnap)}}}
+                """);
+            AssertEqual(remoteHostRoomId, DlcRoomModule.GetRoomForPlayer(s2.player.PlayerData.Id)!.RoomId, "Unsolicited relink_room_join_ack dropped without hijacking room");
+
+            // Fight -> Normal rebuild pushes DlcRebuildRoomAfterFight on remote Guest!
+            string fightSnap = updatedSnap.Replace("\"state\":5", "\"state\":2");
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                 "room_id":"{{remoteHostRoomId}}","seq":3,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(fightSnap)}}}
+                """);
+            _ = DrainAvailablePushes(harness2, 2); // PlayerSync + RoomState(Fight)
+            string rebuiltSnap = remoteAckSnap.Replace("\"need_match_teammate\":true", "\"need_match_teammate\":true,\"event\":{\"kind\":\"rebuild_after_fight\"}");
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                 "room_id":"{{remoteHostRoomId}}","seq":4,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(rebuiltSnap)}}}
+                """);
+            var guestRebuildPushes = DrainAvailablePushes(harness2, 3); // PlayerSync + InfoChange(abilityLimit 750->0) + DlcRebuildRoomAfterFight
+            AssertEqual(DlcRoomModule.RoomStateNormal, FindPush<DlcRebuildRoomAfterFight>(guestRebuildPushes, nameof(DlcRebuildRoomAfterFight)).RoomData.State, "Guest received DlcRebuildRoomAfterFight after fight");
+
+            // Put back in Prep (seq=5) then verify Host disconnect dissolves shadow room cleanly & sends DlcKickOutNotify!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                 "room_id":"{{remoteHostRoomId}}","seq":5,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(updatedSnap)}}}
+                """);
+            _ = DrainAvailablePushes(harness2, 4);
+
+            P2PBridge.HandleEventLine($$"""{"event":"relink_room_peer_disconnected","room_id":"{{remoteHostRoomId}}","peer_id":"{{hostNodeId}}","uid":{{hostSyntheticUid}},"reason":"ping_timeout"}""");
+            var hostDcPush = FindPush<DlcKickOutNotify>(DrainAvailablePushes(harness2, 1), nameof(DlcKickOutNotify));
+            AssertEqual(DlcRelinkModule.CodeRelinkPrepareRoomDissolvedByLeave, hostDcPush.Code, "Host disconnect during Prep sends dissolve DlcKickOutNotify");
+            AssertEqual(true, DlcRoomModule.GetRoomForPlayer(s2.player.PlayerData.Id) is null, "Shadow room cleaned up after Host disconnect");
+
+            // ---- 11D. Gossip Matchmaking (3rd player join into auto-Prep delivers CasualEnterPrep immediately!) ----
+            DrainOutboundCommands();
+            var (_, seekRoomDto, seekPushes) = DlcRoomModule.CreateRoomInternal(s2, 902, 9002, true, true, DlcRelinkModule.RoomSubModeCasual, [9002], needMatchTeammate: true);
+            DlcRoomModule.FlushPushes(seekPushes);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_recruit","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},"listing":{
+                    "host_peer_id":"{{hostNodeId}}","room_id":"{{remoteHostRoomId}}","world_id":902,"sub_mode":0,
+                    "preferred_levels":[9002],"member_count":2,"max_members":3,"ability_limit":0,
+                    "need_match_teammate":true,"final_ranking_exact_match":false,"host_rank_id":1,"host_name":"RemoteHost",
+                    "active":true,"updated_at":{{pinnedNow.ToUnixTimeSeconds()}}
+                } }
+                """);
+            _ = Task.Run(() =>
+            {
+                for (int i = 0; i < 200; i++)
+                {
+                    if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmdLine)
+                        && cmdLine.Contains("\"send_relink_room_join\"", StringComparison.Ordinal))
+                    {
+                        // Host auto-started Casual Prep upon 3rd player joining!
+                        string escapedSnap = Newtonsoft.Json.JsonConvert.ToString(updatedSnap);
+                        P2PBridge.HandleEventLine($$"""
+                            {"event":"relink_room_join_ack","from_peer":"{{hostNodeId}}","from_uid":{{hostSyntheticUid}},
+                             "room_id":"{{remoteHostRoomId}}","accepted":true,"code":0,"payload_json":{{escapedSnap}}}
+                            """);
+                        return;
+                    }
+                    Thread.Sleep(5);
+                }
+            });
+            var (matchJoinRes, matchJoinPushes) = CallOn<DlcMatchRoomResponse>(harness2, nameof(DlcMatchRoomRequest),
+                new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002, NeedMatchCountCheck = true });
+            AssertEqual(0, matchJoinRes.Code, "DlcMatchRoomRequest matched compatible P2P recruit listing");
+            AssertEqual(remoteHostRoomId, FindPush<DlcRoomDataNotify>(matchJoinPushes, nameof(DlcRoomDataNotify)).RoomData.Id, "Matched guest joined remote Host room");
+            AssertEqual(0, FindPush<DlcMatchNotify>(matchJoinPushes, nameof(DlcMatchNotify)).Code, "Matched guest received DlcMatchNotify");
+            AssertEqual(1766401030L, FindPush<NotifyDlcRelinkCasualEnterPrep>(matchJoinPushes, nameof(NotifyDlcRelinkCasualEnterPrep)).PrepEndTime, "3rd matchmade Guest immediately received CasualEnterPrep");
+
+            // Guest quit emits send_relink_room_leave with integer reason (matches Rust i32).
+            DrainOutboundCommands();
+            AssertEqual(0, CallOn<DlcQuitRoomResponse>(harness2, nameof(DlcQuitRoomRequest), new DlcQuitRoomRequest()).Response.Code, "Guest quit shadow room");
+            var leaveCmd = DrainOutboundCommands().Single(c => c.Value<string>("op") == "send_relink_room_leave");
+            AssertEqual(JTokenType.Integer, leaveCmd["reason"]!.Type, "send_relink_room_leave reason is JSON integer (matches Rust i32)");
+
+            // ---- 11E. Local World (Recruit ch 8) + Command Bureau (Guild) Recruitment Delivery & Join ----
+            ValidateDlcRelinkRecruitmentChatDelivery(harness1, harness2, pinnedNow);
+        }
+        finally
+        {
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+        }
+    }
+
+    private static void ValidateDlcRelinkRecruitmentChatDelivery(
+        LoopbackSessionHarness harness1,
+        LoopbackSessionHarness harness2,
+        DateTimeOffset pinnedNow)
+    {
+        Session s1 = harness1.Session;
+        Session s2 = harness2.Session;
+        long uid1 = s1.player.PlayerData.Id;
+        long uid2 = s2.player.PlayerData.Id;
+        const long uid3 = 97_103;
+        var sessions = Server.Instance.Sessions;
+        string key1 = $"relink-recruit-1-{Guid.NewGuid():N}";
+        string key2 = $"relink-recruit-2-{Guid.NewGuid():N}";
+        string key3 = $"relink-recruit-3-{Guid.NewGuid():N}";
+        var origGuildCollection = Guild.collection;
+        uint testGuildId = 97_771;
+
+        var player3 = CreateDrawCompatibilityPlayer(uid3);
+        player3.Id = MongoDB.Bson.ObjectId.GenerateNewId();
+        player3.PlayerData.Name = "RelinkTester3";
+        player3.PlayerData.Level = 80;
+        Player.collection.DeleteMany(Builders<Player>.Filter.Eq(p => p.PlayerData.Id, uid3));
+        Inventory.collection.DeleteMany(Builders<Inventory>.Filter.Eq(i => i.Uid, uid3));
+        Player.collection.InsertOne(player3);
+        var inv3 = CreateDrawCompatibilityInventory(uid3, []);
+        inv3.Id = MongoDB.Bson.ObjectId.GenerateNewId();
+        Inventory.collection.InsertOne(inv3);
+        using LoopbackSessionHarness harness3 = new(CreateDrawCompatibilityCharacter(uid3), player3, inv3, "dlcrelink-3", startClientLoop: false);
+
+        int nextPacketId = 97_900;
+        (T Response, List<(string Name, byte[] Content)> Pushes) CallOn<T>(LoopbackSessionHarness h, string requestName, object request)
+        {
+            int id = nextPacketId++;
+            InvokeRegisteredRequestHandler(requestName, h.Session, id, request);
+            List<(string Name, byte[] Content)> pushes = [];
+            for (int i = 0; i < 64; i++)
+            {
+                Packet packet = h.ReadPacket($"DlcRelinkRecruit {requestName} pkt {i}");
+                if (packet.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                    pushes.Add((push.Name, push.Content));
+                    continue;
+                }
+                AssertEqual(id, MessagePackSerializer.Deserialize<Packet.Response>(packet.Content).Id, $"{requestName} response id");
+                return (ReadResponsePayload<T>(packet, requestName.Replace("Request", "Response")), pushes);
+            }
+            throw new InvalidDataException($"Missing {requestName} response.");
+        }
+
+        List<(string Name, byte[] Content)> DrainAvailablePushes(LoopbackSessionHarness h, int expectedCount)
+        {
+            List<(string Name, byte[] Content)> pushes = [];
+            for (int i = 0; i < expectedCount; i++)
+            {
+                Packet packet = h.ReadPacket($"DlcRelinkRecruit drain push {i}");
+                AssertEqual(Packet.ContentType.Push, packet.Type, "drained packet is push");
+                Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                pushes.Add((push.Name, push.Content));
+            }
+            return pushes;
+        }
+
+        T FindPush<T>(List<(string Name, byte[] Content)> pushes, string name) =>
+            MessagePackSerializer.Deserialize<T>(pushes.Last(p => p.Name == name).Content);
+
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        ChatModule.ClearWorldChatHistoryForTests();
+        ChatModule.ClearChannelSelection(uid1);
+        ChatModule.ClearChannelSelection(uid2);
+        ChatModule.ClearChannelSelection(uid3);
+
+        try
+        {
+            sessions[key1] = s1;
+            sessions[key2] = s2;
+            sessions[key3] = harness3.Session;
+
+            // Raw SendChatRequest cannot forge DlcRoomRecruit (would lack server-validated DlcRoomRecruitInfo).
+            AssertEqual(5, CallOn<SendChatResponse>(harness1, nameof(SendChatRequest),
+                new SendChatRequest { ChatData = new ChatData { ChannelType = ChatChannelType.World, MsgType = ChatMsgType.DlcRoomRecruit, Content = "forged" } }).Response.Code,
+                "Raw SendChatRequest rejects ChatMsgType.DlcRoomRecruit");
+
+            // Create a Casual room on uid1.
+            var (createRes, createPushes) = CallOn<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(harness1,
+                nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest),
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            AssertEqual(0, createRes.Code, "Recruit test created Casual room");
+            var roomDto = FindPush<DlcRoomDataNotify>(createPushes, nameof(DlcRoomDataNotify)).RoomData;
+
+            // Non-guild player: Guild-only fails with 20033016; [World, Guild] trims to [World].
+            AssertEqual(20033016, CallOn<DlcRoomAnnounceRecruitResponse>(harness1, nameof(DlcRoomAnnounceRecruitRequest),
+                new DlcRoomAnnounceRecruitRequest { Title = "Guild only", ChannelList = [(int)ChatChannelType.Guild], AbilityLimit = 0, SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelId = 9002 }).Response.Code,
+                "Guild-only recruitment rejected when not in a guild");
+            var trimmedRes = CallOn<DlcRoomAnnounceRecruitResponse>(harness1, nameof(DlcRoomAnnounceRecruitRequest),
+                new DlcRoomAnnounceRecruitRequest { Title = "Join my team!", ChannelList = [(int)ChatChannelType.World, (int)ChatChannelType.Guild], AbilityLimit = 0, SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelId = 9002 }).Response;
+            AssertEqual(0, trimmedRes.Code, "World+Guild recruitment accepted when not in guild");
+            AssertEqual(1, trimmedRes.ChannelList.Count, "Guild removed from returned ChannelList");
+            AssertEqual((int)ChatChannelType.World, trimmedRes.ChannelList[0], "Returned ChannelList keeps World");
+
+            // uid1 and uid2 switch to Recruit channel (wire 7 -> channel 8), mirroring client SwitchToRecruitmentChatChannel.
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness1, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid1 switched to Recruit channel 8");
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness2, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid2 switched to Recruit channel 8");
+
+            // Act pushes NotifyChatMessage to BOTH poster (uid1) AND live Recruit-channel listener (uid2)!
+            var (actRes, actPushes1) = CallOn<DlcRoomAnnounceRecruitActResponse>(harness1, nameof(DlcRoomAnnounceRecruitActRequest),
+                new DlcRoomAnnounceRecruitActRequest());
+            AssertEqual(0, actRes.Code, "Casual World recruit Act ok");
+            var selfCard = FindPush<NotifyChatMessage>(actPushes1, nameof(NotifyChatMessage));
+            AssertEqual(ChatChannelType.World, selfCard.ChannelType, "Poster received World NotifyChatMessage");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, selfCard.MsgType, "Poster MsgType = DlcRoomRecruit");
+            AssertEqual(uid1, selfCard.SenderId, "Poster SenderId");
+            AssertEqual("Join my team!", selfCard.Content, "Poster Content = Title");
+            AssertEqual(roomDto.Id, selfCard.DlcRoomRecruitInfo!.RoomId, "Poster DlcRoomRecruitInfo.RoomId");
+            AssertEqual(roomDto.NodeId, selfCard.DlcRoomRecruitInfo.NodeId, "Poster DlcRoomRecruitInfo.NodeId");
+            AssertEqual(902, selfCard.DlcRoomRecruitInfo.World, "Poster DlcRoomRecruitInfo.World");
+            AssertEqual(9002, selfCard.DlcRoomRecruitInfo.Level, "Poster DlcRoomRecruitInfo.Level");
+            AssertEqual(1, selfCard.DlcRoomRecruitInfo.CurNum, "Poster DlcRoomRecruitInfo.CurNum");
+            AssertEqual(3, selfCard.DlcRoomRecruitInfo.MaxNum, "Poster DlcRoomRecruitInfo.MaxNum");
+            AssertEqual(0, selfCard.DlcRoomRecruitInfo.AbilityLimit, "Poster DlcRoomRecruitInfo.AbilityLimit");
+            AssertEqual(DlcRelinkModule.RoomSubModeCasual, selfCard.DlcRoomRecruitInfo.SubMode, "Poster DlcRoomRecruitInfo.SubMode");
+
+            var peerCard = FindPush<NotifyChatMessage>(DrainAvailablePushes(harness2, 1), nameof(NotifyChatMessage));
+            AssertEqual(ChatMsgType.DlcRoomRecruit, peerCard.MsgType, "Live Recruit-channel listener received DlcRoomRecruit");
+            AssertEqual(roomDto.Id, peerCard.DlcRoomRecruitInfo!.RoomId, "Listener received matching RoomId");
+            AssertEqual(selfCard.DlcRoomRecruitInfo.Version, peerCard.DlcRoomRecruitInfo.Version, "Listener received matching Version");
+
+            // uid3 switches to Recruit channel AFTER the post -> receives NotifyWorldChat history with DlcRoomRecruitInfo once!
+            var (lateSelRes, _) = CallOn<SelectChatChannelResponse>(harness3, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, lateSelRes.Code, "uid3 switched to Recruit channel 8");
+            var lateHistory = FindPush<NotifyWorldChat>(DrainAvailablePushes(harness3, 1), nameof(NotifyWorldChat));
+            AssertEqual(1, lateHistory.ChatMessages.Count, "Late switcher received 1 Recruit history entry");
+            AssertEqual(uid1, lateHistory.ChatMessages[0].SenderId, "Late switcher history preserves original poster SenderId (uid1, not viewer uid3)");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, lateHistory.ChatMessages[0].MsgType, "History entry MsgType = DlcRoomRecruit");
+            AssertEqual(roomDto.Id, lateHistory.ChatMessages[0].DlcRoomRecruitInfo!.RoomId, "History entry preserves DlcRoomRecruitInfo");
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness3, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid3 re-select channel 8");
+            AssertEqual(false, harness3.TryReadAvailablePacket("no duplicate recruit history", out _), "Re-select does not duplicate Recruit history");
+
+            // uid2 clicks Join using the exact card fields (RoomId, NodeId, World, Version) -> joins uid1's room!
+            var enterRes = CallOn<DlcEnterTargetRoomResponse>(harness2, nameof(DlcEnterTargetRoomRequest), new DlcEnterTargetRoomRequest
+            {
+                RoomId = peerCard.DlcRoomRecruitInfo.RoomId,
+                NodeId = peerCard.DlcRoomRecruitInfo.NodeId,
+                WorldId = peerCard.DlcRoomRecruitInfo.World,
+                LevelId = peerCard.DlcRoomRecruitInfo.Level,
+                RecruitVersion = peerCard.DlcRoomRecruitInfo.Version
+            }).Response;
+            AssertEqual(0, enterRes.Code, "uid2 joined room directly from World recruitment card");
+            AssertEqual(2, enterRes.RoomData!.PlayerDataList.Count, "Room now has 2 members after card join");
+            _ = DrainAvailablePushes(harness1, 1); // DlcPlayerEnterNotify
+
+            // Guild (Command Bureau) + World dual-channel recruitment when uid1 & uid2 belong to a guild.
+            Guild.collection.DeleteMany(Builders<Guild>.Filter.Eq(g => g.Id, testGuildId));
+            Guild testGuild = new()
+            {
+                Id = testGuildId,
+                Name = "RelinkTestGuild",
+                LeaderId = uid1,
+                Active = true,
+                Level = 1,
+                CreatedAt = pinnedNow.ToUnixTimeSeconds(),
+                MemberIds = [uid1, uid2],
+                Members = new Dictionary<long, GuildMemberState>
+                {
+                    [uid1] = new() { Rank = 1, JoinedAt = pinnedNow.ToUnixTimeSeconds() },
+                    [uid2] = new() { Rank = 4, JoinedAt = pinnedNow.ToUnixTimeSeconds() }
+                }
+            };
+            Guild.collection.InsertOne(testGuild);
+            GuildModule.InvalidateMembershipCache(uid1);
+            GuildModule.InvalidateMembershipCache(uid2);
+
+            var dualAnnounce = CallOn<DlcRoomAnnounceRecruitResponse>(harness1, nameof(DlcRoomAnnounceRecruitRequest),
+                new DlcRoomAnnounceRecruitRequest
+                {
+                    Title = "Guild + World run!",
+                    ChannelList = [(int)ChatChannelType.World, (int)ChatChannelType.Guild],
+                    AbilityLimit = 250,
+                    SubMode = DlcRelinkModule.RoomSubModeCasual,
+                    PreferredLevelId = 9002
+                }).Response;
+            AssertEqual(0, dualAnnounce.Code, "Dual World+Guild AnnounceRecruit succeeded");
+            AssertEqual(2, dualAnnounce.ChannelList.Count, "Dual AnnounceRecruit kept both channels");
+
+            var (dualActRes, dualPushes1) = CallOn<DlcRoomAnnounceRecruitActResponse>(harness1, nameof(DlcRoomAnnounceRecruitActRequest),
+                new DlcRoomAnnounceRecruitActRequest());
+            AssertEqual(0, dualActRes.Code, "Dual World+Guild AnnounceRecruitAct succeeded");
+            var dualChats1 = dualPushes1
+                .Where(p => p.Name == nameof(NotifyChatMessage))
+                .Select(p => MessagePackSerializer.Deserialize<NotifyChatMessage>(p.Content))
+                .ToList();
+            AssertEqual(true, dualChats1.Any(m => m.ChannelType == ChatChannelType.World && m.MsgType == ChatMsgType.DlcRoomRecruit && m.DlcRoomRecruitInfo?.CurNum == 2), "Poster received World recruit card (2/3)");
+            AssertEqual(true, dualChats1.Any(m => m.ChannelType == ChatChannelType.Guild && m.MsgType == ChatMsgType.DlcRoomRecruit && m.DlcRoomRecruitInfo?.AbilityLimit == 250), "Poster received Guild recruit card");
+
+            var dualPushes2 = DrainAvailablePushes(harness2, 2);
+            var dualChats2 = dualPushes2
+                .Where(p => p.Name == nameof(NotifyChatMessage))
+                .Select(p => MessagePackSerializer.Deserialize<NotifyChatMessage>(p.Content))
+                .ToList();
+            AssertEqual(true, dualChats2.Any(m => m.ChannelType == ChatChannelType.World && m.MsgType == ChatMsgType.DlcRoomRecruit), "Guildmate received World recruit card");
+            AssertEqual(true, dualChats2.Any(m => m.ChannelType == ChatChannelType.Guild && m.MsgType == ChatMsgType.DlcRoomRecruit && m.DlcRoomRecruitInfo?.RoomId == roomDto.Id), "Guildmate received Guild recruit card");
+
+            // GuildListChatRequest preserves DlcRoomRecruitInfo in JSON history.
+            var guildListRes = CallOn<GuildListChatResponse>(harness2, "GuildListChatRequest", new Dictionary<string, object>()).Response;
+            AssertEqual(0, guildListRes.Code, "GuildListChatRequest succeeded");
+            AssertEqual(true, guildListRes.ChatList.Any(entry =>
+            {
+                var obj = JObject.Parse(entry);
+                return obj.Value<int>("MsgType") == (int)ChatMsgType.DlcRoomRecruit
+                    && obj["DlcRoomRecruitInfo"]?.Value<string>("RoomId") == roomDto.Id
+                    && obj["DlcRoomRecruitInfo"]?.Value<int>("CurNum") == 2;
+            }), "GuildListChatRequest JSON preserves DlcRoomRecruitInfo");
+        }
+        finally
+        {
+            sessions.TryRemove(key1, out _);
+            sessions.TryRemove(key2, out _);
+            sessions.TryRemove(key3, out _);
+            ChatModule.ClearWorldChatHistoryForTests();
+            ChatModule.ClearChannelSelection(uid1);
+            ChatModule.ClearChannelSelection(uid2);
+            ChatModule.ClearChannelSelection(uid3);
+            Guild.collection.DeleteMany(Builders<Guild>.Filter.Eq(g => g.Id, testGuildId));
+            GuildModule.InvalidateMembershipCache(uid1);
+            GuildModule.InvalidateMembershipCache(uid2);
+            Guild.collection = origGuildCollection;
+            Player.collection.DeleteMany(Builders<Player>.Filter.Eq(p => p.PlayerData.Id, uid3));
+            Inventory.collection.DeleteMany(Builders<Inventory>.Filter.Eq(i => i.Uid, uid3));
         }
     }
 }

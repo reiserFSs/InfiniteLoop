@@ -90,6 +90,7 @@ namespace AscNet.GameServer.Handlers
         public int MentorType { get; set; }
         public int CollectWordId { get; set; }
         public int ChatBoardId { get; set; }
+        public DlcRoomRecruitInfo? DlcRoomRecruitInfo { get; set; }
     }
     
     [MessagePackObject(true)]
@@ -123,6 +124,7 @@ namespace AscNet.GameServer.Handlers
         public int CollectWordId { get; set; }
         public int NameplateId { get; set; }
         public int ChatBoardId { get; set; }
+        public DlcRoomRecruitInfo? DlcRoomRecruitInfo { get; set; }
     }
 
     public enum ChatChannelType
@@ -146,6 +148,7 @@ namespace AscNet.GameServer.Handlers
         System = 6,
         SpringFestival = 7,
         DlcRoomMsg = 8,
+        DlcRoomRecruit = 9,
     }
 
     public enum ChatGiftState {
@@ -164,6 +167,7 @@ namespace AscNet.GameServer.Handlers
         private const int DefaultWorldChannelId = 1;
         private const int MinWorldChannelId = 1;
         private const int MaxWorldChannelId = 8;
+        internal const int RecruitWorldChannelId = MaxWorldChannelId;
         private const int MaxWorldHistoryPerChannel = 50;
         private const int ChatChannelNotExist = 20033013;
         private sealed record WorldChatHistoryEntry(string Key, bool IsLocalSelf, long LocalSenderId, NotifyChatMessage Message);
@@ -212,7 +216,8 @@ namespace AscNet.GameServer.Handlers
             GuildName = msg.GuildName,
             CollectWordId = msg.CollectWordId,
             NameplateId = msg.NameplateId,
-            ChatBoardId = msg.ChatBoardId
+            ChatBoardId = msg.ChatBoardId,
+            DlcRoomRecruitInfo = msg.DlcRoomRecruitInfo
         };
 
         private static bool UpsertWorldHistoryLocked(
@@ -240,6 +245,9 @@ namespace AscNet.GameServer.Handlers
                     && e.IsLocalSelf
                     && e.Message.MsgType == message.MsgType
                     && string.Equals(e.Message.Content, message.Content, StringComparison.Ordinal)
+                    && (message.MsgType != ChatMsgType.DlcRoomRecruit
+                        || (string.Equals(e.Message.DlcRoomRecruitInfo?.RoomId, message.DlcRoomRecruitInfo?.RoomId, StringComparison.Ordinal)
+                            && e.Message.DlcRoomRecruitInfo?.Version == message.DlcRoomRecruitInfo?.Version))
                     && Math.Abs(e.Message.CreateTime - message.CreateTime) <= 5);
                 if (matchIdx >= 0)
                     return false;
@@ -283,9 +291,9 @@ namespace AscNet.GameServer.Handlers
             {
                 if (!delivered.Add(entry.Key))
                     continue;
-                long senderId = entry.IsLocalSelf || entry.LocalSenderId == playerId
-                    ? playerId
-                    : entry.Message.SenderId;
+                long senderId = entry.LocalSenderId > 0
+                    ? entry.LocalSenderId
+                    : (entry.IsLocalSelf ? playerId : entry.Message.SenderId);
                 results.Add(ToChatData(entry.Message, senderId));
             }
             return results;
@@ -309,6 +317,60 @@ namespace AscNet.GameServer.Handlers
                     delivered.Add(key);
                 }
             }
+        }
+
+        internal static void PublishLocalWorldChat(Session senderSession, int channelId, NotifyChatMessage message)
+        {
+            if (senderSession.player is null
+                || channelId < MinWorldChannelId
+                || channelId > MaxWorldChannelId
+                || IsSlashCommandMessage(message.MsgType, message.Content))
+                return;
+
+            long senderId = senderSession.player.PlayerData.Id;
+            string key = $"local:{senderId}:{message.CreateTime}:{Guid.NewGuid():N}";
+            List<Session> recipients = [senderSession];
+
+            lock (WorldHistoryLock)
+            {
+                bool stored = UpsertWorldHistoryLocked(channelId, key, true, senderId, message);
+                if (stored)
+                {
+                    if (!DeliveredWorldHistoryKeys.TryGetValue(senderId, out HashSet<string>? senderDelivered))
+                    {
+                        senderDelivered = new HashSet<string>(StringComparer.Ordinal);
+                        DeliveredWorldHistoryKeys[senderId] = senderDelivered;
+                    }
+                    senderDelivered.Add(key);
+                }
+
+                foreach (Session other in Server.Instance.Sessions.Values)
+                {
+                    if (other.player is null)
+                        continue;
+                    long otherId = other.player.PlayerData.Id;
+                    if (otherId == senderId)
+                        continue;
+                    if (SelectedWorldChannels.GetValueOrDefault(otherId, DefaultWorldChannelId) != channelId)
+                        continue;
+                    if (stored)
+                    {
+                        if (!DeliveredWorldHistoryKeys.TryGetValue(otherId, out HashSet<string>? otherDelivered))
+                        {
+                            otherDelivered = new HashSet<string>(StringComparer.Ordinal);
+                            DeliveredWorldHistoryKeys[otherId] = otherDelivered;
+                        }
+                        if (!otherDelivered.Add(key))
+                            continue;
+                    }
+                    recipients.Add(other);
+                }
+            }
+
+            foreach (Session recipient in recipients)
+                recipient.SendPush(message);
+
+            P2P.P2PBridge.PublishWorldChat(senderSession, channelId, message);
         }
 
         internal static List<ChatData> BuildLoginWorldChatHistory(Session session)
@@ -438,7 +500,7 @@ namespace AscNet.GameServer.Handlers
                 return;
 
             SendChatRequest request = packet.Deserialize<SendChatRequest>();
-            if (request.ChatData is null)
+            if (request.ChatData is null || request.ChatData.MsgType == ChatMsgType.DlcRoomRecruit)
             {
                 session.SendResponse(new SendChatResponse { Code = 5 }, packet.Id);
                 return;
@@ -591,7 +653,7 @@ namespace AscNet.GameServer.Handlers
                 CreateTime = DateTimeOffset.Now.ToUnixTimeSeconds(),
                 NickName = P2P.P2PBridge.FormatLocalChatName(session.player.PlayerData.Name),
                 NameplateId = session.character.GetCurrentWearNameplate(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
-                Content = chatData.Content?.TrimStart('\r', '\n'),
+                Content = chatData.Content?.TrimStart('\r', '\n') ?? (chatData.DlcRoomRecruitInfo is not null ? string.Empty : null),
                 CustomContent = null,
                 GiftId = chatData.GiftId,
                 GiftCount = chatData.GiftCount,
@@ -602,7 +664,8 @@ namespace AscNet.GameServer.Handlers
                 GuildName = guild?.Name ?? string.Empty,
                 MentorType = MentorModule.GetChatMentorType(session.player),
                 CollectWordId = chatData.CollectWordId,
-                ChatBoardId = (int)session.player.PlayerData.CurrentChatBoardId
+                ChatBoardId = (int)session.player.PlayerData.CurrentChatBoardId,
+                DlcRoomRecruitInfo = chatData.DlcRoomRecruitInfo
             };
         }
 

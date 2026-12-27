@@ -1,6 +1,8 @@
+pub mod base64_util;
 pub mod bootstrap;
 pub mod bridge;
 pub mod crypto;
+pub mod fight;
 pub mod identity;
 pub mod node;
 pub mod outbox;

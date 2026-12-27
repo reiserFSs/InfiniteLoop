@@ -1,0 +1,7 @@
+Id	BossNpcId	BossEnterActionID	DashActiveAction	DashCounterFailEnterAction	DashRotateTime	DashMoveTime	DashVirtualPointX	DashVirtualPointZ	BossLoopActionID	BossBlendParamName	BossBlendMaxValue	PunishThresholdList[1]	BossPunishActionIDList[1]	BossPunishAnimeLayer	ActiveEnterInitialAdvantage	PassiveEnterInitialAdvantage	MaxClashDuration	PlayerClickGainValue	PlayerClickMinInterval	BossAutoGainInterval	BossAutoGainValue	PartBreakGainValue	BossSuccessActionID	BossFailActionID	EndRoleDelayTime	NonTParryCountInitValue
+1	8007	8005535	8005536	8005537	0.3	0.3	-0.6499	6.8499	8005526	WrestleValue	100.0	30.0	Attack358	0	60.0	40.0	10.0	10.0	0.2199	0.33	10.0	50.0	8005528	8005529	0.3	3
+2	8056	8056002	8056067	8056067	0.3	0.3	0.5	2.5	8056003	WrestleValue	100.0	30.0	Attack421	1	60.0	40.0	10.0	12.5	0.2199	0.33	9.0	50.0	8056004	8056005	0.5	3
+3	8112	8112055	8112060	8112056	0.3	0.3	1.0	3.2	8112057	WrestleValue	100.0	30.0	Attack85	1	60.0	40.0	10.0	12.5	0.2199	0.33	9.0	50.0	8112058	8112059	0.5	3
+9045	8006	8005535	8005536	8005537	0.3	0.3	-0.6499	6.4	8005526	WrestleValue	100.0			1	70.0	70.0	10.0	18.0	0.2199	0.6	4.0	50.0	8005528	8005529	0.5	3
+800501	8007	8005535	8005536	8005537	0.3	0.3	-0.6499	6.8499	8005526	WrestleValue	100.0	30.0	Attack358	0	60.0	40.0	10.0	12.5	0.2199	0.33	10.0	50.0	8005528	8005529	0.3	3
+800502	8007	8005535	8005536	8005537	0.3	0.3	-0.6499	6.8499	8005526	WrestleValue	100.0	30.0	Attack358	0	60.0	40.0	10.0	10.0	0.2199	0.33	10.0	50.0	8005528	8005529	0.3	3

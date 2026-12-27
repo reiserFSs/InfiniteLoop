@@ -114,6 +114,11 @@ namespace AscNet.Test
                     ValidateDlcRelink70Compatibility();
                     return;
                 }
+                if (args.Contains("--dlc-relink-fight-only"))
+                {
+                    ValidateDlcRelinkFight();
+                    return;
+                }
                 if (args.Contains("--cn-sdk-config-only"))
                 {
                     ValidateKuroSdkCompatibilityEndpoints().GetAwaiter().GetResult();
@@ -1690,6 +1695,7 @@ namespace AscNet.Test
                 Step("ValidateConditionsAndTasksCompatibility", () => ValidateConditionsAndTasksCompatibility());
                 Step("ValidateSkyTowerCompatibility", () => ValidateSkyTowerCompatibility());
                 Step("ValidateDlcRelink70Compatibility", () => ValidateDlcRelink70Compatibility());
+                Step("ValidateDlcRelinkFight", () => ValidateDlcRelinkFight());
                 Step("ValidateUltimaAwakenCompatibility", () => ValidateUltimaAwakenCompatibility());
                 Step("ValidateLoadingOptionCompatibility", () => ValidateLoadingOptionCompatibility());
                 Step("ValidateDormDispatchAllCompatibility", () => ValidateDormDispatchAllCompatibility());

@@ -19,13 +19,15 @@ use crate::crypto::{
     CryptoEngine, GossipSealedEnvelope, OpenDirectError, PqDirectEnvelope, PqKeyAnnouncement,
     MAX_DIRECT_PLAINTEXT_BYTES,
 };
+use crate::fight::{FightManager, FightProtocol};
 use crate::identity;
 use crate::protocol::{
     bigworld_hub_topic, channel_topic, gossip_msg_id, guild_directory_topic, guild_dorm_topic,
-    guild_topic, is_public_bigworld_hub, leaderboard_topic, synthetic_guild_id, synthetic_uid,
-    BigWorldBehaviorPayload, BigWorldPeerState, BridgeEvent, ChatPayload, DirectWireMessage, DormPeerState,
-    GossipWireMessage, GuildSnapshot, GuildSummary, PeerProfile, PeerSummary, ScoreEntry,
-    WorldChatHistoryItem, DIRECT_ALPN, MAX_WIRE_BYTES,
+    guild_topic, is_public_bigworld_hub, leaderboard_topic, relink_recruit_topic,
+    synthetic_guild_id, synthetic_uid, BigWorldBehaviorPayload, BigWorldPeerState, BridgeEvent,
+    ChatPayload, DirectWireMessage, DormPeerState, GossipWireMessage, GuildSnapshot, GuildSummary,
+    LeaderboardSnapshotItem, PeerProfile, PeerSummary, RelinkFightPeer, RelinkRecruitListing,
+    ScoreEntry, WorldChatHistoryItem, DIRECT_ALPN, FIGHT_ALPN, MAX_WIRE_BYTES,
 };
 use ml_kem::{EncapsulationKey, MlKem1024};
 use serde::{Deserialize, Serialize};
@@ -121,6 +123,15 @@ const MAX_BIGWORLD_BEHAVIOR_INTS: usize = 8;
 const MAX_BIGWORLD_BEHAVIOR_FLOATS: usize = 8;
 const MAX_BIGWORLD_BEHAVIOR_STRINGS: usize = 4;
 const MAX_BIGWORLD_BEHAVIOR_STRING_LEN: usize = 64;
+const MAX_RELINK_ID_LEN: usize = 128;
+const MAX_RELINK_ACTION_LEN: usize = 64;
+const MAX_RELINK_FINAL_RANKING_PLAYERS: usize = 3;
+const MAX_RELINK_FINISH_TIME_SECS: i32 = 86_400;
+const RELINK_RECRUIT_REANNOUNCE_COOLDOWN: Duration = Duration::from_secs(5);
+const RELINK_ROOM_PING_INTERVAL: Duration = Duration::from_secs(3);
+const RELINK_ROOM_PING_TIMEOUT: Duration = Duration::from_millis(2_500);
+const RELINK_ROOM_PING_MAX_MISSES: u8 = 2;
+const MAX_WATCHED_RELINK_ROOMS: usize = 8;
 
 fn is_finite_vec3(v: &[f32; 3]) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
@@ -251,6 +262,29 @@ fn is_valid_score_entry(entry: &ScoreEntry) -> bool {
             return false;
         }
     }
+    let is_relink_board = entry.board.starts_with("relink_final_ranking");
+    if is_relink_board {
+        let Some(fr) = &entry.relink_final_ranking else {
+            return false;
+        };
+        if fr.challenge_rank_id <= 0
+            || entry.sub_key != fr.challenge_rank_id
+            || fr.finish_time <= 0
+            || fr.finish_time > MAX_RELINK_FINISH_TIME_SECS
+            || fr.players.is_empty()
+            || fr.players.len() > MAX_RELINK_FINAL_RANKING_PLAYERS
+            || fr.member_key.len() > MAX_RELINK_ID_LEN
+        {
+            return false;
+        }
+        for p in &fr.players {
+            if p.character_id <= 0 || p.name.len() > 64 || p.peer_id.len() > MAX_RELINK_ID_LEN {
+                return false;
+            }
+        }
+    } else if entry.relink_final_ranking.is_some() {
+        return false;
+    }
     true
 }
 
@@ -264,6 +298,14 @@ fn is_better_score_entry(prev: &StoredScoreEntry, next: &ScoreEntry, next_env_ts
     if next.score != prev.entry.score {
         return next.score > prev.entry.score;
     }
+    if let (Some(prev_fr), Some(next_fr)) = (
+        prev.entry.relink_final_ranking.as_ref(),
+        next.relink_final_ranking.as_ref(),
+    ) {
+        if next_fr.finish_time != prev_fr.finish_time {
+            return next_fr.finish_time < prev_fr.finish_time;
+        }
+    }
     if next.timestamp != prev.entry.timestamp {
         return next.timestamp < prev.entry.timestamp;
     }
@@ -272,6 +314,40 @@ fn is_better_score_entry(prev: &StoredScoreEntry, next: &ScoreEntry, next_env_ts
     }
     next_env_ts_ms > prev.envelope_timestamp_ms
         && next.arena_records.len() >= prev.entry.arena_records.len()
+}
+
+fn validate_relink_recruit_listing(from_peer: &EndpointId, listing: &RelinkRecruitListing) -> bool {
+    !listing.room_id.is_empty()
+        && listing.room_id.len() <= MAX_RELINK_ID_LEN
+        && listing.world_id > 0
+        && listing.host_peer_id == from_peer.to_string()
+        && listing.preferred_levels.len() <= 32
+        && (0..=3).contains(&listing.member_count)
+        && (0..=3).contains(&listing.max_members)
+        && listing.host_name.len() <= 64
+}
+
+fn parse_relink_json(payload_json: &str) -> Result<serde_json::Value> {
+    let trimmed = payload_json.trim();
+    if trimmed.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    if trimmed.len() > MAX_DIRECT_PLAINTEXT_BYTES {
+        bail!("relink payload_json exceeds MAX_DIRECT_PLAINTEXT_BYTES");
+    }
+    serde_json::from_str(trimmed).context("invalid relink payload_json")
+}
+
+fn relink_json_to_string(val: &serde_json::Value) -> String {
+    if val.is_null() {
+        String::new()
+    } else {
+        serde_json::to_string(val).unwrap_or_default()
+    }
+}
+
+fn is_valid_relink_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_RELINK_ID_LEN
 }
 
 fn pack_leaderboard_snapshot_page_hex(
@@ -488,6 +564,8 @@ struct SharedState {
     last_profile_broadcast: RwLock<HashMap<i32, (PeerProfile, Instant)>>,
     local_hosted_guild: RwLock<Option<GuildSummary>>,
     last_directory_announce: RwLock<Option<Instant>>,
+    local_relink_recruit: RwLock<Option<RelinkRecruitListing>>,
+    last_relink_recruit_announce: RwLock<Option<Instant>>,
     known_guilds: RwLock<HashMap<String, (GuildSummary, Instant)>>,
     saved_peers: RwLock<BTreeSet<EndpointId>>,
     bootstrap_peers: RwLock<BTreeSet<EndpointId>>,
@@ -648,6 +726,11 @@ impl SharedState {
         for id in gone {
             debug!("peer is offline: {id}");
             self.announce_presence(id, false).await;
+            let _ = self.events.send(BridgeEvent::PeerDisconnected {
+                peer_id: id.to_string(),
+                uid: synthetic_uid(&id),
+                reason: "online_timeout".to_string(),
+            });
         }
     }
 
@@ -1498,6 +1581,138 @@ impl DirectProtocol {
                     }
                 }
             }
+            DirectWireMessage::RelinkRoomJoin {
+                room_id,
+                profile,
+                payload,
+            } => {
+                if is_valid_relink_id(&room_id) {
+                    self.state.insert_profile(remote_id, profile.clone()).await;
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomJoin {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        profile,
+                        payload_json: relink_json_to_string(&payload),
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomJoinAck {
+                room_id,
+                accepted,
+                code,
+                payload,
+            } => {
+                if is_valid_relink_id(&room_id) {
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomJoinAck {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        accepted,
+                        code,
+                        payload_json: relink_json_to_string(&payload),
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomLeave { room_id, reason } => {
+                if is_valid_relink_id(&room_id) {
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomLeave {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        reason,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomKick { room_id, reason } => {
+                if is_valid_relink_id(&room_id) {
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomKick {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        reason,
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomInvite {
+                room_id,
+                world_id,
+                sub_mode,
+                inviter,
+                payload,
+            } => {
+                if is_valid_relink_id(&room_id) && world_id > 0 {
+                    self.state.insert_profile(remote_id, inviter.clone()).await;
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomInvite {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        world_id,
+                        sub_mode,
+                        inviter,
+                        payload_json: relink_json_to_string(&payload),
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomAction {
+                room_id,
+                action,
+                payload,
+            } => {
+                if is_valid_relink_id(&room_id)
+                    && !action.is_empty()
+                    && action.len() <= MAX_RELINK_ACTION_LEN
+                {
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomAction {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        action,
+                        payload_json: relink_json_to_string(&payload),
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomState {
+                room_id,
+                seq,
+                is_delta,
+                payload,
+            } => {
+                if is_valid_relink_id(&room_id) {
+                    let _ = self.state.events.send(BridgeEvent::RelinkRoomState {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        seq,
+                        is_delta,
+                        payload_json: relink_json_to_string(&payload),
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkFightStart {
+                room_id,
+                fight_id,
+                payload,
+            } => {
+                if is_valid_relink_id(&room_id) && is_valid_relink_id(&fight_id) {
+                    let _ = self.state.events.send(BridgeEvent::RelinkFightStart {
+                        from_peer: remote_id.to_string(),
+                        from_uid: synthetic_uid(&remote_id),
+                        room_id,
+                        fight_id,
+                        payload_json: relink_json_to_string(&payload),
+                    });
+                }
+                DirectWireMessage::Ack
+            }
+            DirectWireMessage::RelinkRoomPing { .. } => DirectWireMessage::Ack,
             DirectWireMessage::ProfileShowcase { .. }
             | DirectWireMessage::ChannelHistory { .. }
             | DirectWireMessage::LeaderboardSnapshot { .. }
@@ -1512,13 +1727,16 @@ pub struct P2PNode {
     gossip: Gossip,
     router: Router,
     state: Arc<SharedState>,
+    fights: Arc<FightManager>,
     outbox: crate::outbox::Outbox,
     channels: RwLock<HashMap<i32, ActiveChannel>>,
     leaderboard: RwLock<Option<ActiveChannel>>,
     guild_directory: RwLock<Option<ActiveChannel>>,
+    relink_recruit: RwLock<Option<ActiveChannel>>,
     guild_topics: RwLock<HashMap<String, ActiveChannel>>,
     dorm_rooms: RwLock<HashMap<(String, i32, i32), ActiveChannel>>,
     bigworld_hubs: RwLock<HashMap<i32, ActiveChannel>>,
+    watched_relink_rooms: RwLock<HashMap<String, JoinHandle<()>>>,
 }
 
 impl P2PNode {
@@ -1565,7 +1783,7 @@ impl P2PNode {
         } else {
             None
         };
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(2_048);
         let crypto = Arc::new(CryptoEngine::new(secret_key));
         let mut initial_history: BTreeMap<i32, Vec<StoredChatEntry>> = BTreeMap::new();
         if let Some(dir) = &data_dir {
@@ -1836,6 +2054,8 @@ impl P2PNode {
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
+            local_relink_recruit: RwLock::new(None),
+            last_relink_recruit_announce: RwLock::new(None),
             known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(saved_peers),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
@@ -1858,15 +2078,21 @@ impl P2PNode {
             events,
         });
 
+        let fights = Arc::new(FightManager::new(
+            endpoint.clone(),
+            state.events.clone(),
+        ));
         let gossip = Gossip::builder()
             .max_message_size(128 * 1024)
             .spawn(endpoint.clone());
         let direct = DirectProtocol {
             state: Arc::clone(&state),
         };
+        let fight_proto = FightProtocol::new(Arc::clone(&fights));
         let router = Router::builder(endpoint.clone())
             .accept(iroh_gossip::ALPN, gossip.clone())
             .accept(DIRECT_ALPN, direct)
+            .accept(FIGHT_ALPN, fight_proto)
             .spawn();
 
         Ok(Self {
@@ -1874,13 +2100,16 @@ impl P2PNode {
             gossip,
             router,
             state,
+            fights,
             outbox,
             channels: RwLock::new(HashMap::new()),
             leaderboard: RwLock::new(None),
             guild_directory: RwLock::new(None),
+            relink_recruit: RwLock::new(None),
             guild_topics: RwLock::new(HashMap::new()),
             dorm_rooms: RwLock::new(HashMap::new()),
             bigworld_hubs: RwLock::new(HashMap::new()),
+            watched_relink_rooms: RwLock::new(HashMap::new()),
         })
     }
 
@@ -2012,6 +2241,56 @@ impl P2PNode {
 
     pub async fn leaderboard_scores_snapshot(&self) -> Vec<(String, u32, ScoreEntry)> {
         self.state.leaderboard_remote_snapshot(self.id()).await
+    }
+
+    pub async fn query_leaderboard(
+        &self,
+        board: Option<&str>,
+        bracket: Option<i32>,
+        sub_key: Option<i32>,
+        include_self: bool,
+    ) -> Vec<LeaderboardSnapshotItem> {
+        let now_ms = unix_now_ms();
+        let self_id = self.id();
+        let guard = self.state.leaderboard_scores.read().await;
+        let mut matched: Vec<&StoredScoreEntry> = guard
+            .values()
+            .filter(|e| {
+                (include_self || e.from_peer != self_id)
+                    && is_leaderboard_envelope_fresh(e.envelope_timestamp_ms, now_ms)
+                    && board.is_none_or(|b| e.entry.board == b)
+                    && bracket.is_none_or(|b| e.entry.bracket == b)
+                    && sub_key.is_none_or(|s| e.entry.sub_key == s)
+            })
+            .collect();
+        matched.sort_by(|a, b| {
+            b.entry
+                .score
+                .cmp(&a.entry.score)
+                .then_with(|| {
+                    let a_ft = a
+                        .entry
+                        .relink_final_ranking
+                        .as_ref()
+                        .map_or(i32::MAX, |r| r.finish_time);
+                    let b_ft = b
+                        .entry
+                        .relink_final_ranking
+                        .as_ref()
+                        .map_or(i32::MAX, |r| r.finish_time);
+                    a_ft.cmp(&b_ft)
+                })
+                .then_with(|| a.entry.timestamp.cmp(&b.entry.timestamp))
+                .then_with(|| a.from_peer.cmp(&b.from_peer))
+        });
+        matched
+            .into_iter()
+            .map(|e| LeaderboardSnapshotItem {
+                from_peer: e.from_peer.to_string(),
+                from_uid: synthetic_uid(&e.from_peer),
+                entry: e.entry.clone(),
+            })
+            .collect()
     }
 
     pub async fn set_local_profile(&self, profile: PeerProfile) {
@@ -2178,6 +2457,12 @@ impl P2PNode {
         } else {
             let _ = self.join_guild_directory(filtered.clone()).await;
         }
+        let recruit_sender = self.relink_recruit.read().await.as_ref().map(|a| a.sender.clone());
+        if let Some(sender) = recruit_sender {
+            let _ = sender.join_peers(filtered.clone()).await;
+        } else {
+            let _ = self.join_relink_recruit(filtered.clone()).await;
+        }
         let guild_senders: Vec<GossipSender> = self
             .guild_topics
             .read()
@@ -2298,6 +2583,9 @@ impl P2PNode {
             senders.push(active.sender.clone());
         }
         if let Some(active) = self.guild_directory.read().await.as_ref() {
+            senders.push(active.sender.clone());
+        }
+        if let Some(active) = self.relink_recruit.read().await.as_ref() {
             senders.push(active.sender.clone());
         }
         senders.extend(
@@ -3775,8 +4063,536 @@ impl P2PNode {
         .await
     }
 
+    pub async fn join_relink_recruit(&self, extra_bootstrap: Vec<EndpointId>) -> Result<()> {
+        if self.relink_recruit.read().await.is_some() {
+            if !extra_bootstrap.is_empty() {
+                let filtered: Vec<EndpointId> = extra_bootstrap
+                    .into_iter()
+                    .filter(|p| *p != self.id())
+                    .collect();
+                if let Some(sender) = self.relink_recruit.read().await.as_ref().map(|a| a.sender.clone()) {
+                    let _ = sender.join_peers(filtered).await;
+                }
+            }
+            return Ok(());
+        }
+        let peers = self.collect_bootstrap(extra_bootstrap).await;
+        let topic_id = relink_recruit_topic();
+        let topic = self.gossip.subscribe(topic_id, peers).await?;
+        let (sender, mut receiver) = topic.split();
+        let recruit_sender_for_task = sender.clone();
+        let state = Arc::clone(&self.state);
+        let endpoint = self.endpoint.clone();
+        let self_id = self.id();
+
+        let task = tokio::spawn(async move {
+            while let Some(item) = receiver.next().await {
+                match item {
+                    Ok(GossipEvent::Received(msg)) => {
+                        let Ok(env) = GossipSealedEnvelope::from_wire_bytes(&msg.content) else {
+                            continue;
+                        };
+                        let Ok((from_peer, plaintext)) = state.crypto.open_gossip(&topic_id, &env) else {
+                            continue;
+                        };
+                        if from_peer == self_id {
+                            continue;
+                        }
+                        if let Ok(GossipWireMessage::RelinkRecruit { listing }) =
+                            serde_json::from_slice::<GossipWireMessage>(&plaintext)
+                        {
+                            if !validate_relink_recruit_listing(&from_peer, &listing) {
+                                continue;
+                            }
+                            state.mark_online(from_peer).await;
+                            let _ = state.events.send(BridgeEvent::RelinkRecruit {
+                                from_peer: from_peer.to_string(),
+                                from_uid: synthetic_uid(&from_peer),
+                                listing,
+                            });
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        if state.mark_online(peer).await {
+                            info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
+                        }
+                        spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                        let hosted = state.local_relink_recruit.read().await.clone();
+                        if let Some(listing) = hosted {
+                            let now = Instant::now();
+                            let should_send = {
+                                let mut last = state.last_relink_recruit_announce.write().await;
+                                let due = last.is_none_or(|ts| {
+                                    now.saturating_duration_since(ts)
+                                        >= RELINK_RECRUIT_REANNOUNCE_COOLDOWN
+                                });
+                                if due {
+                                    *last = Some(now);
+                                }
+                                due
+                            };
+                            if should_send {
+                                if let Ok(pt) =
+                                    serde_json::to_vec(&GossipWireMessage::RelinkRecruit { listing })
+                                {
+                                    if let Ok(env) = state.crypto.seal_gossip(&topic_id, &pt) {
+                                        if let Ok(bytes) = env.to_wire_bytes() {
+                                            let _ = recruit_sender_for_task
+                                                .broadcast(Bytes::from(bytes))
+                                                .await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(GossipEvent::NeighborDown(peer)) => {
+                        debug!("peer left relink recruit gossip mesh: {peer}");
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        warn!("relink recruit gossip error: {err:#}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        let prev = self
+            .relink_recruit
+            .write()
+            .await
+            .replace(ActiveChannel { sender, task });
+        if let Some(old) = prev {
+            old.task.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn leave_relink_recruit(&self) {
+        *self.state.local_relink_recruit.write().await = None;
+        if let Some(active) = self.relink_recruit.write().await.take() {
+            active.task.abort();
+        }
+    }
+
+    pub async fn publish_relink_recruit(&self, mut listing: RelinkRecruitListing) -> Result<()> {
+        let self_id = self.id();
+        listing.host_peer_id = self_id.to_string();
+        if listing.updated_at <= 0 {
+            listing.updated_at = unix_now_secs();
+        }
+        if !validate_relink_recruit_listing(&self_id, &listing) {
+            bail!("invalid relink recruit listing");
+        }
+        if listing.active {
+            *self.state.local_relink_recruit.write().await = Some(listing.clone());
+        } else {
+            let mut hosted = self.state.local_relink_recruit.write().await;
+            if hosted
+                .as_ref()
+                .is_some_and(|l| l.room_id == listing.room_id)
+            {
+                *hosted = None;
+            }
+        }
+        if self.relink_recruit.read().await.is_none() {
+            self.join_relink_recruit(Vec::new()).await?;
+        }
+        let sender = self
+            .relink_recruit
+            .read()
+            .await
+            .as_ref()
+            .map(|a| a.sender.clone())
+            .ok_or_else(|| anyhow!("relink recruit topic not joined"))?;
+        let wire = GossipWireMessage::RelinkRecruit { listing };
+        let env = self
+            .state
+            .crypto
+            .seal_gossip(&relink_recruit_topic(), &serde_json::to_vec(&wire)?)?;
+        sender.broadcast(Bytes::from(env.to_wire_bytes()?)).await?;
+        *self.state.last_relink_recruit_announce.write().await = Some(Instant::now());
+        Ok(())
+    }
+
+    pub async fn send_relink_room_join(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        payload_json: String,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) {
+            bail!("invalid room_id");
+        }
+        let payload = parse_relink_json(&payload_json)?;
+        let profile = self.state.local_profile.read().await.clone();
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::RelinkRoomJoin {
+                    room_id,
+                    profile,
+                    payload,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_join reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_room_join_ack(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        accepted: bool,
+        code: i32,
+        payload_json: String,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) {
+            bail!("invalid room_id");
+        }
+        let payload = parse_relink_json(&payload_json)?;
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::RelinkRoomJoinAck {
+                    room_id,
+                    accepted,
+                    code,
+                    payload,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_join_ack reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_room_leave(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        reason: i32,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) {
+            bail!("invalid room_id");
+        }
+        match self
+            .direct_rpc(target, &DirectWireMessage::RelinkRoomLeave { room_id, reason })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_leave reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_room_kick(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        reason: i32,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) {
+            bail!("invalid room_id");
+        }
+        match self
+            .direct_rpc(target, &DirectWireMessage::RelinkRoomKick { room_id, reason })
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_kick reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_room_invite(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        world_id: i32,
+        sub_mode: i32,
+        payload_json: String,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) || world_id <= 0 {
+            bail!("invalid relink_room_invite arguments");
+        }
+        let payload = parse_relink_json(&payload_json)?;
+        let inviter = self.state.local_profile.read().await.clone();
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::RelinkRoomInvite {
+                    room_id,
+                    world_id,
+                    sub_mode,
+                    inviter,
+                    payload,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_invite reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_room_action(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        action: String,
+        payload_json: String,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id)
+            || action.is_empty()
+            || action.len() > MAX_RELINK_ACTION_LEN
+        {
+            bail!("invalid relink_room_action arguments");
+        }
+        let payload = parse_relink_json(&payload_json)?;
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::RelinkRoomAction {
+                    room_id,
+                    action,
+                    payload,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_action reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_room_state(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        seq: u64,
+        is_delta: bool,
+        payload_json: String,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) {
+            bail!("invalid room_id");
+        }
+        let payload = parse_relink_json(&payload_json)?;
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::RelinkRoomState {
+                    room_id,
+                    seq,
+                    is_delta,
+                    payload,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_room_state reply: {other:?}")),
+        }
+    }
+
+    pub async fn send_relink_fight_start(
+        &self,
+        target: impl Into<EndpointAddr>,
+        room_id: String,
+        fight_id: String,
+        payload_json: String,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) || !is_valid_relink_id(&fight_id) {
+            bail!("invalid room_id or fight_id");
+        }
+        let payload = parse_relink_json(&payload_json)?;
+        match self
+            .direct_rpc(
+                target,
+                &DirectWireMessage::RelinkFightStart {
+                    room_id,
+                    fight_id,
+                    payload,
+                },
+            )
+            .await?
+        {
+            DirectWireMessage::Ack => Ok(()),
+            other => Err(anyhow!("unexpected relink_fight_start reply: {other:?}")),
+        }
+    }
+
+    pub async fn watch_relink_room(&self, room_id: String, peers: Vec<EndpointId>) -> Result<()> {
+        self.watch_relink_room_with_interval(
+            room_id,
+            peers,
+            RELINK_ROOM_PING_INTERVAL,
+            RELINK_ROOM_PING_TIMEOUT,
+        )
+        .await
+    }
+
+    pub async fn watch_relink_room_with_interval(
+        &self,
+        room_id: String,
+        peers: Vec<EndpointId>,
+        ping_interval: Duration,
+        ping_timeout: Duration,
+    ) -> Result<()> {
+        if !is_valid_relink_id(&room_id) {
+            bail!("invalid room_id");
+        }
+        let self_id = self.id();
+        let mut unique: Vec<EndpointId> = Vec::new();
+        for peer in peers {
+            if peer != self_id && !unique.contains(&peer) && unique.len() < 8 {
+                unique.push(peer);
+            }
+        }
+        {
+            let mut guard = self.watched_relink_rooms.write().await;
+            guard.retain(|_, handle| !handle.is_finished());
+            if let Some(old) = guard.remove(&room_id) {
+                old.abort();
+            }
+            if unique.is_empty() {
+                return Ok(());
+            }
+            if guard.len() >= MAX_WATCHED_RELINK_ROOMS {
+                bail!("too many watched relink rooms");
+            }
+        }
+
+        let endpoint = self.endpoint.clone();
+        let state = Arc::clone(&self.state);
+        let rid = room_id.clone();
+        let task = tokio::spawn(async move {
+            let mut misses: HashMap<EndpointId, u8> =
+                unique.into_iter().map(|id| (id, 0u8)).collect();
+            let mut ticker = tokio::time::interval(ping_interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
+            while !misses.is_empty() {
+                ticker.tick().await;
+                let current_peers: Vec<EndpointId> = misses.keys().copied().collect();
+                let mut dropped = Vec::new();
+                for peer in current_peers {
+                    let res = tokio::time::timeout(
+                        ping_timeout,
+                        direct_rpc_with(
+                            &endpoint,
+                            &state,
+                            peer.into(),
+                            &DirectWireMessage::RelinkRoomPing {
+                                room_id: rid.clone(),
+                            },
+                        ),
+                    )
+                    .await;
+                    match res {
+                        Ok(Ok(DirectWireMessage::Ack)) => {
+                            state.mark_online(peer).await;
+                            if let Some(count) = misses.get_mut(&peer) {
+                                *count = 0;
+                            }
+                        }
+                        _ => {
+                            let count = misses.entry(peer).or_insert(0);
+                            *count = count.saturating_add(1);
+                            if *count >= RELINK_ROOM_PING_MAX_MISSES {
+                                dropped.push(peer);
+                            }
+                        }
+                    }
+                }
+                for peer in dropped {
+                    misses.remove(&peer);
+                    let peer_str = peer.to_string();
+                    let uid = synthetic_uid(&peer);
+                    let _ = state.events.send(BridgeEvent::RelinkRoomPeerDisconnected {
+                        room_id: rid.clone(),
+                        peer_id: peer_str.clone(),
+                        uid,
+                        reason: "ping_timeout".to_string(),
+                    });
+                    let _ = state.events.send(BridgeEvent::PeerDisconnected {
+                        peer_id: peer_str,
+                        uid,
+                        reason: "relink_room_timeout".to_string(),
+                    });
+                }
+            }
+        });
+        if let Some(old) = self.watched_relink_rooms.write().await.insert(room_id, task) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    pub async fn unwatch_relink_room(&self, room_id: &str) {
+        if let Some(task) = self.watched_relink_rooms.write().await.remove(room_id) {
+            task.abort();
+        }
+    }
+
+    pub fn emit_relink_room_peer_disconnected(
+        &self,
+        room_id: String,
+        peer_id: EndpointId,
+        reason: &str,
+    ) {
+        let peer_str = peer_id.to_string();
+        let uid = synthetic_uid(&peer_id);
+        let _ = self.state.events.send(BridgeEvent::RelinkRoomPeerDisconnected {
+            room_id,
+            peer_id: peer_str.clone(),
+            uid,
+            reason: reason.to_string(),
+        });
+        let _ = self.state.events.send(BridgeEvent::PeerDisconnected {
+            peer_id: peer_str,
+            uid,
+            reason: reason.to_string(),
+        });
+    }
+
+    pub async fn join_relink_fight(
+        &self,
+        fight_id: String,
+        local_ctrl_id: u8,
+        peers: Vec<RelinkFightPeer>,
+    ) -> Result<()> {
+        self.fights
+            .join_fight(fight_id, local_ctrl_id, peers)
+            .await
+    }
+
+    pub async fn leave_relink_fight(&self, fight_id: &str) {
+        self.fights.leave_fight(fight_id).await;
+    }
+
+    pub async fn send_relink_fight_frame(
+        &self,
+        fight_id: &str,
+        from_ctrl_id: u8,
+        to_ctrl_id: u8,
+        packet_name: String,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        self.fights
+            .send_frame(fight_id, from_ctrl_id, to_ctrl_id, packet_name, payload)
+            .await
+    }
+
     pub async fn shutdown(self) -> Result<()> {
         self.state.probe_slots.close();
+        for (_, task) in self.watched_relink_rooms.write().await.drain() {
+            task.abort();
+        }
+        self.fights.shutdown().await;
         for (_, active) in self.channels.write().await.drain() {
             active.task.abort();
         }
@@ -3784,6 +4600,9 @@ impl P2PNode {
             active.task.abort();
         }
         if let Some(active) = self.guild_directory.write().await.take() {
+            active.task.abort();
+        }
+        if let Some(active) = self.relink_recruit.write().await.take() {
             active.task.abort();
         }
         for (_, active) in self.guild_topics.write().await.drain() {
@@ -4367,6 +5186,8 @@ mod tests {
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
+            local_relink_recruit: RwLock::new(None),
+            last_relink_recruit_announce: RwLock::new(None),
             known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(BTreeSet::new()),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
@@ -4515,6 +5336,8 @@ mod tests {
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
+            local_relink_recruit: RwLock::new(None),
+            last_relink_recruit_announce: RwLock::new(None),
             known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(BTreeSet::new()),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
@@ -4716,6 +5539,7 @@ mod tests {
                     arena_records: vec![],
                     timestamp: now_ms / 1000,
                     profile: None,
+                    relink_final_ranking: None,
                 },
                 envelope_hex: "cc".repeat(MAX_LEADERBOARD_RESPONSE_HEX_BYTES + 10),
             },
@@ -4745,6 +5569,7 @@ mod tests {
             }],
             timestamp: 1_700_000_000,
             profile: None,
+            relink_final_ranking: None,
         };
         assert!(is_valid_score_entry(&valid));
 
@@ -4759,6 +5584,33 @@ mod tests {
         let mut sum_exceeds = valid.clone();
         sum_exceeds.score = 10_000_000;
         assert!(!is_valid_score_entry(&sum_exceeds));
+
+        // Non-relink boards must reject relink_final_ranking attachment (prevents tie-break abuse).
+        let mut cross_board = valid.clone();
+        cross_board.relink_final_ranking = Some(crate::protocol::RelinkFinalRankingRecord {
+            challenge_rank_id: 1001,
+            finish_time: 1,
+            member_key: "spoof".into(),
+            players: vec![crate::protocol::RelinkRankPlayerInfo {
+                player_id: 1,
+                character_id: 1021001,
+                ..Default::default()
+            }],
+        });
+        assert!(!is_valid_score_entry(&cross_board));
+
+        // Relink FinalRanking boards must enforce sub_key == challenge_rank_id.
+        let mut mismatched_sub = ScoreEntry {
+            board: "relink_final_ranking".into(),
+            bracket: 1,
+            sub_key: 9999,
+            score: 100_000,
+            relink_final_ranking: cross_board.relink_final_ranking.clone(),
+            ..Default::default()
+        };
+        assert!(!is_valid_score_entry(&mismatched_sub));
+        mismatched_sub.sub_key = 1001;
+        assert!(is_valid_score_entry(&mismatched_sub));
     }
 
     #[tokio::test]
@@ -4778,6 +5630,8 @@ mod tests {
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
+            local_relink_recruit: RwLock::new(None),
+            last_relink_recruit_announce: RwLock::new(None),
             known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(BTreeSet::new()),
             bootstrap_peers: RwLock::new(BTreeSet::new()),
@@ -4825,6 +5679,7 @@ mod tests {
                 sign: "x".repeat(2048),
                 ..Default::default()
             }),
+            relink_final_ranking: None,
         };
         let pt = serde_json::to_vec(&GossipWireMessage::ScoreUpdate {
             entry: entry.clone(),
@@ -4876,6 +5731,8 @@ mod tests {
             last_profile_broadcast: RwLock::new(HashMap::new()),
             local_hosted_guild: RwLock::new(None),
             last_directory_announce: RwLock::new(None),
+            local_relink_recruit: RwLock::new(None),
+            last_relink_recruit_announce: RwLock::new(None),
             known_guilds: RwLock::new(HashMap::new()),
             saved_peers: RwLock::new(BTreeSet::new()),
             bootstrap_peers: RwLock::new(BTreeSet::new()),

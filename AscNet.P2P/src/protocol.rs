@@ -3,7 +3,10 @@ use iroh_gossip::TopicId;
 use serde::{Deserialize, Serialize};
 
 pub const DIRECT_ALPN: &[u8] = b"ascnet/p2p/1";
+pub const FIGHT_ALPN: &[u8] = b"ascnet/relink-fight/1";
 pub const MAX_WIRE_BYTES: usize = 256 * 1024;
+pub const MAX_FIGHT_FRAME_PAYLOAD_BYTES: usize = 1024 * 1024;
+pub const MAX_BRIDGE_LINE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Deterministic 32-bit synthetic PGR PlayerId in [0x4000_0000, 0x7FFF_FFFF] so remote peers
 /// never collide with local database UIDs or NPC IDs (e.g. 88001).
@@ -66,6 +69,11 @@ pub fn leaderboard_topic() -> TopicId {
 /// Deterministic gossip topic for federated guild directory announcements.
 pub fn guild_directory_topic() -> TopicId {
     TopicId::from_bytes(*blake3::hash(b"ascnet/v1/guild-directory").as_bytes())
+}
+
+/// Deterministic gossip topic for Relink (WorldId 902) public room recruitment / matchmaking.
+pub fn relink_recruit_topic() -> TopicId {
+    TopicId::from_bytes(*blake3::hash(b"ascnet/v1/relink-recruit").as_bytes())
 }
 
 /// Deterministic gossip topic for a single federated guild (chat, state sync, leave, disband).
@@ -246,6 +254,77 @@ pub struct ArenaAreaRecord {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelinkRankPlayerInfo {
+    pub player_id: i64,
+    #[serde(default)]
+    pub peer_id: String,
+    #[serde(default)]
+    pub name: String,
+    pub character_id: i32,
+    #[serde(default)]
+    pub style_type: i32,
+    #[serde(default)]
+    pub head_portrait_id: i32,
+    #[serde(default)]
+    pub head_frame_id: i32,
+    #[serde(default)]
+    pub team_id: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelinkFinalRankingRecord {
+    pub challenge_rank_id: i32,
+    pub finish_time: i32,
+    #[serde(default)]
+    pub member_key: String,
+    #[serde(default)]
+    pub players: Vec<RelinkRankPlayerInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelinkRecruitListing {
+    #[serde(default)]
+    pub host_peer_id: String,
+    pub room_id: String,
+    pub world_id: i32,
+    #[serde(default)]
+    pub sub_mode: i32,
+    #[serde(default)]
+    pub preferred_levels: Vec<i32>,
+    #[serde(default)]
+    pub member_count: i32,
+    #[serde(default)]
+    pub max_members: i32,
+    #[serde(default)]
+    pub ability_limit: i32,
+    #[serde(default)]
+    pub need_match_teammate: bool,
+    #[serde(default)]
+    pub final_ranking_exact_match: bool,
+    #[serde(default)]
+    pub host_rank_id: i32,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelinkFightPeer {
+    pub peer_id: String,
+    pub ctrl_id: u8,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeaderboardSnapshotItem {
+    pub from_peer: String,
+    pub from_uid: u32,
+    pub entry: ScoreEntry,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScoreEntry {
     pub board: String,
     pub bracket: i32,
@@ -259,6 +338,8 @@ pub struct ScoreEntry {
     pub timestamp: i64,
     #[serde(default)]
     pub profile: Option<PeerProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relink_final_ranking: Option<RelinkFinalRankingRecord>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -290,6 +371,30 @@ impl PeerProfile {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DlcRoomRecruitInfoWire {
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub room_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub world: i32,
+    #[serde(default)]
+    pub level: i32,
+    #[serde(default)]
+    pub cur_num: i32,
+    #[serde(default)]
+    pub max_num: i32,
+    #[serde(default)]
+    pub ability_limit: i32,
+    #[serde(default)]
+    pub version: i32,
+    #[serde(default)]
+    pub sub_mode: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatPayload {
     pub msg_type: i32,
     pub content: String,
@@ -310,6 +415,8 @@ pub struct ChatPayload {
     pub create_time: i64,
     #[serde(default)]
     pub profile: Option<PeerProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlc_room_recruit_info: Option<DlcRoomRecruitInfoWire>,
 }
 
 /// Wire message exchanged over direct QUIC streams (`DIRECT_ALPN`).
@@ -389,6 +496,62 @@ pub enum DirectWireMessage {
         #[serde(default)]
         payload: Option<serde_json::Value>,
     },
+    RelinkRoomJoin {
+        room_id: String,
+        profile: PeerProfile,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    RelinkRoomJoinAck {
+        room_id: String,
+        accepted: bool,
+        #[serde(default)]
+        code: i32,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    RelinkRoomLeave {
+        room_id: String,
+        #[serde(default)]
+        reason: i32,
+    },
+    RelinkRoomKick {
+        room_id: String,
+        #[serde(default)]
+        reason: i32,
+    },
+    RelinkRoomInvite {
+        room_id: String,
+        world_id: i32,
+        sub_mode: i32,
+        inviter: PeerProfile,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    RelinkRoomAction {
+        room_id: String,
+        action: String,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    RelinkRoomState {
+        room_id: String,
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        is_delta: bool,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    RelinkFightStart {
+        room_id: String,
+        fight_id: String,
+        #[serde(default)]
+        payload: serde_json::Value,
+    },
+    RelinkRoomPing {
+        room_id: String,
+    },
     Ack,
     RetryLater,
 }
@@ -462,6 +625,9 @@ pub enum GossipWireMessage {
         level_id: i32,
         behavior: BigWorldBehaviorPayload,
     },
+    RelinkRecruit {
+        listing: RelinkRecruitListing,
+    },
 }
 
 /// NDJSON commands sent by `AscNet.GameServer` to `ascnet-p2p` over loopback TCP.
@@ -515,6 +681,16 @@ pub enum BridgeCommand {
     },
     PublishScore {
         entry: ScoreEntry,
+    },
+    QueryLeaderboard {
+        #[serde(default)]
+        board: Option<String>,
+        #[serde(default)]
+        bracket: Option<i32>,
+        #[serde(default)]
+        sub_key: Option<i32>,
+        #[serde(default)]
+        include_self: bool,
     },
     SendMentorApply {
         peer_id: String,
@@ -669,6 +845,97 @@ pub enum BridgeCommand {
         code: i32,
         #[serde(default)]
         payload_json: String,
+    },
+    JoinRelinkRecruit {
+        #[serde(default)]
+        bootstrap_peers: Vec<String>,
+    },
+    LeaveRelinkRecruit,
+    PublishRelinkRecruit {
+        listing: RelinkRecruitListing,
+    },
+    SendRelinkRoomJoin {
+        peer_id: String,
+        room_id: String,
+        #[serde(default)]
+        payload_json: String,
+    },
+    SendRelinkRoomJoinAck {
+        peer_id: String,
+        room_id: String,
+        accepted: bool,
+        #[serde(default)]
+        code: i32,
+        #[serde(default)]
+        payload_json: String,
+    },
+    SendRelinkRoomLeave {
+        peer_id: String,
+        room_id: String,
+        #[serde(default)]
+        reason: i32,
+    },
+    SendRelinkRoomKick {
+        peer_id: String,
+        room_id: String,
+        #[serde(default)]
+        reason: i32,
+    },
+    SendRelinkRoomInvite {
+        peer_id: String,
+        room_id: String,
+        world_id: i32,
+        sub_mode: i32,
+        #[serde(default)]
+        payload_json: String,
+    },
+    SendRelinkRoomAction {
+        peer_id: String,
+        room_id: String,
+        action: String,
+        #[serde(default)]
+        payload_json: String,
+    },
+    SendRelinkRoomState {
+        peer_id: String,
+        room_id: String,
+        #[serde(default)]
+        seq: u64,
+        #[serde(default)]
+        is_delta: bool,
+        #[serde(default)]
+        payload_json: String,
+    },
+    SendRelinkFightStart {
+        peer_id: String,
+        room_id: String,
+        fight_id: String,
+        #[serde(default)]
+        payload_json: String,
+    },
+    WatchRelinkRoom {
+        room_id: String,
+        #[serde(default)]
+        peers: Vec<String>,
+    },
+    UnwatchRelinkRoom {
+        room_id: String,
+    },
+    JoinRelinkFight {
+        fight_id: String,
+        local_ctrl_id: u8,
+        #[serde(default)]
+        peers: Vec<RelinkFightPeer>,
+    },
+    LeaveRelinkFight {
+        fight_id: String,
+    },
+    SendRelinkFightFrame {
+        fight_id: String,
+        from_ctrl_id: u8,
+        to_ctrl_id: u8,
+        packet_name: String,
+        payload_b64: String,
     },
     Status {
         #[serde(default)]
@@ -907,6 +1174,106 @@ pub enum BridgeEvent {
         #[serde(default)]
         payload_json: String,
     },
+    LeaderboardSnapshot {
+        entries: Vec<LeaderboardSnapshotItem>,
+    },
+    RelinkRecruit {
+        from_peer: String,
+        from_uid: u32,
+        listing: RelinkRecruitListing,
+    },
+    RelinkRoomJoin {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        profile: PeerProfile,
+        #[serde(default)]
+        payload_json: String,
+    },
+    RelinkRoomJoinAck {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        accepted: bool,
+        code: i32,
+        #[serde(default)]
+        payload_json: String,
+    },
+    RelinkRoomLeave {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        reason: i32,
+    },
+    RelinkRoomKick {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        reason: i32,
+    },
+    RelinkRoomInvite {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        world_id: i32,
+        sub_mode: i32,
+        inviter: PeerProfile,
+        #[serde(default)]
+        payload_json: String,
+    },
+    RelinkRoomAction {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        action: String,
+        #[serde(default)]
+        payload_json: String,
+    },
+    RelinkRoomState {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        seq: u64,
+        is_delta: bool,
+        #[serde(default)]
+        payload_json: String,
+    },
+    RelinkFightStart {
+        from_peer: String,
+        from_uid: u32,
+        room_id: String,
+        fight_id: String,
+        #[serde(default)]
+        payload_json: String,
+    },
+    RelinkRoomPeerDisconnected {
+        room_id: String,
+        peer_id: String,
+        uid: u32,
+        reason: String,
+    },
+    PeerDisconnected {
+        peer_id: String,
+        uid: u32,
+        reason: String,
+    },
+    RelinkFightFrame {
+        fight_id: String,
+        from_peer: String,
+        from_uid: u32,
+        seq: u64,
+        from_ctrl_id: u8,
+        to_ctrl_id: u8,
+        packet_name: String,
+        payload_b64: String,
+    },
+    RelinkFightPeerLeft {
+        fight_id: String,
+        peer_id: String,
+        uid: u32,
+        ctrl_id: u8,
+        reason: String,
+    },
     Status {
         node_id: String,
         synthetic_uid: u32,
@@ -1036,5 +1403,94 @@ mod tests {
             },
         }).unwrap();
         assert!(ev_beh.contains(r#""event":"bigworld_behavior""#));
+    }
+
+    #[test]
+    fn relink_bridge_json_names_match_contract() {
+        let q: BridgeCommand = serde_json::from_str(
+            r#"{"op":"query_leaderboard","board":"relink_final_ranking","bracket":1,"sub_key":1001}"#,
+        )
+        .unwrap();
+        assert!(matches!(q, BridgeCommand::QueryLeaderboard { include_self: false, .. }));
+
+        let join_recruit: BridgeCommand =
+            serde_json::from_str(r#"{"op":"join_relink_recruit"}"#).unwrap();
+        assert!(matches!(join_recruit, BridgeCommand::JoinRelinkRecruit { .. }));
+
+        let room_join: BridgeCommand = serde_json::from_str(
+            r#"{"op":"send_relink_room_join","peer_id":"aa","room_id":"r1","payload_json":"{}"}"#,
+        )
+        .unwrap();
+        assert!(matches!(room_join, BridgeCommand::SendRelinkRoomJoin { .. }));
+
+        let room_ack: BridgeCommand = serde_json::from_str(
+            r#"{"op":"send_relink_room_join_ack","peer_id":"aa","room_id":"r1","accepted":true,"code":0,"payload_json":"{}"}"#,
+        )
+        .unwrap();
+        assert!(matches!(room_ack, BridgeCommand::SendRelinkRoomJoinAck { accepted: true, .. }));
+
+        let fight_start: BridgeCommand = serde_json::from_str(
+            r#"{"op":"send_relink_fight_start","peer_id":"aa","room_id":"r1","fight_id":"f1","payload_json":"{}"}"#,
+        )
+        .unwrap();
+        assert!(matches!(fight_start, BridgeCommand::SendRelinkFightStart { .. }));
+
+        let join_fight: BridgeCommand = serde_json::from_str(
+            r#"{"op":"join_relink_fight","fight_id":"f1","local_ctrl_id":1,"peers":[{"peer_id":"bb","ctrl_id":2}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(join_fight, BridgeCommand::JoinRelinkFight { local_ctrl_id: 1, .. }));
+
+        let send_frame: BridgeCommand = serde_json::from_str(
+            r#"{"op":"send_relink_fight_frame","fight_id":"f1","from_ctrl_id":1,"to_ctrl_id":0,"packet_name":"XRpcActorReplicate","payload_b64":"AQID"}"#,
+        )
+        .unwrap();
+        assert!(matches!(send_frame, BridgeCommand::SendRelinkFightFrame { to_ctrl_id: 0, .. }));
+
+        // ChatPayload round-trips dlc_room_recruit_info and stays compatible with legacy JSON lacking it.
+        let recruit_cmd: BridgeCommand = serde_json::from_str(
+            r#"{"op":"publish_chat","channel":8,"msg":{"msg_type":9,"content":"Join my team!","nick_name":"Host","dlc_room_recruit_info":{"node_id":"aa","room_id":"r1","title":"Join my team!","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":0,"version":2,"sub_mode":0}}}"#,
+        )
+        .unwrap();
+        let BridgeCommand::PublishChat { channel, msg } = recruit_cmd else {
+            panic!("expected PublishChat");
+        };
+        assert_eq!(channel, 8);
+        assert_eq!(msg.msg_type, 9);
+        let info = msg.dlc_room_recruit_info.as_ref().expect("dlc_room_recruit_info");
+        assert_eq!(info.room_id, "r1");
+        assert_eq!(info.world, 902);
+        assert_eq!(info.level, 9002);
+        let reencoded = serde_json::to_string(&msg).unwrap();
+        assert!(reencoded.contains(r#""dlc_room_recruit_info""#));
+
+        let legacy: ChatPayload =
+            serde_json::from_str(r#"{"msg_type":1,"content":"hi","nick_name":"Old"}"#).unwrap();
+        assert!(legacy.dlc_room_recruit_info.is_none());
+        assert!(!serde_json::to_string(&legacy).unwrap().contains("dlc_room_recruit_info"));
+
+        let ev_frame = serde_json::to_string(&BridgeEvent::RelinkFightFrame {
+            fight_id: "f1".into(),
+            from_peer: "aa".into(),
+            from_uid: 1_200_000_001,
+            seq: 7,
+            from_ctrl_id: 1,
+            to_ctrl_id: 2,
+            packet_name: "XRpcMagic".into(),
+            payload_b64: "AQID".into(),
+        })
+        .unwrap();
+        assert!(ev_frame.contains(r#""event":"relink_fight_frame""#));
+
+        // Legacy ScoreEntry without relink_final_ranking must not emit the optional field.
+        let legacy_score = ScoreEntry {
+            board: "warzone".into(),
+            bracket: 15,
+            sub_key: 100,
+            score: 12345,
+            ..Default::default()
+        };
+        let legacy_json = serde_json::to_string(&legacy_score).unwrap();
+        assert!(!legacy_json.contains("relink_final_ranking"));
     }
 }

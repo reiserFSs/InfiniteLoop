@@ -203,6 +203,7 @@ async fn two_nodes_exchange_profile_dm_and_world_chat() {
             arena_records: vec![],
             timestamp: 1_700_000_100,
             profile: Some(profile_a),
+            relink_final_ranking: None,
         })
         .await
         .expect("publish_score");
@@ -929,6 +930,7 @@ async fn profile_showcase_rpc_and_arena_lineup_gossip() {
         }],
         timestamp: 1_700_000_500,
         profile: None,
+        relink_final_ranking: None,
     };
     node_a
         .publish_score(entry.clone())
@@ -1706,6 +1708,7 @@ async fn leaderboard_scores_persist_across_restart_and_sync_to_late_joiner() {
             guild_name: "GrayRaven".into(),
             ..Default::default()
         }),
+        relink_final_ranking: None,
     };
     let ppc_score = ScoreEntry {
         board: "ppc:486".into(),
@@ -1716,6 +1719,7 @@ async fn leaderboard_scores_persist_across_restart_and_sync_to_late_joiner() {
         arena_records: Vec::new(),
         timestamp: 1_766_400_200,
         profile: wz_score.profile.clone(),
+        relink_final_ranking: None,
     };
 
     // Publish both scores while no other node is online.

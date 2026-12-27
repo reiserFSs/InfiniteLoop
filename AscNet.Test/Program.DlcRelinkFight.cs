@@ -1,0 +1,1439 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using AscNet.Common.Database;
+using AscNet.Common.MsgPack;
+using AscNet.Common.MsgPack.DlcFight;
+using AscNet.GameServer;
+using AscNet.GameServer.Handlers;
+using AscNet.GameServer.Handlers.BigWorld;
+using AscNet.GameServer.Handlers.DlcFight;
+using AscNet.GameServer.P2P;
+using MessagePack;
+using MongoDB.Driver;
+
+namespace AscNet.Test;
+
+internal partial class Program
+{
+    /// <summary>
+    /// Phase 2 (Solo Online Relink: unauthenticated second-socket JoinWorld, EnterFight snapshot,
+    /// Wrestle2/SkipVote arbitrators, multi-stage FinalRanking switch, settlement &amp; isolation)
+    /// and Phase 3 (2-3 Player P2P Co-op relay: ready barrier, late-join actor replay, XRpc routing,
+    /// shared settlement, and Guest/Host disconnect cleanup).
+    /// </summary>
+    private static void ValidateDlcRelinkFight()
+    {
+        PacketFactory.LoadPacketHandlers();
+
+        DateTimeOffset pinnedNow = new(2026, 12, 27, 15, 0, 0, TimeSpan.Zero);
+        Func<DateTimeOffset> savedRelinkClock = DlcRelinkModule.Clock;
+        bool? savedVoteOverride = DlcRelinkModule.FinalRankingVoteEnabledOverride;
+        DlcRelinkModule.Clock = () => pinnedNow;
+        DlcRelinkModule.FinalRankingVoteEnabledOverride = false;
+
+        try
+        {
+            ValidatePhase2SoloOnlineRelink();
+            ValidatePhase2FinalRankingMultiStageSwitch();
+            ValidatePhase3CoopRelayAndDisconnects();
+            ValidateReviewHardeningScenarios();
+            Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
+        }
+        finally
+        {
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcRelinkModule.Clock = savedRelinkClock;
+            DlcRelinkModule.FinalRankingVoteEnabledOverride = savedVoteOverride;
+        }
+    }
+
+    private static void ValidatePhase2SoloOnlineRelink()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        double simClock = 100.0;
+        DlcFightManager.ClockSeconds = () => simClock;
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        const long uid1 = 98_201;
+        CleanupRelinkFightTestPlayer(uid1);
+
+        (Player player1, Inventory inv1, Character ch1) = CreateAndInsertRelinkFightPlayer(uid1, "SoloRelinkHost");
+
+        using var mainHarness = new LoopbackSessionHarness(ch1, player1, inv1, "relink-p2-main", startClientLoop: true, authenticate: true);
+        Server.Instance.Sessions[mainHarness.Session.id] = mainHarness.Session;
+
+        try
+        {
+            // 1. Create Casual Relink room -> Match -> Prep -> Launch online fight.
+            SendHarnessRequest(mainHarness, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 1,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest
+                {
+                    SubMode = DlcRelinkModule.RoomSubModeCasual,
+                    PreferredLevelIds = [9002]
+                });
+            var createResp = ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(mainHarness, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse));
+            AssertEqual(0, createResp.Code, "Phase 2 CreateRoomAndSetMatchSubMode succeeds");
+            var room = DlcRoomModule.GetRoomForPlayer(uid1) ?? throw new InvalidDataException("Player must be in room");
+
+            SendHarnessRequest(mainHarness, nameof(DlcMatchRoomRequest), 2, new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            var matchResp = ReadHarnessResponse<DlcMatchRoomResponse>(mainHarness, nameof(DlcMatchRoomResponse));
+            AssertEqual(0, matchResp.Code, "Phase 2 MatchRoom succeeds");
+
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(room.RoomId), "TriggerPrepLaunchNow launches fight");
+
+            // Main session receives NewJoinWorldNotify.
+            var joinNotify = ReadHarnessPush<NewJoinWorldNotify>(mainHarness, nameof(NewJoinWorldNotify));
+            AssertEqual("127.0.0.1", joinNotify.IpAddress, "NewJoinWorldNotify points to local AscNet loopback");
+            AssertEqual(902, joinNotify.WorldId, "NewJoinWorldNotify WorldId is 902");
+            AssertTrue(joinNotify.WorldNo > 0 && !string.IsNullOrEmpty(joinNotify.Token), "NewJoinWorldNotify carries WorldNo + Token");
+
+            // 2. Open SECOND unauthenticated fight socket -> reject bad token, accept valid JoinWorldRequest.
+            using var fightHarness = new LoopbackSessionHarness(ch1, player1, inv1, "relink-p2-fight", startClientLoop: true, authenticate: false);
+            Server.Instance.Sessions[fightHarness.Session.id] = fightHarness.Session;
+
+            SendHarnessRequest(fightHarness, nameof(JoinWorldRequest), 10, new JoinWorldRequest
+            {
+                WorldNo = joinNotify.WorldNo,
+                PlayerId = (int)uid1,
+                Token = "wrong-token"
+            });
+            var badJoin = ReadHarnessResponse<JoinWorldResponse>(fightHarness, nameof(JoinWorldResponse));
+            AssertEqual(1023, badJoin.Code, "Invalid fight token rejected with 1023");
+
+            SendHarnessRequest(fightHarness, nameof(JoinWorldRequest), 11, new JoinWorldRequest
+            {
+                WorldNo = joinNotify.WorldNo,
+                PlayerId = (int)uid1,
+                Token = joinNotify.Token
+            });
+            byte[] rawJoinResp = ReadHarnessResponseBytes(fightHarness, nameof(JoinWorldResponse));
+            var joinDict = MessagePackSerializer.Deserialize<Dictionary<object, object?>>(rawJoinResp, Packet.InboundOptions);
+            AssertEqual(0, BigWorldXRpc.ToInt(joinDict["Code"]), "Valid JoinWorldRequest succeeds");
+
+            // Verify 7.0 XWorldData & 12-key RepFight / RepLevel (ActorRepList == [[]], ServerController == 15, Master == 1).
+            var worldDict = (Dictionary<object, object?>)joinDict["WorldData"]!;
+            AssertEqual(true, (bool)worldDict["Online"]!, "WorldData.Online is true");
+            AssertEqual(false, (bool)worldDict["IsSingleOnline"]!, "WorldData.IsSingleOnline is false");
+            AssertEqual(true, (bool)worldDict["IsLocalDebug"]!, "Host WorldData.IsLocalDebug is true");
+            AssertEqual(6, BigWorldXRpc.ToInt(worldDict["WorldType"]), "WorldData.WorldType is 6");
+            AssertEqual(false, (bool)worldDict["OpenRpcMerge"]!, "WorldData.OpenRpcMerge is false");
+
+            var joinDataDict = (Dictionary<object, object?>)joinDict["JoinWorldData"]!;
+            byte[] fightBytes = (byte[])joinDataDict["FightSerializeData"]!;
+            byte[] levelBytes = (byte[])joinDataDict["LevelSerializeData"]!;
+            object?[] repFight = MessagePackSerializer.Deserialize<object?[]>(fightBytes, Packet.InboundOptions);
+            object?[] repLevel = MessagePackSerializer.Deserialize<object?[]>(levelBytes, Packet.InboundOptions);
+            AssertEqual(12, repFight.Length, "RepFight has 12 keys");
+            AssertEqual(12, repLevel.Length, "RepLevel has 12 keys");
+            AssertEqual(9002, BigWorldXRpc.ToInt(repLevel[0]), "RepLevel.LevelId is 9002");
+            AssertEqual(1, ((object?[])repLevel[1]!).Length, "RepLevel has 1 player controller");
+            object?[] actorRepList = (object?[])repLevel[2]!;
+            AssertEqual(1, actorRepList.Length, "RepLevel.ActorRepList wrapper has 1 element");
+            AssertEqual(0, ((object?[])actorRepList[0]!).Length, "RepLevel.ActorRepList inner list is empty (InitLevelMasterControl creates UUID 1)");
+            object?[] serverCtrl = (object?[])repLevel[3]!;
+            AssertEqual(15, BigWorldXRpc.ToInt(serverCtrl[2]), "ServerControllerData.Id is 15");
+            AssertEqual(0, BigWorldXRpc.ToInt(serverCtrl[3]), "ServerControllerData.PlayerId is 0");
+            AssertEqual(1, BigWorldXRpc.ToInt(repLevel[4]), "MasterControllerId is 1");
+            AssertEqual(1, BigWorldXRpc.ToInt(repLevel[6]), "LevelEnterType is Normal (1)");
+
+            // Verify fight-socket isolation from main session.
+            AssertEqual(true, fightHarness.Session.IsFightAttached, "Fight socket is in FightAttached state");
+            AssertEqual(false, fightHarness.Session.IsAuthenticated, "Fight socket is NOT Authenticated");
+            AssertTrue(fightHarness.Session.player is null, "Fight socket does not expose main player");
+            AssertTrue(ReferenceEquals(Server.Instance.SessionFromUID(uid1), mainHarness.Session),
+                "Server.SessionFromUID still resolves main game session, never fight socket");
+
+            // 3. FightHeartbeatRequest on fight socket.
+            SendHarnessRequest(fightHarness, nameof(FightHeartbeatRequest), 12, new FightHeartbeatRequest());
+            var hbResp = ReadHarnessResponse<FightHeartbeatResponse>(fightHarness, nameof(FightHeartbeatResponse));
+            AssertEqual(0, hbResp.Code, "FightHeartbeatRequest returns Code 0 on fight socket");
+
+            // 4. Replicate XLevelProcess (UUID 1), Gameplay actors, Boss (8007), Player (1052).
+            const int wrestleUuid = 20;
+            const int skipVoteUuid = 21;
+            const int dropUuid = 22;
+            const int bossUuid = 30;
+            const int roleUuid = 31;
+
+            fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XLevelProcess", 1, 9002, 1, null));
+            fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGamePlayWrestle2", 1, 9002, wrestleUuid, null));
+            fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGamePlaySkipVote", 1, 9002, skipVoteUuid, null));
+            fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGameplayDrop", 1, 9002, dropUuid, null));
+            fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XNpc", 1, 9002, bossUuid, BuildMinimalRepNpc(8007, camp: 2, isPlayer: false)));
+            fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XNpc", 1, 9002, roleUuid, BuildMinimalRepNpc(1052, camp: 1, isPlayer: true)));
+
+            // 5. Wrestle2 NonTParry + TWrestle Active QTE -> Clash -> Win + Passive Clash -> Punish -> Fail.
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcWrestle2NonTParryReq", BigWorldXRpc.Args(1, 0, bossUuid, roleUuid), 9002, wrestleUuid, targetControllerId: 0, controllerId: 1));
+            var parryFlow = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2FlowState");
+            AssertEqual(DlcFightWrestle2Arbitrator.FlowNonTParry, ReadArgInt(parryFlow.Args, 0), "NonTParry enters FlowType=2");
+            var parryState = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2NonTParryState");
+            AssertEqual(3, ReadArgInt(parryState.Args, 0), "NonTParry initial count from Wrestle2Config.tsv is 3");
+
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcWrestle2NonTParryReq", BigWorldXRpc.Args(3, 0, bossUuid, roleUuid), 9002, wrestleUuid, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2NonTParryState");
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2FlowState");
+
+            // Enter TWrestle (WrestleId=1, Boss 8007, Role 1052) + Active QTE.
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcWrestle2ReqEnter", BigWorldXRpc.Args(bossUuid, roleUuid, 1), 9002, wrestleUuid, targetControllerId: 0, controllerId: 1));
+            var wFlow = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2FlowState");
+            AssertEqual(DlcFightWrestle2Arbitrator.FlowTWrestle, ReadArgInt(wFlow.Args, 0), "TWrestle FlowType=1");
+            var wEnter = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(DlcFightWrestle2Arbitrator.StageEnterPerform, ReadArgInt(wEnter.Args, 0), "TWrestle starts in EnterPerform");
+
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcWrestle2ReqActiveQTE", BigWorldXRpc.Args(roleUuid), 9002, wrestleUuid, targetControllerId: 0, controllerId: 1));
+            var wQte = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(true, ReadArgBool(wQte.Args, 4), "Active QTE marks IsActiveEnter=true");
+
+            var fight = DlcFightManager.GetFightByWorldNo(joinNotify.WorldNo)!;
+            // Advance past ActiveQteJudgeTime (0.6999s) -> EnterDash.
+            simClock += 0.75;
+            fight.TickArbitrators();
+            var wDash = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(DlcFightWrestle2Arbitrator.StageEnterDash, ReadArgInt(wDash.Args, 0), "Advances to EnterDash");
+
+            // Advance past DashActiveAction (0.5669s) -> Clash with ActiveEnterInitialAdvantage = 60.0.
+            simClock += 0.60;
+            fight.TickArbitrators();
+            var wClash = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(DlcFightWrestle2Arbitrator.StageClash, ReadArgInt(wClash.Args, 0), "Advances to Clash");
+            AssertTrue(Math.Abs(ReadArgFloat(wClash.Args, 2) - 60f) < 0.01f, "Active enter advantage is 60.0 from Wrestle2Config.tsv");
+
+            // Send 4 valid clicks (+10 each, spaced 0.25s >= PlayerClickMinInterval 0.2199s) -> 100.0 -> Settle Success!
+            for (int c = 0; c < 4; c++)
+            {
+                simClock += 0.25;
+                fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                    "RpcWrestle2ReqClickAdvantage", BigWorldXRpc.Args(roleUuid, (float)simClock), 9002, wrestleUuid, targetControllerId: 0, controllerId: 1));
+                _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            }
+            var wSettleWin = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2Settle");
+            AssertEqual(DlcFightWrestle2Arbitrator.SettleSuccess, ReadArgInt(wSettleWin.Args, 0), "Wrestle2 settles with Success");
+            var wEnd = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(DlcFightWrestle2Arbitrator.StageEndPerform, ReadArgInt(wEnd.Args, 0), "Enters EndPerform");
+
+            // Advance past EndPerform -> resets to None.
+            simClock += 8.0;
+            fight.TickArbitrators();
+            var wReset = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(DlcFightWrestle2Arbitrator.StageNone, ReadArgInt(wReset.Args, 0), "Resets to StageNone after EndPerform");
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2FlowState");
+
+            // Passive TWrestle -> Boss auto-pressure triggers Punish at threshold 30.0 -> Fail (PlayerAdvantageEmpty=1).
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcWrestle2ReqEnter", BigWorldXRpc.Args(bossUuid, roleUuid, 1), 9002, wrestleUuid, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2FlowState");
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            simClock += 1.25; // Past BossEnterActionID/EnterActionID (1.2s) -> EnterDash (passive)
+            fight.TickArbitrators();
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            simClock += 0.60; // Past DashCounterFailEnterAction (0.5669s) -> Clash at PassiveEnterInitialAdvantage=40.0
+            fight.TickArbitrators();
+            var wPassiveClash = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertTrue(Math.Abs(ReadArgFloat(wPassiveClash.Args, 2) - 40f) < 0.01f, "Passive enter advantage is 40.0");
+            simClock += 0.35; // 1 BossAutoGain tick (-10 -> 30.0) crosses PunishThreshold 30.0 -> StagePunish!
+            fight.TickArbitrators();
+            var wPunish = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(DlcFightWrestle2Arbitrator.StagePunish, ReadArgInt(wPunish.Args, 0), "Crossing threshold 30.0 enters StagePunish");
+            simClock += 1.1; // 3 more BossAutoGain ticks (-30 -> 0.0) -> SettleFail(PlayerAdvantageEmpty=1)
+            fight.TickArbitrators();
+            var wFail = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2Settle");
+            AssertEqual(DlcFightWrestle2Arbitrator.SettleFail, ReadArgInt(wFail.Args, 0), "Wrestle2 fails when advantage hits 0");
+            AssertEqual(DlcFightWrestle2Arbitrator.FailPlayerAdvantageEmpty, ReadArgInt(wFail.Args, 1), "FailReason is PlayerAdvantageEmpty (1)");
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState"); // EndPerform
+            simClock += 5.0;
+            fight.TickArbitrators();
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2TWrestleState"); // StageNone
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcWrestle2FlowState");
+
+            // 6. SkipVote (solo target = 1 -> immediate pass on 1st vote).
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcSkipVoteBegin", BigWorldXRpc.Args(), 9002, skipVoteUuid, targetControllerId: 0, controllerId: 1));
+            var svBegin = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(true, ReadArgBool(svBegin.Args, 0), "SkipVote Begin sets Active=true");
+            AssertEqual(1, ReadArgInt(svBegin.Args, 2), "SkipVote TargetCount=1 for solo");
+
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcSkipVoteReq", BigWorldXRpc.Args((int)uid1), 9002, skipVoteUuid, targetControllerId: 0, controllerId: 1));
+            var svPass = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(false, ReadArgBool(svPass.Args, 0), "SkipVote deactivates on pass");
+            AssertEqual(true, ReadArgBool(svPass.Args, 3), "SkipVote IsPassed=true");
+
+            // 7. Boss Death + LevelMemory 133027=1 -> Settlement, Drops, Finish & DB Persistence.
+            simClock += 15.0;
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "XRpcNpcDie", BigWorldXRpc.Args(roleUuid, 0, false), 9002, bossUuid, targetControllerId: 0, controllerId: 1));
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1, 0f), 9002, 1, targetControllerId: 0, controllerId: 1));
+
+            var levelSettle = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcLevelSettleResult");
+            AssertEqual(9002, ReadArgInt(levelSettle.Args, 0), "RpcLevelSettleResult carries level 9002");
+            AssertEqual(true, ReadArgBool(levelSettle.Args, 1), "RpcLevelSettleResult Win=true");
+
+            var dropNotify = ReadHarnessPush<RelinkFightDropNotify>(fightHarness, nameof(RelinkFightDropNotify));
+            AssertEqual((int)uid1, dropNotify.PlayerId, "RelinkFightDropNotify targets player 1");
+            AssertTrue(dropNotify.Rewards.Count > 0, "RelinkFightDropNotify carries table-driven drops");
+
+            var dropPlay = ReadHarnessXRpcPush(fightHarness, "XRpcActorAction", "RpcGameplayDropPlay");
+            AssertEqual(dropUuid, dropPlay.ActorUuid, "RpcGameplayDropPlay targets XGameplayDrop actor");
+
+            var fightSettleRpc = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcSettleResult");
+            AssertEqual(true, ReadArgBool(fightSettleRpc.Args, 0), "RpcSettleResult Win=true");
+
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcFinishFight");
+            var finishNotify = ReadHarnessPush<FightFinishNotify>(fightHarness, nameof(FightFinishNotify));
+            AssertEqual(0, finishNotify.Code, "FightFinishNotify Code=0");
+
+            // Main session receives DlcBossSettleResponse + rebuilt room + persisted progress.
+            var bossSettle = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(true, bossSettle.SettleData.ResultData.IsPlayerWin, "Main session DlcBossSettleResponse IsPlayerWin=true");
+            AssertTrue(bossSettle.SettleData.RelinkSettleResult.RewardGoodsList.Count > 0, "SettleData includes granted rewards");
+
+            Player reloaded = LoadRelinkFightTestPlayer(uid1);
+            AssertTrue(reloaded.DlcRelink.Levels.TryGetValue(9002, out var lvRec) && lvRec.FirstPass && lvRec.PassCount == 1,
+                "Level 9002 FirstPass & PassCount persisted to MongoDB");
+
+            // Closing fight socket leaves main session intact and authenticated.
+            fightHarness.Session.DisconnectProtocol();
+            Server.Instance.Sessions.TryRemove(fightHarness.Session.id, out _);
+            AssertEqual(true, mainHarness.Session.IsAuthenticated, "Main session stays authenticated after fight socket closes");
+            AssertTrue(DlcRoomModule.GetRoomForPlayer(uid1) is not null, "Player stays in rebuilt room after fight socket closes");
+        }
+        finally
+        {
+            Server.Instance.Sessions.TryRemove(mainHarness.Session.id, out _);
+            CleanupRelinkFightTestPlayer(uid1);
+        }
+    }
+
+    private static void ValidatePhase2FinalRankingMultiStageSwitch()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        double simClock = 200.0;
+        DlcFightManager.ClockSeconds = () => simClock;
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        const long uid = 98_202;
+        CleanupRelinkFightTestPlayer(uid);
+        DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.MemberKey, uid.ToString()));
+
+        (Player player, Inventory inv, Character ch) = CreateAndInsertRelinkFightPlayer(uid, "RankMultiStage");
+        var st = DlcRelinkModule.EnsureState(player, DlcRelinkModule.Clock(), out _);
+        st.FinalRankingId = 2;
+        st.FinalRankingScore = 350;
+        player.Save();
+
+        using var mainHarness = new LoopbackSessionHarness(ch, player, inv, "relink-rank-main", startClientLoop: true, authenticate: true);
+        using var fightHarness = new LoopbackSessionHarness(ch, player, inv, "relink-rank-fight", startClientLoop: true, authenticate: false);
+
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+        P2PBridge.SetConnectedForTests(true);
+        P2PBridge.SetLocalIdentityForTests("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0x4002_0001u);
+        while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+        try
+        {
+            var nodes = new List<DlcRelinkFinalRankingNode>
+            {
+                new() { NodeId = 2, LevelId = 9025, OrderIndex = 0 },
+                new() { NodeId = 3, LevelId = 9030, OrderIndex = 1 }
+            };
+
+            var launchSpec = new DlcRoomFightLaunchSpec
+            {
+                RoomId = "rank-room-1",
+                FightId = "rank-fight-1",
+                WorldId = 902,
+                LevelId = 9025,
+                SubMode = DlcRelinkModule.RoomSubModeRank,
+                ChallengeRankId = 2,
+                FinalRankingNodes = nodes,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = uid,
+                        ControllerId = 1,
+                        IsLocal = true,
+                        MainSession = mainHarness.Session,
+                        PlayerData = new DlcRoomPlayerData
+                        {
+                            Id = uid,
+                            Name = player.PlayerData.Name,
+                            Leader = true,
+                            WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(player, st)
+                        }
+                    }
+                ]
+            };
+
+            var fight = DlcFightManager.LaunchFromRoom(launchSpec);
+            var joinNotify = ReadHarnessPush<NewJoinWorldNotify>(mainHarness, nameof(NewJoinWorldNotify));
+
+            SendHarnessRequest(fightHarness, nameof(JoinWorldRequest), 1, new JoinWorldRequest
+            {
+                WorldNo = joinNotify.WorldNo,
+                PlayerId = (int)uid,
+                Token = joinNotify.Token
+            });
+            _ = ReadHarnessResponseBytes(fightHarness, nameof(JoinWorldResponse));
+
+            // Stage 1 (9025) clear -> RpcLevelSettleResult + DropNotify, fight NOT finished yet!
+            simClock += 20.0;
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 40001, 1, 0f), 9025, 1, targetControllerId: 0, controllerId: 1));
+            var s1Settle = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcLevelSettleResult");
+            AssertEqual(9025, ReadArgInt(s1Settle.Args, 0), "Stage 1 settles level 9025");
+            _ = ReadHarnessPush<RelinkFightDropNotify>(fightHarness, nameof(RelinkFightDropNotify));
+            AssertEqual(false, fight.IsFightSettled, "Fight stays active between FinalRanking stages");
+
+            // Host Lua sends RpcPlayerSwitchLevelRequest -> server sends RpcPlayerSwitchLevelNotify (LevelEnterType=2).
+            fightHarness.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon(
+                "RpcPlayerSwitchLevelRequest",
+                BigWorldXRpc.Args(1, 9025, 9030, new float[] { 0, 0, 0 }, new float[] { 0, 0, 0, 1 }, 0, 0, Array.Empty<int>(), true),
+                9025, targetControllerId: 0, controllerId: 1));
+            var switchNotify = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcPlayerSwitchLevelNotify");
+            AssertEqual(9030, ReadArgInt(switchNotify.Args, 1), "SwitchLevelNotify targets stage 2 level 9030");
+            object?[] switchArgs = MessagePackSerializer.Deserialize<object?[]>(switchNotify.Args, Packet.InboundOptions);
+            object?[] stage2RepLevel = MessagePackSerializer.Deserialize<object?[]>((byte[])switchArgs[3]!, Packet.InboundOptions);
+            AssertEqual(9030, BigWorldXRpc.ToInt(stage2RepLevel[0]), "Stage 2 RepLevel.LevelId is 9030");
+            AssertEqual(2, BigWorldXRpc.ToInt(stage2RepLevel[6]), "Stage 2 RepLevel.LevelEnterType is SwitchLevel (2)");
+            AssertEqual(0, ((object?[])((object?[])stage2RepLevel[2]!)[0]!).Length, "Stage 2 ActorRepList is empty");
+
+            // Client reports RpcPlayerEnterLevelComplete -> server unlocks loading screen with RpcBeginCheckRLObjectCompleted.
+            fightHarness.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon(
+                "RpcPlayerEnterLevelComplete", BigWorldXRpc.Args((int)uid), 9030, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcBeginCheckRLObjectCompleted");
+
+            // Stage 2 (9030) clear -> Final settle + FinalRanking leaderboard publish!
+            simClock += 25.0;
+            fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1, 0f), 9030, 1, targetControllerId: 0, controllerId: 1));
+            var s2Settle = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcLevelSettleResult");
+            AssertEqual(9030, ReadArgInt(s2Settle.Args, 0), "Stage 2 settles level 9030");
+            _ = ReadHarnessPush<RelinkFightDropNotify>(fightHarness, nameof(RelinkFightDropNotify));
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcSettleResult");
+            _ = ReadHarnessXRpcPush(fightHarness, "XRpcCommon", "RpcFinishFight");
+
+            var bossSettle = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertTrue(bossSettle.SettleData.RelinkSettleResult.FinalRankingSettle is { } frSettle && frSettle.AfterScore > frSettle.BeforeScore,
+                "FinalRanking settle awards score progression");
+            var publishedScores = new List<string>();
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string cmdLine))
+            {
+                if (cmdLine.Contains("\"publish_score\"", StringComparison.Ordinal))
+                    publishedScores.Add(cmdLine);
+            }
+            AssertTrue(publishedScores.Any(s => s.Contains(P2PBridge.RelinkFinalRankingBoard, StringComparison.Ordinal)),
+                "Host FinalRanking clear publishes to Phase 1 P2P leaderboard");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.MemberKey, uid.ToString()));
+            CleanupRelinkFightTestPlayer(uid);
+        }
+    }
+
+    private static void ValidatePhase3CoopRelayAndDisconnects()
+    {
+        // ---- Subtest A: 2-Player P2P Co-op (Ready Barrier + XRpc Relay + Wrestle2 + SkipVote + Shared Settle) ----
+        RunPhase3SimultaneousCoopScenario();
+
+        // ---- Subtest B: Late-Join Actor Replay ----
+        RunPhase3LateJoinReplayScenario();
+
+        // ---- Subtest C: Guest Disconnect (SkipVote shrink + Wrestle2 abort + RpcControllerLeaveLevel) & Host Disconnect ----
+        RunPhase3DisconnectCleanupScenario();
+    }
+
+    private static void RunPhase3SimultaneousCoopScenario()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        double simClock = 300.0;
+        DlcFightManager.ClockSeconds = () => simClock;
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 5000;
+
+        // Intentionally use DISTINCT local DB UIDs on Host & Guest here, plus synthetic WireUids, to verify viewer mapping.
+        const long hostUid = 98_301;
+        const long guestUid = 98_302;
+        const string hostPeer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string guestPeer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const uint hostWireUid = 0x4001_0001u;
+        const uint guestWireUid = 0x4001_0002u;
+
+        CleanupRelinkFightTestPlayer(hostUid);
+        CleanupRelinkFightTestPlayer(guestUid);
+
+        (Player hostPlayer, Inventory hostInv, Character hostChar) = CreateAndInsertRelinkFightPlayer(hostUid, "CoopHost");
+        var hostState = DlcRelinkModule.EnsureState(hostPlayer, DlcRelinkModule.Clock(), out _);
+        hostPlayer.Save();
+
+        (Player guestPlayer, Inventory guestInv, Character guestChar) = CreateAndInsertRelinkFightPlayer(guestUid, "CoopGuest");
+        var guestState = DlcRelinkModule.EnsureState(guestPlayer, DlcRelinkModule.Clock(), out _);
+        guestPlayer.Save();
+
+        using var hostMain = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "p3-host-main", startClientLoop: true, authenticate: true);
+        using var guestMain = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "p3-guest-main", startClientLoop: true, authenticate: true);
+        using var hostFight = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "p3-host-fight", startClientLoop: true, authenticate: false);
+        using var guestFight = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "p3-guest-fight", startClientLoop: true, authenticate: false);
+
+        // In-process P2P bus bridging Host DlcFightSession ("fight-p3-a") and Guest DlcFightSession ("fight-p3-a-guest").
+        // Because both live in one process during the test, route frames between Host fightId and Guest fightId cleanly.
+        string? capturedStartPayload = null;
+        string? guestFightId = null;
+        string hostFightId = "fight-p3-a";
+        var routedMagicTargets = new List<(byte FromCtrl, byte ToCtrl)>();
+        var p2pJoinedIds = new List<string>();
+        var p2pLeftIds = new List<string>();
+
+        DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWireUid ? guestMain.Session : null;
+        P2PBridge.JoinRelinkFightOverride = (fid, localCtrl, peers) =>
+        {
+            p2pJoinedIds.Add($"{fid}:{localCtrl}:{peers.Count}");
+            return true;
+        };
+        P2PBridge.LeaveRelinkFightOverride = fid =>
+        {
+            p2pLeftIds.Add(fid);
+            return true;
+        };
+        P2PBridge.SendRelinkFightStartOverride = (peerId, roomId, fid, payloadJson) =>
+        {
+            AssertEqual(guestPeer, peerId, "Host sends relink_fight_start to Guest peer");
+            capturedStartPayload = payloadJson;
+            return true;
+        };
+        P2PBridge.SendRelinkFightFrameOverride = (fid, fromCtrl, toCtrl, pktName, raw) =>
+        {
+            // Enforce AscNet.P2P/src/fight.rs:288 transport invariant: from_ctrl_id must match sender's local_ctrl_id!
+            byte expectedLocalCtrl = fid == hostFightId ? (byte)1 : (byte)2;
+            AssertTrue(fromCtrl == 0 || fromCtrl == expectedLocalCtrl,
+                $"SendRelinkFightFrame fromCtrlId {fromCtrl} must match AscNet.P2P local_ctrl_id {expectedLocalCtrl} for '{pktName}'");
+
+            if (pktName == "XRpcCommon" && DlcFightXRpcCodec.TryInspectActionEnvelope(pktName, raw, out var env) && env.RpcName == "RpcMagic")
+                routedMagicTargets.Add((fromCtrl, toCtrl));
+
+            if (fid == hostFightId && guestFightId is not null)
+            {
+                if (toCtrl == 0 || toCtrl == 2)
+                    DlcFightManager.GetFightById(guestFightId)?.HandleRemoteP2PFrame(hostPeer, fromCtrl, toCtrl, pktName, raw);
+            }
+            else if (fid == guestFightId)
+            {
+                if (toCtrl == 0 || toCtrl == 1)
+                    DlcFightManager.GetFightById(hostFightId)?.HandleRemoteP2PFrame(guestPeer, fromCtrl, toCtrl, pktName, raw);
+            }
+            return true;
+        };
+
+        try
+        {
+            var spec = new DlcRoomFightLaunchSpec
+            {
+                RoomId = "p3-room-1",
+                FightId = hostFightId,
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = hostUid,
+                        ControllerId = 1,
+                        PeerId = hostPeer,
+                        WireUid = hostWireUid,
+                        IsLocal = true,
+                        MainSession = hostMain.Session,
+                        PlayerData = new DlcRoomPlayerData
+                        {
+                            Id = hostUid,
+                            Name = "CoopHost",
+                            Leader = true,
+                            WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hostPlayer, hostState)
+                        }
+                    },
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = guestUid,
+                        ControllerId = 2,
+                        PeerId = guestPeer,
+                        WireUid = guestWireUid,
+                        IsLocal = false,
+                        MainSession = null,
+                        PlayerData = new DlcRoomPlayerData
+                        {
+                            Id = guestUid,
+                            Name = "CoopGuest",
+                            Leader = false,
+                            WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(guestPlayer, guestState)
+                        }
+                    }
+                ]
+            };
+
+            var hostSessionObj = DlcFightManager.LaunchFromRoom(spec);
+            var hostNotify = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            AssertTrue(!string.IsNullOrEmpty(capturedStartPayload), "Host dispatched relink_fight_start payload");
+
+            // Deliver relink_fight_start to Guest side under distinct in-process fightId so Host & Guest sessions coexist.
+            guestFightId = "fight-p3-a-guest";
+            string guestPayload = capturedStartPayload!.Replace($"\"FightId\":\"{hostFightId}\"", $"\"FightId\":\"{guestFightId}\"");
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWireUid, "p3-room-1", guestFightId, guestPayload);
+            var guestNotify = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+
+            // Host joins first -> ready barrier holds JoinWorldResponse until Guest joins!
+            SendHarnessRequest(hostFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest
+            {
+                WorldNo = hostNotify.WorldNo,
+                PlayerId = (int)hostUid,
+                Token = hostNotify.Token
+            });
+            Thread.Sleep(60);
+            AssertEqual(false, hostSessionObj.IsBarrierReleased, "Ready barrier holds Host JoinWorldResponse until Guest connects");
+
+            // Guest joins -> barrier releases for BOTH!
+            SendHarnessRequest(guestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest
+            {
+                WorldNo = guestNotify.WorldNo,
+                PlayerId = (int)guestUid,
+                Token = guestNotify.Token
+            });
+
+            byte[] hostJoinBytes = ReadHarnessResponseBytes(hostFight, nameof(JoinWorldResponse));
+            byte[] guestJoinBytes = ReadHarnessResponseBytes(guestFight, nameof(JoinWorldResponse));
+            var hostWorld = (Dictionary<object, object?>)MessagePackSerializer.Deserialize<Dictionary<object, object?>>(hostJoinBytes, Packet.InboundOptions)["WorldData"]!;
+            var guestWorld = (Dictionary<object, object?>)MessagePackSerializer.Deserialize<Dictionary<object, object?>>(guestJoinBytes, Packet.InboundOptions)["WorldData"]!;
+            AssertEqual(true, (bool)hostWorld["IsLocalDebug"]!, "Host IsLocalDebug=true");
+            AssertEqual(false, (bool)guestWorld["IsLocalDebug"]!, "Guest IsLocalDebug=false");
+            AssertEqual(2, ((object?[])hostWorld["Players"]!).Length, "WorldData contains 2 players");
+
+            // Host replicates XLevelProcess (1), Wrestle2 (20), SkipVote (21), Boss (30) -> Guest receives bit-identical frames!
+            byte[] levelProcRep = BuildTestActorReplicate("XLevelProcess", 1, 9002, 1, null);
+            byte[] bossRep = BuildTestActorReplicate("XNpc", 1, 9002, 30, BuildMinimalRepNpc(8007, camp: 2, isPlayer: false));
+            hostFight.SendClientPush("XRpcActorReplicate", levelProcRep);
+            hostFight.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGamePlayWrestle2", 1, 9002, 20, null));
+            hostFight.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGamePlaySkipVote", 1, 9002, 21, null));
+            hostFight.SendClientPush("XRpcActorReplicate", bossRep);
+
+            byte[] guestGotLevelProc = ReadHarnessRawPush(guestFight, "XRpcActorReplicate");
+            AssertTrue(guestGotLevelProc.SequenceEqual(levelProcRep), "Guest receives bit-identical XLevelProcess replicate");
+            _ = ReadHarnessRawPush(guestFight, "XRpcActorReplicate"); // Wrestle2
+            _ = ReadHarnessRawPush(guestFight, "XRpcActorReplicate"); // SkipVote
+            byte[] guestGotBoss = ReadHarnessRawPush(guestFight, "XRpcActorReplicate");
+            AssertTrue(guestGotBoss.SequenceEqual(bossRep), "Guest receives bit-identical Boss replicate");
+
+            // Guest replicates its XNpc (40) & sends RpcMagic hitting Boss (30) -> routed strictly to Host controller 1!
+            byte[] guestNpcRep = BuildTestActorReplicate("XNpc", 2, 9002, 40, BuildMinimalRepNpc(1052, camp: 1, isPlayer: true));
+            guestFight.SendClientPush("XRpcActorReplicate", guestNpcRep);
+            byte[] hostGotGuestNpc = ReadHarnessRawPush(hostFight, "XRpcActorReplicate");
+            AssertTrue(hostGotGuestNpc.SequenceEqual(guestNpcRep), "Host receives Guest XNpc replicate");
+
+            byte[] magicToBoss = DlcFightXRpcCodec.BuildCommon(
+                "RpcMagic",
+                BigWorldXRpc.Args(9002, 2, 40, 30, 0, 1, 1001, false, false, 0, null, 0, 0),
+                9002, targetControllerId: 0, controllerId: 2);
+            guestFight.SendClientPush("XRpcCommon", magicToBoss);
+            var hostGotMagic = ReadHarnessXRpcPush(hostFight, "XRpcCommon", "RpcMagic");
+            AssertEqual((byte)2, hostGotMagic.ControllerId, "Host receives Guest RpcMagic on Boss");
+            AssertTrue(routedMagicTargets.Contains((2, 1)), "Guest RpcMagic targeting Boss routed strictly to Host controller 1");
+
+            // Guest triggers Wrestle2 -> Host arbitrates & broadcasts FlowState + TWrestleState to BOTH Host and Guest!
+            guestFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcWrestle2ReqEnter", BigWorldXRpc.Args(30, 40, 1), 9002, 20, targetControllerId: 0, controllerId: 2));
+            AssertEqual(DlcFightWrestle2Arbitrator.FlowTWrestle, ReadArgInt(ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2FlowState").Args, 0), "Host gets Wrestle2 FlowState");
+            AssertEqual(DlcFightWrestle2Arbitrator.FlowTWrestle, ReadArgInt(ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcWrestle2FlowState").Args, 0), "Guest gets Wrestle2 FlowState");
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcWrestle2TWrestleState");
+
+            // 2-Player SkipVote: Host votes (1/2) -> not passed yet; Guest votes (2/2) -> passed!
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcSkipVoteBegin", BigWorldXRpc.Args(), 9002, 21, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcSkipVoteState");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcSkipVoteState");
+
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcSkipVoteReq", BigWorldXRpc.Args((int)hostUid), 9002, 21, targetControllerId: 0, controllerId: 1));
+            var sv1 = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(1, ReadArgInt(sv1.Args, 1), "SkipVote VotedCount=1");
+            AssertEqual(2, ReadArgInt(sv1.Args, 2), "SkipVote TargetCount=2");
+            AssertEqual(false, ReadArgBool(sv1.Args, 3), "SkipVote not passed after 1/2");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcSkipVoteState");
+
+            guestFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcSkipVoteReq", BigWorldXRpc.Args((int)guestUid), 9002, 21, targetControllerId: 0, controllerId: 2));
+            var sv2Host = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcSkipVoteState");
+            var sv2Guest = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(true, ReadArgBool(sv2Host.Args, 3), "Host sees SkipVote passed on 2/2");
+            AssertEqual(true, ReadArgBool(sv2Guest.Args, 3), "Guest sees SkipVote passed on 2/2");
+
+            // Host wins -> BOTH Host and Guest receive RelinkFightDropNotify, RpcFinishFight, AND local DlcBossSettleResponse!
+            simClock += 30.0;
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1, 0f), 9002, 1, targetControllerId: 0, controllerId: 1));
+
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcCommon", "RpcLevelSettleResult");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcCommon", "RpcLevelSettleResult");
+            _ = ReadHarnessPush<RelinkFightDropNotify>(hostFight, nameof(RelinkFightDropNotify));
+            _ = ReadHarnessPush<RelinkFightDropNotify>(guestFight, nameof(RelinkFightDropNotify));
+
+            var hostBossSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
+            var guestBossSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
+            AssertEqual(true, hostBossSettle.SettleData.ResultData.IsPlayerWin, "Host main session receives DlcBossSettleResponse");
+            AssertEqual(true, guestBossSettle.SettleData.ResultData.IsPlayerWin, "Guest main session receives DlcBossSettleResponse");
+            AssertTrue(LoadRelinkFightTestPlayer(guestUid).DlcRelink.Levels[9002].FirstPass, "Guest persisted level 9002 win locally");
+            AssertTrue(p2pJoinedIds.Count >= 2 && p2pLeftIds.Contains(hostFightId) && p2pLeftIds.Contains(guestFightId),
+                "Both Host and Guest invoked P2PBridge join/leave cleanly");
+            AssertTrue(DlcFightManager.GetFightById(guestFightId) is null, "Guest fight session auto-unregistered on FightFinishNotify");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(hostUid);
+            CleanupRelinkFightTestPlayer(guestUid);
+        }
+    }
+
+    private static void RunPhase3LateJoinReplayScenario()
+    {
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 0; // Manual barrier release
+
+        const long hostUid = 98_311;
+        const long guestUid = 98_312;
+        CleanupRelinkFightTestPlayer(hostUid);
+        CleanupRelinkFightTestPlayer(guestUid);
+
+        (Player p1, Inventory i1, Character c1) = CreateAndInsertRelinkFightPlayer(hostUid, "H");
+        var s1 = DlcRelinkModule.EnsureState(p1, DlcRelinkModule.Clock(), out _); p1.Save();
+        (Player p2, Inventory i2, Character c2) = CreateAndInsertRelinkFightPlayer(guestUid, "G");
+        var s2 = DlcRelinkModule.EnsureState(p2, DlcRelinkModule.Clock(), out _); p2.Save();
+
+        using var m1 = new LoopbackSessionHarness(c1, p1, i1, "late-m1", true, true);
+        using var m2 = new LoopbackSessionHarness(c2, p2, i2, "late-m2", true, true);
+        using var f1 = new LoopbackSessionHarness(c1, p1, i1, "late-f1", true, false);
+        using var f2 = new LoopbackSessionHarness(c2, p2, i2, "late-f2", true, false);
+
+        try
+        {
+            var fight = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "late-room",
+                FightId = "late-fight",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, ControllerId = 1, IsLocal = true, MainSession = m1.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "H", Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(p1, s1) } },
+                    new DlcRoomFightParticipant { PlayerId = guestUid, ControllerId = 2, IsLocal = true, MainSession = m2.Session, PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = "G", Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(p2, s2) } }
+                ]
+            });
+
+            var n1 = ReadHarnessPush<NewJoinWorldNotify>(m1, nameof(NewJoinWorldNotify));
+            var n2 = ReadHarnessPush<NewJoinWorldNotify>(m2, nameof(NewJoinWorldNotify));
+
+            // Host connects and barrier times out / releases BEFORE Guest joins.
+            SendHarnessRequest(f1, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = n1.WorldNo, PlayerId = (int)hostUid, Token = n1.Token });
+            Thread.Sleep(30);
+            fight.ReleaseReadyBarrier(timedOut: true);
+            _ = ReadHarnessResponseBytes(f1, nameof(JoinWorldResponse));
+
+            // Host replicates XLevelProcess (1) and Boss (30) while Guest hasn't connected yet.
+            byte[] levelProc = BuildTestActorReplicate("XLevelProcess", 1, 9002, 1, null);
+            byte[] boss = BuildTestActorReplicate("XNpc", 1, 9002, 30, BuildMinimalRepNpc(8007, 2, false));
+            f1.SendClientPush("XRpcActorReplicate", levelProc);
+            f1.SendClientPush("XRpcActorReplicate", boss);
+            Thread.Sleep(50);
+
+            // Now late Guest connects -> MUST receive JoinWorldResponse FIRST, then replayed UUID 1 & Boss 30!
+            SendHarnessRequest(f2, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = n2.WorldNo, PlayerId = (int)guestUid, Token = n2.Token });
+            _ = ReadHarnessResponseBytes(f2, nameof(JoinWorldResponse));
+            byte[] replayed1 = ReadHarnessRawPush(f2, "XRpcActorReplicate");
+            byte[] replayed2 = ReadHarnessRawPush(f2, "XRpcActorReplicate");
+            AssertTrue(replayed1.SequenceEqual(levelProc), "Late Guest receives replayed XLevelProcess UUID 1");
+            AssertTrue(replayed2.SequenceEqual(boss), "Late Guest receives replayed Boss XNpc");
+            Thread.Sleep(40);
+            AssertEqual(false, f2.TryReadAvailablePacket("late-dup-check", out _), "Late Guest receives NO duplicate XRpcActorReplicate frames");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(hostUid);
+            CleanupRelinkFightTestPlayer(guestUid);
+        }
+    }
+
+    private static void RunPhase3DisconnectCleanupScenario()
+    {
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 5000;
+
+        const long hostUid = 98_321;
+        const long g2Uid = 98_322;
+        const long g3Uid = 98_323;
+        const string hostPeer = "1111111111111111111111111111111111111111111111111111111111111111";
+        const string g3Peer = "3333333333333333333333333333333333333333333333333333333333333333";
+        CleanupRelinkFightTestPlayer(hostUid);
+        CleanupRelinkFightTestPlayer(g2Uid);
+        CleanupRelinkFightTestPlayer(g3Uid);
+
+        (Player p1, Inventory i1, Character c1) = CreateAndInsertRelinkFightPlayer(hostUid, "H");
+        var s1 = DlcRelinkModule.EnsureState(p1, DlcRelinkModule.Clock(), out _); p1.Save();
+        (Player p2, Inventory i2, Character c2) = CreateAndInsertRelinkFightPlayer(g2Uid, "G2");
+        var s2 = DlcRelinkModule.EnsureState(p2, DlcRelinkModule.Clock(), out _); p2.Save();
+        (Player p3, _, _) = CreateAndInsertRelinkFightPlayer(g3Uid, "G3");
+        var s3 = DlcRelinkModule.EnsureState(p3, DlcRelinkModule.Clock(), out _); p3.Save();
+
+        using var m1 = new LoopbackSessionHarness(c1, p1, i1, "dc-m1", true, true);
+        using var m2 = new LoopbackSessionHarness(c2, p2, i2, "dc-m2", true, true);
+        using var f1 = new LoopbackSessionHarness(c1, p1, i1, "dc-f1", true, false);
+        using var f2 = new LoopbackSessionHarness(c2, p2, i2, "dc-f2", true, false);
+
+        try
+        {
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, _) => true;
+            P2PBridge.SendRelinkFightFrameOverride = (_, _, _, _, _) => true;
+
+            var fight = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "dc-room",
+                FightId = "dc-fight",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = m1.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "H", Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(p1, s1) } },
+                    new DlcRoomFightParticipant { PlayerId = g2Uid, ControllerId = 2, IsLocal = true, MainSession = m2.Session, PlayerData = new DlcRoomPlayerData { Id = g2Uid, Name = "G2", Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(p2, s2) } },
+                    new DlcRoomFightParticipant { PlayerId = g3Uid, ControllerId = 3, PeerId = g3Peer, IsLocal = false, MainSession = null, PlayerData = new DlcRoomPlayerData { Id = g3Uid, Name = "G3", Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(p3, s3) } }
+                ]
+            });
+
+            var n1 = ReadHarnessPush<NewJoinWorldNotify>(m1, nameof(NewJoinWorldNotify));
+            var n2 = ReadHarnessPush<NewJoinWorldNotify>(m2, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(f1, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = n1.WorldNo, PlayerId = (int)hostUid, Token = n1.Token });
+            SendHarnessRequest(f2, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = n2.WorldNo, PlayerId = (int)g2Uid, Token = n2.Token });
+            fight.HandleRemoteP2PFrame(g3Peer, 3, 1, DlcFightSession.ControlPeerJoined, []);
+            _ = ReadHarnessResponseBytes(f1, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(f2, nameof(JoinWorldResponse));
+
+            // Setup Wrestle2 (with G3 as TRole UUID 50) & SkipVote (with Host + G2 already voted 2/3).
+            f1.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGamePlayWrestle2", 1, 9002, 20, null));
+            f1.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGamePlaySkipVote", 1, 9002, 21, null));
+            f1.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XNpc", 1, 9002, 30, BuildMinimalRepNpc(8007, 2, false)));
+            fight.HandleRemoteP2PFrame(g3Peer, 3, 0, "XRpcActorReplicate", BuildTestActorReplicate("XNpc", 3, 9002, 50, BuildMinimalRepNpc(1052, 1, true)));
+            f1.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcWrestle2ReqEnter", BigWorldXRpc.Args(30, 50, 1), 9002, 20, 0, 1));
+            _ = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcWrestle2FlowState");
+            _ = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcWrestle2TWrestleState");
+
+            f1.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcSkipVoteBegin", BigWorldXRpc.Args(), 9002, 21, 0, 1));
+            _ = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcSkipVoteState");
+            f1.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcSkipVoteReq", BigWorldXRpc.Args((int)hostUid), 9002, 21, 0, 1));
+            _ = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcSkipVoteState");
+            f2.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcSkipVoteReq", BigWorldXRpc.Args((int)g2Uid), 9002, 21, 0, 2));
+            var beforeDrop = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(false, ReadArgBool(beforeDrop.Args, 3), "2/3 votes has not passed yet");
+
+            // Guest 3 disconnects! Expect: Wrestle2 Abort(TRoleOffline=5), SkipVote passes (2/2), RpcControllerLeaveLevel(9002, 3)!
+            fight.HandleRemotePeerDisconnected(g3Peer, 3, "disconnected");
+
+            var abortSettle = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcWrestle2Settle");
+            AssertEqual(DlcFightWrestle2Arbitrator.SettleAbort, ReadArgInt(abortSettle.Args, 0), "Wrestle2 aborts on TRole disconnect");
+            AssertEqual(DlcFightWrestle2Arbitrator.AbortTRoleOffline, ReadArgInt(abortSettle.Args, 2), "AbortReason is TRoleOffline (5)");
+
+            var afterDropVote = ReadHarnessXRpcPush(f1, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(true, ReadArgBool(afterDropVote.Args, 3), "SkipVote passes (2/2) after Guest 3 drops");
+
+            var leaveLevel = ReadHarnessXRpcPush(f1, "XRpcCommon", "RpcControllerLeaveLevel");
+            AssertEqual(9002, ReadArgInt(leaveLevel.Args, 0), "RpcControllerLeaveLevel level=9002");
+            AssertEqual(3, ReadArgInt(leaveLevel.Args, 1), "RpcControllerLeaveLevel controllerId=3");
+            AssertEqual(false, fight.IsDisposed, "Fight stays alive after Guest drop");
+
+            // Host disconnect test on a Guest-side session.
+            bool guestLeftP2P = false;
+            P2PBridge.LeaveRelinkFightOverride = fid => { if (fid == "guest-hostdrop") guestLeftP2P = true; return true; };
+            DlcFightManager.LocalMainSessionResolverOverride = _ => m2.Session;
+            using var gf = new LoopbackSessionHarness(CreateDrawCompatibilityCharacter(g2Uid), p2, CreateDrawCompatibilityInventory(g2Uid, []), "dc-gf", true, false);
+            string startJson = Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                FightId = "guest-hostdrop",
+                RoomId = "r-hd",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = 0,
+                ChallengeRankId = 0,
+                ServerSeed = 42,
+                TargetControllerId = (byte)2,
+                GuestToken = "tok-hd",
+                Participants = new object[]
+                {
+                    new { ControllerId = (byte)1, LocalPlayerId = hostUid, WireUid = 101u, PeerId = hostPeer, Name = "H", IsLeader = true, Seed = 1 },
+                    new { ControllerId = (byte)2, LocalPlayerId = g2Uid, WireUid = 102u, PeerId = g3Peer, Name = "G2", IsLeader = false, Seed = 2 }
+                }
+            });
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, 101u, "r-hd", "guest-hostdrop", startJson);
+            var gn = ReadHarnessPush<NewJoinWorldNotify>(m2, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(gf, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = gn.WorldNo, PlayerId = (int)g2Uid, Token = gn.Token });
+            var guestSessionObj = DlcFightManager.GetFightById("guest-hostdrop")!;
+            guestSessionObj.ReleaseReadyBarrier();
+            _ = ReadHarnessResponseBytes(gf, nameof(JoinWorldResponse));
+
+            guestSessionObj.HandleRemotePeerDisconnected(hostPeer, 1, "disconnected");
+            _ = ReadHarnessXRpcPush(gf, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(gf, nameof(FightFinishNotify));
+            AssertEqual(true, guestLeftP2P, "Guest leaves P2P fight cleanly when Host disconnects");
+            AssertEqual(true, guestSessionObj.IsDisposed, "Guest fight session disposed on Host disconnect");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(hostUid);
+            CleanupRelinkFightTestPlayer(g2Uid);
+            CleanupRelinkFightTestPlayer(g3Uid);
+        }
+    }
+
+    private static void ValidateReviewHardeningScenarios()
+    {
+        // 1. Shared local DB UID (both Host & Guest have UID 98401) + P2P late-join (zero duplicate replay)
+        //    + spoofed P2P frame rejection + self-target loopback + untargeted AoE RpcMagic broadcast
+        //    + XRpcMerger 2-value unpacking + Guest FinalRanking publishToP2P=false.
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        double simClock = 500.0;
+        DlcFightManager.ClockSeconds = () => simClock;
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+
+        const long sharedUid = 98_401;
+        const string hostPeer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string guest2Peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const string guest3Peer = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        const uint hostWireUid = 0x4005_0001u;
+        const uint guest2WireUid = 0x4005_0002u;
+        const uint guest3WireUid = 0x4005_0003u;
+        CleanupRelinkFightTestPlayer(sharedUid);
+        DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+
+        (Player hostPlayer, Inventory hostInv, Character hostChar) = CreateAndInsertRelinkFightPlayer(sharedUid, "SharedUidHost");
+        var hostState = DlcRelinkModule.EnsureState(hostPlayer, DlcRelinkModule.Clock(), out _);
+        hostPlayer.Save();
+
+        // In-memory distinct Guest player object with the SAME local DB UID (98401) simulating a second machine.
+        Player guestPlayer = CreateDrawCompatibilityPlayer(sharedUid);
+        guestPlayer.Id = hostPlayer.Id;
+        guestPlayer.PlayerData.Name = "SharedUidGuest";
+        var guestState = DlcRelinkModule.EnsureState(guestPlayer, DlcRelinkModule.Clock(), out _);
+        Inventory guestInv = CreateDrawCompatibilityInventory(sharedUid, []);
+        guestInv.Id = hostInv.Id;
+        Character guestChar = CreateDrawCompatibilityCharacter(sharedUid);
+
+        using var hostMain = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "hard-h-main", true, true);
+        using var guestMain = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "hard-g-main", true, true);
+        using var hostFight = new LoopbackSessionHarness(hostChar, hostPlayer, hostInv, "hard-h-fight", true, false);
+        using var guestFight = new LoopbackSessionHarness(guestChar, guestPlayer, guestInv, "hard-g-fight", true, false);
+
+        string? capturedStart = null;
+        string hostFid = "hard-fight-host";
+        string guestFid = "hard-fight-guest";
+        var guestOutboundFrames = new List<(byte FromCtrl, byte ToCtrl, string Name)>();
+        var p2pFramesToGuest = new List<string>();
+
+        // Verify unsolicited relink_fight_start (no shadow room, no override) is rejected cleanly.
+        DlcFightManager.LocalMainSessionResolverOverride = null;
+        DlcFightManager.OnRemoteFightStartReceived(
+            "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            0x4009_9999u,
+            "unsolicited-room",
+            "unsolicited-fight",
+            Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                FightId = "unsolicited-fight",
+                RoomId = "unsolicited-room",
+                WorldId = 902,
+                LevelId = 9002,
+                TargetControllerId = (byte)2,
+                Participants = new object[]
+                {
+                    new { ControllerId = (byte)1, LocalPlayerId = 1L, WireUid = 1u, PeerId = hostPeer, Name = "Attacker" },
+                    new { ControllerId = (byte)2, LocalPlayerId = sharedUid, WireUid = guest2WireUid, PeerId = guest2Peer, Name = "Victim" }
+                }
+            }));
+        AssertTrue(DlcFightManager.GetFightById("unsolicited-fight") is null, "Unsolicited relink_fight_start without shadow room is rejected");
+
+        DlcFightManager.LocalMainSessionResolverOverride = id => id == sharedUid || id == guest2WireUid ? guestMain.Session : null;
+        P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+        P2PBridge.LeaveRelinkFightOverride = _ => true;
+        P2PBridge.SendRelinkFightStartOverride = (peerId, _, _, payload) =>
+        {
+            if (peerId == guest2Peer) capturedStart = payload;
+            return true;
+        };
+        P2PBridge.SendRelinkFightFrameOverride = (fid, fromCtrl, toCtrl, pktName, raw) =>
+        {
+            // Enforce AscNet.P2P/src/fight.rs:288 transport invariant: from_ctrl_id must match sender's local_ctrl_id!
+            byte expectedLocalCtrl = fid == hostFid ? (byte)1 : (byte)2;
+            AssertTrue(fromCtrl == 0 || fromCtrl == expectedLocalCtrl,
+                $"SendRelinkFightFrame fromCtrlId {fromCtrl} must match AscNet.P2P local_ctrl_id {expectedLocalCtrl} for '{pktName}'");
+
+            if (fid == hostFid && (toCtrl == 0 || toCtrl == 2))
+            {
+                p2pFramesToGuest.Add(pktName);
+                DlcFightManager.GetFightById(guestFid)?.HandleRemoteP2PFrame(hostPeer, fromCtrl, toCtrl, pktName, raw);
+            }
+            else if (fid == guestFid)
+            {
+                guestOutboundFrames.Add((fromCtrl, toCtrl, pktName));
+                if (toCtrl == 0 || toCtrl == 1)
+                    DlcFightManager.GetFightById(hostFid)?.HandleRemoteP2PFrame(guest2Peer, fromCtrl, toCtrl, pktName, raw);
+            }
+            return true;
+        };
+
+        try
+        {
+            var hostFightObj = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "hard-room",
+                FightId = hostFid,
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = sharedUid, ControllerId = 1, PeerId = hostPeer, WireUid = hostWireUid, IsLocal = true, MainSession = hostMain.Session, PlayerData = new DlcRoomPlayerData { Id = sharedUid, Name = "SharedUidHost", Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hostPlayer, hostState) } },
+                    new DlcRoomFightParticipant { PlayerId = guest2WireUid, ControllerId = 2, PeerId = guest2Peer, WireUid = guest2WireUid, IsLocal = false, MainSession = null, PlayerData = new DlcRoomPlayerData { Id = guest2WireUid, Name = "SharedUidGuest", Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(guestPlayer, guestState) } },
+                    new DlcRoomFightParticipant { PlayerId = guest3WireUid, ControllerId = 3, PeerId = guest3Peer, WireUid = guest3WireUid, IsLocal = false, MainSession = null, PlayerData = new DlcRoomPlayerData { Id = guest3WireUid, Name = "SiblingGuest3", Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(guestPlayer, guestState) } }
+                ]
+            });
+            var hn = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+
+            // Launch Guest 2 session.
+            string guestPayload = capturedStart!.Replace($"\"FightId\":\"{hostFid}\"", $"\"FightId\":\"{guestFid}\"");
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWireUid, "hard-room", guestFid, guestPayload);
+            var gn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+            var guestFightObj = DlcFightManager.GetFightById(guestFid)!;
+
+            // P2P Late-Join: Host joins, barrier times out & releases, Host replicates UUID 1 + SkipVote + Boss BEFORE Guest 2 joins!
+            SendHarnessRequest(hostFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = hn.WorldNo, PlayerId = (int)sharedUid, Token = hn.Token });
+            Thread.Sleep(30);
+            hostFightObj.ReleaseReadyBarrier(timedOut: true);
+            _ = ReadHarnessResponseBytes(hostFight, nameof(JoinWorldResponse));
+
+            byte[] repUuid1 = BuildTestActorReplicate("XLevelProcess", 1, 9002, 1, null);
+            byte[] repSkipVote = BuildTestActorReplicate("XGamePlaySkipVote", 1, 9002, 21, null);
+            byte[] repWrestle = BuildTestActorReplicate("XGamePlayWrestle2", 1, 9002, 20, null);
+            byte[] repBoss = BuildTestActorReplicate("XNpc", 1, 9002, 30, BuildMinimalRepNpc(8007, 2, false));
+            hostFight.SendClientPush("XRpcActorReplicate", repUuid1);
+            hostFight.SendClientPush("XRpcActorReplicate", repSkipVote);
+            hostFight.SendClientPush("XRpcActorReplicate", repWrestle);
+            hostFight.SendClientPush("XRpcActorReplicate", repBoss);
+            Thread.Sleep(50);
+
+            // Guest 2 joins late over P2P -> MUST receive JoinWorldResponse FIRST, then each replayed actor EXACTLY ONCE!
+            SendHarnessRequest(guestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = gn.WorldNo, PlayerId = (int)sharedUid, Token = gn.Token });
+            _ = ReadHarnessResponseBytes(guestFight, nameof(JoinWorldResponse));
+            AssertTrue(ReadHarnessRawPush(guestFight, "XRpcActorReplicate").SequenceEqual(repUuid1), "P2P late-join Guest gets UUID 1 once");
+            AssertTrue(ReadHarnessRawPush(guestFight, "XRpcActorReplicate").SequenceEqual(repSkipVote), "P2P late-join Guest gets SkipVote once");
+            AssertTrue(ReadHarnessRawPush(guestFight, "XRpcActorReplicate").SequenceEqual(repWrestle), "P2P late-join Guest gets Wrestle2 once");
+            AssertTrue(ReadHarnessRawPush(guestFight, "XRpcActorReplicate").SequenceEqual(repBoss), "P2P late-join Guest gets Boss once");
+            Thread.Sleep(40);
+            AssertEqual(false, guestFight.TryReadAvailablePacket("p2p-late-dup", out _), "P2P late-join Guest gets ZERO duplicate replays");
+
+            // Spoofed sibling Guest 3 frame tests:
+            // - Forged ControlHostAbort / ControlRelinkSettle from Guest 3 on Guest 2 is dropped.
+            guestFightObj.HandleRemoteP2PFrame(guest3Peer, 3, 2, DlcFightSession.ControlHostAbort, []);
+            guestFightObj.HandleRemoteP2PFrame(guest3Peer, 15, 2, DlcFightSession.ControlHostAbort, []);
+            AssertEqual(false, guestFightObj.IsDisposed, "Forged ControlHostAbort from sibling Guest 3 is rejected");
+            // - Forged RpcLevelSetMemory(133027=1) from Guest 2 on Host is dropped.
+            hostFightObj.HandleRemoteP2PFrame(guest2Peer, 2, 1, "XRpcActorAction",
+                DlcFightXRpcCodec.BuildActorAction("RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1, 0f), 9002, 1, 0, 2));
+            AssertEqual(false, hostFightObj.IsFightSettled, "Forged RpcLevelSetMemory from non-Host Guest is rejected");
+
+            // Guest 2 self-targeted loopback (TargetControllerId == 2) & untargeted AoE RpcMagic (TargetUuid == 0 -> broadcast 0).
+            byte[] selfTargeted = DlcFightXRpcCodec.BuildCommon("RpcCustomSelfPing", BigWorldXRpc.Args(77), 9002, targetControllerId: 2, controllerId: 2);
+            guestFight.SendClientPush("XRpcCommon", selfTargeted);
+            var selfLoop = ReadHarnessXRpcPush(guestFight, "XRpcCommon", "RpcCustomSelfPing");
+            AssertEqual(77, ReadArgInt(selfLoop.Args, 0), "Guest self-targeted RPC loops back locally");
+
+            byte[] aoeMagic = DlcFightXRpcCodec.BuildCommon("RpcMagic", BigWorldXRpc.Args(9002, 2, 40, 0, 0, 1, 1002, false, false, 0, null, 0, 0), 9002, targetControllerId: 0, controllerId: 2);
+            guestFight.SendClientPush("XRpcCommon", aoeMagic);
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcCommon", "RpcMagic");
+            AssertTrue(guestOutboundFrames.Any(f => f.FromCtrl == 2 && f.ToCtrl == 0 && f.Name == "XRpcCommon"),
+                "Untargeted AoE RpcMagic from Guest broadcasts with toCtrlId=0 (reaches Host + sibling Guest)");
+
+            // Shared-UID SkipVote (Host & Guest 2 both send local DB UID 98401; drop Guest 3 first -> 2 active -> passes 2/2!).
+            hostFightObj.HandleRemotePeerDisconnected(guest3Peer, 3, "left");
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcCommon", "RpcControllerLeaveLevel");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcCommon", "RpcControllerLeaveLevel");
+
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcSkipVoteBegin", BigWorldXRpc.Args(), 9002, 21, 0, 1));
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcSkipVoteState");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcSkipVoteState");
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcSkipVoteReq", BigWorldXRpc.Args((int)sharedUid), 9002, 21, 0, 1));
+            var svHalf = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(false, ReadArgBool(svHalf.Args, 3), "Shared-UID SkipVote 1/2 does not pass yet");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcSkipVoteState");
+            guestFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcSkipVoteReq", BigWorldXRpc.Args((int)sharedUid), 9002, 21, 0, 2));
+            var svDone = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcSkipVoteState");
+            AssertEqual(true, ReadArgBool(svDone.Args, 3), "Shared-UID SkipVote passes 2/2 because voters are keyed by ControllerId");
+            _ = ReadHarnessXRpcPush(guestFight, "XRpcActorAction", "RpcSkipVoteState");
+
+            // Wrestle2 late-QTE rejection + timeout fail (FailTimeoutBossHigher=2) via XRpcMerger 2-value unpacking!
+            byte[] enterWrestle = DlcFightXRpcCodec.BuildActorAction("RpcWrestle2ReqEnter", BigWorldXRpc.Args(30, 31, 9045), 9002, 20, 0, 1);
+            byte[] mergerBytes = BigWorldModule.Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(1);
+                w.WriteArrayHeader(1);
+                w.Write("XRpcActorAction"); // XRpcBaseFormatter: string immediately followed by positional array!
+                w.WriteRaw(enterWrestle);
+            });
+            hostFight.SendClientPush("XRpcMerger", mergerBytes);
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2FlowState");
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            // Advance past ActiveQteJudgeTime (0.6999s) but before EnterPerform end (1.2s) -> late QTE MUST be ignored!
+            simClock += 0.85;
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcWrestle2ReqActiveQTE", BigWorldXRpc.Args(31), 9002, 20, 0, 1));
+            simClock += 0.40; // past 1.2s -> EnterDash
+            hostFightObj.TickArbitrators();
+            var lateQteDash = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            AssertEqual(false, ReadArgBool(lateQteDash.Args, 4), "Late ActiveQTE after ActiveQteJudgeDeadline is rejected");
+            simClock += 0.65; // past Dash -> Clash (WrestleId 9045: initial 70, BossAutoGain 4 every 0.6s, MaxClashDuration 10s -> won't reach 0 in 10s!)
+            hostFightObj.TickArbitrators();
+            _ = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2TWrestleState");
+            simClock += 10.1; // past MaxClashDuration=10.0 -> TimeoutBossHigher (2)!
+            hostFightObj.TickArbitrators();
+            var timeoutSettle = ReadHarnessXRpcPush(hostFight, "XRpcActorAction", "RpcWrestle2Settle");
+            AssertEqual(DlcFightWrestle2Arbitrator.SettleFail, ReadArgInt(timeoutSettle.Args, 0), "Wrestle2 settles Fail on timeout");
+            AssertEqual(DlcFightWrestle2Arbitrator.FailTimeoutBossHigher, ReadArgInt(timeoutSettle.Args, 1), "FailReason is TimeoutBossHigher (2)");
+
+            // Host wins -> Guest 2 receives RelinkFightDropNotify & FightFinishNotify rewritten to Guest's local UID (98401, not WireUid)!
+            hostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1, 0f), 9002, 1, 0, 1));
+            var gDrop = ReadHarnessPush<RelinkFightDropNotify>(guestFight, nameof(RelinkFightDropNotify));
+            AssertEqual((int)sharedUid, gDrop.PlayerId, "Guest RelinkFightDropNotify PlayerId rewritten to local DB UID");
+            var gFinish = ReadHarnessPush<FightFinishNotify>(guestFight, nameof(FightFinishNotify));
+            AssertEqual((int)sharedUid, gFinish.PlayerId, "Guest FightFinishNotify PlayerId rewritten to local DB UID");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(sharedUid);
+        }
+
+        // 2. Defeat with LevelMemory 133026 (BossLostHpPercent=40) grants scaled partial defeat currency.
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        const long defeatUid = 98_405;
+        CleanupRelinkFightTestPlayer(defeatUid);
+        (Player dp, Inventory dinv, Character dch) = CreateAndInsertRelinkFightPlayer(defeatUid, "DefeatTester");
+        var ds = DlcRelinkModule.EnsureState(dp, DlcRelinkModule.Clock(), out _);
+        dp.Save();
+        using var dMain = new LoopbackSessionHarness(dch, dp, dinv, "def-m", true, true);
+        using var dFight = new LoopbackSessionHarness(dch, dp, dinv, "def-f", true, false);
+        try
+        {
+            DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "def-r",
+                FightId = "def-f1",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = defeatUid, ControllerId = 1, IsLocal = true, MainSession = dMain.Session, PlayerData = new DlcRoomPlayerData { Id = defeatUid, Name = "DefeatTester", Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(dp, ds) } }
+                ]
+            });
+            var dn = ReadHarnessPush<NewJoinWorldNotify>(dMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(dFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = dn.WorldNo, PlayerId = (int)defeatUid, Token = dn.Token });
+            _ = ReadHarnessResponseBytes(dFight, nameof(JoinWorldResponse));
+
+            dFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcLevelSetMemory", BigWorldXRpc.Args(1, 133026, 40, 0f), 9002, 1, 0, 1));
+            dFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 0, 0f), 9002, 1, 0, 1));
+
+            var defSettle = ReadHarnessPush<DlcBossSettleResponse>(dMain, nameof(DlcBossSettleResponse));
+            AssertEqual(false, defSettle.SettleData.ResultData.IsPlayerWin, "Defeat reports IsPlayerWin=false");
+            AssertTrue(defSettle.SettleData.RelinkSettleResult.RewardGoodsList.Count > 0, "Defeat with 40% boss HP lost awards scaled partial currency");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(defeatUid);
+        }
+
+        // 3. Shared-UID (10001 on both Host & Guest) FinalRanking co-op settle:
+        //    Verify Guest persists viewer-mapped RankTeamMembers ([hostWireUid, sharedUid]) with publishToP2P=false
+        //    and deduplicates cleanly against Host's P2P FinalRanking leaderboard entry!
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        const long frSharedUid = 98_410;
+        const string frHostPeer = "1212121212121212121212121212121212121212121212121212121212121212";
+        const string frGuestPeer = "3434343434343434343434343434343434343434343434343434343434343434";
+        const uint frHostWire = 0x4006_0001u;
+        const uint frGuestWire = 0x4006_0002u;
+        string? origP2PEnvFr = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        CleanupRelinkFightTestPlayer(frSharedUid);
+        DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+
+        (Player frGuestPlayer, Inventory frGuestInv, Character frGuestChar) = CreateAndInsertRelinkFightPlayer(frSharedUid, "SharedFrGuest");
+        var frGuestState = DlcRelinkModule.EnsureState(frGuestPlayer, DlcRelinkModule.Clock(), out _);
+        frGuestState.FinalRankingId = 2;
+        frGuestState.FinalRankingScore = 400;
+        frGuestPlayer.Save();
+
+        using var frGuestMain = new LoopbackSessionHarness(frGuestChar, frGuestPlayer, frGuestInv, "fr-sh-gm", true, true);
+        using var frGuestFight = new LoopbackSessionHarness(frGuestChar, frGuestPlayer, frGuestInv, "fr-sh-gf", true, false);
+
+        try
+        {
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.SetLocalIdentityForTests(frGuestPeer, frGuestWire);
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == frSharedUid || id == frGuestWire ? frGuestMain.Session : null;
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightFrameOverride = (_, fromCtrl, _, _, _) =>
+            {
+                AssertTrue(fromCtrl == 0 || fromCtrl == 2, "Guest outbound fromCtrlId must be 2");
+                return true;
+            };
+
+            string frStartJson = Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                FightId = "fr-shared-guest",
+                RoomId = "fr-shared-room",
+                WorldId = 902,
+                LevelId = 9025,
+                SubMode = DlcRelinkModule.RoomSubModeRank,
+                ChallengeRankId = 2,
+                FinalRankingNodes = new[] { new { NodeId = 2, LevelId = 9025, OrderIndex = 0 } },
+                ServerSeed = 99,
+                TargetControllerId = (byte)2,
+                GuestToken = "tok-fr-sh",
+                Participants = new object[]
+                {
+                    new { ControllerId = (byte)1, LocalPlayerId = frSharedUid, WireUid = frHostWire, PeerId = frHostPeer, Name = "SharedFrHost", IsLeader = true, Seed = 1, NpcData = DlcRelinkModule.BuildRoomWorldNpcDto(frGuestPlayer, frGuestState) },
+                    new { ControllerId = (byte)2, LocalPlayerId = frGuestWire, WireUid = frGuestWire, PeerId = frGuestPeer, Name = "SharedFrGuest", IsLeader = false, Seed = 2, NpcData = DlcRelinkModule.BuildRoomWorldNpcDto(frGuestPlayer, frGuestState) }
+                }
+            });
+
+            DlcFightManager.OnRemoteFightStartReceived(frHostPeer, frHostWire, "fr-shared-room", "fr-shared-guest", frStartJson);
+            var frGn = ReadHarnessPush<NewJoinWorldNotify>(frGuestMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(frGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = frGn.WorldNo, PlayerId = (int)frSharedUid, Token = frGn.Token });
+            var frGuestSession = DlcFightManager.GetFightById("fr-shared-guest")!;
+            frGuestSession.HandleRemoteP2PFrame(frHostPeer, 1, 0, DlcFightSession.ControlStartBarrierRelease, []);
+            _ = ReadHarnessResponseBytes(frGuestFight, nameof(JoinWorldResponse));
+
+            // Deliver Host's ControlRelinkSettle (with fromCtrlId = 1 matching AscNet.P2P!).
+            byte[] settlePayload = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                IsWin = true,
+                FinishTimeSeconds = 42,
+                BossLostHpPercent = 100,
+                TeamScore = 3200L,
+                FinalLevelId = 9025,
+                ClearedLevelIds = new[] { 9025 }
+            }));
+            frGuestSession.HandleRemoteP2PFrame(frHostPeer, 1, 0, DlcFightSession.ControlRelinkSettle, settlePayload);
+
+            var frGuestBossSettle = ReadHarnessPush<DlcBossSettleResponse>(frGuestMain, nameof(DlcBossSettleResponse));
+            AssertTrue(frGuestBossSettle.SettleData.RelinkSettleResult.FinalRankingSettle is not null, "Guest receives FinalRanking settle");
+
+            // Guest MUST pass publishToP2P=false (zero outbound publish_score).
+            bool guestPublishedScore = false;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string line))
+            {
+                if (line.Contains("\"publish_score\"", StringComparison.Ordinal))
+                    guestPublishedScore = true;
+            }
+            AssertEqual(false, guestPublishedScore, "Guest FinalRanking settle must NOT publish_score to P2P");
+
+            // Guest's persisted FinalRanking DB row MUST map Host -> frHostWire and Guest -> frSharedUid (not duplicate 98410!).
+            var savedEntry = DlcRelinkFinalRankingEntry.Collection
+                .Find(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2))
+                .First();
+            AssertEqual(2, savedEntry.PlayerInfos.Count, "Guest FinalRanking row has 2 players");
+            AssertEqual((long)frHostWire, savedEntry.PlayerInfos.Single(p => p.TeamId == 1).PlayerId, "Host entry uses Host WireUid on Guest");
+            AssertEqual(frSharedUid, savedEntry.PlayerInfos.Single(p => p.TeamId == 2).PlayerId, "Guest entry uses Guest local DB UID");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnvFr);
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            CleanupRelinkFightTestPlayer(frSharedUid);
+        }
+    }
+
+    // ---- Test Helpers ----
+
+    private static void AssertTrue(bool condition, string message) =>
+        AssertEqual(true, condition, message);
+
+    private static (Player Player, Inventory Inventory, Character Character) CreateAndInsertRelinkFightPlayer(long uid, string name)
+    {
+        Player player = CreateDrawCompatibilityPlayer(uid);
+        player.Id = MongoDB.Bson.ObjectId.GenerateNewId();
+        player.PlayerData.Name = name;
+        player.PlayerData.Level = 80;
+        Player.collection.InsertOne(player);
+
+        Inventory inv = CreateDrawCompatibilityInventory(uid, []);
+        inv.Id = MongoDB.Bson.ObjectId.GenerateNewId();
+        Inventory.collection.InsertOne(inv);
+
+        Character ch = CreateDrawCompatibilityCharacter(uid);
+        return (player, inv, ch);
+    }
+
+    private static Player LoadRelinkFightTestPlayer(long uid) =>
+        Player.collection.Find(Builders<Player>.Filter.Eq(p => p.PlayerData.Id, uid)).First();
+
+    private static void CleanupRelinkFightTestPlayer(long uid)
+    {
+        Player.collection.DeleteMany(Builders<Player>.Filter.Eq(p => p.PlayerData.Id, uid));
+        Inventory.collection.DeleteMany(Builders<Inventory>.Filter.Eq(i => i.Uid, uid));
+    }
+
+    private static void SendHarnessRequest(LoopbackSessionHarness harness, string name, int id, object payload) =>
+        harness.WriteClientBytes(LoopbackSessionHarness.SerializeClientRequestFrame(name, id, payload));
+
+    private static byte[] ReadHarnessResponseBytes(LoopbackSessionHarness harness, string expectedName, int maxPackets = 64)
+    {
+        for (int i = 0; i < maxPackets; i++)
+        {
+            Packet pkt = harness.ReadPacket($"resp:{expectedName}");
+            if (pkt.Type != Packet.ContentType.Response)
+                continue;
+            Packet.Response resp = MessagePackSerializer.Deserialize<Packet.Response>(pkt.Content, Packet.InboundOptions);
+            if (resp.Name == expectedName)
+                return resp.Content;
+        }
+        throw new InvalidDataException($"Did not receive expected response '{expectedName}'.");
+    }
+
+    private static T ReadHarnessResponse<T>(LoopbackSessionHarness harness, string expectedName) =>
+        MessagePackSerializer.Deserialize<T>(ReadHarnessResponseBytes(harness, expectedName), Packet.InboundOptions);
+
+    private static T ReadHarnessPush<T>(LoopbackSessionHarness harness, string expectedName, int maxPackets = 64) =>
+        MessagePackSerializer.Deserialize<T>(ReadHarnessRawPush(harness, expectedName, maxPackets), Packet.InboundOptions);
+
+    private static byte[] ReadHarnessRawPush(LoopbackSessionHarness harness, string expectedName, int maxPackets = 64)
+    {
+        for (int i = 0; i < maxPackets; i++)
+        {
+            Packet pkt = harness.ReadPacket($"push:{expectedName}");
+            if (pkt.Type != Packet.ContentType.Push)
+                continue;
+            Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content, Packet.InboundOptions);
+            if (push.Name == expectedName)
+                return push.Content;
+        }
+        throw new InvalidDataException($"Did not receive expected push '{expectedName}'.");
+    }
+
+    private static DlcFightXRpcEnvelope ReadHarnessXRpcPush(LoopbackSessionHarness harness, string expectedPacket, string expectedRpcName, int maxPackets = 64)
+    {
+        for (int i = 0; i < maxPackets; i++)
+        {
+            Packet pkt = harness.ReadPacket($"xrpc:{expectedRpcName}");
+            if (pkt.Type != Packet.ContentType.Push)
+                continue;
+            Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content, Packet.InboundOptions);
+            if (push.Name != expectedPacket)
+                continue;
+            if (DlcFightXRpcCodec.TryInspectActionEnvelope(push.Name, push.Content, out var env) && env.RpcName == expectedRpcName)
+                return env;
+        }
+        throw new InvalidDataException($"Did not receive expected {expectedPacket}('{expectedRpcName}').");
+    }
+
+    private static byte[] BuildTestActorReplicate(string actorType, byte ctrlId, int levelId, int uuid, byte[]? content) =>
+        BigWorldModule.Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(10);
+            w.Write(actorType);
+            if (content is null) w.WriteNil(); else w.Write(content);
+            w.Write(ctrlId);
+            BigWorldXRpc.WriteInt(ref w, levelId);
+            w.Write(false);
+            BigWorldXRpc.WriteInt(ref w, uuid);
+            w.Write(0);
+            w.Write(new byte[] { 0x90 });
+            w.Write(1);
+            w.Write(0);
+        });
+
+    private static byte[] BuildMinimalRepNpc(int templateId, int camp, bool isPlayer) =>
+        BigWorldModule.Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(6);
+            w.WriteNil();
+            BigWorldXRpc.WriteInt(ref w, templateId);
+            w.Write(0);
+            w.Write(0);
+            BigWorldXRpc.WriteInt(ref w, camp);
+            w.Write(isPlayer);
+        });
+
+    private static int ReadArgInt(byte[] args, int index)
+    {
+        object?[] arr = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions);
+        return BigWorldXRpc.ToInt(arr[index]);
+    }
+
+    private static bool ReadArgBool(byte[] args, int index)
+    {
+        object?[] arr = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions);
+        return (bool)arr[index]!;
+    }
+
+    private static float ReadArgFloat(byte[] args, int index)
+    {
+        object?[] arr = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions);
+        return Convert.ToSingle(arr[index]);
+    }
+}

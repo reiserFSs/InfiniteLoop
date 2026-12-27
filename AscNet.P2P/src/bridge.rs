@@ -9,16 +9,74 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Semaphore};
 use tracing::{info, warn};
 
+use crate::base64_util;
 use crate::node::{P2PNode, RetryableDirectError};
 use crate::outbox::Outbox;
-use crate::protocol::{BridgeCommand, BridgeEvent, MAX_WIRE_BYTES};
+use crate::protocol::{
+    BridgeCommand, BridgeEvent, MAX_BRIDGE_LINE_BYTES, MAX_FIGHT_FRAME_PAYLOAD_BYTES,
+    MAX_WIRE_BYTES,
+};
 
 /// Peers talked to at once. An offline one keeps its place until the connection attempt times out.
 const MAX_CONCURRENT_PEERS: usize = 32;
 const MAX_QUEUED_PER_PEER: usize = 64;
 const MAX_QUEUED_IN_ORDER: usize = 1_024;
+const MAX_QUEUED_FIGHT_COMMANDS: usize = 2_048;
 /// Beyond this many waiting commands a movement update is dropped: the next one replaces it anyway.
 const MAX_QUEUED_BEFORE_DROPPING_MOVEMENT: usize = 256;
+
+/// Reads a single `\n`-terminated line up to `max_bytes`. If a line exceeds `max_bytes`, drains the
+/// remainder up to `\n` without allocating unbounded memory and returns `Ok(Some(Err(len)))`.
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<std::result::Result<String, usize>>> {
+    let mut buf = Vec::new();
+    let mut overflow_len: Option<usize> = None;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() && overflow_len.is_none() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let take = newline_pos.map_or(available.len(), |pos| pos + 1);
+        if let Some(total) = overflow_len.as_mut() {
+            *total = total.saturating_add(take);
+        } else if buf.len().saturating_add(take) > max_bytes {
+            let total = buf.len().saturating_add(take);
+            buf.clear();
+            buf.shrink_to_fit();
+            overflow_len = Some(total);
+        } else {
+            buf.extend_from_slice(&available[..take]);
+        }
+        reader.consume(take);
+        if newline_pos.is_some() {
+            break;
+        }
+    }
+    if let Some(total) = overflow_len {
+        return Ok(Some(Err(total)));
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(|s| Some(Ok(s)))
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+fn is_fight_command(cmd: &BridgeCommand) -> bool {
+    matches!(
+        cmd,
+        BridgeCommand::JoinRelinkFight { .. }
+            | BridgeCommand::LeaveRelinkFight { .. }
+            | BridgeCommand::SendRelinkFightFrame { .. }
+    )
+}
 
 /// The peer a command opens a connection to, or `None` for one that is done locally or over gossip.
 fn target_peer(cmd: &BridgeCommand) -> Option<&str> {
@@ -41,7 +99,15 @@ fn target_peer(cmd: &BridgeCommand) -> Option<&str> {
         | BridgeCommand::SendGuildLeave { peer_id, .. }
         | BridgeCommand::SendGuildKick { peer_id, .. }
         | BridgeCommand::SendGuildInvite { peer_id, .. }
-        | BridgeCommand::SendGuildInviteAck { peer_id, .. } => Some(peer_id),
+        | BridgeCommand::SendGuildInviteAck { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomJoin { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomJoinAck { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomLeave { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomKick { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomInvite { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomAction { peer_id, .. }
+        | BridgeCommand::SendRelinkRoomState { peer_id, .. }
+        | BridgeCommand::SendRelinkFightStart { peer_id, .. } => Some(peer_id),
         _ => None,
     }
 }
@@ -161,6 +227,20 @@ fn send_failure(error: anyhow::Error, operation: &str, peer: &str) -> BridgeEven
     }
 }
 
+fn send_relink_failure(
+    node: &P2PNode,
+    error: anyhow::Error,
+    operation: &str,
+    room_id: &str,
+    peer_id: EndpointId,
+    peer_str: &str,
+) -> BridgeEvent {
+    if error.is::<RetryableDirectError>() {
+        node.emit_relink_room_peer_disconnected(room_id.to_string(), peer_id, "send_failed");
+    }
+    send_failure(error, operation, peer_str)
+}
+
 /// Sends what waits for peers that are online, or for all of them.
 pub async fn deliver_waiting(node: &Arc<P2PNode>, also_offline: bool) {
     node.outbox().expire();
@@ -214,10 +294,10 @@ async fn write_event(writer: &mut tokio::net::tcp::OwnedWriteHalf, event: &Bridg
 
 async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
     let (read_half, mut write_half) = stream.into_split();
-    let mut lines = BufReader::new(read_half).lines();
+    let mut reader = BufReader::with_capacity(64 * 1024, read_half);
     let mut events = node.subscribe_events();
     let mut legacy = None;
-    let (reply_tx, mut reply_rx) = mpsc::channel::<BridgeEvent>(256);
+    let (reply_tx, mut reply_rx) = mpsc::channel::<BridgeEvent>(512);
     let peer_lanes = Arc::new(PeerLanes {
         node: Arc::clone(&node),
         replies: reply_tx.clone(),
@@ -232,6 +312,17 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
         while let Some(cmd) = ordered_rx.recv().await {
             if let Some(reply) = dispatch_command(&ordered_node, cmd).await {
                 let _ = ordered_replies.send(reply).await;
+            }
+        }
+    });
+    // Dedicated FIFO lane for real-time Relink fight commands so combat frames never wait on chat/gossip.
+    let (fight_tx, mut fight_rx) = mpsc::channel::<BridgeCommand>(MAX_QUEUED_FIGHT_COMMANDS);
+    let fight_node = Arc::clone(&node);
+    let fight_replies = reply_tx.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = fight_rx.recv().await {
+            if let Some(reply) = dispatch_command(&fight_node, cmd).await {
+                let _ = fight_replies.send(reply).await;
             }
         }
     });
@@ -268,24 +359,37 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
 
     loop {
         tokio::select! {
-            maybe_line = lines.next_line() => {
-                let Some(line) = maybe_line? else {
+            maybe_line = read_bounded_line(&mut reader, MAX_BRIDGE_LINE_BYTES) => {
+                let Some(line_result) = maybe_line? else {
                     break;
                 };
-                if line.len() > MAX_WIRE_BYTES {
-                    write_event(
-                        &mut write_half,
-                        &BridgeEvent::Error {
-                            message: format!("command line exceeds {MAX_WIRE_BYTES} bytes"),
-                        },
-                    )
-                    .await?;
-                    continue;
-                }
+                let line = match line_result {
+                    Ok(line) => line,
+                    Err(_) => {
+                        write_event(
+                            &mut write_half,
+                            &BridgeEvent::Error {
+                                message: format!("command line exceeds {MAX_BRIDGE_LINE_BYTES} bytes"),
+                            },
+                        )
+                        .await?;
+                        continue;
+                    }
+                };
                 if line.trim().is_empty() {
                     continue;
                 }
                 match serde_json::from_str::<BridgeCommand>(&line) {
+                    Ok(cmd) if line.len() > MAX_WIRE_BYTES && !matches!(cmd, BridgeCommand::SendRelinkFightFrame { .. }) => {
+                        write_event(
+                            &mut write_half,
+                            &BridgeEvent::Error {
+                                message: format!("command line exceeds {MAX_WIRE_BYTES} bytes"),
+                            },
+                        )
+                        .await?;
+                        continue;
+                    }
                     Ok(cmd @ BridgeCommand::Status { inbound_queue }) => {
                         if inbound_queue {
                             legacy = None;
@@ -337,6 +441,13 @@ async fn handle_client(node: Arc<P2PNode>, stream: TcpStream) -> Result<()> {
                                 let _ = tx.send(reply).await;
                             }
                         });
+                    }
+                    Ok(cmd) if is_fight_command(&cmd) => {
+                        if fight_tx.try_send(cmd).is_err() {
+                            let _ = reply_tx.try_send(BridgeEvent::Error {
+                                message: "too many waiting fight commands".into(),
+                            });
+                        }
                     }
                     Ok(cmd) => {
                         let accepted = if let Some(peer) = target_peer(&cmd).map(str::to_owned) {
@@ -515,6 +626,17 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 message: format!("publish_score failed: {err:#}"),
             }),
         },
+        BridgeCommand::QueryLeaderboard {
+            board,
+            bracket,
+            sub_key,
+            include_self,
+        } => {
+            let entries = node
+                .query_leaderboard(board.as_deref(), bracket, sub_key, include_self)
+                .await;
+            Some(BridgeEvent::LeaderboardSnapshot { entries })
+        }
         BridgeCommand::SendMentorApply {
             peer_id,
             is_teacher_applying,
@@ -852,6 +974,251 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             node.reply_profile_showcase(request_id, code, payload_json).await;
             None
         }
+        BridgeCommand::JoinRelinkRecruit { bootstrap_peers } => {
+            let parsed: Vec<EndpointId> = bootstrap_peers
+                .iter()
+                .filter_map(|s| s.parse::<EndpointId>().ok())
+                .collect();
+            match node.join_relink_recruit(parsed).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("join_relink_recruit failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::LeaveRelinkRecruit => {
+            node.leave_relink_recruit().await;
+            None
+        }
+        BridgeCommand::PublishRelinkRecruit { listing } => {
+            match node.publish_relink_recruit(listing).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_relink_recruit failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::SendRelinkRoomJoin {
+            peer_id,
+            room_id,
+            payload_json,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_join(id, room_id.clone(), payload_json)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_relink_failure(
+                    node,
+                    err,
+                    "send_relink_room_join",
+                    &room_id,
+                    id,
+                    &peer_id,
+                )),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkRoomJoinAck {
+            peer_id,
+            room_id,
+            accepted,
+            code,
+            payload_json,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_join_ack(id, room_id.clone(), accepted, code, payload_json)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_relink_failure(
+                    node,
+                    err,
+                    "send_relink_room_join_ack",
+                    &room_id,
+                    id,
+                    &peer_id,
+                )),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkRoomLeave {
+            peer_id,
+            room_id,
+            reason,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_leave(id, room_id, reason)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_failure(err, "send_relink_room_leave", &peer_id)),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkRoomKick {
+            peer_id,
+            room_id,
+            reason,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_kick(id, room_id, reason)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_failure(err, "send_relink_room_kick", &peer_id)),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkRoomInvite {
+            peer_id,
+            room_id,
+            world_id,
+            sub_mode,
+            payload_json,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_invite(id, room_id, world_id, sub_mode, payload_json)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_failure(err, "send_relink_room_invite", &peer_id)),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkRoomAction {
+            peer_id,
+            room_id,
+            action,
+            payload_json,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_action(id, room_id.clone(), action, payload_json)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_relink_failure(
+                    node,
+                    err,
+                    "send_relink_room_action",
+                    &room_id,
+                    id,
+                    &peer_id,
+                )),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkRoomState {
+            peer_id,
+            room_id,
+            seq,
+            is_delta,
+            payload_json,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_room_state(id, room_id.clone(), seq, is_delta, payload_json)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_relink_failure(
+                    node,
+                    err,
+                    "send_relink_room_state",
+                    &room_id,
+                    id,
+                    &peer_id,
+                )),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::SendRelinkFightStart {
+            peer_id,
+            room_id,
+            fight_id,
+            payload_json,
+        } => match peer_id.parse::<EndpointId>() {
+            Ok(id) => match node
+                .send_relink_fight_start(id, room_id.clone(), fight_id, payload_json)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(send_relink_failure(
+                    node,
+                    err,
+                    "send_relink_fight_start",
+                    &room_id,
+                    id,
+                    &peer_id,
+                )),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid peer_id '{peer_id}': {err}"),
+            }),
+        },
+        BridgeCommand::WatchRelinkRoom { room_id, peers } => {
+            let parsed: Vec<EndpointId> = peers
+                .iter()
+                .filter_map(|s| s.parse::<EndpointId>().ok())
+                .collect();
+            match node.watch_relink_room(room_id, parsed).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("watch_relink_room failed: {err:#}"),
+                }),
+            }
+        }
+        BridgeCommand::UnwatchRelinkRoom { room_id } => {
+            node.unwatch_relink_room(&room_id).await;
+            None
+        }
+        BridgeCommand::JoinRelinkFight {
+            fight_id,
+            local_ctrl_id,
+            peers,
+        } => match node.join_relink_fight(fight_id, local_ctrl_id, peers).await {
+            Ok(()) => None,
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("join_relink_fight failed: {err:#}"),
+            }),
+        },
+        BridgeCommand::LeaveRelinkFight { fight_id } => {
+            node.leave_relink_fight(&fight_id).await;
+            None
+        }
+        BridgeCommand::SendRelinkFightFrame {
+            fight_id,
+            from_ctrl_id,
+            to_ctrl_id,
+            packet_name,
+            payload_b64,
+        } => match base64_util::decode(&payload_b64, MAX_FIGHT_FRAME_PAYLOAD_BYTES) {
+            Ok(payload) => match node
+                .send_relink_fight_frame(&fight_id, from_ctrl_id, to_ctrl_id, packet_name, payload)
+                .await
+            {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("send_relink_fight_frame failed: {err:#}"),
+                }),
+            },
+            Err(err) => Some(BridgeEvent::Error {
+                message: format!("invalid fight frame payload_b64: {err:#}"),
+            }),
+        },
         BridgeCommand::ReadInbound { after } => Some(node.read_inbound(after)),
         BridgeCommand::AckInbound { ids } => {
             node.ack_inbound(&ids);
@@ -929,5 +1296,25 @@ mod tests {
         assert!(matches!(result, Some(BridgeEvent::Error { .. })));
         assert_eq!(sent, ["valid"]);
         assert!(outbox.waiting_for(peer).is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_bounded_line_drains_oversized_line_and_recovers_on_next_line() {
+        let mut raw = vec![b'a'; 128];
+        raw.push(b'\n');
+        raw.extend_from_slice(b"{\"op\":\"status\"}\n");
+        let mut reader = BufReader::new(std::io::Cursor::new(raw));
+        let first = read_bounded_line(&mut reader, 64)
+            .await
+            .expect("io ok")
+            .expect("some line");
+        assert!(first.is_err(), "oversized line must report Err(len)");
+        let second = read_bounded_line(&mut reader, 64)
+            .await
+            .expect("io ok")
+            .expect("second line")
+            .expect("valid second line");
+        assert_eq!(second, r#"{"op":"status"}"#);
+        assert!(read_bounded_line(&mut reader, 64).await.unwrap().is_none());
     }
 }

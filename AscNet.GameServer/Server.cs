@@ -159,6 +159,7 @@ namespace AscNet.GameServer
                     listener.Start();
                     GuildDormRoomService.Start();
                     P2P.P2PBridge.StartIfEnabled();
+                    Handlers.DlcFight.DlcFightManager.EnsureInitialized();
                     isListening = true;
                     log.Info($"{nameof(GameServer)} started and listening on port {Common.Common.config.GameServer.Port}");
                     if (Interlocked.Exchange(ref loginTablesWarmupStarted, 1) == 0)

@@ -119,20 +119,23 @@ namespace AscNet.GameServer.Handlers
         [RequestPacketHandler("JoinWorldRequest")]
         public static void JoinWorldRequestHandler(Session session, Packet.Request packet)
         {
-            _ = packet.Deserialize<JoinWorldRequest>();
-            session.SendResponse(new JoinWorldResponse() { Code = 1023 }, packet.Id);
+            DlcFight.DlcFightManager.HandleJoinWorld(session, packet);
         }
 
         [RequestPacketHandler("CancelJoinWorldRequest")]
         public static void CancelJoinWorldRequestHandler(Session session, Packet.Request packet)
         {
-            _ = packet.Deserialize<CancelJoinWorldRequest>();
-            session.SendResponse(new CancelJoinWorldResponse(), packet.Id);
+            DlcFight.DlcFightManager.HandleCancelJoinWorld(session, packet);
         }
 
         [RequestPacketHandler("LeaveWorldRequest")]
         public static void LeaveWorldRequestHandler(Session session, Packet.Request packet)
         {
+            if (session.FightSocketContext is { } fightCtx)
+            {
+                DlcFight.DlcFightManager.HandleFightSocketRequest(session, fightCtx, packet);
+                return;
+            }
             BigWorld.BigWorldModule.OnLeaveWorld(session);
             session.SendResponse(new LeaveWorldResponse(), packet.Id);
         }

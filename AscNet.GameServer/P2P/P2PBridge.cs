@@ -86,6 +86,50 @@ public sealed class P2PArenaAreaRecord
     [JsonProperty("quality_list")] public List<int> QualityList { get; set; } = [];
 }
 
+public sealed class P2PRelinkFinalRankingPlayer
+{
+    [JsonProperty("player_id")] public long PlayerId { get; set; }
+    [JsonProperty("peer_id")] public string PeerId { get; set; } = string.Empty;
+    [JsonProperty("name")] public string Name { get; set; } = string.Empty;
+    [JsonProperty("character_id")] public int CharacterId { get; set; }
+    [JsonProperty("style_type")] public int StyleType { get; set; }
+    [JsonProperty("head_portrait_id")] public int HeadPortraitId { get; set; }
+    [JsonProperty("head_frame_id")] public int HeadFrameId { get; set; }
+    [JsonProperty("team_id")] public int TeamId { get; set; }
+}
+
+public sealed class P2PRelinkFinalRankingRecord
+{
+    [JsonProperty("challenge_rank_id")] public int ChallengeRankId { get; set; }
+    [JsonProperty("finish_time")] public int FinishTime { get; set; }
+    [JsonProperty("member_key")] public string MemberKey { get; set; } = string.Empty;
+    [JsonProperty("players")] public List<P2PRelinkFinalRankingPlayer> Players { get; set; } = [];
+}
+
+public sealed class P2PRelinkRecruitListing
+{
+    [JsonProperty("host_peer_id")] public string HostPeerId { get; set; } = string.Empty;
+    [JsonProperty("room_id")] public string RoomId { get; set; } = string.Empty;
+    [JsonProperty("world_id")] public int WorldId { get; set; }
+    [JsonProperty("sub_mode")] public int SubMode { get; set; }
+    [JsonProperty("preferred_levels")] public List<int> PreferredLevels { get; set; } = [];
+    [JsonProperty("member_count")] public int MemberCount { get; set; }
+    [JsonProperty("max_members")] public int MaxMembers { get; set; } = 3;
+    [JsonProperty("ability_limit")] public int AbilityLimit { get; set; }
+    [JsonProperty("need_match_teammate")] public bool NeedMatchTeammate { get; set; }
+    [JsonProperty("final_ranking_exact_match")] public bool FinalRankingExactMatch { get; set; }
+    [JsonProperty("host_rank_id")] public int HostRankId { get; set; }
+    [JsonProperty("host_name")] public string HostName { get; set; } = string.Empty;
+    [JsonProperty("active")] public bool Active { get; set; }
+    [JsonProperty("updated_at")] public long UpdatedAt { get; set; }
+}
+
+public sealed class P2PRelinkFightPeer
+{
+    [JsonProperty("peer_id")] public string PeerId { get; set; } = string.Empty;
+    [JsonProperty("ctrl_id")] public byte CtrlId { get; set; }
+}
+
 public sealed record P2PScoreRecord(
     string Board,
     int Bracket,
@@ -96,7 +140,8 @@ public sealed record P2PScoreRecord(
     IReadOnlyList<int> CharacterIds,
     long Timestamp,
     P2PPeerProfile? Profile,
-    IReadOnlyList<P2PArenaAreaRecord>? ArenaRecords = null);
+    IReadOnlyList<P2PArenaAreaRecord>? ArenaRecords = null,
+    P2PRelinkFinalRankingRecord? RelinkFinalRanking = null);
 
 public sealed class P2PGuildMemberSummary
 {
@@ -167,6 +212,12 @@ internal static class P2PBridge
     private const int MaxScoreCharIds = 16;
     private const long ProfileRefreshCooldownSeconds = 15;
     private const int MaxArenaRecords = 8;
+    internal const string RelinkFinalRankingBoard = "relink_final_ranking";
+    private const int MaxRelinkFinalRankingPlayers = 3;
+    private const int MaxRelinkFinalRankingFinishTime = 86_400;
+    private const int MaxRelinkIdLength = 128;
+    private const int MaxRelinkRoomPayloadChars = 65_532;
+    internal const int MaxRelinkFightFramePayloadBytes = 1_048_576;
     private const int MaxShowcaseCacheEntries = 512;
     private const long ShowcaseCacheTtlSeconds = 60;
     private const int MaxPendingShowcaseRequests = 64;
@@ -215,7 +266,22 @@ internal static class P2PBridge
     private static readonly ConcurrentDictionary<uint, long> LastProfileRefreshRequestedAt = new();
     private static readonly ConcurrentDictionary<(uint Uid, string Section, long CharacterId), (int Code, string PayloadJson, long CachedAt)> ShowcaseCache = new();
     private static readonly ConcurrentDictionary<string, TaskCompletionSource<(int Code, string PayloadJson)>> PendingShowcaseRequests = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, P2PRelinkRecruitListing> RemoteRelinkRecruits = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, IReadOnlyList<string>> WatchedRelinkRooms = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<(string HostPeerId, string RoomId), TaskCompletionSource<(bool Accepted, int Code, string PayloadJson)>> PendingRelinkRoomJoins = new();
+    private static volatile bool _desiredRelinkRecruit;
+    private static volatile P2PRelinkRecruitListing? _lastHostedRelinkRecruit;
     private static long _showcaseReqSeq;
+
+    // Phase 3 fight-engine delegates & test seams (wired by DlcFightManager; overrides cleared in ResetForTests).
+    internal static Func<string, string, string, string, bool>? SendRelinkFightStartOverride { get; set; }
+    internal static Func<string, byte, IReadOnlyList<P2PRelinkFightPeer>, bool>? JoinRelinkFightOverride { get; set; }
+    internal static Func<string, bool>? LeaveRelinkFightOverride { get; set; }
+    internal static Func<string, byte, byte, string, byte[], bool>? SendRelinkFightFrameOverride { get; set; }
+
+    internal static event Action<string, uint, string, string, string>? RelinkFightStartReceived;
+    internal static event Action<string, string, byte, byte, string, byte[]>? RelinkFightFrameReceived;
+    internal static event Action<string, string?, byte, string>? RelinkFightPeerDisconnected;
     private static volatile bool _hasInboundQueue;
     private static TaskCompletionSource<JArray>? _pendingInboundBatch;
     private static readonly Channel<string> OutboundCommandQueue = Channel.CreateBounded<string>(
@@ -316,6 +382,17 @@ internal static class P2PBridge
         foreach (var kvp in PendingShowcaseRequests)
             kvp.Value.TrySetCanceled();
         PendingShowcaseRequests.Clear();
+        RemoteRelinkRecruits.Clear();
+        WatchedRelinkRooms.Clear();
+        foreach (var kvp in PendingRelinkRoomJoins)
+            kvp.Value.TrySetCanceled();
+        PendingRelinkRoomJoins.Clear();
+        _desiredRelinkRecruit = false;
+        _lastHostedRelinkRecruit = null;
+        SendRelinkFightStartOverride = null;
+        JoinRelinkFightOverride = null;
+        LeaveRelinkFightOverride = null;
+        SendRelinkFightFrameOverride = null;
         while (OutboundCommandQueue.Reader.TryRead(out _)) { }
         while (InboundStateEventQueue.Reader.TryRead(out _)) { }
         ChatModule.ClearWorldChatHistoryForTests();
@@ -439,6 +516,12 @@ internal static class P2PBridge
         _verifiedGmNodeIds = new(nodeIds, StringComparer.OrdinalIgnoreCase);
 
     internal static void SetConnectedForTests(bool connected) => _connected = connected;
+
+    internal static void SetLocalIdentityForTests(string? nodeId, uint syntheticUid)
+    {
+        _nodeId = nodeId;
+        _syntheticUid = syntheticUid;
+    }
 
     internal static bool TryDequeueOutboundCommandForTests(out string line) =>
         OutboundCommandQueue.Reader.TryRead(out line!);
@@ -698,6 +781,20 @@ internal static class P2PBridge
     internal static bool SendFriendRefuse(uint targetUid) => SendFriendOp("send_friend_refuse", targetUid);
     internal static bool SendFriendDelete(uint targetUid) => SendFriendOp("send_friend_delete", targetUid);
 
+    private sealed class OutboundScoreEntryPayload
+    {
+        [JsonProperty("board")] public string Board { get; init; } = string.Empty;
+        [JsonProperty("bracket")] public int Bracket { get; init; }
+        [JsonProperty("sub_key")] public int SubKey { get; init; }
+        [JsonProperty("score")] public long Score { get; init; }
+        [JsonProperty("character_ids")] public IReadOnlyList<int> CharacterIds { get; init; } = Array.Empty<int>();
+        [JsonProperty("arena_records")] public IReadOnlyList<P2PArenaAreaRecord> ArenaRecords { get; init; } = Array.Empty<P2PArenaAreaRecord>();
+        [JsonProperty("timestamp")] public long Timestamp { get; init; }
+        [JsonProperty("profile")] public P2PPeerProfile? Profile { get; init; }
+        [JsonProperty("relink_final_ranking", NullValueHandling = NullValueHandling.Ignore)]
+        public P2PRelinkFinalRankingRecord? RelinkFinalRanking { get; init; }
+    }
+
     internal static void PublishScore(
         string board,
         int bracket,
@@ -706,25 +803,116 @@ internal static class P2PBridge
         IReadOnlyList<int> characterIds,
         Session session,
         long? timestamp = null,
-        IReadOnlyList<P2PArenaAreaRecord>? arenaRecords = null)
+        IReadOnlyList<P2PArenaAreaRecord>? arenaRecords = null,
+        P2PRelinkFinalRankingRecord? relinkFinalRanking = null)
     {
-        if (!IsEnabled || !_connected || !IsValidLeaderboardScore(board, bracket, subKey, score, arenaRecords, characterIds))
+        if (!IsEnabled || !_connected || !IsValidLeaderboardScore(board, bracket, subKey, score, arenaRecords, characterIds, relinkFinalRanking))
             return;
         SendCommandFireAndForget(new
         {
             op = "publish_score",
-            entry = new
+            entry = new OutboundScoreEntryPayload
             {
-                board,
-                bracket,
-                sub_key = subKey,
-                score,
-                character_ids = characterIds,
-                arena_records = arenaRecords ?? Array.Empty<P2PArenaAreaRecord>(),
-                timestamp = timestamp is > 0 ? timestamp.Value : DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                profile = BuildLocalProfile(session)
+                Board = board,
+                Bracket = bracket,
+                SubKey = subKey,
+                Score = score,
+                CharacterIds = characterIds,
+                ArenaRecords = arenaRecords ?? Array.Empty<P2PArenaAreaRecord>(),
+                Timestamp = timestamp is > 0 ? timestamp.Value : DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                Profile = BuildLocalProfile(session),
+                RelinkFinalRanking = relinkFinalRanking
             }
         });
+    }
+
+    internal static void QueryLeaderboard(string? board = null, int? bracket = null, int? subKey = null, bool includeSelf = false)
+    {
+        if (!IsEnabled || !_connected)
+            return;
+        SendCommandFireAndForget(new
+        {
+            op = "query_leaderboard",
+            board,
+            bracket,
+            sub_key = subKey,
+            include_self = includeSelf
+        });
+    }
+
+    private static bool TryParseRelinkFinalRanking(JToken? token, string fromPeer, out P2PRelinkFinalRankingRecord? record)
+    {
+        if (token is null || token.Type == JTokenType.Null)
+        {
+            record = null;
+            return true;
+        }
+        if (token is not JObject obj)
+        {
+            record = null;
+            return false;
+        }
+        try
+        {
+            int challengeRankId = obj.Value<int>("challenge_rank_id");
+            int finishTime = obj.Value<int>("finish_time");
+            string memberKey = Clamp(SanitizeUntrustedText(obj.Value<string>("member_key"), MaxRelinkIdLength), MaxRelinkIdLength);
+            if (challengeRankId <= 0 || finishTime is < 1 or > MaxRelinkFinalRankingFinishTime)
+            {
+                record = null;
+                return false;
+            }
+            if (obj["players"] is not JArray playersArr || playersArr.Count is < 1 or > MaxRelinkFinalRankingPlayers)
+            {
+                record = null;
+                return false;
+            }
+            List<P2PRelinkFinalRankingPlayer> players = new(playersArr.Count);
+            foreach (JToken pTok in playersArr)
+            {
+                if (pTok is not JObject pObj)
+                {
+                    record = null;
+                    return false;
+                }
+                int charId = pObj.Value<int>("character_id");
+                int styleType = pObj.Value<int>("style_type");
+                if (charId <= 0 || styleType <= 0)
+                {
+                    record = null;
+                    return false;
+                }
+                string peerId = Clamp(pObj.Value<string>("peer_id")?.Trim(), MaxRelinkIdLength);
+                string rawName = pObj.Value<string>("name") ?? string.Empty;
+                string displayName = !string.IsNullOrEmpty(peerId)
+                    ? FormatPeerDisplayName(peerId, rawName)
+                    : FormatPeerDisplayName(fromPeer, rawName);
+                players.Add(new P2PRelinkFinalRankingPlayer
+                {
+                    PlayerId = pObj.Value<long>("player_id"),
+                    PeerId = peerId,
+                    Name = displayName,
+                    CharacterId = charId,
+                    StyleType = styleType,
+                    HeadPortraitId = Math.Max(0, pObj.Value<int>("head_portrait_id")),
+                    HeadFrameId = Math.Max(0, pObj.Value<int>("head_frame_id")),
+                    TeamId = Math.Max(1, pObj.Value<int>("team_id"))
+                });
+            }
+            record = new P2PRelinkFinalRankingRecord
+            {
+                ChallengeRankId = challengeRankId,
+                FinishTime = finishTime,
+                MemberKey = memberKey,
+                Players = players
+            };
+            return true;
+        }
+        catch
+        {
+            record = null;
+            return false;
+        }
     }
 
     private static List<int> NormalizeThreeSlots(IReadOnlyList<int>? src)
@@ -890,11 +1078,16 @@ internal static class P2PBridge
         int subKey,
         long score,
         IReadOnlyList<P2PArenaAreaRecord>? arenaRecords,
-        IReadOnlyList<int>? characterIds = null)
+        IReadOnlyList<int>? characterIds = null,
+        P2PRelinkFinalRankingRecord? relinkFinalRanking = null)
     {
         if (string.IsNullOrEmpty(board) || score <= 0 || score > int.MaxValue)
             return false;
         if (!Game.CompetitiveLegitimacy.AreValidRemoteCharacterIds(characterIds))
+            return false;
+        if (board.StartsWith(RelinkFinalRankingBoard, StringComparison.Ordinal))
+            return DlcRelinkModule.IsValidP2PFinalRankingScore(bracket, subKey, score, relinkFinalRanking, characterIds);
+        if (relinkFinalRanking is not null)
             return false;
         if (string.Equals(board, "warzone", StringComparison.Ordinal))
             return ArenaModule.IsValidP2PScore(bracket, subKey, score, arenaRecords);
@@ -916,9 +1109,394 @@ internal static class P2PBridge
                 && s.SubKey == subKey
                 && s.Score > 0)
             .OrderByDescending(s => s.Score)
+            .ThenBy(s => s.RelinkFinalRanking?.FinishTime is > 0 and int ft ? ft : int.MaxValue)
             .ThenBy(s => s.Timestamp)
             .ThenBy(s => s.Uid)
             .ToList();
+
+    internal static IReadOnlyList<P2PScoreRecord> GetRelinkFinalRankingScores(int activityId) =>
+        Scores.Values
+            .Where(s => s.Board.StartsWith(RelinkFinalRankingBoard, StringComparison.Ordinal)
+                && s.Bracket == activityId
+                && s.RelinkFinalRanking is not null
+                && s.Score > 0)
+            .OrderByDescending(s => s.RelinkFinalRanking!.ChallengeRankId)
+            .ThenByDescending(s => s.Score)
+            .ThenBy(s => s.RelinkFinalRanking!.FinishTime)
+            .ThenBy(s => s.Timestamp)
+            .ThenBy(s => s.RelinkFinalRanking!.MemberKey, StringComparer.Ordinal)
+            .ThenBy(s => s.PeerId, StringComparer.Ordinal)
+            .ToList();
+
+    // ---- Relink Recruit Gossip, Room Direct PQ RPCs, & Phase 3 Fight-Frame Stream ----
+
+    internal static void JoinRelinkRecruit()
+    {
+        if (!IsEnabled)
+            return;
+        _desiredRelinkRecruit = true;
+        if (_connected)
+            SendCommandFireAndForget(new { op = "join_relink_recruit", bootstrap_peers = Array.Empty<string>() });
+    }
+
+    internal static void LeaveRelinkRecruit()
+    {
+        _desiredRelinkRecruit = false;
+        if (!IsEnabled || !_connected)
+            return;
+        SendCommandFireAndForget(new { op = "leave_relink_recruit" });
+    }
+
+    internal static void PublishRelinkRecruit(P2PRelinkRecruitListing listing)
+    {
+        if (!IsEnabled)
+            return;
+        _lastHostedRelinkRecruit = listing.Active ? listing : null;
+        if (_connected)
+            SendCommandFireAndForget(new { op = "publish_relink_recruit", listing });
+    }
+
+    internal static IReadOnlyList<P2PRelinkRecruitListing> SnapshotRemoteRelinkRecruits(long nowUnix, long maxAgeSeconds = 600)
+    {
+        List<P2PRelinkRecruitListing> list = [];
+        foreach (var kvp in RemoteRelinkRecruits)
+        {
+            var r = kvp.Value;
+            if (!r.Active || r.MemberCount <= 0 || (r.UpdatedAt > 0 && nowUnix - r.UpdatedAt > maxAgeSeconds))
+            {
+                RemoteRelinkRecruits.TryRemove(kvp.Key, out _);
+                continue;
+            }
+            if (!string.IsNullOrEmpty(_nodeId) && string.Equals(r.HostPeerId, _nodeId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            list.Add(r);
+        }
+        return list
+            .OrderByDescending(r => r.MemberCount)
+            .ThenByDescending(r => r.UpdatedAt)
+            .ThenBy(r => r.HostPeerId, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    internal static bool TryGetRemoteRelinkRecruit(string hostPeerId, string roomId, out P2PRelinkRecruitListing listing) =>
+        RemoteRelinkRecruits.TryGetValue($"{hostPeerId}:{roomId}", out listing!);
+
+    internal static bool SendRelinkRoomJoin(string hostPeerId, string roomId, string payloadJson)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(hostPeerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_join",
+            peer_id = hostPeerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            payload_json = payloadJson ?? string.Empty
+        });
+        return true;
+    }
+
+    internal static bool TrySendRelinkRoomJoinAndWait(
+        string hostPeerId,
+        string roomId,
+        string payloadJson,
+        out bool accepted,
+        out int code,
+        out string ackPayloadJson,
+        int timeoutMs = 4000)
+    {
+        accepted = false;
+        code = DlcRelinkModule.CodeMatchRoomNotFound;
+        ackPayloadJson = string.Empty;
+        if (!IsEnabled || !_connected || !IsValidNodeId(hostPeerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+
+        string normalizedHost = hostPeerId.Trim().ToLowerInvariant();
+        string normalizedRoom = Clamp(roomId, MaxRelinkIdLength);
+        var key = (normalizedHost, normalizedRoom);
+        var tcs = new TaskCompletionSource<(bool Accepted, int Code, string PayloadJson)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!PendingRelinkRoomJoins.TryAdd(key, tcs))
+            return false;
+
+        try
+        {
+            SendCommandFireAndForget(new
+            {
+                op = "send_relink_room_join",
+                peer_id = normalizedHost,
+                room_id = normalizedRoom,
+                payload_json = payloadJson ?? string.Empty
+            });
+            if (!tcs.Task.Wait(timeoutMs))
+                return false;
+            (accepted, code, ackPayloadJson) = tcs.Task.Result;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            PendingRelinkRoomJoins.TryRemove(key, out _);
+        }
+    }
+
+    internal static bool SendRelinkRoomJoinAck(string targetPeerId, string roomId, bool accepted, int code, string payloadJson)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(targetPeerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_join_ack",
+            peer_id = targetPeerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            accepted,
+            code,
+            payload_json = payloadJson ?? string.Empty
+        });
+        return true;
+    }
+
+    internal static bool SendRelinkRoomLeave(string peerId, string roomId, int reason = 0)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_leave",
+            peer_id = peerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            reason
+        });
+        return true;
+    }
+
+    internal static bool SendRelinkRoomKick(string peerId, string roomId, int reason = 0)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_kick",
+            peer_id = peerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            reason
+        });
+        return true;
+    }
+
+    internal static bool SendRelinkRoomInvite(string peerId, string roomId, int worldId, int subMode, string payloadJson)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_invite",
+            peer_id = peerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            world_id = worldId,
+            sub_mode = subMode,
+            payload_json = payloadJson ?? string.Empty
+        });
+        return true;
+    }
+
+    internal static bool SendRelinkRoomAction(string peerId, string roomId, string action, string payloadJson)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId) || string.IsNullOrWhiteSpace(action))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_action",
+            peer_id = peerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            action = Clamp(action, MaxDisplayNameLength),
+            payload_json = payloadJson ?? string.Empty
+        });
+        return true;
+    }
+
+    internal static bool SendRelinkRoomState(string peerId, string roomId, long seq, bool isDelta, string payloadJson)
+    {
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_room_state",
+            peer_id = peerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            seq,
+            is_delta = isDelta,
+            payload_json = payloadJson ?? string.Empty
+        });
+        return true;
+    }
+
+    internal static void WatchRelinkRoom(string roomId, IReadOnlyList<string> peers)
+    {
+        if (string.IsNullOrWhiteSpace(roomId))
+            return;
+        string normalizedRoom = Clamp(roomId, MaxRelinkIdLength);
+        List<string> validPeers = peers
+            .Where(IsValidNodeId)
+            .Select(p => p.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (validPeers.Count == 0)
+        {
+            UnwatchRelinkRoom(normalizedRoom);
+            return;
+        }
+        WatchedRelinkRooms[normalizedRoom] = validPeers;
+        if (IsEnabled && _connected)
+            SendCommandFireAndForget(new { op = "watch_relink_room", room_id = normalizedRoom, peers = validPeers });
+    }
+
+    internal static void UnwatchRelinkRoom(string roomId)
+    {
+        if (string.IsNullOrWhiteSpace(roomId))
+            return;
+        string normalizedRoom = Clamp(roomId, MaxRelinkIdLength);
+        WatchedRelinkRooms.TryRemove(normalizedRoom, out _);
+        if (IsEnabled && _connected)
+            SendCommandFireAndForget(new { op = "unwatch_relink_room", room_id = normalizedRoom });
+    }
+
+    internal static bool SendRelinkFightStart(string peerId, string roomId, string fightId, string payloadJson)
+    {
+        if (SendRelinkFightStartOverride is { } hook)
+            return hook(peerId, roomId, fightId, payloadJson);
+        if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId) || string.IsNullOrWhiteSpace(fightId))
+            return false;
+        if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_fight_start",
+            peer_id = peerId.Trim().ToLowerInvariant(),
+            room_id = Clamp(roomId, MaxRelinkIdLength),
+            fight_id = Clamp(fightId, MaxRelinkIdLength),
+            payload_json = payloadJson ?? string.Empty
+        });
+        return true;
+    }
+
+    internal static bool JoinRelinkFight(string fightId, byte localCtrlId, IReadOnlyList<P2PRelinkFightPeer> peers)
+    {
+        if (JoinRelinkFightOverride is { } hook)
+            return hook(fightId, localCtrlId, peers);
+        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(fightId) || localCtrlId == 0)
+            return false;
+        List<P2PRelinkFightPeer> validPeers = peers
+            .Where(p => p is not null && IsValidNodeId(p.PeerId) && p.CtrlId > 0)
+            .Select(p => new P2PRelinkFightPeer { PeerId = p.PeerId.Trim().ToLowerInvariant(), CtrlId = p.CtrlId })
+            .ToList();
+        SendCommandFireAndForget(new
+        {
+            op = "join_relink_fight",
+            fight_id = Clamp(fightId, MaxRelinkIdLength),
+            local_ctrl_id = localCtrlId,
+            peers = validPeers
+        });
+        return true;
+    }
+
+    internal static bool LeaveRelinkFight(string fightId)
+    {
+        if (LeaveRelinkFightOverride is { } hook)
+            return hook(fightId);
+        if (!IsEnabled || !_connected || string.IsNullOrWhiteSpace(fightId))
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "leave_relink_fight",
+            fight_id = Clamp(fightId, MaxRelinkIdLength)
+        });
+        return true;
+    }
+
+    internal static bool SendRelinkFightFrame(
+        string fightId,
+        byte fromCtrlId,
+        byte toCtrlId,
+        string packetName,
+        byte[] rawMsgPack)
+    {
+        if (SendRelinkFightFrameOverride is { } hook)
+            return hook(fightId, fromCtrlId, toCtrlId, packetName, rawMsgPack);
+        if (!IsEnabled || !_connected
+            || string.IsNullOrWhiteSpace(fightId)
+            || string.IsNullOrWhiteSpace(packetName)
+            || rawMsgPack is null
+            || rawMsgPack.Length > MaxRelinkFightFramePayloadBytes)
+            return false;
+        SendCommandFireAndForget(new
+        {
+            op = "send_relink_fight_frame",
+            fight_id = Clamp(fightId, MaxRelinkIdLength),
+            from_ctrl_id = fromCtrlId,
+            to_ctrl_id = toCtrlId,
+            packet_name = Clamp(packetName, MaxRelinkIdLength),
+            payload_b64 = Convert.ToBase64String(rawMsgPack)
+        });
+        return true;
+    }
+
+    internal static bool TryGetPeerIdByUid(uint uid, out string peerId)
+    {
+        if (PeersByUid.TryGetValue(uid, out P2PPeerRecord? rec))
+        {
+            peerId = rec.PeerId;
+            return true;
+        }
+        peerId = string.Empty;
+        return false;
+    }
+
+    internal static bool TryGetUidByPeerId(string peerId, out uint uid) =>
+        UidsByPeerId.TryGetValue(peerId, out uid);
+
+    private static P2PRelinkRecruitListing? SanitizeRelinkRecruit(string fromPeer, P2PRelinkRecruitListing? raw, long now)
+    {
+        if (raw is null || string.IsNullOrWhiteSpace(raw.RoomId) || raw.RoomId.Length > MaxRelinkIdLength)
+            return null;
+        if (!string.Equals(raw.HostPeerId, fromPeer, StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (raw.WorldId != DlcRelinkModule.ActiveActivity.WorldId)
+            return null;
+        if (raw.MaxMembers is < 1 or > DlcRoomModule.RelinkMaxRoomPlayers
+            || raw.MemberCount is < 0 or > DlcRoomModule.RelinkMaxRoomPlayers)
+            return null;
+        return new P2PRelinkRecruitListing
+        {
+            HostPeerId = fromPeer.Trim().ToLowerInvariant(),
+            RoomId = Clamp(raw.RoomId, MaxRelinkIdLength),
+            WorldId = raw.WorldId,
+            SubMode = raw.SubMode,
+            PreferredLevels = (raw.PreferredLevels ?? []).Where(id => id > 0).Distinct().Take(32).ToList(),
+            MemberCount = raw.MemberCount,
+            MaxMembers = raw.MaxMembers,
+            AbilityLimit = Math.Max(0, raw.AbilityLimit),
+            NeedMatchTeammate = raw.NeedMatchTeammate,
+            FinalRankingExactMatch = raw.FinalRankingExactMatch,
+            HostRankId = Math.Max(0, raw.HostRankId),
+            HostName = FormatPeerDisplayName(fromPeer, raw.HostName),
+            Active = raw.Active,
+            UpdatedAt = raw.UpdatedAt > 0 ? raw.UpdatedAt : now
+        };
+    }
 
     internal static bool SendMentorApply(long localPlayerId, uint targetUid, bool isTeacherApplying)
     {
@@ -1521,7 +2099,20 @@ internal static class P2PBridge
         medal_id = message.CurrMedalId,
         guild_name = message.GuildName ?? string.Empty,
         create_time = message.CreateTime,
-        profile = BuildLocalProfile(session)
+        profile = BuildLocalProfile(session),
+        dlc_room_recruit_info = message.DlcRoomRecruitInfo is { } recruit ? new
+        {
+            node_id = recruit.NodeId ?? string.Empty,
+            room_id = recruit.RoomId ?? string.Empty,
+            title = recruit.Title ?? string.Empty,
+            world = recruit.World,
+            level = recruit.Level,
+            cur_num = recruit.CurNum,
+            max_num = recruit.MaxNum,
+            ability_limit = recruit.AbilityLimit,
+            version = recruit.Version,
+            sub_mode = recruit.SubMode
+        } : null
     };
 
     private static async Task RunLoopAsync(string host, int port, CancellationToken ct)
@@ -1557,6 +2148,12 @@ internal static class P2PBridge
                     await SendCommandAsync(new { op = "join_dorm", guild_key = guildKey, theme_id = themeId, channel_id = channelId, bootstrap_peers = Array.Empty<string>() }, ct);
                 foreach (int bwLevel in DesiredBigWorldHubs.Keys)
                     await SendCommandAsync(new { op = "join_bigworld", level_id = bwLevel, bootstrap_peers = Array.Empty<string>() }, ct);
+                if (_desiredRelinkRecruit)
+                    await SendCommandAsync(new { op = "join_relink_recruit", bootstrap_peers = Array.Empty<string>() }, ct);
+                if (_lastHostedRelinkRecruit is { Active: true } hostedRecruit)
+                    await SendCommandAsync(new { op = "publish_relink_recruit", listing = hostedRecruit }, ct);
+                foreach (var kvp in WatchedRelinkRooms)
+                    await SendCommandAsync(new { op = "watch_relink_room", room_id = kvp.Key, peers = kvp.Value }, ct);
                 Handlers.BigWorld.BigWorldP2PHub.OnBridgeReconnected();
                 _ = Task.Run(RepublishActiveSessionScores);
                 await SendCommandAsync(new { op = "status", inbound_queue = true }, ct);
@@ -1808,7 +2405,10 @@ internal static class P2PBridge
                     _syntheticUid = root.Value<uint>("synthetic_uid");
                     Log.Info($"AscNet.P2P ready: node_id={_nodeId} synthetic_uid={_syntheticUid}");
                     if (_connected)
+                    {
                         GuildModule.OnP2PReady();
+                        DlcRoomModule.OnP2PReady();
+                    }
                     break;
 
                 case "inbound_pending" when !fromInbox:
@@ -1931,60 +2531,30 @@ internal static class P2PBridge
 
                 case "score_update":
                 {
-                    string fromPeer = root.Value<string>("from_peer") ?? string.Empty;
-                    uint fromUid = root.Value<uint>("from_uid");
-                    bool historical = root.Value<bool?>("historical") ?? false;
-                    JObject? entry = root["entry"] as JObject;
-                    if (entry is null || !IsSyntheticPeerUid(fromUid))
-                        break;
-                    if (!string.IsNullOrEmpty(_nodeId)
-                        && string.Equals(fromPeer, _nodeId, StringComparison.OrdinalIgnoreCase))
-                        break;
-                    string board = Clamp(entry.Value<string>("board"), 64);
-                    int bracket = entry.Value<int>("bracket");
-                    int subKey = entry.Value<int>("sub_key");
-                    long score = entry.Value<long>("score");
-                    long ts = entry.Value<long?>("timestamp") ?? now;
-                    List<int> charIds = (entry["character_ids"]?.ToObject<List<int>>() ?? []).Take(MaxScoreCharIds).ToList();
-                    bool validArenaRecords = TryParseArenaRecords(entry["arena_records"], out IReadOnlyList<P2PArenaAreaRecord> arenaRecords);
-                    P2PPeerProfile? profile = SanitizeProfile(entry["profile"]?.ToObject<P2PPeerProfile>());
-                    if (!string.IsNullOrEmpty(fromPeer))
+                    IngestScoreUpdate(
+                        root.Value<string>("from_peer") ?? string.Empty,
+                        root.Value<uint>("from_uid"),
+                        root.Value<bool?>("historical") ?? false,
+                        root["entry"] as JObject,
+                        now);
+                    break;
+                }
+
+                case "leaderboard_snapshot":
+                {
+                    if (root["entries"] is JArray entries)
                     {
-                        if (historical)
-                            CachePeerProfileIfAbsent(fromPeer, fromUid, profile, now, ts > 0 ? ts : 0);
-                        else
-                            CachePeerProfile(fromPeer, fromUid, true, profile, now);
-                    }
-                    if (validArenaRecords
-                        && !string.IsNullOrEmpty(board)
-                        && IsValidLeaderboardScore(board, bracket, subKey, score, arenaRecords, charIds))
-                    {
-                        var key = (board, bracket, subKey, fromUid);
-                        if (!Scores.ContainsKey(key) && Scores.Count >= MaxCachedScores)
+                        foreach (JToken tok in entries)
                         {
-                            var oldest = Scores.OrderBy(kvp => kvp.Value.Timestamp).FirstOrDefault();
-                            if (oldest.Key != default)
-                                Scores.TryRemove(oldest.Key, out _);
+                            if (tok is not JObject item)
+                                continue;
+                            IngestScoreUpdate(
+                                item.Value<string>("from_peer") ?? string.Empty,
+                                item.Value<uint>("from_uid"),
+                                historical: true,
+                                item["entry"] as JObject,
+                                now);
                         }
-                        Scores.AddOrUpdate(
-                            key,
-                            _ => new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile, arenaRecords),
-                            (_, prev) =>
-                            {
-                                if (score > prev.Score || (score == prev.Score && ts < prev.Timestamp))
-                                    return new P2PScoreRecord(
-                                        board, bracket, subKey, fromPeer, fromUid, score, charIds, ts,
-                                        HasMeaningfulProfile(profile) ? profile : prev.Profile,
-                                        arenaRecords.Count > 0 ? arenaRecords : prev.ArenaRecords);
-                                if (score == prev.Score && ts == prev.Timestamp)
-                                    return new P2PScoreRecord(
-                                        board, bracket, subKey, fromPeer, fromUid, score,
-                                        charIds.Count > 0 ? charIds : prev.CharacterIds,
-                                        ts,
-                                        HasMeaningfulProfile(profile) ? profile : prev.Profile,
-                                        arenaRecords.Count > (prev.ArenaRecords?.Count ?? 0) ? arenaRecords : prev.ArenaRecords);
-                                return prev;
-                            });
                     }
                     break;
                 }
@@ -2351,6 +2921,229 @@ internal static class P2PBridge
                     break;
                 }
 
+                case "relink_recruit":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    P2PRelinkRecruitListing? raw = root["listing"]?.ToObject<P2PRelinkRecruitListing>();
+                    if (string.IsNullOrEmpty(fromPeer) || !IsSyntheticPeerUid(fromUid))
+                        break;
+                    P2PRelinkRecruitListing? listing = SanitizeRelinkRecruit(fromPeer, raw, now);
+                    if (listing is null)
+                        break;
+                    string key = $"{listing.HostPeerId}:{listing.RoomId}";
+                    if (!listing.Active || listing.MemberCount <= 0)
+                    {
+                        RemoteRelinkRecruits.TryRemove(key, out _);
+                    }
+                    else
+                    {
+                        if (!RemoteRelinkRecruits.ContainsKey(key) && RemoteRelinkRecruits.Count >= MaxCachedPeers)
+                        {
+                            var oldest = RemoteRelinkRecruits.OrderBy(kvp => kvp.Value.UpdatedAt).FirstOrDefault();
+                            if (!string.IsNullOrEmpty(oldest.Key))
+                                RemoteRelinkRecruits.TryRemove(oldest.Key, out _);
+                        }
+                        RemoteRelinkRecruits[key] = listing;
+                    }
+                    DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRecruitReceived(fromPeer, fromUid, listing), asyncStateEvents);
+                    break;
+                }
+
+                case "relink_room_join":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    string payloadJson = Clamp(root.Value<string>("payload_json"), MaxRelinkRoomPayloadChars);
+                    P2PPeerProfile? profile = SanitizeProfile(root["profile"]?.ToObject<P2PPeerProfile>());
+                    if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(roomId))
+                    {
+                        CachePeerProfile(fromPeer, fromUid, true, profile, now);
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomJoin(fromPeer, fromUid, roomId, profile, payloadJson), asyncStateEvents);
+                    }
+                    break;
+                }
+
+                case "relink_room_join_ack":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    bool accepted = root.Value<bool>("accepted");
+                    int code = root.Value<int>("code");
+                    string payloadJson = Clamp(root.Value<string>("payload_json"), MaxRelinkRoomPayloadChars);
+                    if (string.IsNullOrEmpty(fromPeer) || string.IsNullOrEmpty(roomId))
+                        break;
+                    // Only deliver to an active caller awaiting a join to (fromPeer, roomId); drop unsolicited acks.
+                    if (PendingRelinkRoomJoins.TryRemove((fromPeer, roomId), out var joinWaiter))
+                        joinWaiter.TrySetResult((accepted, code, payloadJson));
+                    break;
+                }
+
+                case "relink_room_leave":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    int reason = root.Value<int?>("reason") ?? 0;
+                    if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(roomId))
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomLeave(fromPeer, fromUid, roomId, reason), asyncStateEvents);
+                    break;
+                }
+
+                case "relink_room_kick":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    int reason = root.Value<int?>("reason") ?? 0;
+                    if (!string.IsNullOrEmpty(fromPeer) && !string.IsNullOrEmpty(roomId))
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomKick(fromPeer, fromUid, roomId, reason), asyncStateEvents);
+                    break;
+                }
+
+                case "relink_room_invite":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    int worldId = root.Value<int>("world_id");
+                    int subMode = root.Value<int>("sub_mode");
+                    string payloadJson = Clamp(root.Value<string>("payload_json"), MaxRelinkRoomPayloadChars);
+                    P2PPeerProfile? inviter = SanitizeProfile(root["inviter"]?.ToObject<P2PPeerProfile>());
+                    if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(roomId))
+                    {
+                        CachePeerProfile(fromPeer, fromUid, true, inviter, now);
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomInvite(fromPeer, fromUid, roomId, worldId, subMode, inviter, payloadJson), asyncStateEvents);
+                    }
+                    break;
+                }
+
+                case "relink_room_action":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    string action = Clamp(root.Value<string>("action"), MaxDisplayNameLength);
+                    string payloadJson = Clamp(root.Value<string>("payload_json"), MaxRelinkRoomPayloadChars);
+                    if (!string.IsNullOrEmpty(fromPeer) && IsSyntheticPeerUid(fromUid) && !string.IsNullOrEmpty(roomId) && !string.IsNullOrEmpty(action))
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomAction(fromPeer, fromUid, roomId, action, payloadJson), asyncStateEvents);
+                    break;
+                }
+
+                case "relink_room_state":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    long seq = root.Value<long>("seq");
+                    bool isDelta = root.Value<bool>("is_delta");
+                    string payloadJson = Clamp(root.Value<string>("payload_json"), MaxRelinkRoomPayloadChars);
+                    if (!string.IsNullOrEmpty(fromPeer) && !string.IsNullOrEmpty(roomId) && !string.IsNullOrEmpty(payloadJson))
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomState(fromPeer, fromUid, roomId, seq, isDelta, payloadJson), asyncStateEvents);
+                    break;
+                }
+
+                case "relink_fight_start":
+                {
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint fromUid = root.Value<uint>("from_uid");
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    string fightId = Clamp(root.Value<string>("fight_id"), MaxRelinkIdLength);
+                    string payloadJson = Clamp(root.Value<string>("payload_json"), MaxRelinkRoomPayloadChars);
+                    if (!string.IsNullOrEmpty(fromPeer) && !string.IsNullOrEmpty(fightId))
+                        DispatchStateEvent(() => RelinkFightStartReceived?.Invoke(fromPeer, fromUid, roomId, fightId, payloadJson), asyncStateEvents);
+                    break;
+                }
+
+                case "relink_room_peer_disconnected":
+                {
+                    string roomId = Clamp(root.Value<string>("room_id"), MaxRelinkIdLength);
+                    string peerId = (root.Value<string>("peer_id") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint uid = root.Value<uint>("uid");
+                    string reason = Clamp(root.Value<string>("reason"), MaxDisplayNameLength);
+                    if (!string.IsNullOrEmpty(peerId) && !string.IsNullOrEmpty(roomId))
+                    {
+                        if (PendingRelinkRoomJoins.TryRemove((peerId, roomId), out var pendingJoin))
+                            pendingJoin.TrySetResult((false, DlcRelinkModule.CodeMatchRoomNotFound, string.Empty));
+                        DispatchStateEvent(() => DlcRoomModule.OnP2PRelinkRoomPeerDisconnected(roomId, peerId, uid, reason), asyncStateEvents);
+                    }
+                    break;
+                }
+
+                case "peer_disconnected":
+                {
+                    string peerId = (root.Value<string>("peer_id") ?? string.Empty).Trim().ToLowerInvariant();
+                    uint uid = root.Value<uint>("uid");
+                    string reason = Clamp(root.Value<string>("reason"), MaxDisplayNameLength);
+                    if (!string.IsNullOrEmpty(peerId))
+                    {
+                        if (IsSyntheticPeerUid(uid) && PeersByUid.TryGetValue(uid, out P2PPeerRecord? existing))
+                            PeersByUid[uid] = existing with { Online = false };
+                        foreach (var kvp in RemoteRelinkRecruits)
+                        {
+                            if (string.Equals(kvp.Value.HostPeerId, peerId, StringComparison.OrdinalIgnoreCase))
+                                RemoteRelinkRecruits.TryRemove(kvp.Key, out _);
+                        }
+                        foreach (var kvp in PendingRelinkRoomJoins)
+                        {
+                            if (string.Equals(kvp.Key.HostPeerId, peerId, StringComparison.OrdinalIgnoreCase)
+                                && PendingRelinkRoomJoins.TryRemove(kvp.Key, out var pendingJoin))
+                                pendingJoin.TrySetResult((false, DlcRelinkModule.CodeMatchRoomNotFound, string.Empty));
+                        }
+                        DispatchStateEvent(() =>
+                        {
+                            DlcRoomModule.OnP2PPeerDisconnected(peerId, uid, reason);
+                            RelinkFightPeerDisconnected?.Invoke(peerId, null, 0, reason);
+                        }, asyncStateEvents);
+                    }
+                    break;
+                }
+
+                case "relink_fight_frame":
+                {
+                    // Dispatch synchronously on the bridge reader thread so combat XRpc frames avoid state-queue latency.
+                    string fightId = Clamp(root.Value<string>("fight_id"), MaxRelinkIdLength);
+                    string fromPeer = (root.Value<string>("from_peer") ?? string.Empty).Trim().ToLowerInvariant();
+                    byte fromCtrlId = root.Value<byte>("from_ctrl_id");
+                    byte toCtrlId = root.Value<byte>("to_ctrl_id");
+                    string packetName = Clamp(root.Value<string>("packet_name"), MaxRelinkIdLength);
+                    string payloadB64 = root.Value<string>("payload_b64") ?? string.Empty;
+                    if (string.IsNullOrEmpty(fightId) || string.IsNullOrEmpty(fromPeer) || string.IsNullOrEmpty(packetName))
+                        break;
+                    byte[] rawBytes;
+                    try
+                    {
+                        rawBytes = payloadB64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(payloadB64);
+                    }
+                    catch (FormatException)
+                    {
+                        break;
+                    }
+                    if (rawBytes.Length > MaxRelinkFightFramePayloadBytes)
+                        break;
+                    try
+                    {
+                        RelinkFightFrameReceived?.Invoke(fromPeer, fightId, fromCtrlId, toCtrlId, packetName, rawBytes);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"RelinkFightFrameReceived handler threw for fight '{fightId}' packet '{packetName}': {ex.Message}");
+                    }
+                    break;
+                }
+
+                case "relink_fight_peer_left":
+                {
+                    string fightId = Clamp(root.Value<string>("fight_id"), MaxRelinkIdLength);
+                    string peerId = (root.Value<string>("peer_id") ?? string.Empty).Trim().ToLowerInvariant();
+                    byte ctrlId = root.Value<byte>("ctrl_id");
+                    string reason = Clamp(root.Value<string>("reason"), MaxDisplayNameLength);
+                    if (!string.IsNullOrEmpty(peerId) && !string.IsNullOrEmpty(fightId))
+                        DispatchStateEvent(() => RelinkFightPeerDisconnected?.Invoke(peerId, fightId, ctrlId, reason), asyncStateEvents);
+                    break;
+                }
+
                 case "error":
                     Log.Warn($"AscNet.P2P error: {root.Value<string>("message")}");
                     break;
@@ -2361,6 +3154,70 @@ internal static class P2PBridge
             Log.Warn($"Ignoring malformed P2P event payload: {ex.Message}");
         }
         return true;
+    }
+
+    private static void IngestScoreUpdate(string fromPeer, uint fromUid, bool historical, JObject? entry, long now)
+    {
+        if (entry is null || !IsSyntheticPeerUid(fromUid))
+            return;
+        if (!string.IsNullOrEmpty(_nodeId)
+            && string.Equals(fromPeer, _nodeId, StringComparison.OrdinalIgnoreCase))
+            return;
+        string board = Clamp(entry.Value<string>("board"), 64);
+        int bracket = entry.Value<int>("bracket");
+        int subKey = entry.Value<int>("sub_key");
+        long score = entry.Value<long>("score");
+        long ts = entry.Value<long?>("timestamp") ?? now;
+        List<int> charIds = (entry["character_ids"]?.ToObject<List<int>>() ?? []).Take(MaxScoreCharIds).ToList();
+        bool validArenaRecords = TryParseArenaRecords(entry["arena_records"], out IReadOnlyList<P2PArenaAreaRecord> arenaRecords);
+        bool validRelinkRanking = TryParseRelinkFinalRanking(entry["relink_final_ranking"], fromPeer, out P2PRelinkFinalRankingRecord? relinkFinalRanking);
+        P2PPeerProfile? profile = SanitizeProfile(entry["profile"]?.ToObject<P2PPeerProfile>());
+        if (!string.IsNullOrEmpty(fromPeer))
+        {
+            if (historical)
+                CachePeerProfileIfAbsent(fromPeer, fromUid, profile, now, ts > 0 ? ts : 0);
+            else
+                CachePeerProfile(fromPeer, fromUid, true, profile, now);
+        }
+        if (validArenaRecords
+            && validRelinkRanking
+            && !string.IsNullOrEmpty(board)
+            && IsValidLeaderboardScore(board, bracket, subKey, score, arenaRecords, charIds, relinkFinalRanking))
+        {
+            var key = (board, bracket, subKey, fromUid);
+            if (!Scores.ContainsKey(key) && Scores.Count >= MaxCachedScores)
+            {
+                var oldest = Scores.OrderBy(kvp => kvp.Value.Timestamp).FirstOrDefault();
+                if (oldest.Key != default)
+                    Scores.TryRemove(oldest.Key, out _);
+            }
+            Scores.AddOrUpdate(
+                key,
+                _ => new P2PScoreRecord(board, bracket, subKey, fromPeer, fromUid, score, charIds, ts, profile, arenaRecords, relinkFinalRanking),
+                (_, prev) =>
+                {
+                    int newFinish = relinkFinalRanking?.FinishTime is > 0 and int nft ? nft : int.MaxValue;
+                    int prevFinish = prev.RelinkFinalRanking?.FinishTime is > 0 and int pft ? pft : int.MaxValue;
+                    bool better = score > prev.Score
+                        || (score == prev.Score && newFinish < prevFinish)
+                        || (score == prev.Score && newFinish == prevFinish && ts < prev.Timestamp);
+                    if (better)
+                        return new P2PScoreRecord(
+                            board, bracket, subKey, fromPeer, fromUid, score, charIds, ts,
+                            HasMeaningfulProfile(profile) ? profile : prev.Profile,
+                            arenaRecords.Count > 0 ? arenaRecords : prev.ArenaRecords,
+                            relinkFinalRanking ?? prev.RelinkFinalRanking);
+                    if (score == prev.Score && newFinish == prevFinish && ts == prev.Timestamp)
+                        return new P2PScoreRecord(
+                            board, bracket, subKey, fromPeer, fromUid, score,
+                            charIds.Count > 0 ? charIds : prev.CharacterIds,
+                            ts,
+                            HasMeaningfulProfile(profile) ? profile : prev.Profile,
+                            arenaRecords.Count > (prev.ArenaRecords?.Count ?? 0) ? arenaRecords : prev.ArenaRecords,
+                            relinkFinalRanking ?? prev.RelinkFinalRanking);
+                    return prev;
+                });
+        }
     }
 
     private static P2PPeerProfile? ExtractChatProfile(JObject msgObj)
@@ -2458,6 +3315,7 @@ internal static class P2PBridge
                 {
                     ArenaModule.PublishCurrentScoreIfEligible(session);
                     BossModule.PublishCurrentScoresIfEligible(session);
+                    DlcRelinkModule.PublishCurrentFinalRankingScoresIfEligible(session);
                 }
                 catch (Exception ex)
                 {
@@ -2467,28 +3325,73 @@ internal static class P2PBridge
         }
     }
 
+    private static DlcRoomRecruitInfo? ParseIncomingRecruitInfo(string fromPeer, JObject? recruitObj)
+    {
+        if (recruitObj is null || string.IsNullOrWhiteSpace(fromPeer))
+            return null;
+        string roomId = Clamp(recruitObj.Value<string>("room_id")?.Trim(), 64);
+        int world = recruitObj.Value<int?>("world") ?? 0;
+        int maxNum = recruitObj.Value<int?>("max_num") ?? 0;
+        if (string.IsNullOrEmpty(roomId)
+            || roomId.StartsWith("p2p:", StringComparison.OrdinalIgnoreCase)
+            || world <= 0
+            || maxNum <= 0)
+            return null;
+        int clampedMax = Math.Clamp(maxNum, 1, 16);
+        int clampedCur = Math.Clamp(recruitObj.Value<int?>("cur_num") ?? 1, 1, clampedMax);
+        return new DlcRoomRecruitInfo
+        {
+            // Bind NodeId to the authenticated sender peer so remote chat cannot spoof another host.
+            NodeId = fromPeer,
+            RoomId = roomId,
+            Title = Clamp(recruitObj.Value<string>("title"), MaxChatContentLength),
+            World = world,
+            Level = Math.Max(0, recruitObj.Value<int?>("level") ?? 0),
+            CurNum = clampedCur,
+            MaxNum = clampedMax,
+            AbilityLimit = Math.Max(0, recruitObj.Value<int?>("ability_limit") ?? 0),
+            Version = Math.Max(0, recruitObj.Value<int?>("version") ?? 0),
+            SubMode = Math.Clamp(recruitObj.Value<int?>("sub_mode") ?? 0, 0, 1)
+        };
+    }
+
     private static NotifyChatMessage BuildIncomingNotify(
         ChatChannelType channelType,
         string fromPeer,
         uint fromUid,
         long targetId,
         JObject msg,
-        long now) => new()
+        long now)
     {
-        MessageId = 0,
-        ChannelType = channelType,
-        MsgType = (ChatMsgType)(msg.Value<int?>("msg_type") ?? (int)ChatMsgType.Normal),
-        SenderId = fromUid,
-        TargetId = targetId,
-        Icon = msg.Value<int?>("icon") ?? (int)DefaultHeadPortraitId,
-        HeadFrameId = msg.Value<int?>("head_frame_id") ?? DefaultHeadFrameId,
-        CreateTime = msg.Value<long?>("create_time") is > 0 and long ts ? ts : now,
-        NickName = FormatPeerDisplayName(fromPeer, msg.Value<string>("nick_name") ?? "Commandant"),
-        NameplateId = Math.Max(0, msg.Value<int?>("nameplate_id") ?? 0),
-        Content = Clamp(msg.Value<string>("content"), MaxChatContentLength),
-        CurrMedalId = msg.Value<int?>("medal_id") ?? 0,
-        GuildRankLevel = 9,
-        GuildName = SanitizeUntrustedText(msg.Value<string>("guild_name"), MaxDisplayNameLength),
-        ChatBoardId = msg.Value<int?>("chat_board_id") ?? 0
-    };
+        ChatMsgType msgType = (ChatMsgType)(msg.Value<int?>("msg_type") ?? (int)ChatMsgType.Normal);
+        DlcRoomRecruitInfo? recruitInfo = null;
+        if (msgType == ChatMsgType.DlcRoomRecruit)
+        {
+            if (channelType is ChatChannelType.World or ChatChannelType.Guild)
+                recruitInfo = ParseIncomingRecruitInfo(fromPeer, msg["dlc_room_recruit_info"] as JObject);
+            if (recruitInfo is null)
+                msgType = ChatMsgType.Normal;
+        }
+
+        string rawContent = msg.Value<string>("content") ?? recruitInfo?.Title ?? string.Empty;
+        return new()
+        {
+            MessageId = 0,
+            ChannelType = channelType,
+            MsgType = msgType,
+            SenderId = fromUid,
+            TargetId = targetId,
+            Icon = msg.Value<int?>("icon") ?? (int)DefaultHeadPortraitId,
+            HeadFrameId = msg.Value<int?>("head_frame_id") ?? DefaultHeadFrameId,
+            CreateTime = msg.Value<long?>("create_time") is > 0 and long ts ? ts : now,
+            NickName = FormatPeerDisplayName(fromPeer, msg.Value<string>("nick_name") ?? "Commandant"),
+            NameplateId = Math.Max(0, msg.Value<int?>("nameplate_id") ?? 0),
+            Content = Clamp(rawContent, MaxChatContentLength),
+            CurrMedalId = msg.Value<int?>("medal_id") ?? 0,
+            GuildRankLevel = 9,
+            GuildName = SanitizeUntrustedText(msg.Value<string>("guild_name"), MaxDisplayNameLength),
+            ChatBoardId = msg.Value<int?>("chat_board_id") ?? 0,
+            DlcRoomRecruitInfo = recruitInfo
+        };
+    }
 }
