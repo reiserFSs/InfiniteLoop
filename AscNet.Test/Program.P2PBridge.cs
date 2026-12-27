@@ -1579,9 +1579,67 @@ internal partial class Program
             AssertEqual("relink-p2p-2", recruitHistBatch.ChatMessages[0].DlcRoomRecruitInfo!.RoomId, "p2p recruit history RoomId");
             AssertEqual(1, recruitHistBatch.ChatMessages[0].DlcRoomRecruitInfo!.SubMode, "p2p recruit history SubMode = Rank");
 
+            // 8. Switching channels (CH8 -> CH1 -> CH2 -> CH1 -> CH8) replays each target channel's
+            //    full history (including player normal/emoji messages, Discord messages, and Recruit cards),
+            //    while re-selecting the same channel emits no duplicates.
+            //    Add an emoji message and a Discord-style message on CH1 first.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"m-ch1-emoji","msg":{"msg_type":2,"content":"11000001","nick_name":"RemoteMentor","create_time":1700000140} },
+                    {"from_peer":"{{verifiedGmNodeId}}","from_uid":{{gmUid}},"msg_id":"m-ch1-discord","msg":{"msg_type":1,"content":"hello from discord","nick_name":"[Discord] Tester","create_time":1700000150} }
+                ]}
+                """);
+
+            // Switch CH8 -> CH1 (wire 0): replays all CH1 messages (previously seen + newly added normal/emoji/Discord).
             InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_005,
                 new SelectChatChannelRequest { ChannelId = 0 });
             AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_005, nameof(SelectChatChannelResponse), "select channel 1 (wire 0)", maxPacketsToRead: 8).Code, "select channel 1 (wire 0) succeeds");
+            NotifyWorldChat ch1Replay = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "re-enter channel 1 history replay", maxPacketsToRead: 8);
+            AssertEqual(6, ch1Replay.ChatMessages.Count, "re-entering CH1 replays all 6 CH1 messages (players + emoji + Discord)");
+            AssertEqual("welcome players", ch1Replay.ChatMessages[0].Content, "CH1 replay[0] preserves GM player message");
+            AssertEqual("hi there", ch1Replay.ChatMessages[1].Content, "CH1 replay[1] preserves remote player message");
+            AssertEqual(localPlayerId, ch1Replay.ChatMessages[2].SenderId, "CH1 replay[2] preserves local self SenderId remap");
+            AssertEqual("synced later", ch1Replay.ChatMessages[3].Content, "CH1 replay[3] preserves synced player message");
+            AssertEqual(ChatMsgType.Emoji, ch1Replay.ChatMessages[4].MsgType, "CH1 replay[4] preserves player emoji MsgType");
+            AssertEqual("11000001", ch1Replay.ChatMessages[4].Content, "CH1 replay[4] preserves player emoji id");
+            AssertEqual("hello from discord", ch1Replay.ChatMessages[5].Content, "CH1 replay[5] preserves Discord message");
+
+            // Re-selecting CH1 while already on CH1 must not duplicate history.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_007,
+                new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_007, nameof(SelectChatChannelResponse), "re-select channel 1", maxPacketsToRead: 8).Code, "re-select channel 1 code");
+            AssertEqual(false, harness.TryReadAvailablePacket("no duplicate CH1 history on same-channel select", out _), "same-channel CH1 select emits no duplicate push");
+
+            // Switch CH1 -> CH2 (wire 1) -> CH1 (wire 0): CH2 Discord/text messages do not wipe CH1 player messages.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_008,
+                new SelectChatChannelRequest { ChannelId = 1 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_008, nameof(SelectChatChannelResponse), "switch CH1 -> CH2", maxPacketsToRead: 8).Code, "switch CH1 -> CH2 code");
+            NotifyWorldChat ch2Replay = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "re-enter channel 2 history replay", maxPacketsToRead: 8);
+            AssertEqual(1, ch2Replay.ChatMessages.Count, "re-entering CH2 replays CH2 history");
+            AssertEqual("channel two hello", ch2Replay.ChatMessages[0].Content, "CH2 replay content");
+
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_009,
+                new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_009, nameof(SelectChatChannelResponse), "switch CH2 -> CH1", maxPacketsToRead: 8).Code, "switch CH2 -> CH1 code");
+            NotifyWorldChat ch1AfterCh2 = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "CH2 -> CH1 history replay", maxPacketsToRead: 8);
+            AssertEqual(6, ch1AfterCh2.ChatMessages.Count, "switching CH2 -> CH1 restores all 6 CH1 player/emoji/Discord messages");
+
+            // Switch CH1 -> CH8 (wire 7): replays Recruit posts (including DlcRoomRecruitInfo) cleanly!
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_010,
+                new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_010, nameof(SelectChatChannelResponse), "switch CH1 -> CH8", maxPacketsToRead: 8).Code, "switch CH1 -> CH8 code");
+            NotifyWorldChat ch8Replay = ReadPushPayload<NotifyWorldChat>(harness, nameof(NotifyWorldChat), "re-enter channel 8 recruit replay", maxPacketsToRead: 8);
+            AssertEqual(4, ch8Replay.ChatMessages.Count, "re-entering CH8 replays all CH8 history entries");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, ch8Replay.ChatMessages[0].MsgType, "CH8 replay preserves first Recruit card MsgType");
+            AssertEqual("relink-p2p-1", ch8Replay.ChatMessages[0].DlcRoomRecruitInfo!.RoomId, "CH8 replay preserves first Recruit card RoomId");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, ch8Replay.ChatMessages[3].MsgType, "CH8 replay preserves latest Recruit card MsgType");
+            AssertEqual("relink-p2p-2", ch8Replay.ChatMessages[3].DlcRoomRecruitInfo!.RoomId, "CH8 replay preserves latest Recruit card RoomId");
+
+            // Re-selecting CH8 while already on CH8 emits no duplicates.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), harness.Session, 78_011,
+                new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(harness, 78_011, nameof(SelectChatChannelResponse), "re-select channel 8", maxPacketsToRead: 8).Code, "re-select channel 8 code");
+            AssertEqual(false, harness.TryReadAvailablePacket("no duplicate CH8 history on same-channel select", out _), "same-channel CH8 select emits no duplicate push");
         }
         finally
         {

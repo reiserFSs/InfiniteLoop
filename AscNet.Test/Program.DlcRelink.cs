@@ -1554,6 +1554,50 @@ internal partial class Program
             AssertEqual(0, CallOn<SelectChatChannelResponse>(harness3, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid3 re-select channel 8");
             AssertEqual(false, harness3.TryReadAvailablePacket("no duplicate recruit history", out _), "Re-select does not duplicate Recruit history");
 
+            // Poster (uid1) and viewer (uid3) switch away from Recruit (CH8 -> CH1) and back (CH1 -> CH8):
+            // CH1 is empty here so switching CH8 -> CH1 pushes nothing; switching CH1 -> CH8 must replay
+            // the Recruit post cleanly (with original poster SenderId preserved).
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness1, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 0 }).Response.Code, "uid1 switched CH8 -> CH1");
+            AssertEqual(false, harness1.TryReadAvailablePacket("uid1 empty CH1 has no history push", out _), "uid1 switching to empty CH1 emits no history push");
+            // Post a normal message on CH1 as uid1, then switch CH1 -> CH8 -> CH1 (uid1) and CH8 -> CH1 -> CH8 (uid3)
+            // to verify BOTH CH8 Recruit and CH1 player chat survive switching!
+            var (ch1SendRes, ch1SendPushes) = CallOn<SendChatResponse>(harness1, nameof(SendChatRequest),
+                new SendChatRequest { ChatData = new ChatData { ChannelType = ChatChannelType.World, MsgType = ChatMsgType.Normal, Content = "ch1 player msg" }, TargetIdList = [uid1] });
+            AssertEqual(0, ch1SendRes.Code, "uid1 sent CH1 normal message");
+            AssertEqual(true, ch1SendPushes.Any(p => p.Name == nameof(NotifyChatMessage)), "uid1 received live CH1 NotifyChatMessage");
+            _ = DrainAvailablePushes(harness1, 1); // trailing empty NotifyWorldChat after SendChatResponse
+
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness1, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid1 switched CH1 -> CH8");
+            var posterReplay = FindPush<NotifyWorldChat>(DrainAvailablePushes(harness1, 1), nameof(NotifyWorldChat));
+            AssertEqual(1, posterReplay.ChatMessages.Count, "Poster re-entering Recruit receives its Recruit card");
+            AssertEqual(uid1, posterReplay.ChatMessages[0].SenderId, "Poster Recruit replay preserves own SenderId");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, posterReplay.ChatMessages[0].MsgType, "Poster Recruit replay MsgType");
+            AssertEqual(roomDto.Id, posterReplay.ChatMessages[0].DlcRoomRecruitInfo!.RoomId, "Poster Recruit replay RoomId");
+
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness3, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 0 }).Response.Code, "uid3 switched CH8 -> CH1");
+            var uid3Ch1Replay = FindPush<NotifyWorldChat>(DrainAvailablePushes(harness3, 1), nameof(NotifyWorldChat));
+            AssertEqual(1, uid3Ch1Replay.ChatMessages.Count, "Viewer switching CH8 -> CH1 receives CH1 player message");
+            AssertEqual("ch1 player msg", uid3Ch1Replay.ChatMessages[0].Content, "Viewer CH1 replay preserves player text");
+            AssertEqual(uid1, uid3Ch1Replay.ChatMessages[0].SenderId, "Viewer CH1 replay preserves poster SenderId");
+            // Live multi-session World SendChatRequest on CH1 delivers to uid3 while uid3 is also on CH1,
+            // then uid1 switches back CH1 -> CH8 for the guild test below.
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness1, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 0 }).Response.Code, "uid1 switched CH8 -> CH1");
+            _ = DrainAvailablePushes(harness1, 1); // CH1 replay for uid1
+            var (ch1LiveRes, _) = CallOn<SendChatResponse>(harness1, nameof(SendChatRequest),
+                new SendChatRequest { ChatData = new ChatData { ChannelType = ChatChannelType.World, MsgType = ChatMsgType.Normal, Content = "ch1 live multi" }, TargetIdList = [uid1] });
+            AssertEqual(0, ch1LiveRes.Code, "uid1 sent second CH1 normal message");
+            _ = DrainAvailablePushes(harness1, 1); // trailing empty NotifyWorldChat
+            var uid3LiveCh1 = FindPush<NotifyChatMessage>(DrainAvailablePushes(harness3, 1), nameof(NotifyChatMessage));
+            AssertEqual("ch1 live multi", uid3LiveCh1.Content, "Same-channel local listener receives live World SendChatRequest");
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness1, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid1 switched back CH1 -> CH8");
+            _ = DrainAvailablePushes(harness1, 1); // CH8 replay for uid1
+
+            AssertEqual(0, CallOn<SelectChatChannelResponse>(harness3, nameof(SelectChatChannelRequest), new SelectChatChannelRequest { ChannelId = 7 }).Response.Code, "uid3 switched CH1 -> CH8");
+            var viewerReplay = FindPush<NotifyWorldChat>(DrainAvailablePushes(harness3, 1), nameof(NotifyWorldChat));
+            AssertEqual(1, viewerReplay.ChatMessages.Count, "Viewer re-entering Recruit receives Recruit card again");
+            AssertEqual(uid1, viewerReplay.ChatMessages[0].SenderId, "Viewer Recruit replay preserves original poster SenderId");
+            AssertEqual(roomDto.Id, viewerReplay.ChatMessages[0].DlcRoomRecruitInfo!.RoomId, "Viewer Recruit replay RoomId");
+
             // uid2 clicks Join using the exact card fields (RoomId, NodeId, World, Version) -> joins uid1's room!
             var enterRes = CallOn<DlcEnterTargetRoomResponse>(harness2, nameof(DlcEnterTargetRoomRequest), new DlcEnterTargetRoomRequest
             {
