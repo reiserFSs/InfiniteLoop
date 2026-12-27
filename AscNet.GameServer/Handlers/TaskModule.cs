@@ -114,6 +114,7 @@ namespace AscNet.GameServer.Handlers
         private const int WarZoneTaskType = 10;
         private const int DormNormalTaskType = 12;
         private const int DormDailyTaskType = 13;
+        private const int AffectionStoryTaskType = 94;
         internal const int DormEventCompletionConditionType = 29005;
         private static readonly HashSet<int> SnapshotConditionTypes =
             [10101, 10102, 10117, 10202, 11201, 12201, 12208, 12209, 12211, 13101, 13102, 13104, 13105, 13106, 13107, 13213, 13214, 15101, 15201, 15207, 15220, 15225, 15226, 15227, 19002, 35002, 76100, 76101, 76102, 76103, 89001];
@@ -211,6 +212,14 @@ namespace AscNet.GameServer.Handlers
         });
         private static readonly Lazy<IReadOnlyDictionary<int, TaskTable>> GuildAchievementTasksById = new(() =>
             GuildAchievementTaskList.Value.ToDictionary(task => task.Id));
+        private static readonly Lazy<TaskTable[]> AffectionStoryTaskList = new(() =>
+            TableReaderV2.Parse<TaskTable>()
+                .Where(task => task.Type == AffectionStoryTaskType)
+                .OrderByDescending(task => task.Priority)
+                .ThenBy(task => task.Id)
+                .ToArray());
+        private static readonly Lazy<IReadOnlyDictionary<int, TaskTable>> AffectionStoryTasksById = new(() =>
+            AffectionStoryTaskList.Value.ToDictionary(task => task.Id));
         private static readonly Lazy<CurrentConditionTable[]> CurrentStageClearConditions = new(() =>
         {
             List<CurrentConditionTable> result = [];
@@ -1140,6 +1149,30 @@ namespace AscNet.GameServer.Handlers
             RememberSentTasks(session, tasks);
         }
 
+        public static void SendAffectionStoryTaskSync(Session session)
+        {
+            uint recordTime = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            Dictionary<uint, Session.TaskSyncState>? lastSent = session.LastSentTasks;
+            List<SyncTask> tasks = [];
+            foreach (MissionTaskProgress p in BuildAffectionStoryTaskProgress(session))
+            {
+                var state = new Session.TaskSyncState(p.State, (uint)p.ConditionId, p.Value);
+                if (lastSent is not null)
+                {
+                    if (lastSent.TryGetValue((uint)p.TaskId, out Session.TaskSyncState prev) && prev.Equals(state))
+                        continue;
+                    lastSent[(uint)p.TaskId] = state;
+                }
+                else if (p.State == TaskStateActive && p.Value == 0)
+                {
+                    continue;
+                }
+                tasks.Add(ToSyncTask(p, recordTime));
+            }
+            if (tasks.Count > 0)
+                session.SendPush(new NotifyTask { Tasks = new() { Tasks = tasks } });
+        }
+
         public static List<LoginTask> BuildTaskData(Session session) =>
             BuildTaskDataCore(session, filterClientDefaults: false);
 
@@ -1275,6 +1308,7 @@ namespace AscNet.GameServer.Handlers
             AddMission(BuildPassportTaskProgress(session));
             AddMission(BuildAccumulateExpendTaskProgress(session));
             AddMission(BuildGuildAchievementProgress(session, claimedLookup));
+            AddMission(BuildAffectionStoryTaskProgress(session, claimedLookup));
             AddSyncAsLogin(GuildWarModule.BuildTaskData(session));
             AddMission(BuildBiancaTaskProgress(session.player.BiancaTheatre, claimedLookup));
             AddLogin(Theatre3Module.BuildTasks(session));
@@ -1532,6 +1566,7 @@ namespace AscNet.GameServer.Handlers
             ProcessMission(BuildAccumulateExpendTaskProgress(session));
             ProcessMission(BuildTransfiniteTaskProgress(session));
             ProcessMission(BuildGuildAchievementProgress(session, claimedLookup));
+            ProcessMission(BuildAffectionStoryTaskProgress(session, claimedLookup));
             ProcessSync(GuildWarModule.BuildTaskData(session));
             ProcessMission(BuildBiancaTaskProgress(session.player.BiancaTheatre, claimedLookup));
             ProcessLogin(Theatre3Module.BuildTasks(session));
@@ -2725,6 +2760,7 @@ namespace AscNet.GameServer.Handlers
             }
 
             ConsiderStory(BuildStoryTaskProgress(session));
+            ConsiderMission(BuildAffectionStoryTaskProgress(session, claimedSet.Contains));
             if (includeActionPointSources)
                 ConsiderMission(BuildDormTaskProgress(session));
 
@@ -3474,7 +3510,29 @@ namespace AscNet.GameServer.Handlers
             return result;
         }
 
-        private enum TaskClaimKind { Current, Transfinite, Passport, AccumulateExpend, Dorm, Story, LifeTree, GuildAchievement, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event, Mentor }
+        private static IEnumerable<MissionTaskProgress> BuildAffectionStoryTaskProgress(Session session, Func<int, bool>? claimed = null)
+        {
+            HashSet<int>? claimedSet = claimed is null ? session.GetClaimedTaskIds() : null;
+            bool IsClaimed(int id) => claimedSet is not null ? claimedSet.Contains(id) : claimed!(id);
+            IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+            TaskTable[] tasks = AffectionStoryTaskList.Value;
+            List<MissionTaskProgress> result = new(tasks.Length);
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                TaskTable task = tasks[i];
+                bool passed = conditions.TryGetValue(task.Condition, out ConditionTable? condition)
+                    && condition.Type is 15201 or 15222
+                    && condition.Params.Count > 1
+                    && condition.Params.Skip(1).All(stageId => HasPassedStage(session, stageId));
+                int target = Math.Max(1, task.Result ?? 1);
+                int value = passed ? target : 0;
+                int state = IsClaimed(task.Id) ? TaskStateFinish : passed ? TaskStateAchieved : TaskStateActive;
+                result.Add(new MissionTaskProgress(task.Id, task.Condition, value, state));
+            }
+            return result;
+        }
+
+        private enum TaskClaimKind { Current, Transfinite, Passport, AccumulateExpend, Dorm, Story, LifeTree, GuildAchievement, AffectionStory, SameColorGame, LinkageDraw, Envelope, FangKuai, DayTask, TransfiniteTower, Punishaar, CerberusGame, Reform, SkyTower, Event, Mentor }
 
         private sealed record PreparedTaskClaim(int TaskId, TaskClaimKind Kind, string ClaimKey, List<RewardGoodsTable> Goods);
 
@@ -3619,6 +3677,13 @@ namespace AscNet.GameServer.Handlers
                 key = $"story-task:{taskId}";
                 achieved = BuildStoryTaskProgress(session, storyClaimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
                 goods = RewardHandler.GetRewardGoods(story.RewardId);
+            }
+            else if (AffectionStoryTasksById.Value.GetValueOrDefault(taskId) is { } affectionStory)
+            {
+                kind = TaskClaimKind.AffectionStory;
+                key = $"affection-story-task:{taskId}";
+                achieved = BuildAffectionStoryTaskProgress(session, claimed).Any(row => row.TaskId == taskId && row.State == TaskStateAchieved);
+                goods = RewardHandler.GetRewardGoods(affectionStory.RewardId ?? 0);
             }
             else if (SameColorTaskRow(taskId) is { } sameColor)
             {
@@ -3825,6 +3890,9 @@ namespace AscNet.GameServer.Handlers
                     break;
                 case TaskClaimKind.GuildAchievement:
                     CollectMission(BuildGuildAchievementProgress(session, claimedLookup), includeChangedInSource: true);
+                    break;
+                case TaskClaimKind.AffectionStory:
+                    CollectMission(BuildAffectionStoryTaskProgress(session, claimedLookup));
                     break;
                 case TaskClaimKind.Mentor:
                     CollectMission(BuildMentorTaskProgress(session));

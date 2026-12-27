@@ -41,8 +41,10 @@ public static partial class ArchiveCgModule
         switch (row.Type)
         {
             case 10105:
-                // The CG closure contains ordinary stages, not Bfrt/Assign mode stages.
-                return (session, _) => session.stage.Stages.TryGetValue((uint)value, out var stage) && stage.Passed;
+                // Includes ordinary stages and BigWorld stages (e.g., 10450102 -> Condition 84103536 -> CG 101358).
+                return (session, _) =>
+                    (session.stage.Stages.TryGetValue((uint)value, out var stage) && stage.Passed)
+                    || BigWorld.BigWorldMainlineModule.HasPassedStage(session, value);
             case 11104:
                 // XFashionManager.CheckHasFashion tests ownership, not the separate IsLock flag.
                 return (session, _) =>

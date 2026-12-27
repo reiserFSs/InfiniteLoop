@@ -62,7 +62,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             int playerId = checked((int)player.PlayerData.Id);
             bool online = IsOnline;
             List<Theatre5WorldNpcData> npcs = isMainline
-                ? BigWorldCharacterModule.BuildMainlineNpcList(player)
+                ? BigWorldMainlineModule.BuildStageTeam(player, levelId)
                 : BuildNpcList(player);
             int curNpcPos;
             if (isMainline)

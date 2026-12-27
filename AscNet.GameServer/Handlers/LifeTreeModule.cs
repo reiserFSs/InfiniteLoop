@@ -339,7 +339,8 @@ namespace AscNet.GameServer.Handlers
                 {
                     10101 => condition.Params.All(value => session.player.PlayerData.Level >= value),
                     10105 => condition.Params.All(value =>
-                        session.stage.Stages.TryGetValue((uint)value, out StageDatum? stage) && stage.Passed),
+                        (session.stage.Stages.TryGetValue((uint)value, out StageDatum? stage) && stage.Passed)
+                        || BigWorld.BigWorldMainlineModule.HasPassedStage(session, value)),
                     10102 => condition.Params.All(value =>
                         session.character.Characters.Any(character => character.Id == (uint)value)),
                     _ => false

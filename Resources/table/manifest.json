@@ -13520,6 +13520,48 @@
       "rows": 36,
       "columns": 4,
       "contentSha256": "58015ec3d0ef4cb58e4c4638f6b8a5fb770d0a72c491d22417ac0aa537f0decc"
+    },
+    {
+      "path": "share/bigworld/fuben/Stage.tsv",
+      "naturalKey": "StageId",
+      "filter": "all",
+      "source": [
+        "7.0 installed document index sha1:ea32ecd0c1abf1383d8cb152e277e8d43e5acecd; share/bigworld/fuben/Stage.tab (json sha256:bundle-tab; tab sha256:9651e37fb9716df278b047c236aae22c208764bd03c388457aafa770b24563df)"
+      ],
+      "transformation": [
+        "ExactTable exact typed decode from installed 7.0 document bundle; all rows imported"
+      ],
+      "rows": 44,
+      "columns": 17,
+      "contentSha256": "db60bf9c67ba0ab2bf18b24e7e0613431f89dce57721bf7e47230ac6baaeb692"
+    },
+    {
+      "path": "share/statussyncfight/level/BigWorldStageLevel.tsv",
+      "naturalKey": "StageId",
+      "filter": "all",
+      "source": [
+        "7.0 installed document index sha1:ea32ecd0c1abf1383d8cb152e277e8d43e5acecd; share/statussyncfight/level/BigWorldStageLevel.tab (json sha256:bundle-tab; tab sha256:366f21dcc558a540cebea63fbb3b09a727b24e673737317bae62b830de3faea4)"
+      ],
+      "transformation": [
+        "ExactTable exact typed decode from installed 7.0 document bundle; all rows imported"
+      ],
+      "rows": 14,
+      "columns": 6,
+      "contentSha256": "f31d1650000c5bb325474c80e9cfdc2d8f808e7f3bebe31094a7c556534484aa"
+    },
+    {
+      "path": "share/bigworld/fuben/bigworldmainline/teamsyspreset/BigWorldStageTeamPresetConfig.tsv",
+      "naturalKey": "StageId",
+      "filter": "all",
+      "source": [
+        "7.0 installed document index sha1:ea32ecd0c1abf1383d8cb152e277e8d43e5acecd; share/bigworld/fuben/bigworldmainline/teamsyspreset/BigWorldStageTeamPresetConfig.tab (json sha256:bundle-tab; tab sha256:9b6b1dde24bf4c761fdd079269a82ad61d078cbd0cc3f5e8983fbc4b7fa14105)"
+      ],
+      "transformation": [
+        "ExactTable exact typed decode from installed 7.0 document bundle; all rows imported"
+      ],
+      "rows": 14,
+      "columns": 2,
+      "contentSha256": "40b6db19cae31e53e084350c43cd364233f87309a789e13e3850b1dc68c38621"
     }
   ],
   "validationNotes": [

@@ -514,6 +514,7 @@ namespace AscNet.GameServer
         internal ulong ArchiveCgFingerprint1;
         internal ulong ArchiveCgFingerprint2;
         internal long ArchiveCgFingerprintNowUnix;
+        internal int BigWorldStagePassVersion;
 
         internal void MarkSnapshotTaskSyncInitialized(int charCount, ulong charHash, int partnerCount, ulong partnerHash, int claimedCount)
         {

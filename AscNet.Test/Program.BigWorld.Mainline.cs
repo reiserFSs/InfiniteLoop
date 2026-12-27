@@ -1,6 +1,7 @@
 using AscNet.Common.Database;
 using AscNet.Common.Database.Models;
 using AscNet.Common.MsgPack;
+using AscNet.Common.Util;
 using AscNet.GameServer;
 using AscNet.GameServer.Handlers;
 using AscNet.GameServer.Handlers.BigWorld;
@@ -142,9 +143,9 @@ namespace AscNet.Test
                     new BigWorldEnterStageRequest { ChapterId = challengeChapterId, StageId = 10450101 }).Code, "mismatched chapter rejected");
                 AssertEqual(25212007, client.Call<BigWorldEnterStoryResponse>("BigWorldEnterStoryRequest",
                     new BigWorldEnterStoryRequest { StageId = 10450101 }).Code, "battle stage rejected by EnterStory");
-                AssertEqual(25212015, client.Call<BigWorldMainlineGetStageSaveResponse>("BigWorldMainlineGetStageSaveRequest",
+                AssertEqual(25212017, client.Call<BigWorldMainlineGetStageSaveResponse>("BigWorldMainlineGetStageSaveRequest",
                     new BigWorldMainlineGetStageSaveRequest { ChapterId = 9999 }).Code, "unknown MainId rejected by GetStageSave");
-                AssertEqual(25212015, client.Call<BigWorldMainlineDeleteStageSaveResponse>("BigWorldMainlineDeleteStageSaveRequest",
+                AssertEqual(25212017, client.Call<BigWorldMainlineDeleteStageSaveResponse>("BigWorldMainlineDeleteStageSaveRequest",
                     new BigWorldMainlineDeleteStageSaveRequest { ChapterId = 9999 }).Code, "unknown MainId rejected by DeleteStageSave");
 
                 // Chapter OpenCondition 770400 (Normal Story 1-12 stage 10010304): locked until cleared.
@@ -186,7 +187,7 @@ namespace AscNet.Test
 
                 // Mid-stage pending achievement + failure boundaries + delete save clears pending.
                 AssertEqual(false, BigWorldMainlineModule.CompleteStageAchievement(harness.Session, 10450101, 1045010401, out int wrongAchCode), "wrong stage achievement rejected");
-                AssertEqual(25212013, wrongAchCode, "wrong stage achievement code");
+                AssertEqual(25212015, wrongAchCode, "wrong stage achievement code");
                 client.Pushes.Clear();
                 AssertEqual(true, BigWorldMainlineModule.CompleteStageAchievement(harness.Session, 10450101, 1045010101, out int achCode), "pending achievement recorded");
                 AssertEqual(0, achCode, "pending achievement code 0");
@@ -195,7 +196,7 @@ namespace AscNet.Test
                     MessagePackSerializer.Deserialize<Packet.Push>(achPacket.Content).Content);
                 AssertEqual((10450101, 1045010101), (achPush.StageId, achPush.AchievementId), "pending achievement push payload");
                 AssertEqual(false, BigWorldMainlineModule.CompleteStageAchievement(harness.Session, 10450101, 1045010101, out int dupAchCode), "duplicate achievement rejected");
-                AssertEqual(25212014, dupAchCode, "duplicate achievement code");
+                AssertEqual(25212016, dupAchCode, "duplicate achievement code");
 
                 // Delete stage save clears both saved stage and pending achievements on 10450101; repeat delete is idempotent.
                 AssertEqual(0, client.Call<BigWorldMainlineDeleteStageSaveResponse>("BigWorldMainlineDeleteStageSaveRequest",
@@ -231,14 +232,14 @@ namespace AscNet.Test
                 AssertEqual(false, BigWorldMainlineModule.BuildLoginStageDataList(player).Single(s => s.StageId == 10450301).Passed, "training stage never marks passed");
 
                 // ---- 3. Achievements across stages + ReceiveAchievement + ReceiveTreasure.
-                AssertEqual(25212018, client.Call<BigWorldMainlineReceiveAchievementResponse>("BigWorldMainlineReceiveAchievementRequest",
+                AssertEqual(25212020, client.Call<BigWorldMainlineReceiveAchievementResponse>("BigWorldMainlineReceiveAchievementRequest",
                     new BigWorldMainlineReceiveAchievementRequest { MainId = mainId }).Code, "achievement reward blocked before 13/13");
-                AssertEqual(25212015, client.Call<BigWorldMainlineReceiveAchievementResponse>("BigWorldMainlineReceiveAchievementRequest",
+                AssertEqual(25212017, client.Call<BigWorldMainlineReceiveAchievementResponse>("BigWorldMainlineReceiveAchievementRequest",
                     new BigWorldMainlineReceiveAchievementRequest { MainId = 9999 }).Code, "unknown MainId rejected for achievement");
-                AssertEqual(25212015, client.Call<BigWorldMainlineReceiveTreasureResponse>("BigWorldMainlineReceiveTreasureRequest",
+                AssertEqual(25212017, client.Call<BigWorldMainlineReceiveTreasureResponse>("BigWorldMainlineReceiveTreasureRequest",
                     new BigWorldMainlineReceiveTreasureRequest { MainId = 9999 }).Code, "unknown MainId rejected for treasure");
-                AssertEqual(25212019, client.Call<BigWorldMainlineReceiveTreasureResponse>("BigWorldMainlineReceiveTreasureRequest",
-                    new BigWorldMainlineReceiveTreasureRequest { MainId = mainId }).Code, "unconfigured treasure returns 25212019");
+                AssertEqual(25212021, client.Call<BigWorldMainlineReceiveTreasureResponse>("BigWorldMainlineReceiveTreasureRequest",
+                    new BigWorldMainlineReceiveTreasureRequest { MainId = mainId }).Code, "unconfigured treasure returns 25212021");
 
                 (int StageId, int[] Achievements)[] stageAchievements =
                 [
@@ -280,14 +281,14 @@ namespace AscNet.Test
                     (achClaim.Code, achClaim.RewardGoodsList.Count, achClaim.RewardGoodsList[0].TemplateId),
                     "Main achievement reward grants 13019745");
                 AssertEqual(true, client.HasPush(nameof(NotifyScoreTitleInfo)), "ScoreTitle push sent before achievement response");
-                AssertEqual(25212017, client.Call<BigWorldMainlineReceiveAchievementResponse>(
+                AssertEqual(25212019, client.Call<BigWorldMainlineReceiveAchievementResponse>(
                     "BigWorldMainlineReceiveAchievementRequest",
                     new BigWorldMainlineReceiveAchievementRequest { MainId = mainId }).Code, "repeat achievement claim rejected");
 
                 // ---- 4. HardMode Challenge settlement (two distinct challenge stages: 10450201 & 10450202).
                 AssertEqual(false, BigWorldMainlineModule.FinishHardModeStage(harness.Session, 10450101, true, 10000, null, out _, out int notHardCode),
                     "non-HardMode stage rejected by FinishHardModeStage");
-                AssertEqual(25212012, notHardCode, "non-HardMode error code");
+                AssertEqual(25212014, notHardCode, "non-HardMode error code");
 
                 // Defeat on 10450201: no pass, no rewards.
                 AssertEqual(true, BigWorldMainlineModule.FinishHardModeStage(harness.Session, 10450201, false, 45_000, null, out List<RewardGoods> defeatRewards, out int defeatCode),
@@ -3277,6 +3278,8 @@ namespace AscNet.Test
                 AssertEqual((543.5, 170.2, 1176.58, 1),
                     (player.BigWorldState.LastPosition!.X, player.BigWorldState.LastPosition.Y, player.BigWorldState.LastPosition.Z, player.BigWorldState.CurNpcPos),
                     "SkyGarden LastPosition and CurNpcPos preserved across Mainline online entry");
+
+                ValidateChaosAffectionStory();
             }
             finally
             {
@@ -3286,6 +3289,358 @@ namespace AscNet.Test
             }
 
             Console.WriteLine("BigWorld Mainline validation passed.");
+        }
+
+        // Chaos (1441003) Affection Story ("Dream Ferrier's Wish", BigWorldStage 13021701..13021706,
+        // instance stage 13021705 -> World 500 Levels 1101/1102, and Type 94 tasks 99054 & 99055).
+        private static void ValidateChaosAffectionStory()
+        {
+            var bwStages = TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.fuben.StageTable>().ToDictionary(r => r.StageId);
+            var bwStageLevels = TableReaderV2.Parse<AscNet.Table.V2.share.statussyncfight.level.BigWorldStageLevelTable>().ToDictionary(r => r.StageId);
+            var teamPresets = TableReaderV2.Parse<AscNet.Table.V2.share.bigworld.fuben.bigworldmainline.teamsyspreset.BigWorldStageTeamPresetConfigTable>().ToDictionary(r => r.StageId);
+
+            foreach (int sid in new[] { 13021701, 13021702, 13021703, 13021704, 13021705, 13021706 })
+            {
+                AssertEqual(true, bwStages.ContainsKey(sid), $"Chaos affection BigWorldStage {sid} exists");
+                AssertEqual(95, bwStages[sid].Type, $"Chaos affection BigWorldStage {sid} Type=95");
+                AssertEqual(sid == 13021705 ? 0 : 1, bwStages[sid].IsStory, $"Chaos affection BigWorldStage {sid} IsStory");
+            }
+            AssertEqual((500, 1101, "1101,1102"),
+                (bwStageLevels[13021705].WorldId, bwStageLevels[13021705].StartLevelId, string.Join(",", bwStageLevels[13021705].LevelIds)),
+                "Chaos affection stage 13021705 BigWorldStageLevel mapping");
+            AssertEqual(4, teamPresets[13021705].TeamSysPresetId, "Chaos affection stage 13021705 TeamSysPresetId");
+
+            const long playerId = 99_441_003L;
+            var cleanupFilter = Builders<BigWorldMainlineData>.Filter.Eq(d => d.PlayerId, playerId);
+            BigWorldMainlineData.collection.DeleteOne(cleanupFilter);
+            CommanderData.DeleteForPlayerId(playerId);
+
+            Player player = CreateDrawCompatibilityPlayer(playerId);
+            player.PlayerData.Level = 120;
+            Character character = CreateDrawCompatibilityCharacter(playerId);
+            Inventory inventory = CreateDrawCompatibilityInventory(playerId, []);
+            Stage stage = CreateLoginAccountCompatibilityStage(playerId);
+            using MongoCollectionOverride mongo = MongoCollectionOverride.InstallForDailySignInCompatibility(
+                out _, out _, out _);
+            using LoopbackSessionHarness harness = new(character, player, inventory, "chaos-affection-story", startClientLoop: false);
+            harness.Session.stage = stage;
+
+            string? originalEngine = Environment.GetEnvironmentVariable("ASCNET_BIGWORLD_ENGINE");
+            Environment.SetEnvironmentVariable("ASCNET_BIGWORLD_ENGINE", "online-min");
+            var prevSchedule = BigWorldLevelActions.Schedule;
+            BigWorldLevelActions.Schedule = static (_, action) => action();
+            try
+            {
+                BigWorldCoreClient client = new(harness);
+                // Seed LastSentTasks baseline as login does: untouched Active/0 Type 94 tasks are omitted at login.
+                var initialLoginTasks = TaskModule.BuildLoginTasks(harness.Session);
+                AssertEqual(false, initialLoginTasks.Any(t => t.Id is 99054 or 99055 or 99052),
+                    "filtered login payload omits untouched Active/0 Type 94 affection tasks");
+
+                // Prerequisite & validation checks.
+                AssertEqual(25212009, client.Call<BigWorldEnterStoryResponse>("BigWorldEnterStoryRequest",
+                    new BigWorldEnterStoryRequest { StageId = 13021702 }).Code, "13021702 rejected before 13021701");
+                AssertEqual(25212007, client.Call<BigWorldEnterStoryResponse>("BigWorldEnterStoryRequest",
+                    new BigWorldEnterStoryRequest { StageId = 13021705 }).Code, "13021705 rejected by EnterStory");
+                AssertEqual(25212002, client.Call<BigWorldEnterStageResponse>("BigWorldEnterStageRequest",
+                    new BigWorldEnterStageRequest { ChapterId = 1045, StageId = 13021705 }).Code, "13021705 rejects non-zero ChapterId");
+                AssertEqual(25212009, client.Call<BigWorldEnterStageResponse>("BigWorldEnterStageRequest",
+                    new BigWorldEnterStageRequest { ChapterId = 0, StageId = 13021705 }).Code, "13021705 rejected before 13021704");
+                AssertEqual(25212014, client.Call<BigWorldEnterStageResponse>("BigWorldEnterStageRequest",
+                    new BigWorldEnterStageRequest { ChapterId = 0, StageId = 13021701 }).Code, "story stage 13021701 rejected by EnterStage (BigWorldMainlineStageTypeNotMatch=25212014)");
+
+                // Clear AVG story stages 1..4 sequentially.
+                foreach (int sid in new[] { 13021701, 13021702, 13021703, 13021704 })
+                {
+                    client.Pushes.Clear();
+                    BigWorldEnterStoryResponse res = client.Call<BigWorldEnterStoryResponse>("BigWorldEnterStoryRequest",
+                        new BigWorldEnterStoryRequest { StageId = sid });
+                    AssertEqual(0, res.Code, $"Chaos story {sid} clears");
+                    NotifyBigWorldStageData stPush = client.Pushed<NotifyBigWorldStageData>(nameof(NotifyBigWorldStageData));
+                    AssertEqual((sid, true), (stPush.StageList[0].StageId, stPush.StageList[0].Passed),
+                        $"Chaos story {sid} pushes NotifyBigWorldStageData(Passed=true)");
+                    if (sid == 13021703)
+                    {
+                        var taskPushes = client.Pushes
+                            .Where(p => p.Name == nameof(NotifyTask))
+                            .Select(p => MessagePackSerializer.Deserialize<NotifyTask>(p.Content))
+                            .SelectMany(n => n.Tasks.Tasks)
+                            .ToList();
+                        AssertEqual(true, taskPushes.Any(t => t.Id == 99054 && t.State == 3),
+                            "clearing 13021703 pushes Type 94 task 99054 as Achieved (3)");
+                    }
+                }
+
+                // Claim Type 94 task 99054 (Chaos Major Affection Story 1 -> 50 Black Cards).
+                FinishTaskResponse claim1 = client.Call<FinishTaskResponse>("FinishTaskRequest", new FinishTaskRequest { TaskId = 99054 });
+                AssertEqual((0, 1, 3, 50),
+                    (claim1.Code, claim1.RewardGoodsList.Count, claim1.RewardGoodsList[0].TemplateId, claim1.RewardGoodsList[0].Count),
+                    "task 99054 claim grants 50 Black Cards");
+                AssertEqual(20026006, client.Call<FinishTaskResponse>("FinishTaskRequest", new FinishTaskRequest { TaskId = 99054 }).Code,
+                    "task 99054 rejects duplicate claim");
+                AssertEqual(20026007, client.Call<FinishTaskResponse>("FinishTaskRequest", new FinishTaskRequest { TaskId = 99055 }).Code,
+                    "task 99055 rejects claim before 13021706");
+
+                // Enter playable instance stage 13021705 -> World 500, Level 1101 -> Level 1102 -> settle.
+                client.Pushes.Clear();
+                BigWorldEnterStageResponse enter1705 = client.Call<BigWorldEnterStageResponse>("BigWorldEnterStageRequest",
+                    new BigWorldEnterStageRequest { ChapterId = 0, StageId = 13021705 });
+                AssertEqual((0, 0), (enter1705.Code, enter1705.LevelId), "13021705 EnterStage accepted with LevelId=0");
+
+                BigWorldEnterWorldResponse enter1101 = client.Call<BigWorldEnterWorldResponse>("BigWorldEnterWorldRequest",
+                    new BigWorldEnterWorldRequest { WorldId = 500, LevelId = 1101, UniverseType = 2 });
+                AssertEqual((0, 500, 1101), (enter1101.Code, enter1101.EnterResultData!.WorldData!.WorldId, enter1101.EnterResultData.WorldData.LevelId),
+                    "13021705 enters World 500 Level 1101");
+                List<Theatre5WorldNpcData> npcs1101 = enter1101.EnterResultData.WorldData.Players[0].NpcList;
+                AssertEqual((1, 3004, 3032, true, 9999102),
+                    (npcs1101.Count, npcs1101[0].Id, npcs1101[0].TrialId, npcs1101[0].IsPlayerSelf, npcs1101[0].Character!.FashionId),
+                    "13021705 Level 1101 spawns TrialPlayerSelfNpc 3032 (NpcId=3004, FashionId=9999102)");
+
+                // Load Level 1101 -> starts BT 1101.
+                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                    "RpcPlayerEnterLevelComplete", BigWorldXRpc.Args(1101), (byte)1, 1101, (byte)15 }).Code,
+                    "Level 1101 enter complete starts BT 1101");
+                List<object?[]> start1101 = client.XRpcPushes("XRpcCommon");
+                AssertEqual(true, start1101.Any(e => (string)e[0]! == "RpcBtStart"), "BT 1101 started");
+
+                static byte[] BtComplete(int btId, int hostId, int nodeId) =>
+                    MessagePackSerializer.Serialize(new Dictionary<string, object>
+                    {
+                        ["k"] = new Dictionary<string, int> { ["i"] = btId, ["hi"] = hostId, ["t"] = 0 },
+                        ["oi"] = nodeId,
+                    });
+
+                void FinishClientActionLists(List<object?[]> initialPushes, int levelId,
+                    List<object?[]>? allXRpcPushes = null, List<(string Name, byte[] Content)>? allNamedPushes = null)
+                {
+                    if (allNamedPushes is not null)
+                        allNamedPushes.AddRange(client.Pushes);
+                    Queue<object?[]> queue = new(initialPushes);
+                    int guard = 0;
+                    while (queue.Count > 0 && guard++ < 64)
+                    {
+                        object?[] entry = queue.Dequeue();
+                        allXRpcPushes?.Add(entry);
+                        if ((string)entry[0]! != "RpcLevelActionClientExecute")
+                            continue;
+                        MessagePackReader reader = new((byte[])entry[1]!);
+                        int listId = 0, startIdx = 0, endIdx = 0;
+                        string? ctxName = null;
+                        Dictionary<string, int> ctxFields = new();
+                        for (int n = reader.ReadMapHeader(); n > 0; n--)
+                        {
+                            switch (reader.ReadString())
+                            {
+                                case "ActionListId": listId = reader.ReadInt32(); break;
+                                case "StartIndex": startIdx = reader.ReadInt32(); break;
+                                case "EndIndex": endIdx = reader.ReadInt32(); break;
+                                case "LaunchContext":
+                                    ctxName = reader.ReadString();
+                                    for (int f = reader.ReadMapHeader(); f > 0; f--)
+                                        ctxFields[reader.ReadString()!] = reader.ReadInt32();
+                                    break;
+                                default: reader.Skip(); break;
+                            }
+                        }
+                        LevelActionContext ctx = ctxName switch
+                        {
+                            "XLevelBtObjectiveContext" => new BtObjectiveActionContext(
+                                ctxFields["BtId"], ctxFields["BtHostId"], ctxFields["BtType"], ctxFields["NodeId"], ctxFields["ObjectiveState"], levelId),
+                            "XLevelBtSucceedContext" => new BtSucceedActionContext(
+                                ctxFields["BtId"], ctxFields["BtHostId"], ctxFields["BtType"], ctxFields["NodeId"], levelId),
+                            "XLevelBtActionNodeContext" => new BtActionNodeContext(
+                                ctxFields["BtId"], ctxFields["BtHostId"], ctxFields["BtType"], ctxFields["NodeId"], levelId),
+                            _ => throw new InvalidOperationException($"Unexpected context {ctxName}")
+                        };
+                        AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                            "RpcLevelActionClientExecuteFinish",
+                            BigWorldLevelActions.BuildFinishMessage(listId, startIdx, endIdx, ctx),
+                            (byte)1, levelId, (byte)15 }).Code,
+                            $"Level {levelId} client action list {listId} [{startIdx}..{endIdx}] finish");
+                        if (allNamedPushes is not null)
+                            allNamedPushes.AddRange(client.Pushes);
+                        foreach (object?[] follow in client.XRpcPushes("XRpcCommon"))
+                            queue.Enqueue(follow);
+                    }
+                }
+
+                List<object?[]> DrainXRpcPushes()
+                {
+                    client.Pushes.Clear();
+                    while (harness.TryReadAvailablePacket("chaos interact push", out Packet packet))
+                    {
+                        AssertEqual(Packet.ContentType.Push, packet.Type, "expected push from BT interact");
+                        Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(packet.Content);
+                        client.Pushes.Add((push.Name, push.Content));
+                    }
+                    return client.XRpcPushes("XRpcCommon");
+                }
+
+                // Drive BT 1101 to completion:
+                // Node 3 (Drama_1101_01) -> Node 23 (Interact NPC 170000003) -> Node 6 (Drama_1101_03)
+                // -> Node 7, 8, 10 (ReachTargetPosition) -> Node 12 parallel (Interact SO 170000001..170000004)
+                // -> Node 18 (Interact SO 170000028 -> FinishMainlineInstLevel(IsLastLevelInStage=false))
+                // -> Node 19 (RequestEnterInstLevel 1102).
+                FinishClientActionLists(start1101, 1101);
+                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                    "RpcDramaFinishNotify", BigWorldXRpc.Args("Drama_1101_01", 0, new Dictionary<int, List<int>>()), (byte)1, 1101, (byte)15 }).Code, "1101 N3 Drama_1101_01");
+                FinishClientActionLists(client.XRpcPushes("XRpcCommon"), 1101);
+
+                BigWorldBtRuntime.OnInteract(harness.Session, BigWorldActors.NpcType, 170000003, 1);
+                FinishClientActionLists(DrainXRpcPushes(), 1101);
+
+                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                    "RpcDramaFinishNotify", BigWorldXRpc.Args("Drama_1101_03", 0, new Dictionary<int, List<int>>()), (byte)1, 1101, (byte)15 }).Code, "1101 N6 Drama_1101_03");
+                FinishClientActionLists(client.XRpcPushes("XRpcCommon"), 1101);
+
+                foreach (int reachNode in new[] { 7, 8, 10 })
+                {
+                    AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                        "RpcBtObjectiveCompleteRequest", BtComplete(1, 1101, reachNode), (byte)1, 1101, (byte)15 }).Code,
+                        $"1101 ReachTargetPosition N{reachNode}");
+                    FinishClientActionLists(client.XRpcPushes("XRpcCommon"), 1101);
+                }
+
+                foreach (int soPlaceId in new[] { 170000001, 170000002, 170000003, 170000004 })
+                {
+                    BigWorldBtRuntime.OnInteract(harness.Session, BigWorldActors.SceneObjectType, soPlaceId, 1);
+                    FinishClientActionLists(DrainXRpcPushes(), 1101);
+                }
+
+                // Node 18 exitac fires FinishMainlineInstLevel(IsLastLevelInStage=false) then Node 19 switches to Level 1102.
+                BigWorldBtRuntime.OnInteract(harness.Session, BigWorldActors.SceneObjectType, 170000028, 1);
+                List<object?[]> switch1102Pushes = [];
+                FinishClientActionLists(DrainXRpcPushes(), 1101, switch1102Pushes);
+                AssertEqual(false, BigWorldMainlineModule.HasPassedStage(player, 13021705),
+                    "1101 FinishMainlineInstLevel(IsLastLevelInStage=false) does not settle 13021705 early");
+                AssertEqual(true, switch1102Pushes.Any(e => (string)e[0]! == "RpcPlayerSwitchLevelNotify"),
+                    "1101 Node 19 pushes RpcPlayerSwitchLevelNotify to Level 1102");
+                AssertEqual(1102, BigWorldMainlineData.LoadOrCreate(playerId).LastLevelId,
+                    "1101 Node 19 transfers LastLevelId to 1102");
+                object?[] switch1102Notify = switch1102Pushes.Single(e => (string)e[0]! == "RpcPlayerSwitchLevelNotify");
+                object?[] switch1102Level = MessagePackSerializer.Deserialize<object?[]>(
+                    (byte[])MessagePackSerializer.Deserialize<object?[]>((byte[])switch1102Notify[1]!)[3]!);
+                object?[][] switch1102PlayerNpcs = ((object?[])((object?[])switch1102Level[2]!)[0]!).Cast<object?[]>()
+                    .Where(r => (string)r[0]! == "XNpc" && BwInt(r[9]) != 0).ToArray();
+                AssertEqual((1, 3004L),
+                    (switch1102PlayerNpcs.Length, BwInt(MessagePackSerializer.Deserialize<object?[]>((byte[])switch1102PlayerNpcs[0][1]!)[1])),
+                    "1101 -> 1102 switch replicates TrialPlayerSelfNpc 3032 (NpcId=3004)");
+
+                // Load Level 1102 -> starts BT 1102 -> complete N19, N20, N2 -> settles 13021705.
+                AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                    "RpcPlayerEnterLevelComplete", BigWorldXRpc.Args(1102), (byte)1, 1102, (byte)15 }).Code,
+                    "Level 1102 enter complete starts BT 1102");
+                List<object?[]> start1102 = client.XRpcPushes("XRpcCommon");
+                AssertEqual(true, start1102.Any(e => (string)e[0]! == "RpcBtStart"), "BT 1102 started");
+                FinishClientActionLists(start1102, 1102);
+
+                // BT 1102 gets BtId=2 (since BT 1101 was BtId=1).
+                List<(string Name, byte[] Content)> settle1102Pushes = [];
+                foreach (int reachNode in new[] { 19, 20, 2 })
+                {
+                    client.Pushes.Clear();
+                    AssertEqual(0, client.Call<XRpcCommonResponse>("XRpcCommon", new object[] {
+                        "RpcBtObjectiveCompleteRequest", BtComplete(2, 1102, reachNode), (byte)1, 1102, (byte)15 }).Code,
+                        $"1102 ReachTargetPosition N{reachNode}");
+                    FinishClientActionLists(client.XRpcPushes("XRpcCommon"), 1102, allNamedPushes: settle1102Pushes);
+                }
+
+                // Drain and verify NotifyBigWorldStageData + NotifyBigWorldStageFinish for 13021705.
+                List<NotifyBigWorldStageFinish> finishes = settle1102Pushes
+                    .Where(p => p.Name == nameof(NotifyBigWorldStageFinish))
+                    .Select(p => MessagePackSerializer.Deserialize<NotifyBigWorldStageFinish>(p.Content))
+                    .ToList();
+                AssertEqual(true, finishes.Any(f => f.Code == 0 && f.StageId == 13021705),
+                    "1102 completion pushes NotifyBigWorldStageFinish(13021705)");
+                List<NotifyBigWorldStageData> stageDataPushes = settle1102Pushes
+                    .Where(p => p.Name == nameof(NotifyBigWorldStageData))
+                    .Select(p => MessagePackSerializer.Deserialize<NotifyBigWorldStageData>(p.Content))
+                    .ToList();
+                AssertEqual(true, stageDataPushes.Any(d => d.StageList.Any(s => s.StageId == 13021705 && s.Passed)),
+                    "1102 completion pushes NotifyBigWorldStageData(13021705, Passed=true)");
+                AssertEqual(true, BigWorldMainlineModule.HasPassedStage(player, 13021705),
+                    "13021705 persisted as Passed=true");
+
+                // Clear final story stage 13021706 -> unlocks Condition 84602913 and task 99055.
+                var cond84602913 = TableReaderV2.Parse<AscNet.Table.V2.share.condition.ConditionTable>().Single(c => c.Id == 84602913);
+                AssertEqual(false, LifeTreeModule.ConditionSatisfied(harness.Session, cond84602913),
+                    "Condition 84602913 unmet before 13021706");
+
+                // Warm ArchiveCgModule fingerprint cache, then verify in-session BigWorld stage clear (10450102 -> Condition 84103536 -> CG 101358)
+                // invalidates the fingerprint via BigWorldStagePassVersion and pushes NotifyArchiveCgs immediately.
+                ArchiveCgModule.Reconcile(harness.Session, notify: false);
+                AssertEqual(true, harness.Session.ArchiveCgFingerprintValid, "ArchiveCg fingerprint cached before BigWorld clear");
+                AssertEqual((false, false),
+                    (ArchiveCgModule.ConditionSatisfied(harness.Session, 84103536, DateTimeOffset.UtcNow), player.ArchiveUnlockedCgs.Contains(101358)),
+                    "CG 101358 and Condition 84103536 locked before 10450102");
+                harness.Session.stage.AddStage(new StageDatum { StageId = 10010304, Passed = true });
+                client.Pushes.Clear();
+                AssertEqual(0, client.Call<BigWorldEnterStoryResponse>("BigWorldEnterStoryRequest",
+                    new BigWorldEnterStoryRequest { StageId = 10450102 }).Code, "10450102 clears in-session");
+                AssertEqual(true, ArchiveCgModule.ConditionSatisfied(harness.Session, 84103536, DateTimeOffset.UtcNow),
+                    "ArchiveCgModule Condition 84103536 satisfied after 10450102");
+                ArchiveCgModule.Reconcile(harness.Session, notify: true);
+                Packet cgPkt = harness.ReadPacket("archive cg reconcile push");
+                AssertEqual(Packet.ContentType.Push, cgPkt.Type, "archive cg reconcile emits push");
+                Packet.Push cgPush = MessagePackSerializer.Deserialize<Packet.Push>(cgPkt.Content);
+                AssertEqual(nameof(NotifyArchiveCgs), cgPush.Name, "archive cg reconcile emits NotifyArchiveCgs");
+                NotifyArchiveCgs cgNotify = MessagePackSerializer.Deserialize<NotifyArchiveCgs>(cgPush.Content);
+                AssertEqual((true, true),
+                    (player.ArchiveUnlockedCgs.Contains(101358), cgNotify.UnlockCgs.Contains(101358u)),
+                    "in-session BigWorld clear invalidates CG fingerprint and pushes NotifyArchiveCgs(101358)");
+
+                client.Pushes.Clear();
+                AssertEqual(0, client.Call<BigWorldEnterStoryResponse>("BigWorldEnterStoryRequest",
+                    new BigWorldEnterStoryRequest { StageId = 13021706 }).Code, "Chaos story 13021706 clears");
+                AssertEqual(true, LifeTreeModule.ConditionSatisfied(harness.Session, cond84602913),
+                    "Condition 84602913 satisfied after 13021706");
+
+                // Also verify a distinct non-BigWorld Type 94 affection task (Leia 99052 -> stage 13021603) via RecordStageClear,
+                // and batch-claim both 99055 + 99052 through FinishMultiTaskRequest.
+                harness.Session.stage.AddStage(new StageDatum { StageId = 13021603, Passed = true });
+                TaskModule.RecordStageClear(harness.Session, 13021603, 1, 0);
+                while (harness.TryReadAvailablePacket("drain Leia stage clear sync", out _)) { }
+                AssertEqual(3, TaskModule.BuildTaskData(harness.Session).Single(t => t.Id == 99052).State,
+                    "non-BigWorld Type 94 task 99052 achieved after clearing 13021603");
+
+                client.Pushes.Clear();
+                FinishMultiTaskResponse multiClaim = client.Call<FinishMultiTaskResponse>("FinishMultiTaskRequest",
+                    new FinishMultiTaskRequest { TaskIds = [99055, 99052] });
+                AssertEqual((0, 2, 0),
+                    (multiClaim.Code, multiClaim.SuccessTaskIds.Count, multiClaim.NotDealTaskIds.Count),
+                    "FinishMultiTaskRequest claims both Type 94 tasks 99055 & 99052");
+                AssertEqual(100, multiClaim.RewardGoodsList.Where(g => g.TemplateId == 3).Sum(g => g.Count),
+                    "FinishMultiTaskRequest grants 100 Black Cards total for 99055 & 99052");
+                var multiTaskPushes = client.Pushes
+                    .Where(p => p.Name == nameof(NotifyTask))
+                    .Select(p => MessagePackSerializer.Deserialize<NotifyTask>(p.Content))
+                    .SelectMany(n => n.Tasks.Tasks)
+                    .ToList();
+                AssertEqual((true, true),
+                    (multiTaskPushes.Any(t => t.Id == 99055 && t.State == 4), multiTaskPushes.Any(t => t.Id == 99052 && t.State == 4)),
+                    "FinishMultiTaskRequest pushes NotifyTask(Finish) for both 99055 & 99052");
+
+                // Relog persistence check: all 6 stages in BuildLoginStageDataList, claimed tasks present in filtered BuildLoginTasks.
+                Dictionary<int, bool> loginStages = BigWorldMainlineModule.BuildLoginStageDataList(player)
+                    .ToDictionary(s => s.StageId, s => s.Passed);
+                foreach (int sid in new[] { 13021701, 13021702, 13021703, 13021704, 13021705, 13021706 })
+                    AssertEqual(true, loginStages.GetValueOrDefault(sid), $"relog login stage {sid} Passed=true");
+
+                var loginTasksAfter = TaskModule.BuildLoginTasks(harness.Session).ToDictionary(t => t.Id, t => t.State);
+                AssertEqual((4, 4, 4), (loginTasksAfter[99054], loginTasksAfter[99055], loginTasksAfter[99052]),
+                    "filtered relog BuildLoginTasks keeps finished Type 94 tasks 99054, 99055, 99052");
+                AssertEqual(false, loginTasksAfter.ContainsKey(99053),
+                    "filtered relog BuildLoginTasks still omits untouched Active/0 Type 94 task 99053");
+            }
+            finally
+            {
+                BigWorldLevelActions.Schedule = prevSchedule;
+                Environment.SetEnvironmentVariable("ASCNET_BIGWORLD_ENGINE", originalEngine);
+                BigWorldMainlineData.collection.DeleteOne(cleanupFilter);
+                CommanderData.DeleteForPlayerId(playerId);
+            }
+
+            Console.WriteLine("Chaos affection story validation passed.");
         }
 
         private static void DrainExpectedPush(LoopbackSessionHarness harness, string expectedPushName, out byte[] payload)

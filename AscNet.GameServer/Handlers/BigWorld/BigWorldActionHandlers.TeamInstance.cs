@@ -267,16 +267,16 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private static readonly Lazy<Dictionary<int, TrialPlayerNpcTable>> Npcs = new(() => TableReaderV2.Parse<TrialPlayerNpcTable>().ToDictionary(r => r.Id));
         private static readonly Lazy<Dictionary<int, TrialPlayerSelfNpcTable>> SelfNpcs = new(() => TableReaderV2.Parse<TrialPlayerSelfNpcTable>().ToDictionary(r => r.Id));
 
-        // Effective team for UniverseType = 2 (Mainline): base combat commandant + session-scoped BT trial team.
+        // Effective team for UniverseType = 2 (Mainline): stage preset base team + session-scoped BT trial team.
         internal static List<Theatre5WorldNpcData> BuildEffectiveMainlineTeam(Session session) =>
-            BuildMainlineTeam(session.player, BigWorldBtRuntime.GetMainlineTrialNpcIds(session), BigWorldBtRuntime.GetMainlineTrialAddMode(session));
+            BuildMainlineTeam(session.player, BigWorldModule.ActiveLevelId(session), BigWorldBtRuntime.GetMainlineTrialNpcIds(session), BigWorldBtRuntime.GetMainlineTrialAddMode(session));
 
         // Builds the Mainline team for Cover (trial only) or Append (trial members followed by base team).
         // In Story 45 (Q70102 N16, Q100108 N14), Append passes TrialNpcIds=[3026], CurNpcPos=2 (1-based slot 2 = Pos 1)
         // followed by SetTrialNpcAssistState(3026, IsAssist=true), which requires Commandant at Pos 1 (PlayerNpc) and Chaos at Pos 0.
-        private static List<Theatre5WorldNpcData> BuildMainlineTeam(Player player, List<int> trialIds, int mode)
+        private static List<Theatre5WorldNpcData> BuildMainlineTeam(Player player, int levelId, List<int> trialIds, int mode)
         {
-            List<Theatre5WorldNpcData> baseTeam = BigWorldCharacterModule.BuildMainlineNpcList(player);
+            List<Theatre5WorldNpcData> baseTeam = BigWorldMainlineModule.BuildStageTeam(player, levelId);
             if (trialIds.Count == 0)
                 return baseTeam;
             List<Theatre5WorldNpcData> team = [];
@@ -305,7 +305,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             return team;
         }
 
-        private static Theatre5WorldNpcData Build(Player player, int trialId, int pos)
+        internal static Theatre5WorldNpcData Build(Player player, int trialId, int pos)
         {
             if (!Trials.Value.TryGetValue(trialId, out TrialNpcTable? trial))
                 throw new InvalidDataException($"TrialNpc {trialId} does not exist.");
@@ -350,7 +350,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             {
                 List<int> nextIds = ids.Distinct().ToList();
                 int nextMode = mode == Cover ? Cover : Append;
-                List<Theatre5WorldNpcData> mainlineTeam = BuildMainlineTeam(player, nextIds, nextMode);
+                List<Theatre5WorldNpcData> mainlineTeam = BuildMainlineTeam(player, levelId, nextIds, nextMode);
                 // XConfigLevelActionParamsAddTrialNpcToTeam.CurNpcPos is 1-based in BT tables (1 -> Pos 0, 2 -> Pos 1); 0 maps to Pos 0.
                 int zeroBasedCur = curNpcPos > 0 ? curNpcPos - 1 : 0;
                 int clampedCur = Math.Clamp(zeroBasedCur, 0, Math.Max(0, mainlineTeam.Count - 1));
@@ -394,7 +394,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
                 if (BigWorldBtRuntime.GetMainlineTrialNpcIds(session).Count == 0)
                     return;
                 BigWorldBtRuntime.ClearMainlineTrialTeam(session);
-                List<Theatre5WorldNpcData> mainlineTeam = BigWorldCharacterModule.BuildMainlineNpcList(player);
+                List<Theatre5WorldNpcData> mainlineTeam = BigWorldMainlineModule.BuildStageTeam(player, levelId);
                 SendMainline(session, levelId, "RpcRemoveTrialNpcFromTeam", null, mainlineTeam, 0);
                 return;
             }
@@ -564,7 +564,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             bool isMainline = BigWorldMainlineModule.IsMainlineWorld(session.BigWorldWorldId);
             if (!isMainline)
                 BigWorldP2PHub.OnLeaveHub(session, sendDespawns: false);
-            List<Theatre5WorldNpcData> team = isMainline ? BigWorldCharacterModule.BuildMainlineNpcList(player) : BigWorldModule.BuildNpcList(player);
+            List<Theatre5WorldNpcData> team = isMainline ? BigWorldMainlineModule.BuildStageTeam(player, toLevel) : BigWorldModule.BuildNpcList(player);
             (BigWorldVector3, double?)? pose = pos is not null
                 ? (new BigWorldVector3 { X = pos.X, Y = pos.Y, Z = pos.Z }, (double?)rot?.Y)
                 : (isMainline ? BigWorldModule.LevelPose(toLevel) : null);

@@ -93,9 +93,9 @@ public static partial class ArchiveCgModule
             h2 = Mix64(h2, uXor);
         }
 
-        // Stages passed (10105)
+        // Stages passed (10105), including in-session BigWorld stage clears.
         var stages = session.stage.Stages;
-        h2 = Mix64(h2, (ulong)stages.Count);
+        h2 = Mix64(h2, ((ulong)(uint)session.BigWorldStagePassVersion << 32) | (uint)stages.Count);
         if (stages.Count > 0)
         {
             ulong sSum = 0, sXor = 0;

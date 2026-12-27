@@ -8,12 +8,14 @@ using AscNet.Table.V2.share.bigworld.common;
 using AscNet.Table.V2.share.bigworld.fuben.bigworldmainline;
 using AscNet.Table.V2.share.bigworld.fuben.bigworldmainline.item;
 using AscNet.Table.V2.share.bigworld.fuben.bigworldmainline.stage;
+using AscNet.Table.V2.share.bigworld.fuben.bigworldmainline.teamsyspreset;
 using AscNet.Table.V2.share.condition;
 using AscNet.Table.V2.share.fuben.mainline2;
 using AscNet.Table.V2.share.reward;
 using AscNet.Table.V2.share.statussyncfight.level;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
+using BigWorldStageTable = AscNet.Table.V2.share.bigworld.fuben.StageTable;
 
 namespace AscNet.GameServer.Handlers.BigWorld
 {
@@ -37,15 +39,17 @@ namespace AscNet.GameServer.Handlers.BigWorld
         private const int CodeChapterNotOpen = 25212003;
         private const int CodeStageConfigNotFound = 25212004;
         private const int CodeStageNotStory = 25212007;
-        private const int CodeAchievementCfgNotFound = 25212011;
-        private const int CodeStageTypeNotMatch = 25212012;
-        private const int CodeAchievementNotBelongToStage = 25212013;
-        private const int CodeAchievementAlreadyCompleted = 25212014;
-        private const int CodeMainConfigNotFound = 25212015;
-        private const int CodeAchievementRewardCfgNotFound = 25212016;
-        private const int CodeAchievementRewardAlreadyReceived = 25212017;
-        private const int CodeAchievementCountNotEnough = 25212018;
-        private const int CodeTreasureCfgNotFound = 25212019;
+        private const int CodeBigWorldStagePreStageNotPass = 25212009;
+        private const int CodeBigWorldStageNotUnlock = 25212010;
+        private const int CodeAchievementCfgNotFound = 25212013;
+        private const int CodeStageTypeNotMatch = 25212014;
+        private const int CodeAchievementNotBelongToStage = 25212015;
+        private const int CodeAchievementAlreadyCompleted = 25212016;
+        private const int CodeMainConfigNotFound = 25212017;
+        private const int CodeAchievementRewardCfgNotFound = 25212018;
+        private const int CodeAchievementRewardAlreadyReceived = 25212019;
+        private const int CodeAchievementCountNotEnough = 25212020;
+        private const int CodeTreasureCfgNotFound = 25212021;
 
         private const int CodeMessageNotFound = 20219016;
         private const int CodeMessageRepeatStateError = 20219019;
@@ -87,6 +91,23 @@ namespace AscNet.GameServer.Handlers.BigWorld
             Chapters.Value.Values.OrderBy(row => row.ChapterId).ToLookup(row => row.MainId));
         private static readonly Lazy<Dictionary<int, BigWorldMainlineStageTable>> Stages = new(() =>
             TableReaderV2.Parse<BigWorldMainlineStageTable>().ToDictionary(row => row.StageId));
+        private static readonly Lazy<Dictionary<int, BigWorldStageTable>> BigWorldStages = new(() =>
+            TableReaderV2.Parse<BigWorldStageTable>().ToDictionary(row => row.StageId));
+        private static readonly Lazy<Dictionary<int, BigWorldStageLevelTable>> BigWorldStageLevels = new(() =>
+            TableReaderV2.Parse<BigWorldStageLevelTable>().ToDictionary(row => row.StageId));
+        private static readonly Lazy<Dictionary<int, BigWorldStageTeamPresetConfigTable>> StageTeamPresets = new(() =>
+            TableReaderV2.Parse<BigWorldStageTeamPresetConfigTable>().ToDictionary(row => row.StageId));
+        private static readonly Lazy<Dictionary<int, BigWorldTeamSysPresetTable>> TeamSysPresets = new(() =>
+            TableReaderV2.Parse<BigWorldTeamSysPresetTable>().ToDictionary(row => row.TeamSysPresetId));
+        private static readonly Lazy<Dictionary<int, HashSet<int>>> StageLevelIdsByWorld = new(() =>
+            BigWorldStageLevels.Value.Values
+                .GroupBy(row => row.WorldId)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.SelectMany(r => r.LevelIds)
+                        .Concat(group.Select(r => r.StartLevelId))
+                        .Where(id => id > 0)
+                        .ToHashSet()));
         private static readonly Lazy<Dictionary<int, BigWorldMainlineAchievementTable>> Achievements = new(() =>
             TableReaderV2.Parse<BigWorldMainlineAchievementTable>().ToDictionary(row => row.Id));
         private static readonly Lazy<Dictionary<int, BigWorldMainlineAchievementRewardTable>> AchievementRewards = new(() =>
@@ -112,6 +133,27 @@ namespace AscNet.GameServer.Handlers.BigWorld
             ItemRewardGoods.Value.Values.Select(row => row.ItemId).Where(id => id > 0).ToHashSet());
 
         private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        internal static List<Theatre5WorldNpcData> BuildStageTeam(Player player, int levelId)
+        {
+            int activeStageId = BigWorldMainlineData.FindByPlayerId(player.PlayerData.Id)?.ActiveStageId ?? 0;
+            if (activeStageId > 0
+                && BigWorldStageLevels.Value.TryGetValue(activeStageId, out BigWorldStageLevelTable? stageLevel)
+                && (stageLevel.StartLevelId == levelId || stageLevel.LevelIds.Contains(levelId))
+                && StageTeamPresets.Value.TryGetValue(activeStageId, out BigWorldStageTeamPresetConfigTable? presetLink)
+                && TeamSysPresets.Value.TryGetValue(presetLink.TeamSysPresetId, out BigWorldTeamSysPresetTable? preset))
+            {
+                List<Theatre5WorldNpcData> team = [];
+                if (preset.AddTrialPlayerSelfNpcId > 0)
+                    team.Add(BigWorldTrialTeam.Build(player, preset.AddTrialPlayerSelfNpcId, team.Count));
+                if (preset.AddTrialPlayerNpcIds is > 0 and var trialId)
+                    team.Add(BigWorldTrialTeam.Build(player, trialId, team.Count));
+                if (preset.IsEnableCommander == 1 || team.Count == 0)
+                    team.Add(BigWorldCharacterModule.BuildCommandantNpc(player, team.Count, BigWorldModule.UniverseTypeMainline));
+                return team;
+            }
+            return BigWorldCharacterModule.BuildMainlineNpcList(player);
+        }
 
         internal static bool IsMainlineWorld(int worldId) =>
             WorldUniverseTypes.Value.TryGetValue(worldId, out int universeType)
@@ -432,30 +474,45 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (!isLastLevelInStage)
                 return;
             BigWorldMainlineData data = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
-            if (data.ActiveStageId <= 0 || !Stages.Value.TryGetValue(data.ActiveStageId, out BigWorldMainlineStageTable? stage))
+            if (data.ActiveStageId <= 0)
                 return;
-            if (stage.MainlineStageType == StageTypeHardMode)
+            if (Stages.Value.TryGetValue(data.ActiveStageId, out BigWorldMainlineStageTable? stage))
             {
-                long elapsedMs = (long)Math.Max(0D, (DateTime.UtcNow - session.BigWorldFightStartedAt).TotalMilliseconds);
-                Dictionary<int, List<int>>? completedChallengeTasks =
-                    isWin && settleType == 1 && settleObjectiveIds is { Count: > 0 }
-                        ? BigWorldBtRuntime.EvaluateHardModeSettleObjectives(session, settleObjectiveIds)
-                        : null;
-                FinishHardModeStage(session, stage.StageId, isWin, elapsedMs, completedChallengeTasks, out _, out _);
+                if (stage.MainlineStageType == StageTypeHardMode)
+                {
+                    long elapsedMs = (long)Math.Max(0D, (DateTime.UtcNow - session.BigWorldFightStartedAt).TotalMilliseconds);
+                    Dictionary<int, List<int>>? completedChallengeTasks =
+                        isWin && settleType == 1 && settleObjectiveIds is { Count: > 0 }
+                            ? BigWorldBtRuntime.EvaluateHardModeSettleObjectives(session, settleObjectiveIds)
+                            : null;
+                    FinishHardModeStage(session, stage.StageId, isWin, elapsedMs, completedChallengeTasks, out _, out _);
+                    return;
+                }
+                if (isWin)
+                    FinishStage(session, stage.StageId, out _);
                 return;
             }
-            if (isWin)
-                FinishStage(session, stage.StageId, out _);
+            if (BigWorldStages.Value.ContainsKey(data.ActiveStageId) && isWin)
+                FinishStage(session, data.ActiveStageId, out _);
         }
 
-        // AscNet policy: BigWorldStageLevel.tsv is absent from Resources/table, so UniverseType=2 accepts any
-        // world-500 level (SectorName prefix) or LevelType=2 stage instance level present in Level.tsv
-        // (covers NewScene0700 70101..100236, training dummy 100223, and favor story instances 1101/1102).
         private static bool IsValidMainlineLevel(int worldId, int levelId)
         {
             if (!BigWorldModule.Levels.Value.TryGetValue(levelId, out LevelTable? level))
                 return false;
-            return BigWorldModule.IsWorldLevel(worldId, levelId) || level.LevelType == InstanceLevelType;
+            return (StageLevelIdsByWorld.Value.TryGetValue(worldId, out HashSet<int>? mapped) && mapped.Contains(levelId))
+                || BigWorldModule.IsWorldLevel(worldId, levelId)
+                || level.LevelType == InstanceLevelType;
+        }
+
+        private static int ValidateBigWorldStageUnlocked(Session session, BigWorldMainlineData data, BigWorldStageTable stage)
+        {
+            if (stage.PreStageId > 0
+                && !(data.Stages.TryGetValue(stage.PreStageId, out BigWorldMainlineStageRecord? pre) && pre.Passed))
+                return CodeBigWorldStagePreStageNotPass;
+            if (stage.UnlockCondition > 0 && !CheckOpenCondition(session, stage.UnlockCondition))
+                return CodeBigWorldStageNotUnlock;
+            return 0;
         }
 
         private static BigWorldMainlinePlayerData BuildMainlinePlayerData(Player player, BigWorldMainlineData data)
@@ -534,7 +591,39 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldEnterStageRequest request = packet.Deserialize<BigWorldEnterStageRequest>();
             if (!Stages.Value.TryGetValue(request.StageId, out BigWorldMainlineStageTable? stage))
             {
-                session.SendResponse(new BigWorldEnterStageResponse { Code = CodeStageConfigNotFound }, packet.Id);
+                if (!BigWorldStages.Value.TryGetValue(request.StageId, out BigWorldStageTable? bwStage))
+                {
+                    session.SendResponse(new BigWorldEnterStageResponse { Code = CodeStageConfigNotFound }, packet.Id);
+                    return;
+                }
+                if (request.ChapterId > 0)
+                {
+                    session.SendResponse(new BigWorldEnterStageResponse { Code = CodeChapterConfigNotFound }, packet.Id);
+                    return;
+                }
+                if (bwStage.IsStory != 0 || !BigWorldStageLevels.Value.ContainsKey(bwStage.StageId))
+                {
+                    session.SendResponse(new BigWorldEnterStageResponse { Code = CodeStageTypeNotMatch }, packet.Id);
+                    return;
+                }
+
+                BigWorldMainlineData bwData = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
+                int unlockCode = ValidateBigWorldStageUnlocked(session, bwData, bwStage);
+                if (unlockCode != 0)
+                {
+                    session.SendResponse(new BigWorldEnterStageResponse { Code = unlockCode }, packet.Id);
+                    return;
+                }
+
+                bool isNewBwEntry = !bwData.Stages.ContainsKey(bwStage.StageId);
+                BigWorldMainlineStageRecord bwRecord = GetOrCreateStageRecord(bwData, bwStage.StageId);
+                bwData.ActiveStageId = bwStage.StageId;
+                bwData.Save();
+
+                if (isNewBwEntry)
+                    session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(bwRecord)] });
+
+                session.SendResponse(new BigWorldEnterStageResponse { Code = 0, LevelId = 0 }, packet.Id);
                 return;
             }
 
@@ -590,7 +679,34 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldEnterStoryRequest request = packet.Deserialize<BigWorldEnterStoryRequest>();
             if (!Stages.Value.TryGetValue(request.StageId, out BigWorldMainlineStageTable? stage))
             {
-                session.SendResponse(new BigWorldEnterStoryResponse { Code = CodeStageConfigNotFound }, packet.Id);
+                if (!BigWorldStages.Value.TryGetValue(request.StageId, out BigWorldStageTable? bwStage))
+                {
+                    session.SendResponse(new BigWorldEnterStoryResponse { Code = CodeStageConfigNotFound }, packet.Id);
+                    return;
+                }
+                if (bwStage.IsStory == 0)
+                {
+                    session.SendResponse(new BigWorldEnterStoryResponse { Code = CodeStageNotStory }, packet.Id);
+                    return;
+                }
+
+                BigWorldMainlineData bwData = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
+                int unlockCode = ValidateBigWorldStageUnlocked(session, bwData, bwStage);
+                if (unlockCode != 0)
+                {
+                    session.SendResponse(new BigWorldEnterStoryResponse { Code = unlockCode }, packet.Id);
+                    return;
+                }
+
+                BigWorldMainlineStageRecord bwRecord = GetOrCreateStageRecord(bwData, bwStage.StageId);
+                bwRecord.Passed = true;
+                bwData.Save();
+                session.BigWorldStagePassVersion++;
+
+                session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(bwRecord)] });
+                TaskModule.SendStoryTaskSync(session);
+                TaskModule.SendAffectionStoryTaskSync(session);
+                session.SendResponse(new BigWorldEnterStoryResponse { Code = 0 }, packet.Id);
                 return;
             }
 
@@ -612,6 +728,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldMainlineStageRecord record = GetOrCreateStageRecord(data, stage.StageId);
             record.Passed = true;
             data.Save();
+            session.BigWorldStagePassVersion++;
 
             session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(record)] });
             TaskModule.SendStoryTaskSync(session);
@@ -1186,7 +1303,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
 
         internal static bool HasPassedStage(Player player, int stageId)
         {
-            if (!Stages.Value.ContainsKey(stageId))
+            if (!Stages.Value.ContainsKey(stageId) && !BigWorldStages.Value.ContainsKey(stageId))
                 return false;
             BigWorldMainlineData? data = BigWorldMainlineData.FindByPlayerId(player.PlayerData.Id);
             return data is not null && data.Stages.TryGetValue(stageId, out BigWorldMainlineStageRecord? record) && record.Passed;
@@ -1207,8 +1324,31 @@ namespace AscNet.GameServer.Handlers.BigWorld
         {
             if (!Stages.Value.TryGetValue(stageId, out BigWorldMainlineStageTable? stage))
             {
-                errorCode = CodeStageConfigNotFound;
-                return false;
+                if (!BigWorldStages.Value.TryGetValue(stageId, out BigWorldStageTable? bwStage))
+                {
+                    errorCode = CodeStageConfigNotFound;
+                    return false;
+                }
+                if (bwStage.IsStory != 0)
+                {
+                    errorCode = CodeStageTypeNotMatch;
+                    return false;
+                }
+
+                BigWorldMainlineData bwData = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
+                BigWorldMainlineStageRecord bwRecord = GetOrCreateStageRecord(bwData, stageId);
+                bwRecord.Passed = true;
+                if (bwData.ActiveStageId == stageId)
+                    bwData.ActiveStageId = 0;
+                bwData.Save();
+                session.BigWorldStagePassVersion++;
+
+                session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(bwRecord)] });
+                session.SendPush(new NotifyBigWorldStageFinish { Code = 0, StageId = stageId });
+                TaskModule.SendStoryTaskSync(session);
+                TaskModule.SendAffectionStoryTaskSync(session);
+                errorCode = 0;
+                return true;
             }
             if (stage.MainlineStageType == StageTypeHardMode)
             {
@@ -1238,6 +1378,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             if (data.ActiveStageId == stageId)
                 data.ActiveStageId = 0;
             data.Save();
+            session.BigWorldStagePassVersion++;
 
             session.SendPush(new NotifyBigWorldStageData { StageList = [ToStageDto(record)] });
             session.SendPush(new NotifyBigWorldStageFinish { Code = 0, StageId = stageId });
@@ -1289,6 +1430,7 @@ namespace AscNet.GameServer.Handlers.BigWorld
             BigWorldMainlineData data = BigWorldMainlineData.LoadOrCreate(session.player.PlayerData.Id);
             BigWorldMainlineStageRecord record = GetOrCreateStageRecord(data, stageId);
             record.Passed = true;
+            session.BigWorldStagePassVersion++;
             if (passTimeMs > 0 && (record.LowestPassTime <= 0 || passTimeMs < record.LowestPassTime))
                 record.LowestPassTime = passTimeMs;
             PromotePendingAchievements(record);
