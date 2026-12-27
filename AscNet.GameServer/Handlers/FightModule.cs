@@ -955,6 +955,7 @@ namespace AscNet.GameServer.Handlers
             }
             TowerModule.ApplyPreFight(session, req.PreFightData, rsp.FightData);
             TRPGModule.ApplyPreFight(session, stageTable, rsp.FightData);
+            StrongholdModule.ApplyPreFight(session, req.PreFightData, rsp.FightData);
 
 
             bool isBossInshotFight = BossInshotModule.TryPreparePreFight(

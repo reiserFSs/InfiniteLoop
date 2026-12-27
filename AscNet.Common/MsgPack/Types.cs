@@ -4152,6 +4152,13 @@ public sealed class StrongholdPluginInfo
 }
 
 [global::MessagePack.MessagePackObject(true)]
+public sealed class StrongholdFightEventLevel
+{
+    public Int32 FightEventId { get; set; }
+    public Int32 FightEventLevel { get; set; }
+}
+
+[global::MessagePack.MessagePackObject(true)]
 public sealed class NotifyStrongholdChangeDay { public Int32 CurDay { get; set; } public Int32 FightBeginTime { get; set; } public Int32 MineralLeft { get; set; } public Int32 Endurance { get; set; } public Int32 ElectricEnergy { get; set; } public Int32 BorrowCount { get; set; } public List<Int32> StayDays { get; set; } = new(); public List<StrongholdMineRecord> MineRecords { get; set; } = new(); }
 [global::MessagePack.MessagePackObject(true)]
 public sealed class NotifyStrongholdTotalMineral { public Int32 TotalMineral { get; set; } }

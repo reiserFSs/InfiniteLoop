@@ -11,6 +11,17 @@ namespace AscNet.GameServer.Game;
 
 internal static partial class CharacterPower
 {
+    private static bool HasRequiredAttributeRows(CharacterData character) =>
+        AttributeTables.Qualities.TryGetValue(((int)character.Id, character.Quality), out CharacterQualityTable? quality)
+        && AttributeTables.Npcs.TryGetValue(quality.NpcId, out NpcTable? npc)
+        && AttributeTables.Numeric.ContainsKey(npc.AttribId)
+        && (npc.PromotedId <= 0 || character.Level <= 1 || AttributeTables.Promoted.ContainsKey(npc.PromotedId))
+        && AttributeTables.Grades.ContainsKey(((int)character.Id, character.Grade));
+
+    private static bool HasRequiredEquipRows(EquipData equip) =>
+        PowerEquips.ContainsKey((int)equip.TemplateId)
+        && AttributeTables.Breakthroughs.ContainsKey(((int)equip.TemplateId, equip.Breakthrough));
+
     private static int GetPowerNpcType(CharacterData character) => AttributeTables.Npcs[
         AttributeTables.Qualities[((int)character.Id, character.Quality)].NpcId].Type;
 

@@ -2,6 +2,7 @@ using AscNet.Table.V2.share.condition;
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
+using AscNet.Table.V2.share.fuben;
 using AscNet.Table.V2.share.fuben.stronghold;
 using AscNet.GameServer.Game;
 using AscNet.Table.V2.share.reward;
@@ -15,6 +16,22 @@ internal static class StrongholdModule
 {
     private const int Invalid = 20113018;
     private static List<T> Rows<T>() where T : class, AscNet.Common.Util.ITable => TableReaderV2.Parse<T>();
+    private static IReadOnlyDictionary<int, StrongholdBuffTable> BuffsById =>
+        TableReaderV2.GetOrBuildIndex<StrongholdBuffTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, ConditionTable> ConditionsById =>
+        TableReaderV2.GetOrBuildIndex<ConditionTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, StrongholdPluginTable> PluginsById =>
+        TableReaderV2.GetOrBuildIndex<StrongholdPluginTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, StrongholdGroupTable> GroupsById =>
+        TableReaderV2.GetOrBuildIndex<StrongholdGroupTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, StrongholdSupportTable> SupportsById =>
+        TableReaderV2.GetOrBuildIndex<StrongholdSupportTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, StrongholdRuneTable> RunesById =>
+        TableReaderV2.GetOrBuildIndex<StrongholdRuneTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, StrongholdSubRuneTable> SubRunesById =>
+        TableReaderV2.GetOrBuildIndex<StrongholdSubRuneTable, int>("Id", static row => row.Id);
+    private static IReadOnlyDictionary<int, RobotTable> RobotsById =>
+        TableReaderV2.GetOrBuildIndex<RobotTable, int>("Id", static row => row.Id);
     private static StrongholdState State(Session s) => s.player.Stronghold;
     private static void Save(Session s) => s.player.Save();
     private static bool Own(Session s, int id) => id > 0 && s.character.Characters.Any(c => c.Id == (uint)id);
@@ -38,16 +55,48 @@ internal static class StrongholdModule
         }
         return filled.Select(member => member.Id).Distinct().Count() == filled.Count;
     }
-    private static int First(string? value) =>
-        int.TryParse((value ?? string.Empty).Trim('[', ']').Split('|')[0], out int result) ? result : 0;
+    private static int[] ParseIds(string? value) =>
+        (value ?? string.Empty).Trim('[', ']').Split('|', StringSplitOptions.RemoveEmptyEntries)
+            .Select(token => int.TryParse(token, out int parsed) ? parsed : 0)
+            .Where(id => id > 0)
+            .ToArray();
+    private static int RotateByActivity(string? candidates, int activityId)
+    {
+        if (string.IsNullOrWhiteSpace(candidates)) return 0;
+        string[] parts = candidates.Trim('[', ']').Split('|');
+        if (parts.Length == 0) return 0;
+        int slot = activityId >= 0 ? activityId % parts.Length : 1;
+        int index = (slot == 0 ? parts.Length : slot) - 1;
+        return int.TryParse(parts[index].Trim(), out int parsed) ? parsed : 0;
+    }
     private static int Config(string key) => Rows<StrongholdCfgTable>().FirstOrDefault(row => row.Key == key)?.Value ?? 0;
     private static int Pick(string candidates, long playerId, int groupId, int index)
     {
-        int[] values = candidates.Split('|', StringSplitOptions.RemoveEmptyEntries)
-            .Select(value => int.TryParse(value, out int parsed) ? parsed : 0).Where(value => value > 0).ToArray();
+        int[] values = ParseIds(candidates);
         if (values.Length == 0) return 0;
         long seed = unchecked(playerId * 397L + groupId * 31L + index);
         return values[(int)((ulong)seed % (uint)values.Length)];
+    }
+    // Mirrors XStrongholdConfigs.GetGroupStageIdGroupIndex: 0-based index of the StageIdGroup column owning stageId.
+    private static int ResolveStageSlotIndex(StrongholdGroupTable group, uint stageId, int fallbackIndex)
+    {
+        for (int i = 0; i < group.StageIdGroup.Count; i++)
+            if (ParseIds(group.StageIdGroup[i]).Contains((int)stageId))
+                return i;
+        return fallbackIndex;
+    }
+    private static int PickStageBuffId(StrongholdGroupTable group, int stageSlotIndex, uint stageId)
+    {
+        int slot = ResolveStageSlotIndex(group, stageId, stageSlotIndex);
+        if (slot < 0 || slot >= group.BuffGroup.Count) return 0;
+        int[] buffIds = ParseIds(group.BuffGroup[slot]);
+        if (buffIds.Length == 0) return 0;
+        int[] stageCandidates = slot < group.StageIdGroup.Count
+            ? ParseIds(group.StageIdGroup[slot])
+            : [];
+        int candidateIndex = Array.IndexOf(stageCandidates, (int)stageId);
+        if (candidateIndex < 0 || candidateIndex >= buffIds.Length) candidateIndex = 0;
+        return buffIds[candidateIndex];
     }
 
 
@@ -453,14 +502,49 @@ internal static class StrongholdModule
             {
                 if (!groups.TryGetValue(groupId, out var group))
                     continue;
-                if (!state.GroupStageDatas.Any(data => data.Id == groupId))
+                StrongholdGroupStageData? existing = state.GroupStageDatas.FirstOrDefault(data => data.Id == groupId);
+                int rotatedSupportId = RotateByActivity(group.SupportId, state.ActivityId);
+                if (existing is null)
                 {
-                    List<uint> stageIds = group.StageIdGroup
-                        .Select((candidates, index) => Pick(candidates, p.PlayerData.Id, groupId, index))
-                        .Where(id => id > 0).Distinct().Select(id => (uint)id).ToList();
+                    List<uint> stageIds = [];
+                    Dictionary<int, int> stageBuffIds = new();
+                    for (int index = 0; index < group.StageIdGroup.Count; index++)
+                    {
+                        int picked = Pick(group.StageIdGroup[index], p.PlayerData.Id, groupId, index);
+                        if (picked <= 0 || stageIds.Contains((uint)picked)) continue;
+                        stageIds.Add((uint)picked);
+                        int buffId = PickStageBuffId(group, index, (uint)picked);
+                        if (buffId > 0) stageBuffIds[picked] = buffId;
+                    }
                     if (stageIds.Count == 0) continue;
-                    state.GroupStageDatas.Add(new() { Id = groupId, StageIds = stageIds, SupportId = First(group.SupportId) });
+                    state.GroupStageDatas.Add(new()
+                    {
+                        Id = groupId,
+                        StageIds = stageIds,
+                        StageBuffId = stageBuffIds,
+                        SupportId = rotatedSupportId
+                    });
                     changed = true;
+                }
+                else
+                {
+                    existing.StageBuffId ??= new();
+                    for (int index = 0; index < existing.StageIds.Count; index++)
+                    {
+                        uint stageId = existing.StageIds[index];
+                        if (existing.StageBuffId.ContainsKey((int)stageId)) continue;
+                        int buffId = PickStageBuffId(group, index, stageId);
+                        if (buffId > 0)
+                        {
+                            existing.StageBuffId[(int)stageId] = buffId;
+                            changed = true;
+                        }
+                    }
+                    if (rotatedSupportId > 0 && existing.SupportId != rotatedSupportId)
+                    {
+                        existing.SupportId = rotatedSupportId;
+                        changed = true;
+                    }
                 }
                 if (!state.GroupInfos.Any(info => info.Id == groupId) && !state.FinishGroupIds.Contains(groupId))
                 {
@@ -654,6 +738,358 @@ internal static class StrongholdModule
         return true;
     }
 
+    internal static void ApplyPreFight(
+        Session session,
+        PreFightRequest.PreFightRequestPreFightData preFightData,
+        PreFightResponse.PreFightResponseFightData fightData)
+    {
+        StrongholdState state = session.player.Stronghold;
+        StrongholdGroupStageData? stageData = state.GroupStageDatas.FirstOrDefault(group => group.StageIds.Contains(preFightData.StageId));
+        if (stageData is null) return;
+        if (!GroupsById.TryGetValue(stageData.Id, out StrongholdGroupTable? group)) return;
+
+        // AscNet policy (not recovered retail behavior): Kuro ships no client StageLevelControl rows for
+        // Abyssal Mountain Mine (150-152) or Cloud Island Deep Hive slot 5 (30202676/30202683), leaving
+        // FightData.MonsterLevel empty and causing their behavior trees to fall back to Level 20.
+        // Inherit the authoritative MonsterLevel from the same group or the highest earlier chapter.
+        if (fightData.MonsterLevel is null || fightData.MonsterLevel.Count == 0)
+        {
+            List<int>? fallbackLevels = ResolveFallbackMonsterLevel(stageData.Id, (int)session.player.PlayerData.Level);
+            if (fallbackLevels is { Count: > 0 })
+                fightData.MonsterLevel = fallbackLevels;
+        }
+
+        IReadOnlyDictionary<int, StrongholdBuffTable> buffs = BuffsById;
+        IReadOnlyDictionary<int, ConditionTable> conditions = ConditionsById;
+
+        void AddEventId(int eventId)
+        {
+            if (eventId <= 0) return;
+            if (!fightData.EventIds.Any(existing => Convert.ToInt32((object)existing) == eventId))
+                fightData.EventIds.Add((dynamic)eventId);
+        }
+
+        bool IsBuffActive(StrongholdBuffTable buff)
+        {
+            foreach (int conditionId in ParseIds(buff.Condition))
+            {
+                if (!conditions.TryGetValue(conditionId, out ConditionTable? condition)) return false;
+                bool satisfied = condition.Type switch
+                {
+                    // XConditionManager[10135]: active while the weakening sub-group has NOT been cleared.
+                    10135 => condition.Params.Count > 0 && !state.FinishGroupIds.Contains(condition.Params[0]),
+                    _ => false
+                };
+                if (!satisfied) return false;
+            }
+            return true;
+        }
+
+        void ApplyBuffId(int buffId)
+        {
+            if (buffId <= 0 || !buffs.TryGetValue(buffId, out StrongholdBuffTable? buff) || !IsBuffActive(buff))
+                return;
+            foreach (int eventId in buff.FightEventId)
+                AddEventId(eventId);
+        }
+
+        foreach (string baseBuffStr in group.BaseBuffId)
+            ApplyBuffId(RotateByActivity(baseBuffStr, state.ActivityId));
+
+        foreach (string stageBuffStr in group.StageBuffId)
+            ApplyBuffId(RotateByActivity(stageBuffStr, state.ActivityId));
+
+        int listIndex = stageData.StageIds.IndexOf(preFightData.StageId);
+        int stageSlotIndex = ResolveStageSlotIndex(group, preFightData.StageId, listIndex);
+        int envBuffId = stageData.StageBuffId.TryGetValue((int)preFightData.StageId, out int storedEnvBuff) && storedEnvBuff > 0
+            ? storedEnvBuff
+            : PickStageBuffId(group, stageSlotIndex, preFightData.StageId);
+        ApplyBuffId(envBuffId);
+        if (stageData.ExtendBuffId > 0)
+            ApplyBuffId(stageData.ExtendBuffId);
+
+        List<StrongholdTeamInfo>? fightTeams = state.FightTeamInfos.GetValueOrDefault(stageData.Id);
+        IReadOnlyDictionary<int, StrongholdPluginTable> plugins = PluginsById;
+        Dictionary<int, Dictionary<int, int>> effectivePluginsByTeam = ResolveEffectivePlugins(
+            session, stageData.Id, fightTeams, plugins);
+
+        int supportId = stageData.SupportId > 0 ? stageData.SupportId : RotateByActivity(group.SupportId, state.ActivityId);
+        if (supportId > 0
+            && fightTeams is { Count: > 0 }
+            && SupportsById.TryGetValue(supportId, out StrongholdSupportTable? support)
+            && IsSupportActive(session, group, stageData, fightTeams, support, conditions, plugins, effectivePluginsByTeam))
+        {
+            foreach (int supportBuffId in ParseIds(support.BuffId))
+                ApplyBuffId(supportBuffId);
+        }
+
+        int teamPropId = stageSlotIndex + 1;
+        StrongholdTeamInfo? team = stageSlotIndex >= 0
+            ? fightTeams?.FirstOrDefault(entry => entry.Id == teamPropId)
+            : null;
+        if (team is null) return;
+
+        if (team.RuneId > 0
+            && RunesById.TryGetValue(team.RuneId, out StrongholdRuneTable? rune))
+        {
+            AddEventId(rune.FightEventId);
+            if (team.SubRuneId > 0
+                && rune.SubRuneId.Contains(team.SubRuneId)
+                && SubRunesById.TryGetValue(team.SubRuneId, out StrongholdSubRuneTable? subRune))
+            {
+                AddEventId(subRune.FightEventId);
+            }
+        }
+
+        if (!effectivePluginsByTeam.TryGetValue(team.Id, out Dictionary<int, int>? teamPlugins) || teamPlugins.Count == 0)
+            return;
+        List<object> leveledEvents = fightData.FightEventsWithLevel switch
+        {
+            IEnumerable<object> existing => existing.ToList(),
+            _ => []
+        };
+        bool addedLeveled = false;
+        foreach ((int pluginId, int count) in teamPlugins.OrderBy(entry => entry.Key))
+        {
+            if (count <= 0 || !plugins.TryGetValue(pluginId, out StrongholdPluginTable? pluginRow)) continue;
+            if (!buffs.TryGetValue(pluginRow.BuffId, out StrongholdBuffTable? pluginBuff)) continue;
+            foreach (int eventId in pluginBuff.FightEventId.Where(id => id > 0))
+            {
+                leveledEvents.Add(new StrongholdFightEventLevel { FightEventId = eventId, FightEventLevel = count });
+                addedLeveled = true;
+            }
+        }
+        if (addedLeveled)
+            fightData.FightEventsWithLevel = leveledEvents;
+    }
+
+    private static List<int>? ResolveFallbackMonsterLevel(int groupId, int playerLevel)
+    {
+        IReadOnlyDictionary<int, StrongholdGroupTable> groups = GroupsById;
+        List<int>? FromGroup(int candidateGroupId)
+        {
+            if (!groups.TryGetValue(candidateGroupId, out StrongholdGroupTable? candidateGroup))
+                return null;
+            foreach (string stageCandidates in candidateGroup.StageIdGroup)
+            {
+                foreach (int candidateStageId in ParseIds(stageCandidates))
+                {
+                    StageLevelControlTable? control = FightModule.ResolveStageLevelControl((uint)candidateStageId, playerLevel);
+                    if (control?.MonsterLevel is { Count: > 0 } levels)
+                        return levels.ToList();
+                }
+            }
+            return null;
+        }
+
+        if (FromGroup(groupId) is { } sameGroup) return sameGroup;
+
+        List<StrongholdChapterTable> chapters = Rows<StrongholdChapterTable>().OrderBy(row => row.Id).ToList();
+        int chapterIndex = chapters.FindIndex(chapter => chapter.GroupId.Contains(groupId));
+        if (chapterIndex < 0) return null;
+        int groupSlot = chapters[chapterIndex].GroupId.IndexOf(groupId);
+
+        for (int c = chapterIndex - 1; c >= 0; c--)
+        {
+            List<int> chapterGroups = chapters[c].GroupId;
+            if (groupSlot >= 0 && groupSlot < chapterGroups.Count
+                && FromGroup(chapterGroups[groupSlot]) is { } matchingSlot)
+                return matchingSlot;
+            for (int g = chapterGroups.Count - 1; g >= 0; g--)
+                if (FromGroup(chapterGroups[g]) is { } anyGroup)
+                    return anyGroup;
+        }
+        return null;
+    }
+
+    // Mirrors XStrongholdManager.GetTotalCanUseElectricEnergy(groupId) and GetTeamAbilityToExtraElectric.
+    private static int TotalCanUseElectricEnergy(Session session, int groupId)
+    {
+        StrongholdState state = session.player.Stronghold;
+        long totalAbility = 0;
+        foreach (int charId in state.ElectricCharacterIds)
+        {
+            if (session.character.Characters.FirstOrDefault(character => character.Id == (uint)charId) is { } owned
+                && CharacterPower.TryCalculate(session, owned, out long ownedAbility))
+                totalAbility += ownedAbility;
+        }
+        int extraElectric = 0;
+        foreach (StrongholdTeamElectricTable row in Rows<StrongholdTeamElectricTable>().OrderBy(row => row.Id))
+            if (totalAbility > row.Id)
+                extraElectric = row.ElectricEnerge;
+        int totalElectric = Math.Max(0, state.ElectricEnergy) + extraElectric;
+        StrongholdChapterTable? chapter = Rows<StrongholdChapterTable>().FirstOrDefault(row => row.GroupId.Contains(groupId));
+        return chapter is { MaxElectricUse: > 0 } ? Math.Min(totalElectric, chapter.MaxElectricUse) : totalElectric;
+    }
+
+    private static bool ValidFightTeamPlugins(Session session, int groupId, List<StrongholdTeamInfo> fightTeams)
+    {
+        IReadOnlyDictionary<int, StrongholdPluginTable> plugins = PluginsById;
+        long totalElectricCost = 0;
+        foreach (StrongholdTeamInfo team in fightTeams)
+        {
+            Dictionary<int, long> teamPluginTotals = new();
+            foreach (StrongholdPluginInfo? info in team.PluginInfos ?? [])
+            {
+                if (info is null || info.Count < 0) return false;
+                if (info.Count == 0) continue;
+                if (!plugins.TryGetValue(info.Id, out StrongholdPluginTable? pluginRow)) return false;
+                long merged = teamPluginTotals.GetValueOrDefault(info.Id) + info.Count;
+                if (pluginRow.CountLimit > 0 && merged > pluginRow.CountLimit) return false;
+                teamPluginTotals[info.Id] = merged;
+                totalElectricCost += (long)info.Count * pluginRow.UseElectric;
+            }
+        }
+        return totalElectricCost <= TotalCanUseElectricEnergy(session, groupId);
+    }
+
+    // Defensive cap for legacy or out-of-band saved FightTeamInfos: clamps per-plugin stacks and enforces the chapter electric budget.
+    private static Dictionary<int, Dictionary<int, int>> ResolveEffectivePlugins(
+        Session session,
+        int groupId,
+        List<StrongholdTeamInfo>? fightTeams,
+        IReadOnlyDictionary<int, StrongholdPluginTable> plugins)
+    {
+        Dictionary<int, Dictionary<int, int>> result = new();
+        if (fightTeams is not { Count: > 0 }) return result;
+        long remainingElectric = TotalCanUseElectricEnergy(session, groupId);
+        foreach (StrongholdTeamInfo team in fightTeams.Where(team => team is not null).OrderBy(team => team.Id))
+        {
+            Dictionary<int, int> teamEffective = new();
+            foreach (var pluginGroup in (team.PluginInfos ?? [])
+                .Where(info => info is not null && info.Count > 0)
+                .GroupBy(info => info.Id)
+                .OrderBy(grouping => grouping.Key))
+            {
+                if (!plugins.TryGetValue(pluginGroup.Key, out StrongholdPluginTable? pluginRow)) continue;
+                long rawCount = pluginGroup.Sum(info => (long)info.Count);
+                long limit = pluginRow.CountLimit > 0 ? pluginRow.CountLimit : int.MaxValue;
+                long clamped = Math.Clamp(rawCount, 0L, limit);
+                if (pluginRow.UseElectric > 0)
+                {
+                    long affordable = Math.Max(0L, remainingElectric / pluginRow.UseElectric);
+                    clamped = Math.Min(clamped, affordable);
+                    remainingElectric -= clamped * pluginRow.UseElectric;
+                }
+                if (clamped > 0)
+                    teamEffective[pluginGroup.Key] = (int)clamped;
+            }
+            if (teamEffective.Count > 0)
+                result[team.Id] = teamEffective;
+        }
+        return result;
+    }
+
+    private static List<int> RequiredTeamPropIds(StrongholdGroupTable group, StrongholdGroupStageData stageData) =>
+        stageData.StageIds
+            .Select((stageId, index) => ResolveStageSlotIndex(group, stageId, index) + 1)
+            .Distinct()
+            .ToList();
+
+    private static List<StrongholdCharacterInfo> DeployedMembers(StrongholdTeamInfo team, int requiredCount)
+    {
+        List<StrongholdCharacterInfo> filled = (team.CharacterInfos ?? [])
+            .Where(member => member.Id > 0 || member.RobotId > 0)
+            .ToList();
+        if (filled.Any(member => member.Pos > 0))
+            return filled.Where(member => member.Pos >= 1 && member.Pos <= requiredCount)
+                .GroupBy(member => member.Pos)
+                .Select(grouping => grouping.First())
+                .ToList();
+        return filled.Take(requiredCount).ToList();
+    }
+
+    private static bool IsSupportActive(
+        Session session,
+        StrongholdGroupTable group,
+        StrongholdGroupStageData stageData,
+        List<StrongholdTeamInfo> fightTeams,
+        StrongholdSupportTable support,
+        IReadOnlyDictionary<int, ConditionTable> conditions,
+        IReadOnlyDictionary<int, StrongholdPluginTable> plugins,
+        Dictionary<int, Dictionary<int, int>> effectivePluginsByTeam)
+    {
+        List<int> requiredTeamIds = RequiredTeamPropIds(group, stageData);
+        if (requiredTeamIds.Count == 0) return false;
+        Dictionary<int, StrongholdTeamInfo> teamsById = fightTeams
+            .Where(team => team is not null)
+            .GroupBy(team => team.Id)
+            .ToDictionary(grouping => grouping.Key, grouping => grouping.First());
+        int RequiredMembers(int teamId) =>
+            teamId >= 1 && teamId <= group.TeamMember.Count && group.TeamMember[teamId - 1] > 0
+                ? group.TeamMember[teamId - 1]
+                : 3;
+
+        foreach (int conditionId in support.Condition.Where(id => id > 0)
+            .OrderBy(id => conditions.TryGetValue(id, out ConditionTable? row) && row.Type == 10133 ? 0 : 1))
+        {
+            if (!conditions.TryGetValue(conditionId, out ConditionTable? condition)) return false;
+            bool ok = condition.Type switch
+            {
+                // XConditionManager[10133]: all required teams for the group are full.
+                10133 => requiredTeamIds.All(teamId =>
+                    teamsById.TryGetValue(teamId, out StrongholdTeamInfo? team)
+                    && DeployedMembers(team, RequiredMembers(teamId)).Count >= RequiredMembers(teamId)),
+                // XConditionManager[10134]: average (member ability + team plugin ability) >= Params[0].
+                10134 => condition.Params.Count > 0
+                    && AverageTeamAbility(session, requiredTeamIds, teamsById, RequiredMembers, plugins, effectivePluginsByTeam) >= condition.Params[0],
+                _ => false
+            };
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static double AverageTeamAbility(
+        Session session,
+        List<int> requiredTeamIds,
+        Dictionary<int, StrongholdTeamInfo> teamsById,
+        Func<int, int> requiredMembers,
+        IReadOnlyDictionary<int, StrongholdPluginTable> plugins,
+        Dictionary<int, Dictionary<int, int>> effectivePluginsByTeam)
+    {
+        IReadOnlyDictionary<int, RobotTable> robots = RobotsById;
+        long totalAbility = 0;
+        int memberCount = 0;
+        foreach (int teamId in requiredTeamIds)
+        {
+            if (!teamsById.TryGetValue(teamId, out StrongholdTeamInfo? team)) continue;
+            long pluginAbility = 0;
+            if (effectivePluginsByTeam.TryGetValue(teamId, out Dictionary<int, int>? teamPlugins))
+            {
+                foreach ((int pluginId, int count) in teamPlugins)
+                    if (plugins.TryGetValue(pluginId, out StrongholdPluginTable? pluginRow))
+                        pluginAbility += (long)count * pluginRow.FightAbility;
+            }
+            foreach (StrongholdCharacterInfo member in DeployedMembers(team, requiredMembers(teamId)))
+            {
+                long memberAbility = 0;
+                if (member.RobotId > 0)
+                {
+                    if (robots.TryGetValue(member.RobotId, out RobotTable? robot))
+                    {
+                        if (robot.ShowAbility is > 0)
+                            memberAbility = robot.ShowAbility.Value;
+                        else
+                        {
+                            (CharacterData robotChar, List<EquipData> robotEquips) = FightModule.BuildRobotDeployment(robot);
+                            if (CharacterPower.TryCalculate(robotChar, robotEquips, out long computed, includeEnhanceSkills: false))
+                                memberAbility = computed;
+                        }
+                    }
+                }
+                else if (session.character.Characters.FirstOrDefault(character => character.Id == (uint)member.Id) is { } owned
+                    && CharacterPower.TryCalculate(session, owned, out long ownedAbility))
+                {
+                    memberAbility = ownedAbility;
+                }
+                totalAbility += memberAbility + pluginAbility;
+                memberCount++;
+            }
+        }
+        return memberCount > 0 ? (double)totalAbility / memberCount : 0;
+    }
+
 
     [RequestPacketHandler("GetStrongholdMineralRequest")]
     public static void GetMineral(Session s, Packet.Request p)
@@ -734,7 +1170,8 @@ internal static class StrongholdModule
             && fightTeams.Count <= Config("MaxPreTeamCount")
             && fightTeams.All(team => team is not null)
             && fightTeams.Select(team => team.Id).Distinct().Count() == fightTeams.Count
-            && fightTeams.All(team => ValidMembers(s, team.CharacterInfos ?? [], requireMember: true));
+            && fightTeams.All(team => ValidMembers(s, team.CharacterInfos ?? [], requireMember: true))
+            && ValidFightTeamPlugins(s, request.Id, fightTeams);
         if (valid)
         {
             state.FightTeamInfos[request.Id] = fightTeams;

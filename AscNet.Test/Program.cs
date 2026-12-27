@@ -515,6 +515,11 @@ namespace AscNet.Test
                     ValidateStrongholdCycle();
                     return;
                 }
+                if (args.Contains("--stronghold-prefight-only"))
+                {
+                    ValidateStrongholdPreFightCompatibility();
+                    return;
+                }
                 if (args.Contains("--stronghold-sweep-only"))
                 {
                     ValidateStrongholdSweepCompatibility();
@@ -1721,6 +1726,7 @@ namespace AscNet.Test
                 Step("ValidateLoginStallCompatibility", () => ValidateLoginStallCompatibility());
                 Step("ValidateStrongholdSweepCompatibility", () => ValidateStrongholdSweepCompatibility());
                 Step("ValidateStrongholdRelatedFightCompatibility", () => ValidateStrongholdRelatedFightCompatibility());
+                Step("ValidateStrongholdPreFightCompatibility", () => ValidateStrongholdPreFightCompatibility());
                 Step("ValidateTransfiniteAnchorAchievementCompatibility", () => ValidateTransfiniteAnchorAchievementCompatibility());
                 Step("ValidateTransfinitePreFightCompatibility", () => ValidateTransfinitePreFightCompatibility());
                 Step("ValidateUnhandledRequestAnswered", () => ValidateUnhandledRequestAnswered());

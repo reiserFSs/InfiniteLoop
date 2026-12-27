@@ -49,17 +49,63 @@ internal static partial class CharacterPower
         equips.Clear();
         try
         {
+            uint charId = character.Id;
+            for (int i = 0; i < allEquips.Count; i++)
+            {
+                if (allEquips[i].CharacterId == charId)
+                    equips.Add(allEquips[i]);
+            }
+            return CalculateCore(session, character, equips);
+        }
+        finally
+        {
+            equips.Clear();
+            ScratchEquips = equips;
+        }
+    }
+
+    internal static long Calculate(CharacterData character, IReadOnlyList<EquipData> equips, bool includeEnhanceSkills = true)
+        => CalculateCore(null, character, equips, includeEnhanceSkills);
+
+    internal static bool TryCalculate(Session session, CharacterData character, out long ability)
+    {
+        ability = 0;
+        if (character.Level <= 0 || character.Quality <= 0 || character.Grade <= 0
+            || !HasRequiredAttributeRows(character))
+            return false;
+        List<EquipData> allEquips = session.character.Equips;
+        List<EquipData> equips = new(7);
+        for (int i = 0; i < allEquips.Count; i++)
+        {
+            EquipData eq = allEquips[i];
+            if (eq.CharacterId == character.Id && eq.TemplateId > 0 && HasRequiredEquipRows(eq))
+                equips.Add(eq);
+        }
+        ability = CalculateCore(session, character, equips, includeEnhanceSkills: true);
+        return true;
+    }
+
+    internal static bool TryCalculate(CharacterData character, IReadOnlyList<EquipData> equips, out long ability, bool includeEnhanceSkills = true)
+    {
+        ability = 0;
+        if (character.Level <= 0 || character.Quality <= 0 || character.Grade <= 0
+            || !HasRequiredAttributeRows(character))
+            return false;
+        List<EquipData> validEquips = equips.Where(eq => eq.TemplateId > 0 && HasRequiredEquipRows(eq)).ToList();
+        ability = CalculateCore(null, character, validEquips, includeEnhanceSkills);
+        return true;
+    }
+
+    private static long CalculateCore(Session? session, CharacterData character, IReadOnlyList<EquipData> equips, bool includeEnhanceSkills = true)
+    {
         EquipData? weapon = null;
         bool anySkillResonance = false;
         bool anyOverrun = false;
         uint charId = character.Id;
 
-        for (int i = 0; i < allEquips.Count; i++)
+        for (int i = 0; i < equips.Count; i++)
         {
-            EquipData eq = allEquips[i];
-            if (eq.CharacterId != charId)
-                continue;
-            equips.Add(eq);
+            EquipData eq = equips[i];
             if (weapon is null && PowerEquips.TryGetValue((int)eq.TemplateId, out EquipTable? eqRow) && eqRow.Site == 0)
                 weapon = eq;
             if (!anyOverrun && eq.WeaponOverrunData is { Level: > 0 })
@@ -77,7 +123,7 @@ internal static partial class CharacterPower
             }
         }
 
-        bool hasAssignments = HasActiveAssignment(session.player);
+        bool hasAssignments = session is not null && HasActiveAssignment(session.player);
         long skillAbility = 0;
         long resonanceAbility = 0;
         long plusAbility = 0;
@@ -145,7 +191,7 @@ internal static partial class CharacterPower
                 }
             }
 
-            Dictionary<int, int>? plusLevels = hasAssignments ? GetAssignmentLevels(session, character) : null;
+            Dictionary<int, int>? plusLevels = hasAssignments && session is not null ? GetAssignmentLevels(session, character) : null;
             if (plusLevels is { Count: > 0 })
                 AddActiveLevels(levels, plusLevels);
 
@@ -163,14 +209,9 @@ internal static partial class CharacterPower
         }
 
         return CalculateAttributePower(character, equips) + skillAbility + resonanceAbility + plusAbility
-            + GetEquipmentSkillPower(character, equips) + GetEnhancementPower(character)
+            + GetEquipmentSkillPower(character, equips)
+            + (includeEnhanceSkills ? GetEnhancementPower(character) : 0)
             + GetPartnerPower() + (weapon is null ? 0 : GetOverrunPower(character, weapon));
-        }
-        finally
-        {
-            equips.Clear();
-            ScratchEquips = equips;
-        }
     }
 
     private static bool HasActiveAssignment(Player player)
