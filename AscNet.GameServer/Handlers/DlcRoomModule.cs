@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using AscNet.Common.Database;
 using AscNet.Common.MsgPack;
 using AscNet.GameServer.P2P;
+using MessagePack;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -1770,7 +1771,33 @@ public static class DlcRoomModule
     public static void HandleUpdateLoadProcess(Session session, Packet.Request packet)
     {
         var req = packet.Deserialize<DlcUpdateLoadProcessRequest>();
-        long playerId = session.player.PlayerData.Id;
+        HandleUpdateLoadProcessCore(session, req);
+    }
+
+    internal static bool TryHandleClientPush(Session session, Packet.Push push)
+    {
+        if (!string.Equals(push.Name, nameof(DlcUpdateLoadProcessRequest), StringComparison.Ordinal))
+            return false;
+        if (push.Content is not { Length: > 0 })
+            return true;
+        try
+        {
+            var req = MessagePackSerializer.Deserialize<DlcUpdateLoadProcessRequest>(push.Content, Packet.InboundOptions)
+                ?? new DlcUpdateLoadProcessRequest { Process = 0 };
+            HandleUpdateLoadProcessCore(session, req);
+        }
+        catch (MessagePackSerializationException)
+        {
+        }
+        return true;
+    }
+
+    private static void HandleUpdateLoadProcessCore(Session session, DlcUpdateLoadProcessRequest req)
+    {
+        if (session.State is not SessionState.Authenticated { Context: var auth })
+            return;
+        long playerId = auth.Player.PlayerData.Id;
+        int process = Math.Clamp(req.Process, 0, 100);
         var deferredPushes = new List<Action>();
         lock (RoomLock)
         {
@@ -1779,19 +1806,19 @@ public static class DlcRoomModule
                 return;
             if (room.IsRemoteShadow)
             {
-                SendGuestActionToHostLocked(room, "load_process", new { process = req.Process });
+                SendGuestActionToHostLocked(room, "load_process", new { process });
                 return;
             }
             EnqueueRoomBroadcastLocked(room, new DlcRefreshLoadProcessNotify
             {
                 PlayerId = playerId,
-                Process = req.Process
+                Process = process
             }, deferredPushes);
             BroadcastP2PRoomStateLocked(room, new P2PRelinkRoomEventWire
             {
                 Kind = "load_process",
                 FromWireUid = ResolveWireUidForMemberLocked(room, playerId),
-                IntValue = req.Process
+                IntValue = process
             });
         }
         FlushPushes(deferredPushes);
@@ -2958,7 +2985,7 @@ public static class DlcRoomModule
 
                 case "load_process":
                 {
-                    int proc = payload.Value<int>("process");
+                    int proc = Math.Clamp(payload.Value<int>("process"), 0, 100);
                     EnqueueRoomBroadcastLocked(room, new DlcRefreshLoadProcessNotify { PlayerId = actorId, Process = proc }, deferredPushes);
                     BroadcastP2PRoomStateLocked(room, new P2PRelinkRoomEventWire { Kind = "load_process", FromWireUid = fromUid, IntValue = proc });
                     break;

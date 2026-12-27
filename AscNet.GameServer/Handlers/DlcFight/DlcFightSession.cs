@@ -37,7 +37,12 @@ internal sealed class DlcFightParticipantState
     public bool JoinResponseQueued { get; set; }
     public bool HasLeft { get; set; }
     public bool ReplayedInitialActors { get; set; }
+    public bool LoadCompleted { get; set; }
+    public bool StartFightSent { get; set; }
     public bool EnteredCurrentLevel { get; set; }
+    public bool BeginCheckRLObjectSent { get; set; }
+    public bool RLObjectLoadCompleted { get; set; }
+    public bool BeginUpdateLevelSent { get; set; }
     public List<(string PacketName, byte[] RawBytes)> PreJoinPushBuffer { get; } = new();
 }
 
@@ -50,6 +55,8 @@ internal sealed class DlcFightSession
 {
     internal const string ControlPeerJoined = "__AscNetPeerJoined";
     internal const string ControlStartBarrierRelease = "__AscNetStartBarrierRelease";
+    internal const string ControlPeerLoadComplete = "__AscNetPeerLoadComplete";
+    internal const string ControlStartFightNotify = "__AscNetStartFightNotify";
     internal const string ControlRequestReplay = "__AscNetRequestReplay";
     internal const string ControlRelinkSettle = "__AscNetRelinkSettle";
     internal const string ControlHostAbort = "__AscNetHostAbort";
@@ -77,15 +84,20 @@ internal sealed class DlcFightSession
     private readonly DlcFightSkipVoteArbitrator? _skipVote;
 
     private CancellationTokenSource? _barrierCts;
+    private CancellationTokenSource? _loadCompleteBarrierCts;
+    private CancellationTokenSource? _enterLevelBarrierCts;
+    private CancellationTokenSource? _rlObjectBarrierCts;
     private CancellationTokenSource? _tickCts;
     private CancellationTokenSource? _finishCts;
 
     private bool _barrierReleased;
+    private bool _startFightReleased;
     private bool _stageSettled;
     private bool _fightSettled;
     private bool _fightWon;
     private bool _disposed;
     private bool _beginCheckRLObjectSent;
+    private bool _beginUpdateLevelSent;
     private bool _portalCompleteObserved;
     private int _stageIndex;
     private int _bossLostHpPercent;
@@ -518,6 +530,7 @@ internal sealed class DlcFightSession
 
             case "LoadCompleteRequest":
                 fightSession.SendResponse(new LoadCompleteResponse(), request.Id);
+                HandleLocalLoadComplete(ctx.ControllerId);
                 return;
 
             default:
@@ -563,6 +576,13 @@ internal sealed class DlcFightSession
             case ControlStartBarrierRelease:
                 if (!IsHost)
                     ReleaseReadyBarrier(timedOut: false);
+                return;
+            case ControlPeerLoadComplete:
+                HandleRemotePeerLoadComplete(fromCtrlId);
+                return;
+            case ControlStartFightNotify:
+                if (!IsHost)
+                    HandleRemoteStartFightNotify();
                 return;
             case ControlRequestReplay:
                 HandleRemoteReplayRequest(fromCtrlId);
@@ -629,6 +649,7 @@ internal sealed class DlcFightSession
     private bool ValidateRemoteP2PSender(string fromPeerId, byte fromCtrlId, string packetName)
     {
         bool isHostOnlyPacket = packetName is ControlStartBarrierRelease
+            or ControlStartFightNotify
             or ControlRelinkSettle
             or ControlHostAbort
             or nameof(RelinkFightDropNotify)
@@ -829,10 +850,20 @@ internal sealed class DlcFightSession
                 goto Flush;
             }
 
-            // 5. Host Arbitrator: Loading-screen barrier (RpcPlayerEnterLevelComplete -> RpcBeginCheckRLObjectCompleted)
+            // 5. Host Arbitrator: Loading-screen barriers
+            //    (a) RpcPlayerEnterLevelComplete -> RpcBeginCheckRLObjectCompleted
+            //    (b) RpcRLObjectLoadCompleted    -> RpcBeginUpdateLevel (enables UpdateLevelEnabled and closes loading UI)
             if (packetName == "XRpcCommon" && env.RpcName == "RpcPlayerEnterLevelComplete")
             {
-                HandlePlayerEnterLevelCompleteLocked(senderCtrlId, deferred);
+                if (env.LevelId == 0 || env.LevelId == CurrentLevelId)
+                    HandlePlayerEnterLevelCompleteLocked(senderCtrlId, deferred);
+                goto Flush;
+            }
+
+            if (packetName == "XRpcCommon" && env.RpcName == "RpcRLObjectLoadCompleted")
+            {
+                if (env.LevelId == 0 || env.LevelId == CurrentLevelId)
+                    HandleRLObjectLoadCompletedLocked(senderCtrlId, deferred);
                 goto Flush;
             }
 
@@ -903,7 +934,13 @@ internal sealed class DlcFightSession
         byte toCtrlId = 0;
         if (DlcFightXRpcCodec.TryInspectActionEnvelope(packetName, rawBytes, out var env))
         {
-            if (env.TargetControllerId > 0)
+            if (env.TargetControllerId == DlcFightXRpcCodec.ServerControllerId)
+            {
+                // XDispatchManager.RequestServer<T> stamps TargetControllerId = 15 (ServerControllerId);
+                // route directly to the authoritative Host (MasterControllerId = 1).
+                toCtrlId = DlcFightSnapshotBuilder.MasterControllerId;
+            }
+            else if (env.TargetControllerId > 0)
             {
                 // Self-targeted RPCs loop back directly to the local fight socket (P2P never loops back).
                 if (env.TargetControllerId == LocalControllerId)
@@ -916,7 +953,9 @@ internal sealed class DlcFightSession
             }
             else if (env.RpcName.StartsWith("RpcWrestle2", StringComparison.Ordinal)
                 || env.RpcName.StartsWith("RpcSkipVote", StringComparison.Ordinal)
-                || env.RpcName is "RpcPlayerSwitchLevelRequest" or "RpcPlayerEnterLevelComplete")
+                || env.RpcName is "RpcPlayerSwitchLevelRequest"
+                    or "RpcPlayerEnterLevelComplete"
+                    or "RpcRLObjectLoadCompleted")
             {
                 toCtrlId = DlcFightSnapshotBuilder.MasterControllerId;
             }
@@ -1284,7 +1323,9 @@ internal sealed class DlcFightSession
         _stageIndex++;
         _stageSettled = false;
         _beginCheckRLObjectSent = false;
+        _beginUpdateLevelSent = false;
         _portalCompleteObserved = false;
+        CancelStageLoadingTimersLocked();
         _bossLostHpPercent = 0;
         _dropActorUuid = 0;
         _lastDeadBossUuid = 0;
@@ -1299,6 +1340,9 @@ internal sealed class DlcFightSession
         foreach (var p in _byController.Values)
         {
             p.EnteredCurrentLevel = false;
+            p.BeginCheckRLObjectSent = false;
+            p.RLObjectLoadCompleted = false;
+            p.BeginUpdateLevelSent = false;
             p.ReplayedInitialActors = false;
         }
 
@@ -1336,29 +1380,353 @@ internal sealed class DlcFightSession
         }
     }
 
-    private void HandlePlayerEnterLevelCompleteLocked(byte controllerId, List<Action> deferred)
+    private void HandleLocalLoadComplete(byte controllerId)
     {
-        if (!_byController.TryGetValue(controllerId, out var p))
-            return;
-        p.EnteredCurrentLevel = true;
-        TryBroadcastBeginCheckRLObjectLocked(deferred);
+        var deferred = new List<Action>();
+        lock (_gate)
+        {
+            if (_disposed || !_byController.TryGetValue(controllerId, out var p) || p.HasLeft)
+                return;
+
+            p.LoadCompleted = true;
+
+            if (!IsHost)
+            {
+                if (HasRemoteP2PPeers)
+                {
+                    byte ctrl = controllerId;
+                    deferred.Add(() => P2PBridge.SendRelinkFightFrame(
+                        FightId,
+                        ctrl,
+                        DlcFightSnapshotBuilder.MasterControllerId,
+                        ControlPeerLoadComplete,
+                        []));
+                }
+                if (_startFightReleased && !p.StartFightSent)
+                    EnqueueStartFightNotifyForParticipantLocked(p, deferred);
+            }
+            else
+            {
+                if (_startFightReleased)
+                {
+                    if (!p.StartFightSent)
+                        EnqueueStartFightNotifyForParticipantLocked(p, deferred);
+                }
+                else
+                {
+                    TryReleaseStartFightLocked(deferred);
+                    if (!_startFightReleased)
+                        EnsureLoadingStageTimeoutLocked(ref _loadCompleteBarrierCts, ReleaseStartFightOnTimeout);
+                }
+            }
+        }
+        ExecuteDeferred(deferred);
     }
 
-    private void TryBroadcastBeginCheckRLObjectLocked(List<Action> deferred)
+    private void HandleRemotePeerLoadComplete(byte fromCtrlId)
+    {
+        if (!IsHost)
+            return;
+
+        var deferred = new List<Action>();
+        lock (_gate)
+        {
+            if (_disposed || !_byController.TryGetValue(fromCtrlId, out var p) || p.HasLeft)
+                return;
+
+            p.LoadCompleted = true;
+
+            if (_startFightReleased)
+            {
+                if (!p.StartFightSent)
+                    EnqueueStartFightNotifyForParticipantLocked(p, deferred);
+            }
+            else
+            {
+                TryReleaseStartFightLocked(deferred);
+                if (!_startFightReleased)
+                    EnsureLoadingStageTimeoutLocked(ref _loadCompleteBarrierCts, ReleaseStartFightOnTimeout);
+            }
+        }
+        ExecuteDeferred(deferred);
+    }
+
+    private void HandleRemoteStartFightNotify()
+    {
+        var deferred = new List<Action>();
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            _startFightReleased = true;
+            // Never yank a Guest client out of EFightState.Load before its own LoadCompleteRequest;
+            // if LoadCompleteRequest arrives later, HandleLocalLoadComplete delivers StartFightNotify immediately.
+            if (_byController.TryGetValue(LocalControllerId, out var localP)
+                && !localP.HasLeft
+                && localP.LoadCompleted
+                && !localP.StartFightSent)
+            {
+                EnqueueStartFightNotifyForParticipantLocked(localP, deferred);
+            }
+        }
+        ExecuteDeferred(deferred);
+    }
+
+    private void ReleaseStartFightOnTimeout(CancellationToken ct, int _)
+    {
+        var deferred = new List<Action>();
+        lock (_gate)
+        {
+            if (_disposed || !IsHost || _startFightReleased || ct.IsCancellationRequested)
+                return;
+            ReleaseStartFightLocked(deferred);
+        }
+        ExecuteDeferred(deferred);
+    }
+
+    private void TryReleaseStartFightLocked(List<Action> deferred)
+    {
+        if (_startFightReleased)
+            return;
+        if (_byController.Values.All(x => x.HasLeft || x.LoadCompleted))
+            ReleaseStartFightLocked(deferred);
+    }
+
+    private void ReleaseStartFightLocked(List<Action> deferred)
+    {
+        if (_startFightReleased)
+            return;
+        _startFightReleased = true;
+        CancelAndClearTimer(ref _loadCompleteBarrierCts);
+
+        foreach (var p in _byController.Values)
+        {
+            if (!p.HasLeft && p.LoadCompleted && !p.StartFightSent)
+                EnqueueStartFightNotifyForParticipantLocked(p, deferred);
+        }
+    }
+
+    private void EnqueueStartFightNotifyForParticipantLocked(DlcFightParticipantState participant, List<Action> deferred)
+    {
+        participant.StartFightSent = true;
+        if (participant.IsLocal)
+        {
+            byte[] notifyBytes = MessagePackSerializer.Serialize(new StartFightNotify { Code = 0 });
+            EnqueueDeliverToLocalParticipantLocked(participant, nameof(StartFightNotify), notifyBytes, deferred);
+        }
+        else if (IsHost && HasRemoteP2PPeers)
+        {
+            byte toCtrl = participant.ControllerId;
+            deferred.Add(() => P2PBridge.SendRelinkFightFrame(
+                FightId,
+                DlcFightSnapshotBuilder.MasterControllerId,
+                toCtrl,
+                ControlStartFightNotify,
+                []));
+        }
+    }
+
+    private void HandlePlayerEnterLevelCompleteLocked(byte controllerId, List<Action> deferred)
+    {
+        if (!_byController.TryGetValue(controllerId, out var p) || p.HasLeft)
+            return;
+        p.EnteredCurrentLevel = true;
+
+        if (_beginCheckRLObjectSent)
+        {
+            if (!p.BeginCheckRLObjectSent)
+                EnqueueBeginCheckRLObjectForParticipantLocked(p, deferred);
+            return;
+        }
+
+        TryReleaseBeginCheckRLObjectLocked(deferred);
+        if (!_beginCheckRLObjectSent)
+            EnsureLoadingStageTimeoutLocked(ref _enterLevelBarrierCts, ReleaseBeginCheckRLObjectOnTimeout);
+    }
+
+    private void ReleaseBeginCheckRLObjectOnTimeout(CancellationToken ct, int expectedStage)
+    {
+        var deferred = new List<Action>();
+        lock (_gate)
+        {
+            if (_disposed || !IsHost || _beginCheckRLObjectSent || ct.IsCancellationRequested || _stageIndex != expectedStage)
+                return;
+            ReleaseBeginCheckRLObjectLocked(deferred);
+        }
+        ExecuteDeferred(deferred);
+    }
+
+    private void TryReleaseBeginCheckRLObjectLocked(List<Action> deferred)
     {
         if (_beginCheckRLObjectSent)
             return;
         if (_byController.Values.All(x => x.HasLeft || x.EnteredCurrentLevel))
+            ReleaseBeginCheckRLObjectLocked(deferred);
+    }
+
+    private void ReleaseBeginCheckRLObjectLocked(List<Action> deferred)
+    {
+        if (_beginCheckRLObjectSent)
+            return;
+        _beginCheckRLObjectSent = true;
+        CancelAndClearTimer(ref _enterLevelBarrierCts);
+
+        // Only deliver to peers that already sent RpcPlayerEnterLevelComplete (XFight.OnEnterLevel clears
+        // _messageQueue immediately before sending it, so an early push would be dropped).
+        foreach (var p in _byController.Values)
         {
-            _beginCheckRLObjectSent = true;
-            byte[] packet = DlcFightXRpcCodec.BuildCommon(
-                "RpcBeginCheckRLObjectCompleted",
-                BigWorldXRpc.Args(),
-                CurrentLevelId,
-                targetControllerId: 0);
-            BroadcastServerAuthoritativeLocked("XRpcCommon", packet);
-            FlushArbitratorDeferred(deferred);
+            if (!p.HasLeft && p.EnteredCurrentLevel && !p.BeginCheckRLObjectSent)
+                EnqueueBeginCheckRLObjectForParticipantLocked(p, deferred);
         }
+    }
+
+    private void EnqueueBeginCheckRLObjectForParticipantLocked(DlcFightParticipantState participant, List<Action> deferred)
+    {
+        participant.BeginCheckRLObjectSent = true;
+        byte[] packet = DlcFightXRpcCodec.BuildCommon(
+            "RpcBeginCheckRLObjectCompleted",
+            BigWorldXRpc.Args(),
+            CurrentLevelId,
+            targetControllerId: participant.ControllerId);
+        if (participant.IsLocal)
+        {
+            EnqueueDeliverToLocalParticipantLocked(participant, "XRpcCommon", packet, deferred);
+        }
+        else if (HasRemoteP2PPeers)
+        {
+            byte toCtrl = participant.ControllerId;
+            deferred.Add(() => P2PBridge.SendRelinkFightFrame(
+                FightId,
+                DlcFightSnapshotBuilder.MasterControllerId,
+                toCtrl,
+                "XRpcCommon",
+                packet));
+        }
+    }
+
+    private void HandleRLObjectLoadCompletedLocked(byte controllerId, List<Action> deferred)
+    {
+        // Reject out-of-order / stale Stage-N RpcRLObjectLoadCompleted (which carries LevelId=0)
+        // arriving before Stage N+1's RpcBeginCheckRLObjectCompleted has been sent to this peer.
+        if (!_byController.TryGetValue(controllerId, out var p) || p.HasLeft || !p.BeginCheckRLObjectSent)
+            return;
+        p.RLObjectLoadCompleted = true;
+
+        if (_beginUpdateLevelSent)
+        {
+            if (!p.BeginUpdateLevelSent)
+                EnqueueBeginUpdateLevelForParticipantLocked(p, ElapsedTotalSeconds, deferred);
+            return;
+        }
+
+        TryReleaseBeginUpdateLevelLocked(deferred);
+        if (!_beginUpdateLevelSent)
+            EnsureLoadingStageTimeoutLocked(ref _rlObjectBarrierCts, ReleaseBeginUpdateLevelOnTimeout);
+    }
+
+    private void ReleaseBeginUpdateLevelOnTimeout(CancellationToken ct, int expectedStage)
+    {
+        var deferred = new List<Action>();
+        lock (_gate)
+        {
+            if (_disposed || !IsHost || _beginUpdateLevelSent || ct.IsCancellationRequested || _stageIndex != expectedStage)
+                return;
+            ReleaseBeginUpdateLevelLocked(deferred);
+        }
+        ExecuteDeferred(deferred);
+    }
+
+    private void TryReleaseBeginUpdateLevelLocked(List<Action> deferred)
+    {
+        if (_beginUpdateLevelSent)
+            return;
+        if (_byController.Values.All(x => x.HasLeft || x.RLObjectLoadCompleted))
+            ReleaseBeginUpdateLevelLocked(deferred);
+    }
+
+    private void ReleaseBeginUpdateLevelLocked(List<Action> deferred)
+    {
+        if (_beginUpdateLevelSent)
+            return;
+        _beginUpdateLevelSent = true;
+        CancelAndClearTimer(ref _rlObjectBarrierCts);
+
+        double now = _clockSeconds();
+        float beginTime;
+        if (_stageIndex == 0)
+        {
+            _fightStartSeconds = now;
+            _stageStartSeconds = now;
+            beginTime = 0f;
+        }
+        else
+        {
+            _stageStartSeconds = now;
+            beginTime = ElapsedTotalSeconds;
+        }
+
+        foreach (var p in _byController.Values)
+        {
+            if (!p.HasLeft && p.RLObjectLoadCompleted && !p.BeginUpdateLevelSent)
+                EnqueueBeginUpdateLevelForParticipantLocked(p, beginTime, deferred);
+        }
+    }
+
+    private void EnqueueBeginUpdateLevelForParticipantLocked(DlcFightParticipantState participant, float beginTime, List<Action> deferred)
+    {
+        participant.BeginUpdateLevelSent = true;
+        byte[] packet = DlcFightXRpcCodec.BuildCommon(
+            "RpcBeginUpdateLevel",
+            BigWorldXRpc.Args(beginTime),
+            CurrentLevelId,
+            targetControllerId: participant.ControllerId);
+        if (participant.IsLocal)
+        {
+            EnqueueDeliverToLocalParticipantLocked(participant, "XRpcCommon", packet, deferred);
+        }
+        else if (HasRemoteP2PPeers)
+        {
+            byte toCtrl = participant.ControllerId;
+            deferred.Add(() => P2PBridge.SendRelinkFightFrame(
+                FightId,
+                DlcFightSnapshotBuilder.MasterControllerId,
+                toCtrl,
+                "XRpcCommon",
+                packet));
+        }
+    }
+
+    private void EnsureLoadingStageTimeoutLocked(ref CancellationTokenSource? ctsSlot, Action<CancellationToken, int> onTimeout)
+    {
+        if (_disposed || ctsSlot is not null || Participants.Count <= 1)
+            return;
+        int timeoutMs = DlcFightManager.LoadingStageBarrierTimeoutMsOverride ?? 15_000;
+        if (timeoutMs <= 0)
+            return;
+        int expectedStage = _stageIndex;
+        ctsSlot = new CancellationTokenSource();
+        CancellationToken ct = ctsSlot.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(timeoutMs, ct).ConfigureAwait(false);
+                onTimeout(ct, expectedStage);
+            }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    private static void CancelAndClearTimer(ref CancellationTokenSource? ctsSlot)
+    {
+        try { ctsSlot?.Cancel(); ctsSlot?.Dispose(); } catch { }
+        ctsSlot = null;
+    }
+
+    private void CancelStageLoadingTimersLocked()
+    {
+        CancelAndClearTimer(ref _enterLevelBarrierCts);
+        CancelAndClearTimer(ref _rlObjectBarrierCts);
     }
 
     private void HandleRemoteSettleNotice(byte[] rawBytes)
@@ -1552,8 +1920,14 @@ internal sealed class DlcFightSession
             if (!_barrierReleased && AllActiveParticipantsJoinedLocked())
                 ReleaseBarrierLocked(deferred);
 
-            if (_byController.Values.Any(x => !x.HasLeft && x.EnteredCurrentLevel))
-                TryBroadcastBeginCheckRLObjectLocked(deferred);
+            if (!_startFightReleased && _byController.Values.Any(x => !x.HasLeft && x.LoadCompleted))
+                TryReleaseStartFightLocked(deferred);
+
+            if (!_beginCheckRLObjectSent && _byController.Values.Any(x => !x.HasLeft && x.EnteredCurrentLevel))
+                TryReleaseBeginCheckRLObjectLocked(deferred);
+
+            if (!_beginUpdateLevelSent && _byController.Values.Any(x => !x.HasLeft && x.RLObjectLoadCompleted))
+                TryReleaseBeginUpdateLevelLocked(deferred);
         }
 
         ExecuteDeferred(deferred);
@@ -1603,12 +1977,11 @@ internal sealed class DlcFightSession
 
     private void CancelTimersLocked()
     {
-        try { _barrierCts?.Cancel(); _barrierCts?.Dispose(); } catch { }
-        _barrierCts = null;
-        try { _tickCts?.Cancel(); _tickCts?.Dispose(); } catch { }
-        _tickCts = null;
-        try { _finishCts?.Cancel(); _finishCts?.Dispose(); } catch { }
-        _finishCts = null;
+        CancelAndClearTimer(ref _barrierCts);
+        CancelAndClearTimer(ref _loadCompleteBarrierCts);
+        CancelStageLoadingTimersLocked();
+        CancelAndClearTimer(ref _tickCts);
+        CancelAndClearTimer(ref _finishCts);
     }
 
     // ---- Helpers ----

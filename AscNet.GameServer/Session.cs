@@ -1630,6 +1630,11 @@ namespace AscNet.GameServer
                                                 Handlers.DlcFight.DlcFightManager.HandleFightSocketPush(this, pushFightCtx, push);
                                                 break;
                                             }
+                                            if (State is SessionState.Authenticated
+                                                && Handlers.DlcRoomModule.TryHandleClientPush(this, push))
+                                            {
+                                                break;
+                                            }
                                             if (Common.Common.config.VerboseLevel > VerboseLevel.Silent)
                                             {
                                                 if (IsKnownClientPush(push.Name ?? string.Empty))

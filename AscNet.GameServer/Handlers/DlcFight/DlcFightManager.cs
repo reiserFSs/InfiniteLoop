@@ -32,6 +32,9 @@ public static class DlcFightManager
     /// <summary>Test override for Phase 3 ready barrier timeout (ms); null uses 10,000 ms.</summary>
     internal static int? ReadyBarrierTimeoutMsOverride { get; set; }
 
+    /// <summary>Test override for multi-player loading-stage barrier timeout (ms); null uses 15,000 ms.</summary>
+    internal static int? LoadingStageBarrierTimeoutMsOverride { get; set; }
+
     /// <summary>Test override for post-settle delay before <c>RpcFinishFight</c> (ms); null uses retail-like delay.</summary>
     internal static int? PostSettleFinishDelayMsOverride { get; set; }
 
@@ -65,6 +68,7 @@ public static class DlcFightManager
         _nextWorldNo = 902_000_000;
         ClockSeconds = () => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
         ReadyBarrierTimeoutMsOverride = null;
+        LoadingStageBarrierTimeoutMsOverride = null;
         PostSettleFinishDelayMsOverride = null;
         EnableBackgroundWrestleTick = true;
         LocalMainSessionResolverOverride = null;
