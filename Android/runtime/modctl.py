@@ -808,33 +808,73 @@ def logcat_script(package_name: str) -> str:
     target_root(package_name)
     package = shlex.quote(package_name)
     root = shlex.quote(f"/sdcard/Android/data/{package_name}/files")
-    return (
-        "safe_tail() { limit=$1; captured=$(tail -c \"$((limit + 1))\" || exit 1; printf '.'); "
-        "[ \"$?\" -eq 0 ] || return 1; captured=${captured%.}; "
-        "if [ \"$(printf '%s' \"$captured\" | wc -c)\" -gt \"$limit\" ]; then "
-        "captured=$(printf '%s' \"$captured\" | tail -c \"$limit\" | awk 'NR == 1 {next} !seen && "
-        "($0 ~ /^[[:space:]]*[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[VDIWEF][[:space:]]+[^:]+:/ "
-        "|| $0 ~ /^[[:space:]]*\\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?\\]\\[(DEBUG|INFO|WARN|ERROR|TRACE|FATAL)\\]/) {seen=1} seen {print}'); fi; "
-        "printf '%s' \"$captured\"; }; "
-        f"root={root}; package={package}; found=0; "
-        "pids=$(for name in \"$package\" \"$package:WebView\" \"$package:KrIndependent\"; do pidof \"$name\" 2>/dev/null; done | tr ' ' '\\n' | awk '/^[0-9]+$/ && !seen[$0]++'); "
-        "if [ -n \"$pids\" ]; then for pid in $pids; do "
-        "captured=$(logcat -d -v threadtime --pid=\"$pid\" -t 20000 | awk -v pid=\"$pid\" '$3 == pid' | safe_tail 2097152); "
-        "if [ -n \"$captured\" ]; then printf '\\n=== logcat pid %s ===\\n%s\\n' \"$pid\" \"$captured\"; found=1; "
-        "else echo 'logcat unavailable or empty' >&2; fi; done; "
-        "else echo 'Game process not found' >&2; fi; "
-        "files=$(ls -1t \"$root/PGR/log/\"*.log \"$root/log/\"*.log 2>/dev/null | "
-        "{ count=0; while IFS= read -r file; do "
-        "case \"$file\" in \"$root/PGR/log/\"*|\"$root/log/\"*) ;; *) continue;; esac; "
-        "[ -f \"$file\" ] && [ ! -L \"$file\" ] || continue; "
-        "data=$(safe_tail 262144 < \"$file\") || { echo 'file unreadable' >&2; continue; }; "
-        "if [ -z \"$data\" ]; then [ ! -s \"$file\" ] || echo 'No complete log record after truncation' >&2; continue; fi; "
-        "count=$((count + 1)); printf '\\n=== %s ===\\n%s\\n' \"$file\" \"$data\"; "
-        "[ \"$count\" -lt 8 ] || break; "
-        "done; }); "
-        "if [ -n \"$files\" ]; then printf '%s\\n' \"$files\"; found=1; fi; "
-        "[ \"$found\" = 1 ] || { echo 'No client logs available' >&2; exit 1; }"
-    )
+    return f"root={root}; package={package}\n" + r"""
+safe_tail() {
+    limit=$1
+    { tail -c "$((limit + 1))"; printf '\n%s\n' "$?"; } |
+        LC_ALL=C ASCNET_LOG_LABEL="$2" awk -v limit="$limit" '
+            { lines[NR] = $0; size += length($0) + 1 }
+            END {
+                if (lines[NR] != "0") exit 2
+                size -= length(lines[NR]) + 2
+                if (size == 0) exit 1
+                last = NR - 1
+                if (lines[last] == "") last--
+                first = 1
+                if (size > limit) {
+                    for (first = 2; first <= last; first++) {
+                        if (lines[first] ~ /^[[:space:]]*[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[VDIWEF][[:space:]]+[^:]+:/ ||
+                            lines[first] ~ /^[[:space:]]*\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?\]\[(DEBUG|INFO|WARN|ERROR|TRACE|FATAL)\]/)
+                            break
+                    }
+                    if (first > last) exit 3
+                }
+                for (i = first; i <= last && lines[i] ~ /^\r?$/; i++) {}
+                if (i > last) exit 1
+                printf "\n=== %s ===\n", ENVIRON["ASCNET_LOG_LABEL"]
+                for (i = first; i <= last; i++) print lines[i]
+            }'
+}
+found=0
+pids=$(for name in "$package" "$package:WebView" "$package:KrIndependent"; do
+    pidof "$name" 2>/dev/null
+done | tr ' ' '\n' | awk '/^[0-9]+$/ && !seen[$0]++')
+if [ -n "$pids" ]; then
+    for pid in $pids; do
+        if logcat -d -v threadtime --pid="$pid" -t 20000 | awk -v pid="$pid" '$3 == pid' |
+            safe_tail 2097152 "logcat pid $pid"; then
+            found=1
+        else
+            echo 'logcat unavailable or empty' >&2
+        fi
+    done
+else
+    echo 'Game process not found' >&2
+fi
+if TZ=UTC0 LC_ALL=C find "$root/PGR/log" "$root/log" -maxdepth 1 -type f -name '*.log' -exec stat -c '%y|%n' {} + 2>/dev/null |
+    LC_ALL=C sort -r | {
+        count=0
+        while IFS= read -r entry; do
+            file=${entry#*|}
+            case "$file" in "$root/PGR/log/"*|"$root/log/"*) ;; *) continue;; esac
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            if safe_tail 262144 "$file" 2>/dev/null < "$file"; then
+                count=$((count + 1))
+                [ "$count" -lt 8 ] || break
+            else
+                case $? in
+                    1) ;;
+                    3) echo 'No complete log record after truncation' >&2 ;;
+                    *) echo 'file unreadable' >&2 ;;
+                esac
+            fi
+        done
+        [ "$count" -gt 0 ]
+    }; then
+    found=1
+fi
+[ "$found" = 1 ] || { echo 'No client logs available' >&2; exit 1; }
+"""
 
 
 def prune_captures(folder: Path, current: Path, now: float | None = None) -> None:
