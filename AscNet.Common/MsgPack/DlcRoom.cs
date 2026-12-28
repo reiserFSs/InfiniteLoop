@@ -18,6 +18,7 @@ public sealed class DlcRoomWorldNpcData
     public int Id { get; set; }
     public int Level { get; set; } = 1;
     public DlcRoomCharacterBrief Character { get; set; } = new();
+    public Dictionary<int, int> MagicId2Level { get; set; } = new();
     public Dictionary<int, DlcRelinkEquipData> RelinkEquips { get; set; } = new();
     public int RelinkEquLevel { get; set; }
     public int RelinkTalentScore { get; set; }

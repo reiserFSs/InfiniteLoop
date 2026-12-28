@@ -360,6 +360,7 @@ namespace AscNet.GameServer.Handlers
             session.player.PlayerData.ChangeNameTime = DateTimeOffset.Now.ToUnixTimeSeconds();
             session.player.Save();
             P2P.P2PBridge.SyncLocalProfile(session);
+            SyncActiveRelinkRoomProfile(session);
 
             NotifyPlayerName notifyPlayerName = new() { Name = session.player.PlayerData.Name };
             session.SendPush(notifyPlayerName);
@@ -393,6 +394,7 @@ namespace AscNet.GameServer.Handlers
                 session.player.PlayerData.CurrHeadPortraitId = request.Id;
                 session.player.Save();
                 P2P.P2PBridge.SyncLocalProfile(session);
+                SyncActiveRelinkRoomProfile(session);
             }
             session.SendResponse(new SetHeadPortraitResponse(), packet.Id);
         }
@@ -413,8 +415,17 @@ namespace AscNet.GameServer.Handlers
                 session.player.PlayerData.CurrHeadFrameId = request.Id;
                 session.player.Save();
                 P2P.P2PBridge.SyncLocalProfile(session);
+                SyncActiveRelinkRoomProfile(session);
             }
             session.SendResponse(new SetHeadFrameResponse(), packet.Id);
+        }
+
+        private static void SyncActiveRelinkRoomProfile(Session session)
+        {
+            if (DlcRoomModule.GetRoomForPlayer(session.player.PlayerData.Id) is null)
+                return;
+            var relinkState = DlcRelinkModule.EnsureState(session.player, DlcRelinkModule.Clock(), out _);
+            DlcRoomModule.SyncRoomRankAndProfile(session, relinkState);
         }
 
         /// <summary>

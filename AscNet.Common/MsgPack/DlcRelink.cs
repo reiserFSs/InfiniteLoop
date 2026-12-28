@@ -778,6 +778,7 @@ public sealed class NotifyDlcRelinkFinalRankingData
 {
     public int FinalRankingId { get; set; }
     public int FinalRankingScore { get; set; }
+    public int FinalRankingProtectNum { get; set; }
 }
 
 [MessagePackObject(true)]

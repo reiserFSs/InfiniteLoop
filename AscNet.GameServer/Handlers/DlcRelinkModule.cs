@@ -1254,7 +1254,7 @@ public static partial class DlcRelinkModule
 
         ch.TalentTrees.TryGetValue(styleType, out var activeTree);
 
-        return new DlcRoomWorldNpcData
+        var npc = new DlcRoomWorldNpcData
         {
             Id = GetCharacterNpcId(ch.CharacterId, styleType),
             Level = ch.Level,
@@ -1271,6 +1271,8 @@ public static partial class DlcRelinkModule
             FinalRankingId = state.FinalRankingId,
             FinalRankingScore = state.FinalRankingScore
         };
+        npc.MagicId2Level = DlcFight.DlcFightRelinkAttribs.ComputeBornMagicLevels(npc);
+        return npc;
     }
 
     internal static bool EnsureCanModifyBuild(Session session, out int errorCode)

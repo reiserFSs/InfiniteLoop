@@ -9,6 +9,8 @@ namespace AscNet.GameServer.Handlers.DlcFight;
 internal static class DlcFightRelinkAttribs
 {
     private const int TalentEffectTypeAttribute = 1;
+    private const int TalentEffectTypeMagic = 2;
+    private const int FactorTypeMagic = 1;
     private const int FactorTypeAttribute = 2;
     private const int FactorLevelOverlyingUseMax = 2;
 
@@ -118,62 +120,7 @@ internal static class DlcFightRelinkAttribs
 
         if (npcData.RelinkEquips is { Count: > 0 } equips)
         {
-            var factorLevels = new Dictionary<int, int>();
-
-            void AccumulateFactorLevel(int factorId, int level)
-            {
-                if (factorId <= 0 || level <= 0)
-                    return;
-                if (!factorLevels.TryGetValue(factorId, out int curLevel))
-                {
-                    factorLevels[factorId] = level;
-                    return;
-                }
-                int overlyingType = FactorDescs.Value.TryGetValue(factorId, out var d) ? d.LevelOverlyingType : 1;
-                factorLevels[factorId] = overlyingType == FactorLevelOverlyingUseMax
-                    ? Math.Max(curLevel, level)
-                    : curLevel + level;
-            }
-
-            void CollectFactor(DlcRelinkEquipAttribute? attr)
-            {
-                if (attr is null || !attr.IsActive || attr.FactorId <= 0 || attr.Level <= 0)
-                    return;
-                AccumulateFactorLevel(attr.FactorId, attr.Level);
-                if (attr.SecondFactors is { Count: > 0 } seconds)
-                {
-                    // Per 7.0 xdlcrelinkcontrolattribute.lua, SecondFactors inherit the parent's Level.
-                    foreach (var sf in seconds)
-                    {
-                        if (sf is null || !sf.IsActive || sf.FactorId <= 0)
-                            continue;
-                        AccumulateFactorLevel(sf.FactorId, attr.Level);
-                    }
-                }
-            }
-
-            foreach (var (_, equip) in equips)
-            {
-                if (equip is null)
-                    continue;
-                if (equip.MainFactors is { Count: > 0 } mainFactors)
-                {
-                    foreach (var mf in mainFactors)
-                        CollectFactor(mf);
-                }
-                if (equip.AttributeSlots is { Count: > 0 } slots)
-                {
-                    foreach (var (_, slot) in slots)
-                    {
-                        if (slot?.Attributes is not { Count: > 0 } attrs)
-                            continue;
-                        foreach (var attr in attrs)
-                            CollectFactor(attr);
-                    }
-                }
-            }
-
-            foreach (var (factorId, rawLevel) in factorLevels)
+            foreach (var (factorId, rawLevel) in AccumulateFactorLevels(equips))
             {
                 if (!FactorDescs.Value.TryGetValue(factorId, out var desc) || string.IsNullOrEmpty(desc.AttributeName))
                     continue;
@@ -214,6 +161,120 @@ internal static class DlcFightRelinkAttribs
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Computes the authoritative <c>XWorldNpcData.MagicId2Level</c> map consumed by 7.0 <c>XNpc.ApplyNpcDataBornMagic</c>:
+    /// active Potential skills (<c>DlcRelinkTalent.EffectType == 2</c>) and active magic equipment factors
+    /// (<c>DlcRelinkFactor.Type == 1</c>), merging collisions with max level to match <c>XWorldNpcData.AddMagic</c>.
+    /// </summary>
+    internal static Dictionary<int, int> ComputeBornMagicLevels(DlcRoomWorldNpcData? npcData)
+    {
+        var result = new Dictionary<int, int>();
+        if (npcData is null)
+            return result;
+
+        static void AddMagic(Dictionary<int, int> map, int magicId, int magicLevel)
+        {
+            if (magicId <= 0 || magicLevel <= 0)
+                return;
+            if (!map.TryGetValue(magicId, out int existing) || magicLevel > existing)
+                map[magicId] = magicLevel;
+        }
+
+        if (npcData.TalentTreeData?.Talents is { Count: > 0 } talentMap)
+        {
+            foreach (var (_, t) in talentMap)
+            {
+                if (t is null || t.State != DlcRelinkModule.TalentStateActive || t.Level <= 0)
+                    continue;
+                if (!Talents.Value.TryGetValue((t.TalentId, t.Level), out var tRow))
+                    continue;
+                if (tRow.EffectType != TalentEffectTypeMagic || tRow.Params is not { Count: >= 1 })
+                    continue;
+
+                int magicId = tRow.Params[0];
+                int magicLevel = tRow.Params.Count >= 2 && tRow.Params[1] > 0 ? tRow.Params[1] : t.Level;
+                AddMagic(result, magicId, magicLevel);
+            }
+        }
+
+        if (npcData.RelinkEquips is { Count: > 0 } equips)
+        {
+            foreach (var (factorId, rawLevel) in AccumulateFactorLevels(equips))
+            {
+                int maxLevel = FactorDescs.Value.TryGetValue(factorId, out var desc) ? desc.MaxLevel : 0;
+                int clampedLevel = maxLevel > 0 ? Math.Min(rawLevel, maxLevel) : rawLevel;
+                if (!Factors.Value.TryGetValue((factorId, clampedLevel), out var fRow))
+                    continue;
+                if (fRow.Type != FactorTypeMagic || fRow.Params <= 0)
+                    continue;
+
+                AddMagic(result, fRow.Params, clampedLevel);
+            }
+        }
+
+        return result;
+    }
+
+    private static Dictionary<int, int> AccumulateFactorLevels(Dictionary<int, DlcRelinkEquipData> equips)
+    {
+        var factorLevels = new Dictionary<int, int>();
+
+        void AccumulateFactorLevel(int factorId, int level)
+        {
+            if (factorId <= 0 || level <= 0)
+                return;
+            if (!factorLevels.TryGetValue(factorId, out int curLevel))
+            {
+                factorLevels[factorId] = level;
+                return;
+            }
+            int overlyingType = FactorDescs.Value.TryGetValue(factorId, out var d) ? d.LevelOverlyingType : 1;
+            factorLevels[factorId] = overlyingType == FactorLevelOverlyingUseMax
+                ? Math.Max(curLevel, level)
+                : curLevel + level;
+        }
+
+        void CollectFactor(DlcRelinkEquipAttribute? attr)
+        {
+            if (attr is null || !attr.IsActive || attr.FactorId <= 0 || attr.Level <= 0)
+                return;
+            AccumulateFactorLevel(attr.FactorId, attr.Level);
+            if (attr.SecondFactors is { Count: > 0 } seconds)
+            {
+                // Per 7.0 xdlcrelinkcontrolattribute.lua, SecondFactors inherit the parent's Level.
+                foreach (var sf in seconds)
+                {
+                    if (sf is null || !sf.IsActive || sf.FactorId <= 0)
+                        continue;
+                    AccumulateFactorLevel(sf.FactorId, attr.Level);
+                }
+            }
+        }
+
+        foreach (var (_, equip) in equips)
+        {
+            if (equip is null)
+                continue;
+            if (equip.MainFactors is { Count: > 0 } mainFactors)
+            {
+                foreach (var mf in mainFactors)
+                    CollectFactor(mf);
+            }
+            if (equip.AttributeSlots is { Count: > 0 } slots)
+            {
+                foreach (var (_, slot) in slots)
+                {
+                    if (slot?.Attributes is not { Count: > 0 } attrs)
+                        continue;
+                    foreach (var attr in attrs)
+                        CollectFactor(attr);
+                }
+            }
+        }
+
+        return factorLevels;
     }
 
     private static int CalcAttributeValue(int baseValue, int plainValue, AttrTypeBucket values)

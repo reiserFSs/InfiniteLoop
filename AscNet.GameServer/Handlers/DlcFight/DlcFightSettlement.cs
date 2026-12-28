@@ -29,15 +29,8 @@ internal static class DlcFightSettlement
     private static readonly Lazy<Dictionary<int, DlcRelinkFinalRankingTable>> FinalRankings = new(() =>
         TableReaderV2.Parse<DlcRelinkFinalRankingTable>().ToDictionary(r => r.RankId));
 
-    private static readonly Lazy<Dictionary<int, List<DlcRelinkDropGroupTable>>> DropGroups = new(() =>
-        TableReaderV2.Parse<DlcRelinkDropGroupTable>()
-            .GroupBy(r => r.DropGroupId)
-            .ToDictionary(g => g.Key, g => g.OrderBy(r => r.Id).ToList()));
-
-    private static readonly Lazy<Dictionary<int, List<DlcRelinkRewardGroupTable>>> RewardGroups = new(() =>
-        TableReaderV2.Parse<DlcRelinkRewardGroupTable>()
-            .GroupBy(r => r.RewardGroupId)
-            .ToDictionary(g => g.Key, g => g.OrderBy(r => r.Id).ToList()));
+    private static readonly Lazy<Dictionary<int, DlcRelinkFinalRankingNodeTable>> FinalRankingNodesById = new(() =>
+        TableReaderV2.Parse<DlcRelinkFinalRankingNodeTable>().ToDictionary(r => r.NodeId));
 
     private static readonly Lazy<Dictionary<int, DlcRelinkEquipTable>> Equips = new(() =>
         TableReaderV2.Parse<DlcRelinkEquipTable>().ToDictionary(r => r.Id));
@@ -60,7 +53,9 @@ internal static class DlcFightSettlement
         int subMode,
         int challengeRankId,
         bool isFirstPass,
-        int passOrdinal)
+        int passOrdinal,
+        int casualDropUpUsed = 0,
+        int rankDropUpUsed = 0)
     {
         var rewards = new List<XDlcRelinkReward>();
         if (!Levels.Value.TryGetValue(levelId, out var levelCfg))
@@ -73,7 +68,13 @@ internal static class DlcFightSettlement
         if (gameplayCoin > 0)
             rewards.Add(new XDlcRelinkReward { Id = DlcRelinkModule.GameplayCoinItemId, Type = DlcRelinkModule.RewardTypeItem, Count = gameplayCoin });
 
-        List<int>? dropGroupIds = ResolveDropGroupsForStage(levelCfg, subMode, challengeRankId, isFirstPass);
+        var (dropGroupIds, _, _) = ResolveDropGroupsForStage(
+            levelCfg,
+            subMode,
+            challengeRankId,
+            isFirstPass,
+            casualDropUpUsed,
+            rankDropUpUsed);
         if (dropGroupIds is { Count: > 0 })
         {
             Random rng = CreateDeterministicRng(playerId, levelId, Math.Max(1, passOrdinal));
@@ -182,8 +183,9 @@ internal static class DlcFightSettlement
 
         if (!isForceExit)
         {
-            foreach (int stageLevelId in stageIds)
+            for (int stageIdx = 0; stageIdx < stageIds.Count; stageIdx++)
             {
+                int stageLevelId = stageIds[stageIdx];
                 if (!Levels.Value.TryGetValue(stageLevelId, out var levelCfg))
                     continue;
 
@@ -240,7 +242,22 @@ internal static class DlcFightSettlement
 
                     DlcRelinkModule.GrantItems(session, state, currencyGrants, changedRelink, changedInv, rewardGoods);
 
-                    List<int>? dropIds = ResolveDropGroupsForStage(levelCfg, desc.SubMode, desc.ChallengeRankId, isFirstPass);
+                    bool isCostUpNode = IsFinalRankingStageCostUp(desc.FinalRankingNodes, stageIdx, stageIds.Count);
+                    var (dropIds, consumesBoost, isRankBoost) = ResolveDropGroupsForStage(
+                        levelCfg,
+                        desc.SubMode,
+                        desc.ChallengeRankId,
+                        isFirstPass,
+                        state.CasualDropUpTimesUsed,
+                        state.RankDropUpTimesUsed,
+                        isCostUpNode);
+                    if (consumesBoost)
+                    {
+                        if (isRankBoost)
+                            state.RankDropUpTimesUsed++;
+                        else
+                            state.CasualDropUpTimesUsed++;
+                    }
                     if (dropIds is { Count: > 0 })
                     {
                         var rng = CreateDeterministicRng(localPlayerId, stageLevelId, levelInfo.PassCount);
@@ -402,46 +419,79 @@ internal static class DlcFightSettlement
         return new DlcFightLocalSettleSummary(dropPreview, bossSettlePush, finalRankingSettle);
     }
 
-    private static List<int>? ResolveDropGroupsForStage(
+    internal static bool IsFinalRankingStageCostUp(
+        IReadOnlyList<DlcRelinkFinalRankingNode>? nodes,
+        int stageIndex,
+        int totalStages)
+    {
+        if (nodes is { Count: > 0 })
+        {
+            var ordered = nodes.OrderBy(n => n.OrderIndex).ToList();
+            if (stageIndex >= 0 && stageIndex < ordered.Count
+                && FinalRankingNodesById.Value.TryGetValue(ordered[stageIndex].NodeId, out var nodeCfg))
+            {
+                return nodeCfg.CostUp != 0;
+            }
+        }
+        return totalStages > 0 && stageIndex == totalStages - 1;
+    }
+
+    internal static (List<int>? DropGroupIds, bool ConsumesBoost, bool IsRankBoost) ResolveDropGroupsForStage(
         DlcRelinkLevelTable levelCfg,
         int subMode,
         int challengeRankId,
-        bool isFirstPass)
+        bool isFirstPass,
+        int casualDropUpUsed,
+        int rankDropUpUsed,
+        bool isFinalRankingCostUpNode = true)
     {
-        if (subMode == DlcRelinkModule.RoomSubModeRank
-            && challengeRankId > 0
-            && FinalRankings.Value.TryGetValue(challengeRankId, out var rankCfg)
-            && rankCfg.DropGroupIds is { Count: > 0 })
+        if (subMode == DlcRelinkModule.RoomSubModeRank)
         {
-            return rankCfg.DropGroupIds;
+            int rankMax = DlcRelinkModule.ConfigInt("FinalRankDropUpTimes", 0, 15);
+            List<int>? boostedRankDrops = challengeRankId > 0
+                && FinalRankings.Value.TryGetValue(challengeRankId, out var rankCfg)
+                && rankCfg.DropGroupIds is { Count: > 0 }
+                    ? rankCfg.DropGroupIds
+                    : levelCfg.UpDropIds;
+            // AscNet policy: all cleared stages of a boosted FinalRanking run roll boosted drops,
+            // while RankDropUpTimesUsed increments only on authoritative CostUp == 1 nodes (1 per run).
+            if (rankMax > 0 && rankDropUpUsed < rankMax && boostedRankDrops is { Count: > 0 })
+                return (boostedRankDrops, isFinalRankingCostUpNode, true);
+            return (levelCfg.DropIds, false, false);
         }
-        return isFirstPass && levelCfg.FirstDropIds is { Count: > 0 }
-            ? levelCfg.FirstDropIds
-            : levelCfg.DropIds;
+
+        if (isFirstPass && levelCfg.FirstDropIds is { Count: > 0 })
+            return (levelCfg.FirstDropIds, false, false);
+
+        if (!isFirstPass && levelCfg.UpDropIds is { Count: > 0 })
+        {
+            int casualMax = DlcRelinkModule.ConfigInt("CasualDropUpTimes", 0, 20);
+            if (casualMax > 0 && casualDropUpUsed < casualMax)
+                return (levelCfg.UpDropIds, true, false);
+        }
+
+        return (levelCfg.DropIds, false, false);
     }
 
     private static List<XDlcRelinkReward> RollDropPreviews(List<int> dropGroupIds, Random rng)
     {
         var rewards = new List<XDlcRelinkReward>();
-        foreach (int dropGroupId in dropGroupIds)
+        foreach (var picked in DlcRelinkModule.RollDropGroupRows(dropGroupIds, rng))
         {
-            if (!DropGroups.Value.TryGetValue(dropGroupId, out var dropRows))
-                continue;
-            foreach (var drop in dropRows)
+            if (picked.RewardType == 1 && Equips.Value.ContainsKey(picked.RewardId))
             {
-                if (drop.ExtractNum <= 0 || !RewardGroups.Value.TryGetValue(drop.RewardGroupId, out var rewardRows) || rewardRows.Count == 0)
-                    continue;
-                int totalWeight = rewardRows.Sum(r => Math.Max(0, r.BaseWeight));
-                if (totalWeight <= 0)
-                    continue;
-                for (int draw = 0; draw < drop.ExtractNum; draw++)
+                int equipCount = Math.Max(1, picked.RewardNum);
+                for (int n = 0; n < equipCount; n++)
+                    rewards.Add(new XDlcRelinkReward { Id = picked.RewardId, Type = 1, Count = 1 });
+            }
+            else if (picked.RewardType is 2 or 3 && picked.RewardId > 0 && picked.RewardNum > 0)
+            {
+                rewards.Add(new XDlcRelinkReward
                 {
-                    var picked = PickWeighted(rewardRows, totalWeight, rng);
-                    if (picked.RewardType == 1 && Equips.Value.ContainsKey(picked.RewardId))
-                        rewards.Add(new XDlcRelinkReward { Id = picked.RewardId, Type = 1, Count = 1 });
-                    else if (picked.RewardType is 2 or 3 && picked.RewardId > 0 && picked.RewardNum > 0)
-                        rewards.Add(new XDlcRelinkReward { Id = picked.RewardId, Type = DlcRelinkModule.IsRelinkItem(picked.RewardId) ? DlcRelinkModule.RewardTypeRelinkItem : DlcRelinkModule.RewardTypeItem, Count = picked.RewardNum });
-                }
+                    Id = picked.RewardId,
+                    Type = DlcRelinkModule.IsRelinkItem(picked.RewardId) ? DlcRelinkModule.RewardTypeRelinkItem : DlcRelinkModule.RewardTypeItem,
+                    Count = picked.RewardNum
+                });
             }
         }
         return rewards;
@@ -461,61 +511,33 @@ internal static class DlcFightSettlement
         int maxBag = DlcRelinkModule.ConfigInt("EquipMaxNumForOverflow", 0, 1050);
         var itemGrants = new Dictionary<int, int>();
 
-        foreach (int dropGroupId in dropGroupIds)
+        foreach (var picked in DlcRelinkModule.RollDropGroupRows(dropGroupIds, rng))
         {
-            if (!DropGroups.Value.TryGetValue(dropGroupId, out var dropRows))
-                continue;
-            foreach (var drop in dropRows)
+            if (picked.RewardType == 1 && Equips.Value.ContainsKey(picked.RewardId))
             {
-                if (drop.ExtractNum <= 0 || !RewardGroups.Value.TryGetValue(drop.RewardGroupId, out var rewardRows) || rewardRows.Count == 0)
-                    continue;
-
-                int totalWeight = rewardRows.Sum(r => Math.Max(0, r.BaseWeight));
-                if (totalWeight <= 0)
-                    continue;
-
-                for (int draw = 0; draw < drop.ExtractNum; draw++)
+                int equipCount = Math.Max(1, picked.RewardNum);
+                for (int n = 0; n < equipCount && state.Equips.Count < maxBag; n++)
                 {
-                    var picked = PickWeighted(rewardRows, totalWeight, rng);
-                    if (picked.RewardType == 1 && Equips.Value.ContainsKey(picked.RewardId))
-                    {
-                        if (state.Equips.Count < maxBag)
-                        {
-                            var eq = DlcRelinkModule.CreateEquipRecord(state, picked.RewardId, rng);
-                            createdEquips.Add(DlcRelinkModule.BuildEquipDto(eq));
-                            outRewards.Add(new DlcRelinkRewardGoods { EquipUid = eq.Uid });
-                            outPreview.Add(new XDlcRelinkReward { Id = picked.RewardId, Type = 1, Count = 1 });
-                        }
-                    }
-                    else if (picked.RewardType is 2 or 3 && picked.RewardId > 0 && picked.RewardNum > 0)
-                    {
-                        itemGrants[picked.RewardId] = itemGrants.GetValueOrDefault(picked.RewardId, 0) + picked.RewardNum;
-                        outPreview.Add(new XDlcRelinkReward
-                        {
-                            Id = picked.RewardId,
-                            Type = DlcRelinkModule.IsRelinkItem(picked.RewardId) ? DlcRelinkModule.RewardTypeRelinkItem : DlcRelinkModule.RewardTypeItem,
-                            Count = picked.RewardNum
-                        });
-                    }
+                    var eq = DlcRelinkModule.CreateEquipRecord(state, picked.RewardId, rng);
+                    createdEquips.Add(DlcRelinkModule.BuildEquipDto(eq));
+                    outRewards.Add(new DlcRelinkRewardGoods { EquipUid = eq.Uid });
+                    outPreview.Add(new XDlcRelinkReward { Id = picked.RewardId, Type = 1, Count = 1 });
                 }
+            }
+            else if (picked.RewardType is 2 or 3 && picked.RewardId > 0 && picked.RewardNum > 0)
+            {
+                itemGrants[picked.RewardId] = itemGrants.GetValueOrDefault(picked.RewardId, 0) + picked.RewardNum;
+                outPreview.Add(new XDlcRelinkReward
+                {
+                    Id = picked.RewardId,
+                    Type = DlcRelinkModule.IsRelinkItem(picked.RewardId) ? DlcRelinkModule.RewardTypeRelinkItem : DlcRelinkModule.RewardTypeItem,
+                    Count = picked.RewardNum
+                });
             }
         }
 
         if (itemGrants.Count > 0)
             DlcRelinkModule.GrantItems(session, state, itemGrants, changedRelink, changedInv, outRewards);
-    }
-
-    private static DlcRelinkRewardGroupTable PickWeighted(List<DlcRelinkRewardGroupTable> rows, int totalWeight, Random rng)
-    {
-        int roll = rng.Next(totalWeight);
-        int acc = 0;
-        foreach (var rr in rows)
-        {
-            acc += Math.Max(0, rr.BaseWeight);
-            if (roll < acc)
-                return rr;
-        }
-        return rows[0];
     }
 
     private static Random CreateDeterministicRng(long playerId, long saltA, long saltB)
@@ -561,6 +583,7 @@ internal sealed class DlcFightSettleDescriptor
     public int LocalStyleType { get; init; }
     public long LeaderDisplayPlayerId { get; init; }
     public List<int> ClearedLevelIds { get; init; } = new();
+    public List<DlcRelinkFinalRankingNode> FinalRankingNodes { get; init; } = new();
     public List<DlcFightSettleRosterEntry> Roster { get; init; } = new();
     public List<DlcRelinkRankPlayerRecord> RankTeamMembers { get; init; } = new();
 }

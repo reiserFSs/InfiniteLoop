@@ -70,6 +70,7 @@ public static class DlcFightManager
         ReadyBarrierTimeoutMsOverride = null;
         LoadingStageBarrierTimeoutMsOverride = null;
         PostSettleFinishDelayMsOverride = null;
+        DlcFightSession.HostStartFightLeadTimeoutMsOverride = null;
         EnableBackgroundWrestleTick = true;
         LocalMainSessionResolverOverride = null;
     }

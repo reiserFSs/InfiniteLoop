@@ -75,7 +75,7 @@ internal static class DlcFightSnapshotBuilder
                 HeadPortraitId = p.HeadPortraitId,
                 HeadFrameId = p.HeadFrameId,
                 OriginalLeaderId = fight.ResolvePlayerIdForViewer(MasterControllerId, targetControllerId),
-                NpcList = new List<DlcRoomWorldNpcData> { p.NpcData }
+                NpcList = new List<DlcRoomWorldNpcData> { BuildFightWorldNpcData(p.NpcData) }
             });
         }
 
@@ -114,6 +114,33 @@ internal static class DlcFightSnapshotBuilder
             IsSingleOnline = false,
             Players = players,
             FinalRankingData = finalRankingData
+        };
+    }
+
+    private static DlcRoomWorldNpcData BuildFightWorldNpcData(DlcRoomWorldNpcData? src)
+    {
+        if (src is null)
+            return new DlcRoomWorldNpcData();
+
+        bool hasBuildInputs = src.TalentTreeData is not null || src.RelinkEquips is { Count: > 0 };
+        Dictionary<int, int> magicId2Level = hasBuildInputs
+            ? DlcFightRelinkAttribs.ComputeBornMagicLevels(src)
+            : (src.MagicId2Level is { Count: > 0 } existing
+                ? new Dictionary<int, int>(existing)
+                : new Dictionary<int, int>());
+
+        return new DlcRoomWorldNpcData
+        {
+            Id = src.Id,
+            Level = src.Level,
+            Character = src.Character,
+            MagicId2Level = magicId2Level,
+            RelinkEquips = src.RelinkEquips,
+            RelinkEquLevel = src.RelinkEquLevel,
+            RelinkTalentScore = src.RelinkTalentScore,
+            TalentTreeData = src.TalentTreeData,
+            FinalRankingId = src.FinalRankingId,
+            FinalRankingScore = src.FinalRankingScore
         };
     }
 

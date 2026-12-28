@@ -285,11 +285,11 @@ internal static class P2PBridge
     private static volatile bool _hasInboundQueue;
     private static TaskCompletionSource<JArray>? _pendingInboundBatch;
     private static readonly Channel<string> OutboundCommandQueue = Channel.CreateBounded<string>(
-        new BoundedChannelOptions(1024) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
+        new BoundedChannelOptions(16384) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
     // Events that change a player or a guild take locks a request may hold while it waits for an answer from the
     // sidecar, so the reader hands them over instead of waiting itself.
     private static readonly Channel<Action> InboundStateEventQueue = Channel.CreateBounded<Action>(
-        new BoundedChannelOptions(1024) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
+        new BoundedChannelOptions(4096) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.DropOldest });
 
     private static CancellationTokenSource? _cts;
     private static volatile StreamWriter? _writer;
@@ -886,7 +886,7 @@ internal static class P2PBridge
                 string rawName = pObj.Value<string>("name") ?? string.Empty;
                 string displayName = !string.IsNullOrEmpty(peerId)
                     ? FormatPeerDisplayName(peerId, rawName)
-                    : FormatPeerDisplayName(fromPeer, rawName);
+                    : FormatPeerDisplayName(null, rawName);
                 players.Add(new P2PRelinkFinalRankingPlayer
                 {
                     PlayerId = pObj.Value<long>("player_id"),

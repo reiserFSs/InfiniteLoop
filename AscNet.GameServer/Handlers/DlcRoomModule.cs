@@ -322,6 +322,7 @@ public static class DlcRoomModule
         if (!P2PBridge.IsEnabled || !P2PBridge.IsConnected)
             return;
         P2PBridge.JoinRelinkRecruit();
+        P2PBridge.QueryLeaderboard(P2PBridge.RelinkFinalRankingBoard, DlcRelinkModule.ActiveActivity.Id);
         lock (RoomLock)
         {
             foreach (var room in Rooms.Values)
@@ -611,6 +612,23 @@ public static class DlcRoomModule
 
         if (member.RemotePlayerData is not null)
         {
+            if (IsFallbackPeerName(member.CachedName)
+                && member.WireUid > 0
+                && P2PBridge.TryGetPeerRecord(member.WireUid, out var peerRec)
+                && peerRec.Profile is { } prof)
+            {
+                if (!string.IsNullOrWhiteSpace(prof.Name))
+                    member.CachedName = P2PBridge.FormatPeerDisplayName(member.PeerId, prof.Name);
+                if (member.CachedHeadPortraitId <= 0 && prof.HeadPortraitId > 0)
+                    member.CachedHeadPortraitId = (int)prof.HeadPortraitId;
+                if (member.CachedHeadFrameId <= 0 && prof.HeadFrameId > 0)
+                    member.CachedHeadFrameId = (int)prof.HeadFrameId;
+                if (member.CachedLevel <= 1 && prof.Level > 1)
+                    member.CachedLevel = prof.Level;
+            }
+            var npc = member.RemotePlayerData.WorldNpcData ?? new DlcRoomWorldNpcData();
+            if (npc.FinalRankingId <= 0 && member.FinalRankingId > 0)
+                npc.FinalRankingId = member.FinalRankingId;
             return new DlcRoomPlayerData
             {
                 Id = member.PlayerId,
@@ -622,7 +640,7 @@ public static class DlcRoomModule
                 HeadPortraitId = member.CachedHeadPortraitId,
                 HeadFrameId = member.CachedHeadFrameId,
                 OriginalLeaderId = room.OriginalLeaderId,
-                WorldNpcData = member.RemotePlayerData.WorldNpcData ?? new DlcRoomWorldNpcData()
+                WorldNpcData = npc
             };
         }
 
@@ -638,8 +656,154 @@ public static class DlcRoomModule
             HeadPortraitId = member.CachedHeadPortraitId,
             HeadFrameId = member.CachedHeadFrameId,
             OriginalLeaderId = room.OriginalLeaderId,
-            WorldNpcData = new DlcRoomWorldNpcData()
+            WorldNpcData = new DlcRoomWorldNpcData { FinalRankingId = member.FinalRankingId }
         };
+    }
+
+    internal static bool TryGetPeerIdForMember(long localPlayerId, long targetPlayerId, out string peerId)
+    {
+        peerId = string.Empty;
+        lock (RoomLock)
+        {
+            var room = GetRoomForPlayerUnsafe(localPlayerId);
+            if (room is null)
+                return false;
+            var member = room.Members.FirstOrDefault(m =>
+                m.PlayerId == targetPlayerId
+                || (m.WireUid > 0 && m.WireUid == targetPlayerId));
+            if (member is null || string.IsNullOrWhiteSpace(member.PeerId))
+                return false;
+            peerId = member.PeerId;
+            return true;
+        }
+    }
+
+    internal static void SyncRoomRankAndProfile(Session session, PlayerDlcRelinkState state)
+    {
+        var deferredPushes = new List<Action>();
+        lock (RoomLock)
+        {
+            long playerId = session.player.PlayerData.Id;
+            var room = GetRoomForPlayerUnsafe(playerId);
+            if (room is null)
+                return;
+            var member = room.Members.FirstOrDefault(m => m.PlayerId == playerId);
+            if (member is null)
+                return;
+
+            string prevName = member.CachedName;
+            int prevPortrait = member.CachedHeadPortraitId;
+            int prevFrame = member.CachedHeadFrameId;
+            int prevLevel = member.CachedLevel;
+            int prevRank = member.FinalRankingId;
+
+            RefreshMemberSnapshot(member, session);
+            member.CharacterId = state.FightCharacterId;
+            var updatedDto = BuildRoomPlayerDtoLocked(room, member);
+
+            bool profileChanged = !string.Equals(prevName, member.CachedName, StringComparison.Ordinal)
+                || prevPortrait != member.CachedHeadPortraitId
+                || prevFrame != member.CachedHeadFrameId
+                || prevLevel != member.CachedLevel;
+
+            if (room.IsRemoteShadow)
+            {
+                SendGuestActionToHostLocked(room, "sync_profile", new
+                {
+                    character_id = state.FightCharacterId,
+                    ability_score = member.TotalAbilityScore,
+                    final_ranking_id = member.FinalRankingId,
+                    final_ranking_score = state.FinalRankingScore,
+                    player_data = updatedDto
+                });
+                // Emit local room notifications immediately for the shadow member; RefreshMemberSnapshot
+                // already updated Cached* so Host's echoed relink_room_state won't detect a local diff.
+                if (room.State == RoomStateNormal && room.PrepStage == DlcRelinkModule.PrepStageNone)
+                {
+                    if (profileChanged)
+                        deferredPushes.Add(() => SafeSendPush(session, new DlcPlayerEnterNotify { PlayerData = updatedDto }));
+                    deferredPushes.Add(() => SafeSendPush(session, new DlcPlayerSyncInfoNotify
+                    {
+                        PlayerInfoList = new List<DlcRoomPlayerData> { updatedDto }
+                    }));
+                }
+            }
+            else if (room.State == RoomStateNormal && room.PrepStage == DlcRelinkModule.PrepStageNone)
+            {
+                bool clearedExactMatch = false;
+                if (prevRank != member.FinalRankingId
+                    && room.FinalRankingExactMatch
+                    && room.SubMode == DlcRelinkModule.RoomSubModeRank
+                    && HasDifferentMemberRanksLocked(room))
+                {
+                    room.FinalRankingExactMatch = false;
+                    clearedExactMatch = true;
+                }
+
+                if (profileChanged)
+                    EnqueueRoomBroadcastLocked(room, new DlcPlayerEnterNotify { PlayerData = updatedDto }, deferredPushes);
+
+                EnqueueRoomBroadcastLocked(room, new DlcPlayerSyncInfoNotify
+                {
+                    PlayerInfoList = new List<DlcRoomPlayerData> { updatedDto }
+                }, deferredPushes);
+                if (clearedExactMatch)
+                {
+                    EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingExactMatchChanged
+                    {
+                        Enable = false,
+                        Reason = 3
+                    }, deferredPushes);
+                }
+                BroadcastP2PRoomStateLocked(room, clearedExactMatch
+                    ? new P2PRelinkRoomEventWire { Kind = "exact_match_changed", BoolValue = false, IntValue = 3 }
+                    : null);
+            }
+        }
+
+        FlushPushes(deferredPushes);
+    }
+
+    private static bool HasDifferentMemberRanksLocked(DlcRoomInstance room)
+    {
+        int? expected = null;
+        foreach (var m in room.Members)
+        {
+            int rankId = m.Session?.player is { } mp
+                ? DlcRelinkModule.EnsureState(mp, DlcRelinkModule.Clock(), out _).FinalRankingId
+                : m.FinalRankingId;
+            if (rankId <= 0)
+                return true;
+            expected ??= rankId;
+            if (rankId != expected.Value)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsFallbackPeerName(string? name) =>
+        string.IsNullOrWhiteSpace(name)
+        || string.Equals(name, "Peer", StringComparison.Ordinal)
+        || name.StartsWith("Peer-", StringComparison.Ordinal);
+
+    private static string ResolveRemoteDisplayName(
+        string fromPeer,
+        uint fromUid,
+        string? primaryName,
+        string? secondaryName = null,
+        string? existingName = null)
+    {
+        if (!string.IsNullOrWhiteSpace(primaryName))
+            return P2PBridge.FormatPeerDisplayName(fromPeer, primaryName);
+        if (!string.IsNullOrWhiteSpace(secondaryName))
+            return P2PBridge.FormatPeerDisplayName(fromPeer, secondaryName);
+        if (fromUid > 0
+            && P2PBridge.TryGetPeerRecord(fromUid, out var peerRec)
+            && !string.IsNullOrWhiteSpace(peerRec.Profile?.Name))
+            return P2PBridge.FormatPeerDisplayName(fromPeer, peerRec.Profile!.Name);
+        if (!IsFallbackPeerName(existingName))
+            return existingName!;
+        return P2PBridge.FormatPeerDisplayName(fromPeer, null);
     }
 
     internal static void BroadcastToRoom<T>(DlcRoomInstance room, T payload) where T : new()
@@ -2197,6 +2361,8 @@ public static class DlcRoomModule
             return;
 
         var hostMember = room.Members.FirstOrDefault(m => m.Session is not null) ?? room.Members.FirstOrDefault();
+        if (hostMember?.Session is not null)
+            RefreshMemberSnapshot(hostMember, hostMember.Session);
         int hostRankId = hostMember?.FinalRankingId ?? 1;
         string hostName = hostMember?.CachedName ?? string.Empty;
         bool effectiveActive = active
@@ -2427,6 +2593,9 @@ public static class DlcRoomModule
             Id = src.Id,
             Level = src.Level,
             Character = src.Character ?? new DlcRoomCharacterBrief(),
+            MagicId2Level = src.MagicId2Level is { Count: > 0 }
+                ? new Dictionary<int, int>(src.MagicId2Level)
+                : new Dictionary<int, int>(),
             RelinkEquips = equips,
             RelinkEquLevel = src.RelinkEquLevel,
             RelinkTalentScore = src.RelinkTalentScore,
@@ -2619,7 +2788,7 @@ public static class DlcRoomModule
             }
         };
 
-        string payloadJson = JsonConvert.SerializeObject(joinPayload);
+        string payloadJson = JsonConvert.SerializeObject(joinPayload, CompactWireJsonSettings);
         if (!P2PBridge.TrySendRelinkRoomJoinAndWait(hostPeerId, remoteRoomId, payloadJson, out bool accepted, out int ackCode, out string ackPayloadJson, RemoteJoinTimeoutMs))
         {
             errorCode = DlcRelinkModule.CodeMatchRoomNotFound;
@@ -2815,6 +2984,7 @@ public static class DlcRoomModule
             .ToList();
         shadow.ConfirmedPlayerIds = new HashSet<long>((snap.ConfirmedWireUids ?? []).Select(u => MapWireUidToLocalId(u, localPlayerId)));
 
+        var prevMembersById = shadow.Members.ToDictionary(m => m.PlayerId);
         shadow.Members.Clear();
         foreach (var wm in (snap.Members ?? []).Take(RelinkMaxRoomPlayers))
         {
@@ -2822,6 +2992,42 @@ public static class DlcRoomModule
                     && string.Equals(wm.PeerId, P2PBridge.NodeId, StringComparison.OrdinalIgnoreCase))
                 || (P2PBridge.SyntheticUid > 0 && wm.WireUid == P2PBridge.SyntheticUid);
             long mappedId = isLocal ? localPlayerId : MapWireUidToLocalId(wm.WireUid, localPlayerId);
+            prevMembersById.TryGetValue(mappedId, out var prevMember);
+
+            int resolvedRank = wm.FinalRankingId > 0
+                ? wm.FinalRankingId
+                : (wm.PlayerData?.WorldNpcData?.FinalRankingId is > 0 and int npcRank
+                    ? npcRank
+                    : (prevMember?.FinalRankingId is > 0 and int prevRank ? prevRank : 1));
+            string cachedName = isLocal
+                ? (localSession.player.PlayerData.Name ?? string.Empty)
+                : ResolveRemoteDisplayName(wm.PeerId, wm.WireUid, wm.PlayerData?.Name, existingName: prevMember?.CachedName);
+            int cachedLevel = wm.PlayerData?.Level is > 1 and int lv
+                ? lv
+                : (prevMember?.CachedLevel is > 1 and int plv ? plv : Math.Max(1, wm.PlayerData?.Level ?? 1));
+            int cachedPortrait = wm.PlayerData?.HeadPortraitId is > 0 and int hp
+                ? hp
+                : (prevMember?.CachedHeadPortraitId ?? 0);
+            int cachedFrame = wm.PlayerData?.HeadFrameId is > 0 and int hf
+                ? hf
+                : (prevMember?.CachedHeadFrameId ?? 0);
+            if (!isLocal
+                && wm.WireUid > 0
+                && P2PBridge.TryGetPeerRecord(wm.WireUid, out var cachedPeer)
+                && cachedPeer.Profile is { } peerProf)
+            {
+                if (cachedPortrait <= 0 && peerProf.HeadPortraitId > 0)
+                    cachedPortrait = (int)peerProf.HeadPortraitId;
+                if (cachedFrame <= 0 && peerProf.HeadFrameId > 0)
+                    cachedFrame = (int)peerProf.HeadFrameId;
+                if (cachedLevel <= 1 && peerProf.Level > 1)
+                    cachedLevel = peerProf.Level;
+            }
+
+            DlcRoomPlayerData? cleanRemote = isLocal
+                ? null
+                : SanitizeRemotePlayerData(wm.PeerId, mappedId, wm.PlayerData, resolvedRank, cachedName, cachedLevel, cachedPortrait, cachedFrame);
+
             var member = new DlcRoomMember
             {
                 Session = isLocal ? localSession : null,
@@ -2831,15 +3037,13 @@ public static class DlcRoomModule
                 State = wm.State,
                 ShowState = wm.ShowState,
                 CharacterId = wm.CharacterId,
-                FinalRankingId = wm.FinalRankingId,
+                FinalRankingId = resolvedRank,
                 TotalAbilityScore = wm.AbilityScore,
-                CachedName = isLocal
-                    ? (localSession.player.PlayerData.Name ?? string.Empty)
-                    : P2PBridge.FormatPeerDisplayName(wm.PeerId, wm.PlayerData?.Name),
-                CachedLevel = Math.Max(1, wm.PlayerData?.Level ?? 1),
-                CachedHeadPortraitId = wm.PlayerData?.HeadPortraitId ?? 0,
-                CachedHeadFrameId = wm.PlayerData?.HeadFrameId ?? 0,
-                RemotePlayerData = isLocal ? null : SanitizeRemotePlayerData(wm.PeerId, mappedId, wm.PlayerData)
+                CachedName = cachedName,
+                CachedLevel = cachedLevel,
+                CachedHeadPortraitId = cachedPortrait,
+                CachedHeadFrameId = cachedFrame,
+                RemotePlayerData = cleanRemote
             };
             if (isLocal)
                 RefreshMemberSnapshot(member, localSession);
@@ -2851,19 +3055,31 @@ public static class DlcRoomModule
         return shadow;
     }
 
-    private static DlcRoomPlayerData SanitizeRemotePlayerData(string fromPeer, long playerId, DlcRoomPlayerData? raw)
+    private static DlcRoomPlayerData SanitizeRemotePlayerData(
+        string fromPeer,
+        long playerId,
+        DlcRoomPlayerData? raw,
+        int fallbackFinalRankingId = 0,
+        string? resolvedName = null,
+        int fallbackLevel = 0,
+        int fallbackHeadPortraitId = 0,
+        int fallbackHeadFrameId = 0)
     {
         var safeNpc = raw?.WorldNpcData ?? new DlcRoomWorldNpcData();
+        if (safeNpc.FinalRankingId <= 0 && fallbackFinalRankingId > 0)
+            safeNpc.FinalRankingId = fallbackFinalRankingId;
         return new DlcRoomPlayerData
         {
             Id = playerId,
-            Name = P2PBridge.FormatPeerDisplayName(fromPeer, raw?.Name),
+            Name = !string.IsNullOrWhiteSpace(resolvedName)
+                ? resolvedName
+                : P2PBridge.FormatPeerDisplayName(fromPeer, raw?.Name),
             State = raw?.State ?? PlayerStateNormal,
             ShowState = raw?.ShowState ?? PlayerShowStateNormal,
             Leader = raw?.Leader ?? false,
-            Level = Math.Max(1, raw?.Level ?? 1),
-            HeadPortraitId = Math.Max(0, raw?.HeadPortraitId ?? 0),
-            HeadFrameId = Math.Max(0, raw?.HeadFrameId ?? 0),
+            Level = raw?.Level is > 1 and int rawLv ? rawLv : (fallbackLevel > 0 ? fallbackLevel : Math.Max(1, raw?.Level ?? 1)),
+            HeadPortraitId = raw?.HeadPortraitId is > 0 and int rawHp ? rawHp : Math.Max(0, fallbackHeadPortraitId),
+            HeadFrameId = raw?.HeadFrameId is > 0 and int rawHf ? rawHf : Math.Max(0, fallbackHeadFrameId),
             OriginalLeaderId = raw?.OriginalLeaderId ?? 0,
             WorldNpcData = safeNpc
         };
@@ -2964,6 +3180,47 @@ public static class DlcRoomModule
                 var existing = room.Members.FirstOrDefault(m => string.Equals(m.PeerId, fromPeer, StringComparison.OrdinalIgnoreCase));
                 if (existing is not null)
                 {
+                    int refreshedRank = joinReq?.FinalRankingId is > 0 and int exReqRank
+                        ? exReqRank
+                        : (joinReq?.PlayerData?.WorldNpcData?.FinalRankingId is > 0 and int exNpcRank
+                            ? exNpcRank
+                            : existing.FinalRankingId);
+                    if (refreshedRank > 0)
+                        existing.FinalRankingId = refreshedRank;
+                    string refreshedName = ResolveRemoteDisplayName(fromPeer, fromUid, joinReq?.PlayerData?.Name, profile?.Name, existing.CachedName);
+                    existing.CachedName = refreshedName;
+                    if (joinReq?.PlayerData?.Level is > 1 and int exLv)
+                        existing.CachedLevel = exLv;
+                    else if (profile is { Level: > 0 } && existing.CachedLevel <= 1)
+                        existing.CachedLevel = profile.Level;
+                    else if (joinReq?.PlayerData?.Level is > 0 and int exLv1 && existing.CachedLevel <= 0)
+                        existing.CachedLevel = exLv1;
+                    if (joinReq?.PlayerData?.HeadPortraitId is > 0 and int exHp)
+                        existing.CachedHeadPortraitId = exHp;
+                    else if (profile is { HeadPortraitId: > 0 } && existing.CachedHeadPortraitId <= 0)
+                        existing.CachedHeadPortraitId = (int)profile.HeadPortraitId;
+                    if (joinReq?.PlayerData?.HeadFrameId is > 0 and int exHf)
+                        existing.CachedHeadFrameId = exHf;
+                    else if (profile is { HeadFrameId: > 0 } && existing.CachedHeadFrameId <= 0)
+                        existing.CachedHeadFrameId = (int)profile.HeadFrameId;
+                    if (joinReq?.PlayerData is not null)
+                    {
+                        existing.RemotePlayerData = SanitizeRemotePlayerData(
+                            fromPeer,
+                            existing.PlayerId,
+                            joinReq.PlayerData,
+                            existing.FinalRankingId,
+                            existing.CachedName,
+                            existing.CachedLevel,
+                            existing.CachedHeadPortraitId,
+                            existing.CachedHeadFrameId);
+                    }
+                    else if (existing.RemotePlayerData is not null)
+                    {
+                        existing.RemotePlayerData.Name = existing.CachedName;
+                        if (existing.RemotePlayerData.WorldNpcData.FinalRankingId <= 0 && existing.FinalRankingId > 0)
+                            existing.RemotePlayerData.WorldNpcData.FinalRankingId = existing.FinalRankingId;
+                    }
                     ackPayloadJson = SerializeRelinkWireSnapshotLocked(room);
                 }
                 else if (room.State == RoomStateFight)
@@ -2996,15 +3253,40 @@ public static class DlcRoomModule
                         // Evict from any prior local room before registering in this room so no zombie member remains.
                         RemovePlayerFromCurrentRoomLocked(fromUid, notifySelfKickCode: 0, deferredPushes);
 
-                        int joinRank = Math.Max(1, joinReq?.FinalRankingId ?? joinReq?.PlayerData?.WorldNpcData?.FinalRankingId ?? 1);
-                        string displayName = P2PBridge.FormatPeerDisplayName(fromPeer, joinReq?.PlayerData?.Name ?? profile?.Name);
-                        var sanitizedDto = SanitizeRemotePlayerData(fromPeer, fromUid, joinReq?.PlayerData);
-                        sanitizedDto.Name = displayName;
-                        sanitizedDto.Level = Math.Max(1, joinReq?.PlayerData?.Level ?? profile?.Level ?? 1);
-                        if (sanitizedDto.HeadPortraitId <= 0 && profile is { HeadPortraitId: > 0 })
-                            sanitizedDto.HeadPortraitId = (int)profile.HeadPortraitId;
-                        if (sanitizedDto.HeadFrameId <= 0 && profile is { HeadFrameId: > 0 })
-                            sanitizedDto.HeadFrameId = (int)profile.HeadFrameId;
+                        int joinRank = joinReq?.FinalRankingId is > 0 and int reqRank
+                            ? reqRank
+                            : (joinReq?.PlayerData?.WorldNpcData?.FinalRankingId is > 0 and int npcRank ? npcRank : 1);
+                        string displayName = ResolveRemoteDisplayName(fromPeer, fromUid, joinReq?.PlayerData?.Name, profile?.Name);
+                        P2PBridge.TryGetPeerRecord(fromUid, out var cachedJoinPeer);
+                        int joinLevel = joinReq?.PlayerData?.Level is > 1 and int reqLv
+                            ? reqLv
+                            : (profile?.Level is > 0 and int profLv
+                                ? profLv
+                                : (cachedJoinPeer?.Profile?.Level is > 0 and int cLv
+                                    ? cLv
+                                    : Math.Max(1, joinReq?.PlayerData?.Level ?? 1)));
+                        int joinPortrait = joinReq?.PlayerData?.HeadPortraitId is > 0 and int reqHp
+                            ? reqHp
+                            : (profile is { HeadPortraitId: > 0 }
+                                ? (int)profile.HeadPortraitId
+                                : (cachedJoinPeer?.Profile is { HeadPortraitId: > 0 } ? (int)cachedJoinPeer.Profile.HeadPortraitId : 0));
+                        int joinFrame = joinReq?.PlayerData?.HeadFrameId is > 0 and int reqHf
+                            ? reqHf
+                            : (profile is { HeadFrameId: > 0 }
+                                ? (int)profile.HeadFrameId
+                                : (cachedJoinPeer?.Profile is { HeadFrameId: > 0 } ? (int)cachedJoinPeer.Profile.HeadFrameId : 0));
+
+                        var sanitizedDto = SanitizeRemotePlayerData(
+                            fromPeer,
+                            fromUid,
+                            joinReq?.PlayerData,
+                            joinRank,
+                            displayName,
+                            joinLevel,
+                            joinPortrait,
+                            joinFrame);
+                        if (sanitizedDto.WorldNpcData.FinalRankingId <= 0)
+                            sanitizedDto.WorldNpcData.FinalRankingId = joinRank;
 
                         var member = new DlcRoomMember
                         {
@@ -3224,27 +3506,178 @@ public static class DlcRoomModule
                 {
                     if (room.State == RoomStateMatch || (room.LeaderId != actorId && member.State == PlayerStateReady) || isPrepLocked)
                         return;
+                    string prevName = member.CachedName;
+                    int prevPortrait = member.CachedHeadPortraitId;
+                    int prevFrame = member.CachedHeadFrameId;
+                    int prevLevel = member.CachedLevel;
+                    int prevRank = member.FinalRankingId;
+
                     int charId = payload.Value<int>("character_id");
                     if (charId > 0)
                         member.CharacterId = charId;
                     int ability = payload.Value<int?>("ability_score") ?? member.TotalAbilityScore;
                     if (ability >= 0)
                         member.TotalAbilityScore = ability;
-                    int rankId = payload.Value<int?>("final_ranking_id") ?? member.FinalRankingId;
+                    var rawDto = payload["player_data"]?.ToObject<DlcRoomPlayerData>();
+                    int rankId = payload.Value<int?>("final_ranking_id") is > 0 and int reqRank
+                        ? reqRank
+                        : (rawDto?.WorldNpcData?.FinalRankingId is > 0 and int npcRank ? npcRank : member.FinalRankingId);
                     if (rankId > 0)
                         member.FinalRankingId = rankId;
-                    var rawDto = payload["player_data"]?.ToObject<DlcRoomPlayerData>();
                     if (rawDto is not null)
                     {
-                        var clean = SanitizeRemotePlayerData(fromPeer, actorId, rawDto);
+                        string nextName = ResolveRemoteDisplayName(fromPeer, fromUid, rawDto.Name, existingName: member.CachedName);
+                        int? explicitLevel = payload["player_data"]?["Level"]?.Value<int?>();
+                        int nextLevel = explicitLevel is > 0 and int lv ? lv : member.CachedLevel;
+                        int nextPortrait = rawDto.HeadPortraitId > 0 ? rawDto.HeadPortraitId : member.CachedHeadPortraitId;
+                        int nextFrame = rawDto.HeadFrameId > 0 ? rawDto.HeadFrameId : member.CachedHeadFrameId;
+                        var clean = SanitizeRemotePlayerData(fromPeer, actorId, rawDto, member.FinalRankingId, nextName, nextLevel, nextPortrait, nextFrame);
+                        clean.Level = nextLevel;
+                        if (clean.WorldNpcData.FinalRankingId <= 0 && member.FinalRankingId > 0)
+                            clean.WorldNpcData.FinalRankingId = member.FinalRankingId;
                         member.RemotePlayerData = clean;
                         member.CachedName = clean.Name;
                         member.CachedLevel = clean.Level;
                         member.CachedHeadPortraitId = clean.HeadPortraitId;
                         member.CachedHeadFrameId = clean.HeadFrameId;
                     }
-                    EnqueueRoomBroadcastLocked(room, new DlcPlayerSyncInfoNotify { PlayerInfoList = [BuildRoomPlayerDtoLocked(room, member)] }, deferredPushes);
-                    BroadcastP2PRoomStateLocked(room);
+                    else if (member.RemotePlayerData is not null && member.FinalRankingId > 0)
+                    {
+                        member.RemotePlayerData.WorldNpcData.FinalRankingId = member.FinalRankingId;
+                    }
+
+                    bool clearedExactMatch = prevRank != member.FinalRankingId
+                        && room.FinalRankingExactMatch
+                        && room.SubMode == DlcRelinkModule.RoomSubModeRank
+                        && HasDifferentMemberRanksLocked(room);
+                    if (clearedExactMatch)
+                        room.FinalRankingExactMatch = false;
+
+                    var updatedDto = BuildRoomPlayerDtoLocked(room, member);
+                    bool profileChanged = !string.Equals(prevName, member.CachedName, StringComparison.Ordinal)
+                        || prevPortrait != member.CachedHeadPortraitId
+                        || prevFrame != member.CachedHeadFrameId
+                        || prevLevel != member.CachedLevel;
+                    if (profileChanged)
+                        EnqueueRoomBroadcastLocked(room, new DlcPlayerEnterNotify { PlayerData = updatedDto }, deferredPushes);
+
+                    EnqueueRoomBroadcastLocked(room, new DlcPlayerSyncInfoNotify { PlayerInfoList = [updatedDto] }, deferredPushes);
+                    if (clearedExactMatch)
+                    {
+                        EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingExactMatchChanged
+                        {
+                            Enable = false,
+                            Reason = 3
+                        }, deferredPushes);
+                    }
+                    BroadcastP2PRoomStateLocked(room, clearedExactMatch
+                        ? new P2PRelinkRoomEventWire { Kind = "exact_match_changed", BoolValue = false, IntValue = 3 }
+                        : null);
+                    break;
+                }
+
+                case "sync_profile":
+                {
+                    string prevName = member.CachedName;
+                    int prevPortrait = member.CachedHeadPortraitId;
+                    int prevFrame = member.CachedHeadFrameId;
+                    int prevLevel = member.CachedLevel;
+                    int prevRank = member.FinalRankingId;
+
+                    var rawDto = payload["player_data"]?.ToObject<DlcRoomPlayerData>();
+                    int rankId = payload.Value<int?>("final_ranking_id") is > 0 and int reqRank
+                        ? reqRank
+                        : (rawDto?.WorldNpcData?.FinalRankingId is > 0 and int npcRank ? npcRank : member.FinalRankingId);
+                    if (rankId > 0)
+                        member.FinalRankingId = rankId;
+
+                    int? rankScore = payload.Value<int?>("final_ranking_score") ?? rawDto?.WorldNpcData?.FinalRankingScore;
+                    bool canReplaceBuild = room.State == RoomStateNormal
+                        && room.PrepStage == DlcRelinkModule.PrepStageNone
+                        && (room.LeaderId == actorId || member.State != PlayerStateReady);
+
+                    if (canReplaceBuild)
+                    {
+                        int charId = payload.Value<int>("character_id");
+                        if (charId > 0)
+                            member.CharacterId = charId;
+                        int ability = payload.Value<int?>("ability_score") ?? member.TotalAbilityScore;
+                        if (ability >= 0)
+                            member.TotalAbilityScore = ability;
+                    }
+
+                    if (rawDto is not null)
+                    {
+                        string nextName = ResolveRemoteDisplayName(fromPeer, fromUid, rawDto.Name, existingName: member.CachedName);
+                        int? explicitLevel = payload["player_data"]?["Level"]?.Value<int?>();
+                        int nextLevel = explicitLevel is > 0 and int lv ? lv : member.CachedLevel;
+                        int nextPortrait = rawDto.HeadPortraitId > 0 ? rawDto.HeadPortraitId : member.CachedHeadPortraitId;
+                        int nextFrame = rawDto.HeadFrameId > 0 ? rawDto.HeadFrameId : member.CachedHeadFrameId;
+                        member.CachedName = nextName;
+                        member.CachedLevel = nextLevel;
+                        member.CachedHeadPortraitId = nextPortrait;
+                        member.CachedHeadFrameId = nextFrame;
+
+                        if (canReplaceBuild || member.RemotePlayerData is null)
+                        {
+                            var clean = SanitizeRemotePlayerData(fromPeer, actorId, rawDto, member.FinalRankingId, nextName, nextLevel, nextPortrait, nextFrame);
+                            clean.Level = nextLevel;
+                            if (member.FinalRankingId > 0)
+                                clean.WorldNpcData.FinalRankingId = member.FinalRankingId;
+                            if (rankScore is >= 0)
+                                clean.WorldNpcData.FinalRankingScore = rankScore.Value;
+                            member.RemotePlayerData = clean;
+                        }
+                        else
+                        {
+                            member.RemotePlayerData.Name = nextName;
+                            member.RemotePlayerData.Level = nextLevel;
+                            member.RemotePlayerData.HeadPortraitId = nextPortrait;
+                            member.RemotePlayerData.HeadFrameId = nextFrame;
+                            if (member.FinalRankingId > 0)
+                                member.RemotePlayerData.WorldNpcData.FinalRankingId = member.FinalRankingId;
+                            if (rankScore is >= 0)
+                                member.RemotePlayerData.WorldNpcData.FinalRankingScore = rankScore.Value;
+                        }
+                    }
+                    else if (member.RemotePlayerData is not null)
+                    {
+                        if (member.FinalRankingId > 0)
+                            member.RemotePlayerData.WorldNpcData.FinalRankingId = member.FinalRankingId;
+                        if (rankScore is >= 0)
+                            member.RemotePlayerData.WorldNpcData.FinalRankingScore = rankScore.Value;
+                    }
+
+                    if (room.State == RoomStateNormal && room.PrepStage == DlcRelinkModule.PrepStageNone)
+                    {
+                        bool clearedExactMatch = prevRank != member.FinalRankingId
+                            && room.FinalRankingExactMatch
+                            && room.SubMode == DlcRelinkModule.RoomSubModeRank
+                            && HasDifferentMemberRanksLocked(room);
+                        if (clearedExactMatch)
+                            room.FinalRankingExactMatch = false;
+
+                        var updatedDto = BuildRoomPlayerDtoLocked(room, member);
+                        bool profileChanged = !string.Equals(prevName, member.CachedName, StringComparison.Ordinal)
+                            || prevPortrait != member.CachedHeadPortraitId
+                            || prevFrame != member.CachedHeadFrameId
+                            || prevLevel != member.CachedLevel;
+                        if (profileChanged)
+                            EnqueueRoomBroadcastLocked(room, new DlcPlayerEnterNotify { PlayerData = updatedDto }, deferredPushes);
+
+                        EnqueueRoomBroadcastLocked(room, new DlcPlayerSyncInfoNotify { PlayerInfoList = [updatedDto] }, deferredPushes);
+                        if (clearedExactMatch)
+                        {
+                            EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingExactMatchChanged
+                            {
+                                Enable = false,
+                                Reason = 3
+                            }, deferredPushes);
+                        }
+                        BroadcastP2PRoomStateLocked(room, clearedExactMatch
+                            ? new P2PRelinkRoomEventWire { Kind = "exact_match_changed", BoolValue = false, IntValue = 3 }
+                            : null);
+                    }
                     break;
                 }
 
@@ -3484,17 +3917,28 @@ public static class DlcRoomModule
                 int prevPrepStage = room.PrepStage;
                 var prevConfirmed = new HashSet<long>(room.ConfirmedPlayerIds);
                 var prevMemberIds = new HashSet<long>(room.Members.Select(m => m.PlayerId));
+                var prevProfilesById = room.Members.ToDictionary(
+                    m => m.PlayerId,
+                    m => (m.CachedName, m.CachedLevel, m.CachedHeadPortraitId, m.CachedHeadFrameId));
 
                 CreateOrUpdateShadowRoomLocked(localSession, normalizedHost, snap, seq);
 
-                // 1. Member enter / leave / sync
+                // 1. Member enter / leave / sync (emit DlcPlayerEnterNotify when an existing member's
+                //    name/portrait/frame/level changed because client DlcPlayerSyncInfoNotify does not update them).
                 var newMemberIds = new HashSet<long>(room.Members.Select(m => m.PlayerId));
                 var leftIds = prevMemberIds.Where(id => !newMemberIds.Contains(id)).ToList();
                 if (leftIds.Count > 0)
                     deferredPushes.Add(() => SafeSendPush(localSession, new DlcPlayerLeaveNotify { Players = leftIds }));
                 foreach (var m in room.Members)
                 {
-                    if (!prevMemberIds.Contains(m.PlayerId))
+                    bool isNewMember = !prevMemberIds.Contains(m.PlayerId);
+                    bool profileChanged = !isNewMember
+                        && prevProfilesById.TryGetValue(m.PlayerId, out var prevProf)
+                        && (!string.Equals(prevProf.CachedName, m.CachedName, StringComparison.Ordinal)
+                            || prevProf.CachedLevel != m.CachedLevel
+                            || prevProf.CachedHeadPortraitId != m.CachedHeadPortraitId
+                            || prevProf.CachedHeadFrameId != m.CachedHeadFrameId);
+                    if (isNewMember || profileChanged)
                     {
                         var enterDto = BuildRoomPlayerDtoLocked(room, m);
                         deferredPushes.Add(() => SafeSendPush(localSession, new DlcPlayerEnterNotify { PlayerData = enterDto }));
@@ -3521,6 +3965,36 @@ public static class DlcRoomModule
                 {
                     var rebuiltDto = BuildRoomDataDtoLocked(room);
                     deferredPushes.Add(() => SafeSendPush(localSession, new DlcRebuildRoomAfterFight { RoomData = rebuiltDto }));
+
+                    // If Host's post-fight snapshot still has stale rank/score/name/level for this Guest, push sync_profile back.
+                    var refreshedLocal = room.Members.FirstOrDefault(m => m.Session is not null);
+                    var hostCopyOfSelf = (snap.Members ?? []).FirstOrDefault(wm =>
+                        (!string.IsNullOrEmpty(P2PBridge.NodeId) && string.Equals(wm.PeerId, P2PBridge.NodeId, StringComparison.OrdinalIgnoreCase))
+                        || (P2PBridge.SyntheticUid > 0 && wm.WireUid == P2PBridge.SyntheticUid));
+                    if (refreshedLocal is not null && hostCopyOfSelf is not null)
+                    {
+                        var localState = DlcRelinkModule.EnsureState(localSession.player, DlcRelinkModule.Clock(), out _);
+                        string expectedHostName = P2PBridge.FormatLocalChatName(refreshedLocal.CachedName);
+                        bool hostStale = hostCopyOfSelf.FinalRankingId != localState.FinalRankingId
+                            || (hostCopyOfSelf.PlayerData?.WorldNpcData?.FinalRankingId ?? 0) != localState.FinalRankingId
+                            || (hostCopyOfSelf.PlayerData?.WorldNpcData?.FinalRankingScore ?? 0) != localState.FinalRankingScore
+                            || !string.Equals(hostCopyOfSelf.PlayerData?.Name ?? string.Empty, expectedHostName, StringComparison.Ordinal)
+                            || (hostCopyOfSelf.PlayerData?.Level ?? 0) != refreshedLocal.CachedLevel
+                            || (hostCopyOfSelf.PlayerData?.HeadPortraitId ?? 0) != refreshedLocal.CachedHeadPortraitId
+                            || (hostCopyOfSelf.PlayerData?.HeadFrameId ?? 0) != refreshedLocal.CachedHeadFrameId;
+                        if (hostStale)
+                        {
+                            var selfDto = BuildRoomPlayerDtoLocked(room, refreshedLocal);
+                            SendGuestActionToHostLocked(room, "sync_profile", new
+                            {
+                                character_id = localState.FightCharacterId,
+                                ability_score = refreshedLocal.TotalAbilityScore,
+                                final_ranking_id = localState.FinalRankingId,
+                                final_ranking_score = localState.FinalRankingScore,
+                                player_data = selfDto
+                            });
+                        }
+                    }
                 }
                 else if (prevState != room.State)
                 {

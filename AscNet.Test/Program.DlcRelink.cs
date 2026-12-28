@@ -80,6 +80,34 @@ internal partial class Program
 
         const long uid1 = 97_101;
         const long uid2 = 97_102;
+        const long sentinelRealUid = 97_999;
+        const string sentinelRealEntryId = "2:97999";
+        static void DeleteTestFinalRankingEntries()
+        {
+            long[] testUids =
+            [
+                uid1,
+                uid2,
+                0x4000_1111u,
+                0x4000_2222u,
+                0x4000_3333u,
+                0x4000_4444u
+            ];
+            string[] testMemberKeys =
+            [
+                uid1.ToString(),
+                uid2.ToString(),
+                $"{uid1}_{0x4000_2222u}",
+                $"{0x4000_1111u}_{0x4000_2222u}",
+                "aaa-team",
+                "zzz-team"
+            ];
+            var filter = Builders<DlcRelinkFinalRankingEntry>.Filter.Or(
+                Builders<DlcRelinkFinalRankingEntry>.Filter.AnyIn(e => e.PlayerIds, testUids),
+                Builders<DlcRelinkFinalRankingEntry>.Filter.In(e => e.MemberKey, testMemberKeys));
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(filter);
+        }
+
         DateTimeOffset pinnedNow = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
         Func<DateTimeOffset> savedClock = DlcRelinkModule.Clock;
         bool? savedVoteOverride = DlcRelinkModule.FinalRankingVoteEnabledOverride;
@@ -96,8 +124,32 @@ internal partial class Program
             AssertEqual(true, DlcRelinkModule.OwnsDlcWorld(902), "OwnsDlcWorld(902)");
             AssertEqual(false, DlcRelinkModule.OwnsDlcWorld(200), "OwnsDlcWorld(200) is false");
 
-            // Clean any prior test documents in this DB.
-            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            // Clean ONLY prior test documents in this DB (never wipe real players' FinalRanking entries!).
+            DeleteTestFinalRankingEntries();
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.Id, sentinelRealEntryId));
+            // Insert a sentinel non-test entry to assert this test suite NEVER deletes unrelated real players' rows.
+            DlcRelinkFinalRankingEntry.Collection.InsertOne(new DlcRelinkFinalRankingEntry
+            {
+                Id = sentinelRealEntryId,
+                ActivityId = 2,
+                MemberKey = sentinelRealUid.ToString(),
+                PlayerIds = [sentinelRealUid],
+                Score = 100,
+                ChallengeRankId = 1,
+                FinishTime = 600,
+                RecordTime = pinnedNow.ToUnixTimeSeconds(),
+                PlayerInfos =
+                [
+                    new DlcRelinkRankPlayerRecord
+                    {
+                        PlayerId = sentinelRealUid,
+                        Name = "SentinelRealPlayer",
+                        CharacterId = 1021005,
+                        StyleType = 1,
+                        TeamId = 1
+                    }
+                ]
+            });
             Player.collection.DeleteMany(Builders<Player>.Filter.In(p => p.PlayerData.Id, [uid1, uid2]));
             Inventory.collection.DeleteMany(Builders<Inventory>.Filter.In(i => i.Uid, [uid1, uid2]));
 
@@ -898,6 +950,9 @@ internal partial class Program
             _ = DrainAvailablePushes(harness1, 2);
 
             // ---- 9. FinalRanking Leaderboard & Demotion Protection ----
+            int baselineRankCount = (int)DlcRelinkFinalRankingEntry.Collection.CountDocuments(
+                Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+
             s1.player.DlcRelink.FinalRankingId = 2;
             s1.player.DlcRelink.FinalRankingScore = 300;
             s1.player.DlcRelink.FinalRankingProtectNum = 1;
@@ -917,10 +972,13 @@ internal partial class Program
             var rankQuery = CallOn<DlcRelinkFinalRankingQueryRankResponse>(harness1, nameof(DlcRelinkFinalRankingQueryRankRequest),
                 new DlcRelinkFinalRankingQueryRankRequest()).Response;
             AssertEqual(0, rankQuery.Code, "QueryFinalRankingRank succeeded");
-            AssertEqual(2, rankQuery.TotalCount, "Leaderboard has 2 distinct teams");
-            AssertEqual(6100L, rankQuery.RankTeamInfos[0].Score, "Rank 1 has higher score 6100");
-            AssertEqual(5200L, rankQuery.RankTeamInfos[1].Score, "Rank 2 has score 5200");
-            AssertEqual(2, rankQuery.SelfRank, "Player 1 SelfRank = 2");
+            AssertEqual(baselineRankCount + 2, rankQuery.TotalCount, "Leaderboard added 2 distinct test teams without wiping baseline entries");
+            int idxWin2 = rankQuery.RankTeamInfos.FindIndex(t => t.MemberKey == uid2.ToString());
+            int idxWin1 = rankQuery.RankTeamInfos.FindIndex(t => t.MemberKey == uid1.ToString());
+            AssertEqual(true, idxWin2 >= 0 && idxWin1 > idxWin2, "Higher score 6100 (uid2) ranks ahead of 5200 (uid1)");
+            AssertEqual(6100L, rankQuery.RankTeamInfos[idxWin2].Score, "uid2 entry has score 6100");
+            AssertEqual(5200L, rankQuery.RankTeamInfos[idxWin1].Score, "uid1 entry has score 5200");
+            AssertEqual(idxWin1 + 1, rankQuery.SelfRank, "Player 1 SelfRank matches 1-based position");
             AssertEqual(5200L, rankQuery.SelfTopRankTeamInfos!.Score, "SelfTopRankTeamInfos matches Player 1");
 
             // ---- 10. Save + fresh MongoDB BSON Reload Persistence ----
@@ -938,12 +996,21 @@ internal partial class Program
             AssertEqual(true, rState.RelinkItems[34000000] > 0, "Persisted RelinkItems");
 
             // ---- 11. Phase 1 P2P FinalRanking Leaderboards + Host-Authoritative Rooms & Matchmaking ----
-            ValidateDlcRelink70P2PPhase1(harness1, harness2, pinnedNow);
+            ValidateDlcRelink70P2PPhase1(harness1, harness2, pinnedNow, DeleteTestFinalRankingEntries);
+
+            // Sentinel real-player row must still be untouched after the entire test suite ran.
+            AssertEqual(true,
+                DlcRelinkFinalRankingEntry.Collection.Find(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.Id, sentinelRealEntryId)).Any(),
+                "Test suite never wiped unrelated real players' FinalRanking entries");
 
             Console.WriteLine("DlcRelink 7.0 compatibility check passed.");
         }
         finally
         {
+            DeleteTestFinalRankingEntries();
+            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.Id, sentinelRealEntryId));
+            Player.collection.DeleteMany(Builders<Player>.Filter.In(p => p.PlayerData.Id, [uid1, uid2]));
+            Inventory.collection.DeleteMany(Builders<Inventory>.Filter.In(i => i.Uid, [uid1, uid2]));
             DlcRelinkModule.Clock = savedClock;
             DlcRelinkModule.FinalRankingVoteEnabledOverride = savedVoteOverride;
             DlcRoomModule.ResetAllRoomsForTests();
@@ -954,7 +1021,8 @@ internal partial class Program
     private static void ValidateDlcRelink70P2PPhase1(
         LoopbackSessionHarness harness1,
         LoopbackSessionHarness harness2,
-        DateTimeOffset pinnedNow)
+        DateTimeOffset pinnedNow,
+        Action deleteTestFinalRankingEntries)
     {
         Session s1 = harness1.Session;
         Session s2 = harness2.Session;
@@ -1021,7 +1089,7 @@ internal partial class Program
             DlcRoomModule.ResetAllRoomsForTests();
             P2PBridge.SetConnectedForTests(true);
             P2PBridge.SetLocalIdentityForTests(hostNodeId, hostSyntheticUid);
-            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            deleteTestFinalRankingEntries();
 
             // ---- 11A. FinalRanking P2P Leaderboard publish, taint filtering & deterministic merge ----
             // 1. Clean 2-player team clear publishes signed score entry with relink_final_ranking payload.
@@ -1043,7 +1111,7 @@ internal partial class Program
             AssertEqual(2, ((JArray)pubScoreCmd["entry"]!["relink_final_ranking"]!["players"]!).Count, "FinalRanking published 2 players");
 
             // 2. Tainted run (isTainted=true) AND over-cap Relink build suppress P2P publish AND never leak on reconnect republish.
-            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            deleteTestFinalRankingEntries();
             DlcRelinkModule.RecordFinalRankingResult(s1, challengeRankId: 3, isWin: true, finishTimeSeconds: 90, teamScore: 8000, teamMembers: null, publishToP2P: true, isTainted: true);
             _ = DrainAvailablePushes(harness1, 1);
             AssertEqual(0, DrainOutboundCommands().Count(c => c.Value<string>("op") == "publish_score"), "Explicit isTainted suppresses P2P publish");
@@ -1072,19 +1140,27 @@ internal partial class Program
                 """);
             AssertEqual(0, P2PBridge.GetRelinkFinalRankingScores(2).Count, "Invalid remote FinalRanking records rejected");
 
-            // 4. Valid remote records merged with deterministic tie-break + co-op dedup + spoof protection.
-            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            // 4. Valid remote records merged with deterministic tie-break + co-op dedup + cross-rank team dedup + live name/UID remap.
+            deleteTestFinalRankingEntries();
+            int baselineP2PRankCount = (int)DlcRelinkFinalRankingEntry.Collection.CountDocuments(
+                Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
             DlcRelinkModule.RecordFinalRankingResult(s1, challengeRankId: 3, isWin: true, finishTimeSeconds: 120, teamScore: 9000, teamMembers: teamMembers, publishToP2P: false);
             _ = DrainAvailablePushes(harness1, 1);
-            // Same co-op team reported by teammate guest1 (using hostSyntheticUid + guest1Uid) must DEDUP with local row!
+            // Same co-op team reported by teammate guest1 at BOTH rank 2 (lower) and rank 3 (same) must DEDUP to a SINGLE row!
             // Plus 2 distinct remote teams with score 9000 & finish 100s ("aaa-team" < "zzz-team").
-            // Plus a spoof attempt by guest3 using local's MemberKey but NOT listing itself as a member (must NOT evict local!).
             P2PBridge.HandleEventLine($$"""
                 {"event":"leaderboard_snapshot","entries":[
                     {"from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"entry":{
+                        "board":"relink_final_ranking","bracket":2,"sub_key":2,"score":8800,"character_ids":[1051005,1021005],"timestamp":1766400100,
+                        "relink_final_ranking":{"challenge_rank_id":2,"finish_time":110,"member_key":"{{hostSyntheticUid}}_{{guest1Uid}}","players":[
+                            {"player_id":{{hostSyntheticUid}},"peer_id":"{{hostNodeId}}","name":"OldHostName","character_id":1051005,"style_type":1,"team_id":1},
+                            {"player_id":{{guest1Uid}},"peer_id":"{{guest1NodeId}}","name":"RemoteGuest1","character_id":1021005,"style_type":2,"team_id":2}
+                        ]}
+                    } },
+                    {"from_peer":"{{guest1NodeId}}","from_uid":{{guest1Uid}},"entry":{
                         "board":"relink_final_ranking","bracket":2,"sub_key":3,"score":9000,"character_ids":[1051005,1021005],"timestamp":1766400190,
                         "relink_final_ranking":{"challenge_rank_id":3,"finish_time":120,"member_key":"{{hostSyntheticUid}}_{{guest1Uid}}","players":[
-                            {"player_id":{{hostSyntheticUid}},"peer_id":"{{hostNodeId}}","name":"RelinkTester1","character_id":1051005,"style_type":1,"team_id":1},
+                            {"player_id":{{hostSyntheticUid}},"peer_id":"{{hostNodeId}}","name":"OldHostName","character_id":1051005,"style_type":1,"team_id":1},
                             {"player_id":{{guest1Uid}},"peer_id":"{{guest1NodeId}}","name":"RemoteGuest1","character_id":1021005,"style_type":2,"team_id":2}
                         ]}
                     } },
@@ -1100,10 +1176,15 @@ internal partial class Program
                 """);
             var mergedRank = CallOn<DlcRelinkFinalRankingQueryRankResponse>(harness1, nameof(DlcRelinkFinalRankingQueryRankRequest),
                 new DlcRelinkFinalRankingQueryRankRequest()).Response;
-            AssertEqual(3, mergedRank.TotalCount, "Co-op team deduped across local DB and P2P (3 unique teams total)");
-            AssertEqual("aaa-team", mergedRank.RankTeamInfos[0].MemberKey, "Tie-break #1: RecordId 'aaa-team' before 'zzz-team'");
-            AssertEqual("zzz-team", mergedRank.RankTeamInfos[1].MemberKey, "Tie-break #2: faster finish 100s before co-op 120s");
-            AssertEqual(3, mergedRank.SelfRank, "SelfRank updated to 3 after remote merge & co-op dedup");
+            AssertEqual(baselineP2PRankCount + 3, mergedRank.TotalCount, "Co-op team deduped across local DB, P2P, and ChallengeRankId (3 unique test teams)");
+            int idxAaa = mergedRank.RankTeamInfos.FindIndex(t => t.MemberKey == "aaa-team");
+            int idxZzz = mergedRank.RankTeamInfos.FindIndex(t => t.MemberKey == "zzz-team");
+            int idxCoop = mergedRank.RankTeamInfos.FindIndex(t => t.PlayerInfos.Any(p => p.PlayerId == s1.player.PlayerData.Id));
+            AssertEqual(true, idxAaa >= 0 && idxZzz > idxAaa && idxCoop > idxZzz, "Tie-break order: aaa-team < zzz-team < co-op 120s");
+            AssertEqual(idxCoop + 1, mergedRank.SelfRank, "SelfRank matches co-op team position after remote merge & dedup");
+            AssertEqual("RelinkTester1", mergedRank.SelfTopRankTeamInfos!.PlayerInfos.Single(p => p.PlayerId == s1.player.PlayerData.Id).Name,
+                "Leaderboard remaps local synthetic UID to local DB UID and preserves live player Name");
+            deleteTestFinalRankingEntries();
 
             // ---- 11B. Host-Authoritative P2P Relink Rooms, Validation, Recruit Gossip & Launch Hook ----
             DrainOutboundCommands();
@@ -2577,6 +2658,114 @@ internal partial class Program
             AssertEqual(guest2Node, reconcileStateCmd.Value<string>("peer_id"), "Rejected ready sends targeted authoritative state back to offending guest");
             var reconcileSnap = Newtonsoft.Json.JsonConvert.DeserializeObject<DlcRoomModule.P2PRelinkRoomSnapshotWire>(reconcileStateCmd.Value<string>("payload_json")!)!;
             AssertEqual(DlcRoomModule.PlayerStateNormal, reconcileSnap.Members.Single(m => m.PeerId == guest2Node).State, "Reconciliation snapshot keeps rejected guest at PlayerStateNormal");
+
+            // 9. Rank & Name Sync Regressions:
+            //    (a) Join with empty PlayerData.Name + final_ranking_id=0 falls back to profile.Name + WorldNpcData.FinalRankingId=3!
+            //    (b) Join with final_ranking_id=4 + WorldNpcData.FinalRankingId=0 backfills WorldNpcData.FinalRankingId=4!
+            //    (c) sync_player with empty Name preserves existing CachedName (never clobbers with Peer-xxxx)!
+            //    (d) sync_profile during RoomStateFight updates Guest's FinalRankingId so OnFightFinished delivers promoted rank!
+            //    (e) Guest receiving relink_room_state with changed Host Name emits DlcPlayerEnterNotify (so client XDlcRoomModel updates _Name)!
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.SetLocalIdentityForTests(host3pNode, host3pUid);
+            var (rankSyncRoom, rankSyncRoomDto, rankSyncPushes) = DlcRoomModule.CreateRoomInternal(s1, 902, 0, true, true, DlcRelinkModule.RoomSubModeRank, [], needMatchTeammate: false);
+            DlcRoomModule.FlushPushes(rankSyncPushes);
+            DrainOutboundCommands();
+
+            // (a) Empty PlayerData.Name + final_ranking_id=0 with WorldNpcData.FinalRankingId=3 and profile.Name="RealGuestTwo"
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join","from_peer":"{{guest2Node}}","from_uid":{{guest2Uid}},"room_id":"{{rankSyncRoomDto.Id}}",
+                 "profile":{"name":"RealGuestTwo","level":95,"head_portrait_id":900001,"head_frame_id":900002},
+                 "payload_json":"{\"final_ranking_id\":0,\"player_data\":{\"Name\":\"\",\"Level\":0,\"WorldNpcData\":{\"Id\":1051,\"FinalRankingId\":3,\"Character\":{\"Id\":1021005,\"StyleType\":1} } } }"}
+                """);
+            var g2RankEnter = FindPush<DlcPlayerEnterNotify>(DrainAvailablePushes(harness1, 1), nameof(DlcPlayerEnterNotify));
+            AssertEqual("RealGuestTwo", g2RankEnter.PlayerData.Name, "Empty PlayerData.Name falls back to profile.Name (not Peer-xxxx)");
+            AssertEqual(3, g2RankEnter.PlayerData.WorldNpcData.FinalRankingId, "final_ranking_id=0 falls back to WorldNpcData.FinalRankingId=3");
+            AssertEqual(95, g2RankEnter.PlayerData.Level, "Level=0 falls back to profile.Level=95");
+            AssertEqual(900001, g2RankEnter.PlayerData.HeadPortraitId, "HeadPortraitId falls back to profile");
+
+            // (b) final_ranking_id=4 with WorldNpcData.FinalRankingId=0 backfills WorldNpcData.FinalRankingId=4!
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_join","from_peer":"{{guest3Node}}","from_uid":{{guest3Uid}},"room_id":"{{rankSyncRoomDto.Id}}",
+                 "profile":{"name":"RealGuestThree","level":100},
+                 "payload_json":"{\"final_ranking_id\":4,\"player_data\":{\"Name\":\"RealGuestThree\",\"Level\":100,\"WorldNpcData\":{\"Id\":1051,\"FinalRankingId\":0,\"Character\":{\"Id\":1051005,\"StyleType\":1} } } }"}
+                """);
+            var g3RankEnter = FindPush<DlcPlayerEnterNotify>(DrainAvailablePushes(harness1, 1), nameof(DlcPlayerEnterNotify));
+            AssertEqual(4, g3RankEnter.PlayerData.WorldNpcData.FinalRankingId, "WorldNpcData.FinalRankingId backfilled from final_ranking_id=4");
+
+            // (c) sync_player with empty Name preserves existing CachedName ("RealGuestTwo") and updates rank to 4!
+            DrainOutboundCommands();
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_action","from_peer":"{{guest2Node}}","from_uid":{{guest2Uid}},"room_id":"{{rankSyncRoomDto.Id}}",
+                 "action":"sync_player","payload_json":"{\"character_id\":1021005,\"final_ranking_id\":4,\"player_data\":{\"Name\":\"\",\"WorldNpcData\":{\"Id\":1051,\"FinalRankingId\":0,\"Character\":{\"Id\":1021005,\"StyleType\":1} } } }"}
+                """);
+            var g2SyncNoClobber = FindPush<DlcPlayerSyncInfoNotify>(DrainAvailablePushes(harness1, 1), nameof(DlcPlayerSyncInfoNotify));
+            AssertEqual("RealGuestTwo", g2SyncNoClobber.PlayerInfoList[0].Name, "sync_player with empty Name does not overwrite CachedName");
+            AssertEqual(95, g2SyncNoClobber.PlayerInfoList[0].Level, "sync_player with omitted Level preserves CachedLevel=95");
+            AssertEqual(4, g2SyncNoClobber.PlayerInfoList[0].WorldNpcData.FinalRankingId, "sync_player keeps WorldNpcData.FinalRankingId synced with final_ranking_id=4");
+
+            // (d) sync_profile during RoomStateFight updates Guest 2's rank to 5 silently and appears in DlcRebuildRoomAfterFight!
+            rankSyncRoom.State = DlcRoomModule.RoomStateFight;
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_action","from_peer":"{{guest2Node}}","from_uid":{{guest2Uid}},"room_id":"{{rankSyncRoomDto.Id}}",
+                 "action":"sync_profile","payload_json":"{\"final_ranking_id\":5,\"final_ranking_score\":2100,\"player_data\":{\"Name\":\"PromotedGuestTwo\",\"WorldNpcData\":{\"Id\":1051,\"FinalRankingId\":5,\"FinalRankingScore\":2100,\"Character\":{\"Id\":1021005,\"StyleType\":1} } } }"}
+                """);
+            AssertEqual(false, harness1.TryReadAvailablePacket("no mid-fight room push on sync_profile", out _), "sync_profile during RoomStateFight updates silently");
+            var updatedG2Dto = DlcRoomModule.BuildRoomDataDtoLocked(rankSyncRoom).PlayerDataList.Single(p => p.Id == guest2Uid);
+            AssertEqual("PromotedGuestTwo", updatedG2Dto.Name, "sync_profile updated Guest 2 name during fight");
+            AssertEqual(5, updatedG2Dto.WorldNpcData.FinalRankingId, "sync_profile updated Guest 2 FinalRankingId=5 during fight");
+            AssertEqual(2100, updatedG2Dto.WorldNpcData.FinalRankingScore, "sync_profile updated Guest 2 FinalRankingScore=2100 during fight");
+
+            // (e) Guest shadow room receiving relink_room_state with changed Host Name emits DlcPlayerEnterNotify before DlcPlayerSyncInfoNotify!
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.SetLocalIdentityForTests(guest2Node, guest2Uid);
+            const string renameRoomId = "relink-rename-room";
+            string renameInitSnap = $$"""
+                {"room_id":"{{renameRoomId}}","host_peer_id":"{{host3pNode}}","world_id":902,"level_id":0,"is_online":true,"auto_match":true,
+                 "state":0,"sub_mode":1,"preferred_level_ids":[],"need_match_teammate":false,
+                 "leader_wire_uid":{{host3pUid}},"original_leader_wire_uid":{{host3pUid}},
+                 "members":[
+                    {"peer_id":"{{host3pNode}}","wire_uid":{{host3pUid}},"state":0,"show_state":1,"character_id":1051005,"final_ranking_id":3,"player_data":{"Id":{{host3pUid}},"Name":"OldHostName","Level":80,"WorldNpcData":{"Id":1051,"FinalRankingId":0,"Character":{"Id":1051005,"StyleType":1} } } },
+                    {"peer_id":"{{guest2Node}}","wire_uid":{{guest2Uid}},"state":0,"show_state":1,"character_id":1021005,"final_ranking_id":2,"player_data":{"Id":{{guest2Uid}},"Name":"RelinkTester2","Level":80} }
+                 ]}
+                """.Replace("\n", "").Replace("\r", "");
+            _ = Task.Run(() =>
+            {
+                for (int i = 0; i < 200; i++)
+                {
+                    if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmdLine)
+                        && cmdLine.Contains("\"send_relink_room_join\"", StringComparison.Ordinal))
+                    {
+                        P2PBridge.HandleEventLine($$"""
+                            {"event":"relink_room_join_ack","from_peer":"{{host3pNode}}","from_uid":{{host3pUid}},
+                             "room_id":"{{renameRoomId}}","accepted":true,"code":0,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(renameInitSnap)}}}
+                            """);
+                        return;
+                    }
+                    Thread.Sleep(5);
+                }
+            });
+            var renameJoinRes = CallOn<DlcEnterTargetRoomResponse>(harness2, nameof(DlcEnterTargetRoomRequest),
+                new DlcEnterTargetRoomRequest { RoomId = renameRoomId, NodeId = host3pNode, WorldId = 902 }).Response;
+            AssertEqual(0, renameJoinRes.Code, "Guest 2 joined rename room");
+            AssertEqual(3, renameJoinRes.RoomData!.PlayerDataList.Single(p => p.Id == host3pUid).WorldNpcData.FinalRankingId,
+                "Guest shadow room backfills Host WorldNpcData.FinalRankingId=3 from member.final_ranking_id");
+
+            string renameUpdatedSnap = renameInitSnap
+                .Replace("\"OldHostName\"", "\"RenamedHost\"")
+                .Replace("\"final_ranking_id\":3", "\"final_ranking_id\":4");
+            P2PBridge.HandleEventLine($$"""
+                {"event":"relink_room_state","from_peer":"{{host3pNode}}","from_uid":{{host3pUid}},"room_id":"{{renameRoomId}}",
+                 "seq":2,"is_delta":false,"payload_json":{{Newtonsoft.Json.JsonConvert.ToString(renameUpdatedSnap)}}}
+                """);
+            var renamePushes = DrainAvailablePushes(harness2, 2); // DlcPlayerEnterNotify (Name changed!) + DlcPlayerSyncInfoNotify
+            AssertEqual(nameof(DlcPlayerEnterNotify), renamePushes[0].Name, "Changed Host Name emits DlcPlayerEnterNotify on Guest so XDlcRoomModel updates _Name");
+            var renamedHostEnter = MessagePackSerializer.Deserialize<DlcPlayerEnterNotify>(renamePushes[0].Content);
+            AssertEqual("RenamedHost", renamedHostEnter.PlayerData.Name, "DlcPlayerEnterNotify carries RenamedHost");
+            AssertEqual(4, renamedHostEnter.PlayerData.WorldNpcData.FinalRankingId, "DlcPlayerEnterNotify carries updated FinalRankingId=4");
         }
         finally
         {

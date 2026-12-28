@@ -44,10 +44,16 @@ internal partial class Program
             ValidateRelinkAdditiveAttribs();
             ValidateRelinkAttribSessionFlows();
             ValidateRelinkCoopPlayerIdRemapping();
+            ValidateRelinkFirstClearGuideDropGuarantees();
+            ValidateRelinkHostBeforeGuestStartFightSequencing();
+            ValidateRelinkCoopDamageMeterRelayWithoutDoubleCounting();
+            ValidateRelinkPotentialAndFactorBornMagics();
+            ValidateRelinkRewardBoostDropsAndConsumption();
             Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
         }
         finally
         {
+            DlcFightSession.HostStartFightLeadTimeoutMsOverride = null;
             DlcFightManager.ResetForTests();
             DlcRoomModule.ResetAllRoomsForTests();
             P2PBridge.ResetForTests();
@@ -995,7 +1001,7 @@ internal partial class Program
         const uint guest2WireUid = 0x4005_0002u;
         const uint guest3WireUid = 0x4005_0003u;
         CleanupRelinkFightTestPlayer(sharedUid);
-        DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+        DeleteRelinkFightTestFinalRankingEntries(sharedUid, hostWireUid, guest2WireUid, guest3WireUid);
 
         (Player hostPlayer, Inventory hostInv, Character hostChar) = CreateAndInsertRelinkFightPlayer(sharedUid, "SharedUidHost");
         var hostState = DlcRelinkModule.EnsureState(hostPlayer, DlcRelinkModule.Clock(), out _);
@@ -1338,7 +1344,7 @@ internal partial class Program
         const uint frGuestWire = 0x4006_0002u;
         string? origP2PEnvFr = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
         CleanupRelinkFightTestPlayer(frSharedUid);
-        DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+        DeleteRelinkFightTestFinalRankingEntries(frSharedUid, frHostWire, frGuestWire);
 
         (Player frGuestPlayer, Inventory frGuestInv, Character frGuestChar) = CreateAndInsertRelinkFightPlayer(frSharedUid, "SharedFrGuest");
         var frGuestState = DlcRelinkModule.EnsureState(frGuestPlayer, DlcRelinkModule.Clock(), out _);
@@ -1417,7 +1423,7 @@ internal partial class Program
 
             // Guest's persisted FinalRanking DB row MUST map Host -> frHostWire and Guest -> frSharedUid (not duplicate 98410!).
             var savedEntry = DlcRelinkFinalRankingEntry.Collection
-                .Find(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2))
+                .Find(BuildRelinkFightTestFinalRankingFilter(frSharedUid, (long)frHostWire, (long)frGuestWire))
                 .First();
             AssertEqual(2, savedEntry.PlayerInfos.Count, "Guest FinalRanking row has 2 players");
             AssertEqual((long)frHostWire, savedEntry.PlayerInfos.Single(p => p.TeamId == 1).PlayerId, "Host entry uses Host WireUid on Guest");
@@ -1426,7 +1432,7 @@ internal partial class Program
         finally
         {
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnvFr);
-            DlcRelinkFinalRankingEntry.Collection.DeleteMany(Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2));
+            DeleteRelinkFightTestFinalRankingEntries(frSharedUid, frHostWire, frGuestWire);
             CleanupRelinkFightTestPlayer(frSharedUid);
         }
     }
@@ -1914,7 +1920,8 @@ internal partial class Program
             AssertEqual(0, ReadHarnessResponse<LoadCompleteResponse>(hostFight, nameof(LoadCompleteResponse)).Code, "Co-op Host LoadCompleteResponse Code=0");
             AssertTrue(hostOutboundP2P.IsEmpty, "Host waits for Guest LoadComplete before sending ControlStartFightNotify");
 
-            // 3b. Guest sends LoadCompleteRequest -> emits ControlPeerLoadComplete -> Host releases StartFightNotify to both.
+            // 3b. Guest sends LoadCompleteRequest -> emits ControlPeerLoadComplete -> Host releases StartFightNotify
+            // to Host FIRST while holding Guest until Host finishes XFight.OnEnterLevel (RpcPlayerEnterLevelComplete).
             SendHarnessRequest(guestFight, nameof(LoadCompleteRequest), 2, new LoadCompleteRequest());
             AssertEqual(0, ReadHarnessResponse<LoadCompleteResponse>(guestFight, nameof(LoadCompleteResponse)).Code, "Co-op Guest LoadCompleteResponse Code=0");
             for (int spin = 0; spin < 50 && guestOutboundP2P.IsEmpty; spin++) Thread.Sleep(10);
@@ -1932,8 +1939,15 @@ internal partial class Program
             }
             AssertTrue(sawPeerLoadComplete, "Guest emitted ControlPeerLoadComplete to Host");
 
-            // Host now released StartFightNotify locally AND sent ControlStartFightNotify to Guest!
-            AssertEqual(0, ReadHarnessPush<StartFightNotify>(hostFight, nameof(StartFightNotify)).Code, "Co-op Host received StartFightNotify");
+            // Host now released StartFightNotify locally, and holds ControlStartFightNotify for Guest until Host enters level.
+            AssertEqual(0, ReadHarnessPush<StartFightNotify>(hostFight, nameof(StartFightNotify)).Code, "Co-op Host received StartFightNotify first");
+            AssertTrue(hostOutboundP2P.IsEmpty, "Host holds Guest ControlStartFightNotify until Host completes OnEnterLevel");
+
+            // 3c. Host sends RpcPlayerEnterLevelComplete -> Host immediately releases ControlStartFightNotify to Guest;
+            // Guest enters level and sends RpcPlayerEnterLevelComplete with TargetControllerId=15 (routed to Host Ctrl 1, NOT 15!).
+            hostFight.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon("RpcPlayerEnterLevelComplete", BigWorldXRpc.Args((int)hostUid), 0, 15, 1));
+            for (int spin = 0; spin < 50 && hostOutboundP2P.IsEmpty; spin++) Thread.Sleep(10);
+
             bool sawStartFightCtrl = false;
             while (hostOutboundP2P.TryDequeue(out var hf))
             {
@@ -1944,11 +1958,9 @@ internal partial class Program
                 }
                 guestSide.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
             }
-            AssertTrue(sawStartFightCtrl, "Host emitted ControlStartFightNotify to Guest");
-            AssertEqual(0, ReadHarnessPush<StartFightNotify>(guestFight, nameof(StartFightNotify)).Code, "Co-op Guest received StartFightNotify");
+            AssertTrue(sawStartFightCtrl, "Host emitted ControlStartFightNotify to Guest after Host EnterLevelComplete");
+            AssertEqual(0, ReadHarnessPush<StartFightNotify>(guestFight, nameof(StartFightNotify)).Code, "Co-op Guest received StartFightNotify after Host");
 
-            // 3c. Both send RpcPlayerEnterLevelComplete with TargetControllerId=15 -> verify Guest routes to toCtrlId=1 (NOT 15!).
-            hostFight.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon("RpcPlayerEnterLevelComplete", BigWorldXRpc.Args((int)hostUid), 0, 15, 1));
             guestFight.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon("RpcPlayerEnterLevelComplete", BigWorldXRpc.Args((int)guestUid), 0, 15, 2));
             for (int spin = 0; spin < 50 && guestOutboundP2P.IsEmpty; spin++) Thread.Sleep(10);
 
@@ -4218,6 +4230,1016 @@ internal partial class Program
         byte[] localReplayBytes = ReadNextRawPushPacketByName(fl2, "XRpcActorReplicate");
         AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(localReplayBytes, out var localReplayInfo), "Local late-join Guest2 receives Host XNpc replay");
         AssertEqual((int)localUid1, localReplayInfo.PlayerId, "Local late-join Guest2 sees Host distinct LocalPlayerId (98497, not synthetic wire UID)");
+    }
+
+    private static void ValidateRelinkFirstClearGuideDropGuarantees()
+    {
+        // Regression test for Guide 65214 (v7.0 Relink gear/imprint tutorial) softlock:
+        // Chapter 1 FirstDropIds = [2001, 2013, 2038]. DropGroup 2038 (ExtractNum=3, RewardGroup=20127)
+        // has 3 rows with LimitNum=1: 1000311 (ATK I Core, RewardNum=2), 1000411 (CRIT I Core, RewardNum=1),
+        // and 34000006 (Gold Substrate: Consolidation, RewardNum=1).
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        long[] testUids = [98_511, 98_512, 98_513];
+        foreach (long uid in testUids)
+        {
+            CleanupRelinkFightTestPlayer(uid);
+            (Player player, Inventory inv, Character ch) = CreateAndInsertRelinkFightPlayer(uid, $"GuideDrop_{uid}");
+            using var main = new LoopbackSessionHarness(ch, player, inv, $"guide-drop-{uid}", true, true);
+            try
+            {
+                // Verify non-mutating stage drop preview also honors LimitNum + multi-equip RewardNum.
+                var preview = DlcFightSettlement.PreviewStageDrops(
+                    playerId: uid,
+                    levelId: 9002,
+                    subMode: DlcRelinkModule.RoomSubModeCasual,
+                    challengeRankId: 0,
+                    isFirstPass: true,
+                    passOrdinal: 1);
+                AssertTrue(preview.Count(r => r.Type == 1 && r.Id == 1000311) >= 2, $"Preview uid={uid} has >= 2x ATK I (1000311)");
+                AssertTrue(preview.Count(r => r.Type == 1 && r.Id == 1000411) >= 1, $"Preview uid={uid} has >= 1x CRIT I (1000411)");
+                AssertTrue(preview.Any(r => r.Id == 34000006 && r.Count == 1), $"Preview uid={uid} has Gold Substrate: Consolidation (34000006)");
+
+                var state = DlcRelinkModule.EnsureState(player, DlcRelinkModule.Clock(), out _);
+                var npcDto = DlcRelinkModule.BuildRoomWorldNpcDto(player, state);
+                var desc = new DlcFightSettleDescriptor
+                {
+                    FightId = $"first-clear-{uid}",
+                    RoomId = $"room-{uid}",
+                    WorldId = 902,
+                    InitialLevelId = 9002,
+                    FinalLevelId = 9002,
+                    SubMode = DlcRelinkModule.RoomSubModeCasual,
+                    IsWin = true,
+                    SettleState = DlcFightSettlement.SettleStateNone,
+                    FinishTimeSeconds = 45,
+                    LocalControllerId = 1,
+                    LocalCharacterId = npcDto.Character.Id,
+                    LocalStyleType = npcDto.Character.StyleType,
+                    LeaderDisplayPlayerId = uid,
+                    ClearedLevelIds = [9002],
+                    Roster =
+                    [
+                        new DlcFightSettleRosterEntry
+                        {
+                            ControllerId = 1,
+                            DisplayPlayerId = uid,
+                            Name = player.PlayerData.Name ?? "Tester",
+                            IsLeader = true,
+                            NpcData = npcDto,
+                        }
+                    ],
+                };
+
+                _ = DlcFightSettlement.SettleLocalPlayer(main.Session, desc, publishFinalRankingToP2P: false);
+
+                var postState = DlcRelinkModule.EnsureState(player, DlcRelinkModule.Clock(), out _);
+                var atkCores = postState.Equips.Where(e => e.TemplateId == 1000311).ToList();
+                var critCores = postState.Equips.Where(e => e.TemplateId == 1000411).ToList();
+                AssertTrue(atkCores.Count >= 2, $"First clear uid={uid} grants >= 2x ATK I Core (1000311), got {atkCores.Count}");
+                AssertTrue(critCores.Count >= 1, $"First clear uid={uid} grants >= 1x CRIT I Core (1000411), got {critCores.Count}");
+                AssertEqual(8, postState.Equips.Count, $"First clear uid={uid} grants exact 8 equips (5 from 2013 + 2x1000311 + 1x1000411)");
+                AssertEqual(1, postState.RelinkItems.GetValueOrDefault(34000006), $"First clear uid={uid} grants 1x Gold Substrate: Consolidation (34000006)");
+                AssertEqual(450, postState.RelinkItems.GetValueOrDefault(34000000), $"First clear uid={uid} grants 450x Basic Gear Shard (34000000)");
+
+                // Complete Guide 65214's exact Imprint action: CRIT I absorbs 2x ATK I + Gold Substrate: Consolidation (34000006).
+                if (uid == testUids[0])
+                {
+                    SendHarnessRequest(main, nameof(DlcRelinkEquipAbsorbRequest), 10, new DlcRelinkEquipAbsorbRequest
+                    {
+                        EquipUid = critCores[0].Uid,
+                        AbsorbEquipList =
+                        [
+                            new DlcRelinkAbsorbEquipInfo { EquipUid = atkCores[0].Uid },
+                            new DlcRelinkAbsorbEquipInfo { EquipUid = atkCores[1].Uid },
+                        ],
+                        MaterialId = 34000006,
+                    });
+                    var absorbResp = ReadHarnessResponse<DlcRelinkEquipAbsorbResponse>(main, nameof(DlcRelinkEquipAbsorbResponse));
+                    AssertEqual(0, absorbResp.Code, "Guide 65214 Imprint (CRIT I + 2x ATK I + Gold Substrate 34000006) succeeds");
+                    AssertTrue(absorbResp.NewFactorSlots is { Count: 1 } && absorbResp.NewFactorSlots[0].Attributes.Count == 2,
+                        "Gold Substrate: Consolidation (34000006) guarantees a 2-trait Consolidated Trait");
+                }
+            }
+            finally
+            {
+                CleanupRelinkFightTestPlayer(uid);
+            }
+        }
+    }
+
+    private static void ValidateRelinkHostBeforeGuestStartFightSequencing()
+    {
+        // Regression test for Host-before-Guest StartFightNotify sequencing:
+        // Host must receive StartFightNotify first, emit XLevelProcess(1) + XGameplayFullChain + Host XNpc
+        // replicates into Guest's FIFO queue, and only release Guest's ControlStartFightNotify after Host
+        // sends RpcPlayerEnterLevelComplete (or after the Host lead safety timeout expires).
+        const long hostUid = 98_481;
+        const long guestUid = 98_482;
+        const uint hostWire = 1_410_000_001u;
+        const uint guestWire = 1_410_000_002u;
+        const string hostPeer = "12D3KooWSeqHost";
+        const string guestPeer = "12D3KooWSeqGuest";
+
+        var hp = new Player { PlayerData = new PlayerData { Id = hostUid, Name = "SeqHost", Level = 80 } };
+        var hi = new Inventory();
+        var hc = new Character();
+        var gp = new Player { PlayerData = new PlayerData { Id = guestUid, Name = "SeqGuest", Level = 80 } };
+        var gi = new Inventory();
+        var gc = new Character();
+
+        var hostNpcData = new DlcRoomWorldNpcData { Id = 1051, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1051005, StyleType = 0 } };
+        var guestNpcData = new DlcRoomWorldNpcData { Id = 1052, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 0 } };
+
+        try
+        {
+            // Part A: Deterministic Host-lead ordering (timeout disabled).
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.LoadingStageBarrierTimeoutMsOverride = 0;
+            DlcFightSession.HostStartFightLeadTimeoutMsOverride = 0;
+
+            using var mHost = new LoopbackSessionHarness(hc, hp, hi, "seq-m-host", true, true);
+            using var fHost = new LoopbackSessionHarness(hc, hp, hi, "seq-f-host", true, false, encrypted: false);
+            using var mGuest = new LoopbackSessionHarness(gc, gp, gi, "seq-m-guest", true, true);
+            using var fGuest = new LoopbackSessionHarness(gc, gp, gi, "seq-f-guest", true, false, encrypted: false);
+
+            var hostOut = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            var guestOut = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            string? guestStartJson = null;
+
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, json) => { guestStartJson = json; return true; };
+            P2PBridge.SendRelinkFightFrameOverride = (fid, fromCtrl, toCtrl, pkt, raw) =>
+            {
+                if (fid == "seq-fight-host") hostOut.Enqueue((fromCtrl, toCtrl, pkt, raw));
+                else if (fid == "seq-fight-guest") guestOut.Enqueue((fromCtrl, toCtrl, pkt, raw));
+                return true;
+            };
+
+            P2PBridge.SetLocalIdentityForTests(hostPeer, hostWire);
+            var hostSession = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "seq-room",
+                FightId = "seq-fight-host",
+                WorldId = 902,
+                LevelId = 9023,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = mHost.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "SeqHost", Leader = true, WorldNpcData = hostNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = false, PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = "SeqGuest", Leader = false, WorldNpcData = guestNpcData } },
+                ]
+            });
+
+            P2PBridge.SetLocalIdentityForTests(guestPeer, guestWire);
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? mGuest.Session : null;
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "seq-room", "seq-fight-guest", guestStartJson!.Replace("\"seq-fight-host\"", "\"seq-fight-guest\""));
+            var guestSession = DlcFightManager.GetFightById("seq-fight-guest")!;
+
+            var nHost = ReadHarnessPush<NewJoinWorldNotify>(mHost, nameof(NewJoinWorldNotify));
+            var nGuest = ReadHarnessPush<NewJoinWorldNotify>(mGuest, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(fHost, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nHost.WorldNo, PlayerId = hostUid, Token = nHost.Token });
+            SendHarnessRequest(fGuest, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nGuest.WorldNo, PlayerId = guestUid, Token = nGuest.Token });
+
+            void Pump()
+            {
+                while (guestOut.TryDequeue(out var gf))
+                {
+                    if (gf.ToCtrl == 0 || gf.ToCtrl == 1)
+                        hostSession.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+                }
+                while (hostOut.TryDequeue(out var hf))
+                {
+                    if (hf.ToCtrl == 0 || hf.ToCtrl == 2)
+                        guestSession.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+                }
+            }
+
+            for (int spin = 0; spin < 50 && guestOut.IsEmpty; spin++) Thread.Sleep(10);
+            Pump();
+            for (int spin = 0; spin < 50 && hostOut.IsEmpty; spin++) Thread.Sleep(10);
+            Pump();
+            _ = ReadHarnessResponseBytes(fHost, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(fGuest, nameof(JoinWorldResponse));
+
+            // Both complete loading -> ONLY Host gets StartFightNotify; Guest stays held!
+            SendHarnessRequest(fHost, nameof(LoadCompleteRequest), 2, new LoadCompleteRequest());
+            AssertEqual(0, ReadHarnessResponse<LoadCompleteResponse>(fHost, nameof(LoadCompleteResponse)).Code, "Seq Host LoadCompleteResponse");
+            SendHarnessRequest(fGuest, nameof(LoadCompleteRequest), 2, new LoadCompleteRequest());
+            AssertEqual(0, ReadHarnessResponse<LoadCompleteResponse>(fGuest, nameof(LoadCompleteResponse)).Code, "Seq Guest LoadCompleteResponse");
+            for (int spin = 0; spin < 50 && guestOut.IsEmpty; spin++) Thread.Sleep(10);
+            Pump();
+
+            AssertEqual(0, ReadHarnessPush<StartFightNotify>(fHost, nameof(StartFightNotify)).Code, "Seq Host receives StartFightNotify immediately");
+            AssertTrue(hostOut.IsEmpty, "Seq Host holds Guest ControlStartFightNotify while Host runs OnEnterLevel");
+
+            // Heartbeat fence proves Guest fight socket has NOT received StartFightNotify prematurely.
+            SendHarnessRequest(fGuest, nameof(FightHeartbeatRequest), 50, new FightHeartbeatRequest());
+            Packet fence = fGuest.ReadPacket("seq-guest-held-fence");
+            AssertEqual(Packet.ContentType.Response, fence.Type, "Seq Guest receives heartbeat with no premature StartFightNotify");
+
+            // Host runs OnEnterLevel: replicates XLevelProcess(1), XGameplayFullChain(33), Host XNpc(337), then RpcPlayerEnterLevelComplete.
+            byte[] levelProcRep = BuildTestActorReplicate("XLevelProcess", 1, 9023, 1, [], playerId: 0);
+            byte[] fullChainRep = BuildTestActorReplicate("XGameplayFullChain", 1, 9023, 33, [], playerId: 0);
+            byte[] hostNpcRep = BuildTestActorReplicate("XNpc", 1, 9023, 337, BuildMinimalRepNpc(1051, camp: 1, isPlayer: true), playerId: (int)hostUid);
+            fHost.SendClientPush("XRpcActorReplicate", levelProcRep);
+            fHost.SendClientPush("XRpcActorReplicate", fullChainRep);
+            fHost.SendClientPush("XRpcActorReplicate", hostNpcRep);
+            fHost.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon("RpcPlayerEnterLevelComplete", BigWorldXRpc.Args((int)hostUid), 0, 15, 1));
+            // Heartbeat fence guarantees all 4 Host pushes (and ControlStartFightNotify) finished enqueuing into hostOut.
+            SendHarnessRequest(fHost, nameof(FightHeartbeatRequest), 51, new FightHeartbeatRequest());
+            while (fHost.ReadPacket("seq-host-enter-fence").Type != Packet.ContentType.Response) { }
+
+            // Inspect exact P2P emission order from Host: all 3 replicates MUST precede ControlStartFightNotify.
+            int idxLevelProc = -1, idxFullChain = -1, idxHostNpc = -1, idxStartFight = -1;
+            int seqIdx = 0;
+            while (hostOut.TryDequeue(out var hf))
+            {
+                if (hf.PacketName == "XRpcActorReplicate" && DlcFightXRpcCodec.TryInspectActorReplicate(hf.RawBytes, out var info))
+                {
+                    if (info.ActorTypeName == "XLevelProcess" && info.ActorUuid == 1) idxLevelProc = seqIdx;
+                    else if (info.ActorTypeName == "XGameplayFullChain" && info.ActorUuid == 33) idxFullChain = seqIdx;
+                    else if (info.ActorTypeName == "XNpc" && info.ActorUuid == 337) idxHostNpc = seqIdx;
+                }
+                else if (hf.PacketName == DlcFightSession.ControlStartFightNotify)
+                {
+                    idxStartFight = seqIdx;
+                }
+                seqIdx++;
+                if (hf.ToCtrl == 0 || hf.ToCtrl == 2)
+                    guestSession.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            }
+
+            AssertTrue(idxLevelProc >= 0 && idxFullChain > idxLevelProc && idxHostNpc > idxFullChain,
+                "Host emitted XLevelProcess, XGameplayFullChain, and Host XNpc replicates in order");
+            AssertTrue(idxStartFight > idxHostNpc,
+                "Host emitted ControlStartFightNotify strictly AFTER all OnEnterLevel actor replicates");
+
+            // Drain Guest's fight socket until StartFightNotify: all 3 replicates MUST arrive ahead of StartFightNotify!
+            bool guestSawLevelProc = false, guestSawFullChain = false, guestSawHostNpc = false;
+            while (true)
+            {
+                var (pktName, pktBytes) = ReadNextRawPushPacket(fGuest);
+                if (pktName == "XRpcActorReplicate" && DlcFightXRpcCodec.TryInspectActorReplicate(pktBytes, out var gInfo))
+                {
+                    if (gInfo.ActorTypeName == "XLevelProcess" && gInfo.ActorUuid == 1) guestSawLevelProc = true;
+                    else if (gInfo.ActorTypeName == "XGameplayFullChain" && gInfo.ActorUuid == 33) guestSawFullChain = true;
+                    else if (gInfo.ActorTypeName == "XNpc" && gInfo.ActorUuid == 337) guestSawHostNpc = true;
+                }
+                else if (pktName == nameof(StartFightNotify))
+                {
+                    AssertEqual(0, MessagePackSerializer.Deserialize<StartFightNotify>(pktBytes, Packet.PlaintextInboundOptions).Code,
+                        "Seq Guest StartFightNotify Code=0");
+                    break;
+                }
+            }
+            AssertTrue(guestSawLevelProc && guestSawFullChain && guestSawHostNpc,
+                "Guest received XLevelProcess, XGameplayFullChain, and Host XNpc strictly BEFORE StartFightNotify");
+
+            // Part B: Safety timeout fallback (Host never sends RpcPlayerEnterLevelComplete -> Guest unblocks after 60ms).
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.LoadingStageBarrierTimeoutMsOverride = 0;
+            DlcFightSession.HostStartFightLeadTimeoutMsOverride = 60;
+
+            using var mHost2 = new LoopbackSessionHarness(hc, hp, hi, "seq2-m-host", true, true);
+            using var fHost2 = new LoopbackSessionHarness(hc, hp, hi, "seq2-f-host", true, false, encrypted: false);
+            using var mGuest2 = new LoopbackSessionHarness(gc, gp, gi, "seq2-m-guest", true, true);
+            using var fGuest2 = new LoopbackSessionHarness(gc, gp, gi, "seq2-f-guest", true, false, encrypted: false);
+
+            var hostOut2 = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            var guestOut2 = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            string? guestStartJson2 = null;
+
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, json) => { guestStartJson2 = json; return true; };
+            P2PBridge.SendRelinkFightFrameOverride = (fid, fromCtrl, toCtrl, pkt, raw) =>
+            {
+                if (fid == "seq2-fight-host") hostOut2.Enqueue((fromCtrl, toCtrl, pkt, raw));
+                else if (fid == "seq2-fight-guest") guestOut2.Enqueue((fromCtrl, toCtrl, pkt, raw));
+                return true;
+            };
+
+            P2PBridge.SetLocalIdentityForTests(hostPeer, hostWire);
+            var hostSession2 = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "seq2-room",
+                FightId = "seq2-fight-host",
+                WorldId = 902,
+                LevelId = 9023,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = mHost2.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "SeqHost", Leader = true, WorldNpcData = hostNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = false, PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = "SeqGuest", Leader = false, WorldNpcData = guestNpcData } },
+                ]
+            });
+
+            P2PBridge.SetLocalIdentityForTests(guestPeer, guestWire);
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? mGuest2.Session : null;
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "seq2-room", "seq2-fight-guest", guestStartJson2!.Replace("\"seq2-fight-host\"", "\"seq2-fight-guest\""));
+            var guestSession2 = DlcFightManager.GetFightById("seq2-fight-guest")!;
+
+            var nHost2 = ReadHarnessPush<NewJoinWorldNotify>(mHost2, nameof(NewJoinWorldNotify));
+            var nGuest2 = ReadHarnessPush<NewJoinWorldNotify>(mGuest2, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(fHost2, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nHost2.WorldNo, PlayerId = hostUid, Token = nHost2.Token });
+            SendHarnessRequest(fGuest2, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nGuest2.WorldNo, PlayerId = guestUid, Token = nGuest2.Token });
+
+            void Pump2()
+            {
+                while (guestOut2.TryDequeue(out var gf))
+                    if (gf.ToCtrl == 0 || gf.ToCtrl == 1)
+                        hostSession2.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+                while (hostOut2.TryDequeue(out var hf))
+                    if (hf.ToCtrl == 0 || hf.ToCtrl == 2)
+                        guestSession2.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            }
+
+            for (int spin = 0; spin < 50 && guestOut2.IsEmpty; spin++) Thread.Sleep(10);
+            Pump2();
+            for (int spin = 0; spin < 50 && hostOut2.IsEmpty; spin++) Thread.Sleep(10);
+            Pump2();
+            _ = ReadHarnessResponseBytes(fHost2, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(fGuest2, nameof(JoinWorldResponse));
+
+            SendHarnessRequest(fHost2, nameof(LoadCompleteRequest), 2, new LoadCompleteRequest());
+            _ = ReadHarnessResponse<LoadCompleteResponse>(fHost2, nameof(LoadCompleteResponse));
+            SendHarnessRequest(fGuest2, nameof(LoadCompleteRequest), 2, new LoadCompleteRequest());
+            _ = ReadHarnessResponse<LoadCompleteResponse>(fGuest2, nameof(LoadCompleteResponse));
+            for (int spin = 0; spin < 50 && guestOut2.IsEmpty; spin++) Thread.Sleep(10);
+            Pump2();
+
+            AssertEqual(0, ReadHarnessPush<StartFightNotify>(fHost2, nameof(StartFightNotify)).Code, "Timeout fallback: Host receives StartFightNotify first");
+
+            // Host intentionally never sends RpcPlayerEnterLevelComplete -> wait for 60ms safety timer.
+            bool fallbackReleased = false;
+            for (int spin = 0; spin < 40 && !fallbackReleased; spin++)
+            {
+                Thread.Sleep(25);
+                while (hostOut2.TryDequeue(out var hf))
+                {
+                    if (hf.PacketName == DlcFightSession.ControlStartFightNotify && hf.ToCtrl == 2)
+                        fallbackReleased = true;
+                    if (hf.ToCtrl == 0 || hf.ToCtrl == 2)
+                        guestSession2.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+                }
+            }
+            AssertTrue(fallbackReleased, "Host StartFight lead safety timeout releases Guest ControlStartFightNotify");
+            AssertEqual(0, ReadHarnessPush<StartFightNotify>(fGuest2, nameof(StartFightNotify)).Code, "Timeout fallback: Guest receives StartFightNotify");
+        }
+        finally
+        {
+            DlcFightSession.HostStartFightLeadTimeoutMsOverride = null;
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+        }
+    }
+
+    private static void ValidateRelinkCoopDamageMeterRelayWithoutDoubleCounting()
+    {
+        // Regression test verifying 7.0 native damage-meter relay contract:
+        // Host emits RpcDamageNotify + XRpcNpcOnAfterDamage when Guest hits Host-owned Boss;
+        // Host relays both without synthesizing a duplicate RpcNpcFightInfoRecorderCompCauseDamage
+        // (Guest client already handles RpcDamageNotify -> OnNpcDamaged -> RecoverCauseDamage),
+        // and Guest's RpcNpcFightInfoRecorderCompCauseDamage / CauseBreakValue / CauseCure relay bit-identically to Host.
+        const long hostUid = 98_483;
+        const long guestUid = 98_484;
+        const uint hostWire = 1_410_000_003u;
+        const uint guestWire = 1_410_000_004u;
+        const string hostPeer = "12D3KooWDpsHost";
+        const string guestPeer = "12D3KooWDpsGuest";
+
+        var hp = new Player { PlayerData = new PlayerData { Id = hostUid, Name = "DpsHost", Level = 80 } };
+        var hi = new Inventory();
+        var hc = new Character();
+        var gp = new Player { PlayerData = new PlayerData { Id = guestUid, Name = "DpsGuest", Level = 80 } };
+        var gi = new Inventory();
+        var gc = new Character();
+
+        var hostNpcData = new DlcRoomWorldNpcData { Id = 1051, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1051005, StyleType = 0 } };
+        var guestNpcData = new DlcRoomWorldNpcData { Id = 1052, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 0 } };
+
+        try
+        {
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.LoadingStageBarrierTimeoutMsOverride = 0;
+
+            using var mHost = new LoopbackSessionHarness(hc, hp, hi, "dps-m-host", true, true);
+            using var fHost = new LoopbackSessionHarness(hc, hp, hi, "dps-f-host", true, false, encrypted: false);
+            using var mGuest = new LoopbackSessionHarness(gc, gp, gi, "dps-m-guest", true, true);
+            using var fGuest = new LoopbackSessionHarness(gc, gp, gi, "dps-f-guest", true, false, encrypted: false);
+
+            var hostOut = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            var guestOut = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            string? guestStartJson = null;
+
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, json) => { guestStartJson = json; return true; };
+            P2PBridge.SendRelinkFightFrameOverride = (fid, fromCtrl, toCtrl, pkt, raw) =>
+            {
+                if (fid == "dps-fight-host") hostOut.Enqueue((fromCtrl, toCtrl, pkt, raw));
+                else if (fid == "dps-fight-guest") guestOut.Enqueue((fromCtrl, toCtrl, pkt, raw));
+                return true;
+            };
+
+            P2PBridge.SetLocalIdentityForTests(hostPeer, hostWire);
+            var hostSession = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "dps-room",
+                FightId = "dps-fight-host",
+                WorldId = 902,
+                LevelId = 9023,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = mHost.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "DpsHost", Leader = true, WorldNpcData = hostNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = false, PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = "DpsGuest", Leader = false, WorldNpcData = guestNpcData } },
+                ]
+            });
+
+            P2PBridge.SetLocalIdentityForTests(guestPeer, guestWire);
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? mGuest.Session : null;
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "dps-room", "dps-fight-guest", guestStartJson!.Replace("\"dps-fight-host\"", "\"dps-fight-guest\""));
+            var guestSession = DlcFightManager.GetFightById("dps-fight-guest")!;
+
+            var nHost = ReadHarnessPush<NewJoinWorldNotify>(mHost, nameof(NewJoinWorldNotify));
+            var nGuest = ReadHarnessPush<NewJoinWorldNotify>(mGuest, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(fHost, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nHost.WorldNo, PlayerId = hostUid, Token = nHost.Token });
+            SendHarnessRequest(fGuest, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nGuest.WorldNo, PlayerId = guestUid, Token = nGuest.Token });
+            Thread.Sleep(20);
+            hostSession.ReleaseReadyBarrier(timedOut: true);
+            guestSession.ReleaseReadyBarrier(timedOut: false);
+            _ = ReadHarnessResponseBytes(fHost, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(fGuest, nameof(JoinWorldResponse));
+            while (hostOut.TryDequeue(out _)) { }
+            while (guestOut.TryDequeue(out _)) { }
+
+            // Register Guest player XNpc (uuid=402) and Host Boss (uuid=289).
+            byte[] guestNpcRep = BuildTestActorReplicate("XNpc", 2, 9023, 402, BuildMinimalRepNpc(1052, camp: 1, isPlayer: true), playerId: (int)guestUid);
+            fGuest.SendClientPush("XRpcActorReplicate", guestNpcRep);
+            for (int spin = 0; spin < 50 && guestOut.IsEmpty; spin++) Thread.Sleep(10);
+            while (guestOut.TryDequeue(out var gf))
+                hostSession.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+            // Drain Host's replicated guest XNpc + attrib pushes.
+            SendHarnessRequest(fHost, nameof(FightHeartbeatRequest), 60, new FightHeartbeatRequest());
+            while (fHost.ReadPacket("dps-host-drain").Type != Packet.ContentType.Response) { }
+            while (hostOut.TryDequeue(out _)) { }
+
+            // 1. Host emits XRpcNpcOnAfterDamage (to Guest Ctrl 2) + RpcDamageNotify (broadcast) for Guest hit on Boss (12345 dmg).
+            byte[] afterDamageArgs = BigWorldXRpc.Args(402, 289, -1, 1001, 1, 12345, 0, 0, 1, true);
+            byte[] afterDamagePkt = DlcFightXRpcCodec.BuildActorAction("XRpcNpcOnAfterDamage", afterDamageArgs, 9023, 402, targetControllerId: 2, controllerId: 1);
+            byte[] damageNotifyArgs = BigWorldXRpc.Args(9023, 402, 289, 0, 12345, 1, 1, 0, 0, true);
+            byte[] damageNotifyPkt = DlcFightXRpcCodec.BuildCommon("RpcDamageNotify", damageNotifyArgs, 9023, targetControllerId: 0, controllerId: 1);
+            fHost.SendClientPush("XRpcActorAction", afterDamagePkt);
+            fHost.SendClientPush("XRpcCommon", damageNotifyPkt);
+            for (int spin = 0; spin < 50 && hostOut.Count < 2; spin++) Thread.Sleep(10);
+
+            // Verify Host did NOT synthesize a duplicate RpcNpcFightInfoRecorderCompCauseDamage locally or on P2P!
+            SendHarnessRequest(fHost, nameof(FightHeartbeatRequest), 61, new FightHeartbeatRequest());
+            Packet hostNoDupFence = fHost.ReadPacket("dps-host-nodup");
+            AssertEqual(Packet.ContentType.Response, hostNoDupFence.Type, "Host does not synthesize duplicate CauseDamage on XRpcNpcOnAfterDamage");
+
+            bool guestGotAfterDmg = false, guestGotDmgNotify = false;
+            while (hostOut.TryDequeue(out var hf))
+            {
+                if (hf.PacketName == "XRpcComponentAction"
+                    && DlcFightXRpcCodec.TryInspectActionEnvelope(hf.PacketName, hf.RawBytes, out var synthEnv)
+                    && synthEnv.RpcName == "RpcNpcFightInfoRecorderCompCauseDamage")
+                {
+                    throw new InvalidDataException("Host must not synthesize duplicate RpcNpcFightInfoRecorderCompCauseDamage");
+                }
+                guestSession.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            }
+            var (gPkt1, gRaw1) = ReadNextRawPushPacket(fGuest);
+            var (gPkt2, gRaw2) = ReadNextRawPushPacket(fGuest);
+            if (gPkt1 == "XRpcActorAction" && gRaw1.SequenceEqual(afterDamagePkt)) guestGotAfterDmg = true;
+            if (gPkt2 == "XRpcCommon" && gRaw2.SequenceEqual(damageNotifyPkt)) guestGotDmgNotify = true;
+            AssertTrue(guestGotAfterDmg && guestGotDmgNotify, "Guest receives both XRpcNpcOnAfterDamage and RpcDamageNotify bit-identically");
+
+            // 2. Guest client emits native RpcNpcFightInfoRecorderCompCauseDamage (two distinct hits), CauseBreakValue, and CauseCure -> relay bit-identically to Host.
+            byte[] causeDmg1 = DlcFightXRpcCodec.BuildComponentAction("RpcNpcFightInfoRecorderCompCauseDamage", BigWorldXRpc.Args(12345, 12.5f), 9023, 402, targetControllerId: 0, controllerId: 2);
+            byte[] causeDmg2 = DlcFightXRpcCodec.BuildComponentAction("RpcNpcFightInfoRecorderCompCauseDamage", BigWorldXRpc.Args(6789, 15.25f), 9023, 402, targetControllerId: 0, controllerId: 2);
+            byte[] causeBreak = DlcFightXRpcCodec.BuildComponentAction("RpcNpcFightInfoRecorderCompCauseBreakValue", BigWorldXRpc.Args(420), 9023, 402, targetControllerId: 0, controllerId: 2);
+            byte[] causeCure = DlcFightXRpcCodec.BuildComponentAction("RpcNpcFightInfoRecorderCompCauseCure", BigWorldXRpc.Args(1500), 9023, 402, targetControllerId: 0, controllerId: 2);
+
+            fGuest.SendClientPush("XRpcComponentAction", causeDmg1);
+            fGuest.SendClientPush("XRpcComponentAction", causeDmg2);
+            fGuest.SendClientPush("XRpcComponentAction", causeBreak);
+            fGuest.SendClientPush("XRpcComponentAction", causeCure);
+            for (int spin = 0; spin < 50 && guestOut.Count < 4; spin++) Thread.Sleep(10);
+
+            int relayedCount = 0;
+            while (guestOut.TryDequeue(out var gf))
+            {
+                AssertEqual((byte)0, gf.ToCtrl, "Guest FightInfoRecorder component action broadcasts (toCtrl=0)");
+                hostSession.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+                relayedCount++;
+            }
+            AssertEqual(4, relayedCount, "All 4 Guest FightInfoRecorder component actions relayed via P2P");
+
+            var (hPkt1, hRaw1) = ReadNextRawPushPacket(fHost);
+            var (hPkt2, hRaw2) = ReadNextRawPushPacket(fHost);
+            var (hPkt3, hRaw3) = ReadNextRawPushPacket(fHost);
+            var (hPkt4, hRaw4) = ReadNextRawPushPacket(fHost);
+            AssertTrue(hPkt1 == "XRpcComponentAction" && hRaw1.SequenceEqual(causeDmg1), "Host receives Guest CauseDamage #1 (12345) bit-identical");
+            AssertTrue(hPkt2 == "XRpcComponentAction" && hRaw2.SequenceEqual(causeDmg2), "Host receives Guest CauseDamage #2 (6789) bit-identical");
+            AssertTrue(hPkt3 == "XRpcComponentAction" && hRaw3.SequenceEqual(causeBreak), "Host receives Guest CauseBreakValue (420) bit-identical");
+            AssertTrue(hPkt4 == "XRpcComponentAction" && hRaw4.SequenceEqual(causeCure), "Host receives Guest CauseCure (1500) bit-identical");
+        }
+        finally
+        {
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+        }
+    }
+
+    private static FilterDefinition<DlcRelinkFinalRankingEntry> BuildRelinkFightTestFinalRankingFilter(params long[] testPlayerIds) =>
+        Builders<DlcRelinkFinalRankingEntry>.Filter.And(
+            Builders<DlcRelinkFinalRankingEntry>.Filter.Eq(e => e.ActivityId, 2),
+            Builders<DlcRelinkFinalRankingEntry>.Filter.ElemMatch(
+                e => e.PlayerInfos,
+                Builders<DlcRelinkRankPlayerRecord>.Filter.In(p => p.PlayerId, testPlayerIds)));
+
+    private static void DeleteRelinkFightTestFinalRankingEntries(params long[] testPlayerIds)
+    {
+        if (testPlayerIds is null || testPlayerIds.Length == 0)
+            return;
+        DlcRelinkFinalRankingEntry.Collection.DeleteMany(BuildRelinkFightTestFinalRankingFilter(testPlayerIds));
+    }
+
+    private static void ValidateRelinkPotentialAndFactorBornMagics()
+    {
+        // 1. Potential skills (DlcRelinkTalent EffectType == 2) & state filtering across two distinct characters.
+        var biancaNpc = new DlcRoomWorldNpcData
+        {
+            Id = 1054,
+            Level = 60,
+            Character = new DlcRoomCharacterBrief { Id = 1041005, StyleType = 1 },
+            TalentTreeData = new DlcRelinkTalentTreeData
+            {
+                TreeId = 7,
+                Talents = new Dictionary<int, DlcRelinkTalentData>
+                {
+                    [7001] = new() { TalentId = 7001, Level = 5, State = DlcRelinkModule.TalentStateActive },    // EffectType=1 (attribute) -> excluded
+                    [7009] = new() { TalentId = 7009, Level = 1, State = DlcRelinkModule.TalentStateActive },    // -> 10549903:1
+                    [7010] = new() { TalentId = 7010, Level = 3, State = DlcRelinkModule.TalentStateActive },    // -> 10549904:3
+                    [7011] = new() { TalentId = 7011, Level = 2, State = DlcRelinkModule.TalentStateSuspended }, // suspended -> excluded
+                    [7012] = new() { TalentId = 7012, Level = 1, State = DlcRelinkModule.TalentStateActive },    // -> 10549906:1
+                    [7015] = new() { TalentId = 7015, Level = 1, State = DlcRelinkModule.TalentStateActive },    // -> 10549909:1
+                    [7016] = new() { TalentId = 7016, Level = 1, State = DlcRelinkModule.TalentStateInactive },  // inactive -> excluded
+                }
+            }
+        };
+
+        var biancaMagics = DlcFightRelinkAttribs.ComputeBornMagicLevels(biancaNpc);
+        AssertEqual(4, biancaMagics.Count, "Bianca active EffectType=2 talents emit exactly 4 born magics");
+        AssertEqual(1, biancaMagics[10549903], "Bianca 7009 lv1 -> 10549903:1");
+        AssertEqual(3, biancaMagics[10549904], "Bianca 7010 lv3 -> 10549904:3");
+        AssertEqual(1, biancaMagics[10549906], "Bianca 7012 lv1 -> 10549906:1");
+        AssertEqual(1, biancaMagics[10549909], "Bianca 7015 lv1 -> 10549909:1");
+        AssertTrue(!biancaMagics.ContainsKey(10549905), "Suspended talent 7011 must not emit born magic");
+        AssertTrue(!biancaMagics.ContainsKey(10549910), "Inactive talent 7016 must not emit born magic");
+
+        var luciaNpc = new DlcRoomWorldNpcData
+        {
+            Id = 1051,
+            Level = 60,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+            TalentTreeData = new DlcRelinkTalentTreeData
+            {
+                TreeId = 1,
+                Talents = new Dictionary<int, DlcRelinkTalentData>
+                {
+                    [1003] = new() { TalentId = 1003, Level = 1, State = DlcRelinkModule.TalentStateActive }, // -> 10519401:1
+                    [1004] = new() { TalentId = 1004, Level = 4, State = DlcRelinkModule.TalentStateActive }, // -> 10519402:4
+                    [1005] = new() { TalentId = 1005, Level = 2, State = DlcRelinkModule.TalentStateActive }, // -> 10519403:2
+                }
+            }
+        };
+
+        var luciaMagics = DlcFightRelinkAttribs.ComputeBornMagicLevels(luciaNpc);
+        AssertEqual(3, luciaMagics.Count, "Lucia active EffectType=2 talents emit exactly 3 born magics");
+        AssertEqual(1, luciaMagics[10519401], "Lucia 1003 lv1 -> 10519401:1");
+        AssertEqual(4, luciaMagics[10519402], "Lucia 1004 lv4 -> 10519402:4");
+        AssertEqual(2, luciaMagics[10519403], "Lucia 1005 lv2 -> 10519403:2");
+
+        // 2. Equipment magic factors (DlcRelinkFactor Type == 1): stacking, MaxLevel clamp, SecondFactors, exclusions.
+        var factorNpc = new DlcRoomWorldNpcData
+        {
+            Id = 1054,
+            Level = 60,
+            Character = new DlcRoomCharacterBrief { Id = 1041005, StyleType = 1 },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
+            {
+                [1] = new()
+                {
+                    Uid = 1,
+                    MainFactors =
+                    [
+                        new DlcRelinkEquipAttribute { FactorId = 10019, Level = 10, IsActive = true },  // sum -> 22
+                        new DlcRelinkEquipAttribute { FactorId = 10031, Level = 10, IsActive = true },  // sum 20 -> clamp 15
+                        new DlcRelinkEquipAttribute { FactorId = 10001, Level = 10, IsActive = true },  // Type=2 attribute -> excluded
+                    ],
+                    AttributeSlots = new Dictionary<int, DlcRelinkEquipAttributeSlot>
+                    {
+                        [1] = new()
+                        {
+                            Attributes =
+                            [
+                                new DlcRelinkEquipAttribute
+                                {
+                                    FactorId = 10019,
+                                    Level = 8,
+                                    IsActive = true,
+                                    SecondFactors =
+                                    [
+                                        new DlcRelinkEquipAttribute { FactorId = 10020, Level = 0, IsActive = true },  // inherits parent lv 8 -> 8060001:8
+                                        new DlcRelinkEquipAttribute { FactorId = 10020, Level = 5, IsActive = false }, // inactive -> ignored
+                                    ]
+                                },
+                                new DlcRelinkEquipAttribute { FactorId = 10019, Level = 4, IsActive = true },  // 10 + 8 + 4 = 22
+                                new DlcRelinkEquipAttribute { FactorId = 10031, Level = 10, IsActive = true }, // 10 + 10 = 20 -> clamp 15
+                                new DlcRelinkEquipAttribute { FactorId = 10020, Level = 9, IsActive = false }, // inactive -> ignored
+                            ]
+                        }
+                    }
+                }
+            }
+        };
+
+        var factorMagics = DlcFightRelinkAttribs.ComputeBornMagicLevels(factorNpc);
+        AssertEqual(3, factorMagics.Count, "Active Type=1 factors emit 3 born magics (excluding Type=2 and inactive)");
+        AssertEqual(22, factorMagics[8060059], "Factor 10019 stacks 10+8+4 -> 8060059:22");
+        AssertEqual(15, factorMagics[8060055], "Factor 10031 clamps 10+10 to MaxLevel 15 -> 8060055:15");
+        AssertEqual(8, factorMagics[8060001], "Active SecondFactor 10020 inherits parent level 8 -> 8060001:8");
+
+        // 3. Online snapshot parity (JoinWorldResponse.WorldData & FightSerializeData RepFight[5].WorldData),
+        //    including compacted Guest fallback (MagicId2Level preserved when equips/talents stripped) and no stale leak.
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        const long hostUid = 98_591;
+        const long guestUid = 98_592;
+        CleanupRelinkFightTestPlayer(hostUid);
+        CleanupRelinkFightTestPlayer(guestUid);
+        try
+        {
+            // Simulated compacted remote guest payload: equips/talents stripped, precomputed MagicId2Level retained.
+            var compactedGuestNpc = new DlcRoomWorldNpcData
+            {
+                Id = 1051,
+                Level = 60,
+                Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+                MagicId2Level = new Dictionary<int, int> { [10519401] = 1, [10519402] = 4 }
+            };
+            // Stale MagicId2Level on Host that must be overwritten when build inputs are present.
+            biancaNpc.MagicId2Level = new Dictionary<int, int> { [99999999] = 9 };
+
+            var participants = new List<DlcFightParticipantState>
+            {
+                new() { ControllerId = 1, LocalPlayerId = hostUid, WireUid = (uint)hostUid, PeerId = "host-peer-bm", Name = "HostBM", IsLeader = true, Seed = 11, NpcData = biancaNpc },
+                new() { ControllerId = 2, LocalPlayerId = guestUid, WireUid = (uint)guestUid, PeerId = "guest-peer-bm", Name = "GuestBM", IsLeader = false, Seed = 22, NpcData = compactedGuestNpc },
+            };
+            var fight = new DlcFightSession(
+                "bm-fight", "bm-room", 9901, 902, 9002, DlcRelinkModule.RoomSubModeCasual, 0, [], 777,
+                isHost: true, localControllerId: 1, hostPeerId: "host-peer-bm", participants,
+                () => 0.0, _ => { }, _ => { });
+
+            DlcFightWorldData hostWorld = DlcFightSnapshotBuilder.BuildWorldDataForPeer(fight, targetControllerId: 1);
+            var hostWorldBianca = hostWorld.Players[0].NpcList[0].MagicId2Level;
+            AssertEqual(4, hostWorldBianca.Count, "Host WorldData recomputes MagicId2Level from build inputs");
+            AssertEqual(3, hostWorldBianca[10549904], "Host WorldData carries Bianca 7010 -> 10549904:3");
+            AssertTrue(!hostWorldBianca.ContainsKey(99999999), "Host WorldData drops stale pre-populated MagicId2Level entries");
+
+            var hostWorldGuest = hostWorld.Players[1].NpcList[0].MagicId2Level;
+            AssertEqual(2, hostWorldGuest.Count, "Compacted Guest keeps precomputed MagicId2Level when build inputs stripped");
+            AssertEqual(4, hostWorldGuest[10519402], "Compacted Guest preserves 10519402:4");
+
+            byte[] fightBytes = DlcFightSnapshotBuilder.BuildFightSerializeData(hostWorld);
+            var repFightObj = MessagePackSerializer.Deserialize<object[]>(fightBytes);
+            var repResultMap = (IDictionary<object, object>)repFightObj[5];
+            var repWorldMap = (IDictionary<object, object>)repResultMap["WorldData"];
+            var repPlayers = (object[])repWorldMap["Players"];
+            var repHostNpc = (IDictionary<object, object>)((object[])((IDictionary<object, object>)repPlayers[0])["NpcList"])[0];
+            var repHostMagics = ((IDictionary<object, object>)repHostNpc["MagicId2Level"])
+                .ToDictionary(kv => Convert.ToInt32(kv.Key), kv => Convert.ToInt32(kv.Value));
+            AssertEqual(4, repHostMagics.Count, "FightSerializeData RepFight[5].WorldData serializes MagicId2Level");
+            AssertEqual(3, repHostMagics[10549904], "FightSerializeData preserves 10549904:3");
+
+            // 4. Solo Training (DlcRelinkModule.BuildRoomWorldNpcDto / DlcSingleEnterFightRequest) across activate -> deactivate -> style switch.
+            (Player soloPlayer, Inventory soloInv, Character soloChar) = CreateAndInsertRelinkFightPlayer(hostUid, "PotentialSolo");
+            var soloState = DlcRelinkModule.EnsureState(soloPlayer, DlcRelinkModule.Clock(), out _);
+            var biancaBuild = soloState.Characters[1041005];
+            soloState.FightCharacterId = 1041005;
+            biancaBuild.StyleType = 1;
+            if (!biancaBuild.TalentTrees.TryGetValue(1, out var tree7))
+            {
+                tree7 = new DlcRelinkTalentTreeRecord { TreeId = 7 };
+                biancaBuild.TalentTrees[1] = tree7;
+            }
+            tree7.Talents[7009] = new DlcRelinkTalentRecord { TalentId = 7009, Level = 1, State = DlcRelinkModule.TalentStateActive };
+            tree7.Talents[7010] = new DlcRelinkTalentRecord { TalentId = 7010, Level = 3, State = DlcRelinkModule.TalentStateActive };
+            soloPlayer.Save();
+
+            var dtoActive = DlcRelinkModule.BuildRoomWorldNpcDto(soloPlayer, soloState);
+            AssertEqual(1, dtoActive.MagicId2Level[10549903], "Solo DTO includes activated 7009 -> 10549903:1");
+            AssertEqual(3, dtoActive.MagicId2Level[10549904], "Solo DTO includes activated 7010 -> 10549904:3");
+
+            // Deactivate 7010 -> removed from MagicId2Level.
+            tree7.Talents[7010].State = DlcRelinkModule.TalentStateInactive;
+            var dtoDeactivated = DlcRelinkModule.BuildRoomWorldNpcDto(soloPlayer, soloState);
+            AssertTrue(dtoDeactivated.MagicId2Level.ContainsKey(10549903), "Solo DTO retains still-active 7009");
+            AssertTrue(!dtoDeactivated.MagicId2Level.ContainsKey(10549904), "Solo DTO drops deactivated 7010");
+
+            // Switch style from Radiant Guard (StyleType 1, Tree 7) to Shadow Judgment (StyleType 2, Tree 8) -> Tree 7 magics gone.
+            biancaBuild.StyleType = 2;
+            var dtoSwitchedStyle = DlcRelinkModule.BuildRoomWorldNpcDto(soloPlayer, soloState);
+            AssertTrue(!dtoSwitchedStyle.MagicId2Level.ContainsKey(10549903), "Switching style drops previous tree's born magics");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(hostUid);
+            CleanupRelinkFightTestPlayer(guestUid);
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+        }
+    }
+
+    private static void ValidateRelinkRewardBoostDropsAndConsumption()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+
+        const long uid = 98_595;
+        CleanupRelinkFightTestPlayer(uid);
+        DeleteRelinkFightTestFinalRankingEntries(uid);
+
+        DateTimeOffset savedClock = DlcRelinkModule.Clock();
+        Func<DateTimeOffset> savedClockFn = DlcRelinkModule.Clock;
+        (Player player, Inventory inv, Character ch) = CreateAndInsertRelinkFightPlayer(uid, "RewardBoostTester");
+        using var mainHarness = new LoopbackSessionHarness(ch, player, inv, "boost-main", startClientLoop: true, authenticate: true);
+
+        try
+        {
+            var state = DlcRelinkModule.EnsureState(player, DlcRelinkModule.Clock(), out _);
+            AssertEqual(0, state.CasualDropUpTimesUsed, "Fresh player starts with 0 CasualDropUpTimesUsed");
+            AssertEqual(0, state.RankDropUpTimesUsed, "Fresh player starts with 0 RankDropUpTimesUsed");
+
+            DlcFightSettleDescriptor MakeDesc(
+                string fightId,
+                int subMode,
+                int rankId,
+                List<int> clearedLevels,
+                List<DlcRelinkFinalRankingNode>? nodes = null,
+                bool isWin = true,
+                int settleState = DlcFightSettlement.SettleStateNone) => new()
+            {
+                FightId = fightId,
+                RoomId = $"room-{fightId}",
+                WorldId = 902,
+                InitialLevelId = clearedLevels[0],
+                FinalLevelId = clearedLevels[^1],
+                SubMode = subMode,
+                ChallengeRankId = rankId,
+                IsWin = isWin,
+                SettleState = settleState,
+                FinishTimeSeconds = 45,
+                BossLostHpPercent = 100,
+                LocalControllerId = 1,
+                LocalCharacterId = state.FightCharacterId,
+                LocalStyleType = 1,
+                LeaderDisplayPlayerId = uid,
+                ClearedLevelIds = clearedLevels,
+                FinalRankingNodes = nodes ?? new List<DlcRelinkFinalRankingNode>(),
+                Roster =
+                [
+                    new DlcFightSettleRosterEntry
+                    {
+                        ControllerId = 1,
+                        DisplayPlayerId = uid,
+                        Name = "RewardBoostTester",
+                        IsLeader = true,
+                        NpcData = DlcRelinkModule.BuildRoomWorldNpcDto(player, state)
+                    }
+                ]
+            };
+
+            // 1. First clear of Hard Chiko (9015) uses FirstDropIds and MUST NOT consume a Casual boost.
+            int equipsBefore = state.Equips.Count;
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-first-9015", DlcRelinkModule.RoomSubModeCasual, 0, [9015]), publishFinalRankingToP2P: false);
+            var firstNotify = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(0, state.CasualDropUpTimesUsed, "First clear of Hard 9015 does not consume CasualDropUpTimesUsed");
+            AssertEqual(0, firstNotify.DlcRelinkData.CasualDropUpTimesUsed, "NotifyDlcRelinkData reports 0 used after first clear");
+            AssertEqual(5, state.Equips.Count - equipsBefore, "First clear of Hard 9015 drops 5 tier-2 equips from FirstDropIds");
+
+            // 2. Repeat clear of Hard Chiko (9015) with boost available uses UpDropIds (2 tier-2 equips + 34000001 >= 330)
+            //    and decrements remaining boosts (CasualDropUpTimesUsed: 0 -> 1). PreviewStageDrops matches identically.
+            var previewBoosted = DlcFightSettlement.PreviewStageDrops(uid, 9015, DlcRelinkModule.RoomSubModeCasual, 0, isFirstPass: false, passOrdinal: 2, casualDropUpUsed: 0, rankDropUpUsed: 0);
+            int previewEquipCount = previewBoosted.Count(r =>
+                r.Type == 1
+                && r.Id != DlcRelinkModule.StoreCoinItemId
+                && r.Id != DlcRelinkModule.GameplayCoinItemId);
+            AssertEqual(2, previewEquipCount, "PreviewStageDrops for boosted Hard 9015 predicts 2 tier-2 equips from UpDropIds");
+
+            int equipsBeforeBoost = state.Equips.Count;
+            int mat34000001Before = state.RelinkItems.GetValueOrDefault(34000001, 0);
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-repeat-9015", DlcRelinkModule.RoomSubModeCasual, 0, [9015]), publishFinalRankingToP2P: false);
+            var boostedNotify = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(1, state.CasualDropUpTimesUsed, "Repeat clear of Hard 9015 increments CasualDropUpTimesUsed to 1");
+            AssertEqual(1, boostedNotify.DlcRelinkData.CasualDropUpTimesUsed, "NotifyDlcRelinkData pushes CasualDropUpTimesUsed=1");
+            AssertEqual(2, state.Equips.Count - equipsBeforeBoost, "Boosted Hard 9015 repeat drops 2 tier-2 equips from UpDropIds");
+            AssertTrue(state.RelinkItems.GetValueOrDefault(34000001, 0) - mat34000001Before >= 330, "Boosted Hard 9015 repeat grants 270+60=330+ of item 34000001");
+
+            // 2b. Nightmare Radiant Dragon (9006) repeat clear consumes 1 Casual boost (1 -> 2) and drops 1 tier-3 gear from UpDropIds (2027).
+            state.Levels[9006] = new DlcRelinkLevelRecord { Level = 9006, FirstPass = true, PassCount = 1, GoodFinishTime = 60 };
+            int equipsBeforeNm = state.Equips.Count;
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-repeat-9006", DlcRelinkModule.RoomSubModeCasual, 0, [9006]), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(2, state.CasualDropUpTimesUsed, "Repeat clear of Nightmare 9006 increments CasualDropUpTimesUsed to 2");
+            AssertEqual(1, state.Equips.Count - equipsBeforeNm, "Boosted Nightmare 9006 repeat drops 1 tier-3 equip from UpDropIds");
+
+            // 2c. Defeat and ForceExit MUST NOT consume any boost.
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-lose-9015", DlcRelinkModule.RoomSubModeCasual, 0, [9015], isWin: false), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-exit-9015", DlcRelinkModule.RoomSubModeCasual, 0, [9015], isWin: false, settleState: DlcFightSettlement.SettleStateForceExit), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(2, state.CasualDropUpTimesUsed, "Defeat and ForceExit do not consume CasualDropUpTimesUsed");
+
+            // 3. Repeat clear of Normal Radiant Dragon (9002, empty UpDropIds) MUST NOT consume CasualDropUpTimesUsed.
+            state.Levels[9002] = new DlcRelinkLevelRecord { Level = 9002, FirstPass = true, PassCount = 1, GoodFinishTime = 30 };
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-normal-9002", DlcRelinkModule.RoomSubModeCasual, 0, [9002]), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(2, state.CasualDropUpTimesUsed, "Normal stage 9002 without UpDropIds does not consume CasualDropUpTimesUsed");
+
+            // 3b. Solo single-fight settlement (SettleDlcFight) also consumes Casual boost and rolls UpDropIds on Hard repeat.
+            int equipsBeforeSingle = state.Equips.Count;
+            state.PendingSingleFight = new DlcRelinkPendingSingleFightRecord
+            {
+                WorldId = 902,
+                LevelId = 9015,
+                CharacterId = state.FightCharacterId,
+                StyleType = 1,
+                StartedAt = DlcRelinkModule.Clock().ToUnixTimeSeconds() - 30
+            };
+            SendHarnessRequest(mainHarness, nameof(DlcSingleFightSettleRequest), 701, new DlcSingleFightSettleRequest
+            {
+                DlcReportWorldResult = new Theatre5DlcReportWorldResult
+                {
+                    DlcFightSettleData = new Theatre5DlcFightResultData
+                    {
+                        IsPlayerWin = true,
+                        SettleState = 0,
+                        FinishTime = 30,
+                        WorldData = new Theatre5WorldData { WorldId = 902, LevelId = 9015 }
+                    }
+                }
+            });
+            _ = ReadHarnessResponse<DlcRelinkSingleFightSettleResponse>(mainHarness, "DlcSingleFightSettleResponse");
+            AssertEqual(3, state.CasualDropUpTimesUsed, "Solo single-fight repeat clear of Hard 9015 increments CasualDropUpTimesUsed to 3");
+            AssertEqual(2, state.Equips.Count - equipsBeforeSingle, "Solo single-fight boosted Hard 9015 repeat drops 2 tier-2 equips");
+
+            // 4. Exhausted Casual boosts (20/20) fall back to unboosted DropIds (0 equips, <=90 of 34000001) without exceeding cap.
+            state.CasualDropUpTimesUsed = 20;
+            int equipsBeforeUnboosted = state.Equips.Count;
+            int matBeforeUnboosted = state.RelinkItems.GetValueOrDefault(34000001, 0);
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-exhaust-9015", DlcRelinkModule.RoomSubModeCasual, 0, [9015]), publishFinalRankingToP2P: false);
+            var exhaustedNotify = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(20, state.CasualDropUpTimesUsed, "Exhausted CasualDropUpTimesUsed stays capped at 20");
+            AssertEqual(20, exhaustedNotify.DlcRelinkData.CasualDropUpTimesUsed, "NotifyDlcRelinkData keeps CasualDropUpTimesUsed=20");
+            AssertEqual(0, state.Equips.Count - equipsBeforeUnboosted, "Unboosted Hard 9015 repeat drops 0 gear (DropIds only)");
+            AssertTrue(state.RelinkItems.GetValueOrDefault(34000001, 0) - matBeforeUnboosted <= 90, "Unboosted Hard 9015 repeat grants at most 60+30=90 of 34000001");
+
+            // 5. FinalRanking respects authoritative DlcRelinkFinalRankingNode.tsv CostUp:
+            //    Rank 2 has 2 nodes [NodeId 2 (CostUp=0), NodeId 3 (CostUp=1)] -> consumes ONLY 1 RankDropUpTimesUsed
+            //    while granting boosted tier-3 gear on both stages (4 equips total).
+            var rank2Nodes = new List<DlcRelinkFinalRankingNode>
+            {
+                new() { NodeId = 2, LevelId = 9025, OrderIndex = 0 },
+                new() { NodeId = 3, LevelId = 9030, OrderIndex = 1 }
+            };
+            int equipsBeforeRank2 = state.Equips.Count;
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-rank2-2stage", DlcRelinkModule.RoomSubModeRank, 2, [9025, 9030], rank2Nodes), publishFinalRankingToP2P: false);
+            var rankNotify = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(1, state.RankDropUpTimesUsed, "2-stage Rank 2 run (CostUp=0,1) consumes exactly 1 RankDropUpTimesUsed");
+            AssertEqual(1, rankNotify.DlcRelinkData.RankDropUpTimesUsed, "NotifyDlcRelinkData pushes RankDropUpTimesUsed=1");
+            AssertEqual(4, state.Equips.Count - equipsBeforeRank2, "Boosted 2-stage Rank 2 run drops 4 tier-3 equips (2 per stage)");
+
+            //    Rank 5 has 4 nodes [9, 10, 11 (CostUp=0), 12 (CostUp=1)] -> consumes ONLY 1 RankDropUpTimesUsed (1 -> 2).
+            var rank5Nodes = new List<DlcRelinkFinalRankingNode>
+            {
+                new() { NodeId = 9, LevelId = 9025, OrderIndex = 0 },
+                new() { NodeId = 10, LevelId = 9026, OrderIndex = 1 },
+                new() { NodeId = 11, LevelId = 9030, OrderIndex = 2 },
+                new() { NodeId = 12, LevelId = 9032, OrderIndex = 3 }
+            };
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-rank5-4stage", DlcRelinkModule.RoomSubModeRank, 5, [9025, 9026, 9030, 9032], rank5Nodes), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(2, state.RankDropUpTimesUsed, "4-stage Rank 5 run (CostUp=0,0,0,1) consumes exactly 1 RankDropUpTimesUsed");
+
+            state.RankDropUpTimesUsed = 15;
+            int equipsBeforeRankExhaust = state.Equips.Count;
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-rank-exhaust", DlcRelinkModule.RoomSubModeRank, 2, [9025, 9030], rank2Nodes), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(15, state.RankDropUpTimesUsed, "Exhausted RankDropUpTimesUsed stays at 15");
+            AssertEqual(0, state.Equips.Count - equipsBeforeRankExhaust, "Exhausted FinalRanking falls back to unboosted level DropIds (0 tier-3 equips)");
+
+            // 6. Remote Guest RelinkFightDropNotify recomputes locally from Guest's own MainSession (repeat Hard 9015 ->
+            //    2 boosted equips when boost remains, not Host's 5 first-clear equips).
+            state.CasualDropUpTimesUsed = 5;
+            using var guestFightHarness = new LoopbackSessionHarness(ch, player, inv, "boost-guest-f", startClientLoop: true, authenticate: false, encrypted: true);
+            var guestOnlyParticipants = new List<DlcFightParticipantState>
+            {
+                new() { ControllerId = 1, LocalPlayerId = 98_596, WireUid = 98_596, PeerId = "host-drop-peer", Name = "HostDrop", IsLeader = true, Seed = 1, NpcData = DlcRelinkModule.BuildRoomWorldNpcDto(player, state) },
+                new() { ControllerId = 2, LocalPlayerId = uid, WireUid = (uint)uid, PeerId = "guest-drop-peer", Name = "RewardBoostTester", IsLeader = false, Seed = 2, IsLocal = true, MainSession = mainHarness.Session, FightSession = guestFightHarness.Session, JoinResponseQueued = true, JoinResponseFlushed = true, NpcData = DlcRelinkModule.BuildRoomWorldNpcDto(player, state) }
+            };
+            var guestDropSession = new DlcFightSession(
+                "boost-guest-drop", "boost-guest-room", 9905, 902, 9015, DlcRelinkModule.RoomSubModeCasual, 0, [], 123,
+                isHost: false, localControllerId: 2, hostPeerId: "host-drop-peer", guestOnlyParticipants,
+                () => 0.0, _ => { }, _ => { });
+            byte[] hostFakeFirstPassDrop = MessagePackSerializer.Serialize(new RelinkFightDropNotify
+            {
+                PlayerId = 98_596,
+                Rewards = DlcFightSettlement.PreviewStageDrops(98_596, 9015, DlcRelinkModule.RoomSubModeCasual, 0, isFirstPass: true, passOrdinal: 1),
+                Code = 0
+            });
+            guestDropSession.HandleRemoteP2PFrame("host-drop-peer", 1, 2, nameof(RelinkFightDropNotify), hostFakeFirstPassDrop);
+            var guestRecomputedDrop = ReadHarnessPush<RelinkFightDropNotify>(guestFightHarness, nameof(RelinkFightDropNotify));
+            AssertEqual((int)uid, guestRecomputedDrop.PlayerId, "Guest RelinkFightDropNotify targets Guest local UID");
+            int guestRecomputedEquips = guestRecomputedDrop.Rewards.Count(r =>
+                r.Type == 1 && r.Id != DlcRelinkModule.StoreCoinItemId && r.Id != DlcRelinkModule.GameplayCoinItemId);
+            AssertEqual(2, guestRecomputedEquips, "Guest RelinkFightDropNotify recomputes repeat boosted UpDropIds (2 equips) instead of Host FirstDropIds (5 equips)");
+
+            // 7. Weekly reset boundary (Monday 07:00 UTC per Config.tsv DailyResetTimestamp=25200, DayOfWeeklyReset=1)
+            //    keeps counters before 07:00 UTC, resets at 07:00 UTC, and allows re-consumption afterwards.
+            DateTimeOffset mondayBeforeReset = new(2026, 12, 28, 6, 59, 59, TimeSpan.Zero);
+            DlcRelinkModule.Clock = () => mondayBeforeReset;
+            DlcRelinkModule.EnsureState(player, DlcRelinkModule.Clock(), out _);
+            AssertEqual(5, state.CasualDropUpTimesUsed, "One second before Monday 07:00 UTC weekly reset preserves CasualDropUpTimesUsed");
+            AssertEqual(15, state.RankDropUpTimesUsed, "One second before Monday 07:00 UTC weekly reset preserves RankDropUpTimesUsed");
+
+            DateTimeOffset mondayAtReset = new(2026, 12, 28, 7, 0, 0, TimeSpan.Zero);
+            DlcRelinkModule.Clock = () => mondayAtReset;
+            DlcRelinkModule.EnsureState(player, DlcRelinkModule.Clock(), out bool weekResetMutated);
+            AssertTrue(weekResetMutated, "Crossing Monday 07:00 UTC weekly reset mutates state");
+            AssertEqual(0, state.CasualDropUpTimesUsed, "Weekly reset clears CasualDropUpTimesUsed to 0");
+            AssertEqual(0, state.RankDropUpTimesUsed, "Weekly reset clears RankDropUpTimesUsed to 0");
+
+            DlcFightSettlement.SettleLocalPlayer(mainHarness.Session, MakeDesc("boost-post-reset-9015", DlcRelinkModule.RoomSubModeCasual, 0, [9015]), publishFinalRankingToP2P: false);
+            _ = ReadHarnessPush<NotifyDlcRelinkData>(mainHarness, nameof(NotifyDlcRelinkData));
+            _ = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
+            AssertEqual(1, state.CasualDropUpTimesUsed, "Boost consumption resumes cleanly after weekly reset");
+        }
+        finally
+        {
+            DlcRelinkModule.Clock = savedClockFn;
+            DeleteRelinkFightTestFinalRankingEntries(uid);
+            CleanupRelinkFightTestPlayer(uid);
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+        }
     }
 
     private static byte[] ReadNextRawPushPacketByName(LoopbackSessionHarness harness, string expectedName)
