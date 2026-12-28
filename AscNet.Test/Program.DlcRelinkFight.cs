@@ -43,6 +43,7 @@ internal partial class Program
             ValidateRelinkRetreatForceExitFlows();
             ValidateRelinkAdditiveAttribs();
             ValidateRelinkAttribSessionFlows();
+            ValidateRelinkCoopPlayerIdRemapping();
             Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
         }
         finally
@@ -3207,7 +3208,7 @@ internal partial class Program
         throw new InvalidDataException($"Did not receive expected {expectedPacket}('{expectedRpcName}').");
     }
 
-    private static byte[] BuildTestActorReplicate(string actorType, byte ctrlId, int levelId, int uuid, byte[]? content) =>
+    private static byte[] BuildTestActorReplicate(string actorType, byte ctrlId, int levelId, int uuid, byte[]? content, int playerId = 0) =>
         BigWorldModule.Pack((ref MessagePackWriter w) =>
         {
             w.WriteArrayHeader(10);
@@ -3220,7 +3221,7 @@ internal partial class Program
             w.Write(0);
             w.Write(new byte[] { 0x90 });
             w.Write(1);
-            w.Write(0);
+            BigWorldXRpc.WriteInt(ref w, playerId);
         });
 
     private static byte[] BuildMinimalRepNpc(int templateId, int camp, bool isPlayer) =>
@@ -3861,5 +3862,372 @@ internal partial class Program
             P2PBridge.ResetForTests();
             CleanupRelinkFightTestPlayer(hostUid);
         }
+    }
+
+    private static void ValidateRelinkCoopPlayerIdRemapping()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+
+        // Simulate two independent AscNet instances whose players share the exact same local DB UID
+        // (matching the default first-account UID collision across peers) with distinct P2P WireUids.
+        const long sharedLocalUid = 98_499;
+        const uint hostWireUid = 1_354_712_391u;
+        const uint guest2WireUid = 1_073_746_193u;
+        const uint guest3WireUid = 1_198_234_567u;
+        const string hostPeer = "12D3KooWRemapHost";
+        const string guest2Peer = "12D3KooWRemapGuest2";
+        const string guest3Peer = "12D3KooWRemapGuest3";
+
+        var hostPlayer = new Player { PlayerData = new PlayerData { Id = sharedLocalUid, Name = "Host8roku", Level = 80 } };
+        var hostInv = new Inventory();
+        var hostCh = new Character();
+        var guestPlayer = new Player { PlayerData = new PlayerData { Id = sharedLocalUid, Name = "GuestBianca", Level = 80 } };
+        var guestInv = new Inventory();
+        var guestCh = new Character();
+
+        using var mHost = new LoopbackSessionHarness(hostCh, hostPlayer, hostInv, "remap-m-host", true, true);
+        using var fHost = new LoopbackSessionHarness(hostCh, hostPlayer, hostInv, "remap-f-host", true, false, encrypted: false);
+        using var mGuest = new LoopbackSessionHarness(guestCh, guestPlayer, guestInv, "remap-m-guest", true, true);
+        using var fGuest = new LoopbackSessionHarness(guestCh, guestPlayer, guestInv, "remap-f-guest", true, false, encrypted: false);
+
+        var hostNpcData = new DlcRoomWorldNpcData { Id = 1051, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1051005, StyleType = 0 } };
+        var guest2NpcData = new DlcRoomWorldNpcData { Id = 1052, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 0 } };
+        var guest3NpcData = new DlcRoomWorldNpcData { Id = 1053, Level = 80, Character = new DlcRoomCharacterBrief { Id = 1031004, StyleType = 0 } };
+
+        P2PBridge.SetConnectedForTests(true);
+        P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+        P2PBridge.LeaveRelinkFightOverride = _ => true;
+        var startPayloadsByPeer = new Dictionary<string, string>(StringComparer.Ordinal);
+        P2PBridge.SendRelinkFightStartOverride = (peerId, _, _, json) => { startPayloadsByPeer[peerId] = json; return true; };
+
+        var hostOutboundP2P = new List<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] Payload)>();
+        var guestOutboundP2P = new List<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] Payload)>();
+        P2PBridge.SendRelinkFightFrameOverride = (fid, fromCtrl, toCtrl, pktName, raw) =>
+        {
+            if (fid == "remap-fight-host") hostOutboundP2P.Add((fromCtrl, toCtrl, pktName, raw));
+            else if (fid == "remap-fight-guest") guestOutboundP2P.Add((fromCtrl, toCtrl, pktName, raw));
+            return true;
+        };
+
+        try
+        {
+            // 1. Launch Host session (Ctrl 1 local, Ctrl 2 & Ctrl 3 remote P2P).
+            P2PBridge.SetLocalIdentityForTests(hostPeer, hostWireUid);
+            var hostSession = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "remap-room",
+                FightId = "remap-fight-host",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = sharedLocalUid, ControllerId = 1, WireUid = hostWireUid, PeerId = hostPeer, IsLocal = true, MainSession = mHost.Session, PlayerData = new DlcRoomPlayerData { Id = sharedLocalUid, Name = "Host8roku", Leader = true, WorldNpcData = hostNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = guest2WireUid, ControllerId = 2, WireUid = guest2WireUid, PeerId = guest2Peer, IsLocal = false, MainSession = null, PlayerData = new DlcRoomPlayerData { Id = guest2WireUid, Name = "GuestBianca", Leader = false, WorldNpcData = guest2NpcData } },
+                    new DlcRoomFightParticipant { PlayerId = guest3WireUid, ControllerId = 3, WireUid = guest3WireUid, PeerId = guest3Peer, IsLocal = false, MainSession = null, PlayerData = new DlcRoomPlayerData { Id = guest3WireUid, Name = "GuestThree", Leader = false, WorldNpcData = guest3NpcData } },
+                ],
+            });
+            AssertTrue(startPayloadsByPeer.TryGetValue(guest2Peer, out string? startPayloadJson) && !string.IsNullOrEmpty(startPayloadJson),
+                "Host emitted relink_fight_start payload for Guest2");
+
+            // 2. Launch Guest 2's independent fight session on its own node (also LocalPlayerId = sharedLocalUid).
+            P2PBridge.SetLocalIdentityForTests(guest2Peer, guest2WireUid);
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == sharedLocalUid || id == guest2WireUid ? mGuest.Session : null;
+            string guestStartJson = startPayloadJson!.Replace("\"remap-fight-host\"", "\"remap-fight-guest\"");
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWireUid, "remap-room", "remap-fight-guest", guestStartJson);
+            var guestSession = DlcFightManager.GetFightById("remap-fight-guest") ?? throw new InvalidDataException("Guest fight session not created");
+
+            // Both local clients complete JoinWorldRequest.
+            var nHost = ReadHarnessPush<NewJoinWorldNotify>(mHost, nameof(NewJoinWorldNotify));
+            var nGuest = ReadHarnessPush<NewJoinWorldNotify>(mGuest, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(fHost, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nHost.WorldNo, PlayerId = (int)sharedLocalUid, Token = nHost.Token });
+            SendHarnessRequest(fGuest, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nGuest.WorldNo, PlayerId = (int)sharedLocalUid, Token = nGuest.Token });
+            Thread.Sleep(20);
+            hostSession.ReleaseReadyBarrier(timedOut: true);
+            guestSession.ReleaseReadyBarrier(timedOut: false);
+            _ = ReadHarnessResponseBytes(fHost, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(fGuest, nameof(JoinWorldResponse));
+
+            // 3. Host spawns its own player XNpc (Ctrl=1, PlayerId=100001) + Boss (Ctrl=1, PlayerId=0).
+            hostOutboundP2P.Clear();
+            byte[] hostNpcContent = BuildMinimalRepNpc(1051, camp: 1, isPlayer: true);
+            byte[] hostNpcRep = BuildTestActorReplicate("XNpc", 1, 9002, 49, hostNpcContent, playerId: (int)sharedLocalUid);
+            byte[] bossRep = BuildTestActorReplicate("XNpc", 1, 9002, 65, BuildMinimalRepNpc(8007, camp: 2, isPlayer: false), playerId: 0);
+            fHost.SendClientPush("XRpcActorReplicate", hostNpcRep);
+            fHost.SendClientPush("XRpcActorReplicate", bossRep);
+            Thread.Sleep(30);
+
+            var hostNpcP2P = hostOutboundP2P.First(f => f.PacketName == "XRpcActorReplicate"
+                && DlcFightXRpcCodec.TryInspectActorReplicate(f.Payload, out var i) && i.ActorUuid == 49);
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(hostNpcP2P.Payload, out var hostNpcWireInfo), "Host XNpc P2P frame parses");
+            AssertEqual(unchecked((int)hostWireUid), hostNpcWireInfo.PlayerId, "Host XNpc normalized to canonical Host WireUid on P2P wire");
+            AssertTrue(hostNpcWireInfo.Content is not null && hostNpcWireInfo.Content.SequenceEqual(hostNpcContent), "Host XNpc Content preserved verbatim");
+
+            var bossP2P = hostOutboundP2P.First(f => f.PacketName == "XRpcActorReplicate"
+                && DlcFightXRpcCodec.TryInspectActorReplicate(f.Payload, out var i) && i.ActorUuid == 65);
+            AssertTrue(bossP2P.Payload.SequenceEqual(bossRep), "Non-player Boss XRpcActorReplicate (PlayerId=0) forwarded bit-identical");
+
+            // Deliver both P2P frames to Guest -> Guest must receive Host WireUid (never 100001!) for Host XNpc, and 0 for Boss.
+            guestSession.HandleRemoteP2PFrame(hostPeer, hostNpcP2P.FromCtrl, hostNpcP2P.ToCtrl, hostNpcP2P.PacketName, hostNpcP2P.Payload);
+            guestSession.HandleRemoteP2PFrame(hostPeer, bossP2P.FromCtrl, bossP2P.ToCtrl, bossP2P.PacketName, bossP2P.Payload);
+            var (gPkt1, gBytes1) = ReadNextRawPushPacket(fGuest);
+            AssertEqual("XRpcActorReplicate", gPkt1, "Guest receives Host XNpc replicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(gBytes1, out var gHostNpcInfo), "Guest parses Host XNpc replicate");
+            AssertEqual(unchecked((int)hostWireUid), gHostNpcInfo.PlayerId, "Guest sees Host XNpc with Host WireUid (never colliding local 100001)");
+            AssertTrue(gHostNpcInfo.Content is not null && gHostNpcInfo.Content.SequenceEqual(hostNpcContent), "Guest sees Host XNpc Content bit-identical");
+
+            var (gPkt2, gBytes2) = ReadNextRawPushPacket(fGuest);
+            AssertEqual("XRpcActorReplicate", gPkt2, "Guest receives Boss replicate");
+            AssertTrue(gBytes2.SequenceEqual(bossRep), "Guest sees Boss replicate bit-identical with PlayerId=0");
+
+            // 4. Guest 2 spawns its own player XNpc (Ctrl=2, PlayerId=100001) -> Guest normalizes to guest2WireUid -> Host receives guest2WireUid!
+            guestOutboundP2P.Clear();
+            byte[] guestNpcContent = BuildMinimalRepNpc(1021, camp: 1, isPlayer: true);
+            byte[] guestNpcRep = BuildTestActorReplicate("XNpc", 2, 9002, 82, guestNpcContent, playerId: (int)sharedLocalUid);
+            fGuest.SendClientPush("XRpcActorReplicate", guestNpcRep);
+            Thread.Sleep(30);
+
+            var guestNpcP2P = guestOutboundP2P.First(f => f.PacketName == "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(guestNpcP2P.Payload, out var guestNpcWireInfo), "Guest XNpc P2P frame parses");
+            AssertEqual(unchecked((int)guest2WireUid), guestNpcWireInfo.PlayerId, "Guest XNpc normalized to canonical Guest2 WireUid on P2P wire");
+
+            hostOutboundP2P.Clear();
+            hostSession.HandleRemoteP2PFrame(guest2Peer, guestNpcP2P.FromCtrl, guestNpcP2P.ToCtrl, guestNpcP2P.PacketName, guestNpcP2P.Payload);
+            byte[] hBytes1 = ReadNextRawPushPacketByName(fHost, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(hBytes1, out var hGuestNpcInfo), "Host parses Guest2 XNpc replicate");
+            AssertEqual(unchecked((int)guest2WireUid), hGuestNpcInfo.PlayerId, "Host sees Guest2 XNpc with Guest2 WireUid (never colliding local 100001)");
+            AssertTrue(hGuestNpcInfo.Content is not null && hGuestNpcInfo.Content.SequenceEqual(guestNpcContent), "Host sees Guest2 XNpc Content bit-identical");
+
+            // 5. XRpcActorReplicateList: Boss(0) + HostNpc(100001) -> only HostNpc rewritten to hostWireUid.
+            hostOutboundP2P.Clear();
+            byte[] repList = BuildTestActorReplicateList(
+                BuildTestActorReplicate("XNpc", 1, 9002, 66, BuildMinimalRepNpc(8007, camp: 2, isPlayer: false), playerId: 0),
+                BuildTestActorReplicate("XNpc", 1, 9002, 67, hostNpcContent, playerId: (int)sharedLocalUid));
+            fHost.SendClientPush("XRpcActorReplicateList", repList);
+            Thread.Sleep(30);
+            var listP2P = hostOutboundP2P.First(f => f.PacketName == "XRpcActorReplicateList");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicateList(listP2P.Payload, out var listInfos) && listInfos.Count == 2, "ReplicateList parses");
+            AssertEqual(0, listInfos[0].PlayerId, "ReplicateList Boss keeps PlayerId=0");
+            AssertEqual(unchecked((int)hostWireUid), listInfos[1].PlayerId, "ReplicateList HostNpc rewritten to Host WireUid");
+
+            // 6. XRpcActorAction RpcGameplayEmojiSend ([EmojiIndex=7, PlayerId=100001]) from Guest2 -> Host receives [7, guest2WireUid].
+            guestOutboundP2P.Clear();
+            byte[] guestEmoji = DlcFightXRpcCodec.BuildActorAction(
+                "RpcGameplayEmojiSend",
+                BigWorldXRpc.Args(7, (int)sharedLocalUid),
+                levelId: 9002,
+                actorUuid: 12,
+                targetControllerId: 0,
+                controllerId: 2);
+            fGuest.SendClientPush("XRpcActorAction", guestEmoji);
+            Thread.Sleep(30);
+            var emojiP2P = guestOutboundP2P.First(f => f.PacketName == "XRpcActorAction");
+            hostSession.HandleRemoteP2PFrame(guest2Peer, emojiP2P.FromCtrl, emojiP2P.ToCtrl, emojiP2P.PacketName, emojiP2P.Payload);
+            var hEmoji = ReadHarnessXRpcPush(fHost, "XRpcActorAction", "RpcGameplayEmojiSend");
+            AssertEqual(7, ReadArgInt(hEmoji.Args, 0), "Host preserves EmojiIndex=7");
+            AssertEqual(unchecked((int)guest2WireUid), ReadArgInt(hEmoji.Args, 1), "Host sees Guest2 WireUid in RpcGameplayEmojiSend");
+
+            // 7. Backward-compatibility with an un-updated peer sending raw local PlayerId = sharedLocalUid directly over P2P.
+            byte[] rawUnupdatedGuest3Rep = BuildTestActorReplicate("XNpc", 3, 9002, 99, BuildMinimalRepNpc(1031, camp: 1, isPlayer: true), playerId: (int)sharedLocalUid);
+            hostOutboundP2P.Clear();
+            hostSession.HandleRemoteP2PFrame(guest3Peer, 3, 0, "XRpcActorReplicate", rawUnupdatedGuest3Rep);
+            byte[] hCompatBytes = ReadNextRawPushPacketByName(fHost, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(hCompatBytes, out var hCompatInfo), "Host parses un-updated Guest3 XNpc");
+            AssertEqual(unchecked((int)guest3WireUid), hCompatInfo.PlayerId, "Host remaps un-updated Guest3 raw local UID -> Guest3 WireUid");
+
+            // Guest3's P2P mesh broadcast (fromCtrl=3, toCtrl=0) also arrives directly on Guest2 -> Guest2 remaps raw local UID -> Guest3 WireUid!
+            guestSession.HandleRemoteP2PFrame(guest3Peer, 3, 0, "XRpcActorReplicate", rawUnupdatedGuest3Rep);
+            byte[] g2FromG3Bytes = ReadNextRawPushPacketByName(fGuest, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(g2FromG3Bytes, out var g2FromG3Info), "Guest2 parses Guest3 XNpc");
+            AssertEqual(unchecked((int)guest3WireUid), g2FromG3Info.PlayerId, "Guest2 remaps un-updated Guest3 raw local UID -> Guest3 WireUid");
+
+            // Un-updated Host sending raw local UID directly to Guest2 -> Guest2 remaps to Host WireUid.
+            byte[] rawUnupdatedHostRep = BuildTestActorReplicate("XNpc", 1, 9002, 113, hostNpcContent, playerId: (int)sharedLocalUid);
+            guestSession.HandleRemoteP2PFrame(hostPeer, 1, 0, "XRpcActorReplicate", rawUnupdatedHostRep);
+            byte[] gCompatBytes = ReadNextRawPushPacketByName(fGuest, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(gCompatBytes, out var gCompatInfo), "Guest2 parses un-updated Host XNpc");
+            AssertEqual(unchecked((int)hostWireUid), gCompatInfo.PlayerId, "Guest2 remaps un-updated Host raw local UID -> Host WireUid");
+
+            // 8. Late-join replay to Guest3 carries canonical Host & Guest2 WireUids (never raw sharedLocalUid).
+            hostOutboundP2P.Clear();
+            hostSession.HandleRemoteP2PFrame(guest3Peer, 3, 1, DlcFightSession.ControlPeerJoined, []);
+            var replayHostNpc = hostOutboundP2P.First(f => f.ToCtrl == 3 && f.PacketName == "XRpcActorReplicate"
+                && DlcFightXRpcCodec.TryInspectActorReplicate(f.Payload, out var i) && i.ActorUuid == 49);
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(replayHostNpc.Payload, out var replayHostInfo), "Late-join replay Host XNpc parses");
+            AssertEqual(unchecked((int)hostWireUid), replayHostInfo.PlayerId, "Late-join replay carries canonical Host WireUid");
+            var replayGuest2Npc = hostOutboundP2P.First(f => f.ToCtrl == 3 && f.PacketName == "XRpcActorReplicate"
+                && DlcFightXRpcCodec.TryInspectActorReplicate(f.Payload, out var i) && i.ActorUuid == 82);
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(replayGuest2Npc.Payload, out var replayGuest2Info), "Late-join replay Guest2 XNpc parses");
+            AssertEqual(unchecked((int)guest2WireUid), replayGuest2Info.PlayerId, "Late-join replay carries canonical Guest2 WireUid");
+
+            // 9. Host-originated replicate tagged for Guest2 (PlayerId = guest2WireUid) translates back to Guest2's LocalPlayerId.
+            byte[] guestOwnedFromHost = BuildTestActorReplicate("XNpc", 2, 9002, 114, guestNpcContent, playerId: unchecked((int)guest2WireUid));
+            guestSession.HandleRemoteP2PFrame(hostPeer, 1, 2, "XRpcActorReplicate", guestOwnedFromHost);
+            byte[] gSelfBytes = ReadNextRawPushPacketByName(fGuest, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(gSelfBytes, out var gSelfInfo), "Guest2 parses Guest2-owned replicate");
+            AssertEqual((int)sharedLocalUid, gSelfInfo.PlayerId, "Guest2-owned replicate translates canonical Guest2 WireUid back to Guest2 LocalPlayerId");
+
+            // 10. Anti-spoofing: non-Host peers cannot spoof another controller's PlayerId or ControllerId.
+            // 10a. Guest2 sending PlayerId = hostWireUid to Host MUST be pinned to guest2WireUid (never Host's LocalPlayerId).
+            byte[] spoofHostPidByGuest2 = BuildTestActorReplicate("XNpc", 2, 9002, 120, guestNpcContent, playerId: unchecked((int)hostWireUid));
+            hostSession.HandleRemoteP2PFrame(guest2Peer, 2, 0, "XRpcActorReplicate", spoofHostPidByGuest2);
+            byte[] hPinnedBytes = ReadNextRawPushPacketByName(fHost, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(hPinnedBytes, out var hPinnedInfo), "Host parses spoofed Guest2 XNpc");
+            AssertEqual(unchecked((int)guest2WireUid), hPinnedInfo.PlayerId, "Host pins Guest2 spoofed PlayerId strictly to Guest2 WireUid");
+
+            // 10b. Guest3 sending spoofed ControllerId=2 to Guest2 MUST be dropped; Guest3 sending PlayerId=guest2WireUid MUST be pinned to guest3WireUid.
+            byte[] spoofCtrlByGuest3 = BuildTestActorReplicate("XNpc", 2, 9002, 121, guestNpcContent, playerId: (int)sharedLocalUid);
+            guestSession.HandleRemoteP2PFrame(guest3Peer, 3, 0, "XRpcActorReplicate", spoofCtrlByGuest3);
+            byte[] spoofPidByGuest3 = BuildTestActorReplicate("XNpc", 3, 9002, 122, BuildMinimalRepNpc(1031, camp: 1, isPlayer: true), playerId: unchecked((int)guest2WireUid));
+            guestSession.HandleRemoteP2PFrame(guest3Peer, 3, 0, "XRpcActorReplicate", spoofPidByGuest3);
+            byte[] gPinnedBytes = ReadNextRawPushPacketByName(fGuest, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(gPinnedBytes, out var gPinnedInfo), "Guest2 receives only non-spoofed Guest3 XNpc");
+            AssertEqual(122, gPinnedInfo.ActorUuid, "Guest2 dropped Guest3 ControllerId=2 spoof (uuid 121) and delivered uuid 122");
+            AssertEqual(unchecked((int)guest3WireUid), gPinnedInfo.PlayerId, "Guest2 pins Guest3 spoofed PlayerId strictly to Guest3 WireUid");
+
+            // 11. Guest HandleRemoteP2PFrame unpacks XRpcMerger and translates inner XRpcActorReplicate PlayerId.
+            byte[] mergedHostNpc = BigWorldModule.Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(1);
+                w.WriteArrayHeader(1);
+                w.Write("XRpcActorReplicate");
+                w.WriteRaw(BuildTestActorReplicate("XNpc", 1, 9002, 123, hostNpcContent, playerId: (int)sharedLocalUid));
+            });
+            guestSession.HandleRemoteP2PFrame(hostPeer, 1, 0, "XRpcMerger", mergedHostNpc);
+            byte[] gMergedBytes = ReadNextRawPushPacketByName(fGuest, "XRpcActorReplicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(gMergedBytes, out var gMergedInfo), "Guest2 unpacks XRpcMerger inner XRpcActorReplicate");
+            AssertEqual(123, gMergedInfo.ActorUuid, "Unpacked merger inner uuid preserved");
+            AssertEqual(unchecked((int)hostWireUid), gMergedInfo.PlayerId, "Unpacked merger inner PlayerId remapped to Host WireUid");
+
+            // 12. Codec edge cases: huge untrusted innerCount (OOM guard), high-bit uint WireUid (> int.MaxValue),
+            //     nil list entries, and trailing extra fields on XRpcActorReplicate / XRpcActorReplicateList / RpcGameplayEmojiSend.
+            byte[] hugeListHeader = [0x91, 0xDD, 0x7F, 0xFF, 0xFF, 0xFF];
+            AssertEqual(false, DlcFightXRpcCodec.TryRewriteXRpcPlayerIds("XRpcActorReplicateList", hugeListHeader, (_, p) => p + 1, out _),
+                "Malformed huge XRpcActorReplicateList innerCount safely returns false without OOM");
+
+            const int highBitMappedId = unchecked((int)0x9000_0001u);
+            byte[] repWithTrailing = BigWorldModule.Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(11);
+                w.Write("XNpc");
+                w.Write(hostNpcContent);
+                w.Write((byte)1);
+                BigWorldXRpc.WriteInt(ref w, 9002);
+                w.Write(false);
+                BigWorldXRpc.WriteInt(ref w, 124);
+                w.Write(0);
+                w.Write(new byte[] { 0x90 });
+                w.Write(1);
+                BigWorldXRpc.WriteInt(ref w, 1); // 1-byte fixint growing to 5-byte int32
+                w.Write(42); // trailing [10]
+            });
+            AssertTrue(DlcFightXRpcCodec.TryRewriteXRpcPlayerIds("XRpcActorReplicate", repWithTrailing, (_, _) => highBitMappedId, out byte[] rewrittenRep),
+                "XRpcActorReplicate rewrites 1-byte fixint -> high-bit negative int32 with trailing field");
+            object?[] repArr = MessagePackSerializer.Deserialize<object?[]>(rewrittenRep, Packet.InboundOptions);
+            AssertEqual(11, repArr.Length, "Rewritten XRpcActorReplicate preserves trailing field count");
+            AssertEqual(highBitMappedId, BigWorldXRpc.ToInt(repArr[9]), "Rewritten XRpcActorReplicate round-trips high-bit int32");
+            AssertEqual(42, BigWorldXRpc.ToInt(repArr[10]), "Rewritten XRpcActorReplicate preserves trailing field value");
+
+            byte[] listWithNilAndTrailing = BigWorldModule.Pack((ref MessagePackWriter w) =>
+            {
+                w.WriteArrayHeader(2);
+                w.WriteArrayHeader(2);
+                w.WriteNil();
+                w.WriteRaw(repWithTrailing);
+                w.Write(99);
+            });
+            AssertTrue(DlcFightXRpcCodec.TryRewriteXRpcPlayerIds("XRpcActorReplicateList", listWithNilAndTrailing, (_, _) => highBitMappedId, out byte[] rewrittenList),
+                "XRpcActorReplicateList preserves nil entries and outer trailing fields");
+            object?[] listArr = MessagePackSerializer.Deserialize<object?[]>(rewrittenList, Packet.InboundOptions);
+            AssertEqual(2, listArr.Length, "Rewritten XRpcActorReplicateList preserves outerCount");
+            AssertEqual(99, BigWorldXRpc.ToInt(listArr[1]), "Rewritten XRpcActorReplicateList preserves outer trailing value");
+            object?[] innerArr = (object?[])listArr[0]!;
+            AssertTrue(innerArr[0] is null, "Rewritten XRpcActorReplicateList preserves nil element");
+            AssertEqual(highBitMappedId, BigWorldXRpc.ToInt(((object?[])innerArr[1]!)[9]), "Rewritten XRpcActorReplicateList rewrites non-nil element");
+
+            byte[] emojiWithTrailing = DlcFightXRpcCodec.BuildActorAction(
+                "RpcGameplayEmojiSend",
+                BigWorldXRpc.Args(5, 1, 777),
+                levelId: 9002,
+                actorUuid: 12,
+                targetControllerId: 0,
+                controllerId: 2);
+            AssertTrue(DlcFightXRpcCodec.TryRewriteXRpcPlayerIds("XRpcActorAction", emojiWithTrailing, (_, _) => highBitMappedId, out byte[] rewrittenEmoji),
+                "RpcGameplayEmojiSend rewrites PlayerId while preserving trailing args");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActionEnvelope("XRpcActorAction", rewrittenEmoji, out var emojiEnv), "Rewritten emoji parses");
+            AssertEqual(5, ReadArgInt(emojiEnv.Args, 0), "Rewritten emoji preserves EmojiIndex");
+            AssertEqual(highBitMappedId, ReadArgInt(emojiEnv.Args, 1), "Rewritten emoji round-trips high-bit int32");
+            AssertEqual(777, ReadArgInt(emojiEnv.Args, 2), "Rewritten emoji preserves trailing Content[2]");
+        }
+        finally
+        {
+            DlcFightManager.LocalMainSessionResolverOverride = null;
+            P2PBridge.ResetForTests();
+        }
+
+        // 13. Same-server local co-op (WireUid == 0, distinct local UIDs): live delivery + local late-join replay.
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+
+        const long localUid1 = 98_497;
+        const long localUid2 = 98_498;
+        var p1 = new Player { PlayerData = new PlayerData { Id = localUid1, Name = "LocalHost", Level = 80 } };
+        var p2 = new Player { PlayerData = new PlayerData { Id = localUid2, Name = "LocalLateGuest", Level = 80 } };
+        using var ml1 = new LoopbackSessionHarness(new Character(), p1, new Inventory(), "local-m1", true, true);
+        using var fl1 = new LoopbackSessionHarness(new Character(), p1, new Inventory(), "local-f1", true, false, encrypted: false);
+        using var ml2 = new LoopbackSessionHarness(new Character(), p2, new Inventory(), "local-m2", true, true);
+        using var fl2 = new LoopbackSessionHarness(new Character(), p2, new Inventory(), "local-f2", true, false, encrypted: false);
+
+        var localFight = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+        {
+            RoomId = "local-remap-room",
+            FightId = "local-remap-fight",
+            WorldId = 902,
+            LevelId = 9002,
+            SubMode = DlcRelinkModule.RoomSubModeCasual,
+            Participants =
+            [
+                new DlcRoomFightParticipant { PlayerId = localUid1, ControllerId = 1, WireUid = 0, IsLocal = true, MainSession = ml1.Session, PlayerData = new DlcRoomPlayerData { Id = localUid1, Name = "LocalHost", Leader = true, WorldNpcData = hostNpcData } },
+                new DlcRoomFightParticipant { PlayerId = localUid2, ControllerId = 2, WireUid = 0, IsLocal = true, MainSession = ml2.Session, PlayerData = new DlcRoomPlayerData { Id = localUid2, Name = "LocalLateGuest", Leader = false, WorldNpcData = guest2NpcData } },
+            ],
+        });
+        var ln1 = ReadHarnessPush<NewJoinWorldNotify>(ml1, nameof(NewJoinWorldNotify));
+        var ln2 = ReadHarnessPush<NewJoinWorldNotify>(ml2, nameof(NewJoinWorldNotify));
+        SendHarnessRequest(fl1, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = ln1.WorldNo, PlayerId = (int)localUid1, Token = ln1.Token });
+        Thread.Sleep(20);
+        localFight.ReleaseReadyBarrier(timedOut: true);
+        _ = ReadHarnessResponseBytes(fl1, nameof(JoinWorldResponse));
+
+        // Host spawns before local Guest2 joins -> buffered as synthetic wire UID (0x4000_0001),
+        // then translated back to localUid1 (matching Guest2's RepController[1].PlayerId) on local late-join replay!
+        byte[] localHostRep = BuildTestActorReplicate("XNpc", 1, 9002, 130, BuildMinimalRepNpc(1051, camp: 1, isPlayer: true), playerId: (int)localUid1);
+        fl1.SendClientPush("XRpcActorReplicate", localHostRep);
+        Thread.Sleep(20);
+
+        SendHarnessRequest(fl2, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = ln2.WorldNo, PlayerId = (int)localUid2, Token = ln2.Token });
+        _ = ReadHarnessResponseBytes(fl2, nameof(JoinWorldResponse));
+        byte[] localReplayBytes = ReadNextRawPushPacketByName(fl2, "XRpcActorReplicate");
+        AssertTrue(DlcFightXRpcCodec.TryInspectActorReplicate(localReplayBytes, out var localReplayInfo), "Local late-join Guest2 receives Host XNpc replay");
+        AssertEqual((int)localUid1, localReplayInfo.PlayerId, "Local late-join Guest2 sees Host distinct LocalPlayerId (98497, not synthetic wire UID)");
+    }
+
+    private static byte[] ReadNextRawPushPacketByName(LoopbackSessionHarness harness, string expectedName)
+    {
+        for (int i = 0; i < 64; i++)
+        {
+            var (name, content) = ReadNextRawPushPacket(harness);
+            if (string.Equals(name, expectedName, StringComparison.Ordinal))
+                return content;
+        }
+        throw new InvalidDataException($"Did not receive expected push packet '{expectedName}'.");
     }
 }

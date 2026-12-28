@@ -318,4 +318,230 @@ internal static class DlcFightXRpcCodec
         int v = ReadInt32Safe(ref reader);
         return (byte)Math.Clamp(v, 0, byte.MaxValue);
     }
+
+    /// <summary>
+    /// Rewrites embedded non-zero <c>PlayerId</c> fields in <c>XRpcActorReplicate</c> (<c>[9]</c>),
+    /// <c>XRpcActorReplicateList</c> (<c>[0][i][9]</c>), and <c>XRpcActorAction</c> <c>RpcGameplayEmojiSend</c> (<c>Content[1]</c>)
+    /// while preserving all surrounding MsgPack slices verbatim.
+    /// </summary>
+    internal static bool TryRewriteXRpcPlayerIds(
+        string packetName,
+        byte[] payload,
+        Func<byte, int, int> mapPlayerId,
+        out byte[] rewritten)
+    {
+        rewritten = payload;
+        if (payload is not { Length: > 0 })
+            return false;
+
+        try
+        {
+            return packetName switch
+            {
+                "XRpcActorReplicate" => TryRewriteActorReplicatePlayerId(payload, mapPlayerId, out rewritten),
+                "XRpcActorReplicateList" => TryRewriteActorReplicateListPlayerIds(payload, mapPlayerId, out rewritten),
+                "XRpcActorAction" => TryRewriteEmojiSendPlayerId(payload, mapPlayerId, out rewritten),
+                _ => false
+            };
+        }
+        catch
+        {
+            rewritten = payload;
+            return false;
+        }
+    }
+
+    private static bool TryRewriteActorReplicatePlayerId(
+        byte[] payload,
+        Func<byte, int, int> mapPlayerId,
+        out byte[] rewritten)
+    {
+        rewritten = payload;
+        ReadOnlySequence<byte> seq = new(payload);
+        MessagePackReader reader = new(seq);
+        if (!TryRewriteActorReplicateFromReader(seq, ref reader, mapPlayerId, out byte[] updated))
+            return false;
+        rewritten = updated;
+        return true;
+    }
+
+    private static bool TryRewriteActorReplicateFromReader(
+        ReadOnlySequence<byte> seq,
+        ref MessagePackReader reader,
+        Func<byte, int, int> mapPlayerId,
+        out byte[] updated)
+    {
+        updated = [];
+        int count = reader.ReadArrayHeader();
+        if (count < 10)
+        {
+            for (int i = 0; i < count; i++)
+                reader.Skip();
+            return false;
+        }
+
+        SequencePosition prefixStart = reader.Position;
+        reader.Skip(); // [0] Name
+        reader.Skip(); // [1] Content
+        byte ctrlId = ReadByteClamped(ref reader); // [2] ControllerId
+        for (int i = 3; i < 9; i++)
+            reader.Skip(); // [3..8]
+        SequencePosition prefixEnd = reader.Position;
+
+        int playerId = ReadInt32Safe(ref reader); // [9] PlayerId
+        SequencePosition suffixStart = reader.Position;
+        for (int i = 10; i < count; i++)
+            reader.Skip();
+        SequencePosition suffixEnd = reader.Position;
+
+        if (playerId == 0)
+            return false;
+
+        int mapped = mapPlayerId(ctrlId, playerId);
+        if (mapped == playerId)
+            return false;
+
+        ArrayBufferWriter<byte> buffer = new((int)seq.Slice(prefixStart, suffixEnd).Length + 8);
+        MessagePackWriter writer = new(buffer);
+        writer.WriteArrayHeader(count);
+        WriteRawSequence(ref writer, seq.Slice(prefixStart, prefixEnd));
+        BigWorldXRpc.WriteInt(ref writer, mapped);
+        if (count > 10)
+            WriteRawSequence(ref writer, seq.Slice(suffixStart, suffixEnd));
+        writer.Flush();
+        updated = buffer.WrittenMemory.ToArray();
+        return true;
+    }
+
+    private static bool TryRewriteActorReplicateListPlayerIds(
+        byte[] payload,
+        Func<byte, int, int> mapPlayerId,
+        out byte[] rewritten)
+    {
+        rewritten = payload;
+        ReadOnlySequence<byte> seq = new(payload);
+        MessagePackReader reader = new(seq);
+        int outerCount = reader.ReadArrayHeader();
+        if (outerCount < 1 || reader.TryReadNil())
+            return false;
+
+        int innerCount = reader.ReadArrayHeader();
+        if (innerCount <= 0 || innerCount > payload.Length - reader.Consumed)
+            return false;
+
+        var items = new List<byte[]>(Math.Min(innerCount, 64));
+        bool anyChanged = false;
+        for (int i = 0; i < innerCount; i++)
+        {
+            SequencePosition itemStart = reader.Position;
+            if (reader.TryReadNil())
+            {
+                items.Add(seq.Slice(itemStart, reader.Position).ToArray());
+                continue;
+            }
+            if (TryRewriteActorReplicateFromReader(seq, ref reader, mapPlayerId, out byte[] updated))
+            {
+                items.Add(updated);
+                anyChanged = true;
+            }
+            else
+            {
+                items.Add(seq.Slice(itemStart, reader.Position).ToArray());
+            }
+        }
+
+        if (!anyChanged)
+            return false;
+
+        SequencePosition trailingStart = reader.Position;
+        for (int i = 1; i < outerCount; i++)
+            reader.Skip();
+        SequencePosition trailingEnd = reader.Position;
+
+        ArrayBufferWriter<byte> buffer = new(payload.Length + 16);
+        MessagePackWriter writer = new(buffer);
+        writer.WriteArrayHeader(outerCount);
+        writer.WriteArrayHeader(items.Count);
+        foreach (byte[] item in items)
+            writer.WriteRaw(item);
+        if (outerCount > 1)
+            WriteRawSequence(ref writer, seq.Slice(trailingStart, trailingEnd));
+        writer.Flush();
+        rewritten = buffer.WrittenMemory.ToArray();
+        return true;
+    }
+
+    private static bool TryRewriteEmojiSendPlayerId(
+        byte[] payload,
+        Func<byte, int, int> mapPlayerId,
+        out byte[] rewritten)
+    {
+        rewritten = payload;
+        ReadOnlySequence<byte> seq = new(payload);
+        MessagePackReader reader = new(seq);
+        int count = reader.ReadArrayHeader();
+        if (count < 6)
+            return false;
+
+        SequencePosition nameStart = reader.Position;
+        string? rpcName = reader.ReadString();
+        if (!string.Equals(rpcName, "RpcGameplayEmojiSend", StringComparison.Ordinal))
+            return false;
+        SequencePosition nameEnd = reader.Position;
+
+        byte[] content = ReadBinOrEmpty(ref reader);
+        if (content.Length == 0)
+            return false;
+
+        SequencePosition tailStart = reader.Position;
+        byte ctrlId = ReadByteClamped(ref reader); // [2] ControllerId
+        for (int i = 3; i < count; i++)
+            reader.Skip();
+        SequencePosition tailEnd = reader.Position;
+
+        ReadOnlySequence<byte> contentSeq = new(content);
+        MessagePackReader cr = new(contentSeq);
+        int cCount = cr.ReadArrayHeader();
+        if (cCount < 2)
+            return false;
+        SequencePosition c0Start = cr.Position;
+        cr.Skip(); // [0] EmojiId
+        SequencePosition c0End = cr.Position;
+        int playerId = ReadInt32Safe(ref cr); // [1] PlayerId
+        SequencePosition cTailStart = cr.Position;
+        for (int i = 2; i < cCount; i++)
+            cr.Skip();
+        SequencePosition cTailEnd = cr.Position;
+
+        if (playerId == 0)
+            return false;
+        int mapped = mapPlayerId(ctrlId, playerId);
+        if (mapped == playerId)
+            return false;
+
+        ArrayBufferWriter<byte> contentBuf = new(content.Length + 8);
+        MessagePackWriter cw = new(contentBuf);
+        cw.WriteArrayHeader(cCount);
+        WriteRawSequence(ref cw, contentSeq.Slice(c0Start, c0End));
+        BigWorldXRpc.WriteInt(ref cw, mapped);
+        if (cCount > 2)
+            WriteRawSequence(ref cw, contentSeq.Slice(cTailStart, cTailEnd));
+        cw.Flush();
+
+        ArrayBufferWriter<byte> outerBuf = new(payload.Length + 8);
+        MessagePackWriter ow = new(outerBuf);
+        ow.WriteArrayHeader(count);
+        WriteRawSequence(ref ow, seq.Slice(nameStart, nameEnd));
+        ow.Write(contentBuf.WrittenSpan);
+        WriteRawSequence(ref ow, seq.Slice(tailStart, tailEnd));
+        ow.Flush();
+        rewritten = outerBuf.WrittenMemory.ToArray();
+        return true;
+    }
+
+    private static void WriteRawSequence(ref MessagePackWriter writer, ReadOnlySequence<byte> slice)
+    {
+        foreach (ReadOnlyMemory<byte> segment in slice)
+            writer.WriteRaw(segment.Span);
+    }
 }

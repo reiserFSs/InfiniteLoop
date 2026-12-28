@@ -479,7 +479,11 @@ internal sealed class DlcFightSession
 
         var snapshot = _stageReplicateBuffer
             .Where(e => e.SourceControllerId != participant.ControllerId)
-            .Select(e => (e.PacketName, e.RawBytes))
+            .Select(e => (
+                e.PacketName,
+                participant.IsLocal
+                    ? TranslateWireXRpcPlayerIdsForViewerLocked(participant.ControllerId, e.SourceControllerId, e.PacketName, e.RawBytes)
+                    : e.RawBytes))
             .ToList();
         return snapshot.Count > 0 ? snapshot : null;
     }
@@ -620,70 +624,106 @@ internal sealed class DlcFightSession
         }
         else
         {
-            // Guest delivers incoming Host/sibling XRpc and fight-socket pushes directly to its local fight socket.
-            bool isFinishRpc = packetName == "XRpcCommon"
-                && DlcFightXRpcCodec.TryInspectActionEnvelope(packetName, rawBytes, out var finishEnv)
-                && finishEnv.RpcName == "RpcFinishFight";
-            bool isFinishFrame = isFinishRpc || packetName == nameof(FightFinishNotify);
-            bool forLocal = toCtrlId == 0 || toCtrlId == LocalControllerId;
-            var deferred = new List<Action>();
-            bool finishGuestSession = false;
-            Session? fallbackSettleMain = null;
-            DlcFightSettleDescriptor? fallbackSettleDesc = null;
-            lock (_gate)
+            DeliverRemoteP2PFrameToGuest(fromCtrlId, toCtrlId, packetName, rawBytes, mergerDepth: 0);
+        }
+    }
+
+    private void DeliverRemoteP2PFrameToGuest(byte fromCtrlId, byte toCtrlId, string packetName, byte[] rawBytes, int mergerDepth)
+    {
+        if (packetName == "XRpcMerger")
+        {
+            if (mergerDepth < 4 && DlcFightXRpcCodec.TryUnpackMerger(rawBytes, out var children))
             {
-                if (_disposed)
-                    return;
-                if (packetName == "XRpcActorReplicate" && DlcFightXRpcCodec.TryInspectActorReplicate(rawBytes, out var info))
-                    TrackActorMetadataLocked(fromCtrlId, info);
-                else if (packetName == "XRpcActorReplicateList" && DlcFightXRpcCodec.TryInspectActorReplicateList(rawBytes, out var infos))
+                foreach (var (childName, childBytes) in children)
+                    DeliverRemoteP2PFrameToGuest(fromCtrlId, toCtrlId, childName, childBytes, mergerDepth + 1);
+            }
+            return;
+        }
+
+        // Guest delivers incoming Host/sibling XRpc and fight-socket pushes directly to its local fight socket.
+        bool isHostSender = fromCtrlId == DlcFightSnapshotBuilder.MasterControllerId;
+        bool isFinishRpc = isHostSender
+            && packetName == "XRpcCommon"
+            && DlcFightXRpcCodec.TryInspectActionEnvelope(packetName, rawBytes, out var finishEnv)
+            && finishEnv.RpcName == "RpcFinishFight";
+        bool isFinishFrame = isFinishRpc || (isHostSender && packetName == nameof(FightFinishNotify));
+        bool forLocal = toCtrlId == 0 || toCtrlId == LocalControllerId;
+        var deferred = new List<Action>();
+        bool finishGuestSession = false;
+        Session? fallbackSettleMain = null;
+        DlcFightSettleDescriptor? fallbackSettleDesc = null;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            if (packetName == "XRpcActorReplicate")
+            {
+                if (DlcFightXRpcCodec.TryInspectActorReplicate(rawBytes, out var info))
                 {
+                    if (!isHostSender && info.ControllerId != 0 && info.ControllerId != fromCtrlId)
+                        return;
+                    TrackActorMetadataLocked(fromCtrlId, info);
+                }
+            }
+            else if (packetName == "XRpcActorReplicateList")
+            {
+                if (DlcFightXRpcCodec.TryInspectActorReplicateList(rawBytes, out var infos))
+                {
+                    if (!isHostSender && infos.Any(i => i.ControllerId != 0 && i.ControllerId != fromCtrlId))
+                        return;
                     foreach (var item in infos)
                         TrackActorMetadataLocked(fromCtrlId, item);
                 }
+            }
+            else if (!isHostSender
+                && DlcFightXRpcCodec.TryInspectActionEnvelope(packetName, rawBytes, out var actionEnv)
+                && actionEnv.ControllerId != 0
+                && actionEnv.ControllerId != fromCtrlId)
+            {
+                return;
+            }
 
-                if (forLocal && isFinishFrame && !_fightSettled)
+            if (forLocal && isFinishFrame && !_fightSettled)
+            {
+                // Client XExitFightJob polls CheckLuaSettleCb (HasResult) forever until DlcBossSettleResponse arrives.
+                _fightSettled = true;
+                _fightWon = false;
+                _stageSettled = true;
+                if (_byController.TryGetValue(LocalControllerId, out var lp) && lp.JoinResponseQueued && lp.MainSession is not null)
                 {
-                    // Client XExitFightJob polls CheckLuaSettleCb (HasResult) forever until DlcBossSettleResponse arrives.
-                    _fightSettled = true;
-                    _fightWon = false;
-                    _stageSettled = true;
-                    if (_byController.TryGetValue(LocalControllerId, out var lp) && lp.JoinResponseQueued && lp.MainSession is not null)
-                    {
-                        fallbackSettleMain = lp.MainSession;
-                        fallbackSettleDesc = BuildForceExitSettleDescriptorLocked(LocalControllerId);
-                    }
-                }
-
-                if (forLocal && _byController.TryGetValue(LocalControllerId, out var localP))
-                {
-                    if (isFinishRpc)
-                        _guestFinishRpcDelivered = true;
-                    else if (packetName == nameof(FightFinishNotify) && !_guestFinishRpcDelivered)
-                    {
-                        _guestFinishRpcDelivered = true;
-                        byte[] syntheticFinishRpc = DlcFightXRpcCodec.BuildCommon("RpcFinishFight", BigWorldXRpc.Args(), CurrentLevelId, targetControllerId: LocalControllerId);
-                        EnqueueDeliverToLocalParticipantLocked(localP, "XRpcCommon", syntheticFinishRpc, deferred);
-                    }
-                    byte[] outboundBytes = RewriteGuestLocalPlayerIdIfNeeded(packetName, rawBytes, localP.LocalPlayerId);
-                    EnqueueDeliverToLocalParticipantLocked(localP, packetName, outboundBytes, deferred);
-                }
-
-                if (forLocal && packetName == nameof(FightFinishNotify))
-                {
-                    _disposed = true;
-                    CancelTimersLocked();
-                    if (HasRemoteP2PPeers)
-                        deferred.Add(() => P2PBridge.LeaveRelinkFight(FightId));
-                    finishGuestSession = true;
+                    fallbackSettleMain = lp.MainSession;
+                    fallbackSettleDesc = BuildForceExitSettleDescriptorLocked(LocalControllerId);
                 }
             }
-            if (fallbackSettleMain is not null && fallbackSettleDesc is not null)
-                DlcFightSettlement.SettleLocalPlayer(fallbackSettleMain, fallbackSettleDesc, publishFinalRankingToP2P: false);
-            ExecuteDeferred(deferred);
-            if (finishGuestSession)
-                _onDisposed(this);
+
+            if (forLocal && _byController.TryGetValue(LocalControllerId, out var localP))
+            {
+                if (isFinishRpc)
+                    _guestFinishRpcDelivered = true;
+                else if (isHostSender && packetName == nameof(FightFinishNotify) && !_guestFinishRpcDelivered)
+                {
+                    _guestFinishRpcDelivered = true;
+                    byte[] syntheticFinishRpc = DlcFightXRpcCodec.BuildCommon("RpcFinishFight", BigWorldXRpc.Args(), CurrentLevelId, targetControllerId: LocalControllerId);
+                    EnqueueDeliverToLocalParticipantLocked(localP, "XRpcCommon", syntheticFinishRpc, deferred);
+                }
+                byte[] outboundBytes = RewriteGuestLocalPlayerIdIfNeeded(packetName, rawBytes, localP.LocalPlayerId);
+                EnqueueDeliverToLocalParticipantLocked(localP, packetName, outboundBytes, deferred, sourceControllerId: fromCtrlId);
+            }
+
+            if (forLocal && isHostSender && packetName == nameof(FightFinishNotify))
+            {
+                _disposed = true;
+                CancelTimersLocked();
+                if (HasRemoteP2PPeers)
+                    deferred.Add(() => P2PBridge.LeaveRelinkFight(FightId));
+                finishGuestSession = true;
+            }
         }
+        if (fallbackSettleMain is not null && fallbackSettleDesc is not null)
+            DlcFightSettlement.SettleLocalPlayer(fallbackSettleMain, fallbackSettleDesc, publishFinalRankingToP2P: false);
+        ExecuteDeferred(deferred);
+        if (finishGuestSession)
+            _onDisposed(this);
     }
 
     private bool ValidateRemoteP2PSender(string fromPeerId, byte fromCtrlId, string packetName)
@@ -810,6 +850,11 @@ internal sealed class DlcFightSession
         {
             if (_disposed)
                 return;
+
+            // Normalize embedded XRpc PlayerIds (XRpcActorReplicate[9], XRpcActorReplicateList, RpcGameplayEmojiSend)
+            // to canonical WireUids so peers sharing the same local DB UID (e.g. 100001) never hijack each other's
+            // XActor.OriginController / CurrentController.PlayerNpc.
+            rawBytes = NormalizeXRpcPlayerIdsToWireLocked(senderCtrlId, fromRemoteP2P, packetName, rawBytes);
 
             // Guest-side outbound routing to P2P Host & sibling Guests (plus local self-target loopback).
             if (!IsHost)
@@ -989,7 +1034,7 @@ internal sealed class DlcFightSession
                 if (env.TargetControllerId == LocalControllerId)
                 {
                     if (_byController.TryGetValue(LocalControllerId, out var selfP))
-                        EnqueueDeliverToLocalParticipantLocked(selfP, packetName, rawBytes, deferred);
+                        EnqueueDeliverToLocalParticipantLocked(selfP, packetName, rawBytes, deferred, sourceControllerId: senderCtrlId);
                     return;
                 }
                 toCtrlId = env.TargetControllerId;
@@ -1054,7 +1099,7 @@ internal sealed class DlcFightSession
                 return;
             if (target.IsLocal)
             {
-                EnqueueDeliverToLocalParticipantLocked(target, packetName, rawBytes, deferred);
+                EnqueueDeliverToLocalParticipantLocked(target, packetName, rawBytes, deferred, sourceControllerId: senderCtrlId);
             }
             else if (!fromRemoteP2P && HasRemoteP2PPeers)
             {
@@ -2268,28 +2313,123 @@ internal sealed class DlcFightSession
         };
     }
 
+    private static uint GetCanonicalWireUid(DlcFightParticipantState p) =>
+        p.WireUid > 0 ? p.WireUid : (uint)(0x4000_0000 + p.ControllerId);
+
+    private byte ResolveSubjectControllerFromSenderIdLocked(byte senderCtrlId, bool fromRemoteP2P, byte actorCtrlId, int rawPlayerId)
+    {
+        // Only Host (MasterControllerId) may originate non-zero PlayerIds for another controller;
+        // pin non-Host peers strictly to their authenticated senderCtrlId to prevent PlayerId spoofing.
+        if (senderCtrlId != DlcFightSnapshotBuilder.MasterControllerId)
+            return senderCtrlId;
+
+        if (!fromRemoteP2P)
+        {
+            foreach (var p in _byController.Values)
+            {
+                if (unchecked((int)ResolvePlayerIdForViewer(p.ControllerId, senderCtrlId)) == rawPlayerId)
+                    return p.ControllerId;
+            }
+        }
+
+        foreach (var p in _byController.Values)
+        {
+            if (unchecked((int)GetCanonicalWireUid(p)) == rawPlayerId)
+                return p.ControllerId;
+        }
+
+        if (actorCtrlId > 0 && _byController.ContainsKey(actorCtrlId))
+            return actorCtrlId;
+        return senderCtrlId;
+    }
+
+    private byte[] NormalizeXRpcPlayerIdsToWireLocked(byte senderCtrlId, bool fromRemoteP2P, string packetName, byte[] rawBytes)
+    {
+        if (!DlcFightXRpcCodec.TryRewriteXRpcPlayerIds(
+                packetName,
+                rawBytes,
+                (actorCtrlId, rawPlayerId) =>
+                {
+                    byte subjectCtrlId = ResolveSubjectControllerFromSenderIdLocked(senderCtrlId, fromRemoteP2P, actorCtrlId, rawPlayerId);
+                    return _byController.TryGetValue(subjectCtrlId, out var subject)
+                        ? unchecked((int)GetCanonicalWireUid(subject))
+                        : rawPlayerId;
+                },
+                out byte[] normalized))
+        {
+            return rawBytes;
+        }
+        return normalized;
+    }
+
+    private byte[] TranslateWireXRpcPlayerIdsForViewerLocked(byte viewerControllerId, byte sourceControllerId, string packetName, byte[] wireBytes)
+    {
+        if (!DlcFightXRpcCodec.TryRewriteXRpcPlayerIds(
+                packetName,
+                wireBytes,
+                (actorCtrlId, wirePlayerId) =>
+                {
+                    byte subjectCtrlId = 0;
+                    // Non-Host peers may only originate PlayerIds for themselves.
+                    if (sourceControllerId > 0
+                        && sourceControllerId != DlcFightSnapshotBuilder.MasterControllerId
+                        && _byController.ContainsKey(sourceControllerId))
+                    {
+                        subjectCtrlId = sourceControllerId;
+                    }
+                    else
+                    {
+                        foreach (var p in _byController.Values)
+                        {
+                            if (unchecked((int)GetCanonicalWireUid(p)) == wirePlayerId)
+                            {
+                                subjectCtrlId = p.ControllerId;
+                                break;
+                            }
+                        }
+                        if (subjectCtrlId == 0)
+                        {
+                            if (actorCtrlId > 0 && _byController.ContainsKey(actorCtrlId))
+                                subjectCtrlId = actorCtrlId;
+                            else if (sourceControllerId > 0 && _byController.ContainsKey(sourceControllerId))
+                                subjectCtrlId = sourceControllerId;
+                        }
+                    }
+                    return subjectCtrlId > 0
+                        ? unchecked((int)ResolvePlayerIdForViewer(subjectCtrlId, viewerControllerId))
+                        : wirePlayerId;
+                },
+                out byte[] translated))
+        {
+            return wireBytes;
+        }
+        return translated;
+    }
+
     private void EnqueueDeliverToAllLocalLocked(string packetName, byte[] rawBytes, byte excludeControllerId, List<Action> deferred)
     {
         foreach (var p in _byController.Values)
         {
             if (!p.IsLocal || p.HasLeft || p.ControllerId == excludeControllerId)
                 continue;
-            EnqueueDeliverToLocalParticipantLocked(p, packetName, rawBytes, deferred);
+            EnqueueDeliverToLocalParticipantLocked(p, packetName, rawBytes, deferred, sourceControllerId: excludeControllerId);
         }
     }
 
-    private static void EnqueueDeliverToLocalParticipantLocked(
+    private void EnqueueDeliverToLocalParticipantLocked(
         DlcFightParticipantState participant,
         string packetName,
         byte[] rawBytes,
-        List<Action> deferred)
+        List<Action> deferred,
+        byte sourceControllerId = 0)
     {
+        byte[] deliveredBytes = TranslateWireXRpcPlayerIdsForViewerLocked(participant.ControllerId, sourceControllerId, packetName, rawBytes);
         if (!participant.JoinResponseQueued)
         {
             // Only buffer frames for peers that have already sent JoinWorldRequest (waiting on ready barrier);
             // peers that have not connected yet will receive a clean initial actor replay when they join late.
             if (participant.JoinRequestReceived && participant.PreJoinPushBuffer.Count < MaxReplayBufferEntries)
-                participant.PreJoinPushBuffer.Add((packetName, rawBytes));
+                participant.PreJoinPushBuffer.Add((packetName, deliveredBytes));
             return;
         }
         if (participant.FightSession is { } session)
@@ -2301,10 +2441,10 @@ internal sealed class DlcFightSession
                     if (!participant.JoinResponseFlushed)
                     {
                         if (participant.PostJoinPendingQueue.Count < MaxReplayBufferEntries)
-                            participant.PostJoinPendingQueue.Add((packetName, rawBytes));
+                            participant.PostJoinPendingQueue.Add((packetName, deliveredBytes));
                         return;
                     }
-                    SafeSendRawPush(session, packetName, rawBytes);
+                    SafeSendRawPush(session, packetName, deliveredBytes);
                 }
             });
         }
