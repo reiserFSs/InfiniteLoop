@@ -293,11 +293,18 @@ internal static class DlcFightSettlement
 
         var worldPlayers = new List<DlcRelinkWorldPlayerData>(desc.Roster.Count);
         var settleResults = new List<DlcRelinkPlayerSettleResult>(desc.Roster.Count);
+        var resultPlayers = new Dictionary<long, DlcRelinkFightResultPlayerData>(desc.Roster.Count);
+        int failLevelId = (!desc.IsWin && desc.SubMode == DlcRelinkModule.RoomSubModeRank) ? primaryLevelId : 0;
 
         foreach (var member in desc.Roster)
         {
             bool isSelf = member.ControllerId == desc.LocalControllerId;
             long displayId = isSelf ? localPlayerId : member.DisplayPlayerId;
+            int memberEquLevel = isSelf ? equLevel : member.NpcData.RelinkEquLevel;
+            int memberScore = isSelf ? primaryScore : 0;
+            int memberCharId = isSelf ? ch.CharacterId : member.NpcData.Character.Id;
+            int memberStyleType = isSelf ? styleType : member.NpcData.Character.StyleType;
+
             worldPlayers.Add(new DlcRelinkWorldPlayerData
             {
                 Id = displayId,
@@ -315,14 +322,30 @@ internal static class DlcFightSettlement
                 Name = isSelf ? (session.player.PlayerData.Name ?? member.Name) : member.Name,
                 HeadPortraitId = isSelf ? (int)session.player.PlayerData.CurrHeadPortraitId : member.HeadPortraitId,
                 HeadFrameId = isSelf ? (int)session.player.PlayerData.CurrHeadFrameId : member.HeadFrameId,
-                EquLevel = isSelf ? equLevel : member.NpcData.RelinkEquLevel,
+                EquLevel = memberEquLevel,
                 TalentScore = isSelf ? talentScore : member.NpcData.RelinkTalentScore,
                 TotalScore = isSelf ? (equLevel + talentScore) : (member.NpcData.RelinkEquLevel + member.NpcData.RelinkTalentScore),
-                Score = isSelf ? primaryScore : 0,
+                Score = memberScore,
                 IncrExp = isSelf ? totalGainedExp : 0,
-                CharacterId = isSelf ? ch.CharacterId : member.NpcData.Character.Id,
-                StyleType = isSelf ? styleType : member.NpcData.Character.StyleType
+                CharacterId = memberCharId,
+                StyleType = memberStyleType
             });
+
+            resultPlayers[displayId] = new DlcRelinkFightResultPlayerData
+            {
+                PlayerId = displayId,
+                IsWin = desc.IsWin,
+                IsSettled = true,
+                SettleTime = finishTime,
+                RelinkResultData = new DlcRelinkFightResultPlayerRelinkData
+                {
+                    FinalRankingFailLevelId = failLevelId,
+                    EquLevel = memberEquLevel,
+                    Score = memberScore,
+                    CharacterId = memberCharId,
+                    StyleType = memberStyleType
+                }
+            };
         }
 
         var flatRewardGoods = rewardGoods
@@ -347,9 +370,11 @@ internal static class DlcFightSettlement
                         Players = worldPlayers
                     },
                     IsPlayerWin = desc.IsWin,
-                    SettleState = desc.IsWin ? 0 : 1,
+                    // XEnumConst.DlcWorld.SettleState: None=0 for both normal win and normal defeat; ForceExit=1 only for voluntary early quit.
+                    SettleState = desc.SettleState,
                     FinishTime = finishTime,
-                    FightUid = desc.FightId
+                    FightUid = desc.FightId,
+                    PlayerData = resultPlayers
                 },
                 RelinkSettleResult = new DlcRelinkSettleResult
                 {
@@ -516,6 +541,7 @@ internal sealed class DlcFightSettleDescriptor
     public int SubMode { get; init; }
     public int ChallengeRankId { get; init; }
     public bool IsWin { get; init; }
+    public int SettleState { get; init; }
     public int FinishTimeSeconds { get; init; }
     public int BossLostHpPercent { get; init; }
     public long TeamScore { get; init; }

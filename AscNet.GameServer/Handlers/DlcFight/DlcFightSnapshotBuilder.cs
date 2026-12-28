@@ -15,8 +15,10 @@ namespace AscNet.GameServer.Handlers.DlcFight;
 /// Key 7.0 invariants:
 /// - Host receives <c>IsLocalDebug = true</c> so <c>XLevel.InitLevelMasterControl</c> spawns <c>XLevelProcess</c> (UUID 1)
 ///   and the 9 Relink gameplay actors; Guests receive <c>IsLocalDebug = false</c>.
-/// - <c>RepLevel.ActorRepList</c> MUST be non-null with an empty inner list (<c>[ [] ]</c>) on both initial entry
-///   and FinalRanking stage switches so UUID 1 does not collide in <c>XActorGroup.Add</c>.
+/// - <c>XLevel.PostInit</c> skips creating <c>XSceneObjectManager</c> and <c>XDecisionClusterManager</c> when
+///   <c>Fight.IsOnline == true</c>, so <c>RepLevel.ActorRepList</c> MUST pre-seed both under <c>MasterControllerId</c> (1)
+///   (UUID 17 &amp; 33) and advance Master's <c>RepController.IncId = 2</c> so <c>LoadLevelConfigGroup</c> succeeds
+///   and UUID 1 remains free for <c>XLevelProcess</c> on both initial entry and FinalRanking stage switches.
 /// - <c>ServerControllerData</c> MUST use <c>Id = 15, PlayerId = 0</c>; player controllers use <c>Id = 1..N</c>.
 /// </summary>
 internal static class DlcFightSnapshotBuilder
@@ -24,6 +26,30 @@ internal static class DlcFightSnapshotBuilder
     internal const int LevelEnterTypeNormal = 1;
     internal const int LevelEnterTypeSwitchLevel = 2;
     internal const byte MasterControllerId = 1;
+
+    // XController.GenerateUUID packs (incId << 4) | controllerId; seeding both online-only level managers
+    // under MasterControllerId (1) uses IncId 1..2 -> UUID 17 & 33, leaving UUID 1 free for XLevelProcess
+    // and starting Host's runtime GenerateUUID sequence at (3 << 4) | 1 = 49.
+    internal const int SceneObjectManagerIncId = 1;
+    internal const int DecisionClusterManagerIncId = 2;
+    internal const int InitialMasterControllerIncId = DecisionClusterManagerIncId;
+    internal const int SceneObjectManagerUuid = (SceneObjectManagerIncId << 4) | MasterControllerId;         // 17
+    internal const int DecisionClusterManagerUuid = (DecisionClusterManagerIncId << 4) | MasterControllerId; // 33
+
+    // Engine start-up payloads (non-nil required by 7.0 XSceneObjectManager / XDecisionClusterManager / XActor.DeserializeOther).
+    private static readonly byte[] EmptyComponentListBytes = BigWorldModule.Pack((ref MessagePackWriter w) => w.WriteArrayHeader(0));
+    private static readonly byte[] EmptySceneObjectManagerBytes = BigWorldModule.Pack((ref MessagePackWriter w) =>
+    {
+        w.WriteArrayHeader(1);
+        w.WriteArrayHeader(0); // RepSceneObjectManager.SceneObjectUuids = []
+    });
+    private static readonly byte[] EmptyDecisionClusterManagerBytes = BigWorldModule.Pack((ref MessagePackWriter w) =>
+    {
+        w.WriteArrayHeader(3);
+        w.WriteMapHeader(0); // Clusters = {}
+        w.WriteMapHeader(0); // ClusterIdMap = {}
+        w.Write(0);          // RequestFactoryType = 0 (Npc)
+    });
 
     private static readonly Lazy<List<FightConfigTable>> FightConfig = new(() => TableReaderV2.Parse<FightConfigTable>());
 
@@ -95,18 +121,11 @@ internal static class DlcFightSnapshotBuilder
     /// 7.0 <c>RepFight</c> (12 positional keys): [Time, UpdateTimeEnable, IsFinished, IsSettled,
     /// FloatConfigDict, ResultData, TrialCurNpcPos, TrialNpcAddMode, InitialQuests, NavPoints, Links, FightTimeScale].
     /// </summary>
-    internal static byte[] BuildFightSerializeData(DlcFightWorldData worldData, float fightTime = 0f)
+    internal static byte[] BuildFightSerializeData(
+        DlcFightWorldData worldData,
+        float fightTime = 0f,
+        string? fightUid = null)
     {
-        var resultData = new DlcFightRepResultData
-        {
-            WorldData = worldData
-        };
-        foreach (var p in worldData.Players)
-        {
-            int pid = unchecked((int)p.Id);
-            resultData.PlayerData[pid] = new DlcFightResultPlayerData { PlayerId = pid };
-        }
-
         List<FightConfigTable> gravity = FightConfig.Value
             .Where(row => row.Type == "float" && (row.Key == "JumpGravity" || row.Key == "FreeFallGravity"))
             .ToList();
@@ -124,7 +143,7 @@ internal static class DlcFightSnapshotBuilder
             writer.Write(row.Key);
             writer.Write(float.Parse(row.Value, CultureInfo.InvariantCulture));
         }
-        writer.WriteRaw(MessagePackSerializer.Serialize(resultData)); // [5] ResultData
+        WriteRepResultData(ref writer, worldData, fightUid); // [5] ResultData
         writer.Write(0);              // [6] TrialCurNpcPos
         writer.Write(0);              // [7] TrialNpcAddMode
         // [8] RepInitialQuests: [ [], [] ]
@@ -144,8 +163,145 @@ internal static class DlcFightSnapshotBuilder
         return buffer.WrittenMemory.ToArray();
     }
 
+    // 7.0 MessagePack-CSharp AOT formatters (XDlcFightResultDataFormatter / XDlcFightResultPlayerDataFormatter)
+    // unconditionally overwrite every field on the newly constructed object with stack locals initialized to null,
+    // clobbering .ctor()-allocated collections whenever their map keys are omitted. Emit all 24 / 15 keys explicitly
+    // so CustomData, NpcSettleInfos, BossSettlementData, etc. stay non-null during XFightResult.RecordCustomData & Settle.
+    private static void WriteRepResultData(ref MessagePackWriter writer, DlcFightWorldData worldData, string? fightUid)
+    {
+        writer.WriteMapHeader(24);
+
+        writer.Write("IsPlayerWin");
+        writer.Write(false);
+
+        writer.Write("FinishTime");
+        writer.Write(0);
+
+        writer.Write("ChapterId");
+        writer.Write(0);
+
+        writer.Write("WorldData");
+        writer.WriteRaw(MessagePackSerializer.Serialize(worldData));
+
+        writer.Write("PlayerData");
+        writer.WriteMapHeader(worldData.Players.Count);
+        foreach (var p in worldData.Players)
+        {
+            int pid = unchecked((int)p.Id);
+            BigWorldXRpc.WriteInt(ref writer, pid);
+            WriteRepResultPlayerData(ref writer, pid);
+        }
+
+        writer.Write("ReJoinWorldExpireTime");
+        writer.WriteMapHeader(0);
+
+        writer.Write("StartFightTime");
+        writer.Write(0L);
+
+        writer.Write("SettleTime");
+        writer.Write(0L);
+
+        writer.Write("LeftTime");
+        writer.Write(0);
+
+        writer.Write("SettleState");
+        writer.Write(0);
+
+        writer.Write("AliveInFightPlayerIds");
+        writer.WriteArrayHeader(0);
+
+        writer.Write("RemainBeforeSettlePlayerIds");
+        writer.WriteArrayHeader(0);
+
+        writer.Write("NpcSettleInfos");
+        writer.WriteMapHeader(0);
+
+        writer.Write("CustomData");
+        writer.WriteMapHeader(0);
+
+        writer.Write("DlcMatchServerNodeId");
+        writer.Write(string.Empty);
+
+        writer.Write("FightUid");
+        writer.Write(fightUid ?? string.Empty);
+
+        writer.Write("RoomData");
+        writer.Write(ReadOnlySpan<byte>.Empty);
+
+        writer.Write("RoomId");
+        writer.Write(worldData.RoomId ?? string.Empty);
+
+        writer.Write("PlayerSourceRoomIds");
+        writer.WriteMapHeader(0);
+
+        writer.Write("OpenCheatDetector");
+        writer.Write(false);
+
+        writer.Write("RecordDataDict");
+        writer.WriteMapHeader(0);
+
+        writer.Write("AutoChessCheckData");
+        writer.WriteNil();
+
+        writer.Write("Theatre6CheckData");
+        writer.WriteNil();
+
+        writer.Write("ArenaChallengeCheckData");
+        writer.WriteNil();
+    }
+
+    private static void WriteRepResultPlayerData(ref MessagePackWriter writer, int playerId)
+    {
+        writer.WriteMapHeader(15);
+
+        writer.Write("PlayerId");
+        BigWorldXRpc.WriteInt(ref writer, playerId);
+
+        writer.Write("Level");
+        writer.Write(0);
+
+        writer.Write("IsWin");
+        writer.Write(false);
+
+        writer.Write("IsSettled");
+        writer.Write(false);
+
+        writer.Write("SettleTime");
+        writer.Write(0);
+
+        writer.Write("DeathCount");
+        writer.Write(0);
+
+        writer.Write("HitHurt");
+        writer.Write(0L);
+
+        writer.Write("ResurrectionCount");
+        writer.Write(0);
+
+        writer.Write("ResurrectionPlayerCount");
+        writer.Write(0);
+
+        writer.Write("State");
+        writer.Write(0);
+
+        writer.Write("HealthPercentage");
+        writer.Write(0);
+
+        writer.Write("BossSettlementData");
+        writer.WriteMapHeader(0);
+
+        writer.Write("UnlockBadge");
+        writer.WriteArrayHeader(0);
+
+        writer.Write("MultiplayerResultPlayerData");
+        writer.WriteNil();
+
+        writer.Write("RelinkResultData");
+        writer.WriteNil();
+    }
+
     /// <summary>
-    /// 7.0 <c>RepLevel</c> (12 positional keys): [LevelId, ControllerRepList, ActorRepList ([[]]),
+    /// 7.0 <c>RepLevel</c> (12 positional keys): [LevelId, ControllerRepList, ActorRepList ([XSceneObjectManager, XDecisionClusterManager]),
     /// ServerControllerData (Id=15, PlayerId=0), MasterControllerId (1), SubModulesData ([]),
     /// LevelEnterType, LevelTimeScale, NpcTimeScale, NpcTimeScaleWhiteList, LevelTime, RelinkElapsedTime].
     /// </summary>
@@ -172,20 +328,36 @@ internal static class DlcFightSnapshotBuilder
         foreach (var p in activeParticipants)
         {
             long viewerPlayerId = fight.ResolvePlayerIdForViewer(p.ControllerId, targetControllerId);
+            bool isMaster = p.ControllerId == MasterControllerId;
             WriteRepController(
                 ref writer,
                 levelId,
-                isMaster: p.ControllerId == MasterControllerId,
+                isMaster: isMaster,
                 id: p.ControllerId,
                 playerId: unchecked((int)viewerPlayerId),
-                incId: 0,
+                incId: isMaster ? InitialMasterControllerIncId : 0,
                 alive: true,
                 name: p.Name);
         }
 
-        // [2] XRpcActorReplicateList: non-null with empty inner list so InitLevelMasterControl creates UUID 1 cleanly.
+        // [2] XRpcActorReplicateList: seed online-only managers (XSceneObjectManager + XDecisionClusterManager);
+        // XLevelProcess (UUID 1) stays unseeded so InitLevelMasterControl creates it without collision.
         writer.WriteArrayHeader(1);
-        writer.WriteArrayHeader(0);
+        writer.WriteArrayHeader(2);
+        WriteOnlineLevelManagerReplicate(
+            ref writer,
+            actorTypeName: "XSceneObjectManager",
+            content: EmptySceneObjectManagerBytes,
+            levelId: levelId,
+            actorUuid: SceneObjectManagerUuid,
+            controllerIncId: SceneObjectManagerIncId);
+        WriteOnlineLevelManagerReplicate(
+            ref writer,
+            actorTypeName: "XDecisionClusterManager",
+            content: EmptyDecisionClusterManagerBytes,
+            levelId: levelId,
+            actorUuid: DecisionClusterManagerUuid,
+            controllerIncId: DecisionClusterManagerIncId);
 
         // [3] ServerControllerData (Id = 15, PlayerId = 0)
         WriteRepController(
@@ -258,5 +430,26 @@ internal static class DlcFightSnapshotBuilder
             writer.WriteNil();
         else
             writer.Write(name);
+    }
+
+    private static void WriteOnlineLevelManagerReplicate(
+        ref MessagePackWriter writer,
+        string actorTypeName,
+        byte[] content,
+        int levelId,
+        int actorUuid,
+        int controllerIncId)
+    {
+        writer.WriteArrayHeader(10);
+        writer.Write(actorTypeName);                        // [0] ActorType
+        writer.Write(content);                              // [1] Content (non-nil MsgPack bytes)
+        writer.Write(MasterControllerId);                   // [2] ControllerId = 1
+        BigWorldXRpc.WriteInt(ref writer, levelId);         // [3] LevelId (matches RepLevel.LevelId)
+        writer.Write(true);                                 // [4] IsAI
+        BigWorldXRpc.WriteInt(ref writer, actorUuid);       // [5] ActorUUID ((incId << 4) | 1)
+        writer.Write(0);                                    // [6] ParentUUID
+        writer.Write(EmptyComponentListBytes);              // [7] Components (non-nil empty list 0x90)
+        BigWorldXRpc.WriteInt(ref writer, controllerIncId); // [8] ControllerIncId
+        writer.Write(0);                                    // [9] PlayerId
     }
 }

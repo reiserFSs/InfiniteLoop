@@ -120,7 +120,7 @@ internal partial class Program
             var joinDict = MessagePackSerializer.Deserialize<Dictionary<object, object?>>(rawJoinResp, Packet.InboundOptions);
             AssertEqual(0, BigWorldXRpc.ToInt(joinDict["Code"]), "Valid JoinWorldRequest succeeds");
 
-            // Verify 7.0 XWorldData & 12-key RepFight / RepLevel (ActorRepList == [[]], ServerController == 15, Master == 1).
+            // Verify 7.0 XWorldData & 12-key RepFight / RepLevel (seeded online managers 17 & 33, Master IncId=2, ServerController=15).
             var worldDict = (Dictionary<object, object?>)joinDict["WorldData"]!;
             AssertEqual(true, (bool)worldDict["Online"]!, "WorldData.Online is true");
             AssertEqual(false, (bool)worldDict["IsSingleOnline"]!, "WorldData.IsSingleOnline is false");
@@ -133,18 +133,14 @@ internal partial class Program
             byte[] levelBytes = (byte[])joinDataDict["LevelSerializeData"]!;
             object?[] repFight = MessagePackSerializer.Deserialize<object?[]>(fightBytes, Packet.InboundOptions);
             object?[] repLevel = MessagePackSerializer.Deserialize<object?[]>(levelBytes, Packet.InboundOptions);
-            AssertEqual(12, repFight.Length, "RepFight has 12 keys");
-            AssertEqual(12, repLevel.Length, "RepLevel has 12 keys");
-            AssertEqual(9002, BigWorldXRpc.ToInt(repLevel[0]), "RepLevel.LevelId is 9002");
-            AssertEqual(1, ((object?[])repLevel[1]!).Length, "RepLevel has 1 player controller");
-            object?[] actorRepList = (object?[])repLevel[2]!;
-            AssertEqual(1, actorRepList.Length, "RepLevel.ActorRepList wrapper has 1 element");
-            AssertEqual(0, ((object?[])actorRepList[0]!).Length, "RepLevel.ActorRepList inner list is empty (InitLevelMasterControl creates UUID 1)");
-            object?[] serverCtrl = (object?[])repLevel[3]!;
-            AssertEqual(15, BigWorldXRpc.ToInt(serverCtrl[2]), "ServerControllerData.Id is 15");
-            AssertEqual(0, BigWorldXRpc.ToInt(serverCtrl[3]), "ServerControllerData.PlayerId is 0");
-            AssertEqual(1, BigWorldXRpc.ToInt(repLevel[4]), "MasterControllerId is 1");
-            AssertEqual(1, BigWorldXRpc.ToInt(repLevel[6]), "LevelEnterType is Normal (1)");
+            var soloFightSession = DlcFightManager.GetFightByWorldNo(joinNotify.WorldNo)!;
+            AssertRepFightResultData(
+                repFight,
+                expectedPlayerIds: [unchecked((int)uid1)],
+                expectedRoomId: room.RoomId,
+                expectedFightUid: soloFightSession.FightId,
+                label: "Phase 2 Solo JoinWorldResponse");
+            AssertRepLevelSeededOnlineManagers(repLevel, expectedLevelId: 9002, expectedControllerCount: 1, expectedEnterType: 1, "Phase 2 Solo JoinWorldResponse");
 
             // Verify fight-socket isolation from main session.
             AssertEqual(true, fightHarness.Session.IsFightAttached, "Fight socket is in FightAttached state");
@@ -300,6 +296,14 @@ internal partial class Program
             // Main session receives DlcBossSettleResponse + rebuilt room + persisted progress.
             var bossSettle = ReadHarnessPush<DlcBossSettleResponse>(mainHarness, nameof(DlcBossSettleResponse));
             AssertEqual(true, bossSettle.SettleData.ResultData.IsPlayerWin, "Main session DlcBossSettleResponse IsPlayerWin=true");
+            AssertEqual(0, bossSettle.SettleData.ResultData.SettleState, "Solo win SettleState is None (0)");
+            AssertTrue(bossSettle.SettleData.ResultData.PlayerData.TryGetValue(uid1, out var soloWinPlayerData),
+                "Solo win ResultData.PlayerData includes local player");
+            AssertEqual(uid1, soloWinPlayerData!.PlayerId, "Solo win PlayerData.PlayerId matches uid");
+            AssertEqual(true, soloWinPlayerData.IsWin, "Solo win PlayerData.IsWin is true");
+            AssertEqual(true, soloWinPlayerData.IsSettled, "Solo win PlayerData.IsSettled is true");
+            AssertTrue(soloWinPlayerData.SettleTime > 0, "Solo win PlayerData.SettleTime > 0");
+            AssertEqual(0, soloWinPlayerData.RelinkResultData.FinalRankingFailLevelId, "Casual win FinalRankingFailLevelId is 0");
             AssertTrue(bossSettle.SettleData.RelinkSettleResult.RewardGoodsList.Count > 0, "SettleData includes granted rewards");
 
             Player reloaded = LoadRelinkFightTestPlayer(uid1);
@@ -415,9 +419,7 @@ internal partial class Program
             AssertEqual(9030, ReadArgInt(switchNotify.Args, 1), "SwitchLevelNotify targets stage 2 level 9030");
             object?[] switchArgs = MessagePackSerializer.Deserialize<object?[]>(switchNotify.Args, Packet.InboundOptions);
             object?[] stage2RepLevel = MessagePackSerializer.Deserialize<object?[]>((byte[])switchArgs[3]!, Packet.InboundOptions);
-            AssertEqual(9030, BigWorldXRpc.ToInt(stage2RepLevel[0]), "Stage 2 RepLevel.LevelId is 9030");
-            AssertEqual(2, BigWorldXRpc.ToInt(stage2RepLevel[6]), "Stage 2 RepLevel.LevelEnterType is SwitchLevel (2)");
-            AssertEqual(0, ((object?[])((object?[])stage2RepLevel[2]!)[0]!).Length, "Stage 2 ActorRepList is empty");
+            AssertRepLevelSeededOnlineManagers(stage2RepLevel, expectedLevelId: 9030, expectedControllerCount: 1, expectedEnterType: 2, "FinalRanking Stage 2 SwitchLevel");
 
             // Client reports RpcPlayerEnterLevelComplete -> server unlocks loading screen with RpcBeginCheckRLObjectCompleted.
             fightHarness.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon(
@@ -629,11 +631,31 @@ internal partial class Program
 
             byte[] hostJoinBytes = ReadHarnessResponseBytes(hostFight, nameof(JoinWorldResponse));
             byte[] guestJoinBytes = ReadHarnessResponseBytes(guestFight, nameof(JoinWorldResponse));
-            var hostWorld = (Dictionary<object, object?>)MessagePackSerializer.Deserialize<Dictionary<object, object?>>(hostJoinBytes, Packet.InboundOptions)["WorldData"]!;
-            var guestWorld = (Dictionary<object, object?>)MessagePackSerializer.Deserialize<Dictionary<object, object?>>(guestJoinBytes, Packet.InboundOptions)["WorldData"]!;
+            var hostJoinDict = MessagePackSerializer.Deserialize<Dictionary<object, object?>>(hostJoinBytes, Packet.InboundOptions);
+            var guestJoinDict = MessagePackSerializer.Deserialize<Dictionary<object, object?>>(guestJoinBytes, Packet.InboundOptions);
+            var hostWorld = (Dictionary<object, object?>)hostJoinDict["WorldData"]!;
+            var guestWorld = (Dictionary<object, object?>)guestJoinDict["WorldData"]!;
             AssertEqual(true, (bool)hostWorld["IsLocalDebug"]!, "Host IsLocalDebug=true");
             AssertEqual(false, (bool)guestWorld["IsLocalDebug"]!, "Guest IsLocalDebug=false");
             AssertEqual(2, ((object?[])hostWorld["Players"]!).Length, "WorldData contains 2 players");
+            AssertRepFightResultData(
+                MessagePackSerializer.Deserialize<object?[]>((byte[])((Dictionary<object, object?>)hostJoinDict["JoinWorldData"]!)["FightSerializeData"]!, Packet.InboundOptions),
+                expectedPlayerIds: [unchecked((int)hostUid), unchecked((int)guestWireUid)],
+                expectedRoomId: "p3-room-1",
+                expectedFightUid: hostFightId,
+                label: "Phase 3 Co-op Host JoinWorldResponse");
+            AssertRepFightResultData(
+                MessagePackSerializer.Deserialize<object?[]>((byte[])((Dictionary<object, object?>)guestJoinDict["JoinWorldData"]!)["FightSerializeData"]!, Packet.InboundOptions),
+                expectedPlayerIds: [unchecked((int)hostWireUid), unchecked((int)guestUid)],
+                expectedRoomId: "p3-room-1",
+                expectedFightUid: guestFightId!,
+                label: "Phase 3 Co-op Guest JoinWorldResponse");
+            AssertRepLevelSeededOnlineManagers(
+                MessagePackSerializer.Deserialize<object?[]>((byte[])((Dictionary<object, object?>)hostJoinDict["JoinWorldData"]!)["LevelSerializeData"]!, Packet.InboundOptions),
+                expectedLevelId: 9002, expectedControllerCount: 2, expectedEnterType: 1, "Phase 3 Co-op Host JoinWorldResponse");
+            AssertRepLevelSeededOnlineManagers(
+                MessagePackSerializer.Deserialize<object?[]>((byte[])((Dictionary<object, object?>)guestJoinDict["JoinWorldData"]!)["LevelSerializeData"]!, Packet.InboundOptions),
+                expectedLevelId: 9002, expectedControllerCount: 2, expectedEnterType: 1, "Phase 3 Co-op Guest JoinWorldResponse");
 
             // Host replicates XLevelProcess (1), Wrestle2 (20), SkipVote (21), Boss (30) -> Guest receives bit-identical frames!
             byte[] levelProcRep = BuildTestActorReplicate("XLevelProcess", 1, 9002, 1, null);
@@ -707,7 +729,13 @@ internal partial class Program
             var hostBossSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
             var guestBossSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
             AssertEqual(true, hostBossSettle.SettleData.ResultData.IsPlayerWin, "Host main session receives DlcBossSettleResponse");
+            AssertEqual(0, hostBossSettle.SettleData.ResultData.SettleState, "Co-op Host SettleState is None (0)");
+            AssertTrue(hostBossSettle.SettleData.ResultData.PlayerData.ContainsKey(hostUid), "Co-op Host ResultData.PlayerData includes Host UID");
+            AssertTrue(hostBossSettle.SettleData.ResultData.PlayerData.ContainsKey(guestWireUid), "Co-op Host ResultData.PlayerData includes Guest WireUid");
             AssertEqual(true, guestBossSettle.SettleData.ResultData.IsPlayerWin, "Guest main session receives DlcBossSettleResponse");
+            AssertEqual(0, guestBossSettle.SettleData.ResultData.SettleState, "Co-op Guest SettleState is None (0)");
+            AssertTrue(guestBossSettle.SettleData.ResultData.PlayerData.ContainsKey(guestUid), "Co-op Guest ResultData.PlayerData includes Guest UID");
+            AssertTrue(guestBossSettle.SettleData.ResultData.PlayerData.ContainsKey(hostWireUid), "Co-op Guest ResultData.PlayerData includes Host WireUid");
             AssertTrue(LoadRelinkFightTestPlayer(guestUid).DlcRelink.Levels[9002].FirstPass, "Guest persisted level 9002 win locally");
             AssertTrue(p2pJoinedIds.Count >= 2 && p2pLeftIds.Contains(hostFightId) && p2pLeftIds.Contains(guestFightId),
                 "Both Host and Guest invoked P2PBridge join/leave cleanly");
@@ -1195,11 +1223,87 @@ internal partial class Program
 
             var defSettle = ReadHarnessPush<DlcBossSettleResponse>(dMain, nameof(DlcBossSettleResponse));
             AssertEqual(false, defSettle.SettleData.ResultData.IsPlayerWin, "Defeat reports IsPlayerWin=false");
+            AssertEqual(0, defSettle.SettleData.ResultData.SettleState, "Normal boss defeat reports SettleState=0 (None, not ForceExit=1)");
+            AssertTrue(defSettle.SettleData.ResultData.PlayerData.TryGetValue(defeatUid, out var defPlayerData),
+                "Normal defeat populates ResultData.PlayerData for local player");
+            AssertEqual(false, defPlayerData!.IsWin, "Defeat PlayerData.IsWin is false");
+            AssertEqual(true, defPlayerData.IsSettled, "Defeat PlayerData.IsSettled is true");
+            AssertTrue(defPlayerData.SettleTime > 0, "Defeat PlayerData.SettleTime > 0");
+            AssertEqual(0, defPlayerData.RelinkResultData.FinalRankingFailLevelId, "Casual defeat FinalRankingFailLevelId is 0");
             AssertTrue(defSettle.SettleData.RelinkSettleResult.RewardGoodsList.Count > 0, "Defeat with 40% boss HP lost awards scaled partial currency");
         }
         finally
         {
             CleanupRelinkFightTestPlayer(defeatUid);
+        }
+
+        // 2b. FinalRanking Stage-2 defeat reports SettleState=0 AND PlayerData[uid].RelinkResultData.FinalRankingFailLevelId == 9030!
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        simClock = 550.0;
+        DlcFightManager.ClockSeconds = () => simClock;
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        const long frDefeatUid = 98_406;
+        CleanupRelinkFightTestPlayer(frDefeatUid);
+        (Player frdp, Inventory frdinv, Character frdch) = CreateAndInsertRelinkFightPlayer(frDefeatUid, "RankDefeatTester");
+        var frds = DlcRelinkModule.EnsureState(frdp, DlcRelinkModule.Clock(), out _);
+        frds.FinalRankingId = 2;
+        frds.FinalRankingScore = 350;
+        frdp.Save();
+        using var frdMain = new LoopbackSessionHarness(frdch, frdp, frdinv, "frdef-m", true, true);
+        using var frdFight = new LoopbackSessionHarness(frdch, frdp, frdinv, "frdef-f", true, false, encrypted: false);
+        try
+        {
+            DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "frdef-r",
+                FightId = "frdef-f1",
+                WorldId = 902,
+                LevelId = 9025,
+                SubMode = DlcRelinkModule.RoomSubModeRank,
+                ChallengeRankId = 2,
+                FinalRankingNodes =
+                [
+                    new() { NodeId = 2, LevelId = 9025, OrderIndex = 0 },
+                    new() { NodeId = 3, LevelId = 9030, OrderIndex = 1 }
+                ],
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = frDefeatUid, ControllerId = 1, IsLocal = true, MainSession = frdMain.Session, PlayerData = new DlcRoomPlayerData { Id = frDefeatUid, Name = "RankDefeatTester", Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(frdp, frds) } }
+                ]
+            });
+            var frdn = ReadHarnessPush<NewJoinWorldNotify>(frdMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(frdFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = frdn.WorldNo, PlayerId = frDefeatUid, Token = frdn.Token });
+            _ = ReadHarnessResponseBytes(frdFight, nameof(JoinWorldResponse));
+
+            // Clear stage 1 (9025), switch to stage 2 (9030), then lose stage 2!
+            simClock += 12.0;
+            frdFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcLevelSetMemory", BigWorldXRpc.Args(1, 40001, 1, 0f), 9025, 1, 0, 1));
+            _ = ReadHarnessXRpcPush(frdFight, "XRpcCommon", "RpcLevelSettleResult");
+            _ = ReadHarnessPush<RelinkFightDropNotify>(frdFight, nameof(RelinkFightDropNotify));
+            frdFight.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon(
+                "RpcPlayerSwitchLevelRequest",
+                BigWorldXRpc.Args(1, 9025, 9030, new float[] { 0, 0, 0 }, new float[] { 0, 0, 0, 1 }, 0, 0, Array.Empty<int>(), true),
+                9025, 0, 1));
+            _ = ReadHarnessXRpcPush(frdFight, "XRpcCommon", "RpcPlayerSwitchLevelNotify");
+
+            simClock += 18.0;
+            frdFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction("RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 0, 0f), 9030, 1, 0, 1));
+            var frDefSettle = ReadHarnessPush<DlcBossSettleResponse>(frdMain, nameof(DlcBossSettleResponse));
+            AssertEqual(false, frDefSettle.SettleData.ResultData.IsPlayerWin, "FinalRanking stage 2 defeat reports IsPlayerWin=false");
+            AssertEqual(0, frDefSettle.SettleData.ResultData.SettleState, "FinalRanking stage 2 defeat reports SettleState=0 (None)");
+            AssertTrue(frDefSettle.SettleData.ResultData.PlayerData.TryGetValue(frDefeatUid, out var frDefPlayer),
+                "FinalRanking defeat populates ResultData.PlayerData");
+            AssertEqual(9030, frDefPlayer!.RelinkResultData.FinalRankingFailLevelId,
+                "FinalRanking stage 2 defeat populates FinalRankingFailLevelId=9030");
+            AssertTrue(frDefPlayer.SettleTime >= 29, "FinalRanking stage 2 defeat SettleTime reflects total fight duration (~30s)");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(frDefeatUid);
         }
 
         // 3. Shared-UID (10001 on both Host & Guest) FinalRanking co-op settle:
@@ -2029,6 +2133,134 @@ internal partial class Program
             var toGuestBegin = ReadHarnessXRpcPush(toGuestFight, "XRpcCommon", "RpcBeginUpdateLevel");
             AssertEqual(9002, toGuestBegin.LevelId, "Slow Guest immediately receives unicast RpcBeginUpdateLevel");
             AssertTrue(ReadArgFloat(toGuestBegin.Args, 0) >= 5.0f, "Slow Guest RpcBeginUpdateLevel carries current elapsed fight time (~5.5s)");
+
+            // ---- Part 4: Pause-menu LeaveFightRequest (XFightOnlineManager.ForceExit) in Solo & Co-op ----
+            // 4a. Solo LeaveFightRequest disposes fight, pushes RpcFinishFight + FightFinishNotify, and rebuilds room out of RoomStateFight!
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+            using var leaveSoloFight = new LoopbackSessionHarness(hc, hp, hi, "cl-leave-sf", true, false, encrypted: false);
+            SendHarnessRequest(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 501,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            AssertEqual(0, ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse)).Code,
+                "LeaveFight solo: create room succeeds");
+            var leaveSoloRoom = DlcRoomModule.GetRoomForPlayer(hostUid)!;
+            SendHarnessRequest(hostMain, nameof(DlcMatchRoomRequest), 502, new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            AssertEqual(0, ReadHarnessResponse<DlcMatchRoomResponse>(hostMain, nameof(DlcMatchRoomResponse)).Code,
+                "LeaveFight solo: match room succeeds");
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(leaveSoloRoom.RoomId), "LeaveFight solo: prep launch fires");
+            var lsn = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            AssertEqual(DlcRoomModule.RoomStateFight, DlcRoomModule.GetRoomForPlayer(hostUid)!.State, "Room enters RoomStateFight");
+
+            SendHarnessRequest(leaveSoloFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = lsn.WorldNo, PlayerId = hostUid, Token = lsn.Token });
+            _ = ReadHarnessResponseBytes(leaveSoloFight, nameof(JoinWorldResponse));
+
+            SendHarnessRequest(leaveSoloFight, nameof(LeaveFightRequest), 2, new LeaveFightRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveFightResponse>(leaveSoloFight, nameof(LeaveFightResponse)).Code,
+                "Solo LeaveFightRequest returns LeaveFightResponse Code=0");
+            _ = ReadHarnessXRpcPush(leaveSoloFight, "XRpcCommon", "RpcFinishFight");
+            AssertEqual(0, ReadHarnessPush<FightFinishNotify>(leaveSoloFight, nameof(FightFinishNotify)).Code,
+                "Solo LeaveFightRequest delivers FightFinishNotify");
+            AssertTrue(DlcFightManager.GetFightByWorldNo(lsn.WorldNo) is null, "Solo LeaveFightRequest disposes fight session");
+            var rebuiltAfterLeave = ReadHarnessPush<DlcRebuildRoomAfterFight>(hostMain, nameof(DlcRebuildRoomAfterFight));
+            AssertEqual(DlcRoomModule.RoomStateNormal, rebuiltAfterLeave.RoomData.State, "Solo LeaveFightRequest rebuilds room to RoomStateNormal");
+            AssertEqual(DlcRoomModule.RoomStateNormal, DlcRoomModule.GetRoomForPlayer(hostUid)!.State, "Server room is no longer stuck in RoomStateFight");
+
+            // Duplicate LeaveFightRequest on already-disposed fight socket still returns LeaveFightResponse Code=0 via manager fallback.
+            SendHarnessRequest(leaveSoloFight, nameof(LeaveFightRequest), 3, new LeaveFightRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveFightResponse>(leaveSoloFight, nameof(LeaveFightResponse)).Code,
+                "Post-dispose LeaveFightRequest fallback returns LeaveFightResponse Code=0");
+
+            // 4b. Co-op Guest LeaveFightRequest exits Guest cleanly without killing Host's fight; Host LeaveFightRequest aborts both!
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? guestMain.Session : null;
+            while (hostOutboundP2P.TryDequeue(out _)) { }
+            while (guestOutboundP2P.TryDequeue(out _)) { }
+            activeStartJson = null;
+
+            bool guestLeftP2POnLeaveFight = false;
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = fid => { if (fid == "cl-lf-guest") guestLeftP2POnLeaveFight = true; return true; };
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, json) => { activeStartJson = json; return true; };
+            P2PBridge.SendRelinkFightFrameOverride = (_, fromCtrl, toCtrl, pktName, raw) =>
+            {
+                if (fromCtrl == 1) hostOutboundP2P.Enqueue((fromCtrl, toCtrl, pktName, raw));
+                else guestOutboundP2P.Enqueue((fromCtrl, toCtrl, pktName, raw));
+                return true;
+            };
+
+            using var lfHostFight = new LoopbackSessionHarness(hc, hp, hi, "cl-lf-hf", true, false, encrypted: false);
+            using var lfGuestFight = new LoopbackSessionHarness(gc, gp, gi, "cl-lf-gf", true, false, encrypted: false);
+
+            var lfHostSide = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "cl-lf-room",
+                FightId = "cl-lf-host",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = hostMain.Session,
+                        PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = hp.PlayerData.Name, Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hp, hst) }
+                    },
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = false,
+                        PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = gp.PlayerData.Name, Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(gp, gst) }
+                    }
+                ]
+            });
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "cl-lf-room", "cl-lf-guest", activeStartJson!.Replace("\"cl-lf-host\"", "\"cl-lf-guest\""));
+            var lfGuestSide = DlcFightManager.GetFightById("cl-lf-guest")!;
+            var lfhn = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            var lfgn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(lfHostFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = lfhn.WorldNo, PlayerId = hostUid, Token = lfhn.Token });
+            SendHarnessRequest(lfGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = lfgn.WorldNo, PlayerId = guestUid, Token = lfgn.Token });
+            for (int spin = 0; spin < 50 && guestOutboundP2P.IsEmpty; spin++) Thread.Sleep(10);
+            while (guestOutboundP2P.TryDequeue(out var gf)) lfHostSide.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+            for (int spin = 0; spin < 50 && hostOutboundP2P.IsEmpty; spin++) Thread.Sleep(10);
+            while (hostOutboundP2P.TryDequeue(out var hf)) lfGuestSide.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            _ = ReadHarnessResponseBytes(lfHostFight, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(lfGuestFight, nameof(JoinWorldResponse));
+
+            // Guest clicks Exit Fight -> sends LeaveFightRequest.
+            SendHarnessRequest(lfGuestFight, nameof(LeaveFightRequest), 2, new LeaveFightRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveFightResponse>(lfGuestFight, nameof(LeaveFightResponse)).Code,
+                "Co-op Guest LeaveFightRequest returns Code=0");
+            _ = ReadHarnessXRpcPush(lfGuestFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(lfGuestFight, nameof(FightFinishNotify));
+            for (int spin = 0; spin < 50 && !Volatile.Read(ref guestLeftP2POnLeaveFight); spin++) Thread.Sleep(10);
+            AssertEqual(true, Volatile.Read(ref guestLeftP2POnLeaveFight), "Guest LeaveFightRequest leaves P2P fight stream");
+            AssertEqual(true, lfGuestSide.IsDisposed, "Guest fight session disposed on LeaveFightRequest");
+            AssertEqual(false, lfHostSide.IsDisposed, "Host fight session stays alive when Guest leaves");
+
+            // Host observes P2P FRAME_TYPE_LEAVE -> broadcasts RpcControllerLeaveLevel(9002, 2).
+            lfHostSide.HandleRemotePeerDisconnected(guestPeer, 2, "left");
+            var leaveNotice = ReadHarnessXRpcPush(lfHostFight, "XRpcCommon", "RpcControllerLeaveLevel");
+            AssertEqual(9002, ReadArgInt(leaveNotice.Args, 0), "Host broadcasts RpcControllerLeaveLevel level=9002");
+            AssertEqual(2, ReadArgInt(leaveNotice.Args, 1), "Host broadcasts RpcControllerLeaveLevel ctrl=2");
+
+            // Host clicks Exit Fight -> sends LeaveFightRequest -> Host disposes cleanly.
+            SendHarnessRequest(lfHostFight, nameof(LeaveFightRequest), 2, new LeaveFightRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveFightResponse>(lfHostFight, nameof(LeaveFightResponse)).Code,
+                "Co-op Host LeaveFightRequest returns Code=0");
+            _ = ReadHarnessXRpcPush(lfHostFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(lfHostFight, nameof(FightFinishNotify));
+            AssertEqual(true, lfHostSide.IsDisposed, "Host fight session disposed on LeaveFightRequest");
         }
         finally
         {
@@ -2038,6 +2270,143 @@ internal partial class Program
     }
 
     // ---- Test Helpers ----
+
+    private static void AssertRepFightResultData(
+        object?[] repFight,
+        int[] expectedPlayerIds,
+        string expectedRoomId,
+        string expectedFightUid,
+        string label)
+    {
+        AssertEqual(12, repFight.Length, $"{label}: RepFight has 12 keys");
+        var resultData = repFight[5] as Dictionary<object, object?>;
+        AssertTrue(resultData is not null, $"{label}: RepFight[5] ResultData is a non-null map");
+        AssertEqual(24, resultData!.Count, $"{label}: ResultData emits all 24 7.0 XDlcFightResultData keys");
+
+        AssertEqual(false, (bool)resultData["IsPlayerWin"]!, $"{label}: ResultData.IsPlayerWin");
+        AssertEqual(0, BigWorldXRpc.ToInt(resultData["FinishTime"]), $"{label}: ResultData.FinishTime");
+        AssertEqual(0, BigWorldXRpc.ToInt(resultData["ChapterId"]), $"{label}: ResultData.ChapterId");
+        AssertTrue(resultData["WorldData"] is Dictionary<object, object?>, $"{label}: ResultData.WorldData is non-null map");
+        AssertEqual(0L, Convert.ToInt64(resultData["StartFightTime"]), $"{label}: ResultData.StartFightTime");
+        AssertEqual(0L, Convert.ToInt64(resultData["SettleTime"]), $"{label}: ResultData.SettleTime");
+        AssertEqual(0, BigWorldXRpc.ToInt(resultData["LeftTime"]), $"{label}: ResultData.LeftTime");
+        AssertEqual(0, BigWorldXRpc.ToInt(resultData["SettleState"]), $"{label}: ResultData.SettleState");
+        AssertEqual(string.Empty, (string)resultData["DlcMatchServerNodeId"]!, $"{label}: ResultData.DlcMatchServerNodeId");
+        AssertEqual(expectedFightUid, (string)resultData["FightUid"]!, $"{label}: ResultData.FightUid");
+        AssertTrue(resultData["RoomData"] is byte[] { Length: 0 }, $"{label}: ResultData.RoomData is empty byte[]");
+        AssertEqual(expectedRoomId, (string)resultData["RoomId"]!, $"{label}: ResultData.RoomId");
+        AssertEqual(false, (bool)resultData["OpenCheatDetector"]!, $"{label}: ResultData.OpenCheatDetector");
+
+        // All 7 non-PlayerData collections initialized by XDlcFightResultData..ctor() MUST be present and non-null
+        // so XDlcFightResultDataFormatter.Deserialize does not clobber them to null (fixes RecordCustomData & Settle NREs).
+        foreach (string mapKey in new[] { "ReJoinWorldExpireTime", "NpcSettleInfos", "CustomData", "PlayerSourceRoomIds", "RecordDataDict" })
+        {
+            AssertTrue(resultData.TryGetValue(mapKey, out object? val) && val is Dictionary<object, object?> { Count: 0 },
+                $"{label}: ResultData.{mapKey} is non-null empty map");
+        }
+        foreach (string listKey in new[] { "AliveInFightPlayerIds", "RemainBeforeSettlePlayerIds" })
+        {
+            AssertTrue(resultData.TryGetValue(listKey, out object? val) && val is object?[] { Length: 0 },
+                $"{label}: ResultData.{listKey} is non-null empty array");
+        }
+        foreach (string nullableKey in new[] { "AutoChessCheckData", "Theatre6CheckData", "ArenaChallengeCheckData" })
+        {
+            AssertTrue(resultData.ContainsKey(nullableKey) && resultData[nullableKey] is null,
+                $"{label}: ResultData.{nullableKey} key present as nil");
+        }
+
+        var rawPlayerData = resultData["PlayerData"] as Dictionary<object, object?>;
+        AssertTrue(rawPlayerData is not null, $"{label}: ResultData.PlayerData is non-null map");
+        AssertEqual(expectedPlayerIds.Length, rawPlayerData!.Count, $"{label}: ResultData.PlayerData entry count");
+
+        var byPid = rawPlayerData.ToDictionary(kv => BigWorldXRpc.ToInt(kv.Key), kv => kv.Value as Dictionary<object, object?>);
+        foreach (int expectedPid in expectedPlayerIds)
+        {
+            AssertTrue(byPid.TryGetValue(expectedPid, out var pDict) && pDict is not null,
+                $"{label}: ResultData.PlayerData contains player {expectedPid}");
+            AssertEqual(15, pDict!.Count, $"{label}: PlayerData[{expectedPid}] emits all 15 7.0 XDlcFightResultPlayerData keys");
+            AssertEqual(expectedPid, BigWorldXRpc.ToInt(pDict["PlayerId"]), $"{label}: PlayerData[{expectedPid}].PlayerId");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["Level"]), $"{label}: PlayerData[{expectedPid}].Level");
+            AssertEqual(false, (bool)pDict["IsWin"]!, $"{label}: PlayerData[{expectedPid}].IsWin");
+            AssertEqual(false, (bool)pDict["IsSettled"]!, $"{label}: PlayerData[{expectedPid}].IsSettled");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["SettleTime"]), $"{label}: PlayerData[{expectedPid}].SettleTime");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["DeathCount"]), $"{label}: PlayerData[{expectedPid}].DeathCount");
+            AssertEqual(0L, Convert.ToInt64(pDict["HitHurt"]), $"{label}: PlayerData[{expectedPid}].HitHurt");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["ResurrectionCount"]), $"{label}: PlayerData[{expectedPid}].ResurrectionCount");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["ResurrectionPlayerCount"]), $"{label}: PlayerData[{expectedPid}].ResurrectionPlayerCount");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["State"]), $"{label}: PlayerData[{expectedPid}].State");
+            AssertEqual(0, BigWorldXRpc.ToInt(pDict["HealthPercentage"]), $"{label}: PlayerData[{expectedPid}].HealthPercentage");
+            AssertTrue(pDict.TryGetValue("BossSettlementData", out object? bossMap) && bossMap is Dictionary<object, object?> { Count: 0 },
+                $"{label}: PlayerData[{expectedPid}].BossSettlementData is non-null empty map");
+            AssertTrue(pDict.TryGetValue("UnlockBadge", out object? badges) && badges is object?[] { Length: 0 },
+                $"{label}: PlayerData[{expectedPid}].UnlockBadge is non-null empty array");
+            AssertTrue(pDict.ContainsKey("MultiplayerResultPlayerData") && pDict["MultiplayerResultPlayerData"] is null,
+                $"{label}: PlayerData[{expectedPid}].MultiplayerResultPlayerData key present as nil");
+            AssertTrue(pDict.ContainsKey("RelinkResultData") && pDict["RelinkResultData"] is null,
+                $"{label}: PlayerData[{expectedPid}].RelinkResultData key present as nil");
+        }
+    }
+
+    private static void AssertRepLevelSeededOnlineManagers(
+        object?[] repLevel,
+        int expectedLevelId,
+        int expectedControllerCount,
+        int expectedEnterType,
+        string label)
+    {
+        AssertEqual(12, repLevel.Length, $"{label}: RepLevel has 12 keys");
+        AssertEqual(expectedLevelId, BigWorldXRpc.ToInt(repLevel[0]), $"{label}: RepLevel.LevelId");
+
+        object?[] controllers = (object?[])repLevel[1]!;
+        AssertEqual(expectedControllerCount, controllers.Length, $"{label}: RepLevel controller count");
+        foreach (object? ctrlObj in controllers)
+        {
+            object?[] ctrl = (object?[])ctrlObj!;
+            int ctrlId = BigWorldXRpc.ToInt(ctrl[2]);
+            int incId = BigWorldXRpc.ToInt(ctrl[4]);
+            int expectedIncId = ctrlId == DlcFightSnapshotBuilder.MasterControllerId
+                ? DlcFightSnapshotBuilder.InitialMasterControllerIncId
+                : 0;
+            AssertEqual(expectedIncId, incId, $"{label}: RepController(Id={ctrlId}).IncId");
+        }
+
+        object?[] actorRepList = (object?[])repLevel[2]!;
+        AssertEqual(1, actorRepList.Length, $"{label}: RepLevel.ActorRepList outer wrapper has 1 element");
+        object?[] actors = (object?[])actorRepList[0]!;
+        AssertEqual(2, actors.Length, $"{label}: RepLevel.ActorRepList seeds XSceneObjectManager + XDecisionClusterManager");
+
+        object?[] sceneMgr = (object?[])actors[0]!;
+        AssertEqual(10, sceneMgr.Length, $"{label}: XSceneObjectManager has 10 fields");
+        AssertEqual("XSceneObjectManager", (string)sceneMgr[0]!, $"{label}: actor[0] is XSceneObjectManager");
+        AssertTrue(((byte[])sceneMgr[1]!).SequenceEqual(new byte[] { 0x91, 0x90 }), $"{label}: XSceneObjectManager Content is [[]] (0x91 0x90)");
+        AssertEqual(1, BigWorldXRpc.ToInt(sceneMgr[2]), $"{label}: XSceneObjectManager ControllerId is 1");
+        AssertEqual(expectedLevelId, BigWorldXRpc.ToInt(sceneMgr[3]), $"{label}: XSceneObjectManager LevelId matches RepLevel.LevelId");
+        AssertEqual(true, (bool)sceneMgr[4]!, $"{label}: XSceneObjectManager IsAI is true");
+        AssertEqual(17, BigWorldXRpc.ToInt(sceneMgr[5]), $"{label}: XSceneObjectManager UUID is 17 ((1<<4)|1)");
+        AssertEqual(0, BigWorldXRpc.ToInt(sceneMgr[6]), $"{label}: XSceneObjectManager ParentUUID is 0");
+        AssertTrue(((byte[])sceneMgr[7]!).SequenceEqual(new byte[] { 0x90 }), $"{label}: XSceneObjectManager Components is non-nil empty list (0x90)");
+        AssertEqual(1, BigWorldXRpc.ToInt(sceneMgr[8]), $"{label}: XSceneObjectManager ControllerIncId is 1");
+        AssertEqual(0, BigWorldXRpc.ToInt(sceneMgr[9]), $"{label}: XSceneObjectManager PlayerId is 0");
+
+        object?[] decisionMgr = (object?[])actors[1]!;
+        AssertEqual(10, decisionMgr.Length, $"{label}: XDecisionClusterManager has 10 fields");
+        AssertEqual("XDecisionClusterManager", (string)decisionMgr[0]!, $"{label}: actor[1] is XDecisionClusterManager");
+        AssertTrue(((byte[])decisionMgr[1]!).SequenceEqual(new byte[] { 0x93, 0x80, 0x80, 0x00 }), $"{label}: XDecisionClusterManager Content is [{{}},{{}},0] (0x93 0x80 0x80 0x00)");
+        AssertEqual(1, BigWorldXRpc.ToInt(decisionMgr[2]), $"{label}: XDecisionClusterManager ControllerId is 1");
+        AssertEqual(expectedLevelId, BigWorldXRpc.ToInt(decisionMgr[3]), $"{label}: XDecisionClusterManager LevelId matches RepLevel.LevelId");
+        AssertEqual(true, (bool)decisionMgr[4]!, $"{label}: XDecisionClusterManager IsAI is true");
+        AssertEqual(33, BigWorldXRpc.ToInt(decisionMgr[5]), $"{label}: XDecisionClusterManager UUID is 33 ((2<<4)|1)");
+        AssertEqual(0, BigWorldXRpc.ToInt(decisionMgr[6]), $"{label}: XDecisionClusterManager ParentUUID is 0");
+        AssertTrue(((byte[])decisionMgr[7]!).SequenceEqual(new byte[] { 0x90 }), $"{label}: XDecisionClusterManager Components is non-nil empty list (0x90)");
+        AssertEqual(2, BigWorldXRpc.ToInt(decisionMgr[8]), $"{label}: XDecisionClusterManager ControllerIncId is 2");
+        AssertEqual(0, BigWorldXRpc.ToInt(decisionMgr[9]), $"{label}: XDecisionClusterManager PlayerId is 0");
+
+        object?[] serverCtrl = (object?[])repLevel[3]!;
+        AssertEqual(15, BigWorldXRpc.ToInt(serverCtrl[2]), $"{label}: ServerControllerData.Id is 15");
+        AssertEqual(0, BigWorldXRpc.ToInt(serverCtrl[3]), $"{label}: ServerControllerData.PlayerId is 0");
+        AssertEqual(1, BigWorldXRpc.ToInt(repLevel[4]), $"{label}: MasterControllerId is 1");
+        AssertEqual(expectedEnterType, BigWorldXRpc.ToInt(repLevel[6]), $"{label}: LevelEnterType");
+    }
 
     private static void AssertTrue(bool condition, string message) =>
         AssertEqual(true, condition, message);

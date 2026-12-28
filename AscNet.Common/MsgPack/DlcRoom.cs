@@ -127,6 +127,26 @@ public sealed class DlcRelinkFightCustomData
 }
 
 [MessagePackObject(true)]
+public sealed class DlcRelinkFightResultPlayerRelinkData
+{
+    public int FinalRankingFailLevelId { get; set; }
+    public int EquLevel { get; set; }
+    public int Score { get; set; }
+    public int CharacterId { get; set; }
+    public int StyleType { get; set; }
+}
+
+[MessagePackObject(true)]
+public sealed class DlcRelinkFightResultPlayerData
+{
+    public long PlayerId { get; set; }
+    public bool IsWin { get; set; }
+    public bool IsSettled { get; set; }
+    public int SettleTime { get; set; }
+    public DlcRelinkFightResultPlayerRelinkData RelinkResultData { get; set; } = new();
+}
+
+[MessagePackObject(true)]
 public sealed class DlcRelinkFightResultData
 {
     public DlcRelinkWorldData WorldData { get; set; } = new();
@@ -134,6 +154,7 @@ public sealed class DlcRelinkFightResultData
     public int SettleState { get; set; }
     public int FinishTime { get; set; }
     public string FightUid { get; set; } = string.Empty;
+    public Dictionary<long, DlcRelinkFightResultPlayerData> PlayerData { get; set; } = new();
     public Dictionary<long, DlcRelinkFightCustomData> CustomData { get; set; } = new();
 }
 

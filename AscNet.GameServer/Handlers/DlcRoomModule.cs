@@ -323,7 +323,7 @@ public static class DlcRoomModule
                     room.HostPeerId = P2PBridge.NodeId;
                     room.NodeId = P2PBridge.NodeId;
                 }
-                if (room.IsRecruitPublished)
+                if (room.IsRecruitPublished && room.State == RoomStateMatch && room.NeedMatchTeammate)
                     PublishRoomRecruitLocked(room, active: true);
             }
         }
@@ -403,14 +403,38 @@ public static class DlcRoomModule
     private static DlcRoomInstance? GetRoomForPlayerUnsafe(long playerId) =>
         PlayerRoomIndex.TryGetValue(playerId, out string? roomId) && Rooms.TryGetValue(roomId, out var room) ? room : null;
 
-    internal static void EnqueueRoomBroadcastLocked<T>(DlcRoomInstance room, T payload, List<Action> deferredPushes) where T : new()
+    internal static void EnqueueRoomBroadcastLocked<T>(DlcRoomInstance room, T payload, List<Action> deferredPushes, long excludePlayerId = 0) where T : new()
     {
         foreach (var member in room.Members)
         {
+            if (excludePlayerId > 0 && member.PlayerId == excludePlayerId)
+                continue;
             var s = member.Session;
             if (s is not null)
                 deferredPushes.Add(() => SafeSendPush(s, payload));
         }
+    }
+
+    private static bool TryValidateCanLeaveCurrentRoomForSwitchLocked(long playerId, string? targetRoomKey, out int errorCode)
+    {
+        errorCode = DlcRelinkModule.CodeSuccess;
+        if (!PlayerRoomIndex.TryGetValue(playerId, out string? currentKey)
+            || string.Equals(currentKey, targetRoomKey, StringComparison.Ordinal)
+            || !Rooms.TryGetValue(currentKey, out var currentRoom))
+        {
+            return true;
+        }
+        if (currentRoom.State == RoomStateFight)
+        {
+            errorCode = DlcRelinkModule.CodeMatchRoomInFight;
+            return false;
+        }
+        if (currentRoom.PrepStage != DlcRelinkModule.PrepStageNone)
+        {
+            errorCode = DlcRelinkModule.CodeRelinkPrepareLocked;
+            return false;
+        }
+        return true;
     }
 
     internal static void FlushPushes(List<Action> deferredPushes)
@@ -963,11 +987,12 @@ public static class DlcRoomModule
         // If a compatible P2P room was found, try joining it outside RoomLock.
         if (matchedRemoteListing is not null)
         {
-            if (TryEnterRemoteRoom(session, matchedRemoteListing.HostPeerId, matchedRemoteListing.RoomId, recruitVersion: 0, out _, out DlcRoomData? joinedDto, out var joinPushes, out var postRoomDataPushes))
+            if (TryEnterRemoteRoom(session, matchedRemoteListing.HostPeerId, matchedRemoteListing.RoomId, recruitVersion: 0, out _, out DlcRoomData? joinedDto, out bool joinedStillMatching, out var joinPushes, out var postRoomDataPushes))
             {
                 FlushPushes(joinPushes);
                 SafeSendPush(session, new DlcRoomDataNotify { RoomData = joinedDto! });
-                SafeSendPush(session, new DlcMatchNotify { Code = DlcRelinkModule.CodeSuccess, RoomData = joinedDto });
+                if (!joinedStillMatching)
+                    SafeSendPush(session, new DlcMatchNotify { Code = DlcRelinkModule.CodeSuccess, RoomData = joinedDto });
                 FlushPushes(postRoomDataPushes);
                 session.SendResponse(new DlcMatchRoomResponse { Code = DlcRelinkModule.CodeSuccess }, packet.Id);
                 return;
@@ -1027,7 +1052,7 @@ public static class DlcRoomModule
                 room.State = RoomStateNormal;
                 room.MatchmakingToken++;
                 ClearPrepState(room);
-                if (room.IsRecruitPublished && room.PendingRecruit is null)
+                if (room.IsRecruitPublished)
                 {
                     room.IsRecruitPublished = false;
                     PublishRoomRecruitLocked(room, active: false);
@@ -1234,7 +1259,7 @@ public static class DlcRoomModule
             {
                 room.AbilityLimit = Math.Max(0, req.AbilityLimit);
                 EnqueueRoomBroadcastLocked(room, BuildInfoChangeNotify(room), deferredPushes);
-                if (room.IsRecruitPublished)
+                if (room.IsRecruitPublished && room.State == RoomStateMatch && room.NeedMatchTeammate)
                     PublishRoomRecruitLocked(room, active: true);
                 BroadcastP2PRoomStateLocked(room);
             }
@@ -1500,7 +1525,15 @@ public static class DlcRoomModule
             && P2PBridge.IsConnected
             && TryResolveRemoteHostTarget(req.RoomId, req.NodeId, out string remoteHostPeer, out string remoteRoomId))
         {
-            if (TryEnterRemoteRoom(session, remoteHostPeer, remoteRoomId, req.RecruitVersion, out int remoteErr, out DlcRoomData? remoteDto, out var remotePushes, out var postRoomDataPushes))
+            int switchErr;
+            lock (RoomLock)
+                TryValidateCanLeaveCurrentRoomForSwitchLocked(playerId, $"shadow:{remoteHostPeer}:{remoteRoomId}", out switchErr);
+            if (switchErr != DlcRelinkModule.CodeSuccess)
+            {
+                session.SendResponse(new DlcEnterTargetRoomResponse { Code = switchErr }, packet.Id);
+                return;
+            }
+            if (TryEnterRemoteRoom(session, remoteHostPeer, remoteRoomId, req.RecruitVersion, out int remoteErr, out DlcRoomData? remoteDto, out _, out var remotePushes, out var postRoomDataPushes))
             {
                 FlushPushes(remotePushes);
                 session.SendResponse(new DlcEnterTargetRoomResponse
@@ -1518,6 +1551,7 @@ public static class DlcRoomModule
         int errorCode = DlcRelinkModule.CodeSuccess;
         DlcRoomData? roomDto = null;
         var deferredPushes = new List<Action>();
+        var postResponsePushes = new List<Action>();
 
         lock (RoomLock)
         {
@@ -1549,11 +1583,16 @@ public static class DlcRoomModule
                     RefreshMemberSnapshot(existingMember, session);
                     roomDto = BuildRoomDataDtoLocked(targetRoom);
                 }
+                else if (!TryValidateCanLeaveCurrentRoomForSwitchLocked(playerId, targetRoom.RoomId, out int switchErr))
+                {
+                    errorCode = switchErr;
+                }
                 else if (targetRoom.State == RoomStateFight)
                 {
                     errorCode = DlcRelinkModule.CodeMatchRoomInFight;
                 }
-                else if (targetRoom.State != RoomStateNormal || targetRoom.PrepStage != DlcRelinkModule.PrepStageNone)
+                else if ((targetRoom.State != RoomStateNormal && !(targetRoom.State == RoomStateMatch && targetRoom.NeedMatchTeammate))
+                         || targetRoom.PrepStage != DlcRelinkModule.PrepStageNone)
                 {
                     errorCode = DlcRelinkModule.CodeMatchRoomSucceedNotDoIt;
                 }
@@ -1573,7 +1612,19 @@ public static class DlcRoomModule
                 }
                 else
                 {
+                    bool wasInDifferentRoom = PlayerRoomIndex.TryGetValue(playerId, out string? prevRoomKey)
+                        && !string.Equals(prevRoomKey, targetRoom.RoomId, StringComparison.Ordinal);
+                    bool wasInMatchState = wasInDifferentRoom
+                        && prevRoomKey is not null
+                        && Rooms.TryGetValue(prevRoomKey, out var prevRoom)
+                        && prevRoom.State == RoomStateMatch;
                     RemovePlayerFromCurrentRoomLocked(playerId, notifySelfKickCode: 0, deferredPushes);
+                    // Close UiDlcRelinkMatching via Normal state transition before clearing old XDlcRoomModel silently.
+                    if (wasInMatchState)
+                        deferredPushes.Add(() => SafeSendPush(session, new DlcRoomStateNotify { State = RoomStateNormal }));
+                    // DlcRoomRemoveNotify clears client XDlcRoomModel silently without OnKickOut/CreateActivityRoom or UI close.
+                    if (wasInDifferentRoom)
+                        deferredPushes.Add(() => SafeSendPush(session, new DlcRoomRemoveNotify()));
 
                     var existingSessions = targetRoom.Members.Select(m => m.Session).ToList();
                     var member = new DlcRoomMember
@@ -1581,7 +1632,7 @@ public static class DlcRoomModule
                         PlayerId = playerId,
                         PeerId = P2PBridge.NodeId ?? string.Empty,
                         WireUid = P2PBridge.SyntheticUid > 0 ? P2PBridge.SyntheticUid : (uint)Math.Clamp(playerId, 1, uint.MaxValue),
-                        State = PlayerStateNormal,
+                        State = targetRoom.State == RoomStateMatch ? PlayerStateReady : PlayerStateNormal,
                         ShowState = PlayerShowStateNormal,
                         CharacterId = relinkState.FightCharacterId
                     };
@@ -1610,7 +1661,6 @@ public static class DlcRoomModule
                     }
 
                     var joinedDto = BuildRoomPlayerDtoLocked(targetRoom, member);
-                    roomDto = BuildRoomDataDtoLocked(targetRoom);
 
                     var enterPush = new DlcPlayerEnterNotify { PlayerData = joinedDto };
                     foreach (var s in existingSessions)
@@ -1625,10 +1675,35 @@ public static class DlcRoomModule
                         {
                             Enable = false,
                             Reason = 3
-                        }, deferredPushes);
+                        }, deferredPushes, excludePlayerId: playerId);
                     }
-                    if (targetRoom.IsRecruitPublished)
-                        PublishRoomRecruitLocked(targetRoom, active: true);
+                    if (targetRoom.State == RoomStateMatch && targetRoom.Members.Count >= RelinkMaxRoomPlayers)
+                    {
+                        var hostSessionForPrep = targetRoom.Members.FirstOrDefault(m => m.Session is not null)?.Session;
+                        if (hostSessionForPrep is not null)
+                        {
+                            targetRoom.MatchmakingToken++;
+                            if (targetRoom.IsRecruitPublished)
+                            {
+                                targetRoom.IsRecruitPublished = false;
+                                PublishRoomRecruitLocked(targetRoom, active: false);
+                            }
+                            DlcRelinkModule.StartPrepAfterMatchLocked(hostSessionForPrep, targetRoom, deferredPushes, excludePlayerId: playerId);
+                            EnqueueInitialPrepNotifiesLocked(session, targetRoom, postResponsePushes);
+                        }
+                    }
+                    else if (targetRoom.IsRecruitPublished)
+                    {
+                        PublishRoomRecruitLocked(targetRoom, active: targetRoom.Members.Count < RelinkMaxRoomPlayers);
+                    }
+
+                    roomDto = BuildRoomDataDtoLocked(targetRoom);
+                    // _SetRoomData resets client IsMatching=false; deliver Normal->Match transition after response so UiDlcRelinkMatching opens.
+                    if (targetRoom.State == RoomStateMatch)
+                    {
+                        roomDto.State = RoomStateNormal;
+                        postResponsePushes.Add(() => SafeSendPush(session, new DlcRoomStateNotify { State = RoomStateMatch }));
+                    }
                     BroadcastP2PRoomStateLocked(targetRoom, clearedExactMatch
                         ? new P2PRelinkRoomEventWire { Kind = "exact_match_changed", BoolValue = false, IntValue = 3 }
                         : null);
@@ -1648,6 +1723,7 @@ public static class DlcRoomModule
             Code = DlcRelinkModule.CodeSuccess,
             RoomData = roomDto
         }, packet.Id);
+        FlushPushes(postResponsePushes);
     }
 
     [RequestPacketHandler("DlcEnterWorldRequest")]
@@ -1824,7 +1900,7 @@ public static class DlcRoomModule
         FlushPushes(deferredPushes);
     }
 
-    private static DlcRoomInfoChangeNotify BuildInfoChangeNotify(DlcRoomInstance room) => new()
+    internal static DlcRoomInfoChangeNotify BuildInfoChangeNotify(DlcRoomInstance room) => new()
     {
         WorldId = room.WorldId,
         LevelId = room.LevelId,
@@ -2025,25 +2101,27 @@ public static class DlcRoomModule
         var hostMember = room.Members.FirstOrDefault(m => m.Session is not null) ?? room.Members.FirstOrDefault();
         int hostRankId = hostMember?.FinalRankingId ?? 1;
         string hostName = hostMember?.CachedName ?? string.Empty;
-        List<int> prefLevels = room.PendingRecruit is { PreferredLevelId: > 0 } pr && room.PreferredLevelIds.Count == 0
-            ? new List<int> { pr.PreferredLevelId }
-            : new List<int>(room.PreferredLevelIds);
+        bool effectiveActive = active
+            && room.State == RoomStateMatch
+            && room.NeedMatchTeammate
+            && room.Members.Count > 0
+            && room.Members.Count < RelinkMaxRoomPlayers;
 
         P2PBridge.PublishRelinkRecruit(new P2PRelinkRecruitListing
         {
             HostPeerId = hostPeerId,
             RoomId = room.RoomId,
             WorldId = room.WorldId,
-            SubMode = room.PendingRecruit?.SubMode ?? room.SubMode,
-            PreferredLevels = prefLevels,
-            MemberCount = active ? room.Members.Count : 0,
+            SubMode = room.SubMode,
+            PreferredLevels = new List<int>(room.PreferredLevelIds),
+            MemberCount = effectiveActive ? room.Members.Count : 0,
             MaxMembers = RelinkMaxRoomPlayers,
             AbilityLimit = room.AbilityLimit,
             NeedMatchTeammate = room.NeedMatchTeammate,
             FinalRankingExactMatch = room.FinalRankingExactMatch,
             HostRankId = hostRankId,
             HostName = hostName,
-            Active = active && room.Members.Count > 0 && room.Members.Count < RelinkMaxRoomPlayers,
+            Active = effectiveActive,
             UpdatedAt = DlcRelinkModule.Clock().ToUnixTimeSeconds()
         });
     }
@@ -2210,6 +2288,7 @@ public static class DlcRoomModule
         int recruitVersion,
         out int errorCode,
         out DlcRoomData? roomDto,
+        out bool joinedStillMatching,
         out List<Action> deferredPushes,
         out List<Action> postRoomDataPushes,
         string? expectedMatchRoomId = null,
@@ -2217,6 +2296,7 @@ public static class DlcRoomModule
     {
         errorCode = DlcRelinkModule.CodeMatchRoomNotFound;
         roomDto = null;
+        joinedStillMatching = false;
         deferredPushes = new List<Action>();
         postRoomDataPushes = new List<Action>();
 
@@ -2264,11 +2344,14 @@ public static class DlcRoomModule
         }
 
         bool staleSeek = false;
+        int switchBlockedErr = DlcRelinkModule.CodeSuccess;
+        string normalizedHost = hostPeerId.Trim().ToLowerInvariant();
+        string targetShadowKey = $"shadow:{normalizedHost}:{remoteRoomId}";
         lock (RoomLock)
         {
+            var currentRoom = GetRoomForPlayerUnsafe(localPlayerId);
             if (expectedMatchRoomId is not null && expectedMatchToken.HasValue)
             {
-                var currentRoom = GetRoomForPlayerUnsafe(localPlayerId);
                 if (currentRoom is null
                     || currentRoom.IsRemoteShadow
                     || !string.Equals(currentRoom.RoomId, expectedMatchRoomId, StringComparison.Ordinal)
@@ -2278,20 +2361,47 @@ public static class DlcRoomModule
                     staleSeek = true;
                 }
             }
+            else if (!TryValidateCanLeaveCurrentRoomForSwitchLocked(localPlayerId, targetShadowKey, out switchBlockedErr))
+            {
+                staleSeek = true;
+            }
 
             if (!staleSeek)
             {
-                RemovePlayerFromCurrentRoomLocked(localPlayerId, notifySelfKickCode: 0, deferredPushes);
+                bool sameShadowRoom = currentRoom is { IsRemoteShadow: true }
+                    && string.Equals(currentRoom.HostPeerId, normalizedHost, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(currentRoom.RoomId, remoteRoomId, StringComparison.Ordinal);
+                bool wasInDifferentRoom = !sameShadowRoom && currentRoom is not null;
+                bool wasInMatchState = wasInDifferentRoom && currentRoom!.State == RoomStateMatch;
+                if (!sameShadowRoom)
+                {
+                    RemovePlayerFromCurrentRoomLocked(localPlayerId, notifySelfKickCode: 0, deferredPushes);
+                }
                 var shadow = CreateOrUpdateShadowRoomLocked(session, hostPeerId, snap, seq: 0);
+                joinedStillMatching = shadow.State == RoomStateMatch;
+                // Close UiDlcRelinkMatching via Normal state transition when leaving Match state without a 3/3 DlcMatchNotify.
+                if (wasInMatchState && (expectedMatchRoomId is null || joinedStillMatching))
+                    deferredPushes.Add(() => SafeSendPush(session, new DlcRoomStateNotify { State = RoomStateNormal }));
+                // DlcRoomRemoveNotify clears client XDlcRoomModel silently without OnKickOut/CreateActivityRoom or UI close.
+                if (wasInDifferentRoom)
+                    deferredPushes.Add(() => SafeSendPush(session, new DlcRoomRemoveNotify()));
                 roomDto = BuildRoomDataDtoLocked(shadow);
-                EnqueueInitialPrepNotifiesForShadowLocked(session, shadow, postRoomDataPushes);
+                // _SetRoomData resets client IsMatching=false; deliver Normal->Match transition after RoomData so UiDlcRelinkMatching opens.
+                if (joinedStillMatching)
+                {
+                    roomDto.State = RoomStateNormal;
+                    postRoomDataPushes.Add(() => SafeSendPush(session, new DlcRoomStateNotify { State = RoomStateMatch }));
+                }
+                EnqueueInitialPrepNotifiesLocked(session, shadow, postRoomDataPushes);
             }
         }
 
         if (staleSeek)
         {
             P2PBridge.SendRelinkRoomLeave(hostPeerId, remoteRoomId, reason: 0);
-            errorCode = DlcRelinkModule.CodeMatchPlayerNotInMatchPool;
+            errorCode = switchBlockedErr != DlcRelinkModule.CodeSuccess
+                ? switchBlockedErr
+                : DlcRelinkModule.CodeMatchPlayerNotInMatchPool;
             return false;
         }
 
@@ -2300,7 +2410,7 @@ public static class DlcRoomModule
         return true;
     }
 
-    private static void EnqueueInitialPrepNotifiesForShadowLocked(Session localSession, DlcRoomInstance shadow, List<Action> pushes)
+    private static void EnqueueInitialPrepNotifiesLocked(Session localSession, DlcRoomInstance shadow, List<Action> pushes)
     {
         if (shadow.PrepStage == DlcRelinkModule.PrepStageNone)
             return;
@@ -2464,12 +2574,16 @@ public static class DlcRoomModule
 
         // Deterministic tie-break when two solo peers are simultaneously in RoomStateMatch:
         // lexicographically higher NodeId joins lower NodeId host so both don't try to join each other.
+        // Multi-player rooms (MemberCount >= 2) never auto-join others, so any solo matcher joins them directly.
         Session? seekerSession = null;
         string? seekRoomId = null;
         long seekToken = 0;
         lock (RoomLock)
         {
-            if (string.Compare(P2PBridge.NodeId, listing.HostPeerId, StringComparison.OrdinalIgnoreCase) <= 0)
+            if (string.Equals(P2PBridge.NodeId, listing.HostPeerId, StringComparison.OrdinalIgnoreCase))
+                return;
+            if (listing.MemberCount <= 1
+                && string.Compare(P2PBridge.NodeId, listing.HostPeerId, StringComparison.OrdinalIgnoreCase) < 0)
                 return;
             foreach (var room in Rooms.Values)
             {
@@ -2497,11 +2611,13 @@ public static class DlcRoomModule
             {
                 try
                 {
-                    if (TryEnterRemoteRoom(seekerSession, listing.HostPeerId, listing.RoomId, recruitVersion: 0, out _, out DlcRoomData? joinedDto, out var pushes, out var postRoomDataPushes, expectedMatchRoomId: seekRoomId, expectedMatchToken: seekToken))
+                    if (TryEnterRemoteRoom(seekerSession, listing.HostPeerId, listing.RoomId, recruitVersion: 0, out _, out DlcRoomData? joinedDto, out bool joinedStillMatching, out var pushes, out var postRoomDataPushes, expectedMatchRoomId: seekRoomId, expectedMatchToken: seekToken))
                     {
+                        // For 3/3 match completion, emit DlcMatchNotify while client IsMatching()==true so UiDlcRelinkMatching closes cleanly before Prep UI.
+                        if (!joinedStillMatching)
+                            SafeSendPush(seekerSession, new DlcMatchNotify { Code = DlcRelinkModule.CodeSuccess, RoomData = joinedDto });
                         FlushPushes(pushes);
                         SafeSendPush(seekerSession, new DlcRoomDataNotify { RoomData = joinedDto! });
-                        SafeSendPush(seekerSession, new DlcMatchNotify { Code = DlcRelinkModule.CodeSuccess, RoomData = joinedDto });
                         FlushPushes(postRoomDataPushes);
                     }
                 }
@@ -2638,9 +2754,6 @@ public static class DlcRoomModule
                         }
 
                         SyncRoomWatchersLocked(room);
-                        if (room.IsRecruitPublished)
-                            PublishRoomRecruitLocked(room, active: room.Members.Count < RelinkMaxRoomPlayers);
-
                         // Full room in matchmaking immediately transitions to Vote/Prep!
                         if (room.State == RoomStateMatch && room.Members.Count >= RelinkMaxRoomPlayers)
                         {
@@ -2648,10 +2761,17 @@ public static class DlcRoomModule
                             if (hostSessionForPrep is not null)
                             {
                                 room.MatchmakingToken++;
-                                room.IsRecruitPublished = false;
-                                PublishRoomRecruitLocked(room, active: false);
+                                if (room.IsRecruitPublished)
+                                {
+                                    room.IsRecruitPublished = false;
+                                    PublishRoomRecruitLocked(room, active: false);
+                                }
                                 DlcRelinkModule.StartPrepAfterMatchLocked(hostSessionForPrep, room, deferredPushes);
                             }
+                        }
+                        else if (room.IsRecruitPublished)
+                        {
+                            PublishRoomRecruitLocked(room, active: room.Members.Count < RelinkMaxRoomPlayers);
                         }
 
                         ackPayloadJson = JsonConvert.SerializeObject(BuildWireSnapshotLocked(room));
@@ -2942,6 +3062,11 @@ public static class DlcRoomModule
                     room.State = RoomStateNormal;
                     room.MatchmakingToken++;
                     ClearPrepState(room);
+                    if (room.IsRecruitPublished)
+                    {
+                        room.IsRecruitPublished = false;
+                        PublishRoomRecruitLocked(room, active: false);
+                    }
                     EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = RoomStateNormal }, deferredPushes);
                     BroadcastP2PRoomStateLocked(room);
                     break;

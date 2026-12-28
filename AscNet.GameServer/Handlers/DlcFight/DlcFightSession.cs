@@ -419,7 +419,7 @@ internal sealed class DlcFightSession
         Session targetSession = participant.FightSession;
 
         var worldData = DlcFightSnapshotBuilder.BuildWorldDataForPeer(this, participant.ControllerId);
-        byte[] fightData = DlcFightSnapshotBuilder.BuildFightSerializeData(worldData, ElapsedTotalSeconds);
+        byte[] fightData = DlcFightSnapshotBuilder.BuildFightSerializeData(worldData, ElapsedTotalSeconds, FightId);
         byte[] levelData = DlcFightSnapshotBuilder.BuildLevelSerializeData(
             this,
             participant.ControllerId,
@@ -520,6 +520,11 @@ internal sealed class DlcFightSession
 
             case "LeaveWorldRequest":
                 fightSession.SendResponse(new LeaveWorldResponse { Code = 0 }, request.Id);
+                HandleControllerLeaveOrDisconnect(ctx.ControllerId, isVoluntaryLeave: true);
+                return;
+
+            case "LeaveFightRequest":
+                fightSession.SendResponse(new LeaveFightResponse { Code = 0 }, request.Id);
                 HandleControllerLeaveOrDisconnect(ctx.ControllerId, isVoluntaryLeave: true);
                 return;
 

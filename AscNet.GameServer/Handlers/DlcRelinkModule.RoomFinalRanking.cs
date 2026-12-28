@@ -740,9 +740,10 @@ public static partial class DlcRelinkModule
             }
         }
 
+        int resolvedPreferredLevelId = 0;
         if (req.SubMode == RoomSubModeRank)
         {
-            if (!IsFinalRankingOpen(session, state, out int rankErr))
+            if (!ValidateSubModeAndLevels(session, state, RoomSubModeRank, null, out _, out int rankErr))
             {
                 session.SendResponse(new DlcRoomAnnounceRecruitResponse { Code = rankErr }, packet.Id);
                 return;
@@ -750,11 +751,17 @@ public static partial class DlcRelinkModule
         }
         else if (req.SubMode == RoomSubModeCasual)
         {
-            if (req.PreferredLevelId <= 0 || !Levels.Value.ContainsKey(req.PreferredLevelId))
+            if (req.PreferredLevelId <= 0)
             {
                 session.SendResponse(new DlcRoomAnnounceRecruitResponse { Code = CodeRelinkLevelNotExist }, packet.Id);
                 return;
             }
+            if (!ValidateSubModeAndLevels(session, state, RoomSubModeCasual, [req.PreferredLevelId], out var resolvedLevels, out int casErr))
+            {
+                session.SendResponse(new DlcRoomAnnounceRecruitResponse { Code = casErr }, packet.Id);
+                return;
+            }
+            resolvedPreferredLevelId = resolvedLevels[0];
         }
         else
         {
@@ -766,20 +773,22 @@ public static partial class DlcRelinkModule
 
         if (!DlcRoomModule.TryMutateRoom(playerId, room =>
         {
-            if (room.LeaderId != playerId)
+            if (room.LeaderId != playerId || room.IsRemoteShadow)
                 return CodeMatchPlayerNotLeader;
+            if (room.State == DlcRoomModule.RoomStateFight)
+                return CodeMatchRoomInFight;
             if (room.State == DlcRoomModule.RoomStateMatch)
                 return CodeRelinkPlayerIsMatching;
+            if (room.PrepStage != PrepStageNone)
+                return CodeRelinkPrepareLocked;
 
-            room.RecruitVersion++;
-            room.AbilityLimit = Math.Max(0, req.AbilityLimit);
             room.PendingRecruit = new DlcRoomModule.DlcRoomPendingRecruit
             {
                 Title = title,
                 ChannelList = channels,
-                AbilityLimit = room.AbilityLimit,
+                AbilityLimit = Math.Max(0, req.AbilityLimit),
                 SubMode = req.SubMode,
-                PreferredLevelId = req.PreferredLevelId
+                PreferredLevelId = resolvedPreferredLevelId
             };
             return CodeSuccess;
         }, out int err))
@@ -802,26 +811,74 @@ public static partial class DlcRelinkModule
         DlcRoomRecruitInfo? recruitInfo = null;
         List<int>? channels = null;
 
-        if (!DlcRoomModule.TryMutateRoom(playerId, room =>
+        if (!DlcRoomModule.TryMutateRoomAndCollectPushes(playerId, (room, pushes) =>
         {
             if (room.LeaderId != playerId || room.IsRemoteShadow)
                 return CodeMatchPlayerNotLeader;
+            if (room.State == DlcRoomModule.RoomStateFight)
+                return CodeMatchRoomInFight;
+            if (room.State == DlcRoomModule.RoomStateMatch)
+                return CodeRelinkPlayerIsMatching;
+            if (room.PrepStage != PrepStageNone)
+                return CodeRelinkPrepareLocked;
             if (room.PendingRecruit is null)
                 return CodeRelinkMatchParamError;
 
-            if (P2PBridge.IsEnabled && P2PBridge.IsConnected)
+            if (P2PBridge.IsEnabled && P2PBridge.IsConnected
+                && string.IsNullOrEmpty(room.HostPeerId) && !string.IsNullOrEmpty(P2PBridge.NodeId))
             {
-                if (string.IsNullOrEmpty(room.HostPeerId) && !string.IsNullOrEmpty(P2PBridge.NodeId))
-                {
-                    room.HostPeerId = P2PBridge.NodeId;
-                    room.NodeId = P2PBridge.NodeId;
-                }
-                P2PBridge.JoinRelinkRecruit();
-                room.IsRecruitPublished = true;
-                DlcRoomModule.PublishRoomRecruitLocked(room, active: true);
+                room.HostPeerId = P2PBridge.NodeId;
+                room.NodeId = P2PBridge.NodeId;
             }
 
             var pending = room.PendingRecruit;
+            List<int> nextPreferred = pending.SubMode == RoomSubModeCasual && pending.PreferredLevelId > 0
+                ? [pending.PreferredLevelId]
+                : [];
+            int nextLevelId = nextPreferred.Count > 0 ? nextPreferred[0] : 0;
+            int nextAbilityLimit = Math.Max(0, pending.AbilityLimit);
+
+            bool subModeOrLevelsChanged = room.SubMode != pending.SubMode
+                || !room.PreferredLevelIds.SequenceEqual(nextPreferred);
+            bool infoChanged = room.LevelId != nextLevelId || room.AbilityLimit != nextAbilityLimit;
+            bool clearedExactMatch = false;
+
+            room.RecruitVersion++;
+            room.SubMode = pending.SubMode;
+            room.PreferredLevelIds = nextPreferred;
+            room.LevelId = nextLevelId;
+            room.AbilityLimit = nextAbilityLimit;
+            if (pending.SubMode != RoomSubModeRank && room.FinalRankingExactMatch)
+            {
+                room.FinalRankingExactMatch = false;
+                clearedExactMatch = true;
+            }
+
+            if (subModeOrLevelsChanged)
+            {
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkSetSubMode
+                {
+                    SubMode = room.SubMode,
+                    PreferredLevelIds = new List<int>(room.PreferredLevelIds)
+                }, pushes);
+            }
+            if (clearedExactMatch)
+            {
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingExactMatchChanged
+                {
+                    Enable = false,
+                    Reason = 1
+                }, pushes);
+            }
+            if (infoChanged)
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, DlcRoomModule.BuildInfoChangeNotify(room), pushes);
+            if (subModeOrLevelsChanged || infoChanged || clearedExactMatch)
+            {
+                DlcRoomModule.BroadcastP2PRoomStateLocked(room, clearedExactMatch
+                    ? new DlcRoomModule.P2PRelinkRoomEventWire { Kind = "exact_match_changed", BoolValue = false, IntValue = 1 }
+                    : null);
+            }
+
             string nodeId = !string.IsNullOrEmpty(room.NodeId)
                 ? room.NodeId
                 : (!string.IsNullOrEmpty(P2PBridge.NodeId) ? P2PBridge.NodeId : DlcRoomModule.DefaultNodeId);
@@ -831,21 +888,23 @@ public static partial class DlcRelinkModule
                 RoomId = room.RoomId,
                 Title = pending.Title,
                 World = room.WorldId,
-                Level = pending.SubMode == RoomSubModeCasual ? pending.PreferredLevelId : 0,
+                Level = nextLevelId,
                 CurNum = room.Members.Count,
                 MaxNum = DlcRoomModule.RelinkMaxRoomPlayers,
-                AbilityLimit = pending.AbilityLimit,
+                AbilityLimit = room.AbilityLimit,
                 Version = room.RecruitVersion,
-                SubMode = pending.SubMode
+                SubMode = room.SubMode
             };
             channels = new List<int>(pending.ChannelList);
             room.PendingRecruit = null;
             return CodeSuccess;
-        }, out int err))
+        }, out int err, out var deferredPushes))
         {
             session.SendResponse(new DlcRoomAnnounceRecruitActResponse { Code = err }, packet.Id);
             return;
         }
+
+        DlcRoomModule.FlushPushes(deferredPushes);
 
         if (recruitInfo is not null && channels is not null)
         {
@@ -896,7 +955,8 @@ public static partial class DlcRelinkModule
     internal static void StartPrepAfterMatchLocked(
         Session leaderSession,
         DlcRoomModule.DlcRoomInstance room,
-        List<Action> deferredPushes)
+        List<Action> deferredPushes,
+        long excludePlayerId = 0)
     {
         long nowUnix = Clock().ToUnixTimeSeconds();
         if (room.SubMode == RoomSubModeRank)
@@ -917,21 +977,21 @@ public static partial class DlcRelinkModule
                 room.VotesByPlayer.Clear();
                 room.ConfirmedPlayerIds.Clear();
 
-                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateRelinkFinalRankingVoting }, deferredPushes);
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateRelinkFinalRankingVoting }, deferredPushes, excludePlayerId);
                 DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingStart
                 {
                     ChallengeRankId = challengeRankId,
                     Nodes = nodes.Select(CloneNode).ToList(),
                     VoteStartTime = nowUnix
-                }, deferredPushes);
+                }, deferredPushes, excludePlayerId);
             }
             else
             {
                 room.ChallengeRankId = challengeRankId;
                 room.FinalRankingNodes = nodes;
                 var enterPrep = TransitionRoomToFinalRankingPrep(room, nowUnix);
-                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateRelinkFinalRankingPrepare }, deferredPushes);
-                DlcRoomModule.EnqueueRoomBroadcastLocked(room, enterPrep, deferredPushes);
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateRelinkFinalRankingPrepare }, deferredPushes, excludePlayerId);
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, enterPrep, deferredPushes, excludePlayerId);
                 DlcRoomModule.SchedulePrepLaunchLocked(room);
             }
         }
@@ -946,13 +1006,13 @@ public static partial class DlcRelinkModule
             room.PrepEndTime = nowUnix + totalSec;
             room.ConfirmedPlayerIds.Clear();
 
-            DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateMatchSucceed }, deferredPushes);
+            DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateMatchSucceed }, deferredPushes, excludePlayerId);
             DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkCasualEnterPrep
             {
                 PrepStartTime = room.PrepStartTime,
                 LockTime = room.LockTime,
                 PrepEndTime = room.PrepEndTime
-            }, deferredPushes);
+            }, deferredPushes, excludePlayerId);
             DlcRoomModule.SchedulePrepLaunchLocked(room);
         }
     }
@@ -1408,7 +1468,25 @@ public static partial class DlcRelinkModule
                 IsPlayerWin = isWin,
                 SettleState = report?.SettleState ?? 0,
                 FinishTime = finishTime,
-                FightUid = fightUid
+                FightUid = fightUid,
+                PlayerData = new Dictionary<long, DlcRelinkFightResultPlayerData>
+                {
+                    [session.player.PlayerData.Id] = new()
+                    {
+                        PlayerId = session.player.PlayerData.Id,
+                        IsWin = isWin,
+                        IsSettled = true,
+                        SettleTime = finishTime,
+                        RelinkResultData = new DlcRelinkFightResultPlayerRelinkData
+                        {
+                            FinalRankingFailLevelId = 0,
+                            EquLevel = equLevel,
+                            Score = levelInfo.Score,
+                            CharacterId = ch.CharacterId,
+                            StyleType = styleType
+                        }
+                    }
+                }
             },
             RelinkSettleResult = new DlcRelinkSettleResult
             {
