@@ -334,6 +334,21 @@ namespace AscNet.GameServer.Handlers.BigWorld
         internal static bool TryGetAttribIndex(string name, out int index) =>
             AttribIndexByName.Value.TryGetValue(name, out index);
 
+        // Authoritative base value of an ENpcAttrib index for an Npc.tsv template from DlcWorldAttrib.tsv
+        // (enlarged float speed columns are scaled by 1000 to match StatusSyncFight's integer representation).
+        internal static int GetNpcBaseAttribValue(int npcTemplateId, int attribIndex)
+        {
+            var columns = AttribColumns.Value;
+            if (attribIndex < 0 || attribIndex >= columns.Length
+                || !DlcNpcs.Value.TryGetValue(npcTemplateId, out var fightNpc)
+                || !DlcAttribs.Value.TryGetValue(fightNpc.AttribId, out var attrib))
+                return 0;
+            object? raw = columns[attribIndex].Property?.GetValue(attrib);
+            return raw is double or float
+                ? (int)Math.Round(Convert.ToDouble(raw) * 1000, MidpointRounding.AwayFromZero)
+                : Convert.ToInt32(raw ?? 0);
+        }
+
         private static readonly HashSet<int> CommandantNpcIds = BuildCommandantNpcIds();
 
         internal static bool IsCommandantNpc(int npcId) => CommandantNpcIds.Contains(npcId);

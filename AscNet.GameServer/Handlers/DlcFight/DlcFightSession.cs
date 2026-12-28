@@ -839,9 +839,10 @@ internal sealed class DlcFightSession
                     if (senderCtrlId != DlcFightSnapshotBuilder.MasterControllerId
                         && infos.Any(i => i.ControllerId != 0 && i.ControllerId != senderCtrlId))
                         goto Flush;
+                    // Buffer actor creation before any attrib component actions appended during metadata tracking.
+                    AppendReplayBufferLocked(actorUuid: 0, senderCtrlId, packetName, rawBytes);
                     foreach (var info in infos)
                         TrackActorMetadataLocked(senderCtrlId, info);
-                    AppendReplayBufferLocked(actorUuid: 0, senderCtrlId, packetName, rawBytes);
                 }
                 RelayPassthroughFromHostLocked(senderCtrlId, targetControllerId: 0, packetName, rawBytes, fromRemoteP2P, deferred);
                 FlushArbitratorDeferred(deferred);
@@ -1074,8 +1075,9 @@ internal sealed class DlcFightSession
 
     private void RecordActorReplicateLocked(byte senderCtrlId, DlcFightActorReplicateInfo info, string packetName, byte[] rawBytes)
     {
-        TrackActorMetadataLocked(senderCtrlId, info);
+        // Buffer XRpcActorReplicate first so late-joining Guests receive actor creation before attrib actions.
         AppendReplayBufferLocked(info.ActorUuid, senderCtrlId, packetName, rawBytes);
+        TrackActorMetadataLocked(senderCtrlId, info);
     }
 
     private void TrackActorMetadataLocked(byte senderCtrlId, DlcFightActorReplicateInfo info)
@@ -1109,18 +1111,20 @@ internal sealed class DlcFightSession
                         if (_byController.TryGetValue(ownerCtrlId, out var owner))
                         {
                             int levelId = info.LevelId > 0 ? info.LevelId : CurrentLevelId;
-                            foreach (var attr in DlcFightRelinkAttribs.ComputeAdditiveAttribs(owner.NpcData))
+                            bool hasLifeAttribId = BigWorldModule.TryGetAttribIndex("Life", out int lifeAttribId);
+                            foreach (var attr in DlcFightRelinkAttribs.ComputeAdditiveAttribs(owner.NpcData, npc.TemplateId))
                             {
                                 byte[] args = DlcFightRelinkAttribs.BuildRpcAddAttribAdditiveArgs(attr.AttribType, attr.Value, attr.Percent);
-                                BroadcastServerAuthoritativeLocked(
-                                    "XRpcComponentAction",
-                                    DlcFightXRpcCodec.BuildComponentAction("RpcAddAttribAdditive", args, levelId, info.ActorUuid, targetControllerId: 0));
-                                if (attr.AttribType == 0 && attr.Value > 0)
+                                byte[] addPacket = DlcFightXRpcCodec.BuildComponentAction("RpcAddAttribAdditive", args, levelId, info.ActorUuid, targetControllerId: 0);
+                                BroadcastServerAuthoritativeLocked("XRpcComponentAction", addPacket);
+                                AppendReplayBufferLocked(info.ActorUuid, DlcFightXRpcCodec.ServerControllerId, "XRpcComponentAction", addPacket);
+
+                                if (hasLifeAttribId && attr.AttribType == lifeAttribId && attr.TotalValue > 0)
                                 {
-                                    byte[] energyArgs = DlcFightRelinkAttribs.BuildRpcSetEnergyArgs(0, attr.Value, 0);
-                                    BroadcastServerAuthoritativeLocked(
-                                        "XRpcComponentAction",
-                                        DlcFightXRpcCodec.BuildComponentAction("RpcSetEnergy", energyArgs, levelId, info.ActorUuid, targetControllerId: 0));
+                                    byte[] energyArgs = DlcFightRelinkAttribs.BuildRpcSetEnergyArgs(lifeAttribId, attr.TotalValue, 0);
+                                    byte[] energyPacket = DlcFightXRpcCodec.BuildComponentAction("RpcSetEnergy", energyArgs, levelId, info.ActorUuid, targetControllerId: 0);
+                                    BroadcastServerAuthoritativeLocked("XRpcComponentAction", energyPacket);
+                                    AppendReplayBufferLocked(info.ActorUuid, DlcFightXRpcCodec.ServerControllerId, "XRpcComponentAction", energyPacket);
                                 }
                             }
                         }
@@ -1153,6 +1157,7 @@ internal sealed class DlcFightSession
                 _actorControllers.Remove(actorUuid);
                 _actorNpcTemplates.Remove(actorUuid);
                 _hostileNpcUuids.Remove(actorUuid);
+                _attribAppliedNpcUuids.Remove(actorUuid);
                 _stageReplicateBuffer.RemoveAll(e => e.ActorUuid == actorUuid);
             }
         }

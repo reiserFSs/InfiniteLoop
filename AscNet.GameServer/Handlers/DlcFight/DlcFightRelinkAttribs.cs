@@ -8,53 +8,20 @@ namespace AscNet.GameServer.Handlers.DlcFight;
 
 internal static class DlcFightRelinkAttribs
 {
-    private static readonly Dictionary<string, int> AttribNameToId = new(StringComparer.Ordinal)
-    {
-        ["Life"] = 0,
-        ["Attack"] = 1,
-        ["AttackIntensity"] = 2,
-        ["Defense"] = 3,
-        ["DefensePierceP"] = 4,
-        ["CritP"] = 5,
-        ["CritResistanceP"] = 6,
-        ["CritDmgRateP"] = 7,
-        ["CritDmgRateReductionP"] = 8,
-        ["ShieldEfficiencyP"] = 9,
-        ["ShieldAmpP"] = 10,
-        ["ShieldReductionP"] = 11,
-        ["ShieldGainBonusP"] = 12,
-        ["ShieldGainReductionP"] = 13,
-        ["SignalSkillDmgAmpP"] = 29,
-        ["CoreSkillDmgAmpP"] = 30,
-        ["NormalAtkDmgAmpP"] = 31,
-        ["ExSkillDmgAmpP"] = 32,
-        ["HuntSkillDmgAmpP"] = 33,
-        ["DmgReduction"] = 67,
-        ["BlockReduction"] = 69,
-        ["Attack1AmpP"] = 70,
-        ["Attack2AmpP"] = 71,
-        ["Attack3AmpP"] = 72,
-        ["Attack4AmpP"] = 73,
-        ["Attack5AmpP"] = 74,
-        ["Attack6AmpP"] = 75,
-        ["Attack7AmpP"] = 76,
-        ["DmgLimitP"] = 77,
-        ["BonusDmgP"] = 81,
-        ["WeakAmpP"] = 82,
-        ["HealAmpP"] = 83,
-        ["BreakDmg"] = 84,
-        ["BreakDmgP"] = 85,
-        ["BreakGauge"] = 86,
-        ["BreakGaugeRecoveryRateP"] = 87,
-        ["BreakGaugeReductionCOE"] = 88,
-        ["CooldownReduction"] = 99,
-        ["RelinkChainSkillAmpP"] = 102,
-        ["BonusDmgP2"] = 103,
-        ["BonusDmgP3"] = 104,
-        ["DefenseReductionP"] = 105,
-        ["AnyDmgAmpP"] = 109,
-        ["AnyDmgAmpP2"] = 116,
-    };
+    private const int TalentEffectTypeAttribute = 1;
+    private const int FactorTypeAttribute = 2;
+    private const int FactorLevelOverlyingUseMax = 2;
+
+    private const int FactorAttrTypeOrigin = 1;
+    private const int FactorAttrTypeBasePercentage = 2;
+    private const int FactorAttrTypeExtraFixed = 3;
+    private const int FactorAttrTypeExtraPercentage = 4;
+    private const double PercentageDenominator = 10000.0;
+
+    private static readonly Lazy<Dictionary<int, List<DlcRelinkCharacterTable>>> CharactersByCharId = new(() =>
+        TableReaderV2.Parse<DlcRelinkCharacterTable>()
+            .GroupBy(r => r.CharacterId)
+            .ToDictionary(g => g.Key, g => g.OrderBy(r => r.StyleType).ToList()));
 
     private static readonly Lazy<Dictionary<(int CharacterId, int Level), DlcRelinkCharacterLevelTable>> CharacterLevels = new(() =>
         TableReaderV2.Parse<DlcRelinkCharacterLevelTable>().ToDictionary(r => (r.CharacterId, r.Level)));
@@ -68,24 +35,45 @@ internal static class DlcFightRelinkAttribs
     private static readonly Lazy<Dictionary<(int FactorId, int Level), DlcRelinkFactorTable>> Factors = new(() =>
         TableReaderV2.Parse<DlcRelinkFactorTable>().ToDictionary(r => (r.FactorId, r.Level)));
 
-    internal readonly record struct AdditiveAttrib(int AttribType, int Value, int Percent);
+    internal readonly record struct AdditiveAttrib(int AttribType, int Value, int Percent, int TotalValue);
 
-    internal static List<AdditiveAttrib> ComputeAdditiveAttribs(DlcRoomWorldNpcData? npcData)
+    private struct AttrTypeBucket
     {
-        var totals = new Dictionary<int, (int Flat, int Percent)>();
+        public int Origin;
+        public int BasePercentage;
+        public int ExtraFixed;
+        public int ExtraPercentage;
+
+        public void Add(int attrType, int amount)
+        {
+            switch (attrType)
+            {
+                case FactorAttrTypeBasePercentage:
+                    BasePercentage += amount;
+                    break;
+                case FactorAttrTypeExtraFixed:
+                    ExtraFixed += amount;
+                    break;
+                case FactorAttrTypeExtraPercentage:
+                    ExtraPercentage += amount;
+                    break;
+                default:
+                    Origin += amount;
+                    break;
+            }
+        }
+    }
+
+    internal static List<AdditiveAttrib> ComputeAdditiveAttribs(DlcRoomWorldNpcData? npcData, int npcTemplateId = 0)
+    {
         if (npcData is null)
             return new List<AdditiveAttrib>();
 
-        void Add(string? name, int attrType, int amount)
-        {
-            if (amount == 0 || string.IsNullOrEmpty(name) || !AttribNameToId.TryGetValue(name, out int id))
-                return;
-            var cur = totals.GetValueOrDefault(id);
-            if (attrType == 4)
-                totals[id] = (cur.Flat, cur.Percent + amount);
-            else
-                totals[id] = (cur.Flat + amount, cur.Percent);
-        }
+        int resolvedNpcId = ResolveNpcTemplateId(npcData, npcTemplateId);
+        var levelValues = new Dictionary<int, int>();
+        var talentValues = new Dictionary<int, AttrTypeBucket>();
+        var equipValues = new Dictionary<int, AttrTypeBucket>();
+        var touchedAttribs = new HashSet<int>();
 
         int charId = npcData.Character?.Id ?? 0;
         if (charId > 0 && npcData.Level > 0 && CharacterLevels.Value.TryGetValue((charId, npcData.Level), out var lvRow))
@@ -94,7 +82,15 @@ internal static class DlcFightRelinkAttribs
             {
                 int n = Math.Min(lvRow.AttributeNames.Count, lvRow.AttributeValues.Count);
                 for (int i = 0; i < n; i++)
-                    Add(lvRow.AttributeNames[i], 1, lvRow.AttributeValues[i]);
+                {
+                    int amount = lvRow.AttributeValues[i];
+                    if (amount == 0 || string.IsNullOrEmpty(lvRow.AttributeNames[i]))
+                        continue;
+                    if (!BigWorldModule.TryGetAttribIndex(lvRow.AttributeNames[i], out int attribId))
+                        continue;
+                    levelValues[attribId] = levelValues.GetValueOrDefault(attribId) + amount;
+                    touchedAttribs.Add(attribId);
+                }
             }
         }
 
@@ -106,46 +102,145 @@ internal static class DlcFightRelinkAttribs
                     continue;
                 if (!Talents.Value.TryGetValue((t.TalentId, t.Level), out var tRow))
                     continue;
-                if (!string.IsNullOrEmpty(tRow.AttributeName) && tRow.AttributeValue is > 0)
-                    Add(tRow.AttributeName, tRow.AttributeType ?? 1, tRow.AttributeValue.Value);
+                if (tRow.EffectType != TalentEffectTypeAttribute)
+                    continue;
+                if (string.IsNullOrEmpty(tRow.AttributeName) || tRow.AttributeValue is not { } amount || amount == 0)
+                    continue;
+                if (!BigWorldModule.TryGetAttribIndex(tRow.AttributeName, out int attribId))
+                    continue;
+
+                var bucket = talentValues.GetValueOrDefault(attribId);
+                bucket.Add(tRow.AttributeType ?? FactorAttrTypeOrigin, amount);
+                talentValues[attribId] = bucket;
+                touchedAttribs.Add(attribId);
             }
         }
 
         if (npcData.RelinkEquips is { Count: > 0 } equips)
         {
-            void AddFactor(DlcRelinkEquipAttribute? attr)
+            var factorLevels = new Dictionary<int, int>();
+
+            void AccumulateFactorLevel(int factorId, int level)
+            {
+                if (factorId <= 0 || level <= 0)
+                    return;
+                if (!factorLevels.TryGetValue(factorId, out int curLevel))
+                {
+                    factorLevels[factorId] = level;
+                    return;
+                }
+                int overlyingType = FactorDescs.Value.TryGetValue(factorId, out var d) ? d.LevelOverlyingType : 1;
+                factorLevels[factorId] = overlyingType == FactorLevelOverlyingUseMax
+                    ? Math.Max(curLevel, level)
+                    : curLevel + level;
+            }
+
+            void CollectFactor(DlcRelinkEquipAttribute? attr)
             {
                 if (attr is null || !attr.IsActive || attr.FactorId <= 0 || attr.Level <= 0)
                     return;
-                if (!FactorDescs.Value.TryGetValue(attr.FactorId, out var desc))
-                    return;
-                if (!Factors.Value.TryGetValue((attr.FactorId, attr.Level), out var fRow))
-                    return;
-                if (fRow.Params != 0)
-                    Add(desc.AttributeName, desc.AttributeType, fRow.Params);
+                AccumulateFactorLevel(attr.FactorId, attr.Level);
+                if (attr.SecondFactors is { Count: > 0 } seconds)
+                {
+                    // Per 7.0 xdlcrelinkcontrolattribute.lua, SecondFactors inherit the parent's Level.
+                    foreach (var sf in seconds)
+                    {
+                        if (sf is null || !sf.IsActive || sf.FactorId <= 0)
+                            continue;
+                        AccumulateFactorLevel(sf.FactorId, attr.Level);
+                    }
+                }
             }
 
             foreach (var (_, equip) in equips)
             {
                 if (equip is null)
                     continue;
-                foreach (var mf in equip.MainFactors)
-                    AddFactor(mf);
-                foreach (var (_, slot) in equip.AttributeSlots)
+                if (equip.MainFactors is { Count: > 0 } mainFactors)
                 {
-                    foreach (var attr in slot.Attributes)
-                        AddFactor(attr);
+                    foreach (var mf in mainFactors)
+                        CollectFactor(mf);
                 }
+                if (equip.AttributeSlots is { Count: > 0 } slots)
+                {
+                    foreach (var (_, slot) in slots)
+                    {
+                        if (slot?.Attributes is not { Count: > 0 } attrs)
+                            continue;
+                        foreach (var attr in attrs)
+                            CollectFactor(attr);
+                    }
+                }
+            }
+
+            foreach (var (factorId, rawLevel) in factorLevels)
+            {
+                if (!FactorDescs.Value.TryGetValue(factorId, out var desc) || string.IsNullOrEmpty(desc.AttributeName))
+                    continue;
+                int clampedLevel = desc.MaxLevel > 0 ? Math.Min(rawLevel, desc.MaxLevel) : rawLevel;
+                if (!Factors.Value.TryGetValue((factorId, clampedLevel), out var fRow))
+                    continue;
+                if (fRow.Type != FactorTypeAttribute || fRow.Params == 0)
+                    continue;
+                if (!BigWorldModule.TryGetAttribIndex(desc.AttributeName, out int attribId))
+                    continue;
+
+                var bucket = equipValues.GetValueOrDefault(attribId);
+                bucket.Add(desc.AttributeType, fRow.Params);
+                equipValues[attribId] = bucket;
+                touchedAttribs.Add(attribId);
             }
         }
 
-        var result = new List<AdditiveAttrib>(totals.Count);
-        foreach (var (id, (flat, pct)) in totals.OrderBy(kv => kv.Key))
+        // Compute exact 7.0 final values (matching xdlcrelinkcontrolattribute.lua ComputeTotalAttributeDict)
+        // and fold them into flat additive deltas (Percent = 0) because XAttribAdditive.op_Multiply only scales
+        // _origin rather than (base + level + flatOrigin).
+        var result = new List<AdditiveAttrib>(touchedAttribs.Count);
+        foreach (int attribId in touchedAttribs.OrderBy(id => id))
         {
-            if (flat != 0 || pct != 0)
-                result.Add(new AdditiveAttrib(id, flat, pct));
+            int baseValue = resolvedNpcId > 0 ? BigWorldModule.GetNpcBaseAttribValue(resolvedNpcId, attribId) : 0;
+            int levelValue = levelValues.GetValueOrDefault(attribId);
+            int baseSum = baseValue + levelValue;
+            int talentDelta = talentValues.TryGetValue(attribId, out var tBucket)
+                ? CalcAttributeValue(baseValue, levelValue, tBucket) - baseSum
+                : 0;
+            int equipDelta = equipValues.TryGetValue(attribId, out var eBucket)
+                ? CalcAttributeValue(baseValue, levelValue, eBucket) - baseSum
+                : 0;
+            int totalValue = baseSum + talentDelta + equipDelta;
+            int additiveDelta = totalValue - baseValue;
+            if (additiveDelta != 0)
+                result.Add(new AdditiveAttrib(attribId, additiveDelta, Percent: 0, TotalValue: totalValue));
         }
+
         return result;
+    }
+
+    private static int CalcAttributeValue(int baseValue, int plainValue, AttrTypeBucket values)
+    {
+        double value =
+            (baseValue * (1.0 + values.BasePercentage / PercentageDenominator) + plainValue + values.Origin)
+            * (1.0 + values.ExtraPercentage / PercentageDenominator)
+            + values.ExtraFixed;
+        return (int)Math.Floor(value + 0.5);
+    }
+
+    private static int ResolveNpcTemplateId(DlcRoomWorldNpcData npcData, int npcTemplateId)
+    {
+        if (npcTemplateId > 0)
+            return npcTemplateId;
+        if (npcData.Id > 0)
+            return npcData.Id;
+        int charId = npcData.Character?.Id ?? 0;
+        if (charId > 0 && CharactersByCharId.Value.TryGetValue(charId, out var styles) && styles.Count > 0)
+        {
+            int styleType = npcData.Character?.StyleType ?? 0;
+            var matched = styleType > 0
+                ? styles.FirstOrDefault(s => s.StyleType == styleType)
+                : styles.FirstOrDefault(s => s.IsDefaultTag == 1);
+            return (matched ?? styles[0]).NpcId;
+        }
+        return 0;
     }
 
     internal static byte[] BuildRpcAddAttribAdditiveArgs(int attribType, int value, int percent) =>

@@ -42,6 +42,7 @@ internal partial class Program
             ValidateRelinkLoadingScreenHandshake();
             ValidateRelinkRetreatForceExitFlows();
             ValidateRelinkAdditiveAttribs();
+            ValidateRelinkAttribSessionFlows();
             Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
         }
         finally
@@ -172,11 +173,15 @@ internal partial class Program
 
             var lifeAttrib = ReadHarnessXRpcPush(fightHarness, "XRpcComponentAction", "RpcAddAttribAdditive");
             AssertEqual(0, ReadArgInt(lifeAttrib.Args, 0), "Life additive attrib flushed on player XNpc replicate");
-            AssertTrue(ReadArgInt(lifeAttrib.Args, 1) > 0, "Life additive attrib value is positive");
+            AssertEqual(25, ReadArgInt(lifeAttrib.Args, 1), "Lv1 Life additive delta is +25");
+            AssertEqual(0, ReadArgInt(lifeAttrib.Args, 2), "Life additive percent is folded into flat delta");
             var lifeEnergy = ReadHarnessXRpcPush(fightHarness, "XRpcComponentAction", "RpcSetEnergy");
             AssertEqual(0, ReadArgInt(lifeEnergy.Args, 0), "Life energy flushed on player XNpc replicate");
-            AssertEqual(ReadArgInt(lifeAttrib.Args, 1), ReadArgInt(lifeEnergy.Args, 1), "Life energy matches flat Life additive");
+            AssertEqual(525, ReadArgInt(lifeEnergy.Args, 1), "Lv1 Life energy sets full MaxLife (500 base + 25 level = 525)");
             AssertEqual(0, ReadArgInt(lifeEnergy.Args, 2), "Life energy launcherId is zero");
+            var atkAttrib = ReadHarnessXRpcPush(fightHarness, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(1, ReadArgInt(atkAttrib.Args, 0), "Attack additive attrib flushed on player XNpc replicate");
+            AssertEqual(5, ReadArgInt(atkAttrib.Args, 1), "Lv1 Attack additive delta is +5");
 
             // 5. Wrestle2 NonTParry + TWrestle Active QTE -> Clash -> Win + Passive Clash -> Punish -> Fail.
             fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
@@ -3248,21 +3253,87 @@ internal partial class Program
         return Convert.ToSingle(arr[index]);
     }
 
+    private static byte[] BuildTestActorReplicateList(params byte[][] actorReplicates) =>
+        BigWorldModule.Pack((ref MessagePackWriter w) =>
+        {
+            w.WriteArrayHeader(1);
+            w.WriteArrayHeader(actorReplicates.Length);
+            foreach (byte[] raw in actorReplicates)
+                w.WriteRaw(raw);
+        });
+
+    private static (string PacketName, byte[] Content) ReadNextRawPushPacket(LoopbackSessionHarness harness)
+    {
+        for (int i = 0; i < 64; i++)
+        {
+            Packet pkt = harness.ReadPacket("push:next");
+            if (pkt.Type != Packet.ContentType.Push)
+                continue;
+            Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content, Packet.InboundOptions);
+            return (push.Name ?? string.Empty, push.Content ?? []);
+        }
+        throw new InvalidDataException("Did not receive expected push packet.");
+    }
+
     private static void ValidateRelinkAdditiveAttribs()
     {
         AssertEqual(0, DlcFightRelinkAttribs.ComputeAdditiveAttribs(null).Count, "Null NpcData yields no additive attribs");
 
-        var npc = new DlcRoomWorldNpcData
+        // 1. Lv1 char with no talents/equips: full MaxLife = 500 base + 25 level = 525 (never 25/525).
+        var lv1Only = new DlcRoomWorldNpcData
         {
             Level = 1,
-            Character = new DlcRoomCharacterBrief { Id = 1021005 },
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+        };
+        var lv1Attribs = DlcFightRelinkAttribs.ComputeAdditiveAttribs(lv1Only);
+        AssertEqual(2, lv1Attribs.Count, "Lv1 char yields Life and Attack additive attribs");
+        AssertEqual(0, lv1Attribs[0].AttribType, "Lv1 first attrib is Life (0)");
+        AssertEqual(25, lv1Attribs[0].Value, "Lv1 Life additive delta is +25");
+        AssertEqual(0, lv1Attribs[0].Percent, "Lv1 Life additive percent is 0");
+        AssertEqual(525, lv1Attribs[0].TotalValue, "Lv1 full MaxLife is 525 (500 base + 25 level)");
+        AssertEqual(1, lv1Attribs[1].AttribType, "Lv1 second attrib is Attack (1)");
+        AssertEqual(5, lv1Attribs[1].Value, "Lv1 Attack additive delta is +5");
+        AssertEqual(105, lv1Attribs[1].TotalValue, "Lv1 full Attack is 105 (100 base + 5 level)");
+
+        // 2. Factor 10002 (% HP, AttributeType=4 ExtraPercentage) alone on Lv1 char:
+        //    CalcAttributeValue(500, 25, {ExtraPct=800}) = floor(525 * 1.08 + 0.5) = 567 -> delta = 67.
+        var pctHpOnly = new DlcRoomWorldNpcData
+        {
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
+            {
+                [1] = new()
+                {
+                    Uid = 1,
+                    MainFactors = [new DlcRelinkEquipAttribute { FactorId = 10002, Level = 1, IsActive = true }],
+                },
+            },
+        };
+        var pctOnlyLife = DlcFightRelinkAttribs.ComputeAdditiveAttribs(pctHpOnly).Single(a => a.AttribType == 0);
+        AssertEqual(67, pctOnlyLife.Value, "Factor 10002 (+8% ExtraPercentage) on Lv1 Life (525) yields delta +67");
+        AssertEqual(0, pctOnlyLife.Percent, "ExtraPercentage folded into flat additive delta (Percent=0)");
+        AssertEqual(567, pctOnlyLife.TotalValue, "Factor 10002 (+8%) on Lv1 Life yields TotalValue 567");
+
+        // 3. Combined ExtraPercentage (Factor 10002) + Flat Origin (Factor 10001) + Talent independence + EffectType/Type guards:
+        //    Base=500, Level=25 -> baseSum=525.
+        //    Equip: floor((500 + 25 + 352) * 1.08 + 0.5) = floor(947.16 + 0.5) = 947 -> EquipDelta = 422.
+        //    Talent 1002 Lv1 (active): Life +100 -> TalentDelta = 100 (independent of equip ExtraPercentage per 7.0 Lua).
+        //    Total Life = 525 + 100 + 422 = 1047 -> delta = 547 (NOT 500 + 40 + 477 = 1017!).
+        //    Talent 1003 (EffectType=2 Magic) & Factor 10019 (Type=1 Skill) must be ignored.
+        var combined = new DlcRoomWorldNpcData
+        {
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
             TalentTreeData = new DlcRelinkTalentTreeData
             {
                 TreeId = 1,
                 Talents = new Dictionary<int, DlcRelinkTalentData>
                 {
-                    [1001] = new() { TalentId = 1001, Level = 5, State = DlcRelinkModule.TalentStateActive },
-                    [1002] = new() { TalentId = 1002, Level = 1, State = 0 },
+                    [1001] = new() { TalentId = 1001, Level = 5, State = DlcRelinkModule.TalentStateActive }, // Attack +100
+                    [1002] = new() { TalentId = 1002, Level = 1, State = DlcRelinkModule.TalentStateActive }, // Life +100
+                    [1003] = new() { TalentId = 1003, Level = 1, State = DlcRelinkModule.TalentStateActive }, // EffectType=2 (Magic) -> ignored
+                    [1017] = new() { TalentId = 1017, Level = 5, State = 0 },                                  // Inactive -> ignored
                 },
             },
             RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
@@ -3270,43 +3341,525 @@ internal partial class Program
                 [1] = new()
                 {
                     Uid = 1,
-                    MainFactors = new List<DlcRelinkEquipAttribute>
-                    {
+                    MainFactors =
+                    [
                         new() { FactorId = 10001, Level = 1, IsActive = true },
                         new() { FactorId = 10001, Level = 1, IsActive = false },
-                    },
+                        new() { FactorId = 10019, Level = 1, IsActive = true }, // Type=1 (Skill) -> ignored
+                    ],
                     AttributeSlots = new Dictionary<int, DlcRelinkEquipAttributeSlot>
                     {
                         [1] = new()
                         {
-                            Attributes = new List<DlcRelinkEquipAttribute>
-                            {
+                            Attributes =
+                            [
                                 new() { FactorId = 10002, Level = 1, IsActive = true },
                                 new() { FactorId = 10002, Level = 1, IsActive = false },
-                            },
+                            ],
                         },
                     },
                 },
             },
         };
+        var combinedAttribs = DlcFightRelinkAttribs.ComputeAdditiveAttribs(combined);
+        AssertEqual(2, combinedAttribs.Count, "Combined build yields only Life and Attack (EffectType=2 and Type=1 ignored)");
+        AssertEqual(0, combinedAttribs[0].AttribType, "First attrib is Life (0)");
+        AssertEqual(547, combinedAttribs[0].Value, "Life delta matches 7.0 CalcAttributeValue (1047 - 500 = 547)");
+        AssertEqual(0, combinedAttribs[0].Percent, "Life percent is 0 so XAttribAdditive.op_Multiply yields exact 1047");
+        AssertEqual(1047, combinedAttribs[0].TotalValue, "Life TotalValue is 1047");
+        AssertEqual(1, combinedAttribs[1].AttribType, "Second attrib is Attack (1)");
+        AssertEqual(105, combinedAttribs[1].Value, "Attack delta includes level (5) + active talent (100)");
+        AssertEqual(205, combinedAttribs[1].TotalValue, "Attack TotalValue is 205 (100 base + 105)");
 
-        var attribs = DlcFightRelinkAttribs.ComputeAdditiveAttribs(npc);
-        AssertEqual(2, attribs.Count, "Expected Life and Attack additive attribs");
-        AssertEqual(0, attribs[0].AttribType, "First additive attrib is Life (0)");
-        AssertEqual(377, attribs[0].Value, "Life flat total includes level (25) + active factor (352)");
-        AssertEqual(800, attribs[0].Percent, "Life percent total includes active factor (800)");
-        AssertEqual(1, attribs[1].AttribType, "Second additive attrib is Attack (1)");
-        AssertEqual(105, attribs[1].Value, "Attack flat total includes level (5) + active talent (100)");
-        AssertEqual(0, attribs[1].Percent, "Attack percent total is zero");
+        // 4. Multi-chip factor level accumulation (5x Lv12 Factor 10001 -> Lv60 = 3520, NOT 5*1562=7810),
+        //    MaxLevel clamp (6x Lv12 = 72 -> clamped to 60 -> 3520), and SecondFactors inheriting parent Level.
+        var multiChip = new DlcRoomWorldNpcData
+        {
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>(),
+        };
+        for (int slot = 1; slot <= 5; slot++)
+        {
+            multiChip.RelinkEquips[slot] = new DlcRelinkEquipData
+            {
+                Uid = slot,
+                MainFactors = [new() { FactorId = 10001, Level = 12, IsActive = true }],
+            };
+        }
+        var fiveChipLife = DlcFightRelinkAttribs.ComputeAdditiveAttribs(multiChip).Single(a => a.AttribType == 0);
+        AssertEqual(3545, fiveChipLife.Value, "5x Lv12 Factor 10001 accumulates to Lv60 (3520) + Lv1 (25) = 3545");
+        AssertEqual(4045, fiveChipLife.TotalValue, "5x Lv12 Factor 10001 TotalValue = 500 + 3545 = 4045");
 
-        byte[] addArgs = DlcFightRelinkAttribs.BuildRpcAddAttribAdditiveArgs(0, 377, 800);
+        // Add a 6th Lv12 Factor 10001 (sum 72 > MaxLevel 60) -> must clamp to Lv60 (3520).
+        multiChip.RelinkEquips[6] = new DlcRelinkEquipData
+        {
+            Uid = 6,
+            MainFactors = [new() { FactorId = 10001, Level = 12, IsActive = true }],
+        };
+        var sixChipLife = DlcFightRelinkAttribs.ComputeAdditiveAttribs(multiChip).Single(a => a.AttribType == 0);
+        AssertEqual(3545, sixChipLife.Value, "6x Lv12 Factor 10001 clamps to MaxLevel 60 (3520) + Lv1 (25) = 3545");
+
+        // SecondFactors inherit parent Level (12), ignoring child Level (0); inactive parent or child is skipped.
+        var secondFactorNpc = new DlcRoomWorldNpcData
+        {
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
+            {
+                [1] = new()
+                {
+                    Uid = 10,
+                    MainFactors =
+                    [
+                        new()
+                        {
+                            FactorId = 10019, // Type=1 skill parent at Lv12
+                            Level = 12,
+                            IsActive = true,
+                            SecondFactors =
+                            [
+                                new() { FactorId = 10001, Level = 0, IsActive = true },  // Inherits parent Lv12 -> +1562 Life
+                                new() { FactorId = 10001, Level = 99, IsActive = false }, // Inactive -> skipped
+                            ],
+                        },
+                        new()
+                        {
+                            FactorId = 10019,
+                            Level = 12,
+                            IsActive = false, // Inactive parent -> SecondFactors skipped too
+                            SecondFactors = [new() { FactorId = 10001, Level = 12, IsActive = true }],
+                        },
+                    ],
+                },
+            },
+        };
+        var sfLife = DlcFightRelinkAttribs.ComputeAdditiveAttribs(secondFactorNpc).Single(a => a.AttribType == 0);
+        AssertEqual(1587, sfLife.Value, "SecondFactor inherits parent Lv12 (1562) + Lv1 (25) = 1587");
+        AssertEqual(2087, sfLife.TotalValue, "SecondFactor TotalValue = 500 + 1587 = 2087");
+
+        // 5. All 6 previously dropped Relink attributes resolved via DlcWorldAttrib.tsv (156 ENpcAttribs):
+        //    PhysicalReductionP(19), DodgeEnergy(44), DodgeEnergyRegen(46),
+        //    CauseDamageThreatCoe(96, negative), PartDestructionAmpP(152), ExSkillPointRecoveryP(155).
+        var fullAttribNpc = new DlcRoomWorldNpcData
+        {
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+            TalentTreeData = new DlcRelinkTalentTreeData
+            {
+                TreeId = 1,
+                Talents = new Dictionary<int, DlcRelinkTalentData>
+                {
+                    [3007] = new() { TalentId = 3007, Level = 1, State = DlcRelinkModule.TalentStateActive }, // PhysicalReductionP +400
+                    [1036] = new() { TalentId = 1036, Level = 1, State = DlcRelinkModule.TalentStateActive }, // DodgeEnergy +100
+                    [1035] = new() { TalentId = 1035, Level = 1, State = DlcRelinkModule.TalentStateActive }, // PartDestructionAmpP +200
+                    [1030] = new() { TalentId = 1030, Level = 1, State = DlcRelinkModule.TalentStateActive }, // ExSkillPointRecoveryP +200
+                },
+            },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
+            {
+                [1] = new()
+                {
+                    Uid = 20,
+                    MainFactors =
+                    [
+                        new() { FactorId = 10037, Level = 1, IsActive = true }, // DodgeEnergyRegen +1
+                        new() { FactorId = 10018, Level = 1, IsActive = true }, // CauseDamageThreatCoe -200
+                        new() { FactorId = 10033, Level = 1, IsActive = true }, // PartDestructionAmpP +250
+                        new() { FactorId = 10038, Level = 1, IsActive = true }, // ExSkillPointRecoveryP +100
+                    ],
+                },
+            },
+        };
+        var byType = DlcFightRelinkAttribs.ComputeAdditiveAttribs(fullAttribNpc).ToDictionary(a => a.AttribType);
+        AssertTrue(byType.TryGetValue(19, out var physRed) && physRed.Value == 400, "PhysicalReductionP (19) = +400");
+        AssertTrue(byType.TryGetValue(44, out var dodgeEn) && dodgeEn.Value == 100 && dodgeEn.TotalValue == 1100, "DodgeEnergy (44) = +100 (Total 1100)");
+        AssertTrue(byType.TryGetValue(46, out var dodgeReg) && dodgeReg.Value == 1 && dodgeReg.TotalValue == 101, "DodgeEnergyRegen (46) = +1 (Total 101)");
+        AssertTrue(byType.TryGetValue(96, out var threat) && threat.Value == -200 && threat.TotalValue == 9800, "CauseDamageThreatCoe (96) = -200 (Total 9800)");
+        AssertTrue(byType.TryGetValue(152, out var partBreak) && partBreak.Value == 450, "PartDestructionAmpP (152) = +450 (200 talent + 250 factor)");
+        AssertTrue(byType.TryGetValue(155, out var exRec) && exRec.Value == 300, "ExSkillPointRecoveryP (155) = +300 (200 talent + 100 factor)");
+
+        // 6. Wire arg encoding helpers.
+        byte[] addArgs = DlcFightRelinkAttribs.BuildRpcAddAttribAdditiveArgs(0, 547, 0);
         AssertEqual(0, ReadArgInt(addArgs, 0), "BuildRpcAddAttribAdditiveArgs attribType");
-        AssertEqual(377, ReadArgInt(addArgs, 1), "BuildRpcAddAttribAdditiveArgs value");
-        AssertEqual(800, ReadArgInt(addArgs, 2), "BuildRpcAddAttribAdditiveArgs percent");
+        AssertEqual(547, ReadArgInt(addArgs, 1), "BuildRpcAddAttribAdditiveArgs value");
+        AssertEqual(0, ReadArgInt(addArgs, 2), "BuildRpcAddAttribAdditiveArgs percent");
 
-        byte[] energyArgs = DlcFightRelinkAttribs.BuildRpcSetEnergyArgs(0, 377, 0);
+        byte[] energyArgs = DlcFightRelinkAttribs.BuildRpcSetEnergyArgs(0, 1047, 0);
         AssertEqual(0, ReadArgInt(energyArgs, 0), "BuildRpcSetEnergyArgs attribType");
-        AssertEqual(377, ReadArgInt(energyArgs, 1), "BuildRpcSetEnergyArgs value");
+        AssertEqual(1047, ReadArgInt(energyArgs, 1), "BuildRpcSetEnergyArgs value");
         AssertEqual(0, ReadArgInt(energyArgs, 2), "BuildRpcSetEnergyArgs launcherId");
+    }
+
+    private static void ValidateRelinkAttribSessionFlows()
+    {
+        DlcFightManager.ResetForTests();
+        DlcRoomModule.ResetAllRoomsForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 5000;
+        DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+        double simClock = 500.0;
+        DlcFightManager.ClockSeconds = () => simClock;
+
+        const long hostUid = 98_451;
+        const long guestUid = 98_452;
+        const long lateGuestUid = 98_453;
+        CleanupRelinkFightTestPlayer(hostUid);
+        CleanupRelinkFightTestPlayer(guestUid);
+        CleanupRelinkFightTestPlayer(lateGuestUid);
+
+        (Player pHost, Inventory iHost, Character cHost) = CreateAndInsertRelinkFightPlayer(hostUid, "AttrHost");
+        (Player pGuest, Inventory iGuest, Character cGuest) = CreateAndInsertRelinkFightPlayer(guestUid, "AttrGuest");
+        (Player pLate, Inventory iLate, Character cLate) = CreateAndInsertRelinkFightPlayer(lateGuestUid, "AttrLate");
+
+        // Distinct Host & Guest Relink builds:
+        // Host: Lv1 1021005 + Factor 10001 Lv1 (+352) + Factor 10002 Lv1 (+8%) -> Life delta +447, MaxLife 947; Attack delta +5.
+        var hostNpcData = new DlcRoomWorldNpcData
+        {
+            Id = 1051,
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005, StyleType = 1 },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
+            {
+                [1] = new()
+                {
+                    Uid = 101,
+                    MainFactors = [new() { FactorId = 10001, Level = 1, IsActive = true }],
+                    AttributeSlots = new Dictionary<int, DlcRelinkEquipAttributeSlot>
+                    {
+                        [1] = new() { Attributes = [new() { FactorId = 10002, Level = 1, IsActive = true }] },
+                    },
+                },
+            },
+        };
+        // Guest: Lv1 1051005 + Talent 1002 Lv5 (+500 Life) -> Life delta +525, MaxLife 1025; Attack delta +5.
+        var guestNpcData = new DlcRoomWorldNpcData
+        {
+            Id = 1052,
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1051005, StyleType = 1 },
+            TalentTreeData = new DlcRelinkTalentTreeData
+            {
+                TreeId = 3,
+                Talents = new Dictionary<int, DlcRelinkTalentData>
+                {
+                    [1002] = new() { TalentId = 1002, Level = 5, State = DlcRelinkModule.TalentStateActive },
+                },
+            },
+        };
+        var lateNpcData = new DlcRoomWorldNpcData
+        {
+            Id = 1053,
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1031004, StyleType = 1 },
+        };
+
+        using var mHost = new LoopbackSessionHarness(cHost, pHost, iHost, "attr-m1", true, true);
+        using var mGuest = new LoopbackSessionHarness(cGuest, pGuest, iGuest, "attr-m2", true, true);
+        using var mLate = new LoopbackSessionHarness(cLate, pLate, iLate, "attr-m3", true, true);
+        using var fHost = new LoopbackSessionHarness(cHost, pHost, iHost, "attr-f1", true, false, encrypted: false);
+        using var fGuest = new LoopbackSessionHarness(cGuest, pGuest, iGuest, "attr-f2", true, false, encrypted: false);
+        using var fLate = new LoopbackSessionHarness(cLate, pLate, iLate, "attr-f3", true, false, encrypted: false);
+
+        try
+        {
+            var nodes = new List<DlcRelinkFinalRankingNode>
+            {
+                new() { NodeId = 2, LevelId = 9025, OrderIndex = 0 },
+                new() { NodeId = 3, LevelId = 9030, OrderIndex = 1 },
+            };
+            var fight = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "attr-room",
+                FightId = "attr-fight",
+                WorldId = 902,
+                LevelId = 9025,
+                SubMode = DlcRelinkModule.RoomSubModeRank,
+                ChallengeRankId = 2,
+                FinalRankingNodes = nodes,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, ControllerId = 1, IsLocal = true, MainSession = mHost.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "AttrHost", Leader = true, WorldNpcData = hostNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = guestUid, ControllerId = 2, IsLocal = true, MainSession = mGuest.Session, PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = "AttrGuest", Leader = false, WorldNpcData = guestNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = lateGuestUid, ControllerId = 3, IsLocal = true, MainSession = mLate.Session, PlayerData = new DlcRoomPlayerData { Id = lateGuestUid, Name = "AttrLate", Leader = false, WorldNpcData = lateNpcData } },
+                ],
+            });
+
+            var nHost = ReadHarnessPush<NewJoinWorldNotify>(mHost, nameof(NewJoinWorldNotify));
+            var nGuest = ReadHarnessPush<NewJoinWorldNotify>(mGuest, nameof(NewJoinWorldNotify));
+            var nLate = ReadHarnessPush<NewJoinWorldNotify>(mLate, nameof(NewJoinWorldNotify));
+
+            // Host & Guest 2 join on time; barrier releases while Guest 3 stays unconnected (late joiner).
+            SendHarnessRequest(fHost, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nHost.WorldNo, PlayerId = (int)hostUid, Token = nHost.Token });
+            SendHarnessRequest(fGuest, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nGuest.WorldNo, PlayerId = (int)guestUid, Token = nGuest.Token });
+            Thread.Sleep(30);
+            fight.ReleaseReadyBarrier(timedOut: true);
+            _ = ReadHarnessResponseBytes(fHost, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(fGuest, nameof(JoinWorldResponse));
+
+            // 1. Host replicates its player XNpc (uuid=31):
+            //    Guest 2 MUST receive XRpcActorReplicate strictly BEFORE XRpcComponentAction(RpcAddAttribAdditive/RpcSetEnergy).
+            byte[] hostNpcRep = BuildTestActorReplicate("XNpc", 1, 9025, 31, BuildMinimalRepNpc(1051, camp: 1, isPlayer: true));
+            fHost.SendClientPush("XRpcActorReplicate", hostNpcRep);
+
+            var hLifeAdd = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(31, hLifeAdd.ActorUuid, "Host receives Life additive for uuid 31");
+            AssertEqual(0, ReadArgInt(hLifeAdd.Args, 0), "Host Life attribType is 0");
+            AssertEqual(447, ReadArgInt(hLifeAdd.Args, 1), "Host Life delta is 447 (includes +8% Factor 10002)");
+            AssertEqual(0, ReadArgInt(hLifeAdd.Args, 2), "Host Life percent is 0");
+            var hLifeEn = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(947, ReadArgInt(hLifeEn.Args, 1), "Host RpcSetEnergy sets full MaxLife 947");
+            var hAtkAdd = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(1, ReadArgInt(hAtkAdd.Args, 0), "Host Attack attribType is 1");
+            AssertEqual(5, ReadArgInt(hAtkAdd.Args, 1), "Host Attack delta is 5");
+
+            var (gPkt1Name, gPkt1Bytes) = ReadNextRawPushPacket(fGuest);
+            AssertEqual("XRpcActorReplicate", gPkt1Name, "Guest receives XRpcActorReplicate strictly BEFORE XRpcComponentAction");
+            AssertTrue(gPkt1Bytes.SequenceEqual(hostNpcRep), "Guest receives exact Host XNpc replicate first");
+            var (gPkt2Name, gPkt2Bytes) = ReadNextRawPushPacket(fGuest);
+            AssertEqual("XRpcComponentAction", gPkt2Name, "Guest receives XRpcComponentAction immediately after replicate");
+            AssertTrue(DlcFightXRpcCodec.TryInspectActionEnvelope(gPkt2Name, gPkt2Bytes, out var gLifeAdd) && gLifeAdd.RpcName == "RpcAddAttribAdditive", "Guest second push is RpcAddAttribAdditive");
+            AssertEqual(447, ReadArgInt(gLifeAdd.Args, 1), "Guest receives Host Life delta 447");
+            var gLifeEn = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(947, ReadArgInt(gLifeEn.Args, 1), "Guest receives Host full MaxLife 947");
+            _ = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcAddAttribAdditive"); // Host Attack
+
+            // 2. Guest 2 replicates its player XNpc (uuid=32) with distinct stats (MaxLife 1025):
+            //    Host MUST receive XRpcActorReplicate strictly BEFORE Guest's XRpcComponentAction, and Guest also receives its own stats.
+            byte[] guestNpcRep = BuildTestActorReplicate("XNpc", 2, 9025, 32, BuildMinimalRepNpc(1052, camp: 1, isPlayer: true));
+            fGuest.SendClientPush("XRpcActorReplicate", guestNpcRep);
+
+            var (hPkt1Name, hPkt1Bytes) = ReadNextRawPushPacket(fHost);
+            AssertEqual("XRpcActorReplicate", hPkt1Name, "Host receives Guest XRpcActorReplicate strictly BEFORE XRpcComponentAction");
+            AssertTrue(hPkt1Bytes.SequenceEqual(guestNpcRep), "Host receives exact Guest XNpc replicate");
+            var hGuestLifeAdd = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(32, hGuestLifeAdd.ActorUuid, "Host receives Guest Life additive for uuid 32");
+            AssertEqual(525, ReadArgInt(hGuestLifeAdd.Args, 1), "Host receives Guest distinct Life delta 525");
+            var hGuestLifeEn = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(1025, ReadArgInt(hGuestLifeEn.Args, 1), "Host receives Guest full MaxLife 1025");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive"); // Guest Attack
+
+            var gSelfLifeAdd = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(32, gSelfLifeAdd.ActorUuid, "Guest receives its own Life additive for uuid 32");
+            AssertEqual(525, ReadArgInt(gSelfLifeAdd.Args, 1), "Guest receives its own Life delta 525");
+            var gSelfLifeEn = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(1025, ReadArgInt(gSelfLifeEn.Args, 1), "Guest receives its own full MaxLife 1025");
+            _ = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcAddAttribAdditive"); // Guest Attack
+
+            // 3. XRpcActorReplicateList: Host replicates Boss (50) + player XNpc (33) in a list;
+            //    Guest 2 MUST receive XRpcActorReplicateList strictly BEFORE XRpcComponentAction for uuid 33.
+            byte[] repList = BuildTestActorReplicateList(
+                BuildTestActorReplicate("XNpc", 1, 9025, 50, BuildMinimalRepNpc(8007, camp: 2, isPlayer: false)),
+                BuildTestActorReplicate("XNpc", 1, 9025, 33, BuildMinimalRepNpc(1051, camp: 1, isPlayer: true)));
+            fHost.SendClientPush("XRpcActorReplicateList", repList);
+
+            var hListLife = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(33, hListLife.ActorUuid, "Host receives attrib flushed on XRpcActorReplicateList");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+
+            var (gListName, gListBytes) = ReadNextRawPushPacket(fGuest);
+            AssertEqual("XRpcActorReplicateList", gListName, "Guest receives XRpcActorReplicateList strictly BEFORE XRpcComponentAction");
+            AssertTrue(gListBytes.SequenceEqual(repList), "Guest receives exact XRpcActorReplicateList payload");
+            var gListLife = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(33, gListLife.ActorUuid, "Guest receives uuid 33 Life additive after list replicate");
+            _ = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcSetEnergy");
+            _ = ReadHarnessXRpcPush(fGuest, "XRpcComponentAction", "RpcAddAttribAdditive");
+
+            // 4. Late-joining Guest 3 connects AFTER actors 31, 32, and list (50, 33) were replicated:
+            //    MUST receive replayed XRpcActorReplicate(31) strictly BEFORE replayed RpcAddAttribAdditive/RpcSetEnergy(31),
+            //    followed by 32's replicate + attribs and list replicate + 33's attribs!
+            SendHarnessRequest(fLate, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nLate.WorldNo, PlayerId = (int)lateGuestUid, Token = nLate.Token });
+            _ = ReadHarnessResponseBytes(fLate, nameof(JoinWorldResponse));
+
+            var (l1Name, l1Bytes) = ReadNextRawPushPacket(fLate);
+            AssertEqual("XRpcActorReplicate", l1Name, "Late Guest receives Host XRpcActorReplicate first");
+            AssertTrue(l1Bytes.SequenceEqual(hostNpcRep), "Late Guest first replay is Host uuid 31");
+            var l1Add = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(31, l1Add.ActorUuid, "Late Guest receives replayed Host Life additive after replicate");
+            AssertEqual(447, ReadArgInt(l1Add.Args, 1), "Late Guest replayed Host Life delta is 447");
+            var l1En = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(947, ReadArgInt(l1En.Args, 1), "Late Guest replayed Host MaxLife is 947");
+            _ = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcAddAttribAdditive"); // Host Attack
+
+            var (l2Name, l2Bytes) = ReadNextRawPushPacket(fLate);
+            AssertEqual("XRpcActorReplicate", l2Name, "Late Guest receives Guest 2 XRpcActorReplicate before its attribs");
+            AssertTrue(l2Bytes.SequenceEqual(guestNpcRep), "Late Guest second actor replay is Guest 2 uuid 32");
+            var l2Add = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(32, l2Add.ActorUuid, "Late Guest receives replayed Guest 2 Life additive");
+            AssertEqual(525, ReadArgInt(l2Add.Args, 1), "Late Guest replayed Guest 2 Life delta is 525");
+            var l2En = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(1025, ReadArgInt(l2En.Args, 1), "Late Guest replayed Guest 2 MaxLife is 1025");
+            _ = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcAddAttribAdditive"); // Guest 2 Attack
+
+            var (l3Name, _) = ReadNextRawPushPacket(fLate);
+            AssertEqual("XRpcActorReplicateList", l3Name, "Late Guest receives XRpcActorReplicateList before uuid 33 attribs");
+            var l3Add = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(33, l3Add.ActorUuid, "Late Guest receives replayed uuid 33 attribs after list");
+            _ = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcSetEnergy");
+            _ = ReadHarnessXRpcPush(fLate, "XRpcComponentAction", "RpcAddAttribAdditive");
+
+            // 5. Actor removal (XRpcRemoveActor) clears single UUID from _attribAppliedNpcUuids so respawn re-applies stats.
+            fHost.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon("XRpcRemoveActor", BigWorldXRpc.Args(9025, 31), 9025, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(fGuest, "XRpcCommon", "XRpcRemoveActor");
+            _ = ReadHarnessXRpcPush(fLate, "XRpcCommon", "XRpcRemoveActor");
+
+            fHost.SendClientPush("XRpcActorReplicate", hostNpcRep);
+            var hRespawnLife = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(31, hRespawnLife.ActorUuid, "Removed player XNpc uuid 31 re-applies stats on respawn");
+            AssertEqual(447, ReadArgInt(hRespawnLife.Args, 1), "Respawned uuid 31 Life delta is 447");
+            var hRespawnEn = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(947, ReadArgInt(hRespawnEn.Args, 1), "Respawned uuid 31 MaxLife is 947");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+
+            // 6. Final Ranking Stage 2 switch clears _attribAppliedNpcUuids so reused player XNpc UUID re-applies on Stage 2!
+            simClock += 10.0;
+            fHost.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 40001, 1, 0f), 9025, 1, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(fHost, "XRpcCommon", "RpcLevelSettleResult");
+            _ = ReadHarnessPush<RelinkFightDropNotify>(fHost, nameof(RelinkFightDropNotify));
+
+            fHost.SendClientPush("XRpcCommon", DlcFightXRpcCodec.BuildCommon(
+                "RpcPlayerSwitchLevelRequest",
+                BigWorldXRpc.Args(1, 9025, 9030, new float[] { 0, 0, 0 }, new float[] { 0, 0, 0, 1 }, 0, 0, Array.Empty<int>(), true),
+                9025, targetControllerId: 0, controllerId: 1));
+            _ = ReadHarnessXRpcPush(fHost, "XRpcCommon", "RpcPlayerSwitchLevelNotify");
+
+            byte[] stage2HostNpcRep = BuildTestActorReplicate("XNpc", 1, 9030, 31, BuildMinimalRepNpc(1051, camp: 1, isPlayer: true));
+            fHost.SendClientPush("XRpcActorReplicate", stage2HostNpcRep);
+            var s2LifeAdd = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(31, s2LifeAdd.ActorUuid, "Stage 2 re-applies stats when player XNpc uuid 31 is reused");
+            AssertEqual(9030, s2LifeAdd.LevelId, "Stage 2 attrib action carries new stage LevelId 9030");
+            AssertEqual(447, ReadArgInt(s2LifeAdd.Args, 1), "Stage 2 Life delta is 447");
+            var s2LifeEn = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(9030, s2LifeEn.LevelId, "Stage 2 RpcSetEnergy carries new stage LevelId 9030");
+            AssertEqual(947, ReadArgInt(s2LifeEn.Args, 1), "Stage 2 MaxLife is 947");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+        }
+        finally
+        {
+            CleanupRelinkFightTestPlayer(hostUid);
+            CleanupRelinkFightTestPlayer(guestUid);
+            CleanupRelinkFightTestPlayer(lateGuestUid);
+        }
+
+        // 7. Remote P2P Co-op Host + Remote Guest: verify P2P wire order (XRpcActorReplicate before XRpcComponentAction),
+        //    remote Guest distinct stats, and late-joining remote P2P Guest replay order!
+        ValidateRelinkAttribRemoteP2POrder(hostNpcData, guestNpcData);
+    }
+
+    private static void ValidateRelinkAttribRemoteP2POrder(DlcRoomWorldNpcData hostNpcData, DlcRoomWorldNpcData guestNpcData)
+    {
+        DlcFightManager.ResetForTests();
+        P2PBridge.ResetForTests();
+        DlcFightManager.EnsureInitialized();
+        DlcFightManager.EnableBackgroundWrestleTick = false;
+        DlcFightManager.ReadyBarrierTimeoutMsOverride = 5000;
+
+        const long hostUid = 98_461;
+        const long remoteGuestUid = 98_462;
+        const string hostPeer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string remoteGuestPeer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        CleanupRelinkFightTestPlayer(hostUid);
+        (Player pHost, Inventory iHost, Character cHost) = CreateAndInsertRelinkFightPlayer(hostUid, "P2PAttrHost");
+
+        using var mHost = new LoopbackSessionHarness(cHost, pHost, iHost, "p2p-attr-m1", true, true);
+        using var fHost = new LoopbackSessionHarness(cHost, pHost, iHost, "p2p-attr-f1", true, false, encrypted: false);
+
+        var p2pFrames = new List<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] Payload)>();
+        P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+        P2PBridge.LeaveRelinkFightOverride = _ => true;
+        P2PBridge.SendRelinkFightStartOverride = (_, _, _, _) => true;
+        P2PBridge.SendRelinkFightFrameOverride = (_, fromCtrl, toCtrl, packetName, payload) =>
+        {
+            p2pFrames.Add((fromCtrl, toCtrl, packetName, payload));
+            return true;
+        };
+
+        try
+        {
+            var fight = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "p2p-attr-room",
+                FightId = "p2p-attr-fight",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant { PlayerId = hostUid, ControllerId = 1, WireUid = 0x5000_0001u, PeerId = hostPeer, IsLocal = true, MainSession = mHost.Session, PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = "P2PAttrHost", Leader = true, WorldNpcData = hostNpcData } },
+                    new DlcRoomFightParticipant { PlayerId = remoteGuestUid, ControllerId = 2, WireUid = 0x5000_0002u, PeerId = remoteGuestPeer, IsLocal = false, MainSession = null, PlayerData = new DlcRoomPlayerData { Id = remoteGuestUid, Name = "P2PAttrGuest", Leader = false, WorldNpcData = guestNpcData } },
+                ],
+            });
+
+            var nHost = ReadHarnessPush<NewJoinWorldNotify>(mHost, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(fHost, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = nHost.WorldNo, PlayerId = (int)hostUid, Token = nHost.Token });
+            Thread.Sleep(20);
+            fight.ReleaseReadyBarrier(timedOut: true);
+            _ = ReadHarnessResponseBytes(fHost, nameof(JoinWorldResponse));
+
+            p2pFrames.Clear();
+            byte[] hostNpcRep = BuildTestActorReplicate("XNpc", 1, 9002, 31, BuildMinimalRepNpc(1051, camp: 1, isPlayer: true));
+            fHost.SendClientPush("XRpcActorReplicate", hostNpcRep);
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+
+            // Live P2P broadcast order: XRpcActorReplicate MUST precede XRpcComponentAction!
+            int repIdx = p2pFrames.FindIndex(f => f.PacketName == "XRpcActorReplicate");
+            int compIdx = p2pFrames.FindIndex(f => f.PacketName == "XRpcComponentAction");
+            AssertTrue(repIdx >= 0 && compIdx > repIdx, "Live P2P broadcast sends XRpcActorReplicate strictly BEFORE XRpcComponentAction");
+
+            // Remote Guest joins late via ControlPeerJoined -> receives ControlStartBarrierRelease,
+            // then replayed XRpcActorReplicate strictly BEFORE replayed XRpcComponentAction (Life + SetEnergy + Attack)!
+            p2pFrames.Clear();
+            fight.HandleRemoteP2PFrame(remoteGuestPeer, 2, 1, DlcFightSession.ControlPeerJoined, []);
+            var replayToGuest = p2pFrames.Where(f => f.ToCtrl == 2).ToList();
+            int replayRepIdx = replayToGuest.FindIndex(f => f.PacketName == "XRpcActorReplicate");
+            int replayCompIdx = replayToGuest.FindIndex(f => f.PacketName == "XRpcComponentAction");
+            AssertTrue(replayRepIdx >= 0 && replayCompIdx > replayRepIdx, "Late-joining remote P2P Guest receives replayed XRpcActorReplicate strictly BEFORE XRpcComponentAction");
+            AssertTrue(
+                DlcFightXRpcCodec.TryInspectActionEnvelope("XRpcComponentAction", replayToGuest[replayCompIdx].Payload, out var replayedLife)
+                && replayedLife.RpcName == "RpcAddAttribAdditive"
+                && ReadArgInt(replayedLife.Args, 1) == 447,
+                "Late-joining remote P2P Guest receives Host Life additive (447)");
+            AssertTrue(
+                DlcFightXRpcCodec.TryInspectActionEnvelope("XRpcComponentAction", replayToGuest[replayCompIdx + 1].Payload, out var replayedEnergy)
+                && replayedEnergy.RpcName == "RpcSetEnergy"
+                && ReadArgInt(replayedEnergy.Args, 1) == 947,
+                "Late-joining remote P2P Guest receives Host full MaxLife RpcSetEnergy (947)");
+
+            // Remote Guest replicates its own player XNpc (uuid=40) over P2P -> Host applies Guest's distinct stats (525 / 1025).
+            p2pFrames.Clear();
+            byte[] remoteGuestNpcRep = BuildTestActorReplicate("XNpc", 2, 9002, 40, BuildMinimalRepNpc(1052, camp: 1, isPlayer: true));
+            fight.HandleRemoteP2PFrame(remoteGuestPeer, 2, 0, "XRpcActorReplicate", remoteGuestNpcRep);
+
+            var (hPktName, hPktBytes) = ReadNextRawPushPacket(fHost);
+            AssertEqual("XRpcActorReplicate", hPktName, "Host receives remote Guest XRpcActorReplicate before XRpcComponentAction");
+            AssertTrue(hPktBytes.SequenceEqual(remoteGuestNpcRep), "Host receives exact remote Guest replicate");
+            var hRemoteAdd = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(40, hRemoteAdd.ActorUuid, "Host receives remote Guest uuid 40 Life additive");
+            AssertEqual(525, ReadArgInt(hRemoteAdd.Args, 1), "Host receives remote Guest distinct Life delta 525");
+            var hRemoteEn = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(1025, ReadArgInt(hRemoteEn.Args, 1), "Host receives remote Guest full MaxLife 1025");
+            _ = ReadHarnessXRpcPush(fHost, "XRpcComponentAction", "RpcAddAttribAdditive");
+
+            AssertTrue(
+                p2pFrames.Any(f => f.PacketName == "XRpcComponentAction"
+                    && DlcFightXRpcCodec.TryInspectActionEnvelope("XRpcComponentAction", f.Payload, out var env)
+                    && env.RpcName == "RpcSetEnergy"
+                    && env.ActorUuid == 40
+                    && ReadArgInt(env.Args, 1) == 1025),
+                "Remote P2P Guest also receives its own RpcSetEnergy (1025) broadcast from Host");
+        }
+        finally
+        {
+            P2PBridge.ResetForTests();
+            CleanupRelinkFightTestPlayer(hostUid);
+        }
     }
 }
