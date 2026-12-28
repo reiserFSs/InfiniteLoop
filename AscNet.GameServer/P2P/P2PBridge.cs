@@ -1186,7 +1186,10 @@ internal static class P2PBridge
         if (!IsEnabled || !_connected || !IsValidNodeId(hostPeerId) || string.IsNullOrWhiteSpace(roomId))
             return false;
         if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+        {
+            Log.Warn($"Dropping send_relink_room_join to {hostPeerId} for room '{roomId}': payload length {payloadJson.Length} exceeds {MaxRelinkRoomPayloadChars}");
             return false;
+        }
         SendCommandFireAndForget(new
         {
             op = "send_relink_room_join",
@@ -1212,7 +1215,10 @@ internal static class P2PBridge
         if (!IsEnabled || !_connected || !IsValidNodeId(hostPeerId) || string.IsNullOrWhiteSpace(roomId))
             return false;
         if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+        {
+            Log.Warn($"Dropping send_relink_room_join (wait) to {hostPeerId} for room '{roomId}': payload length {payloadJson.Length} exceeds {MaxRelinkRoomPayloadChars}");
             return false;
+        }
 
         string normalizedHost = hostPeerId.Trim().ToLowerInvariant();
         string normalizedRoom = Clamp(roomId, MaxRelinkIdLength);
@@ -1250,7 +1256,10 @@ internal static class P2PBridge
         if (!IsEnabled || !_connected || !IsValidNodeId(targetPeerId) || string.IsNullOrWhiteSpace(roomId))
             return false;
         if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+        {
+            Log.Warn($"Dropping send_relink_room_join_ack to {targetPeerId} for room '{roomId}': payload length {payloadJson.Length} exceeds {MaxRelinkRoomPayloadChars}");
             return false;
+        }
         SendCommandFireAndForget(new
         {
             op = "send_relink_room_join_ack",
@@ -1314,7 +1323,10 @@ internal static class P2PBridge
         if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId) || string.IsNullOrWhiteSpace(action))
             return false;
         if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+        {
+            Log.Warn($"Dropping send_relink_room_action '{action}' to {peerId} for room '{roomId}': payload length {payloadJson.Length} exceeds {MaxRelinkRoomPayloadChars}");
             return false;
+        }
         SendCommandFireAndForget(new
         {
             op = "send_relink_room_action",
@@ -1331,7 +1343,10 @@ internal static class P2PBridge
         if (!IsEnabled || !_connected || !IsValidNodeId(peerId) || string.IsNullOrWhiteSpace(roomId))
             return false;
         if (payloadJson is { Length: > MaxRelinkRoomPayloadChars })
+        {
+            Log.Warn($"Dropping send_relink_room_state seq={seq} to {peerId} for room '{roomId}': payload length {payloadJson.Length} exceeds {MaxRelinkRoomPayloadChars}");
             return false;
+        }
         SendCommandFireAndForget(new
         {
             op = "send_relink_room_state",

@@ -37,8 +37,8 @@ const MAX_CLOCK_SKEW_MS: u64 = 120_000;
 const GOSSIP_EPOCH_SECS: i64 = 300;
 const REPLAY_MAX_PER_SENDER: usize = 2_048;
 const REPLAY_MAX_SENDERS: usize = 2_048;
-const BUCKETS: &[usize] = &[256, 1024, 4096, 16384, 65536];
-pub(crate) const MAX_DIRECT_PLAINTEXT_BYTES: usize = 65_536 - 4;
+const BUCKETS: &[usize] = &[256, 1024, 4096, 16384, 65536, 131072];
+pub(crate) const MAX_DIRECT_PLAINTEXT_BYTES: usize = 131_072 - 4;
 
 /// Distinguishes a decryption/decapsulation mismatch (which may warrant a PQ rekey after peer restart)
 /// from hard security rejections (bad signature, replay, clock skew, version mismatch).
@@ -602,7 +602,7 @@ fn pad_bucket(plaintext: &[u8]) -> Result<Vec<u8>> {
         .iter()
         .copied()
         .find(|&b| b >= needed)
-        .ok_or_else(|| anyhow!("plaintext exceeds maximum 64 KiB padded bucket"))?;
+        .ok_or_else(|| anyhow!("plaintext exceeds maximum 128 KiB padded bucket"))?;
     let mut out = vec![0u8; target];
     out[..4].copy_from_slice(&(plaintext.len() as u32).to_le_bytes());
     out[4..4 + plaintext.len()].copy_from_slice(plaintext);
@@ -744,6 +744,13 @@ mod tests {
         // Wrong expected sender must be rejected
         let env3 = alice.seal_direct(&bob_id, &bob_ek, msg).expect("seal 3");
         assert!(bob.open_direct(&bob_id, &env3).is_err());
+
+        // Large 128 KiB bucket roundtrip (> 64 KiB plaintext for 3-player Relink room snapshots)
+        let large_msg = vec![0x42u8; 90_000];
+        let large_env = alice.seal_direct(&bob_id, &bob_ek, &large_msg).expect("seal 128k");
+        assert_eq!(large_env.ciphertext.len(), 131_072 + 16);
+        let large_opened = bob.open_direct(&alice_id, &large_env).expect("open 128k");
+        assert_eq!(large_opened, large_msg);
     }
 
     #[test]

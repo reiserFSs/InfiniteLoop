@@ -40,6 +40,7 @@ internal partial class Program
             ValidateReviewHardeningScenarios();
             ValidatePlaintextFightWireAndHostResolution();
             ValidateRelinkLoadingScreenHandshake();
+            ValidateRelinkRetreatForceExitFlows();
             Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
         }
         finally
@@ -1982,6 +1983,7 @@ internal partial class Program
             DlcFightManager.ClockSeconds = () => simClock;
             DlcFightManager.EnableBackgroundWrestleTick = false;
             DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
             DlcFightManager.LoadingStageBarrierTimeoutMsOverride = 0;
             DlcFightManager.PostSettleFinishDelayMsOverride = 0;
 
@@ -2024,6 +2026,7 @@ internal partial class Program
             DlcFightManager.ClockSeconds = () => simClock;
             DlcFightManager.EnableBackgroundWrestleTick = false;
             DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
             DlcFightManager.LoadingStageBarrierTimeoutMsOverride = 60;
             DlcFightManager.PostSettleFinishDelayMsOverride = 0;
             DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? guestMain.Session : null;
@@ -2267,6 +2270,707 @@ internal partial class Program
             CleanupRelinkFightTestPlayer(hostUid);
             CleanupRelinkFightTestPlayer(guestUid);
         }
+    }
+
+    /// <summary>
+    /// Regression harness for the 7.0 Pause -> Quit/Retreat freeze bug:
+    /// XFightClient.RequestExitFight calls StopUpdateLevel() + LeaveWorldRequest, and RpcFinishFight
+    /// queues XExitFightJob whose Execute() blocks forever on CheckLuaSettleCb (XDlcWorld:HasResult)
+    /// until DlcBossSettleResponse arrives on the main socket.
+    /// Pins Solo Casual, Solo FinalRanking, Post-Win Retreat, P2P Co-op Guest Retreat, P2P Co-op Host Retreat,
+    /// P2P Host Crash Fallback, and Same-Server Local Co-op Guest Retreat.
+    /// </summary>
+    private static void ValidateRelinkRetreatForceExitFlows()
+    {
+        const long hostUid = 98_701;
+        const long guestUid = 98_702;
+        const uint hostWire = 0x4009_0001u;
+        const uint guestWire = 0x4009_0002u;
+        const string hostPeer = "1111111111111111111111111111111111111111111111111111111111111111";
+        const string guestPeer = "2222222222222222222222222222222222222222222222222222222222222222";
+
+        CleanupRelinkFightTestPlayer(hostUid);
+        CleanupRelinkFightTestPlayer(guestUid);
+        (Player hp, Inventory hi, Character hc) = CreateAndInsertRelinkFightPlayer(hostUid, "RetreatHost");
+        (Player gp, Inventory gi, Character gc) = CreateAndInsertRelinkFightPlayer(guestUid, "RetreatGuest");
+        var hst = DlcRelinkModule.EnsureState(hp, DlcRelinkModule.Clock(), out _);
+        var gst = DlcRelinkModule.EnsureState(gp, DlcRelinkModule.Clock(), out _);
+        hp.Save();
+        gp.Save();
+
+        using var hostMain = new LoopbackSessionHarness(hc, hp, hi, "retreat-host-main", true, true);
+        using var guestMain = new LoopbackSessionHarness(gc, gp, gi, "retreat-guest-main", true, true);
+
+        bool savedP2PEnabled = AscNet.Common.Common.config.P2P.Enabled;
+        try
+        {
+            AscNet.Common.Common.config.P2P.Enabled = true;
+            // ---- 1. Solo Casual Pause Retreat (LeaveWorldRequest) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            double simClock = 1000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+            long storeCoinBefore = hi.Items.FirstOrDefault(i => i.Id == DlcRelinkModule.StoreCoinItemId)?.Count ?? 0L;
+            long gameplayCoinBefore = hi.Items.FirstOrDefault(i => i.Id == DlcRelinkModule.GameplayCoinItemId)?.Count ?? 0L;
+            int fightTimesBefore = hst.Levels.TryGetValue(9002, out var preRec) ? preRec.FightTimes : 0;
+
+            SendHarnessRequest(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 601,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            AssertEqual(0, ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse)).Code,
+                "Retreat solo: create room succeeds");
+            var soloRoom = DlcRoomModule.GetRoomForPlayer(hostUid)!;
+            SendHarnessRequest(hostMain, nameof(DlcMatchRoomRequest), 602, new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            AssertEqual(0, ReadHarnessResponse<DlcMatchRoomResponse>(hostMain, nameof(DlcMatchRoomResponse)).Code,
+                "Retreat solo: match room succeeds");
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(soloRoom.RoomId), "Retreat solo: launch succeeds");
+            var soloJoin = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+
+            using var soloFight = new LoopbackSessionHarness(hc, hp, hi, "retreat-solo-f", true, false, encrypted: false);
+            SendHarnessRequest(soloFight, nameof(JoinWorldRequest), 1,
+                new JoinWorldRequest { WorldNo = soloJoin.WorldNo, PlayerId = (int)hostUid, Token = soloJoin.Token });
+            _ = ReadHarnessResponseBytes(soloFight, nameof(JoinWorldResponse));
+
+            // Advance clock 42s and record 50% boss HP lost so partial defeat rewards WOULD trigger if ForceExit failed to suppress them.
+            simClock += 42.0;
+            soloFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 133026, 50), 9002, 1, 0, 1));
+            Thread.Sleep(30);
+
+            SendHarnessRequest(soloFight, nameof(LeaveWorldRequest), 2, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(soloFight, nameof(LeaveWorldResponse)).Code,
+                "Solo LeaveWorldRequest returns LeaveWorldResponse Code=0");
+
+            // Main socket MUST receive ForceExit DlcBossSettleResponse BEFORE/WITH RpcFinishFight so XExitFightJob unblocks!
+            var soloSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
+            AssertEqual(false, soloSettle.SettleData.ResultData.IsPlayerWin, "Solo retreat IsPlayerWin is false");
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, soloSettle.SettleData.ResultData.SettleState,
+                "Solo retreat SettleState is ForceExit (1)");
+            AssertEqual(42, soloSettle.SettleData.ResultData.FinishTime, "Solo retreat FinishTime reflects elapsed seconds");
+            AssertTrue(soloSettle.SettleData.ResultData.PlayerData.TryGetValue(hostUid, out var soloPlayerData),
+                "Solo retreat PlayerData contains local player");
+            AssertEqual(42, soloPlayerData!.SettleTime, "Solo retreat PlayerData[uid].SettleTime matches elapsed time for XUiPanelDlcRelinkSettlementResult");
+            AssertEqual(0, soloSettle.SettleData.RewardGoodsList.Count, "Solo retreat grants no partial defeat rewards");
+            AssertEqual(0, soloSettle.SettleData.RelinkSettleResult.RewardGoodsList.Count, "Solo retreat RelinkSettleResult has no reward goods");
+            AssertTrue(soloSettle.SettleData.RelinkSettleResult.SettleResults.Count == 1, "Solo retreat populates SettleResults");
+            AssertTrue(soloSettle.SettleData.RelinkSettleResult.FinalRankingSettle is null, "Solo casual retreat has null FinalRankingSettle");
+
+            _ = ReadHarnessXRpcPush(soloFight, "XRpcCommon", "RpcFinishFight");
+            AssertEqual(0, ReadHarnessPush<FightFinishNotify>(soloFight, nameof(FightFinishNotify)).Code,
+                "Solo retreat delivers FightFinishNotify");
+            var soloRebuilt = ReadHarnessPush<DlcRebuildRoomAfterFight>(hostMain, nameof(DlcRebuildRoomAfterFight));
+            AssertEqual(DlcRoomModule.RoomStateNormal, soloRebuilt.RoomData.State, "Solo retreat rebuilds room to RoomStateNormal");
+            AssertTrue(DlcFightManager.GetFightByWorldNo(soloJoin.WorldNo) is null, "Solo retreat disposes fight session");
+
+            AssertEqual(storeCoinBefore, hi.Items.FirstOrDefault(i => i.Id == DlcRelinkModule.StoreCoinItemId)?.Count ?? 0,
+                "Solo retreat does not grant StoreCoin");
+            AssertEqual(gameplayCoinBefore, hi.Items.FirstOrDefault(i => i.Id == DlcRelinkModule.GameplayCoinItemId)?.Count ?? 0,
+                "Solo retreat does not grant GameplayCoin");
+            AssertEqual(fightTimesBefore, hst.Levels.TryGetValue(9002, out var postRec) ? postRec.FightTimes : 0,
+                "Solo retreat does not mutate FightTimes");
+
+            // Duplicate LeaveWorldRequest on already-disposed fight socket still returns LeaveWorldResponse Code=0 cleanly.
+            SendHarnessRequest(soloFight, nameof(LeaveWorldRequest), 3, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(soloFight, nameof(LeaveWorldResponse)).Code,
+                "Post-dispose duplicate LeaveWorldRequest returns LeaveWorldResponse Code=0");
+
+            // ---- 2. Solo FinalRanking Retreat (LeaveWorldRequest) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 2000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+            int rankScoreBefore = hst.FinalRankingScore;
+            var frSpec = new DlcRoomFightLaunchSpec
+            {
+                RoomId = "retreat-fr-room",
+                FightId = "retreat-fr-fight",
+                WorldId = 902,
+                LevelId = 9025,
+                SubMode = DlcRelinkModule.RoomSubModeRank,
+                ChallengeRankId = 1,
+                FinalRankingNodes = [new DlcRelinkFinalRankingNode { NodeId = 1, LevelId = 9025, OrderIndex = 1 }],
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = hostMain.Session,
+                        PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = hp.PlayerData.Name, Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hp, hst) }
+                    }
+                ]
+            };
+            _ = DlcFightManager.LaunchFromRoom(frSpec);
+            var frJoin = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            using var frFight = new LoopbackSessionHarness(hc, hp, hi, "retreat-fr-f", true, false, encrypted: false);
+            SendHarnessRequest(frFight, nameof(JoinWorldRequest), 1,
+                new JoinWorldRequest { WorldNo = frJoin.WorldNo, PlayerId = (int)hostUid, Token = frJoin.Token });
+            _ = ReadHarnessResponseBytes(frFight, nameof(JoinWorldResponse));
+
+            simClock += 19.0;
+            SendHarnessRequest(frFight, nameof(LeaveWorldRequest), 2, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(frFight, nameof(LeaveWorldResponse)).Code,
+                "FinalRanking retreat returns LeaveWorldResponse Code=0");
+            var frSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, frSettle.SettleData.ResultData.SettleState,
+                "FinalRanking retreat SettleState is ForceExit (1)");
+            AssertEqual(19, frSettle.SettleData.ResultData.FinishTime, "FinalRanking retreat FinishTime is 19s");
+            AssertTrue(frSettle.SettleData.RelinkSettleResult.FinalRankingSettle is null,
+                "FinalRanking retreat does not emit FinalRankingSettle rank mutation");
+            AssertEqual(9025, frSettle.SettleData.ResultData.PlayerData[hostUid].RelinkResultData.FinalRankingFailLevelId,
+                "FinalRanking retreat records current stage as FinalRankingFailLevelId");
+            AssertEqual(rankScoreBefore, hst.FinalRankingScore, "FinalRanking retreat does not mutate player FinalRankingScore");
+            _ = ReadHarnessXRpcPush(frFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(frFight, nameof(FightFinishNotify));
+
+            // ---- 3. Post-Win Retreat during post-settle delay (must NOT double-settle or overwrite Win with ForceExit) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 3000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 60_000; // keep fight alive in win portal countdown
+
+            SendHarnessRequest(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 603,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            _ = ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse));
+            var postWinRoom = DlcRoomModule.GetRoomForPlayer(hostUid)!;
+            SendHarnessRequest(hostMain, nameof(DlcMatchRoomRequest), 604, new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            _ = ReadHarnessResponse<DlcMatchRoomResponse>(hostMain, nameof(DlcMatchRoomResponse));
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(postWinRoom.RoomId), "Post-win retreat: launch succeeds");
+            var pwJoin = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+
+            using var pwFight = new LoopbackSessionHarness(hc, hp, hi, "retreat-pw-f", true, false, encrypted: false);
+            SendHarnessRequest(pwFight, nameof(JoinWorldRequest), 1,
+                new JoinWorldRequest { WorldNo = pwJoin.WorldNo, PlayerId = (int)hostUid, Token = pwJoin.Token });
+            _ = ReadHarnessResponseBytes(pwFight, nameof(JoinWorldResponse));
+
+            simClock += 25.0;
+            pwFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1), 9002, 1, 0, 1));
+            var winSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
+            AssertEqual(true, winSettle.SettleData.ResultData.IsPlayerWin, "Boss kill settles as Win before early exit");
+            AssertEqual(DlcFightSettlement.SettleStateNone, winSettle.SettleData.ResultData.SettleState, "Boss kill SettleState is None (0)");
+
+            // Tap Retreat during portal countdown: immediately finishes without sending a second ForceExit DlcBossSettleResponse.
+            SendHarnessRequest(pwFight, nameof(LeaveWorldRequest), 2, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(pwFight, nameof(LeaveWorldResponse)).Code,
+                "Post-win LeaveWorldRequest returns Code=0");
+            _ = ReadHarnessXRpcPush(pwFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(pwFight, nameof(FightFinishNotify));
+            var pwMainPushes = DrainHarnessPushNames(hostMain, nameof(DlcRebuildRoomAfterFight));
+            AssertEqual(false, pwMainPushes.Contains(nameof(DlcBossSettleResponse)),
+                "Post-win Retreat MUST NOT push a second ForceExit DlcBossSettleResponse");
+
+            // ---- 4. P2P Co-op Guest Retreat (LeaveWorldRequest on Guest; Host fight + Host room stay alive!) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 4000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? guestMain.Session : null;
+            P2PBridge.SetConnectedForTests(true);
+
+            var hostP2POut = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            var guestP2POut = new ConcurrentQueue<(byte FromCtrl, byte ToCtrl, string PacketName, byte[] RawBytes)>();
+            string? capturedStartJson = null;
+            bool guestLeftFightP2P = false;
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = fid => { if (fid == "coop-retreat-g") guestLeftFightP2P = true; return true; };
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, json) => { capturedStartJson = json; return true; };
+            P2PBridge.SendRelinkFightFrameOverride = (_, fromCtrl, toCtrl, pktName, raw) =>
+            {
+                if (fromCtrl == 1) hostP2POut.Enqueue((fromCtrl, toCtrl, pktName, raw));
+                else guestP2POut.Enqueue((fromCtrl, toCtrl, pktName, raw));
+                return true;
+            };
+
+            // Create a real Host room + remote Guest member, enter Prep -> Launch into RoomStateFight (PrepStage still set!).
+            P2PBridge.SetLocalIdentityForTests(hostPeer, hostWire);
+            SendHarnessRequest(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 605,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            _ = ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse));
+            var coopHostRoom = DlcRoomModule.GetRoomForPlayer(hostUid)!;
+            string hostRoomId = coopHostRoom.RoomId;
+
+            // Add remote Guest into Host room via real P2P join handler.
+            DlcRoomModule.OnP2PRelinkRoomJoin(
+                guestPeer,
+                guestWire,
+                hostRoomId,
+                new P2PPeerProfile { Name = "RetreatGuest", Level = 80 },
+                "{\"character_id\":1021005,\"final_ranking_id\":1}");
+            AssertEqual(2, coopHostRoom.Members.Count, "Host room has Host + remote Guest");
+            coopHostRoom.PrepStage = DlcRelinkModule.PrepStagePrep;
+            coopHostRoom.State = DlcRoomModule.RoomStateFight;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            // Create Guest's real remote shadow room (distinct room id so same-process Host Rooms[hostRoomId] does not shadow P2P join).
+            const string guestShadowRoomId = "remote-coop-retreat-room";
+            P2PBridge.SetLocalIdentityForTests(guestPeer, guestWire);
+            string guestFightShadowSnap = $$"""
+                {"room_id":"{{guestShadowRoomId}}","host_peer_id":"{{hostPeer}}","world_id":902,"level_id":9002,"is_online":true,"auto_match":true,
+                 "state":{{DlcRoomModule.RoomStateFight}},"ability_limit":0,"sub_mode":0,"preferred_level_ids":[9002],"need_match_teammate":true,
+                 "prep_stage":{{DlcRelinkModule.PrepStagePrep}},
+                 "leader_wire_uid":{{hostWire}},"original_leader_wire_uid":{{hostWire}},
+                 "members":[
+                    {"peer_id":"{{hostPeer}}","wire_uid":{{hostWire}},"state":0,"show_state":1,"character_id":1051005,"final_ranking_id":1,"player_data":{"Id":{{hostWire}},"Name":"RetreatHost","Level":80} },
+                    {"peer_id":"{{guestPeer}}","wire_uid":{{guestWire}},"state":0,"show_state":1,"character_id":1021005,"final_ranking_id":1,"player_data":{"Id":{{guestWire}},"Name":"RetreatGuest","Level":80} }
+                 ]}
+                """.Replace("\n", "").Replace("\r", "");
+            _ = Task.Run(() =>
+            {
+                for (int i = 0; i < 200; i++)
+                {
+                    if (P2PBridge.TryDequeueOutboundCommandForTests(out string cmdLine)
+                        && cmdLine.Contains("\"send_relink_room_join\"", StringComparison.Ordinal))
+                    {
+                        string escapedSnap = Newtonsoft.Json.JsonConvert.ToString(guestFightShadowSnap);
+                        P2PBridge.HandleEventLine($$"""
+                            {"event":"relink_room_join_ack","from_peer":"{{hostPeer}}","from_uid":{{hostWire}},
+                             "room_id":"{{guestShadowRoomId}}","accepted":true,"code":0,"payload_json":{{escapedSnap}}}
+                            """);
+                        return;
+                    }
+                    Thread.Sleep(5);
+                }
+            });
+            SendHarnessRequest(guestMain, nameof(DlcEnterTargetRoomRequest), 606,
+                new DlcEnterTargetRoomRequest { RoomId = guestShadowRoomId, NodeId = hostPeer, WorldId = 902, LevelId = 9002 });
+            AssertEqual(0, ReadHarnessResponse<DlcEnterTargetRoomResponse>(guestMain, nameof(DlcEnterTargetRoomResponse)).Code,
+                "Guest joined shadow room");
+            AssertTrue(DlcRoomModule.GetRoomForPlayer(guestUid) is { IsRemoteShadow: true, State: DlcRoomModule.RoomStateFight },
+                "Guest shadow room is in RoomStateFight");
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            using var coopHostFight = new LoopbackSessionHarness(hc, hp, hi, "coop-retreat-hf", true, false, encrypted: false);
+            using var coopGuestFight = new LoopbackSessionHarness(gc, gp, gi, "coop-retreat-gf", true, false, encrypted: false);
+
+            var hostFightObj = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = hostRoomId,
+                FightId = "coop-retreat-h",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = hostMain.Session,
+                        PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = hp.PlayerData.Name, Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hp, hst) }
+                    },
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = false,
+                        PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = gp.PlayerData.Name, Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(gp, gst) }
+                    }
+                ]
+            });
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, guestShadowRoomId, "coop-retreat-g",
+                capturedStartJson!
+                    .Replace("\"coop-retreat-h\"", "\"coop-retreat-g\"")
+                    .Replace($"\"{hostRoomId}\"", $"\"{guestShadowRoomId}\""));
+            var guestFightObj = DlcFightManager.GetFightById("coop-retreat-g")!;
+            var chn = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            var cgn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+
+            SendHarnessRequest(coopHostFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = chn.WorldNo, PlayerId = (int)hostUid, Token = chn.Token });
+            SendHarnessRequest(coopGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = cgn.WorldNo, PlayerId = (int)guestUid, Token = cgn.Token });
+            for (int spin = 0; spin < 50 && guestP2POut.IsEmpty; spin++) Thread.Sleep(10);
+            while (guestP2POut.TryDequeue(out var gf)) hostFightObj.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+            for (int spin = 0; spin < 50 && hostP2POut.IsEmpty; spin++) Thread.Sleep(10);
+            while (hostP2POut.TryDequeue(out var hf)) guestFightObj.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            _ = ReadHarnessResponseBytes(coopHostFight, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(coopGuestFight, nameof(JoinWorldResponse));
+
+            // Guest taps Retreat -> LeaveWorldRequest!
+            simClock += 31.0;
+            SendHarnessRequest(coopGuestFight, nameof(LeaveWorldRequest), 2, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(coopGuestFight, nameof(LeaveWorldResponse)).Code,
+                "Co-op Guest LeaveWorldRequest returns Code=0");
+            var guestRetreatSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, guestRetreatSettle.SettleData.ResultData.SettleState,
+                "Co-op Guest retreat receives ForceExit (1) DlcBossSettleResponse");
+            AssertEqual(false, guestRetreatSettle.SettleData.ResultData.IsPlayerWin, "Co-op Guest retreat IsPlayerWin is false");
+            AssertEqual(31, guestRetreatSettle.SettleData.ResultData.PlayerData[guestUid].SettleTime,
+                "Co-op Guest retreat SettleTime is 31s");
+            _ = ReadHarnessPush<DlcRoomRemoveNotify>(guestMain, nameof(DlcRoomRemoveNotify));
+            _ = ReadHarnessXRpcPush(coopGuestFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(coopGuestFight, nameof(FightFinishNotify));
+            AssertEqual(true, guestFightObj.IsDisposed, "Co-op Guest fight session disposed on LeaveWorldRequest");
+            AssertTrue(DlcRoomModule.GetRoomForPlayer(guestUid) is null, "Co-op Guest detached from stale RoomStateFight shadow room");
+            for (int spin = 0; spin < 50 && !Volatile.Read(ref guestLeftFightP2P); spin++) Thread.Sleep(10);
+            AssertEqual(true, Volatile.Read(ref guestLeftFightP2P), "Co-op Guest leaves P2P fight stream");
+
+            bool guestSentRoomLeave = false;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string outCmd))
+            {
+                if (outCmd.Contains("\"send_relink_room_leave\"", StringComparison.Ordinal) && outCmd.Contains(guestShadowRoomId, StringComparison.Ordinal))
+                    guestSentRoomLeave = true;
+            }
+            AssertEqual(true, guestSentRoomLeave, "Co-op Guest notifies Host of room leave via send_relink_room_leave");
+
+            // Deliver Guest's ControlGuestLeave P2P frame + room leave to Host -> Host stays in fight & Host room is NOT dissolved!
+            bool sawGuestLeaveFrame = false;
+            while (guestP2POut.TryDequeue(out var gf))
+            {
+                if (gf.PacketName == DlcFightSession.ControlGuestLeave)
+                    sawGuestLeaveFrame = true;
+                hostFightObj.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+            }
+            AssertEqual(true, sawGuestLeaveFrame, "Co-op Guest sends ControlGuestLeave frame to Host before leaving");
+            var hostSawLeaveLevel = ReadHarnessXRpcPush(coopHostFight, "XRpcCommon", "RpcControllerLeaveLevel");
+            AssertEqual(9002, ReadArgInt(hostSawLeaveLevel.Args, 0), "Host broadcasts RpcControllerLeaveLevel level=9002");
+            AssertEqual(2, ReadArgInt(hostSawLeaveLevel.Args, 1), "Host broadcasts RpcControllerLeaveLevel ctrl=2");
+            AssertEqual(false, hostFightObj.IsDisposed, "Host fight remains alive after Guest retreats");
+
+            P2PBridge.SetLocalIdentityForTests(hostPeer, hostWire);
+            DlcRoomModule.OnP2PRelinkRoomLeave(guestPeer, guestWire, hostRoomId, 0);
+            var hostRoomAfterGuestLeft = DlcRoomModule.GetRoomForPlayer(hostUid);
+            AssertTrue(hostRoomAfterGuestLeft is not null && hostRoomAfterGuestLeft.RoomId == hostRoomId,
+                "Host room MUST NOT dissolve when Guest leaves mid-fight even with PrepStage still set");
+            AssertEqual(DlcRoomModule.RoomStateFight, hostRoomAfterGuestLeft!.State, "Host room remains in RoomStateFight");
+            AssertEqual(1, hostRoomAfterGuestLeft.Members.Count, "Departed Guest removed from Host room");
+
+            // ---- 5. P2P Co-op Host Retreat (LeaveWorldRequest on Host; BOTH Host and Guest receive ForceExit DlcBossSettleResponse!) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 5000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? guestMain.Session : null;
+            while (hostP2POut.TryDequeue(out _)) { }
+            while (guestP2POut.TryDequeue(out _)) { }
+            capturedStartJson = null;
+
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightStartOverride = (_, _, _, json) => { capturedStartJson = json; return true; };
+            P2PBridge.SendRelinkFightFrameOverride = (_, fromCtrl, toCtrl, pktName, raw) =>
+            {
+                if (fromCtrl == 1) hostP2POut.Enqueue((fromCtrl, toCtrl, pktName, raw));
+                else guestP2POut.Enqueue((fromCtrl, toCtrl, pktName, raw));
+                return true;
+            };
+
+            using var hrHostFight = new LoopbackSessionHarness(hc, hp, hi, "coop-hr-hf", true, false, encrypted: false);
+            using var hrGuestFight = new LoopbackSessionHarness(gc, gp, gi, "coop-hr-gf", true, false, encrypted: false);
+
+            var hrHostObj = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "coop-hr-room",
+                FightId = "coop-hr-h",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = hostMain.Session,
+                        PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = hp.PlayerData.Name, Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hp, hst) }
+                    },
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = false,
+                        PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = gp.PlayerData.Name, Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(gp, gst) }
+                    }
+                ]
+            });
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "coop-hr-room", "coop-hr-g",
+                capturedStartJson!.Replace("\"coop-hr-h\"", "\"coop-hr-g\""));
+            var hrGuestObj = DlcFightManager.GetFightById("coop-hr-g")!;
+            var hrhn = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            var hrgn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(hrHostFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = hrhn.WorldNo, PlayerId = (int)hostUid, Token = hrhn.Token });
+            SendHarnessRequest(hrGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = hrgn.WorldNo, PlayerId = (int)guestUid, Token = hrgn.Token });
+            for (int spin = 0; spin < 50 && guestP2POut.IsEmpty; spin++) Thread.Sleep(10);
+            while (guestP2POut.TryDequeue(out var gf)) hrHostObj.HandleRemoteP2PFrame(guestPeer, gf.FromCtrl, gf.ToCtrl, gf.PacketName, gf.RawBytes);
+            for (int spin = 0; spin < 50 && hostP2POut.IsEmpty; spin++) Thread.Sleep(10);
+            while (hostP2POut.TryDequeue(out var hf)) hrGuestObj.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            _ = ReadHarnessResponseBytes(hrHostFight, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(hrGuestFight, nameof(JoinWorldResponse));
+
+            // Host taps Retreat -> LeaveWorldRequest!
+            simClock += 17.0;
+            SendHarnessRequest(hrHostFight, nameof(LeaveWorldRequest), 2, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(hrHostFight, nameof(LeaveWorldResponse)).Code,
+                "Co-op Host LeaveWorldRequest returns Code=0");
+            var hostRetreatSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, hostRetreatSettle.SettleData.ResultData.SettleState,
+                "Co-op Host retreat pushes ForceExit (1) DlcBossSettleResponse to Host");
+            AssertEqual(17, hostRetreatSettle.SettleData.ResultData.FinishTime, "Co-op Host retreat FinishTime is 17s");
+            _ = ReadHarnessXRpcPush(hrHostFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(hrHostFight, nameof(FightFinishNotify));
+            AssertEqual(true, hrHostObj.IsDisposed, "Co-op Host fight disposed");
+
+            // Verify Host sent ControlRelinkSettle before ControlHostAbort, and Guest exits cleanly without freezing!
+            var hostFrameOrder = new List<string>();
+            while (hostP2POut.TryDequeue(out var hf))
+            {
+                hostFrameOrder.Add(hf.PacketName);
+                hrGuestObj.HandleRemoteP2PFrame(hostPeer, hf.FromCtrl, hf.ToCtrl, hf.PacketName, hf.RawBytes);
+            }
+            int settleIdx = hostFrameOrder.IndexOf(DlcFightSession.ControlRelinkSettle);
+            int abortIdx = hostFrameOrder.IndexOf(DlcFightSession.ControlHostAbort);
+            AssertTrue(settleIdx >= 0 && abortIdx > settleIdx, "Host sends ControlRelinkSettle before ControlHostAbort");
+
+            var guestOnHostRetreatSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, guestOnHostRetreatSettle.SettleData.ResultData.SettleState,
+                "Co-op Guest receives ForceExit (1) DlcBossSettleResponse on Host retreat");
+            AssertEqual(17, guestOnHostRetreatSettle.SettleData.ResultData.FinishTime, "Guest ForceExit FinishTime matches Host (17s)");
+            _ = ReadHarnessXRpcPush(hrGuestFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(hrGuestFight, nameof(FightFinishNotify));
+            AssertEqual(true, hrGuestObj.IsDisposed, "Co-op Guest fight disposed on Host retreat");
+
+            // ---- 6. P2P Host Unexpected Crash (no ControlRelinkSettle; Guest falls back to local ForceExit DlcBossSettleResponse) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 6000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? guestMain.Session : null;
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightFrameOverride = (_, _, _, _, _) => true;
+
+            using var hcGuestFight = new LoopbackSessionHarness(gc, gp, gi, "coop-hc-gf", true, false, encrypted: false);
+            string crashStartJson = Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                FightId = "coop-hc-g",
+                RoomId = "coop-hc-room",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = 0,
+                ChallengeRankId = 0,
+                ServerSeed = 77,
+                TargetControllerId = (byte)2,
+                GuestToken = "tok-hc",
+                Participants = new object[]
+                {
+                    new { ControllerId = (byte)1, LocalPlayerId = hostUid, WireUid = hostWire, PeerId = hostPeer, Name = "H", IsLeader = true, Seed = 1 },
+                    new { ControllerId = (byte)2, LocalPlayerId = guestUid, WireUid = guestWire, PeerId = guestPeer, Name = "G", IsLeader = false, Seed = 2 }
+                }
+            });
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "coop-hc-room", "coop-hc-g", crashStartJson);
+            var hcgn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(hcGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = hcgn.WorldNo, PlayerId = (int)guestUid, Token = hcgn.Token });
+            var hcGuestObj = DlcFightManager.GetFightById("coop-hc-g")!;
+            hcGuestObj.ReleaseReadyBarrier();
+            _ = ReadHarnessResponseBytes(hcGuestFight, nameof(JoinWorldResponse));
+
+            simClock += 12.0;
+            hcGuestObj.HandleRemotePeerDisconnected(hostPeer, 1, "timeout");
+            var crashSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, crashSettle.SettleData.ResultData.SettleState,
+                "Guest gets ForceExit (1) DlcBossSettleResponse when Host crashes without sending ControlRelinkSettle");
+            _ = ReadHarnessXRpcPush(hcGuestFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(hcGuestFight, nameof(FightFinishNotify));
+            AssertEqual(true, hcGuestObj.IsDisposed, "Guest fight disposed on Host crash");
+
+            // ---- 7. Same-Server Local Co-op Guest Retreat (ControllerId 2 local on Host) ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 7000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+            using var locHostFight = new LoopbackSessionHarness(hc, hp, hi, "coop-loc-hf", true, false, encrypted: false);
+            using var locGuestFight = new LoopbackSessionHarness(gc, gp, gi, "coop-loc-gf", true, false, encrypted: false);
+
+            var locFightObj = DlcFightManager.LaunchFromRoom(new DlcRoomFightLaunchSpec
+            {
+                RoomId = "coop-loc-room",
+                FightId = "coop-loc-fight",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = DlcRelinkModule.RoomSubModeCasual,
+                HostPeerId = hostPeer,
+                Participants =
+                [
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = hostUid, WireUid = hostWire, ControllerId = 1, PeerId = hostPeer, IsLocal = true, MainSession = hostMain.Session,
+                        PlayerData = new DlcRoomPlayerData { Id = hostUid, Name = hp.PlayerData.Name, Leader = true, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(hp, hst) }
+                    },
+                    new DlcRoomFightParticipant
+                    {
+                        PlayerId = guestUid, WireUid = guestWire, ControllerId = 2, PeerId = guestPeer, IsLocal = true, MainSession = guestMain.Session,
+                        PlayerData = new DlcRoomPlayerData { Id = guestUid, Name = gp.PlayerData.Name, Leader = false, WorldNpcData = DlcRelinkModule.BuildRoomWorldNpcDto(gp, gst) }
+                    }
+                ]
+            });
+            var lhn = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+            var lgn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(locHostFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = lhn.WorldNo, PlayerId = (int)hostUid, Token = lhn.Token });
+            SendHarnessRequest(locGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = lgn.WorldNo, PlayerId = (int)guestUid, Token = lgn.Token });
+            _ = ReadHarnessResponseBytes(locHostFight, nameof(JoinWorldResponse));
+            _ = ReadHarnessResponseBytes(locGuestFight, nameof(JoinWorldResponse));
+
+            simClock += 23.0;
+            SendHarnessRequest(locGuestFight, nameof(LeaveWorldRequest), 2, new LeaveWorldRequest());
+            AssertEqual(0, ReadHarnessResponse<LeaveWorldResponse>(locGuestFight, nameof(LeaveWorldResponse)).Code,
+                "Same-server local Guest LeaveWorldRequest returns Code=0");
+            var locGuestSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, locGuestSettle.SettleData.ResultData.SettleState,
+                "Same-server local Guest receives ForceExit (1) DlcBossSettleResponse");
+            AssertEqual(23, locGuestSettle.SettleData.ResultData.PlayerData[guestUid].SettleTime,
+                "Same-server local Guest SettleTime is 23s");
+            _ = ReadHarnessXRpcPush(locGuestFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(locGuestFight, nameof(FightFinishNotify));
+            var locHostLeaveNotice = ReadHarnessXRpcPush(locHostFight, "XRpcCommon", "RpcControllerLeaveLevel");
+            AssertEqual(2, ReadArgInt(locHostLeaveNotice.Args, 1), "Same-server Host receives RpcControllerLeaveLevel ctrl=2");
+            AssertEqual(false, locFightObj.IsDisposed, "Same-server Host fight stays alive after local Guest retreats");
+
+            // Host clears boss AFTER same-server local Guest already retreated -> Host wins, departed Guest MUST NOT be double-settled!
+            int guestPassCountBeforeHostWin = gst.Levels.TryGetValue(9002, out var gPreWin) ? gPreWin.PassCount : 0;
+            simClock += 15.0;
+            locHostFight.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
+                "RpcLevelSetMemory", BigWorldXRpc.Args(1, 133027, 1), 9002, 1, 0, 1));
+            var locHostWinSettle = ReadHarnessPush<DlcBossSettleResponse>(hostMain, nameof(DlcBossSettleResponse));
+            AssertEqual(true, locHostWinSettle.SettleData.ResultData.IsPlayerWin, "Same-server Host wins after Guest retreat");
+            AssertEqual(DlcFightSettlement.SettleStateNone, locHostWinSettle.SettleData.ResultData.SettleState, "Host win SettleState is None (0)");
+            _ = ReadHarnessXRpcPush(locHostFight, "XRpcCommon", "RpcFinishFight");
+            _ = ReadHarnessPush<FightFinishNotify>(locHostFight, nameof(FightFinishNotify));
+            AssertEqual(false, guestMain.TryReadAvailablePacket("no second settle for departed local guest", out _),
+                "Departed same-server local Guest MUST NOT receive a second DlcBossSettleResponse when Host finishes");
+            AssertEqual(guestPassCountBeforeHostWin, gst.Levels.TryGetValue(9002, out var gPostWin) ? gPostWin.PassCount : 0,
+                "Departed same-server local Guest PassCount untouched when Host clears");
+
+            // ---- 8. Pre-join CancelJoinWorldRequest MUST NOT push spurious DlcBossSettleResponse ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+
+            SendHarnessRequest(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeRequest), 607,
+                new DlcRelinkCreateRoomAndSetMatchSubModeRequest { SubMode = DlcRelinkModule.RoomSubModeCasual, PreferredLevelIds = [9002] });
+            _ = ReadHarnessResponse<DlcRelinkCreateRoomAndSetMatchSubModeResponse>(hostMain, nameof(DlcRelinkCreateRoomAndSetMatchSubModeResponse));
+            var cancelRoom = DlcRoomModule.GetRoomForPlayer(hostUid)!;
+            SendHarnessRequest(hostMain, nameof(DlcMatchRoomRequest), 608, new DlcMatchRoomRequest { WorldInfoId = 902, LevelId = 9002 });
+            _ = ReadHarnessResponse<DlcMatchRoomResponse>(hostMain, nameof(DlcMatchRoomResponse));
+            AssertEqual(true, DlcRoomModule.TriggerPrepLaunchNow(cancelRoom.RoomId), "Pre-join cancel: launch succeeds");
+            var cancelJoin = ReadHarnessPush<NewJoinWorldNotify>(hostMain, nameof(NewJoinWorldNotify));
+
+            using var cancelFight = new LoopbackSessionHarness(hc, hp, hi, "retreat-cancel-f", true, false, encrypted: false);
+            SendHarnessRequest(cancelFight, nameof(CancelJoinWorldRequest), 1,
+                new CancelJoinWorldRequest { WorldNo = cancelJoin.WorldNo, PlayerId = (int)hostUid, Token = cancelJoin.Token });
+            AssertEqual(0, ReadHarnessResponse<CancelJoinWorldResponse>(cancelFight, nameof(CancelJoinWorldResponse)).Code,
+                "Pre-join CancelJoinWorldRequest returns Code=0");
+            var cancelMainPushes = DrainHarnessPushNames(hostMain, nameof(DlcRebuildRoomAfterFight));
+            AssertEqual(false, cancelMainPushes.Contains(nameof(DlcBossSettleResponse)),
+                "Pre-join CancelJoinWorldRequest MUST NOT push a spurious DlcBossSettleResponse");
+
+            // ---- 9. Out-of-order RpcFinishFight before ControlRelinkSettle on Guest triggers fallback ForceExit settle ----
+            DlcFightManager.ResetForTests();
+            DlcRoomModule.ResetAllRoomsForTests();
+            P2PBridge.ResetForTests();
+            DlcFightManager.EnsureInitialized();
+            simClock = 8000.0;
+            DlcFightManager.ClockSeconds = () => simClock;
+            DlcFightManager.EnableBackgroundWrestleTick = false;
+            DlcFightManager.ReadyBarrierTimeoutMsOverride = 0;
+            DlcFightManager.PostSettleFinishDelayMsOverride = 0;
+            DlcFightManager.LocalMainSessionResolverOverride = id => id == guestUid || id == guestWire ? guestMain.Session : null;
+            P2PBridge.JoinRelinkFightOverride = (_, _, _) => true;
+            P2PBridge.LeaveRelinkFightOverride = _ => true;
+            P2PBridge.SendRelinkFightFrameOverride = (_, _, _, _, _) => true;
+
+            using var oooGuestFight = new LoopbackSessionHarness(gc, gp, gi, "coop-ooo-gf", true, false, encrypted: false);
+            string oooStartJson = Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                FightId = "coop-ooo-g",
+                RoomId = "coop-ooo-room",
+                WorldId = 902,
+                LevelId = 9002,
+                SubMode = 0,
+                ChallengeRankId = 0,
+                ServerSeed = 88,
+                TargetControllerId = (byte)2,
+                GuestToken = "tok-ooo",
+                Participants = new object[]
+                {
+                    new { ControllerId = (byte)1, LocalPlayerId = hostUid, WireUid = hostWire, PeerId = hostPeer, Name = "H", IsLeader = true, Seed = 1 },
+                    new { ControllerId = (byte)2, LocalPlayerId = guestUid, WireUid = guestWire, PeerId = guestPeer, Name = "G", IsLeader = false, Seed = 2 }
+                }
+            });
+            DlcFightManager.OnRemoteFightStartReceived(hostPeer, hostWire, "coop-ooo-room", "coop-ooo-g", oooStartJson);
+            var ooogn = ReadHarnessPush<NewJoinWorldNotify>(guestMain, nameof(NewJoinWorldNotify));
+            SendHarnessRequest(oooGuestFight, nameof(JoinWorldRequest), 1, new JoinWorldRequest { WorldNo = ooogn.WorldNo, PlayerId = (int)guestUid, Token = ooogn.Token });
+            var oooGuestObj = DlcFightManager.GetFightById("coop-ooo-g")!;
+            oooGuestObj.ReleaseReadyBarrier();
+            _ = ReadHarnessResponseBytes(oooGuestFight, nameof(JoinWorldResponse));
+
+            simClock += 14.0;
+            // Frame targeted to sibling ctrl 3 must NOT affect Guest ctrl 2.
+            byte[] siblingFinish = MessagePackSerializer.Serialize(new FightFinishNotify { PlayerId = 999, Code = 0 });
+            oooGuestObj.HandleRemoteP2PFrame(hostPeer, 1, 3, nameof(FightFinishNotify), siblingFinish);
+            AssertEqual(false, oooGuestObj.IsDisposed, "FightFinishNotify targeted to sibling ctrl 3 does not dispose Guest ctrl 2");
+
+            // Direct RpcFinishFight without prior ControlRelinkSettle -> Guest synthesizes ForceExit DlcBossSettleResponse before delivering RpcFinishFight!
+            byte[] directFinishRpc = DlcFightXRpcCodec.BuildCommon("RpcFinishFight", BigWorldXRpc.Args(), 9002, targetControllerId: 0);
+            oooGuestObj.HandleRemoteP2PFrame(hostPeer, 1, 0, "XRpcCommon", directFinishRpc);
+            var oooSettle = ReadHarnessPush<DlcBossSettleResponse>(guestMain, nameof(DlcBossSettleResponse));
+            AssertEqual(DlcFightSettlement.SettleStateForceExit, oooSettle.SettleData.ResultData.SettleState,
+                "Out-of-order RpcFinishFight triggers ForceExit (1) fallback DlcBossSettleResponse");
+            AssertEqual(14, oooSettle.SettleData.ResultData.FinishTime, "Fallback ForceExit FinishTime is 14s");
+            _ = ReadHarnessXRpcPush(oooGuestFight, "XRpcCommon", "RpcFinishFight");
+            oooGuestObj.HandleRemoteP2PFrame(hostPeer, 1, 2, nameof(FightFinishNotify), siblingFinish);
+            AssertEqual(true, oooGuestObj.IsDisposed, "Guest disposes cleanly on targeted FightFinishNotify");
+        }
+        finally
+        {
+            AscNet.Common.Common.config.P2P.Enabled = savedP2PEnabled;
+            CleanupRelinkFightTestPlayer(hostUid);
+            CleanupRelinkFightTestPlayer(guestUid);
+        }
+    }
+
+    private static List<string> DrainHarnessPushNames(LoopbackSessionHarness harness, string stopAtPushName)
+    {
+        var names = new List<string>();
+        for (int i = 0; i < 64; i++)
+        {
+            Packet pkt = harness.ReadPacket($"DrainHarnessPushNames({stopAtPushName})");
+            if (pkt.Type != Packet.ContentType.Push)
+                continue;
+            Packet.Push push = MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content, Packet.InboundOptions);
+            names.Add(push.Name ?? string.Empty);
+            if (push.Name == stopAtPushName)
+                return names;
+        }
+        throw new InvalidDataException($"Did not receive expected push {stopAtPushName}");
     }
 
     // ---- Test Helpers ----

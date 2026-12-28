@@ -380,6 +380,9 @@ internal partial class Program
 
             // 21. Relink Phase 1 & Phase 3 P2PBridge NDJSON contract: fight-frame stream, fight-start, recruit sanitization, FinalRanking scores.
             ValidateP2PRelinkPhase1AndFightApi(verifiedGmNodeId);
+
+            // 22. Dual-channel World Relink recruitment (CH1 + CH8): live pushes, no duplicates, history replay, P2P self-echo dedup, CH1 inbound & key isolation.
+            ValidateDualChannelWorldRecruitChat(verifiedGmNodeId);
         }
         finally
         {
@@ -3365,6 +3368,371 @@ internal partial class Program
             P2PBridge.RelinkFightFrameReceived -= OnFrame;
             P2PBridge.RelinkFightPeerDisconnected -= OnDisc;
             P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
+        }
+    }
+
+    private static void ValidateDualChannelWorldRecruitChat(string verifiedGmNodeId)
+    {
+        string? origP2PEnv = Environment.GetEnvironmentVariable("ASCNET_P2P_ENABLED");
+        var origHandlers = new Dictionary<string, AscNet.GameServer.RequestPacketHandlerDelegate>(AscNet.GameServer.PacketFactory.ReqHandlers);
+        var sessions = Server.Instance.Sessions;
+
+        const long hostUid = 56_101;
+        const long viewerCh1Uid = 56_102;
+        const long viewerCh8Uid = 56_103;
+        const long viewerCh2Uid = 56_104;
+        const long lateLoginUid = 56_105;
+
+        string hostNodeId = "1111111111111111111111111111111111111111111111111111111111111111";
+        const uint hostSynUid = 1300000901u;
+        string remotePeer = verifiedGmNodeId;
+        const uint remoteUid = 1300000902u;
+
+        static LoopbackSessionHarness MakeHarness(long uid, string name, string tag)
+        {
+            var player = CreateDrawCompatibilityPlayer(uid);
+            player.PlayerData.Level = 80;
+            player.PlayerData.Name = name;
+            var character = CreateTestCharacterRoster(1_021_001, 80);
+            character.Uid = uid;
+            return new LoopbackSessionHarness(character, player, CreateDrawCompatibilityInventory(uid, []), tag);
+        }
+
+        using var hostHarness = MakeHarness(hostUid, "RecruitHost", "dual-recruit-host");
+        using var viewerCh1Harness = MakeHarness(viewerCh1Uid, "ViewerCh1", "dual-recruit-ch1");
+        using var viewerCh8Harness = MakeHarness(viewerCh8Uid, "ViewerCh8", "dual-recruit-ch8");
+        using var viewerCh2Harness = MakeHarness(viewerCh2Uid, "ViewerCh2", "dual-recruit-ch2");
+        using var lateLoginHarness = MakeHarness(lateLoginUid, "LateLogin", "dual-recruit-late");
+
+        string kHost = $"dual-recruit-host-{Guid.NewGuid():N}";
+        string kCh1 = $"dual-recruit-ch1-{Guid.NewGuid():N}";
+        string kCh8 = $"dual-recruit-ch8-{Guid.NewGuid():N}";
+        string kCh2 = $"dual-recruit-ch2-{Guid.NewGuid():N}";
+
+        try
+        {
+            P2PBridge.ResetForTests();
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            P2PBridge.SetConnectedForTests(true);
+            P2PBridge.SetLocalIdentityForTests(hostNodeId, hostSynUid);
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            AscNet.GameServer.PacketFactory.LoadPacketHandlers();
+
+            sessions[kHost] = hostHarness.Session;
+            sessions[kCh1] = viewerCh1Harness.Session;
+            sessions[kCh8] = viewerCh8Harness.Session;
+            sessions[kCh2] = viewerCh2Harness.Session;
+
+            // Host and viewerCh8 switch to Recruit channel 8 (wire 7); viewerCh2 switches to CH2 (wire 1); viewerCh1 stays on default CH1.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), hostHarness.Session, 79_001, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(hostHarness, 79_001, nameof(SelectChatChannelResponse), "host select CH8").Code, "host select CH8");
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh8Harness.Session, 79_002, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh8Harness, 79_002, nameof(SelectChatChannelResponse), "viewerCh8 select CH8").Code, "viewerCh8 select CH8");
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh2Harness.Session, 79_003, new SelectChatChannelRequest { ChannelId = 1 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh2Harness, 79_003, nameof(SelectChatChannelResponse), "viewerCh2 select CH2").Code, "viewerCh2 select CH2");
+
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            // 1. Invalid inputs to PublishLocalWorldRecruitChat are safely ignored (prevent Lua nil-index crash).
+            ChatModule.PublishLocalWorldRecruitChat(hostHarness.Session, new NotifyChatMessage
+            {
+                ChannelType = ChatChannelType.World,
+                MsgType = ChatMsgType.DlcRoomRecruit,
+                SenderId = hostUid,
+                Content = "missing info",
+                DlcRoomRecruitInfo = null
+            });
+            ChatModule.PublishLocalWorldRecruitChat(hostHarness.Session, new NotifyChatMessage
+            {
+                ChannelType = ChatChannelType.World,
+                MsgType = ChatMsgType.Normal,
+                SenderId = hostUid,
+                Content = "wrong type",
+                DlcRoomRecruitInfo = new DlcRoomRecruitInfo { NodeId = hostNodeId, RoomId = "r-bad", World = 902, MaxNum = 3, CurNum = 1 }
+            });
+            AssertNoAvailablePacket(hostHarness, "invalid recruit produces no host push");
+            AssertNoAvailablePacket(viewerCh1Harness, "invalid recruit produces no CH1 push");
+            AssertNoAvailablePacket(viewerCh8Harness, "invalid recruit produces no CH8 push");
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "invalid recruit produces no P2P outbound command");
+
+            // 2. Valid dual-channel publish (card 1: Casual; card 2: Rank with null Content & CreateTime=0 to verify normalization).
+            long card1Time = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 2;
+            var recruit1 = new DlcRoomRecruitInfo
+            {
+                NodeId = hostNodeId,
+                RoomId = "relink-dual-1",
+                Title = "Dual Casual Run",
+                World = 902,
+                Level = 9002,
+                CurNum = 1,
+                MaxNum = 3,
+                AbilityLimit = 600,
+                Version = 1,
+                SubMode = 0
+            };
+            NotifyChatMessage card1Msg = ChatModule.BuildNotifyChatMessage(hostHarness.Session, new ChatData
+            {
+                ChannelType = ChatChannelType.World,
+                MsgType = ChatMsgType.DlcRoomRecruit,
+                Content = recruit1.Title,
+                DlcRoomRecruitInfo = recruit1
+            });
+            card1Msg.CreateTime = card1Time;
+            ChatModule.PublishLocalWorldRecruitChat(hostHarness.Session, card1Msg);
+
+            // Live pushes: host (CH8), viewerCh1 (CH1), viewerCh8 (CH8) each receive EXACTLY ONE push; viewerCh2 (CH2) gets ZERO.
+            NotifyChatMessage hostPush1 = ReadPushPayload<NotifyChatMessage>(hostHarness, nameof(NotifyChatMessage), "host live recruit push");
+            AssertNoAvailablePacket(hostHarness, "host must not receive duplicate recruit push");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, hostPush1.MsgType, "host push MsgType");
+            AssertEqual("Dual Casual Run", hostPush1.Content, "host push Content");
+            AssertEqual("relink-dual-1", hostPush1.DlcRoomRecruitInfo?.RoomId, "host push RoomId");
+
+            NotifyChatMessage ch1Push1 = ReadPushPayload<NotifyChatMessage>(viewerCh1Harness, nameof(NotifyChatMessage), "CH1 live recruit push");
+            AssertNoAvailablePacket(viewerCh1Harness, "CH1 viewer must not receive duplicate recruit push");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, ch1Push1.MsgType, "CH1 push MsgType");
+            AssertEqual("Dual Casual Run", ch1Push1.Content, "CH1 push Content (non-null for XUiMainPanelChat)");
+            AssertEqual("relink-dual-1", ch1Push1.DlcRoomRecruitInfo?.RoomId, "CH1 push RoomId");
+
+            NotifyChatMessage ch8Push1 = ReadPushPayload<NotifyChatMessage>(viewerCh8Harness, nameof(NotifyChatMessage), "CH8 live recruit push");
+            AssertNoAvailablePacket(viewerCh8Harness, "CH8 viewer must not receive duplicate recruit push");
+            AssertEqual("relink-dual-1", ch8Push1.DlcRoomRecruitInfo?.RoomId, "CH8 push RoomId");
+
+            AssertNoAvailablePacket(viewerCh2Harness, "CH2 viewer receives no live recruit push");
+
+            // P2P outbound: emits publish_chat to BOTH CH1 and CH8!
+            List<Newtonsoft.Json.Linq.JObject> outCmds = [];
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string raw))
+                outCmds.Add(Newtonsoft.Json.Linq.JObject.Parse(raw));
+            var pubChats = outCmds.Where(c => c.Value<string>("op") == "publish_chat").ToList();
+            AssertEqual(2, pubChats.Count, "dual publish emits 2 P2P publish_chat commands");
+            AssertEqual(true, pubChats.Any(c => c.Value<int>("channel") == ChatModule.DefaultWorldChannelId), "P2P publish_chat includes CH1");
+            AssertEqual(true, pubChats.Any(c => c.Value<int>("channel") == ChatModule.RecruitWorldChannelId), "P2P publish_chat includes CH8");
+            foreach (var cmd in pubChats)
+            {
+                AssertEqual((int)ChatMsgType.DlcRoomRecruit, cmd["msg"]!.Value<int>("msg_type"), "P2P publish_chat msg_type = 9");
+                AssertEqual("relink-dual-1", cmd["msg"]!["dlc_room_recruit_info"]!.Value<string>("room_id"), "P2P publish_chat room_id");
+            }
+
+            // Card 2: null Content & CreateTime=0 must normalize cleanly (XUiMainPanelChat string.format safety + valid CreateTime).
+            var recruit2 = new DlcRoomRecruitInfo
+            {
+                NodeId = hostNodeId,
+                RoomId = "relink-dual-2",
+                Title = "Dual Rank Run",
+                World = 902,
+                Level = 0,
+                CurNum = 2,
+                MaxNum = 3,
+                AbilityLimit = 1200,
+                Version = 3,
+                SubMode = 1
+            };
+            ChatModule.PublishLocalWorldRecruitChat(hostHarness.Session, new NotifyChatMessage
+            {
+                ChannelType = ChatChannelType.Room,
+                MsgType = ChatMsgType.DlcRoomRecruit,
+                SenderId = hostUid,
+                NickName = null,
+                Content = null,
+                CreateTime = 0,
+                DlcRoomRecruitInfo = recruit2
+            });
+            NotifyChatMessage ch1Push2 = ReadPushPayload<NotifyChatMessage>(viewerCh1Harness, nameof(NotifyChatMessage), "CH1 normalized card 2");
+            AssertEqual(ChatChannelType.World, ch1Push2.ChannelType, "normalized ChannelType = World");
+            AssertEqual(string.Empty, ch1Push2.NickName, "null NickName normalized to empty string");
+            AssertEqual("Dual Rank Run", ch1Push2.Content, "null Content normalized from Title");
+            AssertEqual(true, ch1Push2.CreateTime > card1Time, "CreateTime <= 0 normalized to current unix seconds");
+            _ = ReadPushPayload<NotifyChatMessage>(hostHarness, nameof(NotifyChatMessage), "host card 2");
+            _ = ReadPushPayload<NotifyChatMessage>(viewerCh8Harness, nameof(NotifyChatMessage), "CH8 card 2");
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+
+            // 3. Same-channel re-select emits NO duplicates; channel switches replay both cards on CH1 and CH8!
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), hostHarness.Session, 79_004, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(hostHarness, 79_004, nameof(SelectChatChannelResponse), "host re-select CH8").Code, "host re-select CH8");
+            AssertNoAvailablePacket(hostHarness, "host same-channel CH8 re-select emits no duplicate");
+
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh1Harness.Session, 79_005, new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh1Harness, 79_005, nameof(SelectChatChannelResponse), "viewerCh1 re-select CH1").Code, "viewerCh1 re-select CH1");
+            AssertNoAvailablePacket(viewerCh1Harness, "viewerCh1 same-channel CH1 re-select emits no duplicate");
+
+            // viewerCh1 switches CH1 -> CH8 -> CH1: sees both recruit cards in both channels with hostUid preserved!
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh1Harness.Session, 79_006, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh1Harness, 79_006, nameof(SelectChatChannelResponse), "viewerCh1 CH1->CH8").Code, "viewerCh1 CH1->CH8");
+            NotifyWorldChat ch1ToCh8 = ReadPushPayload<NotifyWorldChat>(viewerCh1Harness, nameof(NotifyWorldChat), "viewerCh1 CH8 history");
+            AssertEqual(2, ch1ToCh8.ChatMessages.Count, "CH8 history has both recruit cards");
+            AssertEqual(hostUid, ch1ToCh8.ChatMessages[0].SenderId, "CH8 history[0] preserves host SenderId");
+            AssertEqual("relink-dual-1", ch1ToCh8.ChatMessages[0].DlcRoomRecruitInfo?.RoomId, "CH8 history[0] RoomId");
+            AssertEqual("relink-dual-2", ch1ToCh8.ChatMessages[1].DlcRoomRecruitInfo?.RoomId, "CH8 history[1] RoomId");
+
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh1Harness.Session, 79_007, new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh1Harness, 79_007, nameof(SelectChatChannelResponse), "viewerCh1 CH8->CH1").Code, "viewerCh1 CH8->CH1");
+            NotifyWorldChat ch8ToCh1 = ReadPushPayload<NotifyWorldChat>(viewerCh1Harness, nameof(NotifyWorldChat), "viewerCh1 CH1 history");
+            AssertEqual(2, ch8ToCh1.ChatMessages.Count, "CH1 history has both recruit cards");
+            AssertEqual(hostUid, ch8ToCh1.ChatMessages[0].SenderId, "CH1 history[0] preserves host SenderId");
+            AssertEqual("relink-dual-1", ch8ToCh1.ChatMessages[0].DlcRoomRecruitInfo?.RoomId, "CH1 history[0] RoomId");
+            AssertEqual("relink-dual-2", ch8ToCh1.ChatMessages[1].DlcRoomRecruitInfo?.RoomId, "CH1 history[1] RoomId");
+
+            // viewerCh2 switches CH2 -> CH1 -> CH8: receives both cards on each channel.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh2Harness.Session, 79_008, new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh2Harness, 79_008, nameof(SelectChatChannelResponse), "viewerCh2 CH2->CH1").Code, "viewerCh2 CH2->CH1");
+            AssertEqual(2, ReadPushPayload<NotifyWorldChat>(viewerCh2Harness, nameof(NotifyWorldChat), "viewerCh2 CH1 history").ChatMessages.Count, "viewerCh2 CH1 replay count");
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh2Harness.Session, 79_009, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh2Harness, 79_009, nameof(SelectChatChannelResponse), "viewerCh2 CH1->CH8").Code, "viewerCh2 CH1->CH8");
+            AssertEqual(2, ReadPushPayload<NotifyWorldChat>(viewerCh2Harness, nameof(NotifyWorldChat), "viewerCh2 CH8 history").ChatMessages.Count, "viewerCh2 CH8 replay count");
+
+            // Fresh login (default CH1) receives CH1 recruit cards cleanly.
+            List<ChatData> loginHistory = ChatModule.BuildLoginWorldChatHistory(lateLoginHarness.Session);
+            AssertEqual(2, loginHistory.Count, "fresh login on CH1 receives both recruit cards");
+            AssertEqual(hostUid, loginHistory[0].SenderId, "fresh login preserves host SenderId");
+            AssertEqual("relink-dual-1", loginHistory[0].DlcRoomRecruitInfo?.RoomId, "fresh login card 1 RoomId");
+
+            // 4. P2P self-echo dedup per channel (both world_chat and world_chat_history for CH1 and CH8).
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat","channel":1,"from_peer":"{{hostNodeId}}","from_uid":{{hostSynUid}},"msg_id":"echo-ch1-1","msg":{
+                    "msg_type":9,"content":"Dual Casual Run","nick_name":"RecruitHost","create_time":{{card1Time}},
+                    "dlc_room_recruit_info":{"node_id":"{{hostNodeId}}","room_id":"relink-dual-1","title":"Dual Casual Run","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":600,"version":1,"sub_mode":0}
+                } }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat","channel":8,"from_peer":"{{hostNodeId}}","from_uid":{{hostSynUid}},"msg_id":"echo-ch8-1","msg":{
+                    "msg_type":9,"content":"Dual Casual Run","nick_name":"RecruitHost","create_time":{{card1Time}},
+                    "dlc_room_recruit_info":{"node_id":"{{hostNodeId}}","room_id":"relink-dual-1","title":"Dual Casual Run","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":600,"version":1,"sub_mode":0}
+                } }
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{hostNodeId}}","from_uid":{{hostSynUid}},"msg_id":"echo-hist-ch1","msg":{
+                        "msg_type":9,"content":"Dual Casual Run","nick_name":"RecruitHost","create_time":{{card1Time}},
+                        "dlc_room_recruit_info":{"node_id":"{{hostNodeId}}","room_id":"relink-dual-1","title":"Dual Casual Run","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":600,"version":1,"sub_mode":0}
+                    } }
+                ]}
+                """);
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":8,"messages":[
+                    {"from_peer":"{{hostNodeId}}","from_uid":{{hostSynUid}},"msg_id":"echo-hist-ch8","msg":{
+                        "msg_type":9,"content":"Dual Casual Run","nick_name":"RecruitHost","create_time":{{card1Time}},
+                        "dlc_room_recruit_info":{"node_id":"{{hostNodeId}}","room_id":"relink-dual-1","title":"Dual Casual Run","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":600,"version":1,"sub_mode":0}
+                    } }
+                ]}
+                """);
+            AssertNoAvailablePacket(hostHarness, "self-echo emits no push to host");
+            AssertNoAvailablePacket(viewerCh1Harness, "self-echo emits no push to CH1 viewer");
+            AssertNoAvailablePacket(viewerCh8Harness, "self-echo emits no push to CH8 viewer");
+
+            // Host switches CH8 -> CH1 -> CH8: still exactly 2 entries in each channel (zero self-echo duplicates!).
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), hostHarness.Session, 79_010, new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(hostHarness, 79_010, nameof(SelectChatChannelResponse), "host CH8->CH1 after echo").Code, "host CH8->CH1 after echo");
+            AssertEqual(2, ReadPushPayload<NotifyWorldChat>(hostHarness, nameof(NotifyWorldChat), "host CH1 replay after echo").ChatMessages.Count, "CH1 history deduplicated self-echo");
+
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), hostHarness.Session, 79_011, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(hostHarness, 79_011, nameof(SelectChatChannelResponse), "host CH1->CH8 after echo").Code, "host CH1->CH8 after echo");
+            AssertEqual(2, ReadPushPayload<NotifyWorldChat>(hostHarness, nameof(NotifyWorldChat), "host CH8 replay after echo").ChatMessages.Count, "CH8 history deduplicated self-echo");
+
+            // 5. Remote P2P inbound DlcRoomRecruit on CH1 (live world_chat + world_chat_history) + cross-channel key isolation!
+            long remoteTime = card1Time + 10;
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat","channel":1,"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"shared-remote-id","msg":{
+                    "msg_type":9,"content":"Remote CH1 Recruit","nick_name":"reiserFS","create_time":{{remoteTime}},
+                    "dlc_room_recruit_info":{"node_id":"spoofed-host","room_id":"remote-ch1-room","title":"Remote CH1 Recruit","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":400,"version":2,"sub_mode":0}
+                } }
+                """);
+            NotifyChatMessage remoteCh1Push = ReadPushPayload<NotifyChatMessage>(viewerCh1Harness, nameof(NotifyChatMessage), "remote P2P CH1 recruit push");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, remoteCh1Push.MsgType, "remote CH1 recruit MsgType");
+            AssertEqual("Remote CH1 Recruit", remoteCh1Push.Content, "remote CH1 recruit Content");
+            AssertEqual(remotePeer, remoteCh1Push.DlcRoomRecruitInfo?.NodeId, "remote CH1 recruit binds NodeId to authenticated from_peer");
+            AssertEqual("remote-ch1-room", remoteCh1Push.DlcRoomRecruitInfo?.RoomId, "remote CH1 recruit RoomId");
+            AssertNoAvailablePacket(viewerCh8Harness, "CH8 viewer does not receive CH1 remote push");
+
+            // viewerCh1 switches CH1 -> CH8, then the SAME remote msg_id arrives on CH8 -> must NOT collide with CH1 delivered key!
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh1Harness.Session, 79_012, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh1Harness, 79_012, nameof(SelectChatChannelResponse), "viewerCh1 CH1->CH8 before CH8 remote").Code, "viewerCh1 CH1->CH8 before CH8 remote");
+            _ = ReadPushPayload<NotifyWorldChat>(viewerCh1Harness, nameof(NotifyWorldChat), "viewerCh1 CH8 replay before CH8 remote");
+
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat","channel":8,"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"shared-remote-id","msg":{
+                    "msg_type":9,"content":"Remote CH1 Recruit","nick_name":"reiserFS","create_time":{{remoteTime}},
+                    "dlc_room_recruit_info":{"node_id":"spoofed-host","room_id":"remote-ch1-room","title":"Remote CH1 Recruit","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":400,"version":2,"sub_mode":0}
+                } }
+                """);
+            NotifyChatMessage remoteCh8Push = ReadPushPayload<NotifyChatMessage>(viewerCh1Harness, nameof(NotifyChatMessage), "remote P2P CH8 recruit push with shared msg_id");
+            AssertEqual("remote-ch1-room", remoteCh8Push.DlcRoomRecruitInfo?.RoomId, "shared msg_id on CH8 not blocked by CH1 delivered key");
+            _ = ReadPushPayload<NotifyChatMessage>(hostHarness, nameof(NotifyChatMessage), "host receives remote CH8 recruit");
+            _ = ReadPushPayload<NotifyChatMessage>(viewerCh8Harness, nameof(NotifyChatMessage), "viewerCh8 receives remote CH8 recruit");
+            _ = ReadPushPayload<NotifyChatMessage>(viewerCh2Harness, nameof(NotifyChatMessage), "viewerCh2 (on CH8) receives remote CH8 recruit");
+
+            // Remote world_chat_history on CH1 preserves DlcRoomRecruitInfo and delivers to CH1 listeners.
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh1Harness.Session, 79_013, new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh1Harness, 79_013, nameof(SelectChatChannelResponse), "viewerCh1 CH8->CH1 for history").Code, "viewerCh1 CH8->CH1 for history");
+            _ = ReadPushPayload<NotifyWorldChat>(viewerCh1Harness, nameof(NotifyWorldChat), "viewerCh1 CH1 replay");
+
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat_history","channel":1,"messages":[
+                    {"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg_id":"remote-ch1-hist-1","msg":{
+                        "msg_type":9,"content":"Remote CH1 History Rank","nick_name":"reiserFS","create_time":{{remoteTime + 1}},
+                        "dlc_room_recruit_info":{"node_id":"ignored","room_id":"remote-ch1-hist-room","title":"Remote CH1 History Rank","world":902,"level":0,"cur_num":2,"max_num":3,"ability_limit":900,"version":5,"sub_mode":1}
+                    } }
+                ]}
+                """);
+            NotifyWorldChat remoteCh1Hist = ReadPushPayload<NotifyWorldChat>(viewerCh1Harness, nameof(NotifyWorldChat), "remote P2P CH1 recruit history");
+            AssertEqual(1, remoteCh1Hist.ChatMessages.Count, "remote CH1 history delivers 1 unseen recruit card");
+            AssertEqual(ChatMsgType.DlcRoomRecruit, remoteCh1Hist.ChatMessages[0].MsgType, "remote CH1 history MsgType");
+            AssertEqual(remotePeer, remoteCh1Hist.ChatMessages[0].DlcRoomRecruitInfo?.NodeId, "remote CH1 history binds NodeId to from_peer");
+            AssertEqual("remote-ch1-hist-room", remoteCh1Hist.ChatMessages[0].DlcRoomRecruitInfo?.RoomId, "remote CH1 history RoomId");
+            AssertEqual(1, remoteCh1Hist.ChatMessages[0].DlcRoomRecruitInfo?.SubMode, "remote CH1 history SubMode");
+
+            // Empty msg_id fallback key also stays isolated across CH1 and CH8.
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat","channel":1,"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg":{
+                    "msg_type":9,"content":"Fallback Key Recruit","nick_name":"reiserFS","create_time":{{remoteTime + 2}},
+                    "dlc_room_recruit_info":{"node_id":"ignored","room_id":"fallback-key-room","title":"Fallback Key Recruit","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":0,"version":1,"sub_mode":0}
+                } }
+                """);
+            AssertEqual("fallback-key-room", ReadPushPayload<NotifyChatMessage>(viewerCh1Harness, nameof(NotifyChatMessage), "empty msg_id CH1 push").DlcRoomRecruitInfo?.RoomId, "empty msg_id CH1 push RoomId");
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), viewerCh1Harness.Session, 79_014, new SelectChatChannelRequest { ChannelId = 7 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(viewerCh1Harness, 79_014, nameof(SelectChatChannelResponse), "viewerCh1 CH1->CH8 for empty msg_id").Code, "viewerCh1 CH1->CH8 for empty msg_id");
+            _ = ReadPushPayload<NotifyWorldChat>(viewerCh1Harness, nameof(NotifyWorldChat), "viewerCh1 CH8 replay before empty msg_id");
+            P2PBridge.HandleEventLine($$"""
+                {"event":"world_chat","channel":8,"from_peer":"{{remotePeer}}","from_uid":{{remoteUid}},"msg":{
+                    "msg_type":9,"content":"Fallback Key Recruit","nick_name":"reiserFS","create_time":{{remoteTime + 2}},
+                    "dlc_room_recruit_info":{"node_id":"ignored","room_id":"fallback-key-room","title":"Fallback Key Recruit","world":902,"level":9002,"cur_num":1,"max_num":3,"ability_limit":0,"version":1,"sub_mode":0}
+                } }
+                """);
+            AssertEqual("fallback-key-room", ReadPushPayload<NotifyChatMessage>(viewerCh1Harness, nameof(NotifyChatMessage), "empty msg_id CH8 push").DlcRoomRecruitInfo?.RoomId, "empty msg_id CH8 push not blocked by CH1 fallback key");
+            _ = ReadPushPayload<NotifyChatMessage>(hostHarness, nameof(NotifyChatMessage), "host empty msg_id CH8");
+            _ = ReadPushPayload<NotifyChatMessage>(viewerCh8Harness, nameof(NotifyChatMessage), "viewerCh8 empty msg_id CH8");
+            _ = ReadPushPayload<NotifyChatMessage>(viewerCh2Harness, nameof(NotifyChatMessage), "viewerCh2 empty msg_id CH8");
+
+            // Host posting while currently on CH1 still receives exactly 1 live push (no duplicate).
+            InvokeRegisteredRequestHandler(nameof(SelectChatChannelRequest), hostHarness.Session, 79_015, new SelectChatChannelRequest { ChannelId = 0 });
+            AssertEqual(0, ReadResponsePayload<SelectChatChannelResponse>(hostHarness, 79_015, nameof(SelectChatChannelResponse), "host CH8->CH1").Code, "host CH8->CH1");
+            _ = ReadPushPayload<NotifyWorldChat>(hostHarness, nameof(NotifyWorldChat), "host CH1 replay");
+            ChatModule.PublishLocalWorldRecruitChat(hostHarness.Session, ChatModule.BuildNotifyChatMessage(hostHarness.Session, new ChatData
+            {
+                ChannelType = ChatChannelType.World,
+                MsgType = ChatMsgType.DlcRoomRecruit,
+                Content = "Host On CH1 Recruit",
+                DlcRoomRecruitInfo = new DlcRoomRecruitInfo { NodeId = hostNodeId, RoomId = "relink-dual-3", Title = "Host On CH1 Recruit", World = 902, Level = 9002, CurNum = 1, MaxNum = 3, Version = 4 }
+            }));
+            AssertEqual("relink-dual-3", ReadPushPayload<NotifyChatMessage>(hostHarness, nameof(NotifyChatMessage), "host-on-CH1 live push").DlcRoomRecruitInfo?.RoomId, "host-on-CH1 push RoomId");
+            AssertNoAvailablePacket(hostHarness, "host-on-CH1 receives no duplicate push");
+            AssertEqual("relink-dual-3", ReadPushPayload<NotifyChatMessage>(viewerCh8Harness, nameof(NotifyChatMessage), "CH8 viewer gets host-on-CH1 recruit").DlcRoomRecruitInfo?.RoomId, "CH8 viewer gets host-on-CH1 recruit");
+        }
+        finally
+        {
+            sessions.TryRemove(kHost, out _);
+            sessions.TryRemove(kCh1, out _);
+            sessions.TryRemove(kCh8, out _);
+            sessions.TryRemove(kCh2, out _);
+            ChatModule.ClearChannelSelection(hostUid);
+            ChatModule.ClearChannelSelection(viewerCh1Uid);
+            ChatModule.ClearChannelSelection(viewerCh8Uid);
+            ChatModule.ClearChannelSelection(viewerCh2Uid);
+            ChatModule.ClearChannelSelection(lateLoginUid);
+            P2PBridge.ResetForTests();
+            AscNet.GameServer.PacketFactory.ReqHandlers.Clear();
+            foreach (var kvp in origHandlers)
+                AscNet.GameServer.PacketFactory.ReqHandlers.Add(kvp.Key, kvp.Value);
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
         }
     }

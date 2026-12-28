@@ -128,10 +128,11 @@ const MAX_RELINK_ACTION_LEN: usize = 64;
 const MAX_RELINK_FINAL_RANKING_PLAYERS: usize = 3;
 const MAX_RELINK_FINISH_TIME_SECS: i32 = 86_400;
 const RELINK_RECRUIT_REANNOUNCE_COOLDOWN: Duration = Duration::from_secs(5);
-const RELINK_ROOM_PING_INTERVAL: Duration = Duration::from_secs(3);
-const RELINK_ROOM_PING_TIMEOUT: Duration = Duration::from_millis(2_500);
-const RELINK_ROOM_PING_MAX_MISSES: u8 = 2;
+const RELINK_ROOM_PING_INTERVAL: Duration = Duration::from_secs(5);
+const RELINK_ROOM_PING_TIMEOUT: Duration = Duration::from_secs(5);
+const RELINK_ROOM_PING_MAX_MISSES: u8 = 3;
 const MAX_WATCHED_RELINK_ROOMS: usize = 8;
+const MAX_RELINK_PAYLOAD_BYTES: usize = MAX_DIRECT_PLAINTEXT_BYTES - 4_096;
 
 fn is_finite_vec3(v: &[f32; 3]) -> bool {
     v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
@@ -332,8 +333,8 @@ fn parse_relink_json(payload_json: &str) -> Result<serde_json::Value> {
     if trimmed.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    if trimmed.len() > MAX_DIRECT_PLAINTEXT_BYTES {
-        bail!("relink payload_json exceeds MAX_DIRECT_PLAINTEXT_BYTES");
+    if trimmed.len() > MAX_RELINK_PAYLOAD_BYTES {
+        bail!("relink payload_json exceeds MAX_RELINK_PAYLOAD_BYTES ({MAX_RELINK_PAYLOAD_BYTES})");
     }
     serde_json::from_str(trimmed).context("invalid relink payload_json")
 }
@@ -4514,14 +4515,9 @@ impl P2PNode {
                     let uid = synthetic_uid(&peer);
                     let _ = state.events.send(BridgeEvent::RelinkRoomPeerDisconnected {
                         room_id: rid.clone(),
-                        peer_id: peer_str.clone(),
-                        uid,
-                        reason: "ping_timeout".to_string(),
-                    });
-                    let _ = state.events.send(BridgeEvent::PeerDisconnected {
                         peer_id: peer_str,
                         uid,
-                        reason: "relink_room_timeout".to_string(),
+                        reason: "ping_timeout".to_string(),
                     });
                 }
             }
@@ -4548,11 +4544,6 @@ impl P2PNode {
         let uid = synthetic_uid(&peer_id);
         let _ = self.state.events.send(BridgeEvent::RelinkRoomPeerDisconnected {
             room_id,
-            peer_id: peer_str.clone(),
-            uid,
-            reason: reason.to_string(),
-        });
-        let _ = self.state.events.send(BridgeEvent::PeerDisconnected {
             peer_id: peer_str,
             uid,
             reason: reason.to_string(),
@@ -5872,5 +5863,29 @@ mod tests {
         assert!(verified.iter().any(|(p, e)| *p == peer_id && e.board == "ppc:486" && e.score == 1_900_000));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn relink_max_payload_json_fits_direct_wire_bucket() {
+        // A RelinkRoomState with a payload at MAX_RELINK_PAYLOAD_BYTES must still serialize below MAX_DIRECT_PLAINTEXT_BYTES.
+        let fill_len = MAX_RELINK_PAYLOAD_BYTES.saturating_sub(24);
+        let payload_json = format!(r#"{{"pad":"{}"}}"#, "a".repeat(fill_len));
+        let parsed = parse_relink_json(&payload_json).expect("within MAX_RELINK_PAYLOAD_BYTES");
+        let wire = DirectWireMessage::RelinkRoomState {
+            room_id: "relink-1".into(),
+            seq: 42,
+            is_delta: false,
+            payload: parsed,
+        };
+        let encoded = serde_json::to_vec(&wire).expect("serialize RelinkRoomState");
+        assert!(
+            encoded.len() <= MAX_DIRECT_PLAINTEXT_BYTES,
+            "RelinkRoomState encoded {} > MAX_DIRECT_PLAINTEXT_BYTES {}",
+            encoded.len(),
+            MAX_DIRECT_PLAINTEXT_BYTES
+        );
+        // Oversized payload_json beyond MAX_RELINK_PAYLOAD_BYTES must be rejected cleanly.
+        let too_big = format!(r#"{{"pad":"{}"}}"#, "a".repeat(MAX_RELINK_PAYLOAD_BYTES));
+        assert!(parse_relink_json(&too_big).is_err());
     }
 }

@@ -227,6 +227,23 @@ fn send_failure(error: anyhow::Error, operation: &str, peer: &str) -> BridgeEven
     }
 }
 
+const RELINK_SEND_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+async fn retry_once_on_retryable<F, Fut>(mut f: F) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    match f().await {
+        Ok(()) => Ok(()),
+        Err(err) if err.is::<RetryableDirectError>() => {
+            tokio::time::sleep(RELINK_SEND_RETRY_DELAY).await;
+            f().await
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn send_relink_failure(
     node: &P2PNode,
     error: anyhow::Error,
@@ -1003,9 +1020,10 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             room_id,
             payload_json,
         } => match peer_id.parse::<EndpointId>() {
-            Ok(id) => match node
-                .send_relink_room_join(id, room_id.clone(), payload_json)
-                .await
+            Ok(id) => match retry_once_on_retryable(|| {
+                node.send_relink_room_join(id, room_id.clone(), payload_json.clone())
+            })
+            .await
             {
                 Ok(()) => None,
                 Err(err) => Some(send_relink_failure(
@@ -1028,12 +1046,19 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             code,
             payload_json,
         } => match peer_id.parse::<EndpointId>() {
-            Ok(id) => match node
-                .send_relink_room_join_ack(id, room_id.clone(), accepted, code, payload_json)
-                .await
+            Ok(id) => match retry_once_on_retryable(|| {
+                node.send_relink_room_join_ack(
+                    id,
+                    room_id.clone(),
+                    accepted,
+                    code,
+                    payload_json.clone(),
+                )
+            })
+            .await
             {
                 Ok(()) => None,
-                Err(err) => Some(send_relink_failure(
+                Err(err) if accepted => Some(send_relink_failure(
                     node,
                     err,
                     "send_relink_room_join_ack",
@@ -1041,6 +1066,7 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                     id,
                     &peer_id,
                 )),
+                Err(err) => Some(send_failure(err, "send_relink_room_join_ack", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -1102,19 +1128,20 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             action,
             payload_json,
         } => match peer_id.parse::<EndpointId>() {
-            Ok(id) => match node
-                .send_relink_room_action(id, room_id.clone(), action, payload_json)
-                .await
+            Ok(id) => match retry_once_on_retryable(|| {
+                node.send_relink_room_action(
+                    id,
+                    room_id.clone(),
+                    action.clone(),
+                    payload_json.clone(),
+                )
+            })
+            .await
             {
                 Ok(()) => None,
-                Err(err) => Some(send_relink_failure(
-                    node,
-                    err,
-                    "send_relink_room_action",
-                    &room_id,
-                    id,
-                    &peer_id,
-                )),
+                // Do not unilaterally dissolve an active room on a transient send error;
+                // watch_relink_room owns liveness detection so Guest/Host never desync asymmetrically.
+                Err(err) => Some(send_failure(err, "send_relink_room_action", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -1127,19 +1154,19 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             is_delta,
             payload_json,
         } => match peer_id.parse::<EndpointId>() {
-            Ok(id) => match node
-                .send_relink_room_state(id, room_id.clone(), seq, is_delta, payload_json)
-                .await
+            Ok(id) => match retry_once_on_retryable(|| {
+                node.send_relink_room_state(
+                    id,
+                    room_id.clone(),
+                    seq,
+                    is_delta,
+                    payload_json.clone(),
+                )
+            })
+            .await
             {
                 Ok(()) => None,
-                Err(err) => Some(send_relink_failure(
-                    node,
-                    err,
-                    "send_relink_room_state",
-                    &room_id,
-                    id,
-                    &peer_id,
-                )),
+                Err(err) => Some(send_failure(err, "send_relink_room_state", &peer_id)),
             },
             Err(err) => Some(BridgeEvent::Error {
                 message: format!("invalid peer_id '{peer_id}': {err}"),
@@ -1151,9 +1178,15 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
             fight_id,
             payload_json,
         } => match peer_id.parse::<EndpointId>() {
-            Ok(id) => match node
-                .send_relink_fight_start(id, room_id.clone(), fight_id, payload_json)
-                .await
+            Ok(id) => match retry_once_on_retryable(|| {
+                node.send_relink_fight_start(
+                    id,
+                    room_id.clone(),
+                    fight_id.clone(),
+                    payload_json.clone(),
+                )
+            })
+            .await
             {
                 Ok(()) => None,
                 Err(err) => Some(send_relink_failure(

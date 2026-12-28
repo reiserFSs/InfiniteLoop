@@ -316,7 +316,20 @@ public static partial class DlcRelinkModule
                     return isRank ? CodeFinalRankingPrepNotStarted : CodeRelinkPrepareNotStarted;
                 if (room.PrepStage == PrepStageLock || (room.LockTime > 0 && nowUnix >= room.LockTime))
                     return isRank ? CodeFinalRankingPrepLocked : CodeRelinkPrepareLocked;
-                DlcRoomModule.SendGuestActionToHostLocked(room, "prep_confirm", new { is_rank = isRank, confirm });
+                if (!DlcRoomModule.SendGuestActionToHostLocked(room, "prep_confirm", new { is_rank = isRank, confirm }))
+                    return CodeRelinkPlayerNotInTheRoom;
+
+                // Optimistically update local shadow confirm set and emit ConfirmChange before Response so
+                // client OnBtnReadyFightClick's callback immediately sees IsSelfPrepConfirmed() == confirm.
+                if (confirm)
+                    room.ConfirmedPlayerIds.Add(playerId);
+                else
+                    room.ConfirmedPlayerIds.Remove(playerId);
+                var confirmedSnapshot = room.ConfirmedPlayerIds.OrderBy(id => id).ToList();
+                if (isRank)
+                    DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingPrepConfirmChange { ConfirmedPlayerIds = confirmedSnapshot }, pushes);
+                else
+                    DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkCasualPrepConfirmChange { ConfirmedPlayerIds = confirmedSnapshot }, pushes);
                 return CodeSuccess;
             }
             return ApplyPrepConfirmLocked(room, playerId, isRank, confirm, pushes);
@@ -918,7 +931,7 @@ public static partial class DlcRelinkModule
                     Content = recruitInfo.Title,
                     DlcRoomRecruitInfo = recruitInfo
                 });
-                ChatModule.PublishLocalWorldChat(session, ChatModule.RecruitWorldChannelId, worldMsg);
+                ChatModule.PublishLocalWorldRecruitChat(session, worldMsg);
                 postedWorld = true;
             }
 
@@ -958,6 +971,7 @@ public static partial class DlcRelinkModule
         List<Action> deferredPushes,
         long excludePlayerId = 0)
     {
+        bool wasMatching = room.State == DlcRoomModule.RoomStateMatch;
         long nowUnix = Clock().ToUnixTimeSeconds();
         if (room.SubMode == RoomSubModeRank)
         {
@@ -977,6 +991,14 @@ public static partial class DlcRelinkModule
                 room.VotesByPlayer.Clear();
                 room.ConfirmedPlayerIds.Clear();
 
+                if (wasMatching)
+                {
+                    DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcMatchNotify
+                    {
+                        Code = CodeSuccess,
+                        RoomData = DlcRoomModule.BuildRoomDataDtoLocked(room)
+                    }, deferredPushes, excludePlayerId);
+                }
                 DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateRelinkFinalRankingVoting }, deferredPushes, excludePlayerId);
                 DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkFinalRankingStart
                 {
@@ -990,6 +1012,14 @@ public static partial class DlcRelinkModule
                 room.ChallengeRankId = challengeRankId;
                 room.FinalRankingNodes = nodes;
                 var enterPrep = TransitionRoomToFinalRankingPrep(room, nowUnix);
+                if (wasMatching)
+                {
+                    DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcMatchNotify
+                    {
+                        Code = CodeSuccess,
+                        RoomData = DlcRoomModule.BuildRoomDataDtoLocked(room)
+                    }, deferredPushes, excludePlayerId);
+                }
                 DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateRelinkFinalRankingPrepare }, deferredPushes, excludePlayerId);
                 DlcRoomModule.EnqueueRoomBroadcastLocked(room, enterPrep, deferredPushes, excludePlayerId);
                 DlcRoomModule.SchedulePrepLaunchLocked(room);
@@ -1006,6 +1036,14 @@ public static partial class DlcRelinkModule
             room.PrepEndTime = nowUnix + totalSec;
             room.ConfirmedPlayerIds.Clear();
 
+            if (wasMatching)
+            {
+                DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcMatchNotify
+                {
+                    Code = CodeSuccess,
+                    RoomData = DlcRoomModule.BuildRoomDataDtoLocked(room)
+                }, deferredPushes, excludePlayerId);
+            }
             DlcRoomModule.EnqueueRoomBroadcastLocked(room, new DlcRoomStateNotify { State = DlcRoomModule.RoomStateMatchSucceed }, deferredPushes, excludePlayerId);
             DlcRoomModule.EnqueueRoomBroadcastLocked(room, new NotifyDlcRelinkCasualEnterPrep
             {

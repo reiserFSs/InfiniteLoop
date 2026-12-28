@@ -20,6 +20,9 @@ internal sealed record DlcFightLocalSettleSummary(
 /// </summary>
 internal static class DlcFightSettlement
 {
+    internal const int SettleStateNone = 0;
+    internal const int SettleStateForceExit = 1;
+
     private static readonly Lazy<Dictionary<int, DlcRelinkLevelTable>> Levels = new(() =>
         TableReaderV2.Parse<DlcRelinkLevelTable>().ToDictionary(r => r.LevelId));
 
@@ -174,95 +177,100 @@ internal static class DlcFightSettlement
             : (primaryLevelId > 0 ? new List<int> { primaryLevelId } : new List<int>());
 
         int finishTime = Math.Max(1, desc.FinishTimeSeconds);
+        bool isForceExit = desc.SettleState == SettleStateForceExit;
+        bool isWin = !isForceExit && desc.IsWin;
 
-        foreach (int stageLevelId in stageIds)
+        if (!isForceExit)
         {
-            if (!Levels.Value.TryGetValue(stageLevelId, out var levelCfg))
-                continue;
-
-            if (!state.Levels.TryGetValue(stageLevelId, out var levelInfo))
+            foreach (int stageLevelId in stageIds)
             {
-                levelInfo = new DlcRelinkLevelRecord { Level = stageLevelId };
-                state.Levels[stageLevelId] = levelInfo;
+                if (!Levels.Value.TryGetValue(stageLevelId, out var levelCfg))
+                    continue;
+
+                if (!state.Levels.TryGetValue(stageLevelId, out var levelInfo))
+                {
+                    levelInfo = new DlcRelinkLevelRecord { Level = stageLevelId };
+                    state.Levels[stageLevelId] = levelInfo;
+                }
+                levelInfo.FightTimes++;
+
+                if (isWin)
+                {
+                    bool isFirstPass = !levelInfo.FirstPass;
+                    levelInfo.FirstPass = true;
+                    levelInfo.PassCount++;
+
+                    if (levelInfo.GoodFinishTime <= 0 || finishTime < levelInfo.GoodFinishTime)
+                    {
+                        levelInfo.GoodFinishTime = finishTime;
+                        isNewRecord = true;
+                    }
+
+                    if (stageLevelId == DlcRelinkModule.GetTeachingLevelId())
+                        state.FinishedTutorial = true;
+
+                    if (!ch.StylePassInfos.TryGetValue(styleType, out var stylePass))
+                    {
+                        stylePass = new DlcRelinkCharacterStylePassRecord { StyleType = styleType };
+                        ch.StylePassInfos[styleType] = stylePass;
+                    }
+                    stylePass.LevelPassCounts[stageLevelId] = stylePass.LevelPassCounts.GetValueOrDefault(stageLevelId, 0) + 1;
+
+                    int gainedExp = isFirstPass ? levelCfg.FirstExp : levelCfg.Exp;
+                    if (gainedExp > 0)
+                    {
+                        int maxLevel = CharacterMaxLevels.Value.GetValueOrDefault(ch.CharacterId, 100);
+                        DlcRelinkModule.ApplyCharacterExp(session, state, ch, gainedExp, maxLevel, out _);
+                        totalGainedExp += gainedExp;
+                    }
+
+                    int storeCoin = isFirstPass ? levelCfg.FirstCoin : levelCfg.Coin;
+                    int gameplayCoin = isFirstPass ? levelCfg.FirstGold : levelCfg.Gold;
+                    var currencyGrants = new Dictionary<int, int>();
+                    if (storeCoin > 0)
+                    {
+                        currencyGrants[DlcRelinkModule.StoreCoinItemId] = storeCoin;
+                        dropPreview.Add(new XDlcRelinkReward { Id = DlcRelinkModule.StoreCoinItemId, Type = DlcRelinkModule.RewardTypeItem, Count = storeCoin });
+                    }
+                    if (gameplayCoin > 0)
+                    {
+                        currencyGrants[DlcRelinkModule.GameplayCoinItemId] = gameplayCoin;
+                        dropPreview.Add(new XDlcRelinkReward { Id = DlcRelinkModule.GameplayCoinItemId, Type = DlcRelinkModule.RewardTypeItem, Count = gameplayCoin });
+                    }
+
+                    DlcRelinkModule.GrantItems(session, state, currencyGrants, changedRelink, changedInv, rewardGoods);
+
+                    List<int>? dropIds = ResolveDropGroupsForStage(levelCfg, desc.SubMode, desc.ChallengeRankId, isFirstPass);
+                    if (dropIds is { Count: > 0 })
+                    {
+                        var rng = CreateDeterministicRng(localPlayerId, stageLevelId, levelInfo.PassCount);
+                        RollAndGrantDrops(session, state, dropIds, rng, changedRelink, changedInv, createdEquips, rewardGoods, dropPreview);
+                    }
+                }
+                else if (stageLevelId == primaryLevelId)
+                {
+                    // Table-driven partial defeat currency when boss lost HP% >= LoserEffectBossHpPercent.
+                    int minHpPct = DlcRelinkModule.ConfigInt("LoserEffectBossHpPercent", 0, 15);
+                    int maxMulPct = DlcRelinkModule.ConfigInt("LoserRewardMaxPercent", 0, 80);
+                    if (desc.BossLostHpPercent >= minHpPct && maxMulPct > 0)
+                    {
+                        int pct = Math.Clamp(desc.BossLostHpPercent, minHpPct, maxMulPct);
+                        var partialGrants = new Dictionary<int, int>();
+                        int coin = (int)Math.Floor(levelCfg.Coin * (pct / 100.0));
+                        int gold = (int)Math.Floor(levelCfg.Gold * (pct / 100.0));
+                        if (coin > 0) partialGrants[DlcRelinkModule.StoreCoinItemId] = coin;
+                        if (gold > 0) partialGrants[DlcRelinkModule.GameplayCoinItemId] = gold;
+                        if (partialGrants.Count > 0)
+                            DlcRelinkModule.GrantItems(session, state, partialGrants, changedRelink, changedInv, rewardGoods);
+                    }
+                }
             }
-            levelInfo.FightTimes++;
 
-            if (desc.IsWin)
-            {
-                bool isFirstPass = !levelInfo.FirstPass;
-                levelInfo.FirstPass = true;
-                levelInfo.PassCount++;
-
-                if (levelInfo.GoodFinishTime <= 0 || finishTime < levelInfo.GoodFinishTime)
-                {
-                    levelInfo.GoodFinishTime = finishTime;
-                    isNewRecord = true;
-                }
-
-                if (stageLevelId == DlcRelinkModule.GetTeachingLevelId())
-                    state.FinishedTutorial = true;
-
-                if (!ch.StylePassInfos.TryGetValue(styleType, out var stylePass))
-                {
-                    stylePass = new DlcRelinkCharacterStylePassRecord { StyleType = styleType };
-                    ch.StylePassInfos[styleType] = stylePass;
-                }
-                stylePass.LevelPassCounts[stageLevelId] = stylePass.LevelPassCounts.GetValueOrDefault(stageLevelId, 0) + 1;
-
-                int gainedExp = isFirstPass ? levelCfg.FirstExp : levelCfg.Exp;
-                if (gainedExp > 0)
-                {
-                    int maxLevel = CharacterMaxLevels.Value.GetValueOrDefault(ch.CharacterId, 100);
-                    DlcRelinkModule.ApplyCharacterExp(session, state, ch, gainedExp, maxLevel, out _);
-                    totalGainedExp += gainedExp;
-                }
-
-                int storeCoin = isFirstPass ? levelCfg.FirstCoin : levelCfg.Coin;
-                int gameplayCoin = isFirstPass ? levelCfg.FirstGold : levelCfg.Gold;
-                var currencyGrants = new Dictionary<int, int>();
-                if (storeCoin > 0)
-                {
-                    currencyGrants[DlcRelinkModule.StoreCoinItemId] = storeCoin;
-                    dropPreview.Add(new XDlcRelinkReward { Id = DlcRelinkModule.StoreCoinItemId, Type = DlcRelinkModule.RewardTypeItem, Count = storeCoin });
-                }
-                if (gameplayCoin > 0)
-                {
-                    currencyGrants[DlcRelinkModule.GameplayCoinItemId] = gameplayCoin;
-                    dropPreview.Add(new XDlcRelinkReward { Id = DlcRelinkModule.GameplayCoinItemId, Type = DlcRelinkModule.RewardTypeItem, Count = gameplayCoin });
-                }
-
-                DlcRelinkModule.GrantItems(session, state, currencyGrants, changedRelink, changedInv, rewardGoods);
-
-                List<int>? dropIds = ResolveDropGroupsForStage(levelCfg, desc.SubMode, desc.ChallengeRankId, isFirstPass);
-                if (dropIds is { Count: > 0 })
-                {
-                    var rng = CreateDeterministicRng(localPlayerId, stageLevelId, levelInfo.PassCount);
-                    RollAndGrantDrops(session, state, dropIds, rng, changedRelink, changedInv, createdEquips, rewardGoods, dropPreview);
-                }
-            }
-            else if (stageLevelId == primaryLevelId)
-            {
-                // Table-driven partial defeat currency when boss lost HP% >= LoserEffectBossHpPercent.
-                int minHpPct = DlcRelinkModule.ConfigInt("LoserEffectBossHpPercent", 0, 15);
-                int maxMulPct = DlcRelinkModule.ConfigInt("LoserRewardMaxPercent", 0, 80);
-                if (desc.BossLostHpPercent >= minHpPct && maxMulPct > 0)
-                {
-                    int pct = Math.Clamp(desc.BossLostHpPercent, minHpPct, maxMulPct);
-                    var partialGrants = new Dictionary<int, int>();
-                    int coin = (int)Math.Floor(levelCfg.Coin * (pct / 100.0));
-                    int gold = (int)Math.Floor(levelCfg.Gold * (pct / 100.0));
-                    if (coin > 0) partialGrants[DlcRelinkModule.StoreCoinItemId] = coin;
-                    if (gold > 0) partialGrants[DlcRelinkModule.GameplayCoinItemId] = gold;
-                    if (partialGrants.Count > 0)
-                        DlcRelinkModule.GrantItems(session, state, partialGrants, changedRelink, changedInv, rewardGoods);
-                }
-            }
+            session.player.Save();
         }
 
-        session.player.Save();
-
         DlcRelinkFinalRankingSettleResult? finalRankingSettle = null;
-        if (desc.SubMode == DlcRelinkModule.RoomSubModeRank)
+        if (!isForceExit && desc.SubMode == DlcRelinkModule.RoomSubModeRank)
         {
             long teamScore = desc.TeamScore > 0
                 ? desc.TeamScore
@@ -270,7 +278,7 @@ internal static class DlcFightSettlement
             finalRankingSettle = DlcRelinkModule.RecordFinalRankingResult(
                 session,
                 desc.ChallengeRankId,
-                desc.IsWin,
+                isWin,
                 finishTime,
                 teamScore,
                 teamMembers: desc.RankTeamMembers,
@@ -278,14 +286,17 @@ internal static class DlcFightSettlement
                 isTainted: false);
         }
 
-        DlcRelinkModule.FlushItemPushes(session, changedRelink, changedInv);
-        if (createdEquips.Count > 0)
-            session.SendPush(new NotifyDlcRelinkNewEquip { EquipDatas = createdEquips });
-        session.SendPush(new NotifyDlcRelinkCharacterData
+        if (!isForceExit)
         {
-            Character = new List<DlcRelinkCharacterData> { DlcRelinkModule.BuildCharacterDto(ch) }
-        });
-        session.SendPush(new NotifyDlcRelinkData { DlcRelinkData = DlcRelinkModule.BuildActivityDto(state) });
+            DlcRelinkModule.FlushItemPushes(session, changedRelink, changedInv);
+            if (createdEquips.Count > 0)
+                session.SendPush(new NotifyDlcRelinkNewEquip { EquipDatas = createdEquips });
+            session.SendPush(new NotifyDlcRelinkCharacterData
+            {
+                Character = new List<DlcRelinkCharacterData> { DlcRelinkModule.BuildCharacterDto(ch) }
+            });
+            session.SendPush(new NotifyDlcRelinkData { DlcRelinkData = DlcRelinkModule.BuildActivityDto(state) });
+        }
 
         int equLevel = DlcRelinkModule.GetCharacterEquipTotalAbility(state, ch);
         int talentScore = DlcRelinkModule.GetCharacterTalentScore(ch, styleType);
@@ -294,7 +305,7 @@ internal static class DlcFightSettlement
         var worldPlayers = new List<DlcRelinkWorldPlayerData>(desc.Roster.Count);
         var settleResults = new List<DlcRelinkPlayerSettleResult>(desc.Roster.Count);
         var resultPlayers = new Dictionary<long, DlcRelinkFightResultPlayerData>(desc.Roster.Count);
-        int failLevelId = (!desc.IsWin && desc.SubMode == DlcRelinkModule.RoomSubModeRank) ? primaryLevelId : 0;
+        int failLevelId = (!isWin && desc.SubMode == DlcRelinkModule.RoomSubModeRank) ? primaryLevelId : 0;
 
         foreach (var member in desc.Roster)
         {
@@ -334,7 +345,7 @@ internal static class DlcFightSettlement
             resultPlayers[displayId] = new DlcRelinkFightResultPlayerData
             {
                 PlayerId = displayId,
-                IsWin = desc.IsWin,
+                IsWin = isWin,
                 IsSettled = true,
                 SettleTime = finishTime,
                 RelinkResultData = new DlcRelinkFightResultPlayerRelinkData
@@ -369,7 +380,7 @@ internal static class DlcFightSettlement
                         IsTeaching = primaryLevelId == DlcRelinkModule.GetTeachingLevelId(),
                         Players = worldPlayers
                     },
-                    IsPlayerWin = desc.IsWin,
+                    IsPlayerWin = isWin,
                     // XEnumConst.DlcWorld.SettleState: None=0 for both normal win and normal defeat; ForceExit=1 only for voluntary early quit.
                     SettleState = desc.SettleState,
                     FinishTime = finishTime,
