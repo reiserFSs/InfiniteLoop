@@ -41,6 +41,7 @@ internal partial class Program
             ValidatePlaintextFightWireAndHostResolution();
             ValidateRelinkLoadingScreenHandshake();
             ValidateRelinkRetreatForceExitFlows();
+            ValidateRelinkAdditiveAttribs();
             Console.WriteLine("Validated DlcRelink Phase 2 (Solo Online) & Phase 3 (P2P Co-op Relay) end-to-end.");
         }
         finally
@@ -168,6 +169,14 @@ internal partial class Program
             fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XGameplayDrop", 1, 9002, dropUuid, null));
             fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XNpc", 1, 9002, bossUuid, BuildMinimalRepNpc(8007, camp: 2, isPlayer: false)));
             fightHarness.SendClientPush("XRpcActorReplicate", BuildTestActorReplicate("XNpc", 1, 9002, roleUuid, BuildMinimalRepNpc(1052, camp: 1, isPlayer: true)));
+
+            var lifeAttrib = ReadHarnessXRpcPush(fightHarness, "XRpcComponentAction", "RpcAddAttribAdditive");
+            AssertEqual(0, ReadArgInt(lifeAttrib.Args, 0), "Life additive attrib flushed on player XNpc replicate");
+            AssertTrue(ReadArgInt(lifeAttrib.Args, 1) > 0, "Life additive attrib value is positive");
+            var lifeEnergy = ReadHarnessXRpcPush(fightHarness, "XRpcComponentAction", "RpcSetEnergy");
+            AssertEqual(0, ReadArgInt(lifeEnergy.Args, 0), "Life energy flushed on player XNpc replicate");
+            AssertEqual(ReadArgInt(lifeAttrib.Args, 1), ReadArgInt(lifeEnergy.Args, 1), "Life energy matches flat Life additive");
+            AssertEqual(0, ReadArgInt(lifeEnergy.Args, 2), "Life energy launcherId is zero");
 
             // 5. Wrestle2 NonTParry + TWrestle Active QTE -> Clash -> Win + Passive Clash -> Punish -> Fail.
             fightHarness.SendClientPush("XRpcActorAction", DlcFightXRpcCodec.BuildActorAction(
@@ -3237,5 +3246,67 @@ internal partial class Program
     {
         object?[] arr = MessagePackSerializer.Deserialize<object?[]>(args, Packet.InboundOptions);
         return Convert.ToSingle(arr[index]);
+    }
+
+    private static void ValidateRelinkAdditiveAttribs()
+    {
+        AssertEqual(0, DlcFightRelinkAttribs.ComputeAdditiveAttribs(null).Count, "Null NpcData yields no additive attribs");
+
+        var npc = new DlcRoomWorldNpcData
+        {
+            Level = 1,
+            Character = new DlcRoomCharacterBrief { Id = 1021005 },
+            TalentTreeData = new DlcRelinkTalentTreeData
+            {
+                TreeId = 1,
+                Talents = new Dictionary<int, DlcRelinkTalentData>
+                {
+                    [1001] = new() { TalentId = 1001, Level = 5, State = DlcRelinkModule.TalentStateActive },
+                    [1002] = new() { TalentId = 1002, Level = 1, State = 0 },
+                },
+            },
+            RelinkEquips = new Dictionary<int, DlcRelinkEquipData>
+            {
+                [1] = new()
+                {
+                    Uid = 1,
+                    MainFactors = new List<DlcRelinkEquipAttribute>
+                    {
+                        new() { FactorId = 10001, Level = 1, IsActive = true },
+                        new() { FactorId = 10001, Level = 1, IsActive = false },
+                    },
+                    AttributeSlots = new Dictionary<int, DlcRelinkEquipAttributeSlot>
+                    {
+                        [1] = new()
+                        {
+                            Attributes = new List<DlcRelinkEquipAttribute>
+                            {
+                                new() { FactorId = 10002, Level = 1, IsActive = true },
+                                new() { FactorId = 10002, Level = 1, IsActive = false },
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        var attribs = DlcFightRelinkAttribs.ComputeAdditiveAttribs(npc);
+        AssertEqual(2, attribs.Count, "Expected Life and Attack additive attribs");
+        AssertEqual(0, attribs[0].AttribType, "First additive attrib is Life (0)");
+        AssertEqual(377, attribs[0].Value, "Life flat total includes level (25) + active factor (352)");
+        AssertEqual(800, attribs[0].Percent, "Life percent total includes active factor (800)");
+        AssertEqual(1, attribs[1].AttribType, "Second additive attrib is Attack (1)");
+        AssertEqual(105, attribs[1].Value, "Attack flat total includes level (5) + active talent (100)");
+        AssertEqual(0, attribs[1].Percent, "Attack percent total is zero");
+
+        byte[] addArgs = DlcFightRelinkAttribs.BuildRpcAddAttribAdditiveArgs(0, 377, 800);
+        AssertEqual(0, ReadArgInt(addArgs, 0), "BuildRpcAddAttribAdditiveArgs attribType");
+        AssertEqual(377, ReadArgInt(addArgs, 1), "BuildRpcAddAttribAdditiveArgs value");
+        AssertEqual(800, ReadArgInt(addArgs, 2), "BuildRpcAddAttribAdditiveArgs percent");
+
+        byte[] energyArgs = DlcFightRelinkAttribs.BuildRpcSetEnergyArgs(0, 377, 0);
+        AssertEqual(0, ReadArgInt(energyArgs, 0), "BuildRpcSetEnergyArgs attribType");
+        AssertEqual(377, ReadArgInt(energyArgs, 1), "BuildRpcSetEnergyArgs value");
+        AssertEqual(0, ReadArgInt(energyArgs, 2), "BuildRpcSetEnergyArgs launcherId");
     }
 }

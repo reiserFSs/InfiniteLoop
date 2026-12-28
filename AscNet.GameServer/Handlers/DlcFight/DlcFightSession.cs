@@ -78,6 +78,7 @@ internal sealed class DlcFightSession
     private readonly Dictionary<int, int> _actorNpcTemplates = new();
     private readonly Dictionary<int, byte> _actorControllers = new();
     private readonly HashSet<int> _hostileNpcUuids = new();
+    private readonly HashSet<int> _attribAppliedNpcUuids = new();
     private readonly List<(int ActorUuid, byte SourceControllerId, string PacketName, byte[] RawBytes)> _stageReplicateBuffer = new();
     private readonly List<int> _clearedLevelIds = new();
 
@@ -827,6 +828,7 @@ internal sealed class DlcFightSession
                     RecordActorReplicateLocked(senderCtrlId, info, packetName, rawBytes);
                 }
                 RelayPassthroughFromHostLocked(senderCtrlId, targetControllerId: 0, packetName, rawBytes, fromRemoteP2P, deferred);
+                FlushArbitratorDeferred(deferred);
                 goto Flush;
             }
 
@@ -842,6 +844,7 @@ internal sealed class DlcFightSession
                     AppendReplayBufferLocked(actorUuid: 0, senderCtrlId, packetName, rawBytes);
                 }
                 RelayPassthroughFromHostLocked(senderCtrlId, targetControllerId: 0, packetName, rawBytes, fromRemoteP2P, deferred);
+                FlushArbitratorDeferred(deferred);
                 goto Flush;
             }
 
@@ -1100,6 +1103,28 @@ internal sealed class DlcFightSession
                     _actorNpcTemplates[info.ActorUuid] = npc.TemplateId;
                     if (!npc.IsPlayer && npc.Camp != 1)
                         _hostileNpcUuids.Add(info.ActorUuid);
+                    else if (npc.IsPlayer && IsHost && _attribAppliedNpcUuids.Add(info.ActorUuid))
+                    {
+                        byte ownerCtrlId = info.ControllerId > 0 ? info.ControllerId : senderCtrlId;
+                        if (_byController.TryGetValue(ownerCtrlId, out var owner))
+                        {
+                            int levelId = info.LevelId > 0 ? info.LevelId : CurrentLevelId;
+                            foreach (var attr in DlcFightRelinkAttribs.ComputeAdditiveAttribs(owner.NpcData))
+                            {
+                                byte[] args = DlcFightRelinkAttribs.BuildRpcAddAttribAdditiveArgs(attr.AttribType, attr.Value, attr.Percent);
+                                BroadcastServerAuthoritativeLocked(
+                                    "XRpcComponentAction",
+                                    DlcFightXRpcCodec.BuildComponentAction("RpcAddAttribAdditive", args, levelId, info.ActorUuid, targetControllerId: 0));
+                                if (attr.AttribType == 0 && attr.Value > 0)
+                                {
+                                    byte[] energyArgs = DlcFightRelinkAttribs.BuildRpcSetEnergyArgs(0, attr.Value, 0);
+                                    BroadcastServerAuthoritativeLocked(
+                                        "XRpcComponentAction",
+                                        DlcFightXRpcCodec.BuildComponentAction("RpcSetEnergy", energyArgs, levelId, info.ActorUuid, targetControllerId: 0));
+                                }
+                            }
+                        }
+                    }
                 }
                 break;
         }
@@ -1373,6 +1398,7 @@ internal sealed class DlcFightSession
         _actorControllers.Clear();
         _actorNpcTemplates.Clear();
         _hostileNpcUuids.Clear();
+        _attribAppliedNpcUuids.Clear();
         _wrestle2?.ResetForStage();
         _skipVote?.ResetForStage();
 
