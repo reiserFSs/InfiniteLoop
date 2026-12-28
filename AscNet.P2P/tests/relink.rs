@@ -531,20 +531,23 @@ async fn relink_phase1_rooms_recruit_gossip_final_ranking_and_disconnect() {
 
     guest.shutdown().await.expect("shutdown guest");
 
-    let mut saw_room_disc = false;
-    let mut saw_peer_disc = false;
+    // Room watcher emits room-scoped disconnect only (no spurious global PeerDisconnected).
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !saw_room_disc || !saw_peer_disc {
+        loop {
             match host_events.recv().await.expect("host recv disc") {
                 BridgeEvent::RelinkRoomPeerDisconnected {
-                    room_id, peer_id, ..
+                    room_id,
+                    peer_id,
+                    reason,
+                    ..
                 } if room_id == "relink-room-902-1" && peer_id == guest_id.to_string() => {
-                    saw_room_disc = true;
+                    assert_eq!(reason, "ping_timeout");
+                    break;
                 }
                 BridgeEvent::PeerDisconnected { peer_id, .. }
                     if peer_id == guest_id.to_string() =>
                 {
-                    saw_peer_disc = true;
+                    panic!("room watcher must not emit global PeerDisconnected");
                 }
                 _ => {}
             }
