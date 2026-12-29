@@ -590,4 +590,6 @@
     <string name="err_mod_original_publish">Could not safely restore the verified Lua file. Check storage and Shizuku, then try again.</string>
     <string name="err_mod_original_id">The Lua original could not be identified safely, or storage is insufficient. Export logs if this persists.</string>
     <string name="mod_progress_phase">Current step: %1$s</string>
+    <string name="mod_language">Language</string>
+    <string name="mod_language_desc">Plays the game in another language: official text where it is installed, automatic translation for the rest.</string>
 </resources>

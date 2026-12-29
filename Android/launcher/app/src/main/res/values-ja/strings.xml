@@ -589,4 +589,6 @@
     <string name="err_mod_original_publish">検証済みLua原本を安全に復元できませんでした。空き容量とShizukuを確認して再試行してください。</string>
     <string name="err_mod_original_id">Lua原本を安全に特定できないか、空き容量が不足しています。解消しない場合はログを出力してください。</string>
     <string name="mod_progress_phase">現在の処理：%1$s</string>
+    <string name="mod_language">言語・翻訳</string>
+    <string name="mod_language_desc">ゲームを別の言語で遊べます。公式の訳があればそれを使い、残りは自動翻訳します。</string>
 </resources>

@@ -57,6 +57,23 @@ Commands needing stripped C# debug APIs or unsupported server GM requests report
 
   `/coating unlock` takes a character id (the server unlocks that character's coatings), so it uses `character`. The spec test fails on an unknown kind, a missing text, or an id argument (label ending in Id/Record/Template/Target) with neither a `lookup` nor a plain-list entry.
 
+`language/` plays the game in another language, chosen in the second menu's **Language** entry (`990005`). It has two halves on one setting:
+
+- **Official text** (`XAscNetRegionLang`): another region's own wording (EN, JP, KR, TW, CN), matched by table, id and column. It is optional data that the mod ships without; a change applies at the next start. It works best when loaded before the game's modules, which keep local copies of the text functions: `XMain.diff` does that on PC and `"early"` in `mod.json` on Android.
+- **Machine translation** (`XAscNetAutoTranslate`): what is still in another language on screen goes to Google Cloud Translation (the default), DeepL or an OpenAI-compatible chat API (a local one such as Ollama works too), and the answers are appended to `<persistentDataPath>/cradle/auto-translate/<language>.txt` as `source=translation` lines that can be edited by hand. A free-form style and a custom language are possible with AI. Off until switched on. Numbers and the player's name are masked before anything is sent; chat, input fields and AscNet's own menus are skipped. Every service needs its own API key (a local AI does not); keys are stored unencrypted in the client's PlayerPrefs.
+
+Build the official text one language at a time, then apply the mods again (`--help` lists skills and story scenes):
+
+```sh
+python3 Scripts/fetch_region_tables.py --region jp --out /path/jp
+python3 Scripts/build_region_language.py --language jp --install /path/jp      # needs UnityPy
+python3 Scripts/build_region_language.py --language cn --tables ../PGR_Data/ZH/bytes
+```
+
+On Android, add `--mod language-data` to write the data as a MOD of its own, copy that folder into Termux's `~/.local/share/infinite-loop/Mods` (for example `cp -r /sdcard/Download/language-data ~/.local/share/infinite-loop/Mods/`), then turn on both **Language** and **Language data** and tap **Apply Mods**.
+
+The output, `XAscNet/Lang/`, is extracted game text and is ignored by git: do not commit it. Text in images and videos stays as it is. The screen (`XAscNetLanguageScreen`) is built from plain UGUI parts, without game prefabs. Tests: `Scripts/test_build_region_language.py`, `Scripts/test_auto_translate.py`.
+
 ## Authoring
 
 Each direct child directory is a mod; its directory basename is its stable ID. `mod.json` supplies display metadata:
@@ -71,7 +88,7 @@ The launcher shows the description under the mod's switch; keep it to one line (
 - `<name>/<Module/Path>.diff`: a unified diff against the shipped module. The launcher requires exact context, with no fuzz or offset. Generate with `diff -u --label X.lua --label X.lua original modified`.
 - `<name>/Table/<path>.tab`: a whole replacement table at the exact requested path; header row, tab-separated, CRLF. Keep EN text ASCII (the client decodes GBK). Tables are indexed at game start, so restart after changes.
 
-Directories beginning with `_` are ignored. Set `"core": true` only for always-installed foundations (hidden from the launcher's switches, listed first in the Mod List). Two selected mods cannot own the same output; core owns `XManager/XLoginManager`. Do not commit extracted shipped originals here.
+Directories beginning with `_` are ignored. Set `"core": true` only for always-installed foundations (hidden from the launcher's switches, listed first in the Mod List). `"early"` names a module of the mod that the Android builder requires at the end of `XMain.lua`, before the game loads any module of its own; on PC use an `XMain.diff`. Two selected mods cannot own the same output; core owns `XManager/XLoginManager`. Do not commit extracted shipped originals here.
 
 ## Research tools
 

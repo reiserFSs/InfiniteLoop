@@ -23,6 +23,7 @@ final class ModCatalog {
     static final String CLASSIC_PACKAGE = "com.herogame.gplay.punishing.grayraven.jp";
     static final String HIDDEN_COATINGS = "hidden-coatings";
     static final String BABYLONIA_SOCIAL = "babylonia-social";
+    static final String LANGUAGE = "language";
     /** The bundled MODs in the order the MOD screen shows them; any other bundled MOD follows, then the player's own. */
     private static final List<String> BUNDLED_ORDER =
         java.util.Arrays.asList(GM_MENU, "ascnet-menu", "arena-forge", HIDDEN_COATINGS, BABYLONIA_SOCIAL, CLASSIC_LOBBY);

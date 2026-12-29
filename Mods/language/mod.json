@@ -1,0 +1,5 @@
+{
+  "name": "Language",
+  "description": "Plays the game in another language: another region's official text where it is installed, machine translation for the rest.",
+  "early": "XAscNet/XAscNetRegionLang"
+}
