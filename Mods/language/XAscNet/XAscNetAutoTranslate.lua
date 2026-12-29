@@ -940,10 +940,13 @@ local SCENE = {
     {"FullScreenDialogNew", "OnEnter", function(original, self)
         local source = formatted(self.OriginContent)
         original(self)
-        local target = self.Panel.ShowDialogUiObjs[self.DialogIndex]:GetObject("TxtWords")
+        local objs = self.Panel and self.Panel.ShowDialogUiObjs
+        local uiObj = objs and objs[self.DialogIndex]
+        local target = uiObj and uiObj:GetObject("TxtWords") or nil
+        if target == nil or XTool.UObjIsNil(target) then return end
         bind(target, source)
         local translated = Auto.StoryText(source)
-        if translated and translated ~= source and target ~= nil and not XTool.UObjIsNil(target) then
+        if translated and translated ~= source then
             local raw = target.text
             if type(raw) == "string" and raw:find(source, 1, true) and not raw:find(translated, 1, true) then
                 local text = replacePlain(raw, source, translated)

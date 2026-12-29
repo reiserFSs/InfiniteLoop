@@ -182,13 +182,24 @@ local function hookText()
             local text = lookup(key)
             if not text then return original(key, ...) end
             if text:find("\\n", 1, true) then
-                -- Follow the client: some text functions return "\n" as written in the table, some as a line break.
                 if realNewLines == nil then
                     local ok, sample = pcall(original, key, ...)
                     if ok and type(sample) == "string" then
                         if sample:find("\\n", 1, true) then realNewLines = false
                         elseif sample:find("\n", 1, true) then realNewLines = true end
                     end
+                    if realNewLines == nil and type(texts) == "table" then
+                        for sampleKey, sampleText in pairs(texts) do
+                            if sampleKey ~= key and type(sampleText) == "string" and sampleText:find("\\n", 1, true) then
+                                local ok2, origSample = pcall(original, sampleKey)
+                                if ok2 and type(origSample) == "string" then
+                                    if origSample:find("\\n", 1, true) then realNewLines = false break
+                                    elseif origSample:find("\n", 1, true) then realNewLines = true break end
+                                end
+                            end
+                        end
+                    end
+                    if realNewLines == nil then realNewLines = false end
                 end
                 if realNewLines then text = text:gsub("\\n", "\n") end
             end

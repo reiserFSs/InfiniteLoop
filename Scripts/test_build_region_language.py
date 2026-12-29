@@ -102,8 +102,13 @@ class DecodeTests(unittest.TestCase):
 
     def test_story_keeps_only_shown_text(self):
         rows = [{"Id": 1.0, "Type": 301.0, "Params": "{1: '1', 2: 'Lee', 3: 'Hi', 18: '99'}"},
-                {"Id": 2, "Type": 201, "Params": "{1: '1', 2: '500336'}"}]
-        self.assertEqual({"Params": {1: {2: "Lee", 3: "Hi"}}}, brl.extract_movie(rows))
+                {"Id": 2, "Type": 201, "Params": "{1: '1', 2: '500336'}"},
+                {"Id": 3, "Type": 302, "Params": "{2: 'A', 4: 'B', 6: 'C', 8: '1', 10: '2', 15: 'D', 17: '3'}"},
+                {"Id": 4, "Type": 309, "Params": "{1: 'Lucia', 2: 'Ready', 3: '9001'}"}]
+        self.assertEqual(
+            {"Params": {1: {2: "Lee", 3: "Hi"}, 3: {2: "A", 4: "B", 6: "C", 15: "D"}, 4: {1: "Lucia", 2: "Ready"}}},
+            brl.extract_movie(rows),
+        )
 
 
 class BuildTests(unittest.TestCase):
