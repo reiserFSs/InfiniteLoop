@@ -31,7 +31,7 @@ namespace AscNet.GameServer.Handlers
         {
             ReconcileLive(session);
             SimulatedBattlefieldState state = session.player.SimulatedBattlefield!;
-            ChallengeAreaTable challenge = ResolveChallenge(state.ArenaLevel, checked((int)session.player.PlayerData.Level));
+            ChallengeAreaTable challenge = ResolveActiveChallenge(state, checked((int)session.player.PlayerData.Level));
             HashSet<int> groupedAreaIds = GroupedAreaIds(challenge);
             ZoneQuery? query = filterTerms.Count == 0 ? null : ParseZoneQuery(filterTerms);
             if (query is not null) RequireTypeData(query);
@@ -68,7 +68,7 @@ namespace AscNet.GameServer.Handlers
                     + string.Join(", ", Catalog.Value.Elements.Select(element => element.Aliases.FirstOrDefault() ?? Normalize(element.Name))) + ".");
             ReconcileLive(session);
             SimulatedBattlefieldState state = session.player.SimulatedBattlefield!;
-            ChallengeAreaTable challenge = ResolveChallenge(state.ArenaLevel, checked((int)session.player.PlayerData.Level));
+            ChallengeAreaTable challenge = ResolveActiveChallenge(state, checked((int)session.player.PlayerData.Level));
             HashSet<int> groupedAreaIds = GroupedAreaIds(challenge);
 
             if (terms.Count == 1 && (terms[0].Equals("auto", StringComparison.OrdinalIgnoreCase) || terms[0] == "0"))

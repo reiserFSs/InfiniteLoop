@@ -1295,7 +1295,7 @@ internal partial class Program
             AssertEqual(1, ppcState.ArenaProtectedScore, "turning P2P back on preserves earned Hero ProtectedScore");
             AssertEqual(0, ppcState.ArenaPoint, "turning P2P back on clears offline Legend points");
             AssertEqual(false, ppcState.ArenaJoined, "turning P2P back on clears offline Legend room join");
-            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "current cycle taint is preserved after restoring tier");
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "wiping offline points and restoring clean tier clears cycle taint for future clean P2P runs");
 
             // 5b. Offline Legend across cycle rollover: setting Legend offline in previous cycle and turning P2P on after rollover
             //     restores initial Elite BEFORE SettleCycle (no Legend Keep/Down rewards, no demote-to-Hero shortcut, no P2P publish).
@@ -1436,6 +1436,7 @@ internal partial class Program
             ppcState.ArenaContributeScore = 50;
             ppcState.ArenaProtectedScore = 1;
             ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaCleanTierSuspended = false;
             ArenaModule.SetTierFromCommand(harness.Session, "Legend");
 
             ppcState.BossActivityNo = activityNo;
@@ -1493,6 +1494,365 @@ internal partial class Program
             }
             AssertEqual(true, sawLiveBossPush, "live PPC handler pushes NotifyFubenBossSingleData on tier reversion");
             AssertEqual(2, ppcState.BossClaimedRewardIds.Count, "PPC tier reversion preserves BossClaimedRewardIds to prevent duplicate weekly rewards");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "PPC tier reversion keeps normal taint so offline stamina/attempt resets cannot farm P2P PPC");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "PPC tier reversion keeps intensive taint so offline PPC runs cannot farm P2P Intensive");
+
+            // 5i. War Zone Commandant-level bracket sync (Lv 1 -> 120 unscored, stuck Challenge 10 -> 12 migration,
+            //     and anti-upgrade guard keeping easier Challenge 11 scores out of harder Challenge 12 mid-week).
+            var allEliteChallenges = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>()
+                .Where(c => c.ArenaLv == eliteChal.ArenaLv)
+                .OrderBy(c => c.ChallengeId)
+                .ToList();
+            var eliteLowChal = allEliteChallenges.Single(c => 1 >= c.MinLv && 1 <= c.MaxLv);       // Challenge 10 (Lv 1-54)
+            var eliteMidChal = allEliteChallenges.Single(c => 70 >= c.MinLv && 70 <= c.MaxLv);     // Challenge 11 (Lv 55-79)
+
+            // 5i-1: New Lv 1 account initialized into Challenge 10 levels up to 120 -> immediately moves to Challenge 12.
+            localPlayer.PlayerData.Level = 1;
+            ppcState.ArenaActivityNo = 0;
+            ppcState.ArenaLevel = 0;
+            ppcState.ArenaChallengeId = 0;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaCleanLevel = 0;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaJoined = false;
+            ppcState.ArenaJoinActivity = 0;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaDistributeMaxPoints.Clear();
+            ppcState.ArenaAreaStageBestRecords?.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            (_, NotifyArenaActivity lv1Init) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteLowChal.ChallengeId, lv1Init.ChallengeId, "Lv 1 account initializes into Lv 1-54 Elite bracket");
+            localPlayer.PlayerData.Level = 120;
+            while (harness.TryReadAvailablePacket("drain before OnPlayerLevelChanged", out _)) { }
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, ppcState.ArenaChallengeId, "leveling up to Lv 120 immediately aligns unscored Elite bracket to Lv 80-120");
+            bool sawBracketPush = false;
+            for (int i = 0; i < 8 && harness.TryReadAvailablePacket("read OnPlayerLevelChanged push", out Packet lvPkt); i++)
+            {
+                if (lvPkt.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(lvPkt.Content);
+                    if (push.Name == nameof(NotifyArenaActivity))
+                    {
+                        NotifyArenaActivity pushedAct = MessagePack.MessagePackSerializer.Deserialize<NotifyArenaActivity>(push.Content);
+                        AssertEqual(eliteChal.ChallengeId, pushedAct.ChallengeId, "OnPlayerLevelChanged pushes updated ChallengeId=12");
+                        sawBracketPush = true;
+                    }
+                }
+            }
+            AssertEqual(true, sawBracketPush, "OnPlayerLevelChanged pushes NotifyArenaActivity when bracket changes");
+
+            // 5i-2: Existing Lv 120 account stuck in Challenge 10 with a legitimate score migrates cleanly to Challenge 12,
+            //       keeps its score, publishes under bracket 12, and ranks #1 in Points Ranking.
+            List<int> eliteLowAreas = ArenaModule.SelectedAreas(currentArenaActivity, localPlayer.PlayerData.Id, eliteLowChal, 0);
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteLowChal.ChallengeId;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaZoneOverrideAreaId = 0;
+            ppcState.ArenaFluctuationLevel = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[0]] = 27_071_027;
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[1]] = 22_945_070;
+            ppcState.ArenaPoint = 50_016_097;
+            ppcState.ArenaLastPointTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            (_, NotifyArenaActivity migratedActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, migratedActivity.ChallengeId, "scored Lv 120 stuck in Challenge 10 migrates cleanly to Challenge 12");
+            AssertEqual(50_016_097, ppcState.ArenaPoint, "Challenge 10 -> 12 migration preserves legitimate score");
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string migratedPubCmd)
+                && migratedPubCmd.Contains("\"board\":\"warzone\"", StringComparison.Ordinal)
+                && migratedPubCmd.Contains($"\"bracket\":{eliteChal.ChallengeId}", StringComparison.Ordinal),
+                "migrated Lv 120 War Zone score republishes into bracket 12");
+            while (harness.TryReadAvailablePacket("drain before migrated WZ rank", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 77_330,
+                new ArenaChallengeGetRankRequest { ChallengeId = eliteChal.ChallengeId });
+            ArenaChallengeGetRankResponse migratedRankResp = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 77_330, nameof(ArenaChallengeGetRankResponse), "migrated WZ Points Ranking", maxPacketsToRead: 8);
+            AssertEqual(1, migratedRankResp.Ranking, "migrated Lv 120 player ranks #1 in Challenge 12 Points Ranking");
+            AssertEqual(true, migratedRankResp.Rank.RankPlayer.Any(p => p.PlayerId == localPlayer.PlayerData.Id && p.Score == 50_016_097),
+                "migrated Lv 120 player appears in Challenge 12 RankPlayer list");
+
+            // 5i-3: Mid-week level-up from easier Lv 55-79 bracket (Challenge 11) with an existing score stays in Challenge 11
+            //       for the rest of the cycle instead of carrying an easier-bracket score into Challenge 12.
+            localPlayer.PlayerData.Level = 80;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteMidChal.ChallengeId;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaPoint = 20_000_000;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[0]] = 20_000_000;
+            (_, NotifyArenaActivity keptMidActivity) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteMidChal.ChallengeId, keptMidActivity.ChallengeId,
+                "scored mid-week level-up from easier Challenge 11 stays in Challenge 11 until rollover");
+            localPlayer.PlayerData.Level = 120;
+
+            // 5j. Zero-point taint cleanup after offline /warzone reset + non-zero offline taint preservation
+            //     + offline /warzone tier elite -> /warzone reset cannot strip Hero clean tier.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteLowChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(eliteChal.ChallengeId, ppcState.ArenaChallengeId, "offline /warzone reset aligns Elite bracket to Lv 120");
+            AssertEqual(0, ppcState.ArenaPoint, "offline /warzone reset clears score to 0");
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "offline /warzone reset taints while offline");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity cleanAfterReset) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, cleanAfterReset.ChallengeId, "returning to P2P after 0-point /warzone reset keeps clean Challenge 12");
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "returning to P2P with 0 points on clean Elite clears cycle taint");
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[0]] = 30_091_947;
+            ppcState.ArenaAreaMaxPoints[eliteLowAreas[1]] = 21_911_763;
+            ppcState.ArenaPoint = 52_003_710;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string cleanPostResetPub)
+                && cleanPostResetPub.Contains("\"board\":\"warzone\"", StringComparison.Ordinal)
+                && cleanPostResetPub.Contains($"\"bracket\":{eliteChal.ChallengeId}", StringComparison.Ordinal)
+                && cleanPostResetPub.Contains("52003710", StringComparison.Ordinal),
+                "clean P2P score earned after 0-point reset publishes to bracket 12");
+            while (harness.TryReadAvailablePacket("drain before clean post-reset rank", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 77_331,
+                new ArenaChallengeGetRankRequest { ChallengeId = eliteChal.ChallengeId });
+            ArenaChallengeGetRankResponse cleanPostResetRank = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 77_331, nameof(ArenaChallengeGetRankResponse), "clean post-reset WZ Points Ranking", maxPacketsToRead: 8);
+            AssertEqual(1, cleanPostResetRank.Ranking, "clean P2P score after 0-point reset ranks #1 instead of 0 No. Ranking");
+
+            // Non-zero offline tainted score MUST remain suppressed on P2P.
+            ppcState.ArenaTaintedActivityNo = currentArenaActivity;
+            (_, _) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(currentArenaActivity, ppcState.ArenaTaintedActivityNo, "non-zero tainted score keeps cycle taint on P2P");
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            ArenaModule.PublishCurrentScoreIfEligible(harness.Session);
+            AssertEqual(false, P2PBridge.TryDequeueOutboundCommandForTests(out _), "non-zero tainted score is never published on P2P");
+            while (harness.TryReadAvailablePacket("drain before tainted rank check", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(ArenaChallengeGetRankRequest), harness.Session, 77_332,
+                new ArenaChallengeGetRankRequest { ChallengeId = eliteChal.ChallengeId });
+            ArenaChallengeGetRankResponse taintedRankResp = ReadResponsePayload<ArenaChallengeGetRankResponse>(
+                harness, 77_332, nameof(ArenaChallengeGetRankResponse), "non-zero tainted WZ Points Ranking", maxPacketsToRead: 8);
+            AssertEqual(0, taintedRankResp.Ranking, "non-zero tainted score remains suppressed in Points Ranking");
+
+            // Offline Hero -> /warzone tier elite -> /warzone reset cannot erase Hero clean tier on P2P return.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 50;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ArenaModule.SetTierFromCommand(harness.Session, "Elite");
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(true, ppcState.ArenaTierOverridden, "offline /warzone reset after tier override preserves ArenaTierOverridden");
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity restoredHeroAfterReset) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, restoredHeroAfterReset.ArenaLevel, "Hero player cannot smurf Elite via offline tier+reset");
+            AssertEqual(50, ppcState.ArenaContributeScore, "Hero ContributeScore restored after offline tier+reset");
+            AssertEqual(0, ppcState.ArenaTaintedActivityNo, "restored Hero starts clean with 0 taint");
+
+            // 5k. Security & client-contract regression suite (review findings):
+            // 5k-1: Mid-fight level-up (Challenge 11 Lv 79 -> Lv 120) cannot smuggle easier Challenge 11 fight onto Challenge 12.
+            localPlayer.PlayerData.Level = 79;
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteMidChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaCleanLevel = eliteChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaDistributeMaxPoints.Clear();
+            ppcState.ArenaAreaStageBestRecords?.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            int midFightAreaId = eliteLowAreas[0];
+            var midFightAreaStage = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.AreaStageTable>().Single(a => a.Id == midFightAreaId);
+            uint midFightStageId = checked((uint)midFightAreaStage.StageId[0]);
+            PreFightRequest midFightReq = new()
+            {
+                PreFightData = new PreFightRequest.PreFightRequestPreFightData
+                {
+                    ChallengeCount = 1, StageId = midFightStageId, SelectAreaId = midFightAreaId,
+                    ArenaSelectIndex = 0, CardIds = [harness.Session.character.Characters[0].Id, 0u, 0u], RobotIds = []
+                }
+            };
+            PreFightResponse midFightRsp = new() { FightData = new() };
+            AssertEqual(true, ArenaModule.ApplyPreFight(harness.Session, midFightReq.PreFightData, midFightRsp, out int hydratedChal, out int hydratedAct),
+                "Challenge 11 PreFight hydrates successfully");
+            AssertEqual(eliteMidChal.ChallengeId, hydratedChal, "hydrated PreFight records Challenge 11");
+            harness.Session.fight = new Fight(midFightReq, 1, arenaChallengeId: hydratedChal, arenaActivityNo: hydratedAct);
+            localPlayer.PlayerData.Level = 120;
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(eliteMidChal.ChallengeId, ppcState.ArenaChallengeId, "OnPlayerLevelChanged defers bracket upgrade while Arena fight is active");
+            // Even if ChallengeId were forced to 12 while the Challenge 11 Fight is active, RecordFightResult rejects mismatched bracket.
+            ppcState.ArenaChallengeId = eliteChal.ChallengeId;
+            ArenaResult? smuggledRes = ArenaModule.RecordFightResult(harness.Session, new FightSettleResult
+            {
+                StageId = midFightStageId, IsWin = true, StartFrame = 0, SettleFrame = 200,
+                TotalDamage = 5_000_000, DeathTotalEnemy = 10, StringToIntRecord = new Dictionary<string, int> { ["NpcGroup"] = 5 }
+            });
+            AssertEqual(true, smuggledRes is null, "RecordFightResult rejects settlement when hydrated Fight ChallengeId mismatches current ChallengeId");
+            AssertEqual(0, ppcState.ArenaPoint, "rejected mismatched fight records 0 points");
+            harness.Session.fight = null;
+
+            // 5k-2: Downward /level command is blocked while P2P is active, and scored downward migration (Challenge 12 -> 11) is rejected.
+            bool downwardLevelBlocked = false;
+            try { new AscNet.GameServer.Commands.LevelCommand(harness.Session, ["70"]).Execute(); }
+            catch (CommandMessageCallbackException) { downwardLevelBlocked = true; }
+            AssertEqual(true, downwardLevelBlocked, "lowering Commandant level is blocked while P2P is active");
+            ppcState.ArenaChallengeId = eliteChal.ChallengeId;
+            ppcState.ArenaAreaMaxPoints[midFightAreaId] = 15_000_000;
+            ppcState.ArenaPoint = 15_000_000;
+            localPlayer.PlayerData.Level = 70;
+            (_, NotifyArenaActivity noDownwardMig) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, noDownwardMig.ChallengeId, "scored Challenge 12 player does not migrate downward into Challenge 11");
+            localPlayer.PlayerData.Level = 120;
+
+            // 5k-3: Offline Hero -> /level 50 -> P2P on -> /level 120 cannot smurf down to clean Elite,
+            //       and offline Hero -> /level 50 -> /warzone reset still preserves Hero clean snapshot.
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 60;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaCleanLevel = heroChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 60;
+            ppcState.ArenaCleanProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            localPlayer.PlayerData.Level = 50;
+            (_, NotifyArenaActivity forcedLow) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ArenaLv, forcedLow.ArenaLevel, "Lv 50 Hero safely falls back to Lv 50 Elite without crashing");
+            localPlayer.PlayerData.Level = 120;
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaLevel, "raising level back to Lv 120 restores earned Hero instead of smurfing Elite");
+            AssertEqual(60, ppcState.ArenaContributeScore, "restored Hero preserves earned ContributeScore");
+
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            localPlayer.PlayerData.Level = 50;
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaCleanLevel, "offline /warzone reset at temporary Lv 50 still snapshots clean Hero");
+            localPlayer.PlayerData.Level = 120;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity restoredFromLowReset) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, restoredFromLowReset.ArenaLevel, "returning to P2P at Lv 120 restores Hero after offline Lv 50 reset");
+            AssertEqual(false, ppcState.ArenaCleanTierSuspended, "restoring Hero clears ArenaCleanTierSuspended");
+
+            // Offline Hero -> /warzone reset -> /level 50 -> P2P login at Lv 50 -> /level 120 still restores Hero (never smurfs Elite).
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 50;
+            ppcState.ArenaProtectedScore = 1;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaCleanTierSuspended = false;
+            try { ArenaModule.ResetFromCommand(harness.Session); } catch (CommandMessageCallbackException) { }
+            localPlayer.PlayerData.Level = 50;
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            (_, NotifyArenaActivity suspendedAtLv50) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ArenaLv, suspendedAtLv50.ArenaLevel, "P2P login at Lv 50 after offline Hero reset safely runs Lv 50 Elite");
+            AssertEqual(true, ppcState.ArenaCleanTierSuspended, "P2P login at Lv 50 marks suspended clean Hero tier");
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaCleanLevel, "P2P login at Lv 50 preserves suspended Hero clean snapshot");
+            localPlayer.PlayerData.Level = 120;
+            ArenaModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(heroChal.ArenaLv, ppcState.ArenaLevel, "leveling back to Lv 120 restores suspended Hero after offline reset+level-down");
+            AssertEqual(50, ppcState.ArenaContributeScore, "restored suspended Hero keeps earned ContributeScore");
+            AssertEqual(false, ppcState.ArenaCleanTierSuspended, "ArenaCleanTierSuspended clears once Hero is restored");
+
+            // Pre-patch legitimately demoted Hero (stale ArenaCleanLevel=Legend, ArenaCleanTierSuspended=false) must NOT free-promote or lose score.
+            ppcState.ArenaActivityNo = currentArenaActivity;
+            ppcState.ArenaLevel = heroChal.ArenaLv;
+            ppcState.ArenaChallengeId = heroChal.ChallengeId;
+            ppcState.ArenaContributeScore = 40;
+            ppcState.ArenaCleanLevel = legendChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = ArenaModule.MinimumReachableContributeScore(legendChal.ArenaLv);
+            ppcState.ArenaCleanTierSuspended = false;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaTaintedActivityNo = 0;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaAreaMaxPoints[midFightAreaId] = 10_000_000;
+            ppcState.ArenaPoint = 10_000_000;
+            (_, NotifyArenaActivity prePatchDemotedAct) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(heroChal.ArenaLv, prePatchDemotedAct.ArenaLevel, "pre-patch legitimately demoted Hero is not free-promoted by stale ArenaCleanLevel");
+            AssertEqual(10_000_000, ppcState.ArenaPoint, "pre-patch legitimately demoted Hero keeps its active cycle score");
+
+            // 5k-4: Mid-cycle bracket migration and tier restoration do NOT reset claimed War Zone tasks and carry over positional claims.
+            ppcState.ArenaLevel = eliteChal.ArenaLv;
+            ppcState.ArenaChallengeId = eliteLowChal.ChallengeId;
+            ppcState.ArenaContributeScore = 0;
+            ppcState.ArenaProtectedScore = 0;
+            ppcState.ArenaCleanLevel = eliteChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 0;
+            ppcState.ArenaCleanProtectedScore = 0;
+            ppcState.ArenaTierOverridden = false;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            ppcState.ArenaStageMaxPoints.Clear();
+            ppcState.ArenaDistributeMaxPoints.Clear();
+            ppcState.ArenaAreaStageBestRecords?.Clear();
+            ppcState.ArenaAreaLineups?.Clear();
+            localPlayer.MissionProgress ??= new AscNet.Common.Database.MissionProgressState();
+            int sharedTaskId = eliteLowChal.TaskId[2]; // 3865
+            int oldTierTaskId = eliteLowChal.TaskId[4]; // 3868
+            int newTierTaskId = eliteChal.TaskId[4]; // 3904
+            localPlayer.MissionProgress.ClaimedTaskIds.Add(sharedTaskId);
+            localPlayer.MissionProgress.ClaimedTaskIds.Add(oldTierTaskId);
+            localPlayer.MissionProgress.ClaimedTaskIds.Remove(newTierTaskId);
+            (_, NotifyArenaActivity migratedTasksAct) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, migratedTasksAct.ChallengeId, "Elite Challenge 10 aligns to Challenge 12 for Lv 120");
+            AssertEqual(true, localPlayer.MissionProgress.ClaimedTaskIds.Contains(sharedTaskId), "mid-cycle bracket alignment preserves claimed shared War Zone task");
+            AssertEqual(true, localPlayer.MissionProgress.ClaimedTaskIds.Contains(newTierTaskId), "mid-cycle bracket alignment carries over claimed positional score task to prevent double-claim");
+
+            // 5k-5: Ignore==1 ChallengeArea rows (Backup Ch 2/3, Recon Ch 6, Vanguard Ch 9) are never entered by SyncChallengeBracketForPlayerLevel.
+            var allTableChallenges = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.arena.ChallengeAreaTable>();
+            var backupLow = allTableChallenges.Single(c => c.ArenaLv == 1 && 1 >= c.MinLv && 1 <= c.MaxLv);     // Ch 1 (Ignore=0)
+            var vanguardLow = allTableChallenges.Single(c => c.ArenaLv == 3 && 1 >= c.MinLv && 1 <= c.MaxLv);   // Ch 7 (Ignore=0)
+            ppcState.ArenaLevel = vanguardLow.ArenaLv;
+            ppcState.ArenaChallengeId = vanguardLow.ChallengeId;
+            ppcState.ArenaCleanLevel = vanguardLow.ArenaLv;
+            ppcState.ArenaPoint = 0;
+            ppcState.ArenaAreaMaxPoints.Clear();
+            localPlayer.PlayerData.Level = 120;
+            (_, NotifyArenaActivity noIgnoreUnscored) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, noIgnoreUnscored.ChallengeId, "unscored Vanguard Lv 1-54 leveling to Lv 120 aligns to non-ignored Elite Ch 12 instead of Ignore=1 Ch 9");
+
+            ppcState.ArenaLevel = backupLow.ArenaLv;
+            ppcState.ArenaChallengeId = backupLow.ChallengeId;
+            ppcState.ArenaCleanLevel = backupLow.ArenaLv;
+            ppcState.ArenaJoined = true;
+            ppcState.ArenaJoinActivity = currentArenaActivity;
+            ppcState.ArenaAreaMaxPoints[midFightAreaId] = 1_000_000;
+            ppcState.ArenaPoint = 1_000_000;
+            localPlayer.PlayerData.Level = 55;
+            (_, NotifyArenaActivity noIgnoreScored) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(backupLow.ChallengeId, noIgnoreScored.ChallengeId, "scored Backup Lv 1-54 leveling to Lv 55 never migrates into Ignore=1 Ch 2");
+            localPlayer.PlayerData.Level = 120;
 
             P2PBridge.SetConnectedForTests(false);
         }

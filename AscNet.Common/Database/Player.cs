@@ -194,6 +194,9 @@ namespace AscNet.Common.Database
         [BsonElement("arena_clean_protected_score")]
         public int ArenaCleanProtectedScore { get; set; }
 
+        [BsonElement("arena_clean_tier_suspended")]
+        public bool ArenaCleanTierSuspended { get; set; }
+
         [BsonElement("arena_join_activity")]
         public int ArenaJoinActivity { get; set; }
 

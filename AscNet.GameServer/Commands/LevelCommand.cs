@@ -33,12 +33,15 @@ namespace AscNet.GameServer.Commands
                 session.inventory.Save();
                 session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
+                ArenaModule.OnPlayerLevelChanged(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
             }
             else if (playerLevels.Any(x => x.Level == level))
             {
                 if (session.player.PlayerData.Level > level)
                 {
+                    if (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked)
+                        throw new CommandMessageCallbackException("Lowering Commandant level is disabled while Online (P2P) mode is active.");
                     session.player.PlayerData.Level = level;
                     session.player.Save();
                     P2P.P2PBridge.SyncLocalProfile(session);
@@ -66,6 +69,7 @@ namespace AscNet.GameServer.Commands
                 session.inventory.Save();
                 session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
+                ArenaModule.OnPlayerLevelChanged(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
             }
             else

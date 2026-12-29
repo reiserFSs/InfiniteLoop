@@ -751,7 +751,10 @@ namespace AscNet.GameServer.Handlers
             }
 
             RepeatChallengeModule.ApplyPreFight(session.player, rsp.FightData, req.PreFightData.ChallengeCount);
-            if (req.PreFightData.SelectAreaId > 0 && !ArenaModule.ApplyPreFight(session, req.PreFightData, rsp))
+            int arenaHydratedChallengeId = 0;
+            int arenaHydratedActivityNo = 0;
+            if (req.PreFightData.SelectAreaId > 0
+                && !ArenaModule.ApplyPreFight(session, req.PreFightData, rsp, out arenaHydratedChallengeId, out arenaHydratedActivityNo))
             {
                 rsp.Code = 20044029;
                 session.SendResponse(rsp, packet.Id);
@@ -1014,7 +1017,9 @@ namespace AscNet.GameServer.Handlers
                 : pendingBossInshotFight is not null
                     ? new FightBinding.BossInshot(pendingBossInshotFight)
                     : FightBinding.Standard.Instance;
-            session.BeginFight(new Fight(req, rsp.FightData.FightId), fightBinding);
+            session.BeginFight(
+                new Fight(req, rsp.FightData.FightId, arenaChallengeId: arenaHydratedChallengeId, arenaActivityNo: arenaHydratedActivityNo),
+                fightBinding);
             session.SendResponse(rsp, packet.Id);
         }
 

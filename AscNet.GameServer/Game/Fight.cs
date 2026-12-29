@@ -51,12 +51,21 @@ namespace AscNet.GameServer.Game
         public PreFightRequest PreFight { get; }
         public uint FightId { get; }
         public string Uuid { get; }
+        public int ArenaChallengeId { get; }
+        public int ArenaActivityNo { get; }
 
-        public Fight(PreFightRequest preFight, uint fightId = 0, string? uuid = null)
+        public Fight(
+            PreFightRequest preFight,
+            uint fightId = 0,
+            string? uuid = null,
+            int arenaChallengeId = 0,
+            int arenaActivityNo = 0)
         {
             PreFight = preFight;
             FightId = fightId;
             Uuid = uuid ?? string.Empty;
+            ArenaChallengeId = arenaChallengeId;
+            ArenaActivityNo = arenaActivityNo;
         }
     }
 }
