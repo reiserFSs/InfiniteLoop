@@ -22,7 +22,8 @@ public static class GearEditor
 
     public sealed record GearRow(uint Id, uint TemplateId, string Name, string Kind, int Site, int Quality, int SuitId, string? SuitName,
         int Level, int MaxLevel, int Breakthrough, int MaxBreakthrough, bool AtMax, int CharacterId, string? Wearer, bool Locked, bool InTeam,
-        int Resonances, int ResonanceSlots, int Hypertuned, bool CanHypertune, int? Overrun, int? OverrunMax);
+        int Resonances, int ResonanceSlots, int Hypertuned, bool CanHypertune, int? Overrun, int? OverrunMax,
+        int Star, string? WeaponType, int EnhancementLevel);
 
     public sealed record Person(uint Id, string Name);
 
@@ -96,7 +97,8 @@ public static class GearEditor
                 equip.ResonanceInfo?.Count ?? 0, resonant ? EquipBuild.ResonanceSlots(row) : 0,
                 equip.AwakeSlotList?.Count ?? 0, canHypertune,
                 weapon && row.WeaponSkillId > 0 ? equip.WeaponOverrunData?.Level ?? 0 : null,
-                weapon && row.WeaponSkillId > 0 ? OverrunMaxOf(equip.TemplateId, equip.CharacterId) : null));
+                weapon && row.WeaponSkillId > 0 ? OverrunMaxOf(equip.TemplateId, equip.CharacterId) : null,
+                row.Star, weapon ? WeaponTypeName(row) : null, EnhancementLevel(equip, steps)));
         }
 
         // CharacterEditor.SuitName's answer (the first memory of the suit in table order), from the table's suit index.
@@ -116,6 +118,35 @@ public static class GearEditor
             .ThenBy(r => r.SuitId).ThenBy(r => r.Site).ThenByDescending(r => r.Level).ThenBy(r => r.Id).ToList();
         return new GearList(rows, wearers.OrderBy(pair => pair.Value).Select(pair => new Person((uint)pair.Key, pair.Value)).ToList());
     });
+
+    static string? WeaponTypeName(EquipTable row)
+    {
+        // The archive group table is unavailable; read the category from the authored equipment log label.
+        string label = row.LogName?.Trim() ?? "";
+        int star = label.IndexOf('★');
+        if (star < 1 || !int.TryParse(label.AsSpan(0, star), out _)) return null;
+        string text = label[(star + 1)..].Trim();
+        int separator = text.IndexOf(": ", StringComparison.Ordinal);
+        string category;
+        if (!string.IsNullOrWhiteSpace(row.Name) && text.EndsWith(" " + row.Name, StringComparison.Ordinal))
+            category = text[..^row.Name.Length].TrimEnd(' ', ':');
+        else if (separator > 0 && !text.StartsWith("Uniframe: ", StringComparison.Ordinal))
+            category = text[..separator].Trim();
+        else return null;
+        return category.Length == 0 ? null : category;
+    }
+
+    static int EnhancementLevel(EquipData equip, IReadOnlyList<EquipBreakThroughTable>? steps)
+    {
+        int level = equip.Level;
+        for (int stage = 0; stage < equip.Breakthrough; stage++)
+        {
+            var step = steps?.FirstOrDefault(x => x.Times == stage);
+            if (step is null) break;
+            level += step.LevelLimit;
+        }
+        return level;
+    }
 
     public static GearDetail Detail(long uid, uint equipId) => OfflinePlayerBuild.Read(uid, session =>
     {

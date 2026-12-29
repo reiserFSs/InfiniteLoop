@@ -6,8 +6,10 @@ using System.Text.Json.Nodes;
 using AscNet.Common.Database;
 using AscNet.Common.Database.Transfer;
 using AscNet.Common.MsgPack;
+using AscNet.Common.Util;
 using AscNet.GameServer;
 using AscNet.SDKServer.Controllers;
+using AscNet.Table.V2.share.partner;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
@@ -263,6 +265,21 @@ namespace AscNet.Test
                 JsonNode maxedCub = (await Get($"/dbtool/api/partners?uid={uid}"))["items"]!.AsArray().First(p => p!["id"]!.GetValue<int>() == cubA)!;
                 AssertEqual(maxedCub["breakthroughs"]!.AsArray().Max(x => x!.GetValue<int>()), maxedCub["breakthrough"]!.GetValue<int>(), "the overclock is the highest");
                 AssertEqual(maxedCub["levelLimit"]!.GetValue<int>(), maxedCub["level"]!.GetValue<int>(), "the level is that overclock's limit");
+                int maxBreakthrough = maxedCub["breakthrough"]!.GetValue<int>();
+                int previousCaps = TableReaderV2.Parse<PartnerBreakThroughTable>()
+                    .Where(row => row.PartnerId == template && row.BreakTimes < maxBreakthrough).Sum(row => row.LevelLimit);
+                AssertEqual(0, partners[0]!["star"]!.GetValue<int>(), "a new CUB has no evolution stars");
+                AssertEqual(partners[0]!["level"]!.GetValue<int>(), partners[0]!["enhancementLevel"]!.GetValue<int>(), "a new CUB has only its current level");
+                AssertEqual(previousCaps + maxedCub["level"]!.GetValue<int>(), maxedCub["enhancementLevel"]!.GetValue<int>(), "maxed CUB includes the past overclock caps");
+                Character withProgress = Saved();
+                PartnerData partlyEvolved = withProgress.Partners.First(p => p.Id == cubB);
+                PartnerQualityTable midQuality = TableReaderV2.Parse<PartnerQualityTable>()
+                    .First(row => row.PartnerId == template && row.Quality < 6 && row.StarCostChipCount.Count(cost => cost > 0) >= 2);
+                partlyEvolved.Quality = midQuality.Quality;
+                partlyEvolved.StarSchedule = midQuality.StarCostChipCount.First(cost => cost > 0);
+                withProgress.SaveChecked();
+                JsonNode progressed = (await Get($"/dbtool/api/partners?uid={uid}"))["items"]!.AsArray().Single(p => p!["id"]!.GetValue<int>() == cubB)!;
+                AssertEqual(1, progressed["star"]!.GetValue<int>(), "the first authored threshold displays one star");
                 AssertEqual(true, maxedCub["skills"]!.AsArray().All(s => s!["level"]!.GetValue<int>() == s["max"]!.GetValue<int>()), "every CUB skill is at its maximum");
                 JsonNode cubSkill = maxedCub["skills"]!.AsArray()[0]!;
                 await Refused("/partner/skill", new JsonObject { ["partnerId"] = cubA, ["skillId"] = cubSkill["id"]!.GetValue<int>(), ["level"] = cubSkill["max"]!.GetValue<int>() + 1 },
@@ -273,6 +290,23 @@ namespace AscNet.Test
                 AssertEqual((int)wearer, Saved().Partners.First(p => p.Id == cubB).CharacterId, "the second CUB is with the character");
                 AssertEqual(0, Saved().Partners.First(p => p.Id == cubA).CharacterId, "the first CUB went back");
                 AssertEqual(cubB, (await Detail(wearer))["partner"]!["id"]!.GetValue<int>(), "the character screen shows the CUB");
+                JsonObject removeA = new() { ["partnerId"] = cubA };
+                await Refused("/partner/remove", new JsonObject { ["partnerId"] = cubB }, HttpStatusCode.BadRequest, "not-allowed", "a worn CUB cannot be removed");
+                await Ok("/partner/lock", new JsonObject { ["partnerId"] = cubA, ["locked"] = true }, "a CUB is locked");
+                await Refused("/partner/remove", removeA, HttpStatusCode.BadRequest, "not-allowed", "a locked CUB cannot be removed");
+                await Ok("/partner/lock", new JsonObject { ["partnerId"] = cubA, ["locked"] = false }, "a CUB is unlocked");
+                Player savedPlayer = Player.TryFromPlayerId(uid)!;
+                savedPlayer.TeamPrefabs.Add(new TeamPrefabData { PartnerData = new() { [0] = new TeamPrefabPartnerData { PartnerId = cubA } } });
+                savedPlayer.SaveChecked();
+                await Refused("/partner/remove", removeA, HttpStatusCode.BadRequest, "not-allowed", "a saved team's CUB cannot be removed");
+                savedPlayer.TeamPrefabs.Clear();
+                savedPlayer.SaveChecked();
+                await Ok("/partner/remove", removeA, "an unworn CUB is removed");
+                AssertEqual(cubB, Saved().Partners.Single().Id, "only the selected CUB is removed");
+                JsonNode removedEntry = (await Get("/dbtool/api/history"))["items"]!.AsArray().First(x =>
+                    x!["collection"]!.GetValue<string>() == "characters" && x["note"]!.GetValue<string>().Contains($"CUB #{cubA} removed"))!;
+                await t.Undo(removedEntry, "removing a CUB can be undone");
+                AssertEqual(true, Saved().Partners.Any(p => p.Id == cubA), "undo restores the removed CUB");
             }
         }
 

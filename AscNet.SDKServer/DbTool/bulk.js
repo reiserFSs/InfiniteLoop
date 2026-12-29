@@ -182,8 +182,7 @@
     });
   });
 
-  // ---- the hub entry: first row of 編集する, and the search ----
-  A.hubAdd({ slot: 'edit', order: -10, rows: (uid, p) => (!p.hasInventory || !p.hasCharacters) ? null
+  A.hubAdd({ slot: 'edit', rows: (uid, p) => (!p.hasInventory || !p.hasCharacters) ? null
     : [row({ lead: 'bolt', title: b('title'), meta: b('hubMeta'), chevron: true, onclick: () => A.go(`/p/${uid}/bulk`) })] });
   A.searchAdd([['bulk', b('title'), 'bolt']]);
 })();

@@ -83,6 +83,7 @@ namespace AscNet.SDKServer.Controllers
             foreach (string script in PageScripts.Append("bundle.js").Append("app.css"))
                 app.MapGet(Prefix + "/" + script, (HttpContext ctx) => Asset(ctx, script));
 
+            app.MapPost(Prefix + "/session", OpenLocalSession);
             Api(app, "GET", "/status", Status);
             Api(app, "GET", "/docs", ListDocuments);
             Api(app, "GET", "/doc", GetDocument);
@@ -111,6 +112,50 @@ namespace AscNet.SDKServer.Controllers
             RegisterModesApi(app);
             RegisterEventModesApi(app);
             RegisterConvenienceApi(app);
+        }
+
+        private static async Task OpenLocalSession(HttpContext ctx)
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (!LocalOnly(ctx, out int status))
+            {
+                ctx.Response.StatusCode = status;
+                return;
+            }
+
+            var headers = ctx.Request.Headers;
+            // A cross-origin page cannot send this header without a CORS preflight.
+            if (headers["X-DbTool-Session"] != "1"
+                || headers.ContainsKey("Forwarded") || headers.ContainsKey("X-Forwarded-For")
+                || !Uri.TryCreate($"{ctx.Request.Scheme}://{ctx.Request.Host.ToUriComponent()}", UriKind.Absolute, out Uri? address)
+                || headers.Origin != address.GetLeftPart(UriPartial.Authority))
+            {
+                ctx.Response.StatusCode = 403;
+                return;
+            }
+
+            string? token = null;
+            try
+            {
+                string path = Path.Combine(DatabaseBackups.ToolDirectory, DbToolAccess.TokenFileName);
+                using FileStream file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (file.Length <= 128)
+                {
+                    using StreamReader reader = new(file);
+                    token = await reader.ReadLineAsync(ctx.RequestAborted);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The browser can still use a launcher-provided or manually entered token.
+            }
+
+            if (!DbToolAccess.IsValid(token))
+            {
+                ctx.Response.StatusCode = 403;
+                return;
+            }
+            await WriteJson(ctx, new { token });
         }
 
         private static void Api(WebApplication app, string method, string path, Func<HttpContext, Task> handler)

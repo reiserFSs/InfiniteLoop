@@ -48,6 +48,7 @@
         addCub: 'CUB を追加', searchCubs: 'CUB を名前か ID で探す', cubMeta: (l, m, b, q) => `Lv ${l}/${m} · オーバークロック ${b} · 品質 ${q}`,
         overclock: 'オーバークロック', quality: '品質', mainSkill: 'メインスキル', passiveSkill: 'サポートスキル', maxCub: 'この CUB を最大',
         carrier: n => n ? `${n} と一緒` : 'だれにも付いていません', sendWith: 'キャラに付ける',
+        filterCubs: '名前・ID・装備中のキャラで探す', removeCub: n => `「${n}」を取り除きますか？`, removeCubBody: '素材は戻りません。変更履歴から元に戻せます。',
       },
       errors: { 'bad-partner': 'その CUB はありません。' },
     },
@@ -91,6 +92,7 @@
         addCub: 'Add a CUB', searchCubs: 'Find a CUB by name or ID', cubMeta: (l, m, b, q) => `Lv ${l}/${m} · Overclock ${b} · Quality ${q}`,
         overclock: 'Overclock', quality: 'Quality', mainSkill: 'Main skill', passiveSkill: 'Support skill', maxCub: 'Max out this CUB',
         carrier: n => n ? `With ${n}` : 'Not with anyone', sendWith: 'Bring with a character',
+        filterCubs: 'Find by CUB name, ID or wearer', removeCub: n => `Remove "${n}"?`, removeCubBody: 'No materials are returned. You can undo it from History.',
       },
       errors: { 'bad-partner': 'There is no such CUB.' },
     },
@@ -372,20 +374,55 @@
   }
 
   // ---- the player's CUBs ----
+  const cubSort = new Map();
+  const cubRanks = ['—', 'B', 'A', 'S', 'SS', 'SSS', 'SSS+'];
+  const cubRankTones = ['', 'green', 'blue', 'purple', 'gold', 'orange', 'red'];
+  const cubEnhancementTones = ['', 'green', 'blue', 'purple', 'orange'];
+  A.searchAdd([['cubs', c('cubs'), 'cub']]);
   A.route('/p/:uid/cubs', async ({ uid }, seq) => {
-    A.screen(seq, { title: c('cubs'), back: `/p/${uid}/chars`, body: skeleton(6) });
+    A.screen(seq, { title: c('cubs'), back: `/p/${uid}`, body: skeleton(6) });
     const [r, p] = await Promise.all([api('GET', '/partners?' + new URLSearchParams({ uid })), A.player(uid)]);
     const items = r.items;
+    const holder = el('div');
+    const search = A.searchField(c('filterCubs'), draw);
+    const openCub = x => cubSheet(uid, x, p);
+    const columns = [
+      { label: 'Id', value: x => x.id, sortable: true, render: (_, id) => el('span', { class: 'num' }, id) },
+      { label: t('name'), value: x => x.name, sortable: true, render: x =>
+        el('button', { type: 'button', class: 'cub-table-name', onclick: () => openCub(x) }, icon('cub'), x.name) },
+      { label: t('evolution'), value: x => `${x.quality} ${x.star}`, sortable: true, render: x =>
+        el('span', { class: 'progression-tone', 'data-tone': cubRankTones[x.quality] }, (cubRanks[x.quality] || '—') + (x.star || '')) },
+      { label: t('gr.enhancement'), value: x => x.enhancementLevel, sortable: true, render: (x, level) =>
+        el('span', { class: 'progression-tone num', 'data-tone': cubEnhancementTones[Math.min(4, Math.max(0, x.breakthrough))] }, fmt(level)) },
+      { label: t('gr.wornLabel'), value: x => x.carrier || null, sortable: true, render: (_, carrier) =>
+        carrier ? el('span', { class: 'gear-table-wearer' }, icon('person'), carrier) : '—' },
+    ];
+    const remove = A.once(async x => {
+      if (await A.confirm({ title: c('removeCub', x.name), body: c('removeCubBody'), ok: t('remove'), danger: true }))
+        await change(uid, '/partner/remove', { partnerId: x.id }, null, A.outcome);
+    });
+    function draw(query = '') {
+      const q = query.toLowerCase();
+      const matches = items.filter(x => !q || String(x.id).includes(q) || x.name.toLowerCase().includes(q) || x.carrier?.toLowerCase().includes(q));
+      if (!matches.length) {
+        holder.fill(items.length ? empty(t('noMatch'), t('noMatchText')) : empty(c('noCubsTitle'), c('noCubsText')));
+        return;
+      }
+      const table = A.dataTable(columns, matches, {
+        onClick: openCub, sort: cubSort.get(uid), onSort: sort => cubSort.set(uid, sort),
+        contextActions: x => x.characterId ? [] : [[{ label: t('remove'), icon: 'trash', danger: true, disabled: x.locked || x.inTeam, run: () => remove(x) }]],
+      });
+      table.classList.add('cub-table');
+      holder.fill(el('h2', { class: 'label' }, c('ownedCubs', fmt(matches.length))), table);
+    }
+    draw();
     A.screen(seq, {
-      title: c('cubs'), subtitle: p.profile.name, back: `/p/${uid}/chars`,
+      title: c('cubs'), subtitle: p.profile.name, back: `/p/${uid}`,
       menu: [
         { icon: 'plus', label: t('bk.act')['cubs.add'][0], meta: t('bk.act')['cubs.add'][1], run: () => A.openBulk(uid, 'cubs.add', `/p/${uid}/cubs`) },
         { icon: 'bolt', label: t('bk.act')['cubs.max'][0], meta: t('bk.act')['cubs.max'][1], run: () => A.openBulk(uid, 'cubs.max', `/p/${uid}/cubs`) },
       ],
-      body: items.length ? [el('h2', { class: 'label' }, c('ownedCubs', fmt(items.length))), list(items.map(x => row({
-        lead: 'cub', title: x.name, meta: [c('cubMeta', x.level, x.levelLimit, x.breakthrough, x.quality), c('carrier', x.carrier)].join(' · '),
-        end: x.carrier ? el('span', { class: 'tag' }, c('wearing')) : null, chevron: true, onclick: () => cubSheet(uid, x, p),
-      })))] : empty(c('noCubsTitle'), c('noCubsText')),
+      body: [el('div', { class: 'searchbar' }, search.node), holder],
       bar: el('button', { class: 'btn primary', type: 'button', onclick: () => addCub(uid) }, icon('plus'), c('addCub')),
     });
   });

@@ -118,6 +118,7 @@ namespace AscNet.Common.Database.Transfer
             ("equip.suitRemove", @"#(?<equip>\d+) overrun suit (?<suit>\d+) removed"),
             ("cub.add", @"CUB (?<partnerTemplate>\d+) added"),
             ("cub.set", @"CUB #(?<partner>\d+) changed"),
+            ("cub.remove", @"CUB #(?<partner>\d+) removed"),
             ("cub.skill", @"CUB #(?<partner>\d+) skill (?<skill>\d+) level (?<level>\d+)"),
             ("cub.max", @"CUB #(?<partner>\d+) maxed"),
             ("cub.carry", @"CUB #(?<partner>\d+) with character (?<character>\d+)"),

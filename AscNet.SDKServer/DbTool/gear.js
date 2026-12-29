@@ -13,8 +13,8 @@
         rarityAll: 'すべて', rarityLabel: 'レア度', wornLabel: '着用', rarity: n => `★${n}`, rarityLow: '★4 以下', wornAll: 'すべて', worn: '着用中', unworn: '未着用',
         byCharacter: 'キャラで絞る', anyone: 'だれでも', lockedOnly: 'ロック中だけ', hypertunable: '覚醒できる意識だけ', notMax: '最大でないものだけ',
         clearFilters: '絞り込みを外す', apply: 'この条件で表示', count: n => `${n} 個`,
-        meta: (l, m, b) => `Lv ${l}/${m} · 突破 ${b}`, resonanceShort: (n, m) => `共鳴 ${n}/${m}`, hypertuneShort: n => `覚醒 ${n}`, ocShort: (n, m) => `超越 ${n}/${m}`,
-        lockedTag: 'ロック', wornTag: '着用', teamTag: 'チーム', maxTag: '最大',
+        type: '武器種', position: '位置', typeOrPosition: '武器種／意識の位置', star: '星', enhancement: '強化', weapon: '武器',
+        lockedTag: 'ロック', teamTag: 'チーム', maxTag: '最大',
         select: '選ぶ', selectDone: '選ぶのをやめる', selected: n => `${n} 個を選択中`, selectHint: 'タップして選びます', selectShown: '表示中をすべて選ぶ', clearSelection: '選択を解除',
         actions: '選んだ装備に', actMax: '最大まで強化', actMaxMeta: '突破・レベル・超越・覚醒を上限まで', actLock: 'ロックする', actUnlock: 'ロックを外す',
         actDismantle: '分解する', actDismantleMeta: 'ゲームの分解と同じく、素材が戻ります', actRemove: '削除する', actRemoveMeta: '何も戻りません',
@@ -42,8 +42,8 @@
         rarityAll: 'All', rarityLabel: 'Rarity', wornLabel: 'Worn', rarity: n => `${n}★`, rarityLow: '4★ or less', wornAll: 'All', worn: 'Worn', unworn: 'Not worn',
         byCharacter: 'By character', anyone: 'Anyone', lockedOnly: 'Locked only', hypertunable: 'Memories that can hypertune', notMax: 'Not at max only',
         clearFilters: 'Clear filters', apply: 'Show these', count: n => `${n} pieces`,
-        meta: (l, m, b) => `Lv ${l}/${m} · Breakthrough ${b}`, resonanceShort: (n, m) => `Resonance ${n}/${m}`, hypertuneShort: n => `Hypertune ${n}`, ocShort: (n, m) => `Overrun ${n}/${m}`,
-        lockedTag: 'Locked', wornTag: 'Worn', teamTag: 'Team', maxTag: 'Max',
+        type: 'Type', position: 'Position', typeOrPosition: 'Weapon Type/Memory Position', star: 'Star', enhancement: 'Enhancement', weapon: 'Weapon',
+        lockedTag: 'Locked', teamTag: 'Team', maxTag: 'Max',
         select: 'Select', selectDone: 'Stop selecting', selected: n => `${n} selected`, selectHint: 'Tap to select', selectShown: 'Select all shown', clearSelection: 'Clear selection',
         actions: 'With the selected', actMax: 'Max out', actMaxMeta: 'Breakthrough, level, overrun and hypertune to the limit', actLock: 'Lock', actUnlock: 'Unlock',
         actDismantle: 'Dismantle', actDismantleMeta: 'Gives the materials back, as in the game', actRemove: 'Remove', actRemoveMeta: 'Gives nothing back',
@@ -90,6 +90,11 @@
   }
   const gearList = uid => api('GET', '/gear?' + new URLSearchParams({ uid })).then(r => r.gear);
   const gearDetail = (uid, id) => api('GET', '/gear/detail?' + new URLSearchParams({ uid, equipId: id })).then(r => r.gear);
+  async function removeGear(uid, x) {
+    if (await confirm({ title: t('removeEquipTitle', x.name), body: g('confirmBulkBody'), ok: g('actRemove'), danger: true })) {
+      return change(uid, '/gear/remove', { ids: [x.id] }, null, A.outcome);
+    }
+  }
 
   // ---- every piece the player owns ----
   // Filters and selection live in the page so the phone's back (which redraws) keeps them.
@@ -124,9 +129,8 @@
     return parts;
   }
 
-  const gearMeta = x => [x.quality ? c('rarity', x.quality) : null, g('meta', x.level, x.maxLevel, x.breakthrough),
-    x.resonanceSlots ? g('resonanceShort', x.resonances, x.resonanceSlots) : null, x.hypertuned ? g('hypertuneShort', x.hypertuned) : null,
-    x.overrun != null && x.overrunMax ? g('ocShort', x.overrun, x.overrunMax) : null, x.wearer ? t('wornBy', x.wearer) : null].filter(Boolean).join(' · ');
+  const starTones = ['', '', 'green', 'blue', 'purple', 'orange', 'red'];
+  const enhancementTones = ['', 'green', 'blue', 'purple', 'orange'];
 
   A.route('/p/:uid/equips', async ({ uid }, seq) => {
     A.screen(seq, { title: g('title'), back: `/p/${uid}`, body: skeleton(8) });
@@ -140,7 +144,50 @@
     search.input.value = v.query;
     const filterBtn = el('button', { class: 'iconbtn filterbtn', type: 'button', 'aria-label': g('filters'), onclick: () => filterSheet(uid, v, data.wearers, draw) }, icon('filter'));
     const kinds = A.segmented([{ value: 'all', label: g('all') }, { value: 'weapon', label: g('weapons') }, { value: 'memory', label: g('memories') }],
-      v.kind, value => { v.kind = value; v.shown = SHOW; draw(); }, g('filter'));
+      v.kind, value => {
+        v.kind = value;
+        v.shown = SHOW;
+        draw();
+      }, g('filter'));
+
+    function activate(x) {
+      if (!v.selecting) { A.go(`/p/${uid}/e/${x.id}`); return; }
+      if (v.picked.has(x.id)) v.picked.delete(x.id);
+      else if (v.picked.size >= MAX_BATCH) { toast(g('tooMany', MAX_BATCH), { bad: true }); return; }
+      else v.picked.add(x.id);
+      draw();
+    }
+    function gearTable(items) {
+      const typeOrPosition = x => x.kind === 'weapon' ? x.weaponType || g('weapon') : x.site > 0 ? x.site : null;
+      const typeLabel = g(v.kind === 'all' ? 'typeOrPosition' : v.kind === 'memory' ? 'position' : 'type');
+      const columns = [
+        { label: 'Id', value: x => x.id, sortable: true, render: (_, id) => el('span', { class: 'num' }, id) },
+        { label: t('name'), value: x => x.name, sortable: true, render: x => {
+          const picked = v.picked.has(x.id);
+          return el('div', { class: 'gear-name-cell' },
+            el('button', { type: 'button', class: 'gear-table-name', 'aria-pressed': v.selecting ? String(picked) : null,
+              onclick: () => activate(x) }, icon(v.selecting ? (picked ? 'checked' : 'circle') : (x.kind === 'weapon' ? 'sword' : 'box')), x.name),
+            x.locked ? el('span', { class: 'tag icon-only', role: 'img', 'aria-label': g('lockedTag') }, icon('lock')) : null,
+            x.inTeam ? el('span', { class: 'tag' }, g('teamTag')) : null);
+        } },
+        { label: typeLabel, value: typeOrPosition, sortable: true, textFirst: true, render: (_, value) => value ?? '—' },
+        { label: g('star'), value: x => x.star, sortable: true, render: (_, star) =>
+          el('span', { class: 'progression-tone gear-stars', 'data-tone': starTones[star], 'aria-label': star > 0 ? g('rarity', star) : null },
+            star > 0 ? '★'.repeat(star) : '—') },
+        { label: g('wornLabel'), value: x => x.wearer || null, sortable: true, render: (_, wearer) =>
+          wearer ? el('span', { class: 'gear-table-wearer' }, icon('person'), wearer) : '—' },
+        { label: g('enhancement'), value: x => x.enhancementLevel, sortable: true, render: (x, level) =>
+          el('span', { class: 'progression-tone num', 'data-tone': enhancementTones[Math.min(4, Math.max(0, x.breakthrough))] }, fmt(level)) },
+      ];
+      const table = A.dataTable(columns, items, {
+        onClick: activate, sort: v.sort, limit: v.shown, onSort: sort => { v.sort = sort; },
+        contextActions: x => x.characterId ? [] : [[{
+          label: g('actRemove'), icon: 'trash', danger: true, disabled: x.locked || x.inTeam, run: () => removeGear(uid, x),
+        }]],
+      });
+      table.classList.add('gear-table');
+      return table;
+    }
 
     function shownItems() { return data.items.filter(x => matches(v, x)); }
 
@@ -157,26 +204,8 @@
       if (!items.length) {
         holder.fill(v.query || summary.length || v.kind !== 'all' ? empty(t('noMatch'), t('noOwnedMatch')) : empty(t('noEquipsTitle'), t('noEquipsText')));
       } else {
-        holder.fill(el('h2', { class: 'label' }, g('count', fmt(items.length))), list(items.slice(0, v.shown).map(x => {
-          const on = v.picked.has(x.id);
-          const tags = [x.locked ? el('span', { class: 'tag icon-only', role: 'img', 'aria-label': g('lockedTag') }, icon('lock')) : null,
-            x.inTeam ? el('span', { class: 'tag' }, g('teamTag')) : null,
-            x.characterId ? el('span', { class: 'tag' }, g('wornTag')) : null];
-          const r = row({
-            lead: v.selecting ? (on ? 'checked' : 'circle') : (x.kind === 'weapon' ? 'sword' : 'box'),
-            title: x.name, meta: gearMeta(x), cls: on ? 'selected' : '',
-            end: el('span', { class: 'tags' }, tags), chevron: !v.selecting,
-            onclick: () => {
-              if (!v.selecting) { A.go(`/p/${uid}/e/${x.id}`); return; }
-              if (on) v.picked.delete(x.id);
-              else if (v.picked.size >= MAX_BATCH) { toast(g('tooMany', MAX_BATCH), { bad: true }); return; }
-              else v.picked.add(x.id);
-              draw();
-            },
-          });
-          if (v.selecting) r.setAttribute('aria-pressed', on ? 'true' : 'false');
-          return r;
-        })), items.length > v.shown ? el('button', { class: 'more', type: 'button', onclick: () => { v.shown += 200; draw(); } }, t('showMore', fmt(items.length - v.shown))) : null);
+        holder.fill(el('h2', { class: 'label' }, g('count', fmt(items.length))), gearTable(items),
+          items.length > v.shown ? el('button', { class: 'more', type: 'button', onclick: () => { v.shown += 200; draw(); } }, t('showMore', fmt(items.length - v.shown))) : null);
       }
       A.setBar(bar());
     }

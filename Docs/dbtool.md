@@ -63,6 +63,11 @@ Served by the SDK server at `http://127.0.0.1:<http port>/dbtool/`. Off in publi
 The launcher reads the token file only after the current server has written it for the current port, opens the address
 in the default browser and logs only the outcome, never the address. The server deletes the file when it stops cleanly.
 
+When opened directly in a local browser, the page can sign in automatically. It makes a same-origin POST to
+`/dbtool/session`, and the server reads `<tool dir>/dbtool-token` and checks it against the current instance's token.
+If that fails, the page still accepts a manually entered token. Automatic sign-in trusts direct loopback clients;
+do not forward `/dbtool` through a public reverse proxy or port forwarder.
+
 No CORS headers are sent, and the page has a strict Content-Security-Policy.
 
 Writes:
@@ -99,8 +104,8 @@ a bar at the bottom, where the thumb is.
 
 - A bottom bar switches between Players, History, Backups and Settings. Everything else is a stack of screens with a
   back arrow; Android's back button walks the same stack (`history.pushState`), and closes an open sheet first.
-- Players -> a player's hub (level, last login, then the sections 編集する (items, characters, equipment, mail),
-  進み具合・見た目 (looks, stages, profile and currencies, modes and events), 暮らしと記録 (missions, dorm, teams,
+- Players -> a player's hub (level, last login, then the sections 編集する (profile and currencies, characters,
+  equipment, CUBs, looks and collections, items, bulk actions), メール・進み具合 (mail, stages, modes and events), 暮らしと記録 (missions, dorm, teams,
   friends, research records, guild), そのほかの設定 (profile display, sign-ins, research pity, battle pass), 最近の変更
   (the player's last three changes, one line per write) and 詳しい操作 (All data, Delete account)). `player.js` owns
   that order: other screen files add rows to a slot with `App.hubAdd({ slot, order, title, rows })` and search entries
@@ -191,8 +196,10 @@ outfits) use these routes.
 Tapping a character on the player page opens its own screen (`#/p/<uid>/c/<id>`, `DbTool/character.js`): skills by
 slot, awakening, what each liberation step opens, the weapon and six memory slots, outfit and weapon coating, and the
 CUB the character takes. A gear slot opens the equipment piece screen (see the next section) for what is in that slot,
-with "change" and "take off" added (`#/p/<uid>/c/<id>/s/<site>`). `#/p/<uid>/cubs` lists the player's CUBs; a CUB's sheet
-has overclock (breakthrough) first, then level, quality and skill levels, and opens the CUB's worn skills.
+with "change" and "take off" added (`#/p/<uid>/c/<id>/s/<site>`). The hub's CUBs row opens `#/p/<uid>/cubs`, a sortable
+list searchable by name, instance ID or wearer. A CUB's sheet has overclock (breakthrough), level, quality and skills.
+The row menu can remove an unworn, unlocked CUB that is not in a saved team. Removal requires confirmation, returns
+no materials and can be undone from History.
 
 | Route | Does |
 | --- | --- |
@@ -620,3 +627,44 @@ players (two built up, one with items only, one account that never entered the g
 
 The design took ideas from what [pgr-gm-tool](https://github.com/wacmkxiaoyi/pgr-gm-tool) offers; no code was taken from
 it (it is under the PolyForm Noncommercial license).
+
+## Reusable table
+
+Call `App.dataTable(columns, rows, options)` from a screen to get a scrollable table with alternating row colours and a stronger
+hover highlight. For example:
+
+```js
+const { dataTable, el, fmt } = window.App;
+container.append(dataTable([
+  { label: labels.name, value: row => row.name, sortable: true },
+  { label: labels.count, value: row => row.count, sortable: true, render: (_, count) => fmt(count) },
+  { label: labels.actions, render: row => el('button', { type: 'button', onclick: () => edit(row) }, labels.edit) },
+], rows, {
+  onClick: (row, event) => openDetails(row),
+  contextActions: row => [
+    [{ label: labels.edit, run: () => edit(row) }],
+    [{ label: labels.remove, icon: 'trash', danger: true, run: () => remove(row) }],
+  ],
+}));
+```
+
+Pass translated header labels. `value` supplies the displayed value and the sort key; optional `render(row, value)`
+supplies custom cell content without changing the sort key. A sortable column needs a `value` function returning a number
+or text. The table starts in input order, and a header button toggles between ascending and descending. Sorting is local
+to the supplied rows.
+
+All options are optional. `onClick(row, event)` and `onRightClick(row, event)` receive the original row object and the
+browser event. Clicks on interactive content such as buttons, links and inputs keep their own behaviour. The browser's
+context menu is suppressed for a row event handled by `onRightClick`. Alternatively, `contextActions(row)` supplies
+groups to the shared context menu. It adds separators between non-empty groups, allows disabled or destructive actions,
+and opens with a right-click or Shift+F10. If no actions are available, the browser's menu remains available.
+Set `hideSort: true` to keep plain column headers and preserve input order even when columns are marked `sortable`.
+
+`App.hoverTooltip(target, text, { onlyWhenClipped: true })` attaches a plain-text tooltip that appears after 500 ms of
+hover or focus. The optional clipping check covers horizontal and vertical overflow. Make `target` focusable if keyboard
+users should be able to open the tooltip.
+
+Items shows ID, name and count, sorts by any of those columns, and searches by ID or name. Profile currencies show name
+and count in their original order. Both tables show the effective limit under the count and keep the full `Item.tsv`
+description in the count editor. `dataTable` can take a `limit` to render only the first rows after sorting, and
+`sort: { index, descending }` with `onSort` to retain the selected order when a screen rebuilds the table.
