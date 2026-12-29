@@ -45,7 +45,9 @@ local function safe(callback, ...)
 end
 
 local function sprite(radius)
-    if state.sprites[radius] ~= nil then return state.sprites[radius] end
+    local cached = state.sprites[radius]
+    if cached == false then return false end
+    if cached ~= nil and not XTool.UObjIsNil(cached) then return cached end
     state.sprites[radius] = false
     pcall(function()
         local size = radius * 2 + 4
@@ -59,8 +61,11 @@ local function sprite(radius)
             end
         end
         texture:Apply()
-        state.sprites[radius] = U.Sprite.Create(texture, U.Rect(0, 0, size, size), U.Vector2(0.5, 0.5), 100, 0,
+        U.Object.DontDestroyOnLoad(texture)
+        local created = U.Sprite.Create(texture, U.Rect(0, 0, size, size), U.Vector2(0.5, 0.5), 100, 0,
             U.SpriteMeshType.FullRect, U.Vector4(radius, radius, radius, radius))
+        U.Object.DontDestroyOnLoad(created)
+        state.sprites[radius] = created
     end)
     return state.sprites[radius]
 end
@@ -401,7 +406,7 @@ local function create()
     state.font = findFont()
     assert(state.font, "no game font is loaded yet")
     -- Language names use their own script, which the game's font of another region may not have.
-    local ok, system = pcall(function() return U.Font.CreateDynamicFontFromOSFont("Arial", 32) end)
+    local ok, system = pcall(function() return U.Font.CreateDynamicFontFromOSFont and U.Font.CreateDynamicFontFromOSFont("Arial", 32) end)
     state.systemFont = ok and system or state.font
     local go = U.GameObject("AscNetLanguage") -- the translator skips everything under a name that starts with AscNet
     go:AddComponent(typeof(U.RectTransform))

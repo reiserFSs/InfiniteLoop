@@ -58,6 +58,16 @@ function RegionLang.Select(id)
     end)
 end
 
+local function markShown(text)
+    if state.shown[text] then return end
+    state.shownCount = (state.shownCount or 0) + 1
+    if state.shownCount > 20000 then
+        state.shown = {}
+        state.shownCount = 1
+    end
+    state.shown[text] = true
+end
+
 -- Is this text official wording put on screen by this module?
 function RegionLang.IsShown(text) return state.shown[text] == true end
 
@@ -92,12 +102,12 @@ local function applyRow(data, names, row)
         local text = column and column[id]
         local current = text and rawget(row, i)
         if type(text) == "string" then
-            if type(current) == "string" then rawset(row, i, text) state.shown[text] = true changed = true end
+            if type(current) == "string" then rawset(row, i, text) markShown(text) changed = true end
         elseif type(text) == "table" and type(current) == "table" and (not text.n or text.n == #current) then
             for position, part in pairs(text) do
                 if type(position) == "number" and type(rawget(current, position)) == "string" then
                     rawset(current, position, part)
-                    state.shown[part] = true
+                    markShown(part)
                     changed = true
                 end
             end
@@ -188,7 +198,7 @@ local function hookText()
                 text = formatted
             end
             state.stats.text = state.stats.text + 1
-            state.shown[text] = true
+            markShown(text)
             return text
         end)
         if manager[name] == original then report("CS.XTextManager." .. name .. " cannot be replaced") end

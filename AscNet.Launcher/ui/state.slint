@@ -459,6 +459,7 @@ export global Tx {
         if (id == "babylonia-social") { return @tr("Babylonia Social"); }
         if (id == "gm-menu") { return @tr("GM Menu"); }
         if (id == "hidden-coatings") { return @tr("Hidden Coatings"); }
+        if (id == "language") { return @tr("Language"); }
         return fallback;
     }
     pure public function mod-desc(id: string, fallback: string) -> string {
@@ -467,6 +468,7 @@ export global Tx {
         if (id == "babylonia-social") { return @tr("In-world chat (Enter/button) and player names in Babylonia hubs."); }
         if (id == "gm-menu") { return @tr("The game's own GM menu. Ctrl+Shift+D or the second menu."); }
         if (id == "hidden-coatings") { return @tr("Unhides region-gated coatings, weapons, portraits, and chat board."); }
+        if (id == "language") { return @tr("Plays the game in another language: official text where it is installed, automatic translation for the rest."); }
         return fallback;
     }
 }

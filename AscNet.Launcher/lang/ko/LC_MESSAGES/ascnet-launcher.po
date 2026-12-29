@@ -975,3 +975,6 @@ msgstr "숨겨진 코팅"
 
 msgid "Unhides region-gated coatings, weapons, portraits, and chat board."
 msgstr "지역 제한 코팅, 무기, 프로필 사진, 채팅 배경을 표시합니다."
+
+msgid "Plays the game in another language: official text where it is installed, automatic translation for the rest."
+msgstr "게임을 다른 언어로 즐길 수 있습니다. 공식 번역이 있으면 사용하고 나머지는 자동으로 번역합니다."

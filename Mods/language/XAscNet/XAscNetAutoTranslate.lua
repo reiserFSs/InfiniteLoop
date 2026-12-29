@@ -124,8 +124,11 @@ function Auto.Endpoint()
     if scheme == "http" and not privateHost(host) then return nil, "need_https" end
     if settings.model == "" then return nil, "need_model" end
     if settings.target == "custom" and Auto.CustomLanguage() == "" then return nil, "need_custom" end
-    local url = settings.url:gsub("/+$", "")
-    return url:match("/chat/completions$") and url or url .. "/chat/completions"
+    local url = settings.url
+    local base, suffix = url:match("^([^?#]*)(.*)$")
+    base = base:gsub("/+$", "")
+    if not base:match("/chat/completions$") then base = base .. "/chat/completions" end
+    return base .. suffix
 end
 --endregion
 
@@ -167,20 +170,38 @@ end
 
 local function same(part) return part end
 
+local function replaceName(text, name, to)
+    local shortAscii = #name <= 3 and name:match("^[%w_]+$") ~= nil
+    if not shortAscii then return replacePlain(text, name, to), text:find(name, 1, true) ~= nil end
+    local out, at, hit = {}, 1, false
+    while true do
+        local first, last = text:find(name, at, true)
+        if not first then break end
+        local before = first > 1 and text:sub(first - 1, first - 1) or ""
+        local after = last < #text and text:sub(last + 1, last + 1) or ""
+        local boundary = (before == "" or not before:match("[%w_]")) and (after == "" or not after:match("[%w_]"))
+        if boundary then
+            out[#out + 1] = text:sub(at, first - 1)
+            out[#out + 1] = to
+            hit = true
+        else
+            out[#out + 1] = text:sub(at, last)
+        end
+        at = last + 1
+    end
+    out[#out + 1] = text:sub(at)
+    return table.concat(out), hit
+end
+
 -- text -> key with the numbers and the player's name taken out, and what unmask needs to put them back.
 function Auto.Mask(text)
     local values = {}
-    if text:find(NAME_TOKEN, 1, true) then
-        values.N = NAME_TOKEN
-        text = replacePlain(text, NAME_TOKEN, "{{N}}")
-    else
-        local name = playerName()
-        if name and text:find(name, 1, true) then
-            values.N = name
-            text = replacePlain(text, name, "{{N}}")
-        end
-    end
+    local name = text:find(NAME_TOKEN, 1, true) and NAME_TOKEN or playerName()
     local key = mapParts(text, function(part)
+        if name then
+            local replaced, hit = replaceName(part, name, "{{N}}")
+            if hit then values.N = name part = replaced end
+        end
         return (part:gsub("%d[%d.,]*", function(number)
             local tail = number:match("[.,]*$")
             values[#values + 1] = number:sub(1, #number - #tail)
@@ -269,7 +290,7 @@ local function folder() return U.Application.persistentDataPath .. "/cradle/auto
 -- Each language, and each style of it, has its own file: changing the style never mixes two voices.
 function Auto.CachePath()
     local settings = Auto.Settings()
-    local name = settings.target
+    local name = Auto.Target().id
     local voice = (name == "custom" and Auto.CustomLanguage() or "") .. "\n" .. (Auto.UsesStyle() and settings.style or "")
     if voice ~= "\n" then
         local hash = 5381
@@ -322,8 +343,10 @@ function Auto.Load()
     state.sent = state.sent or 0
     local count = 0
     for key, translated in pairs(Auto.Parse(readText(Auto.CachePath()))) do
-        remember(key, translated)
-        count = count + 1
+        if translated ~= "" and Auto.Valid(key, translated) then
+            remember(key, translated)
+            count = count + 1
+        end
     end
     state.count = count
 end
@@ -339,15 +362,21 @@ local function post(url, headers, body, done)
         request.downloadHandler = Networking.DownloadHandlerBuffer()
     end)
     if not ok then
+        if request then pcall(function() request:Dispose() end) request = nil end
         -- Same request through the other public entry point, for clients that strip the constructors.
         ok, failure = pcall(function()
             request = Networking.UnityWebRequest.Put(url, body)
             request.method = "POST"
         end)
-        if not ok then return done(0, "", "POST: " .. tostring(failure)) end
+        if not ok then
+            if request then pcall(function() request:Dispose() end) end
+            return done(0, "", "POST: " .. tostring(failure))
+        end
     end
     ok, failure = pcall(function()
-        for name, value in pairs(headers) do request:SetRequestHeader(name, value) end
+        for name, value in pairs(headers) do
+            request:SetRequestHeader(name, tostring(value):gsub("[%c]", ""))
+        end
         request.timeout = TIMEOUT
         pcall(function() request.redirectLimit = 0 end) -- never carry the key to another address
         CS.XTool.WaitNativeCoroutine(request:SendWebRequest(), function()
@@ -360,7 +389,10 @@ local function post(url, headers, body, done)
             done(code, text, err or (not read and tostring(problem)) or nil)
         end)
     end)
-    if not ok then done(0, "", tostring(failure)) end
+    if not ok then
+        if request then pcall(function() request:Dispose() end) end
+        done(0, "", tostring(failure))
+    end
 end
 
 local function toXml(key, mark)
@@ -379,11 +411,15 @@ local function character(code)
     return code and code < 0x110000 and utf8.char(code) or ""
 end
 
+local function hexCharacter(code)
+    return character(tonumber(code, 16))
+end
+
 local function fromXml(text, parts)
     text = text:gsub('<x id="(%d+)"%s*></x>', '<x id="%1"/>')
     text = text:gsub('<x id="(%d+)"%s*/>', "\1%1\2")
     text = text:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&apos;", "'")
-        :gsub("&nbsp;", " "):gsub("&#(%d+);", character):gsub("&amp;", "&")
+        :gsub("&nbsp;", " "):gsub("&#[xX](%x+);", hexCharacter):gsub("&#(%d+);", character):gsub("&amp;", "&")
     return (text:gsub("\1(%d+)\2", function(id) return parts[tonumber(id)] or "" end))
 end
 
@@ -659,14 +695,19 @@ local function isIgnored(component, id)
     local ignored = state.ignored[id]
     if ignored ~= nil then return ignored end
     ignored = false
-    if component:GetComponentInParent(typeof(U.UI.InputField)) ~= nil then
+    local hasTmpInput = false
+    pcall(function() hasTmpInput = CS.TMPro.TMP_InputField and component:GetComponentInParent(typeof(CS.TMPro.TMP_InputField)) ~= nil end)
+    if component:GetComponentInParent(typeof(U.UI.InputField)) ~= nil or hasTmpInput then
         ignored = true
     else
         local node = component.transform
         for _ = 1, 40 do
-            if node == nil then break end
+            if node == nil or XTool.UObjIsNil(node) then break end
             local name = node.name
-            if name:find("Chat", 1, true) or name:find("^AscNet") or name:find("^XAscNet") then ignored = true break end
+            if name:find("Chat", 1, true) or name:find("^AscNet") or name:find("^XAscNet")
+                or name:find("UiAscNetMenu", 1, true) or name:find("UiArenaForge", 1, true) then
+                ignored = true break
+            end
             node = node.parent
         end
     end
@@ -682,6 +723,7 @@ local function systemFont()
     if state.font ~= nil then return state.font end
     state.font = false
     local ok, err = pcall(function()
+        if not U.Font.GetOSInstalledFontNames or not U.Font.CreateDynamicFontFromOSFont then return end
         local wanted, installed = FONTS[Auto.Settings().target] or {}, {}
         local names = U.Font.GetOSInstalledFontNames()
         for i = 0, names.Length - 1 do installed[names[i]] = true end
@@ -690,14 +732,19 @@ local function systemFont()
             if installed[name] then pick = name break end
         end
         state.font = U.Font.CreateDynamicFontFromOSFont(pick, 32)
-        U.Object.DontDestroyOnLoad(state.font)
+        if state.font then U.Object.DontDestroyOnLoad(state.font) end
     end)
-    if not ok then state.detail = "font: " .. tostring(err) end
+    if not ok then
+        local msg = tostring(err)
+        if not msg:find("not found", 1, true) and not msg:find("stripped", 1, true) then
+            state.detail = "font: " .. msg
+        end
+    end
     return state.font
 end
 
 local function visit(component, plain)
-    if component == nil or not component.isActiveAndEnabled then return end
+    if component == nil or XTool.UObjIsNil(component) or not component.isActiveAndEnabled then return end
     local raw = component.text
     if type(raw) ~= "string" or raw == "" then return end
     local id = component:GetInstanceID()
@@ -744,13 +791,17 @@ function Auto.Scan()
         if not ok then state.detail = "scan: " .. tostring(objects) return end
         state.objects, state.at = objects, 1
         state.scans = (state.scans or 0) + 1
+        if state.scans % 120 == 0 then
+            for id, applied in pairs(state.applied or {}) do
+                if applied.component == nil or XTool.UObjIsNil(applied.component) then state.applied[id] = nil end
+            end
+        end
         if state.scans % 1200 == 0 then state.last, state.ignored = {}, {} end
     end
     local stop = math.min(state.at + SCAN_CHUNK - 1, #state.objects)
     for i = state.at, stop do
         local object = state.objects[i]
-        local ok, err = pcall(visit, object[1], object[2])
-        if not ok then state.failure = tostring(err) end -- usually destroyed since it was collected
+        pcall(visit, object[1], object[2])
     end
     state.at = stop + 1
     if state.at > #state.objects then state.objects = nil end
@@ -782,11 +833,12 @@ end
 
 -- `component` shows the story text `source`, possibly inside other markup: translate it there, now or when the answer comes.
 local function bind(component, source)
-    if component == nil or type(source) ~= "string" or source == "" then return end
+    if component == nil or XTool.UObjIsNil(component) or type(source) ~= "string" or source == "" then return end
     state.live[component:GetInstanceID()] = {component = component, source = source}
 end
 
 local function refreshBound(id, bound)
+    if bound.component == nil or XTool.UObjIsNil(bound.component) then state.live[id] = nil return end
     local translated = Auto.StoryText(bound.source)
     if not translated or translated == bound.source then return end
     bound.shown = translated
@@ -800,9 +852,8 @@ end
 function Auto.RefreshStory()
     if not Auto.Settings().story then return end
     for id, bound in pairs(state.live) do
-        -- A box that has been destroyed throws, and is forgotten.
-        local ok, err = pcall(refreshBound, id, bound)
-        if not ok then state.failure, state.live[id] = tostring(err), nil end
+        local ok = pcall(refreshBound, id, bound)
+        if not ok then state.live[id] = nil end
     end
 end
 
@@ -885,13 +936,18 @@ local SCENE = {
     {"FullScreenDialogNew", "OnInit", after(function(self) Auto.StoryText(formatted(self.OriginContent), true) end)},
     {"FullScreenDialogNew", "OnEnter", function(original, self)
         local source = formatted(self.OriginContent)
+        original(self)
+        local target = self.Panel.ShowDialogUiObjs[self.DialogIndex]:GetObject("TxtWords")
+        bind(target, source)
         local translated = Auto.StoryText(source)
-        local raw = self.OriginContent
-        if translated then self.OriginContent = translated end
-        local ok, err = pcall(original, self)
-        self.OriginContent = raw
-        if not ok then error(err, 0) end
-        bind(self.Panel.ShowDialogUiObjs[self.DialogIndex]:GetObject("TxtWords"), source)
+        if translated and translated ~= source and target ~= nil and not XTool.UObjIsNil(target) then
+            local raw = target.text
+            if type(raw) == "string" and raw:find(source, 1, true) and not raw:find(translated, 1, true) then
+                local text = replacePlain(raw, source, translated)
+                target.text = text
+                state.applied[target:GetInstanceID()] = {component = target, from = raw, to = text}
+            end
+        end
     end},
     {"Selection", "OnInit", after(function(self)
         for _, choice in ipairs(self.OriginalSelectList) do Auto.StoryText(choice.DialogContent, true) end
@@ -912,12 +968,15 @@ local SCENE = {
         for field in pairs(TITLE_BOXES) do Auto.StoryText(broken(self[field]), true) end
     end)},
     {"LeftTitleAppear", "OnRunning", function(original, self)
-        local title = self.Title
-        self.Title = broken(title)
-        local source = {}
-        for field in pairs(TITLE_BOXES) do source[field] = self[field] end
+        local saved, source = {}, {}
+        for field in pairs(TITLE_BOXES) do
+            saved[field] = self[field]
+            local value = broken(saved[field])
+            self[field] = value
+            source[field] = value
+        end
         local ok, err = pcall(swapped, self, {"Title", "Subtitle", "Subtitle2", "Subtitle3"}, original, self)
-        self.Title = title
+        for field, value in pairs(saved) do self[field] = value end
         if not ok then error(err, 0) end
         for field, name in pairs(TITLE_BOXES) do bind(self.UiRoot.PanelLocationTip:GetObject(name), source[field]) end
     end},
@@ -963,15 +1022,20 @@ local function hookScene()
                 local original = assert(class[method], id)
                 class[method] = function(self, ...)
                     -- The scene must play even if translating it fails.
-                    local called, broke = false, nil
+                    local called, broke, result = false, nil, nil
                     local function once(...)
                         called = true
-                        local ran, err = pcall(original, ...)
-                        if not ran then broke = err error(err, 0) end
+                        local packed = table.pack(pcall(original, ...))
+                        if not packed[1] then broke = packed[2] error(packed[2], 0) end
+                        result = packed
+                        return table.unpack(packed, 2, packed.n)
                     end
                     local ok, failure = pcall(state.module.Scene, id, once, self, ...)
                     if broke then error(broke, 0) end -- the game's own error stays the game's
-                    if ok then return end
+                    if ok then
+                        if result then return table.unpack(result, 2, result.n) end
+                        return
+                    end
                     state.failure = "story " .. id .. ": " .. tostring(failure)
                     if not called then return original(self, ...) end
                 end
@@ -996,7 +1060,10 @@ function Auto.Change(key, value)
     if settings[key] == value then return end
     settings[key] = value
     Auto.Restore()
-    if key == "target" or key == "font" then state.font = nil end
+    if key == "target" or key == "font" then
+        if state.font then pcall(function() U.Object.Destroy(state.font) end) end
+        state.font = nil
+    end
     if key == "target" then RegionLang.Select(Auto.Target().region) end
     Auto.Load()
     local ok, err = pcall(function()
