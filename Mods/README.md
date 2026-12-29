@@ -18,7 +18,7 @@ The target is resolved from the selected client's `PGR_Data/app.info` company/pr
 
 `core/` is installed whenever client mods are installed (the launcher never shows a switch for it; the research builder always installs it). It has `"core": true` in `mod.json` and provides:
 
-- `XAscNet/XAscNetSubMenu`: the only code that wraps `XUiConfigs.GetSystemSubMenuList`, `XDataCenter.NoticeManager.GetMainUiSubMenu` (7.0+ `XUiMainSubMenuList`), `XDataCenter.InitDependency`, and `XFunctionManager.SkipInterface`. Mods add main-screen second-menu entries with `XAscNetSubMenu.Add{ key, skipId, title, subtitle, icon, open }`; re-adding a key replaces it, and the wraps survive hot reload and relog. Entries are appended in Lua after the game's time filter (a table row would be hidden without an open server-sent TimeId) with the full `UiMainSubMenu` row shape (`SubMenuType = System`, list columns are empty tables), and a skip ID that must not exist in the shipped `SkipFunctional.tab` (4.8: highest 11080106). IDs in use: `990001` GM Menu, `990002` Mod List, `990003` AscNet Menu, `990004` Arena Forge.
+- `XAscNet/XAscNetSubMenu`: the only code that wraps `XUiConfigs.GetSystemSubMenuList`, `XDataCenter.NoticeManager.GetMainUiSubMenu` (7.0+ `XUiMainSubMenuList`), `XDataCenter.InitDependency`, and `XFunctionManager.SkipInterface`. Mods add main-screen second-menu entries with `XAscNetSubMenu.Add{ key, skipId, title, subtitle, icon, open }`; re-adding a key replaces it, and the wraps survive hot reload and relog. Entries are appended in Lua after the game's time filter (a table row would be hidden without an open server-sent TimeId) with the full `UiMainSubMenu` row shape (`SubMenuType = System`, list columns are empty tables), and a skip ID that must not exist in the shipped `SkipFunctional.tab` (4.8: highest 11080106). IDs in use: `990001` GM Menu, `990002` Mod List, `990003` AscNet Menu, `990004` Arena Forge, `990005` Language.
 - `XAscNet/XAscNetPanel`: the runtime-built UGUI overlay panel (`XAscNetPanel.New{...}`), shared by the GM menu, the Mod List and the AscNet Menu. Esc or Close hides it.
 - `XAscNet/XAscNetModList`: the **Mod List** entry in the main screen's second menu. It lists each installed mod (name, description, `[core]` marker, module and table counts, modules) with a **Reload** button that calls `XHotReload.Reload` for each of the mod's modules that is already loaded. At game start it also requires every installed module named `XAscNet/<Name>Boot` (from the generated catalog): that is how a mod without a hook into a shipped manager (the AscNet Menu) registers its second-menu entry and hotkey. A failing boot module is logged and skipped.
 - `XManager/XLoginManager.diff`: appends a guarded `require` of `XAscNet/XAscNetModList`, so the entry exists before the main screen builds its grid.
@@ -57,6 +57,23 @@ Commands needing stripped C# debug APIs or unsupported server GM requests report
 
   `/coating unlock` takes a character id (the server unlocks that character's coatings), so it uses `character`. The spec test fails on an unknown kind, a missing text, or an id argument (label ending in Id/Record/Template/Target) with neither a `lookup` nor a plain-list entry.
 
+`language/` plays the game in another language, chosen in the second menu's **Language** entry (`990005`). It has two halves on one setting:
+
+- **Official text** (`XAscNetRegionLang`): another region's own wording (EN, JP, KR, TW, CN), matched by table, id and column. It is optional data that the mod ships without; a change applies at the next start. It works best when loaded before the game's modules, which keep local copies of the text functions: `XMain.diff` does that on PC and `"early"` in `mod.json` on Android.
+- **Machine translation** (`XAscNetAutoTranslate`): what is still in another language on screen goes to Google Cloud Translation (the default), DeepL or an OpenAI-compatible chat API (a local one such as Ollama works too), and the answers are appended to `<persistentDataPath>/cradle/auto-translate/<language>.txt` as `source=translation` lines that can be edited by hand. A free-form style and a custom language are possible with AI. Off until switched on. Numbers and the player's name are masked before anything is sent; chat, input fields and AscNet's own menus are skipped. Every service needs its own API key (a local AI does not); keys are stored unencrypted in the client's PlayerPrefs.
+
+Build the official text one language at a time, then apply the mods again (`--help` lists skills and story scenes):
+
+```sh
+python3 Scripts/fetch_region_tables.py --region jp --out /path/jp
+python3 Scripts/build_region_language.py --language jp --install /path/jp      # needs UnityPy
+python3 Scripts/build_region_language.py --language cn --tables ../PGR_Data/ZH/bytes
+```
+
+On Android, add `--mod language-data` to write the data as a MOD of its own, copy that folder into Termux's `~/.local/share/infinite-loop/Mods` (for example `cp -r /sdcard/Download/language-data ~/.local/share/infinite-loop/Mods/`), then turn on both **Language** and **Language data** and tap **Apply Mods**.
+
+The output, `XAscNet/Lang/`, is extracted game text and is ignored by git: do not commit it. Text in images and videos stays as it is. The screen (`XAscNetLanguageScreen`) is built from plain UGUI parts, without game prefabs. Tests: `Scripts/test_build_region_language.py`, `Scripts/test_auto_translate.py`.
+
 ## Authoring
 
 Each direct child directory is a mod; its directory basename is its stable ID. `mod.json` supplies display metadata:
@@ -71,7 +88,7 @@ The launcher shows the description under the mod's switch; keep it to one line (
 - `<name>/<Module/Path>.diff`: a unified diff against the shipped module. The launcher requires exact context, with no fuzz or offset. Generate with `diff -u --label X.lua --label X.lua original modified`.
 - `<name>/Table/<path>.tab`: a whole replacement table at the exact requested path; header row, tab-separated, CRLF. Keep EN text ASCII (the client decodes GBK). Tables are indexed at game start, so restart after changes.
 
-Directories beginning with `_` are ignored. Set `"core": true` only for always-installed foundations (hidden from the launcher's switches, listed first in the Mod List). Two selected mods cannot own the same output; core owns `XManager/XLoginManager`. Do not commit extracted shipped originals here.
+Directories beginning with `_` are ignored. Set `"core": true` only for always-installed foundations (hidden from the launcher's switches, listed first in the Mod List). `"early"` names a module of the mod that the Android builder requires at the end of `XMain.lua`, before the game loads any module of its own; on PC use an `XMain.diff`. Two selected mods cannot own the same output; core owns `XManager/XLoginManager`. Do not commit extracted shipped originals here.
 
 ## Research tools
 

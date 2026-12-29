@@ -3783,6 +3783,7 @@ public final class MainActivity extends Activity {
                 case "arena-forge": return getString(R.string.mod_arena_forge);
                 case ModCatalog.HIDDEN_COATINGS: return getString(R.string.mod_hidden_coatings);
                 case ModCatalog.BABYLONIA_SOCIAL: return getString(R.string.mod_babylonia_social);
+                case ModCatalog.LANGUAGE: return getString(R.string.mod_language);
                 case ModCatalog.CLASSIC_LOBBY: return getString(R.string.mod_classic_lobby);
                 default: break;
             }
@@ -3798,6 +3799,7 @@ public final class MainActivity extends Activity {
                 case "arena-forge": return getString(R.string.mod_arena_forge_desc);
                 case ModCatalog.HIDDEN_COATINGS: return getString(R.string.mod_hidden_coatings_desc);
                 case ModCatalog.BABYLONIA_SOCIAL: return getString(R.string.mod_babylonia_social_desc);
+                case ModCatalog.LANGUAGE: return getString(R.string.mod_language_desc);
                 case ModCatalog.CLASSIC_LOBBY: return getString(R.string.mod_classic_lobby_desc);
                 default: break;
             }

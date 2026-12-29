@@ -6,7 +6,7 @@ import types
 from unittest.mock import patch
 from pathlib import Path
 
-from Scripts.pgr_gm_bundle import _protected_bundle, _transform_lz4, _write_verified, apply_diff, build, build_preload_runtime, object_fingerprints, selected_mod_ids, verify_object_integrity
+from Scripts.pgr_gm_bundle import _protected_bundle, _transform_lz4, _write_verified, apply_diff, build, build_preload_runtime, early_modules, object_fingerprints, selected_mod_ids, verify_object_integrity
 from Scripts.pgr_bundles import _untransform_lz4, payload
 
 
@@ -207,8 +207,8 @@ class GmBundleTests(unittest.TestCase):
     def test_four_mod_selections_are_independent(self):
         self.assertEqual([], selected_mod_ids(MODS, gm=False, lua=False))
         self.assertEqual(["core", "gm-menu"], selected_mod_ids(MODS, gm=True, lua=False))
-        self.assertEqual(["arena-forge", "ascnet-menu", "babylonia-social", "classic-lobby", "core", "hidden-coatings"], selected_mod_ids(MODS, gm=False, lua=True))
-        self.assertEqual(["arena-forge", "ascnet-menu", "babylonia-social", "classic-lobby", "core", "gm-menu", "hidden-coatings"], selected_mod_ids(MODS, gm=True, lua=True))
+        self.assertEqual(["arena-forge", "ascnet-menu", "babylonia-social", "classic-lobby", "core", "hidden-coatings", "language"], selected_mod_ids(MODS, gm=False, lua=True))
+        self.assertEqual(["arena-forge", "ascnet-menu", "babylonia-social", "classic-lobby", "core", "gm-menu", "hidden-coatings", "language"], selected_mod_ids(MODS, gm=True, lua=True))
 
     def test_preload_runtime_contains_only_selected_modules(self):
         gm = build_preload_runtime(MODS, gm=True, lua=False)
@@ -229,6 +229,23 @@ class GmBundleTests(unittest.TestCase):
         self.assertIn('__ascnetPreload["XAscNet/XAscNetArenaForgeBoot"]', both)
         self.assertIn('__ascnetPreload["XAscNet/XAscNetLegacyLobbyBoot"]', lua)
         self.assertNotIn('__ascnetPreload["XAscNet/XAscNetLegacyLobbyBoot"]', gm)
+
+    def test_early_modules_emits_selected_and_rejects_invalid_paths(self):
+        emitted = early_modules(MODS, ["language"])
+        self.assertIn('pcall(require, "XAscNet/XAscNetRegionLang")', emitted)
+        self.assertEqual("", early_modules(MODS, ["gm-menu"]))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mod_dir = root / "bad"
+            (mod_dir / "XAscNet").mkdir(parents=True)
+            (mod_dir / "XAscNet" / "Ok.lua").write_text("return {}\n", encoding="utf-8")
+            (root / "outside.lua").write_text("return {}\n", encoding="utf-8")
+
+            for bad in ("../outside", "/etc/passwd", "./XAscNet/Ok", "XAscNet//Ok", "XAscNet\\Ok", "XAscNet/Missing"):
+                (mod_dir / "mod.json").write_text(f'{{"early": "{bad}"}}', encoding="utf-8")
+                with self.assertRaises(ValueError, msg=bad):
+                    early_modules(root, ["bad"])
 
     def test_protected_lz4_transform_round_trips(self):
         import lz4.block

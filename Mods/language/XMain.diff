@@ -1,0 +1,9 @@
+--- XMain.lua
++++ XMain.lua
+@@ -0,0 +1,6 @@
++-- Language: hooks the text functions before any game module keeps a local copy of them. Never throws.
++do
++    local ok, err = pcall(require, "XAscNet/XAscNetRegionLang")
++    if not ok then CS.UnityEngine.Debug.LogError("Language failed to load: " .. tostring(err)) end
++end
++

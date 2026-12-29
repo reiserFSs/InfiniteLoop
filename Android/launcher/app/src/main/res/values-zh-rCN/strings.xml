@@ -589,4 +589,6 @@
     <string name="online_copy_uid">复制 UID</string>
     <string name="online_copied">已复制</string>
     <string name="online_ok">确定</string>
+    <string name="mod_language">语言与翻译</string>
+    <string name="mod_language_desc">用其他语言玩游戏：有官方文本时使用官方文本，其余自动翻译。</string>
 </resources>

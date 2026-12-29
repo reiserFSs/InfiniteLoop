@@ -408,3 +408,5 @@ Resources/table.pre-4.7.7/
 # direnv cache and local editor state
 .direnv/
 .vscode/
+
+Mods/*/XAscNet/Lang/

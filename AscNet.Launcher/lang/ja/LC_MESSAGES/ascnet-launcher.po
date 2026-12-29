@@ -975,3 +975,6 @@ msgstr "隠し塗装"
 
 msgid "Unhides region-gated coatings, weapons, portraits, and chat board."
 msgstr "地域限定の塗装・武器・アイコン・チャット背景を表示します。"
+
+msgid "Plays the game in another language: official text where it is installed, automatic translation for the rest."
+msgstr "ゲームを別の言語で表示します。公式のテキストがあれば使い、残りは自動で置き換えます。"
