@@ -178,6 +178,14 @@ pub struct DormPeerState {
     pub state: i32,
 }
 
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GuildMemberSummary {
     pub peer_id: String,
@@ -187,6 +195,47 @@ pub struct GuildMemberSummary {
     pub joined_at: i64,
     #[serde(default)]
     pub profile: PeerProfile,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_in_7_days: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_act: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_history: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub popularity: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub last_login_time: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub online_flag: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GuildNewsSummary {
+    #[serde(default)]
+    pub id: i64,
+    pub msg_id: i32,
+    #[serde(default)]
+    pub time: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GuildMemberStatsPayload {
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_in_7_days: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_act: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_history: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub popularity: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub last_login_time: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub online_flag: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<PeerProfile>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -222,6 +271,24 @@ pub struct GuildSummary {
     pub active: bool,
     #[serde(default)]
     pub rank_names: String,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub talent_point_from_build: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub build: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub gift_contribute: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub contribute_left: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub dorm_theme_id: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dorm_bgm_ids: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dorm_themes: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dorm_bgms: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub head_portraits: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +296,8 @@ pub struct GuildSnapshot {
     pub summary: GuildSummary,
     #[serde(default)]
     pub members: Vec<GuildMemberSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news: Vec<GuildNewsSummary>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -605,6 +674,10 @@ pub enum GossipWireMessage {
         #[serde(default)]
         guild_rank_level: i32,
     },
+    GuildMemberStats {
+        guild_key: String,
+        stats: GuildMemberStatsPayload,
+    },
     GuildMemberLeft {
         guild_key: String,
     },
@@ -803,6 +876,10 @@ pub enum BridgeCommand {
         #[serde(default)]
         guild_rank_level: i32,
     },
+    PublishGuildMemberStats {
+        guild_key: String,
+        stats: GuildMemberStatsPayload,
+    },
     SendGuildApply {
         peer_id: String,
         guild_key: String,
@@ -965,6 +1042,7 @@ pub struct InboundDelivery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum BridgeEvent {
+    InboundReady,
     InboundPending { deliveries: Vec<InboundDelivery> },
     Ready {
         node_id: String,
@@ -1076,6 +1154,12 @@ pub enum BridgeEvent {
         theme_id: i32,
         channel_id: i32,
     },
+    DormNeighborUp {
+        #[serde(default)]
+        guild_key: String,
+        theme_id: i32,
+        channel_id: i32,
+    },
     #[serde(rename = "bigworld_sync")]
     BigWorldSync {
         from_peer: String,
@@ -1141,6 +1225,12 @@ pub enum BridgeEvent {
         from_uid: u32,
         msg: ChatPayload,
         guild_rank_level: i32,
+    },
+    GuildMemberStats {
+        guild_key: String,
+        from_peer: String,
+        from_uid: u32,
+        stats: GuildMemberStatsPayload,
     },
     GuildMemberLeft {
         from_peer: String,
@@ -1492,5 +1582,50 @@ mod tests {
         };
         let legacy_json = serde_json::to_string(&legacy_score).unwrap();
         assert!(!legacy_json.contains("relink_final_ranking"));
+    }
+
+    #[test]
+    fn guild_sync_and_stats_bridge_json_roundtrip_and_compat() {
+        // Legacy GuildSnapshot JSON lacking news, stats, and dorm theme must deserialize cleanly.
+        let legacy_snap: GuildSnapshot = serde_json::from_str(
+            r#"{"summary":{"guild_key":"aa:10000000","host_peer_id":"aa","guild_id":70000001,"source_guild_id":10000000,"name":"Legacy","active":true},"members":[{"peer_id":"aa","uid":1300000001,"rank":1,"profile":{"name":"Leader","level":100}}]}"#,
+        )
+        .unwrap();
+        assert!(legacy_snap.news.is_empty());
+        assert_eq!(legacy_snap.summary.dorm_theme_id, 0);
+        assert_eq!(legacy_snap.members[0].contribute_act, 0);
+        let compact = serde_json::to_string(&legacy_snap).unwrap();
+        assert!(!compact.contains("contribute_act"));
+        assert!(!compact.contains("dorm_theme_id"));
+        assert!(!compact.contains("\"news\""));
+
+        // PublishGuildMemberStats command & new bridge events match C# P2PBridge contract.
+        let cmd: BridgeCommand = serde_json::from_str(
+            r#"{"op":"publish_guild_member_stats","guild_key":"aa:10000000","stats":{"contribute_in_7_days":200,"contribute_act":150,"contribute_history":500,"popularity":10,"last_login_time":1700000000,"online_flag":1}}"#,
+        )
+        .unwrap();
+        let BridgeCommand::PublishGuildMemberStats { guild_key, stats } = cmd else {
+            panic!("expected PublishGuildMemberStats");
+        };
+        assert_eq!(guild_key, "aa:10000000");
+        assert_eq!(stats.contribute_act, 150);
+
+        let ev_ready = serde_json::to_string(&BridgeEvent::InboundReady).unwrap();
+        assert!(ev_ready.contains(r#""event":"inbound_ready""#));
+        let ev_neighbor = serde_json::to_string(&BridgeEvent::DormNeighborUp {
+            guild_key: "aa:10000000".into(),
+            theme_id: 2,
+            channel_id: 1,
+        })
+        .unwrap();
+        assert!(ev_neighbor.contains(r#""event":"dorm_neighbor_up""#));
+        let ev_stats = serde_json::to_string(&BridgeEvent::GuildMemberStats {
+            guild_key: "aa:10000000".into(),
+            from_peer: "bb".into(),
+            from_uid: 1_300_000_002,
+            stats,
+        })
+        .unwrap();
+        assert!(ev_stats.contains(r#""event":"guild_member_stats""#));
     }
 }

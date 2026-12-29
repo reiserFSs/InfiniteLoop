@@ -58,6 +58,7 @@
         'bad-mode-tier': 'その段位は今の指揮官レベルでは選べません。', 'no-mode-tier': '先に段位を選んでください。',
         'bad-wz-zone': 'そのゾーンは今の段位では選べません。', 'bad-ppc-boss': 'そのボスは今週の高難度にいません。',
         'bad-ppc-weakness': 'その弱点は選べません。', 'forge-missing': 'その記録は見つかりません。',
+        'p2p-restricted': 'オンライン（P2P）モード中は、戦区・幻痛の囚籠のオーバーライドは使えません。',
       },
     },
     en: {
@@ -111,6 +112,7 @@
         'bad-mode-tier': 'That tier is not available at the current Commandant level.', 'no-mode-tier': 'Choose a tier first.',
         'bad-wz-zone': 'That zone is not available for the current tier.', 'bad-ppc-boss': 'That boss is not in this week\'s Intensive Battle.',
         'bad-ppc-weakness': 'That weakness cannot be chosen.', 'forge-missing': 'That record was not found.',
+        'p2p-restricted': 'War Zone and Pain Cage overrides are disabled while Online (P2P) mode is active.',
       },
     },
   };

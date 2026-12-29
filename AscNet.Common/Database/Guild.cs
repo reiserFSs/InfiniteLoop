@@ -11,16 +11,18 @@ public sealed partial class Guild
     public static IMongoCollection<Guild> collection = Common.db.GetCollection<Guild>("guilds");
     private static readonly IMongoCollection<BsonDocument> counters = Common.db.GetCollection<BsonDocument>("guild_counters");
     private static readonly object indexGate = new();
-    private static volatile bool indexesEnsured;
+    private static volatile IMongoCollection<Guild>? indexedCollection;
 
     public static void EnsureIndexes()
     {
-        if (indexesEnsured)
+        IMongoCollection<Guild> current = collection;
+        if (ReferenceEquals(indexedCollection, current))
             return;
 
         lock (indexGate)
         {
-            if (indexesEnsured)
+            current = collection;
+            if (ReferenceEquals(indexedCollection, current))
                 return;
 
             // Legacy inactive documents with members are paid-creation reservations, not disposable guilds.
@@ -29,13 +31,28 @@ public sealed partial class Guild
                 { "active", false }, { "creation_reserved", new BsonDocument("$exists", false) },
                 { "member_ids.0", new BsonDocument("$exists", true) }
             }, Builders<Guild>.Update.Set(guild => guild.CreationReserved, true).Inc(guild => guild.Version, 1));
+            collection.UpdateMany(new BsonDocument
+            {
+                { "p2p_host_peer_id", BsonNull.Value }
+            }, Builders<Guild>.Update.Set(guild => guild.P2PHostPeerId, string.Empty));
+            foreach (BsonDocument index in collection.Indexes.List().ToList())
+            {
+                string indexName = index["name"].AsString;
+                if (indexName is "guild_name" or "guild_members")
+                    collection.Indexes.DropOne(indexName);
+                else if (indexName == "guild_reserved_name"
+                    && (!index.TryGetValue("partialFilterExpression", out BsonValue pfe)
+                        || !pfe.ToString()!.Contains("p2p_host_peer_id", StringComparison.Ordinal)))
+                    collection.Indexes.DropOne(indexName);
+            }
             var reserved = Builders<Guild>.Filter.Eq(guild => guild.Active, true) |
                 Builders<Guild>.Filter.Eq(guild => guild.CreationReserved, true);
             collection.Indexes.CreateMany(
             [
                 new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.Name),
                     new CreateIndexOptions<Guild> { Name = "guild_reserved_name", Unique = true,
-                        PartialFilterExpression = reserved & Builders<Guild>.Filter.Gt(guild => guild.Name, "") }),
+                        PartialFilterExpression = reserved & Builders<Guild>.Filter.Gt(guild => guild.Name, "")
+                            & Builders<Guild>.Filter.Eq(guild => guild.P2PHostPeerId, "") }),
                 new CreateIndexModel<Guild>(Builders<Guild>.IndexKeys.Ascending(guild => guild.MemberIds),
                     new CreateIndexOptions<Guild> { Name = "guild_reserved_members", Unique = true,
                         PartialFilterExpression = reserved & Builders<Guild>.Filter.Exists("member_ids.0") }),
@@ -53,10 +70,7 @@ public sealed partial class Guild
                             & Builders<Guild>.Filter.Eq(guild => guild.CreationReserved, true)
                     })
             ]);
-            foreach (BsonDocument index in collection.Indexes.List().ToList())
-                if (index["name"].AsString is "guild_name" or "guild_members")
-                    collection.Indexes.DropOne(index["name"].AsString);
-            indexesEnsured = true;
+            indexedCollection = current;
         }
     }
 
@@ -144,6 +158,9 @@ public sealed partial class Guild
 
     [BsonElement("p2p_invites")]
     public List<GuildP2PInvite> P2PInvites { get; set; } = [];
+
+    [BsonElement("p2p_contribute_in_7_days")]
+    public int P2PContributeIn7Days { get; set; }
 
     [BsonIgnore]
     public bool IsP2PShadow => !string.IsNullOrEmpty(P2PHostPeerId);
@@ -452,6 +469,17 @@ public sealed partial class Guild
                 throw new InvalidOperationException("Guild ID collides with a local guild.");
 
             // Merge incoming members into existing shadow state without wiping offline members or local dorm/chat/news state.
+            if (!existing.Active)
+            {
+                existing.MemberIds.Clear();
+                existing.Members.Clear();
+                existing.ChatHistory.Clear();
+                existing.News.Clear();
+                existing.DormRooms.Clear();
+                existing.DormThemes.Clear();
+                existing.DormBgms.Clear();
+                existing.HeadPortraits.Clear();
+            }
             existing.Active = true;
             existing.CreationReserved = false;
             existing.Name = shadow.Name;
@@ -467,6 +495,24 @@ public sealed partial class Guild
             existing.P2PGuildKey = shadow.P2PGuildKey;
             existing.P2PLeaderName = shadow.P2PLeaderName;
             existing.P2PMembers = shadow.P2PMembers;
+            existing.P2PContributeIn7Days = shadow.P2PContributeIn7Days;
+            existing.TalentPointFromBuild = shadow.TalentPointFromBuild;
+            existing.Build = shadow.Build;
+            existing.GiftContribute = shadow.GiftContribute;
+            existing.ContributeLeft = shadow.ContributeLeft;
+            if (shadow.DormThemes.Count > 0) existing.DormThemes = shadow.DormThemes;
+            if (shadow.DormBgms.Count > 0) existing.DormBgms = shadow.DormBgms;
+            if (shadow.HeadPortraits.Count > 0) existing.HeadPortraits = shadow.HeadPortraits;
+            foreach (var room in shadow.DormRooms)
+                existing.DormRooms[room.Key] = room.Value;
+            if (shadow.News.Count > 0)
+                existing.News = shadow.News;
+            if (existing.ChatHistory.Count == 0 && shadow.ChatHistory.Count > 0)
+            {
+                existing.ChatHistory = shadow.ChatHistory;
+                if (existing.NextSocialSequence < shadow.NextSocialSequence)
+                    existing.NextSocialSequence = shadow.NextSocialSequence;
+            }
             foreach (long uid in shadow.MemberIds)
             {
                 if (!existing.MemberIds.Contains(uid))
@@ -496,6 +542,12 @@ public sealed class GuildP2PMember
     public uint HeadFrameId { get; set; }
     public int Rank { get; set; } = 4;
     public long JoinedAt { get; set; }
+    public int ContributeIn7Days { get; set; }
+    public int ContributeAct { get; set; }
+    public int ContributeHistory { get; set; }
+    public int Popularity { get; set; }
+    public long LastLoginTime { get; set; }
+    public int OnlineFlag { get; set; }
 }
 
 public sealed class GuildP2PApplication

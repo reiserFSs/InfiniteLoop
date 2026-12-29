@@ -71,7 +71,9 @@ internal partial class GuildModule
         guild.Invites.RemoveAll(invite => invite.PlayerId == uid || invite.InviterId == uid);
         guild.ImpeachPetitioners.Remove(uid);
         if (Player.TryFromPlayerId(uid) is { } player) AddNews(mutation, 1014, player.PlayerData.Name);
-        mutation.Broadcast(new NotifyGuildEvent { Type = 12, Value = checked((uint)guild.MemberIds.Count(id => Rank(guild, id) != 5)) });
+        foreach (long memberUid in guild.MemberIds)
+            if (IsOnline(memberUid) || memberUid == mutation.ActorSession.player.PlayerData.Id)
+                mutation.Push(memberUid, BuildLoginData(guild, memberUid));
     }
 
     static partial void OnMembershipChangedState(long uid)
@@ -148,9 +150,11 @@ internal partial class GuildModule
             guild.Invites.Add(new GuildInvite { PlayerId = request.PlayId, InviterId = uid, CreatedAt = Now, ExpiresAt = checked(Now + Setting("GuildRecruitTimeout") * 3600L) });
             guild.RecruitCount++;
             mutation.Push(request.PlayId, new NotifyGuildEvent { Type = 13, Value = 1 });
-        }, membershipCode: 20063155, fallbackCode: 20063156);
-        if (p2pInvite is { } inv)
-            P2P.P2PBridge.SendGuildInvite(inv.TargetPeerId, inv.Summary, inv.Inviter);
+        }, membershipCode: 20063155, fallbackCode: 20063156, onCommitted: () =>
+        {
+            if (p2pInvite is { } inv)
+                P2P.P2PBridge.SendGuildInvite(inv.TargetPeerId, inv.Summary, inv.Inviter);
+        });
     }
 
     [RequestPacketHandler("GuildListRecruitRequest")]
@@ -245,9 +249,17 @@ internal partial class GuildModule
             }
             bool failedCollision;
             bool applied;
+            string[] bootstrapPeers = [];
+            Guild? joinedShadow = null;
             lock (MembershipLock)
             {
                 applied = ApplyP2PShadowGuildLocked(uid, remoteInvite.HostPeerId, remoteInvite.GuildKey, snapshot, out failedCollision);
+                if (applied && !failedCollision)
+                {
+                    joinedShadow = FindMembership(uid);
+                    if (joinedShadow is not null)
+                        bootstrapPeers = CollectGuildBootstrapPeers(joinedShadow).ToArray();
+                }
                 P2P.P2PBridge.ConsumeOutboundGuildApply(remoteInvite.HostPeerId, remoteInvite.GuildKey, out _);
             }
             P2P.P2PBridge.RemoveInboundGuildInvite(remoteInvite.GuildKey);
@@ -257,8 +269,10 @@ internal partial class GuildModule
                 session.SendResponse(new GuildAckRecruitResponse { Code = 20063167 }, packet.Id);
                 return;
             }
-            P2P.P2PBridge.JoinGuild(remoteInvite.GuildKey);
+            P2P.P2PBridge.JoinGuild(remoteInvite.GuildKey, bootstrapPeers);
             P2P.P2PBridge.SyncLocalProfile(session);
+            if (joinedShadow is not null)
+                PublishShadowMemberStats(session, joinedShadow);
             session.SendResponse(new GuildAckRecruitResponse { Code = 0 }, packet.Id);
             return;
         }
@@ -344,21 +358,22 @@ internal partial class GuildModule
                 ClearImpeachment(guild);
             }
             else RemoveMember(mutation, uid);
-        }, membershipCode: 20063094, fallbackCode: 20063098);
-        if (leaveRemote is { } lr)
+        }, membershipCode: 20063094, fallbackCode: 20063098, onCommitted: () =>
         {
-            P2P.P2PBridge.SendGuildLeave(lr.HostPeerId, lr.GuildKey);
-            P2P.P2PBridge.LeaveGuild(lr.GuildKey);
-        }
-        if (!string.IsNullOrEmpty(disbandedGuildKey))
-            P2P.P2PBridge.PublishGuildDisband(disbandedGuildKey);
+            if (leaveRemote is { } lr)
+            {
+                P2P.P2PBridge.SendGuildLeave(lr.HostPeerId, lr.GuildKey);
+                P2P.P2PBridge.LeaveGuild(lr.GuildKey);
+            }
+            if (!string.IsNullOrEmpty(disbandedGuildKey))
+                P2P.P2PBridge.PublishGuildDisband(disbandedGuildKey);
+        });
     }
 
     [RequestPacketHandler("GuildKickMemberRequest")]
     public static void GuildKickMemberRequestHandler(Session session, Packet.Request packet)
     {
         (string PeerId, string GuildKey)? kickRemote = null;
-        Guild? syncAfter = null;
         Handle<GuildKickMemberRequest, GuildKickMemberResponse>(session, packet, (mutation, request, response) =>
         {
             long uid = session.player.PlayerData.Id;
@@ -379,14 +394,13 @@ internal partial class GuildModule
                 Require(guild.KickCount < Setting("GuildKickCountDailyMax"), 20063106);
                 guild.KickCount++;
                 guild.P2PMembers.Remove(remote);
-                mutation.Broadcast(new NotifyGuildEvent { Type = 6, Value = checked((uint)request.OtherId) });
-                mutation.Broadcast(new NotifyGuildEvent { Type = 12, Value = checked((uint)TotalRegularMemberCount(guild)) });
+                AddNews(mutation, 1014, P2P.P2PBridge.FormatPeerDisplayName(remote.PeerId, remote.Name));
+                foreach (long memberUid in guild.MemberIds)
+                    if (IsOnline(memberUid) || memberUid == uid)
+                        mutation.Push(memberUid, BuildLoginData(guild, memberUid));
                 string gk = GetP2PGuildKey(guild);
                 if (!string.IsNullOrEmpty(gk))
-                {
                     kickRemote = (remote.PeerId, gk);
-                    syncAfter = guild;
-                }
                 return;
             }
             Require(guild.MemberIds.Contains(request.OtherId), 20063104);
@@ -395,19 +409,18 @@ internal partial class GuildModule
             if (guild.KickPeriod != period) { guild.KickPeriod = period; guild.KickCount = 0; }
             Require(guild.KickCount < Setting("GuildKickCountDailyMax"), 20063106);
             guild.KickCount++;
-            mutation.Broadcast(new NotifyGuildEvent { Type = 6, Value = checked((uint)request.OtherId) });
+            mutation.Push(request.OtherId, new NotifyGuildEvent { Type = 6, Value = checked((uint)uid) });
             RemoveMember(mutation, request.OtherId);
-        }, membershipCode: 20063099, fallbackCode: 20063107);
-        if (kickRemote is { } kr)
-            P2P.P2PBridge.SendGuildKick(kr.PeerId, kr.GuildKey);
-        if (syncAfter is not null)
-            SyncGuildToP2P(syncAfter);
+        }, membershipCode: 20063099, fallbackCode: 20063107, onCommitted: () =>
+        {
+            if (kickRemote is { } kr)
+                P2P.P2PBridge.SendGuildKick(kr.PeerId, kr.GuildKey);
+        });
     }
 
     [RequestPacketHandler("GuildChangeRankRequest")]
     public static void GuildChangeRankRequestHandler(Session session, Packet.Request packet)
     {
-        Guild? syncAfter = null;
         Handle<GuildChangeRankRequest, GuildChangeRankResponse>(session, packet, (mutation, request, response) =>
         {
             Guild guild = mutation.Guild;
@@ -432,7 +445,10 @@ internal partial class GuildModule
                 if (request.NewRank is 2 or 3)
                     Require(TotalRankCount(guild, request.NewRank) < Level(guild).PositionNum[request.NewRank - 2], 20063092);
                 remote.Rank = request.NewRank;
-                syncAfter = guild;
+                string remoteName = P2P.P2PBridge.FormatPeerDisplayName(remote.PeerId, remote.Name);
+                if (request.NewRank == 2) AddNews(mutation, 1012, remoteName);
+                else AddNews(mutation, 1015, remoteName,
+                    AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.guild.GuildPositionTable>().Single(row => row.Id == request.NewRank).Name);
                 return;
             }
             Require(guild.MemberIds.Contains(request.PlayerId) && Rank(guild, request.PlayerId) != 5, 20063088);
@@ -457,8 +473,6 @@ internal partial class GuildModule
             else AddNews(mutation, 1015, name,
                 AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.guild.GuildPositionTable>().Single(row => row.Id == request.NewRank).Name);
         }, membershipCode: 20063083, fallbackCode: 20063093);
-        if (syncAfter is not null)
-            SyncGuildToP2P(syncAfter);
     }
 
     private static void TransferLeader(GuildMutation mutation, long newLeader, bool voluntary = true)

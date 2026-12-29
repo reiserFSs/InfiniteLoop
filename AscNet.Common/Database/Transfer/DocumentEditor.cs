@@ -210,6 +210,9 @@ namespace AscNet.Common.Database.Transfer
             db.GetCollection<BsonDocument>(HistoryCollection).UpdateMany(FilterDefinition<BsonDocument>.Empty,
                 new BsonDocument("$set", new BsonDocument("foreign", true)));
 
+        /// <summary>Optional hook checked for every document transition before <see cref="Undo"/> writes anything.</summary>
+        public static Action<string, BsonDocument?, BsonDocument?>? ValidateUndoTransition { get; set; }
+
         /// <summary>
         /// Puts the documents back as they were before the journaled change, together with every other document the same
         /// action changed; the undo is journaled too (as one group).
@@ -259,6 +262,7 @@ namespace AscNet.Common.Database.Transfer
                 if (!Equals(current, expected))
                     throw new EditRejected("changed-since", "The document changed after that edit; undo the later change first.");
                 BsonDocument? before = e["before"].IsBsonDocument ? e["before"].AsBsonDocument : null;
+                ValidateUndoTransition?.Invoke(collection, current, before);
                 state[(collection, id)] = before;
                 steps.Add((collection, id, current, before, e.GetValue("note", BsonNull.Value) is { IsString: true } note ? note.AsString : null));
             }

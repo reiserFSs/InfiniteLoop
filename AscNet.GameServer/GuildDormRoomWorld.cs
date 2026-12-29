@@ -104,6 +104,7 @@ public static class GuildDormRoomWorld
         GuildDormRoomThemeTable theme = GuildDormModule.Theme(guild, connection.RoomId);
         int characterId = connection.Actor.player.GuildState.Dorm.CurrentCharacterId;
         Require(OwnsRole(connection.Actor, characterId), 20173004);
+        string[] bootstrapPeers = GuildModule.CollectGuildBootstrapPeers(guild).ToArray();
         int joinedTheme;
         int joinedChannel;
         string joinedGuildKey;
@@ -147,7 +148,7 @@ public static class GuildDormRoomWorld
             snapshot = snap;
         }
         if (P2PBridge.IsEnabled)
-            P2PBridge.JoinDorm(joinedGuildKey, joinedTheme, joinedChannel);
+            P2PBridge.JoinDorm(joinedGuildKey, joinedTheme, joinedChannel, bootstrapPeers);
         return snapshot;
     }
 
@@ -161,6 +162,9 @@ public static class GuildDormRoomWorld
         {
             if (!TryPresence(connection, out RoomState? room, out Presence? player)) return;
             player.Joined = true;
+            long quickSync = Environment.TickCount64 + 1500;
+            if (room.NextP2PSync == 0 || room.NextP2PSync > quickSync)
+                room.NextP2PSync = quickSync;
             Send(room, new NotifyGuildDormSyncEntities { PlayerDatas = new() { Delta(player.Data) } });
             syncData = ClonePlayerData(player.Data);
             guildKey = room.GuildKey;
@@ -333,6 +337,7 @@ public static class GuildDormRoomWorld
         {
             if (Guild.FindById((uint)guildId) is not { Active: true } guild) continue;
             string guildKey = GuildModule.GetP2PGuildKey(guild);
+            string[] bootstrapPeers = GuildModule.CollectGuildBootstrapPeers(guild).ToArray();
             List<(int ThemeId, int ChannelId)> joins = [];
             lock (Gate)
                 foreach (var pair in Rooms)
@@ -343,8 +348,29 @@ public static class GuildDormRoomWorld
                         joins.Add((pair.Value.Data.ThemeId, pair.Value.Data.ChannelId));
                     }
             foreach ((int themeId, int channelId) in joins)
-                P2PBridge.JoinDorm(guildKey, themeId, channelId);
+                P2PBridge.JoinDorm(guildKey, themeId, channelId, bootstrapPeers);
         }
+    }
+
+    internal static void OnP2PDormNeighborUp(string guildKey, int themeId, int channelId)
+    {
+        if (string.IsNullOrEmpty(guildKey)) return;
+        lock (Gate)
+        {
+            foreach (RoomState room in Rooms.Values)
+            {
+                if (string.Equals(room.GuildKey, guildKey, StringComparison.Ordinal)
+                    && room.Data.ThemeId == themeId
+                    && room.Data.ChannelId == channelId)
+                    room.NextP2PSync = 0;
+            }
+        }
+    }
+
+    internal static int RemotePlayerCount(long guildId, int roomId, int channelId)
+    {
+        lock (Gate)
+            return Rooms.TryGetValue((guildId, roomId, channelId), out RoomState? room) ? room.RemotePlayers.Count : 0;
     }
 
     internal static void OnP2PDormSync(
@@ -479,8 +505,20 @@ public static class GuildDormRoomWorld
         }
     }
 
-    private static bool OwnsRole(Session session, int id) => Rows<GuildDormRoleTable>().Any(row => row.Id == id)
+    internal static bool OwnsRole(Session session, int id) => Rows<GuildDormRoleTable>().Any(row => row.Id == id)
         && session.character.Characters.Any(character => character.Id == id);
+
+    internal static int ResolveEnterCharacterId(Session session, int preferred)
+    {
+        if (preferred > 0 && OwnsRole(session, preferred))
+            return preferred;
+        int defaultId = GuildDormModule.Config.DefaultEnterCharacterId;
+        if (OwnsRole(session, defaultId))
+            return defaultId;
+        HashSet<int> validRoles = Rows<GuildDormRoleTable>().Select(row => row.Id).ToHashSet();
+        int firstOwned = session.character.Characters.Select(c => (int)c.Id).FirstOrDefault(validRoles.Contains);
+        return firstOwned > 0 ? firstOwned : defaultId;
+    }
     private static GuildDormFurnitureTable FurnitureConfig(int id)
     {
         GuildDormDefaultFurnitureTable? placement = Rows<GuildDormDefaultFurnitureTable>().FirstOrDefault(row => row.Id == id);

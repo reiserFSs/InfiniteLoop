@@ -111,6 +111,11 @@ namespace AscNet.SDKServer.Controllers
             RegisterModesApi(app);
             RegisterEventModesApi(app);
             RegisterConvenienceApi(app);
+            DocumentEditor.ValidateUndoTransition = (collection, from, to) =>
+            {
+                if (collection == "players")
+                    AscNet.GameServer.Game.OfflineContent.GuardRawPlayerUndo(from, to);
+            };
         }
 
         private static void Api(WebApplication app, string method, string path, Func<HttpContext, Task> handler)
@@ -395,6 +400,11 @@ namespace AscNet.SDKServer.Controllers
                     if (!candidate.Contains("_id") && before is not null)
                         candidate.InsertAt(0, new BsonElement("_id", before["_id"]));
                     DataTree.CheckLoads(model, before, candidate);
+                    if (collection == "players")
+                    {
+                        AscNet.GameServer.Game.OfflineContent.SanitizeRawPlayerWrite(before, candidate);
+                        edited = candidate;
+                    }
                 }
                 BsonDocument saved = DocumentEditor.Save(Common.Common.db, collection, id, edited);
                 (BsonDocument shown, List<string> hidden) = DataTree.Redact(collection, saved);

@@ -687,6 +687,7 @@ async fn federated_guild_directory_lifecycle_and_dorm_isolation() {
                 ..Default::default()
             },
         ],
+        news: Vec::new(),
     };
     node_a
         .send_guild_apply_ack(node_b.addr(), expected_key.clone(), true, Some(snapshot))
@@ -752,6 +753,42 @@ async fn federated_guild_directory_lifecycle_and_dorm_isolation() {
     .expect("guild chat timeout");
     assert_eq!(got_chat, (expected_key.clone(), "welcome to GrayRaven".into(), 1));
 
+    // 3b. Shadow member publishes contribution stats over guild gossip -> host receives GuildMemberStats.
+    node_b
+        .publish_guild_member_stats(
+            expected_key.clone(),
+            ascnet_p2p::protocol::GuildMemberStatsPayload {
+                contribute_in_7_days: 420,
+                contribute_act: 275,
+                contribute_history: 900,
+                popularity: 18,
+                last_login_time: 1_700_000_500,
+                online_flag: 1,
+                profile: None,
+            },
+        )
+        .await
+        .expect("publish guild member stats");
+    let got_stats = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::GuildMemberStats {
+                guild_key,
+                from_peer,
+                stats,
+                ..
+            } = events_a.recv().await.expect("guild stats recv")
+            {
+                return (guild_key, from_peer, stats);
+            }
+        }
+    })
+    .await
+    .expect("guild member stats timeout");
+    assert_eq!(got_stats.0, expected_key);
+    assert_eq!(got_stats.1, node_b.id().to_string());
+    assert_eq!(got_stats.2.contribute_act, 275);
+    assert_eq!(got_stats.2.contribute_in_7_days, 420);
+
     // 4. Per-guild dorm isolation: node_b listens on a DIFFERENT guild_key on same (theme=1, channel=1).
     let other_guild_key = format!("{}:99999999", node_b.id());
     node_a
@@ -783,6 +820,27 @@ async fn federated_guild_directory_lifecycle_and_dorm_isolation() {
     })
     .await;
     assert!(leaked.is_err(), "dorm sync must not leak across different guild_keys");
+
+    // 4b. Joining the matching dorm with empty extra_bootstrap derives host_id from guild_key and emits DormNeighborUp.
+    node_b
+        .join_dorm(expected_key.clone(), 1, 1, vec![])
+        .await
+        .expect("b join matching dorm via host_id in guild_key");
+    let got_neighbor = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let BridgeEvent::DormNeighborUp {
+                guild_key,
+                theme_id,
+                channel_id,
+            } = events_a.recv().await.expect("dorm neighbor recv")
+            {
+                return (guild_key, theme_id, channel_id);
+            }
+        }
+    })
+    .await
+    .expect("dorm neighbor_up timeout");
+    assert_eq!(got_neighbor, (expected_key.clone(), 1, 1));
 
     // 5. Leave & kick.
     node_b

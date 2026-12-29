@@ -139,12 +139,16 @@ public static class GuildDormRoomService
     public static List<GuildDormChannelData> GetChannels(long guildId, int roomId)
     {
         var room = GuildDormModule.Room(roomId);
+        List<GuildDormChannelData> channels;
         lock (Gate)
-            return Enumerable.Range(1, room.ChannelCount).Select(id => new GuildDormChannelData
+            channels = Enumerable.Range(1, room.ChannelCount).Select(id => new GuildDormChannelData
             {
                 ChannelId = id,
                 MemberCount = Players.Values.Count(player => player.GuildId == guildId && player.RoomId == roomId && player.ChannelId == id)
             }).ToList();
+        foreach (GuildDormChannelData channel in channels)
+            channel.MemberCount += GuildDormRoomWorld.RemotePlayerCount(guildId, roomId, channel.ChannelId);
+        return channels;
     }
 
     public static void Revoke(long uid) => ReconcileMembership(uid, null);

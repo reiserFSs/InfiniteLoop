@@ -576,6 +576,8 @@ namespace AscNet.SDKServer.Controllers
                 throw new EditRejected("missing", "Nothing changed.");
             CheckOwner(collection, before, after);
             CheckLoads(model, before, after);
+            if (collection == "players")
+                AscNet.GameServer.Game.OfflineContent.SanitizeRawPlayerWrite(before, after);
             IMongoCollection<BsonDocument> target = Db.GetCollection<BsonDocument>(collection);
             ReplaceOneResult result = target.ReplaceOne(F.Eq("_id", before["_id"]), after);
             if (result.MatchedCount != 1)

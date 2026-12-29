@@ -170,11 +170,15 @@ namespace AscNet.GameServer.Handlers
             session.SendResponse(BuildChallengeRankResponse(session, request.ChallengeId), packet.Id);
         }
 
-        internal static (ActivityResultNotify? Result, NotifyArenaActivity Activity) ReconcileLogin(Session session, long? now = null)
+        internal static (ActivityResultNotify? Result, NotifyArenaActivity Activity) ReconcileLogin(Session session, long? now = null) =>
+            ReconcileLoginCore(session, now, out _);
+
+        private static (ActivityResultNotify? Result, NotifyArenaActivity Activity) ReconcileLoginCore(Session session, long? now, out bool tierRestored)
         {
             Player player = session.player;
             player.SimulatedBattlefield ??= new();
             var state = player.SimulatedBattlefield;
+            tierRestored = EnforceP2PTierLegitimacy(player, state);
             int activity = CurrentActivity(now);
             ActivityResultNotify? result = null;
             if (state.ArenaActivityNo == 0)
@@ -200,32 +204,47 @@ namespace AscNet.GameServer.Handlers
                 TaskModule.ResetArenaTasks(session);
                 player.Save();
             }
+            else if (tierRestored)
+            {
+                TaskModule.ResetArenaTasks(session);
+                player.Save();
+            }
             return (result, BuildActivity(player, now));
         }
 
+        internal static void ReconcileReconnect(Session session) => _ = ReconcileLive(session);
+
         private static bool ReconcileLive(Session session)
         {
-            (ActivityResultNotify? result, NotifyArenaActivity activity) = ReconcileLogin(session);
-            if (result is null)
+            (ActivityResultNotify? result, NotifyArenaActivity activity) = ReconcileLoginCore(session, null, out bool tierRestored);
+            if (result is null && !tierRestored)
                 return false;
-            session.SendPush(result);
+            if (result is not null)
+                session.SendPush(result);
             session.SendPush(activity);
             TaskModule.SendCurrentTaskBatch(session, CurrentTaskIds(session.player));
-            return true;
+            return result is not null;
         }
 
         internal static NotifyArenaActivity BuildLoginData(Player player, long? now = null)
         {
             EnsureCurrent(player, now);
+            if (EnforceP2PTierLegitimacy(player, player.SimulatedBattlefield!))
+            {
+                try { player.Save(); } catch { }
+            }
             return BuildActivity(player, now);
         }
 
         internal static int[] CurrentTaskIds(Player player)
         {
             EnsureCurrent(player);
-            int challengeId = player.SimulatedBattlefield!.ArenaChallengeId;
-            ChallengeAreaTable challenge = Challenges.Value.SingleOrDefault(row => row.ChallengeId == challengeId)
-                ?? throw new InvalidDataException($"No Arena challenge {challengeId} for current activity.");
+            SimulatedBattlefieldState state = player.SimulatedBattlefield!;
+            int playerLevel = checked((int)player.PlayerData.Level);
+            ChallengeAreaTable challenge = P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked && !HasEarnedArenaTier(state, playerLevel)
+                ? ResolveLegitimateP2PTarget(playerLevel, state).Challenge
+                : Challenges.Value.SingleOrDefault(row => row.ChallengeId == state.ArenaChallengeId)
+                    ?? throw new InvalidDataException($"No Arena challenge {state.ArenaChallengeId} for current activity.");
             return challenge.TaskId.Where(taskId => taskId > 0).ToArray();
         }
 
@@ -325,7 +344,13 @@ namespace AscNet.GameServer.Handlers
         {
             ChallengeAreaTable old = Challenges.Value.SingleOrDefault(row => row.ChallengeId == state.ArenaChallengeId)
                 ?? throw new InvalidDataException($"No Arena challenge {state.ArenaChallengeId} for settled activity.");
-            bool hasScore = state.ArenaPoint > 0;
+            bool cycleTainted = state.ArenaTaintedActivityNo == state.ArenaActivityNo;
+            bool hasScore = state.ArenaPoint > 0 && !(P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked && cycleTainted);
+            if (!P2P.P2PBridge.IsEnabled && cycleTainted && hasScore)
+            {
+                SnapshotCleanArenaTierIfNeeded(session.player, state);
+                state.ArenaTierOverridden = true;
+            }
             int rank = hasScore ? 1 : old.JoinNum;
             int maxContributeScore = RequiredInt(ActivityConfig, "MaxContributeScore");
             int maxProtectedScore = RequiredInt(ActivityConfig, "MaxProtectedScore");
@@ -788,7 +813,10 @@ namespace AscNet.GameServer.Handlers
             List<(long Time, ArenaChallengeRankPlayer Row)> players = [];
             long selfId = session.player.PlayerData.Id;
             HashSet<long> seenIds = [];
-            if (challengeId == state.ArenaChallengeId && state.ArenaPoint > 0)
+            int selfPlayerLevel = checked((int)session.player.PlayerData.Level);
+            bool localRankSuppressed = P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
+                && (state.ArenaTaintedActivityNo == state.ArenaActivityNo || !HasEarnedArenaTier(state, selfPlayerLevel));
+            if (challengeId == state.ArenaChallengeId && state.ArenaPoint > 0 && !localRankSuppressed)
             {
                 PlayerData player = session.player.PlayerData;
                 seenIds.Add(player.Id);
@@ -856,6 +884,152 @@ namespace AscNet.GameServer.Handlers
             s.ArenaActivityNo = CurrentActivity(now); s.ArenaLevel = initial.ArenaLv; s.ArenaChallengeId = initial.ChallengeId; s.ArenaProtectedScore = 0;
         }
 
+        private static readonly Lazy<Dictionary<int, int>> MinReachableContributeScores = new(() =>
+        {
+            string initialName = ActivityConfig.Value<string>("InitialArenaLevelName")
+                ?? throw new InvalidDataException($"{ConfigPath}: InitialArenaLevelName missing.");
+            int initialLevel = TableReaderV2.Parse<ArenaLevelTable>().Single(x => x.Name == initialName).Id;
+            int maxContribute = RequiredInt(ActivityConfig, "MaxContributeScore");
+            List<int> levels = TableReaderV2.Parse<ArenaLevelTable>().Select(x => x.Id).Distinct().OrderBy(x => x).ToList();
+            Dictionary<int, int> minScores = levels.ToDictionary(lv => lv, lv => lv <= initialLevel ? 0 : int.MaxValue);
+            bool updated = true;
+            while (updated)
+            {
+                updated = false;
+                foreach (ChallengeAreaTable row in Challenges.Value)
+                {
+                    int idx = levels.IndexOf(row.ArenaLv);
+                    if (idx < 0 || minScores[row.ArenaLv] == int.MaxValue)
+                        continue;
+                    if (row.DanUpRank > 0 && idx + 1 < levels.Count)
+                    {
+                        int cost = Math.Max(0, row.DanUpRankCostContributeScore);
+                        int pre = Math.Clamp(Math.Max(minScores[row.ArenaLv], cost), 0, maxContribute);
+                        if (pre >= cost)
+                        {
+                            int earned = Enumerable.Range(0, Math.Min(row.DanUpRank, row.ContributeScore.Count))
+                                .Select(i => Math.Max(0, row.ContributeScore[i]))
+                                .DefaultIfEmpty(0)
+                                .Min();
+                            int post = Math.Min(maxContribute, pre - cost + earned);
+                            int nextLv = levels[idx + 1];
+                            if (post < minScores[nextLv])
+                            {
+                                minScores[nextLv] = post;
+                                updated = true;
+                            }
+                        }
+                    }
+                    if (idx > 0 && row.DownRewardId > 0)
+                    {
+                        int prevLv = levels[idx - 1];
+                        if (minScores[row.ArenaLv] < minScores[prevLv])
+                        {
+                            minScores[prevLv] = minScores[row.ArenaLv];
+                            updated = true;
+                        }
+                    }
+                }
+            }
+            return minScores;
+        });
+
+        internal static int MinimumReachableContributeScore(int arenaLevel) =>
+            MinReachableContributeScores.Value.TryGetValue(arenaLevel, out int min) ? min : int.MaxValue;
+
+        private static bool HasEarnedArenaTierShape(SimulatedBattlefieldState state) =>
+            !state.ArenaTierOverridden
+            && state.ArenaLevel > 0
+            && state.ArenaContributeScore >= MinimumReachableContributeScore(state.ArenaLevel)
+            && Challenges.Value.Any(c => c.ChallengeId == state.ArenaChallengeId && c.ArenaLv == state.ArenaLevel);
+
+        private static bool HasEarnedArenaTier(SimulatedBattlefieldState state, int playerLevel) =>
+            HasEarnedArenaTierShape(state)
+            && Challenges.Value.Any(c => c.ArenaLv == state.ArenaLevel && playerLevel >= c.MinLv && playerLevel <= c.MaxLv);
+
+        private static void SnapshotCleanArenaTierIfNeeded(Player player, SimulatedBattlefieldState state)
+        {
+            if (state.ArenaTierOverridden)
+                return;
+            int playerLevel = checked((int)player.PlayerData.Level);
+            if (HasEarnedArenaTier(state, playerLevel))
+            {
+                state.ArenaCleanLevel = state.ArenaLevel;
+                state.ArenaCleanContributeScore = state.ArenaContributeScore;
+                state.ArenaCleanProtectedScore = state.ArenaProtectedScore;
+                return;
+            }
+            ChallengeAreaTable initial = ResolveInitialChallenge(playerLevel);
+            state.ArenaCleanLevel = initial.ArenaLv;
+            state.ArenaCleanContributeScore = 0;
+            state.ArenaCleanProtectedScore = 0;
+        }
+
+        internal static void MarkRawOfflineEdit(Player referencePlayer, SimulatedBattlefieldState? before, SimulatedBattlefieldState after)
+        {
+            int playerLevel = checked((int)referencePlayer.PlayerData.Level);
+            if (before is not null && !before.ArenaTierOverridden && HasEarnedArenaTier(before, playerLevel))
+            {
+                after.ArenaCleanLevel = before.ArenaLevel;
+                after.ArenaCleanContributeScore = before.ArenaContributeScore;
+                after.ArenaCleanProtectedScore = before.ArenaProtectedScore;
+            }
+            else if (before is not null && before.ArenaTierOverridden)
+            {
+                after.ArenaCleanLevel = before.ArenaCleanLevel;
+                after.ArenaCleanContributeScore = before.ArenaCleanContributeScore;
+                after.ArenaCleanProtectedScore = before.ArenaCleanProtectedScore;
+            }
+            else
+            {
+                ChallengeAreaTable initial = ResolveInitialChallenge(playerLevel);
+                after.ArenaCleanLevel = initial.ArenaLv;
+                after.ArenaCleanContributeScore = 0;
+                after.ArenaCleanProtectedScore = 0;
+            }
+            after.ArenaTierOverridden = true;
+            if (after.ArenaActivityNo > 0)
+                after.ArenaTaintedActivityNo = after.ArenaActivityNo;
+        }
+
+        private static (ChallengeAreaTable Challenge, int ContributeScore, int ProtectedScore) ResolveLegitimateP2PTarget(
+            int playerLevel,
+            SimulatedBattlefieldState state)
+        {
+            if (state.ArenaTierOverridden
+                && state.ArenaCleanLevel > 0
+                && state.ArenaCleanContributeScore >= MinimumReachableContributeScore(state.ArenaCleanLevel)
+                && Challenges.Value.Any(c => c.ArenaLv == state.ArenaCleanLevel && playerLevel >= c.MinLv && playerLevel <= c.MaxLv))
+            {
+                return (ResolveChallenge(state.ArenaCleanLevel, playerLevel), state.ArenaCleanContributeScore, state.ArenaCleanProtectedScore);
+            }
+            return (ResolveInitialChallenge(playerLevel), 0, 0);
+        }
+
+        private static bool EnforceP2PTierLegitimacy(Player player, SimulatedBattlefieldState state)
+        {
+            int playerLevel = checked((int)player.PlayerData.Level);
+            if (!P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
+                || state.ArenaActivityNo == 0
+                || HasEarnedArenaTier(state, playerLevel))
+                return false;
+
+            (ChallengeAreaTable target, int targetContribute, int targetProtected) = ResolveLegitimateP2PTarget(playerLevel, state);
+
+            int preservedTaint = state.ArenaTaintedActivityNo;
+            state.ArenaLevel = target.ArenaLv;
+            state.ArenaChallengeId = target.ChallengeId;
+            state.ArenaContributeScore = targetContribute;
+            state.ArenaProtectedScore = targetProtected;
+            state.ArenaTierOverridden = false;
+            state.ArenaJoined = false;
+            state.ArenaJoinActivity = 0;
+            ResetPoints(state);
+            if (preservedTaint == state.ArenaActivityNo)
+                state.ArenaTaintedActivityNo = preservedTaint;
+            return true;
+        }
+
         // AscNet policy (/warzone fluctuation): a difficulty knob on top of the tier level scaling. 0 (default) leaves
         // levels unchanged; 1..MaxFluctuationLevel scales NPC levels by level / BaselineFluctuationLevel (up to x10).
         internal const int BaselineFluctuationLevel = 385;
@@ -888,6 +1062,8 @@ namespace AscNet.GameServer.Handlers
         private static bool CanPublishP2PScore(SimulatedBattlefieldState state, int markId) =>
             state.ArenaActivityNo > 0
             && state.ArenaTaintedActivityNo != state.ArenaActivityNo
+            && (!P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
+                || ((state.ArenaLevel == 0 && state.ArenaChallengeId == 0) ? !state.ArenaTierOverridden : HasEarnedArenaTierShape(state)))
             && !HasActiveScoreModifier(state, markId);
 
         internal static void PublishCurrentScoreIfEligible(Session session)
@@ -896,6 +1072,14 @@ namespace AscNet.GameServer.Handlers
                 return;
             Player? player = session.player;
             SimulatedBattlefieldState? state = player?.SimulatedBattlefield;
+            if (player is not null && state is not null && EnforceP2PTierLegitimacy(player, state))
+            {
+                TaskModule.ResetArenaTasks(session);
+                player.Save();
+                session.SendPush(BuildActivity(player, null));
+                TaskModule.SendCurrentTaskBatch(session, CurrentTaskIds(player));
+                return;
+            }
             if (player is null
                 || state is null
                 || state.ArenaPoint <= 0
@@ -903,6 +1087,7 @@ namespace AscNet.GameServer.Handlers
                 || state.ArenaActivityNo != CurrentActivity(null)
                 || state.ArenaChallengeId <= 0
                 || state.ArenaTaintedActivityNo == state.ArenaActivityNo
+                || (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked && !HasEarnedArenaTier(state, checked((int)player.PlayerData.Level)))
                 || EffectiveZoneOverride(state) != 0
                 || FluctuationFactor(state) != 1.0)
                 return;
@@ -1002,10 +1187,28 @@ namespace AscNet.GameServer.Handlers
                 throw new CommandMessageCallbackException($"Warzone tier {level.Name} is not available at your Commandant level.");
             }
 
+            bool authorizedP2PGm = P2P.P2PBridge.IsEnabled && P2P.P2PBridge.IsLocalVerifiedGm;
+            if (!authorizedP2PGm)
+                SnapshotCleanArenaTierIfNeeded(player, state);
+
             state.ArenaLevel = level.Id;
             state.ArenaChallengeId = challenge.ChallengeId;
             state.ArenaZoneOverrideAreaId = 0;
             ResetForCommand(state);
+            if (authorizedP2PGm)
+            {
+                state.ArenaTierOverridden = false;
+                int minContribute = MinimumReachableContributeScore(level.Id);
+                if (minContribute is > 0 and < int.MaxValue)
+                    state.ArenaContributeScore = Math.Max(state.ArenaContributeScore, minContribute);
+                state.ArenaCleanLevel = state.ArenaLevel;
+                state.ArenaCleanContributeScore = state.ArenaContributeScore;
+                state.ArenaCleanProtectedScore = state.ArenaProtectedScore;
+            }
+            else
+            {
+                state.ArenaTierOverridden = true;
+            }
             player.Save();
             session.SendPush(BuildActivity(player, null));
         }
@@ -1031,7 +1234,7 @@ namespace AscNet.GameServer.Handlers
                 throw new CommandMessageCallbackException("That zone ID is not available for your current Warzone tier. Use /warzone zones.");
 
             state.ArenaZoneOverrideAreaId = areaId;
-            ResetForCommand(state);
+            ResetCycleRoomForCommand(state);
             player.Save();
             session.SendPush(BuildActivity(player, null));
         }
@@ -1060,17 +1263,26 @@ namespace AscNet.GameServer.Handlers
             state.ArenaChallengeId = initial.ChallengeId;
             state.ArenaZoneOverrideAreaId = 0;
             state.ArenaFluctuationLevel = 0;
+            state.ArenaTierOverridden = false;
+            state.ArenaCleanLevel = initial.ArenaLv;
+            state.ArenaCleanContributeScore = 0;
+            state.ArenaCleanProtectedScore = 0;
             ResetForCommand(state);
             player.Save();
             session.SendPush(BuildActivity(player, null));
             throw new CommandMessageCallbackException("Warzone reset: tier restored to your initial tier, score/progress cleared, zone set to auto, and fluctuation turned off.");
         }
 
-        // A tier/zone/reset command invalidates the current room and taints the current cycle for P2P.
+        // A tier/reset command resets contribute/protection progress, invalidates the current room, and taints the cycle for P2P.
         private static void ResetForCommand(SimulatedBattlefieldState state)
         {
             state.ArenaContributeScore = 0;
             state.ArenaProtectedScore = 0;
+            ResetCycleRoomForCommand(state);
+        }
+
+        private static void ResetCycleRoomForCommand(SimulatedBattlefieldState state)
+        {
             state.ArenaJoined = false;
             state.ArenaJoinActivity = 0;
             ResetPoints(state);

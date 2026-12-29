@@ -878,6 +878,14 @@ async fn dispatch_command(node: &P2PNode, cmd: BridgeCommand) -> Option<BridgeEv
                 message: format!("publish_guild_chat failed: {err:#}"),
             }),
         },
+        BridgeCommand::PublishGuildMemberStats { guild_key, stats } => {
+            match node.publish_guild_member_stats(guild_key, stats).await {
+                Ok(()) => None,
+                Err(err) => Some(BridgeEvent::Error {
+                    message: format!("publish_guild_member_stats failed: {err:#}"),
+                }),
+            }
+        }
         BridgeCommand::SendGuildApply { peer_id, guild_key } => match peer_id.parse::<EndpointId>() {
             Ok(id) => match node.send_guild_apply(id, guild_key).await {
                 Ok(()) => None,

@@ -17,26 +17,86 @@ internal partial class GuildModule
         if (guild.ContributionRankEnteredAt == 0) guild.ContributionRankEnteredAt = Now;
     }
 
+    internal static string? FormatGuildNewsContent(int msgId, IReadOnlyList<string> values)
+    {
+        if (!NewsTemplates.Value.TryGetValue(msgId, out GuildNewsTable? template))
+            return null;
+        try
+        {
+            return string.Format(CultureInfo.InvariantCulture, template.Content, values.Cast<object>().ToArray());
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    internal static NotifyChatMessage BuildGuildSystemChatMessage(Guild guild, string content, long createTime) => new()
+    {
+        MessageId = checked((int)++guild.NextSocialSequence),
+        ChannelType = ChatChannelType.Guild,
+        MsgType = ChatMsgType.System,
+        SenderId = 0,
+        TargetId = guild.Id,
+        CreateTime = createTime > 0 ? createTime : Now,
+        NickName = string.Empty,
+        Content = content,
+        GuildName = guild.Name,
+        GuildRankLevel = 1
+    };
+
+    private static void TrimGuildNews(Guild guild, int group)
+    {
+        int limit = Setting(group == 2 ? "GuildPlayerNewsMaxCount" : "GuildNewsMaxCount");
+        int excess = guild.News.Count(entry => NewsTemplates.Value.TryGetValue(entry.MsgId, out var row) && row.Group == group) - limit;
+        if (excess > 0)
+        {
+            HashSet<long> remove = guild.News
+                .Where(entry => NewsTemplates.Value.TryGetValue(entry.MsgId, out var row) && row.Group == group)
+                .OrderBy(entry => entry.Id).Take(excess).Select(entry => entry.Id).ToHashSet();
+            guild.News.RemoveAll(entry => remove.Contains(entry.Id));
+        }
+    }
+
+    internal static NotifyChatMessage? AddNewsDirect(Guild guild, int templateId, params object[] arguments)
+    {
+        if (!NewsTemplates.Value.TryGetValue(templateId, out GuildNewsTable? template))
+            return null;
+        List<string> values = arguments.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty).ToList();
+        string? content = FormatGuildNewsContent(templateId, values);
+        if (content is null)
+            return null;
+        long now = Now;
+        guild.News.Add(new GuildNewsEntry { Id = ++guild.NextSocialSequence, MsgId = templateId, Time = now, Params = values });
+        TrimGuildNews(guild, template.Group);
+        if (template.ShowChat != 1)
+            return null;
+        NotifyChatMessage message = BuildGuildSystemChatMessage(guild, content, now);
+        guild.ChatHistory.Add(JsonSerializer.Serialize(message));
+        int excess = guild.ChatHistory.Count - Setting("GuildChatMaxCount");
+        if (excess > 0) guild.ChatHistory.RemoveRange(0, excess);
+        BroadcastToLocalGuildMembers(guild, message);
+        return message;
+    }
+
     internal static void AddNews(GuildMutation mutation, int templateId, params object[] arguments)
     {
         GuildNewsTable template = NewsTemplates.Value[templateId];
         Guild guild = mutation.Guild;
         List<string> values = arguments.Select(value => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty).ToList();
         string content = string.Format(CultureInfo.InvariantCulture, template.Content, values.Cast<object>().ToArray());
-        guild.News.Add(new GuildNewsEntry { Id = ++guild.NextSocialSequence, MsgId = templateId, Time = Now, Params = values });
-        int limit = Setting(template.Group == 2 ? "GuildPlayerNewsMaxCount" : "GuildNewsMaxCount");
-        int excess = guild.News.Count(entry => NewsTemplates.Value[entry.MsgId].Group == template.Group) - limit;
-        if (excess > 0)
-        {
-            HashSet<long> remove = guild.News.Where(entry => NewsTemplates.Value[entry.MsgId].Group == template.Group).OrderBy(entry => entry.Id).Take(excess).Select(entry => entry.Id).ToHashSet();
-            guild.News.RemoveAll(entry => remove.Contains(entry.Id));
-        }
+        long now = Now;
+        guild.News.Add(new GuildNewsEntry { Id = ++guild.NextSocialSequence, MsgId = templateId, Time = now, Params = values });
+        TrimGuildNews(guild, template.Group);
         if (template.ShowChat == 1)
         {
             NotifyChatMessage message = ChatModule.BuildNotifyChatMessage(mutation.ActorSession, new ChatData { ChannelType = ChatChannelType.Guild, MsgType = ChatMsgType.System, Content = content });
+            message.CreateTime = now;
             message.GuildName = guild.Name;
             message.GuildRankLevel = Rank(guild, mutation.ActorSession.player.PlayerData.Id);
             AppendGuildChat(mutation, message);
+            if (!guild.IsP2PShadow)
+                mutation.P2PSystemChats.Add(message);
         }
     }
 
@@ -97,7 +157,7 @@ internal partial class GuildModule
                 Guild? guild = FindMembership(session.player.PlayerData.Id);
                 Require(guild is not null, 20063108);
                 Require(request.NewsType is >= 1 and <= 3 && request.PageNo >= 0, 5);
-                List<GuildNewsEntry> news = guild!.News.Where(entry => request.NewsType == 3 || NewsTemplates.Value[entry.MsgId].Group == request.NewsType).OrderBy(entry => entry.Id).ToList();
+                List<GuildNewsEntry> news = guild!.News.Where(entry => NewsTemplates.Value.TryGetValue(entry.MsgId, out var row) && (request.NewsType == 3 || row.Group == request.NewsType)).OrderBy(entry => entry.Id).ToList();
                 int pageSize = Setting("GuildNewsCountPerPage");
                 response.MaxPageNo = (news.Count + pageSize - 1) / pageSize;
                 int page = request.PageNo == 0 ? response.MaxPageNo : request.PageNo;
@@ -121,23 +181,53 @@ internal partial class GuildModule
                 Guild? own = FindMembership(session.player.PlayerData.Id);
                 Require(own is not null, 20063232);
                 Require(request.Order is >= 1 and <= 3, 5);
+                int gloryMax = Setting("GuildGloryMaxLevel");
+                int gloryPerLevel = Setting("GuildGloryPointsPerLevel");
                 int Score(Guild guild) => request.Order switch
                 {
                     1 => RecentContribution(guild),
                     2 => guild.Level,
-                    _ => Math.Min(Setting("GuildGloryMaxLevel"), guild.TalentPointFromBuild / Setting("GuildGloryPointsPerLevel"))
+                    _ => Math.Min(gloryMax, guild.TalentPointFromBuild / gloryPerLevel)
                 };
+                int RemoteScore(P2P.P2PGuildSummary remote) => request.Order switch
+                {
+                    1 => remote.ContributeIn7Days,
+                    2 => remote.Level,
+                    _ => Math.Min(gloryMax, remote.TalentPointFromBuild / gloryPerLevel)
+                };
+
+                List<(uint GuildId, string GuildName, int IconId, int MemberCount, int Score, long EnteredAt)> candidates = [];
+                HashSet<uint> seenIds = [];
+                HashSet<string> seenKeys = new(StringComparer.Ordinal);
+                foreach (Guild guild in Guild.AllActive())
+                {
+                    if (!seenIds.Add(guild.Id)) continue;
+                    string key = GetP2PGuildKey(guild);
+                    if (!string.IsNullOrEmpty(key)) seenKeys.Add(key);
+                    candidates.Add((guild.Id, guild.Name, guild.IconId, TotalRegularMemberCount(guild), Score(guild),
+                        request.Order == 1 && guild.ContributionRankEnteredAt > 0 ? guild.ContributionRankEnteredAt : long.MaxValue));
+                }
+                foreach (P2P.P2PGuildSummary remote in P2P.P2PBridge.SnapshotRemoteGuilds())
+                {
+                    if (!remote.Active) continue;
+                    if (!string.IsNullOrEmpty(remote.GuildKey) && !seenKeys.Add(remote.GuildKey)) continue;
+                    if (!seenIds.Add(remote.GuildId)) continue;
+                    candidates.Add((remote.GuildId, remote.Name, remote.IconId, remote.MemberCount, RemoteScore(remote), long.MaxValue));
+                }
+
                 // Local-server tie policy: first contribution leaderboard entry, then stable guild ID.
-                List<Guild> ranked = Guild.AllActive().OrderByDescending(Score)
-                    .ThenBy(guild => request.Order == 1 && guild.ContributionRankEnteredAt > 0 ? guild.ContributionRankEnteredAt : long.MaxValue)
-                    .ThenBy(guild => guild.Id).ToList();
-                int rank = ranked.FindIndex(guild => guild.Id == own!.Id) + 1;
+                var ranked = candidates
+                    .OrderByDescending(entry => entry.Score)
+                    .ThenBy(entry => entry.EnteredAt)
+                    .ThenBy(entry => entry.GuildId)
+                    .ToList();
+                int rank = ranked.FindIndex(entry => entry.GuildId == own!.Id) + 1;
                 int cap = Setting("GuildRankListCount");
                 response.MyRankNum = rank <= cap ? rank : (double)rank / ranked.Count;
-                response.RankList = ranked.Take(cap).Select(guild => new GuildRankEntry
+                response.RankList = ranked.Take(cap).Select(entry => new GuildRankEntry
                 {
-                    GuildId = guild.Id, GuildName = guild.Name, IconId = guild.IconId,
-                    MemberCount = guild.MemberIds.Count(uid => Rank(guild, uid) != 5), Score = Score(guild)
+                    GuildId = entry.GuildId, GuildName = entry.GuildName, IconId = entry.IconId,
+                    MemberCount = entry.MemberCount, Score = entry.Score
                 }).ToList();
             }
         }

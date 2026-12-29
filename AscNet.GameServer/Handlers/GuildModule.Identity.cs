@@ -105,7 +105,7 @@ internal partial class GuildModule
             Require(IdentityTextValid(request.Name), 20063241);
             Require(tx.Guild.Name != request.Name, 20063242);
             Require(!Guild.collection.Find(guild => guild.Id != tx.Guild.Id && (guild.Active || guild.CreationReserved)
-                && guild.Name == request.Name).Any(), 20063244);
+                && guild.P2PHostPeerId == "" && guild.Name == request.Name).Any(), 20063244);
             int previousFreeCount = tx.Guild.FreeChangeGuildNameCount;
             if (tx.Guild.FreeChangeGuildNameCount > 0)
                 tx.Guild.FreeChangeGuildNameCount--;

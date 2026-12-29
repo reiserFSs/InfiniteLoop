@@ -35,7 +35,7 @@ internal static class GuildDormModule
         }
         return state;
     }
-    private static List<int> DefaultBgm(GuildDormRoomThemeTable theme) => TableReaderV2.Parse<GuildDormBgmListTable>()
+    internal static List<int> DefaultBgm(GuildDormRoomThemeTable theme) => TableReaderV2.Parse<GuildDormBgmListTable>()
         .Single(row => row.Id == (theme.BgmListId > 0 ? theme.BgmListId : Config.CommonDefaultBgmListId)).BgmIds.ToList();
 
     public static GuildDormRoomData BuildRoomData(Guild guild, int roomId, int channelId)
@@ -60,12 +60,13 @@ internal static class GuildDormModule
         var guild = GuildModule.FindMembership(session.player.PlayerData.Id);
         if (guild is null) return;
         var state = session.player.GuildState.Dorm;
-        if (state.DailyPeriod != GuildModule.DailyPeriod(DateTimeOffset.UtcNow) || state.CurrentCharacterId == 0)
+        int resolved = GuildDormRoomWorld.ResolveEnterCharacterId(session, state.CurrentCharacterId);
+        if (state.DailyPeriod != GuildModule.DailyPeriod(DateTimeOffset.UtcNow) || state.CurrentCharacterId != resolved)
             GuildModule.Commit(session, guild, mutation =>
             {
                 var staged = mutation.Player(session.player.PlayerData.Id).Dorm;
                 NormalizePlayer(staged);
-                if (staged.CurrentCharacterId == 0) staged.CurrentCharacterId = Config.DefaultEnterCharacterId;
+                staged.CurrentCharacterId = GuildDormRoomWorld.ResolveEnterCharacterId(session, staged.CurrentCharacterId);
             });
     }
 
@@ -122,6 +123,7 @@ internal static class GuildDormModule
         GuildDormSetRoomBgmIdsResponse? outcome = null;
         GuildModule.Handle<GuildDormSetRoomBgmIdsRequest, GuildDormSetRoomBgmIdsResponse>(session, packet, (mutation, request, response) =>
         {
+            Require(!mutation.Guild.IsP2PShadow, 20063338);
             try { GuildModule.RequirePermission(mutation.Guild, session.player.PlayerData.Id, GuildPermission.ManageDorm); }
             catch (ServerCodeException) { throw new ServerCodeException("Insufficient dorm BGM authority", 20063338); }
             Require(request.BgmIds is { Count: > 0 }, 20173511);
@@ -144,6 +146,7 @@ internal static class GuildDormModule
         GuildDormSetRoomThemeResponse? outcome = null;
         GuildModule.Handle<GuildDormSetRoomThemeRequest, GuildDormSetRoomThemeResponse>(session, packet, (mutation, request, response) =>
         {
+            Require(!mutation.Guild.IsP2PShadow, 20063348);
             try { GuildModule.RequirePermission(mutation.Guild, session.player.PlayerData.Id, GuildPermission.ManageDorm); }
             catch (ServerCodeException) { throw new ServerCodeException("Insufficient dorm theme authority", 20063348); }
             var theme = TableReaderV2.Parse<GuildDormRoomThemeTable>().FirstOrDefault(row => row.Id == request.ThemeId);

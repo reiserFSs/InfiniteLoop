@@ -25,9 +25,10 @@ use crate::protocol::{
     bigworld_hub_topic, channel_topic, gossip_msg_id, guild_directory_topic, guild_dorm_topic,
     guild_topic, is_public_bigworld_hub, leaderboard_topic, relink_recruit_topic,
     synthetic_guild_id, synthetic_uid, BigWorldBehaviorPayload, BigWorldPeerState, BridgeEvent,
-    ChatPayload, DirectWireMessage, DormPeerState, GossipWireMessage, GuildSnapshot, GuildSummary,
-    LeaderboardSnapshotItem, PeerProfile, PeerSummary, RelinkFightPeer, RelinkRecruitListing,
-    ScoreEntry, WorldChatHistoryItem, DIRECT_ALPN, FIGHT_ALPN, MAX_WIRE_BYTES,
+    ChatPayload, DirectWireMessage, DormPeerState, GossipWireMessage, GuildMemberStatsPayload,
+    GuildSnapshot, GuildSummary, LeaderboardSnapshotItem, PeerProfile, PeerSummary,
+    RelinkFightPeer, RelinkRecruitListing, ScoreEntry, WorldChatHistoryItem, DIRECT_ALPN,
+    FIGHT_ALPN, MAX_WIRE_BYTES,
 };
 use ml_kem::{EncapsulationKey, MlKem1024};
 use serde::{Deserialize, Serialize};
@@ -1118,10 +1119,13 @@ impl SharedState {
 
     fn store_delivery(&self, event: BridgeEvent) -> DirectWireMessage {
         match &self.inbox {
-            Some(inbox) => if let Err(err) = inbox.push(event) {
-                warn!("could not store inbound P2P delivery: {err:#}");
-                return DirectWireMessage::RetryLater;
-            },
+            Some(inbox) => {
+                if let Err(err) = inbox.push(event) {
+                    warn!("could not store inbound P2P delivery: {err:#}");
+                    return DirectWireMessage::RetryLater;
+                }
+                let _ = self.events.send(BridgeEvent::InboundReady);
+            }
             None => { let _ = self.events.send(event); }
         }
         DirectWireMessage::Ack
@@ -3289,12 +3293,6 @@ impl P2PNode {
         if guild_key.trim().is_empty() {
             return Err(anyhow!("guild_key cannot be empty"));
         }
-        if self.guild_topics.read().await.contains_key(&guild_key) {
-            return Ok(());
-        }
-        if self.guild_topics.read().await.len() >= MAX_JOINED_GUILD_TOPICS {
-            return Err(anyhow!("too many joined guild topics"));
-        }
         let mut extra = extra_bootstrap;
         if let Some((host_str, _)) = guild_key.split_once(':') {
             if let Ok(host_id) = host_str.parse::<EndpointId>() {
@@ -3302,6 +3300,17 @@ impl P2PNode {
                     extra.push(host_id);
                 }
             }
+        }
+        let mut seen = std::collections::HashSet::new();
+        extra.retain(|id| *id != self.id() && seen.insert(*id));
+        if let Some(existing) = self.guild_topics.read().await.get(&guild_key).map(|a| a.sender.clone()) {
+            if !extra.is_empty() {
+                let _ = existing.join_peers(extra).await;
+            }
+            return Ok(());
+        }
+        if self.guild_topics.read().await.len() >= MAX_JOINED_GUILD_TOPICS {
+            return Err(anyhow!("too many joined guild topics"));
         }
         let peers = self.collect_bootstrap(extra).await;
         let topic_id = guild_topic(&guild_key);
@@ -3372,6 +3381,21 @@ impl P2PNode {
                                     from_uid: synthetic_uid(&from_peer),
                                     msg,
                                     guild_rank_level,
+                                });
+                            }
+                            Ok(GossipWireMessage::GuildMemberStats {
+                                guild_key: mgk,
+                                stats,
+                            }) if mgk == gk => {
+                                if let Some(ref prof) = stats.profile {
+                                    state.insert_profile(from_peer, prof.clone()).await;
+                                }
+                                state.mark_online(from_peer).await;
+                                let _ = state.events.send(BridgeEvent::GuildMemberStats {
+                                    guild_key: gk.clone(),
+                                    from_peer: from_peer.to_string(),
+                                    from_uid: synthetic_uid(&from_peer),
+                                    stats,
                                 });
                             }
                             _ => {}
@@ -3491,6 +3515,21 @@ impl P2PNode {
                 guild_key: guild_key.clone(),
                 msg,
                 guild_rank_level,
+            },
+        )
+        .await
+    }
+
+    pub async fn publish_guild_member_stats(
+        &self,
+        guild_key: String,
+        stats: GuildMemberStatsPayload,
+    ) -> Result<()> {
+        self.publish_guild_wire(
+            &guild_key,
+            GossipWireMessage::GuildMemberStats {
+                guild_key: guild_key.clone(),
+                stats,
             },
         )
         .await
@@ -3632,11 +3671,24 @@ impl P2PNode {
         channel_id: i32,
         extra_bootstrap: Vec<EndpointId>,
     ) -> Result<()> {
+        let mut extra = extra_bootstrap;
+        if let Some((host_str, _)) = guild_key.split_once(':') {
+            if let Ok(host_id) = host_str.parse::<EndpointId>() {
+                if host_id != self.id() {
+                    extra.push(host_id);
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        extra.retain(|id| *id != self.id() && seen.insert(*id));
         let key = (guild_key.clone(), theme_id, channel_id);
-        if self.dorm_rooms.read().await.contains_key(&key) {
+        if let Some(existing) = self.dorm_rooms.read().await.get(&key).map(|a| a.sender.clone()) {
+            if !extra.is_empty() {
+                let _ = existing.join_peers(extra).await;
+            }
             return Ok(());
         }
-        let peers = self.collect_bootstrap(extra_bootstrap).await;
+        let peers = self.collect_bootstrap(extra).await;
 
         let topic_id = guild_dorm_topic(&guild_key, theme_id, channel_id);
         let topic = self.gossip.subscribe(topic_id, peers).await?;
@@ -3725,6 +3777,11 @@ impl P2PNode {
                             info!("peer joined gossip mesh: {peer} (uid={})", synthetic_uid(&peer));
                         }
                         spawn_profile_probe(endpoint.clone(), Arc::clone(&state), peer).await;
+                        let _ = state.events.send(BridgeEvent::DormNeighborUp {
+                            guild_key: gk.clone(),
+                            theme_id,
+                            channel_id,
+                        });
                     }
                     Ok(GossipEvent::NeighborDown(peer)) => {
                         debug!("peer left gossip mesh: {peer}");
@@ -5887,5 +5944,65 @@ mod tests {
         // Oversized payload_json beyond MAX_RELINK_PAYLOAD_BYTES must be rejected cleanly.
         let too_big = format!(r#"{{"pad":"{}"}}"#, "a".repeat(MAX_RELINK_PAYLOAD_BYTES));
         assert!(parse_relink_json(&too_big).is_err());
+    }
+
+    #[tokio::test]
+    async fn store_delivery_emits_inbound_ready_signal() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ascnet-p2p-inbound-ready-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let inbox = crate::inbox::Inbox::load(&temp_dir).expect("load inbox");
+        let key = SecretKey::generate();
+        let crypto = Arc::new(CryptoEngine::new(key));
+        let (events, mut rx) = broadcast::channel(16);
+        let state = SharedState {
+            inbox: Some(inbox),
+            legacy_bridge_clients: AtomicUsize::new(0),
+            data_dir: Some(temp_dir.clone()),
+            crypto,
+            peer_kem_keys: RwLock::new(HashMap::new()),
+            local_profile: RwLock::new(PeerProfile::default()),
+            profile_persist_lock: tokio::sync::Mutex::new(()),
+            last_profile_broadcast: RwLock::new(HashMap::new()),
+            local_hosted_guild: RwLock::new(None),
+            last_directory_announce: RwLock::new(None),
+            local_relink_recruit: RwLock::new(None),
+            last_relink_recruit_announce: RwLock::new(None),
+            known_guilds: RwLock::new(HashMap::new()),
+            saved_peers: RwLock::new(BTreeSet::new()),
+            bootstrap_peers: RwLock::new(BTreeSet::new()),
+            peer_profiles: RwLock::new(BTreeMap::new()),
+            peer_profiles_persist_lock: tokio::sync::Mutex::new(()),
+            online_peers: RwLock::new(HashMap::new()),
+            profile_probe_attempts: RwLock::new(HashMap::new()),
+            history_probe_attempts: RwLock::new(HashMap::new()),
+            channel_history: RwLock::new(BTreeMap::new()),
+            history_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_attempts: RwLock::new(HashMap::new()),
+            leaderboard_scores: RwLock::new(BTreeMap::new()),
+            leaderboard_persist_lock: tokio::sync::Mutex::new(()),
+            leaderboard_probe_slots: Arc::new(Semaphore::new(4)),
+            probe_slots: Arc::new(Semaphore::new(4)),
+            pending_friend_applies: RwLock::new(HashMap::new()),
+            pending_mentor_applies: RwLock::new(HashMap::new()),
+            pending_showcase_replies: RwLock::new(HashMap::new()),
+            showcase_seq: AtomicU64::new(0),
+            events,
+        };
+
+        state.store_delivery(BridgeEvent::GuildMemberKicked {
+            from_peer: "host".into(),
+            guild_key: "host:10000000".into(),
+        });
+
+        let signalled = rx.try_recv().expect("inbound_ready signal");
+        assert!(matches!(signalled, BridgeEvent::InboundReady));
+        assert_eq!(state.inbox.as_ref().unwrap().read(0).len(), 1);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

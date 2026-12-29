@@ -506,6 +506,7 @@ namespace AscNet.GameServer.Handlers
                     RequestNo = Session.LastClientPacketNo(player.PlayerData.Id, request.LastMsgSeqNo)
                 }, packet.Id);
                 session.GuildIdentityReady = true;
+                ArenaModule.ReconcileReconnect(session);
                 BossModule.ReconcileReconnect(session);
                 PartnerModule.SyncArchive(session);
                 P2P.P2PBridge.SyncLocalProfile(session);

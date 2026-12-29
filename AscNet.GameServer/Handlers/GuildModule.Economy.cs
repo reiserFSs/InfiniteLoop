@@ -23,7 +23,14 @@ internal partial class GuildModule
     public static int RecentContribution(Guild guild)
     {
         long day = DailyPeriod(DateTimeOffset.UtcNow);
-        return guild.ContributionDays.Where(x => x.Key > day - 7 && x.Key <= day).Sum(x => x.Value);
+        long localSum = guild.ContributionDays.Where(x => x.Key > day - 7 && x.Key <= day).Sum(x => (long)x.Value);
+        if (guild.IsP2PShadow)
+            return (int)Math.Min(int.MaxValue, Math.Max(localSum, guild.P2PContributeIn7Days));
+        string? localNodeId = P2P.P2PBridge.NodeId;
+        long remoteSum = guild.P2PMembers
+            .Where(m => string.IsNullOrEmpty(localNodeId) || !string.Equals(m.PeerId, localNodeId, StringComparison.Ordinal))
+            .Sum(m => (long)Math.Max(0, m.ContributeIn7Days));
+        return (int)Math.Min(int.MaxValue, localSum + remoteSum);
     }
     public static int RecentMemberContribution(Guild guild, long uid)
     {

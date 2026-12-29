@@ -21,6 +21,7 @@ internal sealed class GuildMutation
     public Guild Guild { get; }
     internal Dictionary<long, GuildPendingPlayer> Participants { get; } = [];
     internal List<GuildPendingPush> Pushes { get; } = [];
+    internal List<NotifyChatMessage> P2PSystemChats { get; } = [];
     internal string OperationId { get; } = Guid.NewGuid().ToString("N");
     private readonly Dictionary<RewardGoods, List<int>> rewardParams = [];
     internal GuildMutation(Session actor, Guild guild)
@@ -304,17 +305,18 @@ internal partial class GuildModule
     }
     internal static void Handle<TRequest, TResponse>(Session session, Packet.Request packet,
         Action<GuildMutation, TRequest, TResponse> action, bool allowTourist = false, int membershipCode = 20063029,
-        int fallbackCode = 20063019, int duplicateKeyCode = 20063019)
+        int fallbackCode = 20063019, int duplicateKeyCode = 20063019, Action? onCommitted = null)
         where TRequest : new() where TResponse : GuildResponse, new() =>
-        HandleTarget(session, packet, 0, action, true, allowTourist, membershipCode, fallbackCode, duplicateKeyCode);
+        HandleTarget(session, packet, 0, action, true, allowTourist, membershipCode, fallbackCode, duplicateKeyCode, onCommitted);
     internal static void HandleTarget<TRequest, TResponse>(Session session, Packet.Request packet, uint guildId,
         Action<GuildMutation, TRequest, TResponse> action, bool requireMembership = false, bool allowTourist = false, int membershipCode = 20063029,
-        int fallbackCode = 20063019, int duplicateKeyCode = 20063019)
+        int fallbackCode = 20063019, int duplicateKeyCode = 20063019, Action? onCommitted = null)
         where TRequest : new() where TResponse : GuildResponse, new()
     {
         string key = RequestKey(session, packet);
         byte[] responseBody;
         TResponse response = new();
+        bool committed = false;
         lock (MembershipLock)
         {
             try
@@ -346,6 +348,7 @@ internal partial class GuildModule
                     mutation.Player(session.player.PlayerData.Id).RequestReceipts.Add(new() { RequestId = packet.Id, RequestKey = key,
                         ResponseName = typeof(TResponse).Name, ResponseBody = responseBody });
                     Persist(mutation, guild!, packet.Id, key, typeof(TResponse).Name, responseBody, true);
+                    committed = true;
                 }
             }
             catch (Exception exception)
@@ -356,6 +359,7 @@ internal partial class GuildModule
             }
         }
         session.SendResponse(typeof(TResponse).Name, responseBody, packet.Id);
+        if (committed) onCommitted?.Invoke();
     }
     internal static GuildMutation Commit(Session session, Guild guild, Action<GuildMutation> action, bool notify = true) =>
         CommitTarget(session, guild, action, true, notify: notify);
@@ -405,7 +409,7 @@ internal partial class GuildModule
             RequestId = requestId, RequestKey = key, ResponseName = responseName, ResponseBody = responseBody,
             GuildState = mutation.Guild.ToBson(), Players = mutation.Participants.Values.ToList(), Pushes = mutation.Pushes };
         current.SaveChecked();
-        CompletePending(mutation.ActorSession, current, notify);
+        CompletePending(mutation.ActorSession, current, notify, mutation.P2PSystemChats);
     }
     private static void RecoverPending(Session session, bool notify)
     {
@@ -457,7 +461,47 @@ internal partial class GuildModule
                 session.player.GuildState = BsonSerializer.Deserialize<GuildPlayerState>(frozen);
         }
     }
-    private static void CompletePending(Session actor, Guild current, bool notify)
+    private static bool HasDormRoomChanged(Guild a, Guild b)
+    {
+        a.DormRooms.TryGetValue(1, out GuildDormRoomState? ra);
+        b.DormRooms.TryGetValue(1, out GuildDormRoomState? rb);
+        if (ra is null && rb is null) return false;
+        if (ra is null || rb is null) return true;
+        return ra.ThemeId != rb.ThemeId || !ra.BgmIds.SequenceEqual(rb.BgmIds);
+    }
+
+    private static bool HasMemberStatsChanged(Guild a, Guild b)
+    {
+        if (a.ContributionDays.Values.Sum(v => (long)v) != b.ContributionDays.Values.Sum(v => (long)v)) return true;
+        if (a.MemberContributionDays.Count != b.MemberContributionDays.Count
+            || a.MemberContributionDays.Sum(x => (long)x.Count) != b.MemberContributionDays.Sum(x => (long)x.Count)) return true;
+        foreach (long uid in b.MemberIds)
+        {
+            a.Members.TryGetValue(uid, out GuildMemberState? ma);
+            b.Members.TryGetValue(uid, out GuildMemberState? mb);
+            if (ma is null || mb is null) continue;
+            if (ma.ActiveContribute != mb.ActiveContribute
+                || ma.TotalContribute != mb.TotalContribute
+                || ma.WeekContribute != mb.WeekContribute
+                || ma.Popularity != mb.Popularity)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasP2PMembersChanged(Guild a, Guild b)
+    {
+        if (a.P2PMembers.Count != b.P2PMembers.Count) return true;
+        for (int i = 0; i < a.P2PMembers.Count; i++)
+        {
+            GuildP2PMember ma = a.P2PMembers[i], mb = b.P2PMembers[i];
+            if (!string.Equals(ma.PeerId, mb.PeerId, StringComparison.Ordinal) || ma.Rank != mb.Rank)
+                return true;
+        }
+        return false;
+    }
+
+    private static void CompletePending(Session actor, Guild current, bool notify, List<NotifyChatMessage>? p2pSystemChats = null)
     {
         GuildPendingOperation pending = current.PendingOperation ?? throw new InvalidOperationException("No pending guild operation");
         Guild outcome = BsonSerializer.Deserialize<Guild>(pending.GuildState);
@@ -564,6 +608,7 @@ internal partial class GuildModule
                     P2P.P2PBridge.SyncLocalProfile(memberSession);
             }
         }
+        bool memberStatsChanged = HasMemberStatsChanged(current, outcome);
         bool p2pStateChanged = current.Active != outcome.Active
             || current.IconId != outcome.IconId
             || current.Level != outcome.Level
@@ -575,9 +620,38 @@ internal partial class GuildModule
             || !string.Equals(current.Notice, outcome.Notice, StringComparison.Ordinal)
             || !string.Equals(current.RankNames, outcome.RankNames, StringComparison.Ordinal)
             || current.LeaderId != outcome.LeaderId
+            || current.ContributeLeft != outcome.ContributeLeft
+            || current.Build != outcome.Build
+            || current.GiftContribute != outcome.GiftContribute
+            || current.TalentPointFromBuild != outcome.TalentPointFromBuild
+            || current.News.Count != outcome.News.Count
+            || (outcome.News.Count > 0 && current.News.Count > 0 && current.News[^1].Id != outcome.News[^1].Id)
+            || current.DormThemes.Count != outcome.DormThemes.Count
+            || current.DormBgms.Count != outcome.DormBgms.Count
+            || current.HeadPortraits.Count != outcome.HeadPortraits.Count
+            || HasDormRoomChanged(current, outcome)
+            || memberStatsChanged
+            || HasP2PMembersChanged(current, outcome)
             || current.MemberIds.Intersect(outcome.MemberIds).Any(uid => Rank(current, uid) != Rank(outcome, uid));
-        if (notify && p2pStateChanged && outcome.Active && !outcome.IsP2PShadow)
-            SyncGuildToP2P(outcome);
+        if (notify && outcome.Active)
+        {
+            if (!outcome.IsP2PShadow)
+            {
+                if (p2pSystemChats is { Count: > 0 })
+                {
+                    string guildKey = GetP2PGuildKey(outcome);
+                    if (!string.IsNullOrEmpty(guildKey))
+                        foreach (NotifyChatMessage sysChat in p2pSystemChats)
+                            P2P.P2PBridge.PublishGuildSystemChat(guildKey, sysChat);
+                }
+                if (p2pStateChanged)
+                    SyncGuildToP2P(outcome);
+            }
+            else if (memberStatsChanged)
+            {
+                PublishShadowMemberStats(actor, outcome);
+            }
+        }
         if (!notify) return;
         foreach ((Session session, RewardApplicationResult result) in rewards) result.SendPushes(session);
         foreach (GuildPendingPush push in pending.Pushes)

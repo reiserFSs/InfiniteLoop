@@ -182,6 +182,18 @@ namespace AscNet.Common.Database
         [BsonElement("arena_tainted_activity_no")]
         public int ArenaTaintedActivityNo { get; set; }
 
+        [BsonElement("arena_tier_overridden")]
+        public bool ArenaTierOverridden { get; set; }
+
+        [BsonElement("arena_clean_level")]
+        public int ArenaCleanLevel { get; set; }
+
+        [BsonElement("arena_clean_contribute_score")]
+        public int ArenaCleanContributeScore { get; set; }
+
+        [BsonElement("arena_clean_protected_score")]
+        public int ArenaCleanProtectedScore { get; set; }
+
         [BsonElement("arena_join_activity")]
         public int ArenaJoinActivity { get; set; }
 
@@ -230,6 +242,21 @@ namespace AscNet.Common.Database
 
         [BsonElement("boss_challenge_tainted_activity_no")]
         public int BossChallengeTaintedActivityNo { get; set; }
+
+        [BsonElement("boss_tier_overridden")]
+        public bool BossTierOverridden { get; set; }
+
+        [BsonElement("boss_clean_activity_no")]
+        public int BossCleanActivityNo { get; set; }
+
+        [BsonElement("boss_clean_level_type")]
+        public int BossCleanLevelType { get; set; }
+
+        [BsonElement("boss_clean_old_level_type")]
+        public int BossCleanOldLevelType { get; set; }
+
+        [BsonElement("boss_clean_max_score")]
+        public int BossCleanMaxScore { get; set; }
 
         [BsonElement("boss_old_level_type")]
         public int BossOldLevelType { get; set; }
