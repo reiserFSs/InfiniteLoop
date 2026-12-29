@@ -67,6 +67,10 @@ public final class GameProxyVpnService extends VpnService {
     };
 
     static boolean isConnected() { return active != null; }
+    static String connectedPackage() {
+        GameProxyVpnService service = active;
+        return service == null || service.appliedPackage == null ? "" : service.appliedPackage;
+    }
     static boolean isConnectedFor(String gamePackage) {
         GameProxyVpnService service = active;
         return service != null && gamePackage.equals(service.appliedPackage);

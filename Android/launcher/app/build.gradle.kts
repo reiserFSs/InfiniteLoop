@@ -1,3 +1,6 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id("com.android.application")
 }
@@ -22,12 +25,55 @@ abstract class BundleClientCdn : DefaultTask() {
     }
 }
 
+abstract class BundleLocalRouter @Inject constructor(private val processes: ExecOperations) : DefaultTask() {
+    @get:InputDirectory abstract val sources: DirectoryProperty
+    @get:Internal abstract val sdk: DirectoryProperty
+    @get:LocalState abstract val nativeBuild: DirectoryProperty
+    @get:OutputDirectory abstract val destination: DirectoryProperty
+    @get:OutputDirectory abstract val jniDestination: DirectoryProperty
+
+    @TaskAction fun bundle() {
+        val sdkRoot = sdk.get().asFile
+        val toolchain = sdkRoot.resolve("ndk/27.2.12479018/build/cmake/android.toolchain.cmake")
+        check(toolchain.isFile) { "Android NDK 27.2.12479018 is required to build the local router" }
+        val suffix = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else ""
+        val sdkCmake = sdkRoot.resolve("cmake/3.22.1/bin/cmake" + suffix)
+        val sdkNinja = sdkRoot.resolve("cmake/3.22.1/bin/ninja" + suffix)
+        val cmake = if (sdkCmake.isFile) sdkCmake.absolutePath else "cmake"
+        val native = nativeBuild.get().asFile
+        val args = mutableListOf(cmake, "-S", sources.get().asFile.absolutePath, "-B", native.absolutePath,
+            "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DANDROID_ABI=arm64-v8a",
+            "-DANDROID_PLATFORM=android-29", "-DCMAKE_TOOLCHAIN_FILE=${toolchain.absolutePath}")
+        if (sdkNinja.isFile) args.add("-DCMAKE_MAKE_PROGRAM=${sdkNinja.absolutePath}")
+        processes.exec { commandLine(args) }
+        processes.exec { commandLine(cmake, "--build", native.absolutePath, "--target", "red_tide", "red_tide_shield") }
+        val output = destination.file("local-router/arm64-v8a/libred_tide.so").get().asFile
+        output.parentFile.mkdirs()
+        native.resolve("libred_tide.so").copyTo(output, overwrite = true)
+        native.resolve("libred_tide_shield.so").copyTo(
+            destination.file("local-router/arm64-v8a/libred_tide_shield.so").get().asFile,
+            overwrite = true
+        )
+        processes.exec { commandLine(cmake, "--build", native.absolutePath, "--target", "red_tide_patch") }
+        val jniOut = jniDestination.file("arm64-v8a/libred_tide_patch.so").get().asFile
+        jniOut.parentFile.mkdirs()
+        native.resolve("libred_tide_patch.so").copyTo(jniOut, overwrite = true)
+    }
+}
+
 androidComponents.onVariants { variant ->
     val bundle = tasks.register<BundleClientCdn>("bundle${variant.name.replaceFirstChar { it.uppercase() }}ClientCdn") {
         source.set(rootProject.layout.projectDirectory.file("../runtime/clientcdn.py"))
         transport.set(rootProject.layout.projectDirectory.file("../runtime/modctl.py"))
     }
     variant.sources.assets?.addGeneratedSourceDirectory(bundle, BundleClientCdn::destination)
+    val router = tasks.register<BundleLocalRouter>("bundle${variant.name.replaceFirstChar { it.uppercase() }}LocalRouter") {
+        sources.set(rootProject.layout.projectDirectory.dir("../redtide"))
+        sdk.set(androidComponents.sdkComponents.sdkDirectory)
+        nativeBuild.set(layout.buildDirectory.dir("local-router/${variant.name}"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(router, BundleLocalRouter::destination)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(router, BundleLocalRouter::jniDestination)
 }
 
 android {
@@ -53,6 +99,11 @@ android {
     }
 
     packaging {
+        // The app has no lib/ folder: this only stops the packager storing every "*.so" uncompressed, which also hit the
+        // local-router libraries under assets/ (read as streams, never mapped): 1.4 MB stored, about 0.5 MB compressed.
+        jniLibs {
+            useLegacyPackaging = true
+        }
         // The APK is downloaded from GitHub as is (no store recompresses it): compressed dex is about 1.9 MB smaller.
         dex {
             useLegacyPackaging = true

@@ -60,8 +60,10 @@ Served by the SDK server at `http://127.0.0.1:<http port>/dbtool/`. Off in publi
   `<tool dir>/dbtool-token` (line 1 token, line 2 HTTP port; mode 600) for the PC launcher and to the `dbtool_access`
   record for the Android launcher, which already signs in to MongoDB. The launcher opens `/dbtool/#t=<token>`.
 
-The launcher reads the token file only after the current server has written it for the current port, opens the address
-in the default browser and logs only the outcome, never the address. The server deletes the file when it stops cleanly.
+PC launcher: while the local server runs, Home shows **Data management** next to Game files. It reads the token file
+(only one written after it started that server, for that server's port; 64 lowercase hex characters), opens the
+address in the default browser and logs only the outcome, never the address. The server deletes the file when it
+stops cleanly. Code and tests: `AscNet.Launcher/src/dbtool.rs`.
 
 No CORS headers are sent, and the page has a strict Content-Security-Policy.
 
@@ -223,10 +225,10 @@ has overclock (breakthrough) first, then level, quality and skill levels, and op
   Border Pact (`CharacterSkillPlus`) add, as the client's `GetCharSkillLevelMap` counts it. The ceiling for that total
   is `Character.SkillLevelCeiling`: 35 (`Character.SkillLevelLimit`), or the last row of `CharacterSkillLevelEffect`
   when the skill's table ends sooner (1, 2 or 3 for some skills). The base level's cap is that ceiling minus the
-  bonuses (`Character.EffectiveSkillCap`, parts from `Character.SkillBonusParts`). It is no longer held to the
-  upgrade table's last level (18 for most skills), so the tool and the in-game `/character ... skill` and `max` can
-  go past 18; normal upgrades in game still stop at 18. Breaking a rule is `400` with `not-allowed` and the rule's
-  message (`err.skillLevel`).
+  bonuses (`Character.EditingSkillCap`, parts from `Character.SkillBonusParts`). The tool is not held to the upgrade
+  table's last level (18 for most skills); the in-game commands (`Character.EffectiveSkillCap`) and normal upgrades are.
+  `/character ... max`, `/account` and `/equip max` therefore lower a skill the tool took past 18. Breaking a rule is
+  `400` with `not-allowed` and the rule's message (`err.skillLevel`).
 - The character screen gets, per skill group, `ceiling` and `bonusResonance`, `bonusOverrun`, `bonusBorderPact`; the
   skill sheet shows the base level, each bonus, the total against the ceiling, and a stepper that stops at the cap.
 - A bonus raised later is checked where it is added: a resonance or overrun that would push a skill past its ceiling
@@ -393,7 +395,8 @@ saved state without login reconciliation, so opening a screen saves nothing.
 | `POST /api/player/forge/remove` `{code}` or `{all: true}` | Removes Arena Forge personal bests | — |
 
 Writes answer `{changed, documents, message}`; `message` is the command's own report, if it gave one. Border Pact,
-Norman Revival Plan, Clash Reflection, Overclock Simulation and Boss Inshot have their own screens (next section). Every
+Norman Revival Plan, Clash Reflection, Overclock Simulation and Boss Inshot have their own screens (next section), and so
+does DLC Relink (after it). Every
 other mode the player document has a field for (the Theatre modes, Chapter 13
 exploration, Dreamhouse Tycoon and the other events) is listed with whether it is stored, and opens "All data" at that
 field; mode documents kept in other collections (Big World, rankings) are listed the same way. Their rules (TRPG targets
@@ -428,6 +431,43 @@ in "All data" because the ranking projection is not rebuilt from them.
 Left in "All data" on purpose: Character Tower (its stage progress is stage records, edited on the Stages screen; the
 mode's own data is reward-claim receipts), Guild War personal data (only the list of popup actions already shown) and the
 Big World mainline (a separate world-state collection that no game handler edits safely).
+#### DLC Relink (Hyperlink Array)
+
+`relink.js`, `DbToolController.Relink.cs` and `AscNet.GameServer/Game/OfflineRelink.cs` give the player document's
+`dlc_relink` its own screen (`#/p/<uid>/content/relink`, with `/c/<id>`, `/items`, `/gear`, `/gear/add` and `/stages` under
+it); the modes list opens it instead of "All data". Reads build the state the game builds at login (`EnsureState`) without
+saving it. Writes go through the write gate, one history group each, with `relink.*` note kinds. Form switches, the
+battle character, wearing and taking off gear and the talent reset run the game's own request handlers
+(`OfflineRequests.Call`), so their checks (locked forms, conditions, slot type) are the game's. The other steps write
+directly and keep what the game checks: table ranges, the talent tree's prerequisites and exclusions, and the point budget.
+They never spend coins, give first-clear drops or touch the shared ranking entries.
+
+| Route | What it does | Refusals |
+|---|---|---|
+| `GET /api/player/relink?uid=` | Characters (level, form, talent points, gear power, slots), Relink items, gear (trait level, extra traits, lock, disposal mark, wearer), chapters and stage records, final ranking, this week's drop boosts, tutorial | — |
+| `GET /api/player/relink/character?uid=&id=` | One character's talent tree per form: every talent with level, maximum, state, prerequisite and per-level point cost | `bad-character` |
+| `GET /api/relink/equips/catalog` | Every gear template with its type, quality and trait levels | — |
+| `POST /api/player/relink/level` `{id, level}` / `.../level/max` `{id?}` | Level within `DlcRelinkCharacterLevel`; talent points become the sum of `TalentPoint` up to that level (the final-ranking legitimacy check's cap) | `bad-number`, `talents-over` (a form's talents use more than the level gives) |
+| `POST /api/player/relink/style` `{id, style}` | `DlcRelinkSwitchStyleTypeRequest` | `not-allowed` + game code |
+| `POST /api/player/relink/fight` `{id}` | `DlcRelinkSwitchBattleCharacterRequest` | `unchanged`, `not-allowed` |
+| `POST /api/player/relink/talent` `{id, style, talent, level}` | 0 to `DlcRelinkTalentMaxLevel`; the prerequisite must be on, an exclusive talent off, and `UsePoint` of levels 1..level must fit; dependents are suspended or resumed as the game does; coin-cost levels are marked paid | `bad-talent`, `talent-pre`, `talent-exclusive`, `talent-points` |
+| `POST /api/player/relink/talent/max` `{id?, style?}` | Raises talents along `DlcRelinkTalentTemplate` (the game's one-key order; tree order without one) as far as the points go | — |
+| `POST /api/player/relink/talent/reset` `{id, style}` | `DlcRelinkOneKeyResetTalentRequest` | `unchanged` |
+| `POST /api/player/relink/item` `{id, count}` / `.../items/fill` | 0 to `DlcRelinkItem.MaxCount` / every item to it (higher counts stay) | `bad-item`, `bad-count` |
+| `POST /api/player/relink/equip/add` `{templateId, count?, level?}` | 1-100 copies made as composing makes one, trait at one of `MainFactorLevel` (the highest by default), no disposal mark; the bag stays within `EquipMaxNum` | `bad-equip`, `bad-count`, `bad-level`, `bag-full` |
+| `POST /api/player/relink/equip/level` `{equipUid, level}` | The piece's own trait level, one of `MainFactorLevel`; power is recalculated | `bad-equip`, `bad-level` |
+| `POST /api/player/relink/equip/max` `{uids}` or `{all: true}` | Every trait, own and absorbed, to the highest level of the template it came from | — |
+| `POST /api/player/relink/equip/lock` `{uids, locked}` / `.../equip/discard` `{uids, on}` | As the game's lock and disposal mark (each clears the other) | `bad-equip` |
+| `POST /api/player/relink/equip/remove` `{uids}` | Deletes; worn and locked gear is refused; presets forget the pieces | `equipped`, `locked` |
+| `POST /api/player/relink/wear` `{id, slot, equipUid}` / `.../unwear` `{id, slot}` | `DlcRelinkWearEquipRequest` / `DlcRelinkUnwearEquipRequest` | `unchanged`, `not-allowed` |
+| `POST /api/player/relink/stage` `{level, cleared}` / `.../stages/all` | First clear and one clear recorded, or the record removed / every chapter stage cleared | `bad-stage` |
+| `POST /api/player/relink/ranking` `{rank}` or `{score}` | A rank sets the score to its `RankScore` unless the score is already in it; a score sets the rank it falls in (as settlement resolves it). A new rank brings its `ProtectNum`; the best rank reached never drops; the score stays within `FinalRankingScoreUpperLimit` | `missing`, `bad-rank`, `bad-number` |
+| `POST /api/player/relink/weekly/reset`, `.../tutorial` `{finished}` | This week's drop-boost counts to 0; tutorial flag | — |
+| `POST /api/player/relink/max` | Items filled, every character at the last level, every gear trait maxed, then every form's talents raised; one history group | — |
+
+Left in "All data": equipment presets and auto-mark rules (the game's own screens set them), the emoji wheel, the pending
+solo fight and the cached top teams. The shared `dlc_relink_final_ranking_entries` stay on the Data tab.
+
 #### Story, theatre, event and minigame mode screens
 
 `events.js`, `DbToolController.Events.cs` and `AscNet.GameServer/Game/OfflineModes.cs` give 30 more modes a screen of their

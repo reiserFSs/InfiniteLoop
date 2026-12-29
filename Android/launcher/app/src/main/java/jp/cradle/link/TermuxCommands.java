@@ -40,7 +40,15 @@ final class TermuxCommands {
 
     // 前回のオンライン設定を引き継がないよう、オフ時も明示する。
     static String[] start(boolean online, String... args) {
-        return command("export INFINITE_LOOP_ONLINE=" + (online ? "1; " : "0; "), args);
+        return start(online, false, false, args);
+    }
+
+    static String[] start(boolean online, boolean relayTrace, boolean relayHttps, String... args) {
+        StringBuilder env = new StringBuilder();
+        env.append("export INFINITE_LOOP_ONLINE=").append(online ? "1; " : "0; ");
+        if (relayTrace) env.append("export CRADLE_RELAY_TRACE=1; ");
+        if (relayHttps) env.append("export CRADLE_RELAY_HTTPS=1; ");
+        return command(env.toString(), args);
     }
 
     private static String[] command(String before, String... args) {

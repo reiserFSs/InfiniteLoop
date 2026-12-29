@@ -37,6 +37,7 @@
       noForge: '自己ベストはありません', noForgeText: 'ゲーム内で Arena Forge をクリアするとここに並びます。',
       changed: '変更しました。変更履歴から元に戻せます。', nothingChanged: '変更はありませんでした。',
       modes: {
+        dlc_relink: ['Relink（Hyperlink Array）', 'キャラ・天賦・装備・素材・ステージ・ランク'],
         awareness: ['境界の契約', '章のクリアと駐屯'], stronghold: ['ノーマン復興計画', '体力・電力・ステージグループ'],
         transfinite: ['Clash Reflection', '進行中の挑戦と最短記録'], transfinite_tower: ['Overclock Simulation', '章ごとの進行と巻き戻し'],
         boss_inshot: ['Boss Inshot', 'チュートリアルと解放したボス'], character_tower: ['Character Tower', 'キャラ別の塔'],
@@ -90,6 +91,7 @@
       noForge: 'No personal bests', noForgeText: 'They appear here after clearing Arena Forge in the game.',
       changed: 'Changed. You can undo it from History.', nothingChanged: 'Nothing changed.',
       modes: {
+        dlc_relink: ['Relink (Hyperlink Array)', 'Characters, talents, gear, items, stages and rank'],
         awareness: ['Border Pact', 'Chapter clears and garrisons'], stronghold: ['Norman Revival Plan', 'Stamina, power and stage groups'],
         transfinite: ['Clash Reflection', 'Run in progress and best times'], transfinite_tower: ['Overclock Simulation', 'Chapter progress and rollback'],
         boss_inshot: ['Boss Inshot', 'Tutorial and unlocked bosses'], character_tower: ['Character Tower', 'Per-character tower'],

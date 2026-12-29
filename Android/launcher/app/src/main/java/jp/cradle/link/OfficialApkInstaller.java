@@ -51,6 +51,15 @@ final class OfficialApkInstaller {
 
     private OfficialApkInstaller() { }
 
+    static boolean matchesLocalSigner(String signer) {
+        if (signer == null || !signer.matches("[a-fA-F0-9]{64}")) return false;
+        try {
+            return signer.equalsIgnoreCase(hexDigest(LocalSdkApk.certificate(LocalSdkApk.key()).getEncoded()));
+        } catch (IOException | GeneralSecurityException error) {
+            return false;
+        }
+    }
+
     static String knownSigner(String packageName) {
         return "com.herogame.gplay.punishing.grayraven.jp".equals(packageName) ? JAPAN_PLAY_SIGNER : "";
     }
@@ -105,8 +114,17 @@ final class OfficialApkInstaller {
 
         int sessionId = -1;
         try {
-            String installSigner = expectedSigner;
-            if (!trust.isEmpty() && !trust.equalsIgnoreCase(expectedSigner)) {
+            var localKey = localPatch ? LocalSdkApk.key() : null;
+            byte[] shield = localPatch ? LocalSdkApk.shield(context) : null;
+            boolean nativeMode = localPatch && LauncherDebug.PATCH_MODE_NATIVE.equals(LauncherDebug.patchMode(context));
+            byte[] router = nativeMode ? LocalSdkApk.router(context) : null;
+            String patchOrigin = localPatch ? LauncherDebug.patchOrigin(context) : null;
+            boolean debugMode = localPatch && LocalSdkApk.debugModeEnabled(context);
+            boolean redTidePatched = false;
+            boolean nativePatched = false;
+            String installSigner = localKey == null ? expectedSigner : hexDigest(LocalSdkApk.certificate(localKey).getEncoded());
+            boolean refresh = localKey != null && installSigner.equalsIgnoreCase(expectedSigner);
+            if (!trust.isEmpty() && !trust.equalsIgnoreCase(expectedSigner) && !refresh) {
                 throw new IOException("Certificate does not match the official package");
             }
             PackageInfo current = installed(context, packageName);
@@ -115,8 +133,6 @@ final class OfficialApkInstaller {
             sessionId = AppUpdater.createInstallSession(context, packageName, true);
             try (PackageInstaller.Session session = installer.openSession(sessionId)) {
                 for (Uri uri : inputs) {
-                    // The installed game's own files (file:// from its ApplicationInfo) are read in place, never
-                    // copied or deleted; anything picked is copied first, as a provider may hand it out only once.
                     boolean borrowed = "file".equals(uri.getScheme()) && uri.getPath() != null;
                     File selected = borrowed ? new File(uri.getPath()) : null;
                     try {
@@ -130,7 +146,6 @@ final class OfficialApkInstaller {
                                 }
                             }
                         }
-                        // An .xapk/.apks bundle (what APK sites hand out) holds the split APKs: stage each, one at a time.
                         List<String> bundled = bundleEntries(selected);
                         if (seenSplits.size() + Math.max(1, bundled.size()) > 64) throw new IOException("Too many APK files");
                         for (int index = 0; index < Math.max(1, bundled.size()); index++) {
@@ -141,6 +156,8 @@ final class OfficialApkInstaller {
                                 source = File.createTempFile("official-part-", ".apk", context.getCacheDir());
                                 extractEntry(selected, bundled.get(index), source);
                             }
+                            File signed = null;
+                            File patchedBase = null;
                             try {
                                 Part part = inspect(source, expectedSigner, Build.VERSION.SDK_INT);
                                 String actual = parts.isEmpty() ? null : parts.get(0).packageName();
@@ -151,9 +168,88 @@ final class OfficialApkInstaller {
                                     throw new IOException("Package or split mismatch");
                                 }
                                 parts.add(part);
-                                writePart(session, part);
+                                if (localKey == null) {
+                                    writePart(session, part);
+                                    continue;
+                                }
+                                File input = source;
+                                boolean nativeMain = nativeMode && LocalSdkApk.hasNativeMain(source);
+                                if (nativeMode) {
+                                    if (nativeMain && nativePatched) throw new IOException("Multiple ARM64 game loaders found");
+                                    nativePatched |= nativeMain;
+                                    if (part.split().isEmpty() || nativeMain) {
+                                        FreeSpace.require(source.length(), context.getCacheDir().getUsableSpace());
+                                        patchedBase = File.createTempFile("local-patched-", ".apk", context.getCacheDir());
+                                        if (nativeMain) {
+                                            if (refresh) {
+                                                LocalSdkApk.refresh(source, patchedBase, router, shield, null);
+                                            } else {
+                                                LocalSdkApk.patch(source, patchedBase, false, router, shield, null);
+                                            }
+                                        } else if (refresh) {
+                                            LocalSdkApk.setDebugMode(source, patchedBase, debugMode);
+                                        } else {
+                                            File prePatched = File.createTempFile("local-prepatch-", ".apk", context.getCacheDir());
+                                            try {
+                                                LocalSdkApk.patch(source, prePatched, true, null, null, null);
+                                                LocalSdkApk.setDebugMode(prePatched, patchedBase, debugMode);
+                                            } finally {
+                                                deleteWorkFile(prePatched);
+                                            }
+                                        }
+                                        if (!(borrowed && source == selected)) deleteWorkFile(source);
+                                        input = patchedBase;
+                                    }
+                                } else {
+                                    boolean patchable = RedTideOfflinePatch.hasPatchableEntries(source);
+                                    if (patchable || (part.split().isEmpty() && debugMode)) {
+                                        FreeSpace.require(source.length(), context.getCacheDir().getUsableSpace());
+                                        File stageTarget = File.createTempFile("local-patched-", ".apk", context.getCacheDir());
+                                        patchedBase = stageTarget;
+                                        File currentInput = source;
+                                        File prePatched = null;
+                                        try {
+                                            if (patchable) {
+                                                File patchOut = part.split().isEmpty() && debugMode
+                                                    ? File.createTempFile("local-prepatch-", ".apk", context.getCacheDir())
+                                                    : stageTarget;
+                                                if (patchOut != stageTarget) prePatched = patchOut;
+                                                RedTideOfflinePatch.Report report = RedTideOfflinePatch.patchApk(currentInput, patchOut, patchOrigin);
+                                                if (report.modified) {
+                                                    redTidePatched = true;
+                                                    currentInput = patchOut;
+                                                }
+                                            }
+                                            if (part.split().isEmpty() && debugMode) {
+                                                LocalSdkApk.setDebugMode(currentInput, stageTarget, true);
+                                                currentInput = stageTarget;
+                                            }
+                                        } finally {
+                                            if (prePatched != null) deleteWorkFile(prePatched);
+                                        }
+                                        if (currentInput == stageTarget) {
+                                            if (!(borrowed && source == selected)) deleteWorkFile(source);
+                                            input = stageTarget;
+                                        } else {
+                                            deleteWorkFile(stageTarget);
+                                            patchedBase = null;
+                                        }
+                                    }
+                                }
+                                FreeSpace.require(input.length(), context.getCacheDir().getUsableSpace());
+                                signed = File.createTempFile("local-signed-", ".apk", context.getCacheDir());
+                                LocalSdkApk.sign(input, signed, localKey);
+                                if (!(borrowed && input == selected)) deleteWorkFile(input);
+                                Part verified = inspect(signed, installSigner, Build.VERSION.SDK_INT);
+                                if (!part.packageName().equals(verified.packageName()) ||
+                                        !part.split().equals(verified.split()) || part.version() != verified.version()) {
+                                    throw new IOException("APK identity changed during local signing");
+                                }
+                                writePart(session, verified);
                             } finally {
                                 if (!(borrowed && source == selected)) source.delete();
+                                if (patchedBase != null) patchedBase.delete();
+                                if (signed != null) signed.delete();
                             }
                         }
                     } finally {
@@ -163,6 +259,14 @@ final class OfficialApkInstaller {
             }
 
             Part base = verifySet(parts, parts.isEmpty() ? packageName : parts.get(0).packageName());
+            if (localPatch && nativeMode && !nativePatched) {
+                String other = otherAbiSplit(seenSplits);
+                if (other != null) throw new IOException("Not the ARM64 build: only " + other + " was selected");
+                throw new IOException("Include the APK containing the ARM64 game loader");
+            }
+            if (localPatch && !nativeMode && !redTidePatched) {
+                throw new IOException("No patchable RedTide targets found in selected APK");
+            }
             if (current != null && base.version() == current.getLongVersionCode() && current.splitNames != null &&
                     !seenSplits.containsAll(java.util.Arrays.asList(current.splitNames))) {
                 throw new IOException("Some installed split APKs are missing");
@@ -172,7 +276,10 @@ final class OfficialApkInstaller {
                 throw new IOException("APK is older than the current installation");
             }
             return new Plan(sessionId, base.packageName(), current == null ? 0 : current.firstInstallTime,
-                current == null ? 0 : current.lastUpdateTime, uninstall, false);
+                current == null ? 0 : current.lastUpdateTime, uninstall, localPatch);
+        } catch (GeneralSecurityException error) {
+            abandon(context, sessionId);
+            throw new IOException("Local APK signing failed", error);
         } catch (IOException | RuntimeException error) {
             abandon(context, sessionId);
             throw error;
@@ -231,6 +338,10 @@ final class OfficialApkInstaller {
         } catch (IOException | RuntimeException unknown) {
             return 0;
         }
+    }
+
+    private static void deleteWorkFile(File file) throws IOException {
+        if (!file.delete()) throw new IOException("Could not remove APK work file");
     }
 
     private static void writePart(PackageInstaller.Session session, Part part) throws IOException {

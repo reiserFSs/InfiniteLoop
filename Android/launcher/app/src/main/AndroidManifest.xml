@@ -60,6 +60,13 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
+        <activity
+            android:name=".DiagnosticSignerActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
         <!-- The database tool: the local server's own page, reachable only from the launcher's home screen. -->
         <activity
             android:name=".DbToolActivity"
@@ -71,6 +78,14 @@
         <receiver
             android:name=".TermuxResultReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".LauncherDebugReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="jp.cradle.link.DEBUG_ACTION" />
+            </intent-filter>
+        </receiver>
         <!-- Posts "updated, tap to open" after the launcher is replaced: Android does not reopen it. Sent by the system only. -->
         <receiver
             android:name=".AppReplacedReceiver"

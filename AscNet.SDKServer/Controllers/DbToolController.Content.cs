@@ -18,7 +18,7 @@ namespace AscNet.SDKServer.Controllers
         // Player-document fields of game modes and events, in the order the list shows them. Mode names are in the page.
         private static readonly string[] ModeFields =
         [
-            "awareness", "stronghold", "transfinite", "transfinite_tower", "boss_inshot", "character_tower", "trpg", "trpg_maze",
+            "dlc_relink", "awareness", "stronghold", "transfinite", "transfinite_tower", "boss_inshot", "character_tower", "trpg", "trpg_maze",
             "trpg_shop_boss", "theatre", "theatre3", "theatre4", "theatre5", "theatre6", "bianca_theatre", "cerberus_game",
             "maintainer_action", "sky_tower", "reform", "pacman2", "anniversary_preheating", "course", "trial", "explore", "assign",
             "bfrt", "punishaar", "fang_kuai", "hit_mouse", "mine_sweeping", "same_color_game", "lotto", "dye_merge",

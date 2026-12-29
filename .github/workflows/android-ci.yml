@@ -37,9 +37,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
-      - uses: android-actions/setup-android@v4.0.4
-        with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
       - run: gradle -p Android/launcher :app:testDebugUnitTest --console=plain
 
   apk:
@@ -53,10 +50,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
+      - name: Cache the Android NDK
+        id: ndk
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/27.2.12479018
+            /usr/local/lib/android/sdk/cmake/3.22.1
+          key: android-ndk-27.2.12479018-cmake-3.22.1
       - name: Set up Android SDK
+        if: steps.ndk.outputs.cache-hit != 'true'
         uses: android-actions/setup-android@v4.0.4
         with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1"
       - run: gradle -p Android/launcher :app:assembleDebug --console=plain
 
   python:
@@ -107,3 +113,13 @@ jobs:
           key: android-ci-${{ matrix.name }}-${{ hashFiles('.github/workflows/android-ci.yml', 'Android/moddetect/Cargo.lock', 'AscNet.P2P/Cargo.lock', 'AscNet.P2P/vendor/*/Cargo.toml', 'AscNet.P2P/vendor/*/Cargo.lock') }}
           restore-keys: android-ci-${{ matrix.name }}-
       - run: cargo test --locked --manifest-path ${{ matrix.manifest }} ${{ matrix.args }}
+
+  redtide:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cmake -S Android/redtide -B build-redtide -DCMAKE_CXX_FLAGS="-O2 -Wall -Wextra -fno-exceptions -fno-rtti"
+          cmake --build build-redtide
+          ./build-redtide/redtide_tests
+          ./build-redtide/redtide_offline_tests
