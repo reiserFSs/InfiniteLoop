@@ -731,8 +731,11 @@ local function systemFont()
         for _, name in ipairs(wanted) do
             if installed[name] then pick = name break end
         end
-        state.font = U.Font.CreateDynamicFontFromOSFont(pick, 32)
-        if state.font then U.Object.DontDestroyOnLoad(state.font) end
+        local created = U.Font.CreateDynamicFontFromOSFont(pick, 32)
+        if created ~= nil and not XTool.UObjIsNil(created) then
+            U.Object.DontDestroyOnLoad(created)
+            state.font = created
+        end
     end)
     if not ok then
         local msg = tostring(err)
@@ -1038,6 +1041,7 @@ local function hookScene()
                     end
                     state.failure = "story " .. id .. ": " .. tostring(failure)
                     if not called then return original(self, ...) end
+                    if result then return table.unpack(result, 2, result.n) end
                 end
             end)
             state.hooked[id] = hooked

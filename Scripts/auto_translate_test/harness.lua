@@ -65,6 +65,7 @@ CS = {
     XTool = {WaitNativeCoroutine = function(request, callback) request.callback = callback end},
     XRemoteConfig = {UseNativePtrReader = false},
 }
+XTool = {UObjIsNil = function(o) return o == nil end}
 -- No XScheduleManager: the client clears its timers after the MODs start, so nothing may depend on one.
 local behaviour, behaviours = nil, 0
 CS.XLuaBehaviour = "XLuaBehaviour"

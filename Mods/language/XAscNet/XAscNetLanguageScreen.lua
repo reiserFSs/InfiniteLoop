@@ -407,7 +407,12 @@ local function create()
     assert(state.font, "no game font is loaded yet")
     -- Language names use their own script, which the game's font of another region may not have.
     local ok, system = pcall(function() return U.Font.CreateDynamicFontFromOSFont and U.Font.CreateDynamicFontFromOSFont("Arial", 32) end)
-    state.systemFont = ok and system or state.font
+    if ok and system ~= nil and not XTool.UObjIsNil(system) then
+        U.Object.DontDestroyOnLoad(system)
+        state.systemFont = system
+    else
+        state.systemFont = state.font
+    end
     local go = U.GameObject("AscNetLanguage") -- the translator skips everything under a name that starts with AscNet
     go:AddComponent(typeof(U.RectTransform))
     U.Object.DontDestroyOnLoad(go)

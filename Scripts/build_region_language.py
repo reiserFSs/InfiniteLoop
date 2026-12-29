@@ -60,7 +60,7 @@ GROUPS = {
 DEFAULT_GROUPS = ("ui", "items", "characters", "stages", "tasks")
 MOVIES = "client/movie/movies"
 # Movie action type -> positions of `Params` that hold shown text (the others are ids, positions and asset paths).
-MOVIE_TEXT = {301: (2, 3), 302: (2, 4, 6, 8, 10), 304: (1,), 307: (1,), 309: (1, 2, 3), 310: (1,)}
+MOVIE_TEXT = {301: (2, 3), 302: (2, 4, 6, 15), 304: (1,), 307: (1,), 309: (1, 2), 310: (1,)}
 
 
 class TableError(ValueError):
@@ -311,7 +311,7 @@ def extract_movie(rows) -> dict:
     return {"Params": texts} if texts else {}
 
 
-_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\0": "\\0"}
+_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\0": "\\000"}
 
 
 def lua(value) -> str:

@@ -409,4 +409,4 @@ Resources/table.pre-4.7.7/
 .direnv/
 .vscode/
 
-/Mods/language/XAscNet/Lang/
+Mods/*/XAscNet/Lang/

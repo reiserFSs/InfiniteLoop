@@ -260,16 +260,32 @@ LUA_MOD_ACTIVATION = (
 )
 
 
+def _valid_early_module(mod_dir: Path, module: object) -> bool:
+    if not isinstance(module, str) or not module or module.startswith("/") or "\\" in module:
+        return False
+    parts = module.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    root = mod_dir.resolve()
+    target = (mod_dir / f"{module}.lua").resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return False
+    return target.is_file()
+
+
 def early_modules(mods: Path, selected: list[str]) -> str:
     """Lua that requires the chosen MODs' `early` modules (mod.json) at the end of XMain.lua, before the game loads any of
     its own modules; on PC the same MODs do this with an XMain.diff. A failing one is logged and skipped."""
     lines = []
     for mod_id in selected:
-        module = json.loads((mods / mod_id / "mod.json").read_text(encoding="utf-8")).get("early")
+        mod_dir = mods / mod_id
+        module = json.loads((mod_dir / "mod.json").read_text(encoding="utf-8")).get("early")
         if module is None:
             continue
-        if not isinstance(module, str) or not (mods / mod_id / f"{module}.lua").is_file():
-            raise ValueError(f"MOD {mod_id} names a missing early module: {module!r}")
+        if not _valid_early_module(mod_dir, module):
+            raise ValueError(f"MOD {mod_id} names a missing or invalid early module: {module!r}")
         lines.append(
             f"do local ok, err = pcall(require, {_lua_string(module)}) "
             f'if not ok then CS.UnityEngine.Debug.LogError("AscNet early module failed: " .. tostring(err)) end end'
