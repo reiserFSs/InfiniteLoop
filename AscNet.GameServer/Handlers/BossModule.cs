@@ -2097,18 +2097,24 @@ namespace AscNet.GameServer.Handlers
             return true;
         }
 
-        private static bool Reconcile(Player player, long? now)
+        private static bool Reconcile(Player player, long? now) =>
+            Reconcile(player, now, out _);
+
+        private static bool Reconcile(Player player, long? now, out bool tierRestored)
         {
             player.SimulatedBattlefield ??= new SimulatedBattlefieldState();
             SimulatedBattlefieldState state = player.SimulatedBattlefield;
             Normalize(state);
             int playerLevel = checked((int)player.PlayerData.Level);
             int activity = CurrentActivity(now);
-            bool changed = EnforceP2PTierLegitimacy(state, playerLevel);
+            tierRestored = EnforceP2PTierLegitimacy(state, playerLevel);
+            bool changed = tierRestored;
             if (state.BossActivityNo == 0)
             {
                 state.BossActivityNo = activity;
-                state.BossOldLevelType = ResolveInitialLevelType(playerLevel);
+                if (EnforceP2PTierLegitimacy(state, playerLevel))
+                    tierRestored = true;
+                state.BossOldLevelType = state.BossOldLevelType > 0 ? state.BossOldLevelType : ResolveInitialLevelType(playerLevel);
                 ResetCycle(state, playerLevel, activity);
                 changed = true;
             }
@@ -2132,7 +2138,7 @@ namespace AscNet.GameServer.Handlers
                 state.BossActivityNo = activity;
                 ResetCycle(state, playerLevel, activity);
                 if (EnforceP2PTierLegitimacy(state, playerLevel))
-                    changed = true;
+                    tierRestored = true;
                 changed = true;
             }
 
@@ -2174,18 +2180,16 @@ namespace AscNet.GameServer.Handlers
         private static void ReconcileLive(Session session, long reconcileNow, bool includeOwnershipSnapshot)
         {
             int previousActivity = session.player.SimulatedBattlefield?.BossActivityNo ?? 0;
-            int previousLevelType = session.player.SimulatedBattlefield?.BossLevelType ?? 0;
             int currentActivity = CurrentActivity(reconcileNow);
             List<StageDatum> changedStages = PersistStageOwnershipReconciliation(session, currentActivity, reconcileNow);
             bool rolledOver = previousActivity != 0 && previousActivity != currentActivity;
             if (rolledOver)
                 session.PendingBossSingleScore = null;
-            bool reconciled = Reconcile(session.player, reconcileNow);
+            bool reconciled = Reconcile(session.player, reconcileNow, out bool tierRestored);
             if (reconciled)
                 session.player.Save();
-            bool tierRestoredLive = !rolledOver && reconciled && session.player.SimulatedBattlefield!.BossLevelType != previousLevelType;
-            if (tierRestoredLive)
-                HydrateBossStages(session, sendPushes: true);
+            if (tierRestored)
+                HydrateBossStages(session, sendPushes: !includeOwnershipSnapshot);
             if (rolledOver)
                 WheelchairManualGuideManager.SendUpdate(session);
 
@@ -2217,7 +2221,7 @@ namespace AscNet.GameServer.Handlers
                 foreach (StageDatum notifiedStage in changedStages)
                     session.PendingBossSingleRolloverStageIds.Remove(checked((int)notifiedStage.StageId));
             }
-            if (includeOwnershipSnapshot || tierRestoredLive)
+            if (includeOwnershipSnapshot || tierRestored)
                 session.SendPush(BuildLoginData(session.player, reconcileNow));
         }
 
