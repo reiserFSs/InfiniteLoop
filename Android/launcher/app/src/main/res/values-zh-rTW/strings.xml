@@ -591,4 +591,6 @@
     <string name="online_ok">確定</string>
     <string name="mod_language">語言與翻譯</string>
     <string name="mod_language_desc">用其他語言玩遊戲：有官方文字時使用官方文字，其餘自動翻譯。</string>
+    <string name="whats_new_title">Infinite Loop Android %1$s 更新內容</string>
+    <string name="whats_new_fallback">已更新至 Infinite Loop Android %1$s。</string>
 </resources>

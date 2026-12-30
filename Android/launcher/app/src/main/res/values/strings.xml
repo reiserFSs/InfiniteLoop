@@ -592,4 +592,6 @@
     <string name="mod_progress_phase">Current step: %1$s</string>
     <string name="mod_language">Language</string>
     <string name="mod_language_desc">Plays the game in another language: official text where it is installed, automatic translation for the rest.</string>
+    <string name="whats_new_title">What\'s New in Infinite Loop Android %1$s</string>
+    <string name="whats_new_fallback">Updated to Infinite Loop Android %1$s.</string>
 </resources>
