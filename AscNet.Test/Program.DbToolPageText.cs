@@ -46,7 +46,7 @@ namespace AscNet.Test
                 }
                 return tables;
             }
-            string[] scripts = ["i18n.js", "character.js", "more.js", "rest.js", "content.js", "modes.js", "events.js", "gear.js", "handy.js"];
+            string[] scripts = ["i18n.js", "character.js", "more.js", "rest.js", "content.js", "modes.js", "relink.js", "events.js", "gear.js", "handy.js"];
             Dictionary<string, List<HashSet<string>>> byFile = new();
             foreach (string name in scripts)
                 byFile[name] = Tables(await anonymous.GetStringAsync("/dbtool/" + name));
