@@ -1026,6 +1026,7 @@ namespace AscNet.GameServer.Handlers
             state.BossList = bossList.ToList();
             if (tierChanged)
             {
+                CarryOverClaimedScoreRewards(state, [levelType]);
                 ArchiveCurrentRecords(state);
                 state.BossStageRecords.Clear();
                 state.BossResetStageIds.Clear();
@@ -2032,8 +2033,121 @@ namespace AscNet.GameServer.Handlers
                 && state.BossListOptions.Keys.All(legitimateOptions.ContainsKey);
         }
 
-        private static bool EnforceP2PTierLegitimacy(SimulatedBattlefieldState state, int playerLevel)
+        private static bool HasAnyNormalBossCycleScore(SimulatedBattlefieldState state) =>
+            state.BossTotalScore > 0
+            || state.BossCurrentTotalScore > 0
+            || (state.BossStageRecords is { Count: > 0 }
+                && state.BossStageRecords.Any(record => record.Score > 0 || record.MaxScore > 0));
+
+        private static bool HasAnyChallengeBossCycleScore(SimulatedBattlefieldState state) =>
+            state.BossChallengeHistory is { Count: > 0 }
+            && state.BossChallengeHistory.Any(record => record.Score > 0);
+
+        private static bool IsUpwardLevelBracketSync(SimulatedBattlefieldState state, int playerLevel)
         {
+            if (state.BossTierOverridden || state.BossLevelType <= 0)
+                return false;
+            BossSingleGradeTable? activeGrade = Grades.Value.FirstOrDefault(row => row.LevelType == state.BossLevelType);
+            if (activeGrade is null
+                || activeGrade.AfreshId != CurrentAfreshId
+                || activeGrade.PreGradeType != 0
+                || playerLevel <= activeGrade.MaxPlayerLevel)
+                return false;
+
+            // Accounts that already reached a higher Commandant-level PPC bracket cannot smurf lower brackets
+            // after an offline /level downgrade before rollover and migrate back up untainted.
+            int priorMaxLevel = 0;
+            if (state.BossOldLevelType > 0
+                && Grades.Value.FirstOrDefault(row => row.LevelType == state.BossOldLevelType) is { } oldGrade)
+                priorMaxLevel = Math.Max(priorMaxLevel, oldGrade.MaxPlayerLevel);
+            if (state.BossCleanOldLevelType > 0
+                && Grades.Value.FirstOrDefault(row => row.LevelType == state.BossCleanOldLevelType) is { } cleanOldGrade)
+                priorMaxLevel = Math.Max(priorMaxLevel, cleanOldGrade.MaxPlayerLevel);
+            return priorMaxLevel <= activeGrade.MaxPlayerLevel;
+        }
+
+        private static void CarryOverClaimedScoreRewards(
+            SimulatedBattlefieldState state,
+            IEnumerable<int> targetLevelTypes)
+        {
+            if (state.BossClaimedRewardIds is not { Count: > 0 })
+                return;
+
+            HashSet<int> claimedSlots = [];
+            foreach (BossSingleGradeTable grade in Grades.Value)
+            {
+                List<BossSingleScoreRewardTable> gradeRewards = ScoreRewards.Value
+                    .Where(row => row.LevelType == grade.LevelType && row.RewardGroupId == grade.RewardGroupId)
+                    .ToList();
+                for (int i = 0; i < gradeRewards.Count; i++)
+                {
+                    if (state.BossClaimedRewardIds.Contains(gradeRewards[i].Id))
+                        claimedSlots.Add(i);
+                }
+            }
+            if (claimedSlots.Count == 0)
+                return;
+
+            bool added = false;
+            foreach (int targetLevelType in targetLevelTypes.Where(lt => lt > 0).Distinct())
+            {
+                BossSingleGradeTable? targetGrade = Grades.Value.FirstOrDefault(row => row.LevelType == targetLevelType);
+                if (targetGrade is null)
+                    continue;
+                List<BossSingleScoreRewardTable> targetRewards = ScoreRewards.Value
+                    .Where(row => row.LevelType == targetLevelType && row.RewardGroupId == targetGrade.RewardGroupId)
+                    .ToList();
+                foreach (int slot in claimedSlots)
+                {
+                    if (slot < targetRewards.Count && !state.BossClaimedRewardIds.Contains(targetRewards[slot].Id))
+                    {
+                        state.BossClaimedRewardIds.Add(targetRewards[slot].Id);
+                        added = true;
+                    }
+                }
+            }
+            if (added)
+                state.BossClaimedRewardIds = state.BossClaimedRewardIds.Distinct().OrderBy(id => id).ToList();
+        }
+
+        private static bool SyncUnscoredUpwardBossBracket(SimulatedBattlefieldState state, int playerLevel)
+        {
+            if (state.BossActivityNo <= 0
+                || state.BossTierOverridden
+                || !IsUpwardLevelBracketSync(state, playerLevel)
+                || HasAnyNormalBossCycleScore(state)
+                || HasAnyChallengeBossCycleScore(state)
+                || state.BossStageRecords.Count > 0
+                || state.BossResetStageIds.Count > 0
+                || state.BossCharacterPoints.Count > 0
+                || state.BossChallengeCount > 0
+                || state.BossAutoFightCount > 0)
+                return false;
+
+            Dictionary<int, List<int>> legitimate = BuildBossListOptions(state, playerLevel, state.BossActivityNo);
+            if (legitimate.ContainsKey(state.BossLevelType))
+                return false;
+
+            state.BossListOptions = legitimate;
+            CarryOverClaimedScoreRewards(state, legitimate.Keys);
+            state.BossStageRecords.Clear();
+            state.BossCharacterPoints.Clear();
+            state.BossChallengeHistory.Clear();
+            state.BossTotalScore = 0;
+            state.BossCurrentTotalScore = 0;
+            state.BossLastScoreTime = 0;
+            state.BossLevelType = 0;
+            state.BossList = [];
+            TrySelectOnlyOption(state);
+            return true;
+        }
+
+        private static bool EnforceP2PTierLegitimacy(SimulatedBattlefieldState state, int playerLevel) =>
+            EnforceP2PTierLegitimacy(state, playerLevel, out _);
+
+        private static bool EnforceP2PTierLegitimacy(SimulatedBattlefieldState state, int playerLevel, out bool activeReset)
+        {
+            activeReset = false;
             if (!P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked || state.BossActivityNo == 0)
                 return false;
 
@@ -2045,9 +2159,12 @@ namespace AscNet.GameServer.Handlers
                 if (!activeInvalid && !extraOptions)
                     return false;
 
+                bool upwardBracketSync = activeInvalid && IsUpwardLevelBracketSync(state, playerLevel);
                 state.BossListOptions = legitimate;
                 if (activeInvalid)
                 {
+                    activeReset = true;
+                    CarryOverClaimedScoreRewards(state, legitimate.Keys);
                     state.BossStageRecords.Clear();
                     state.BossResetStageIds.Clear();
                     state.BossCharacterPoints.Clear();
@@ -2055,20 +2172,33 @@ namespace AscNet.GameServer.Handlers
                     state.BossTotalScore = 0;
                     state.BossCurrentTotalScore = 0;
                     state.BossLastScoreTime = 0;
-                    state.BossNormalTaintedActivityNo = state.BossActivityNo;
-                    state.BossChallengeTaintedActivityNo = state.BossActivityNo;
+                    state.BossChallengeSelectedSection = 0;
+                    state.BossChallengeSelectedFeatureGroup = 0;
+                    // Moving upward out of a lower Commandant-level bracket (e.g. Lv 1 Basic -> Lv 80+ Advanced)
+                    // is legitimate progression, not a tier override; preserve existing taint instead of stamping it.
+                    if (!upwardBracketSync)
+                    {
+                        state.BossNormalTaintedActivityNo = state.BossActivityNo;
+                        state.BossChallengeTaintedActivityNo = state.BossActivityNo;
+                    }
                     state.BossLevelType = 0;
                     state.BossList = [];
                     TrySelectOnlyOption(state);
                 }
+                else if (state.BossLevelType == 0)
+                {
+                    activeReset = TrySelectOnlyOption(state);
+                }
                 return true;
             }
 
+            activeReset = true;
             int preservedNormalTaint = state.BossNormalTaintedActivityNo;
             int preservedChallengeTaint = state.BossChallengeTaintedActivityNo;
             state.BossOldLevelType = state.BossCleanOldLevelType > 0 ? state.BossCleanOldLevelType : ResolveInitialLevelType(playerLevel);
             state.BossMaxScore = Math.Max(0, state.BossCleanMaxScore);
             state.BossListOptions = BuildBossListOptions(state, playerLevel, state.BossActivityNo);
+            CarryOverClaimedScoreRewards(state, state.BossListOptions.Keys);
             state.BossStageRecords.Clear();
             state.BossResetStageIds.Clear();
             state.BossCharacterPoints.Clear();
@@ -2076,6 +2206,8 @@ namespace AscNet.GameServer.Handlers
             state.BossTotalScore = 0;
             state.BossCurrentTotalScore = 0;
             state.BossLastScoreTime = 0;
+            state.BossChallengeSelectedSection = 0;
+            state.BossChallengeSelectedFeatureGroup = 0;
             if (state.BossCleanActivityNo == state.BossActivityNo
                 && state.BossCleanLevelType > 0
                 && state.BossListOptions.TryGetValue(state.BossCleanLevelType, out List<int>? cleanList))
@@ -2107,13 +2239,23 @@ namespace AscNet.GameServer.Handlers
             Normalize(state);
             int playerLevel = checked((int)player.PlayerData.Level);
             int activity = CurrentActivity(now);
-            tierRestored = EnforceP2PTierLegitimacy(state, playerLevel);
+            tierRestored = false;
+            bool sameActivity = state.BossActivityNo == activity;
+            // Skip upward bracket sync on an expired cycle so rollover archives prior-week records and BossOldLevelType intact.
+            bool deferUpwardSyncToRollover = state.BossActivityNo != 0 && !sameActivity && IsUpwardLevelBracketSync(state, playerLevel);
+            if (state.BossActivityNo != 0 && !deferUpwardSyncToRollover)
+                tierRestored = EnforceP2PTierLegitimacy(state, playerLevel);
+            if (sameActivity && !tierRestored && SyncUnscoredUpwardBossBracket(state, playerLevel))
+                tierRestored = true;
             bool changed = tierRestored;
             if (state.BossActivityNo == 0)
             {
                 state.BossActivityNo = activity;
-                if (EnforceP2PTierLegitimacy(state, playerLevel))
-                    tierRestored = true;
+                state.BossTierOverridden = false;
+                state.BossCleanOldLevelType = 0;
+                state.BossCleanMaxScore = 0;
+                state.BossCleanActivityNo = 0;
+                state.BossCleanLevelType = 0;
                 state.BossOldLevelType = state.BossOldLevelType > 0 ? state.BossOldLevelType : ResolveInitialLevelType(playerLevel);
                 ResetCycle(state, playerLevel, activity);
                 changed = true;
@@ -2165,6 +2307,19 @@ namespace AscNet.GameServer.Handlers
             return changed;
         }
 
+        private static bool IsActiveBossSingleFight(Session session) =>
+            session.fight is { PreFight.PreFightData.StageId: > 0 } activeFight
+            && IsStage(activeFight.PreFight.PreFightData.StageId);
+
+        internal static void OnPlayerLevelChanged(Session session)
+        {
+            if (session.player?.SimulatedBattlefield is not { BossActivityNo: > 0 }
+                || session.stage is null
+                || IsActiveBossSingleFight(session))
+                return;
+            ReconcileLive(session, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), includeOwnershipSnapshot: false);
+        }
+
         internal static void ReconcileReconnect(Session session)
         {
             long reconcileNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -2186,11 +2341,13 @@ namespace AscNet.GameServer.Handlers
             if (rolledOver)
                 session.PendingBossSingleScore = null;
             bool reconciled = Reconcile(session.player, reconcileNow, out bool tierRestored);
+            if (tierRestored)
+                session.PendingBossSingleScore = null;
             if (reconciled)
                 session.player.Save();
             if (tierRestored)
                 HydrateBossStages(session, sendPushes: !includeOwnershipSnapshot);
-            if (rolledOver)
+            if (rolledOver || tierRestored)
                 WheelchairManualGuideManager.SendUpdate(session);
 
             List<StageDatum> syncedStages = SyncCycleStageScores(session.player.SimulatedBattlefield!, session.stage);
@@ -2881,16 +3038,36 @@ namespace AscNet.GameServer.Handlers
                 return;
             if (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
                 && !IsLegitimateP2PBossTier(state, checked((int)session.player.PlayerData.Level)))
+            {
+                session.log.Warn(
+                    $"PPC P2P publish suppressed for activity {state.BossActivityNo} " +
+                    $"(invalid tier: levelType={state.BossLevelType}, tierOverridden={state.BossTierOverridden}).");
                 return;
+            }
             long? timestamp = state.BossLastScoreTime > 0 ? state.BossLastScoreTime : null;
             if (stageType == 1)
             {
                 if (state.BossNormalTaintedActivityNo == state.BossActivityNo)
+                {
+                    if (P2P.P2PBridge.IsEnabled
+                        && (characters.Count == 0
+                            || CompetitiveLegitimacy.ValidateDeployedTeam(session, characters.Where(id => id > 0).Select(id => (uint)id)).Count == 0))
+                        session.log.Warn(
+                            $"Normal PPC P2P publish suppressed for activity {state.BossActivityNo} " +
+                            $"(levelType={state.BossLevelType}, tainted={state.BossNormalTaintedActivityNo}, tierOverridden={state.BossTierOverridden}).");
                     return;
+                }
                 List<uint> allTotalChars = CollectAllRankCharacterIds(state, 0);
-                if (allTotalChars.Count > 0
-                    && CompetitiveLegitimacy.ValidateDeployedTeam(session, allTotalChars).Count > 0)
-                    return;
+                if (allTotalChars.Count > 0)
+                {
+                    List<string> totalViolations = CompetitiveLegitimacy.ValidateDeployedTeam(session, allTotalChars);
+                    if (totalViolations.Count > 0)
+                    {
+                        if (P2P.P2PBridge.IsEnabled)
+                            session.log.Warn($"Normal PPC P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {totalViolations[0]}");
+                        return;
+                    }
+                }
                 List<int> totalChars = BuildRankCharacterIds(state, 0);
                 long activeTotal = ActiveNormalListTotal(state);
                 if (IsValidP2PNormalScore(state.BossLevelType, 0, activeTotal))
@@ -2909,12 +3086,27 @@ namespace AscNet.GameServer.Handlers
             else if (stageType == 3)
             {
                 if (state.BossChallengeTaintedActivityNo == state.BossActivityNo || !IsUsingWeeklyDefaultIntensive(state))
+                {
+                    if (P2P.P2PBridge.IsEnabled
+                        && (characters.Count == 0
+                            || CompetitiveLegitimacy.ValidateDeployedTeam(session, characters.Where(id => id > 0).Select(id => (uint)id)).Count == 0))
+                        session.log.Warn(
+                            $"Intensive PPC P2P publish suppressed for activity {state.BossActivityNo} " +
+                            $"(tainted={state.BossChallengeTaintedActivityNo}, defaultIntensive={IsUsingWeeklyDefaultIntensive(state)}, tierOverridden={state.BossTierOverridden}).");
                     return;
+                }
                 int challengeLevelType = ChallengeLevelType;
                 List<uint> allChallengeChars = CollectAllChallengeCharacterIds(state, 0);
-                if (allChallengeChars.Count > 0
-                    && CompetitiveLegitimacy.ValidateDeployedTeam(session, allChallengeChars).Count > 0)
-                    return;
+                if (allChallengeChars.Count > 0)
+                {
+                    List<string> challengeViolations = CompetitiveLegitimacy.ValidateDeployedTeam(session, allChallengeChars);
+                    if (challengeViolations.Count > 0)
+                    {
+                        if (P2P.P2PBridge.IsEnabled)
+                            session.log.Warn($"Intensive PPC P2P publish suppressed (over-cap build; run /p2p check or /p2p sanitize): {challengeViolations[0]}");
+                        return;
+                    }
+                }
                 List<int> bestTotalTeam = BuildChallengeCharacterIds(state, 0);
                 int total = ChallengeRankTotal(state, challengeLevelType);
                 if (IsValidP2PChallengeScore(challengeLevelType, 0, total))
@@ -2937,35 +3129,51 @@ namespace AscNet.GameServer.Handlers
                 return;
             Player? player = session.player;
             SimulatedBattlefieldState? state = player?.SimulatedBattlefield;
-            if (player is not null && state is not null && EnforceP2PTierLegitimacy(state, checked((int)player.PlayerData.Level)))
-            {
-                player.Save();
-                if (session.stage is not null && SyncCycleStageScores(state, session.stage) is { Count: > 0 } synced)
-                {
-                    session.stage.Save();
-                    session.SendPush(new NotifyStageData { StageList = synced });
-                }
-                if (session.stage is not null)
-                    HydrateBossStages(session, sendPushes: true);
-                session.SendPush(BuildLoginData(player, null));
-                return;
-            }
             if (player is null
                 || state is null
                 || state.BossActivityNo <= 0
                 || state.BossActivityNo != CurrentActivity(null)
-                || (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
-                    && !IsLegitimateP2PBossTier(state, checked((int)player.PlayerData.Level))))
+                || IsActiveBossSingleFight(session))
                 return;
+            Normalize(state);
+            if (EnforceP2PTierLegitimacy(state, checked((int)player.PlayerData.Level), out bool activeReset))
+            {
+                if (activeReset)
+                    session.PendingBossSingleScore = null;
+                player.Save();
+                if (session.stage is not null)
+                {
+                    if (SyncCycleStageScores(state, session.stage) is { Count: > 0 } synced)
+                    {
+                        session.stage.Save();
+                        session.SendPush(new NotifyStageData { StageList = synced });
+                    }
+                    HydrateBossStages(session, sendPushes: true);
+                    WheelchairManualGuideManager.SendUpdate(session);
+                }
+                session.SendPush(BuildLoginData(player, null));
+                if (activeReset)
+                    return;
+            }
+            if (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked
+                && !IsLegitimateP2PBossTier(state, checked((int)player.PlayerData.Level)))
+            {
+                if (state.BossTotalScore > 0 || HasAnyChallengeBossCycleScore(state))
+                    session.log.Warn(
+                        $"PPC P2P republish suppressed for activity {state.BossActivityNo} " +
+                        $"(invalid tier: levelType={state.BossLevelType}, tierOverridden={state.BossTierOverridden}).");
+                return;
+            }
 
             long? timestamp = state.BossLastScoreTime > 0 ? state.BossLastScoreTime : null;
             bool hasKnownGrade = state.BossLevelType > 0 && Grades.Value.Any(row => row.LevelType == state.BossLevelType);
             if (hasKnownGrade && state.BossNormalTaintedActivityNo != state.BossActivityNo)
             {
                 List<uint> allTotalChars = CollectAllRankCharacterIds(state, 0);
-                bool normalTeamClean = allTotalChars.Count == 0
-                    || CompetitiveLegitimacy.ValidateDeployedTeam(session, allTotalChars).Count == 0;
-                if (normalTeamClean)
+                List<string> normalViolations = allTotalChars.Count > 0
+                    ? CompetitiveLegitimacy.ValidateDeployedTeam(session, allTotalChars)
+                    : [];
+                if (normalViolations.Count == 0)
                 {
                     List<int> totalChars = BuildRankCharacterIds(state, 0);
                     long activeTotal = ActiveNormalListTotal(state);
@@ -2982,6 +3190,16 @@ namespace AscNet.GameServer.Handlers
                             P2P.P2PBridge.PublishScore(PpcBoard(state.BossActivityNo), state.BossLevelType, sectionId, sectionTotal, sectionChars, session, timestamp);
                     }
                 }
+                else if (state.BossTotalScore > 0)
+                {
+                    session.log.Warn($"Normal PPC P2P republish suppressed (over-cap build; run /p2p check or /p2p sanitize): {normalViolations[0]}");
+                }
+            }
+            else if (hasKnownGrade && state.BossTotalScore > 0 && state.BossNormalTaintedActivityNo == state.BossActivityNo)
+            {
+                session.log.Warn(
+                    $"Normal PPC P2P republish suppressed for activity {state.BossActivityNo} " +
+                    $"(levelType={state.BossLevelType}, tainted={state.BossNormalTaintedActivityNo}, tierOverridden={state.BossTierOverridden}).");
             }
 
             if (hasKnownGrade
@@ -2990,10 +3208,15 @@ namespace AscNet.GameServer.Handlers
             {
                 int challengeLevelType = ChallengeLevelType;
                 List<uint> allChallengeChars = CollectAllChallengeCharacterIds(state, 0);
-                bool challengeTeamClean = allChallengeChars.Count == 0
-                    || CompetitiveLegitimacy.ValidateDeployedTeam(session, allChallengeChars).Count == 0;
-                if (!challengeTeamClean)
+                List<string> challengeViolations = allChallengeChars.Count > 0
+                    ? CompetitiveLegitimacy.ValidateDeployedTeam(session, allChallengeChars)
+                    : [];
+                if (challengeViolations.Count > 0)
+                {
+                    if (HasAnyChallengeBossCycleScore(state))
+                        session.log.Warn($"Intensive PPC P2P republish suppressed (over-cap build; run /p2p check or /p2p sanitize): {challengeViolations[0]}");
                     return;
+                }
                 List<int> bestTotalTeam = BuildChallengeCharacterIds(state, 0);
                 int total = ChallengeRankTotal(state, challengeLevelType);
                 if (IsValidP2PChallengeScore(challengeLevelType, 0, total))
@@ -3016,6 +3239,13 @@ namespace AscNet.GameServer.Handlers
                     List<int> bestStageTeam = (record.Characters ?? []).Where(id => id > 0).Distinct().Take(3).ToList();
                     P2P.P2PBridge.PublishScore(PpcChallengeBoard(state.BossActivityNo), challengeLevelType, record.StageId, record.Score, bestStageTeam, session, timestamp);
                 }
+            }
+            else if (hasKnownGrade && HasAnyChallengeBossCycleScore(state)
+                && (state.BossChallengeTaintedActivityNo == state.BossActivityNo || !IsUsingWeeklyDefaultIntensive(state)))
+            {
+                session.log.Warn(
+                    $"Intensive PPC P2P republish suppressed for activity {state.BossActivityNo} " +
+                    $"(tainted={state.BossChallengeTaintedActivityNo}, defaultIntensive={IsUsingWeeklyDefaultIntensive(state)}, tierOverridden={state.BossTierOverridden}).");
             }
         }
 

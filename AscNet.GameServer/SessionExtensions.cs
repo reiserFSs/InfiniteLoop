@@ -136,6 +136,7 @@ namespace AscNet.GameServer
             {
                 MentorModule.OnPlayerLevelChanged(session);
                 ArenaModule.OnPlayerLevelChanged(session);
+                BossModule.OnPlayerLevelChanged(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
             }
 

@@ -191,7 +191,13 @@ namespace AscNet.GameServer.Handlers
                 ChallengeAreaTable initial = ResolveInitialChallenge((int)player.PlayerData.Level);
                 state.ArenaLevel = initial.ArenaLv;
                 state.ArenaChallengeId = initial.ChallengeId;
+                state.ArenaContributeScore = 0;
                 state.ArenaProtectedScore = 0;
+                state.ArenaTierOverridden = false;
+                state.ArenaCleanLevel = initial.ArenaLv;
+                state.ArenaCleanContributeScore = 0;
+                state.ArenaCleanProtectedScore = 0;
+                state.ArenaCleanTierSuspended = false;
                 state.ArenaActivityNo = activity;
                 state.ArenaJoined = false;
                 state.ArenaJoinActivity = 0;
@@ -942,7 +948,16 @@ namespace AscNet.GameServer.Handlers
             if (s.ArenaActivityNo != 0)
                 return;
             ChallengeAreaTable initial = ResolveInitialChallenge((int)player.PlayerData.Level);
-            s.ArenaActivityNo = CurrentActivity(now); s.ArenaLevel = initial.ArenaLv; s.ArenaChallengeId = initial.ChallengeId; s.ArenaProtectedScore = 0;
+            s.ArenaActivityNo = CurrentActivity(now);
+            s.ArenaLevel = initial.ArenaLv;
+            s.ArenaChallengeId = initial.ChallengeId;
+            s.ArenaContributeScore = 0;
+            s.ArenaProtectedScore = 0;
+            s.ArenaTierOverridden = false;
+            s.ArenaCleanLevel = initial.ArenaLv;
+            s.ArenaCleanContributeScore = 0;
+            s.ArenaCleanProtectedScore = 0;
+            s.ArenaCleanTierSuspended = false;
         }
 
         private static readonly Lazy<Dictionary<int, int>> MinReachableContributeScores = new(() =>
@@ -1322,12 +1337,20 @@ namespace AscNet.GameServer.Handlers
                 || state.ArenaPoint <= 0
                 || state.ArenaActivityNo <= 0
                 || state.ArenaActivityNo != CurrentActivity(null)
-                || state.ArenaChallengeId <= 0
-                || state.ArenaTaintedActivityNo == state.ArenaActivityNo
+                || state.ArenaChallengeId <= 0)
+                return;
+            if (state.ArenaTaintedActivityNo == state.ArenaActivityNo
                 || (P2P.P2PBridge.IsRestrictedCompetitiveCommandBlocked && !HasEarnedArenaTier(state, checked((int)player.PlayerData.Level)))
                 || EffectiveZoneOverride(state) != 0
                 || FluctuationFactor(state) != 1.0)
+            {
+                session.log.Warn(
+                    $"War Zone P2P republish suppressed for activity {state.ArenaActivityNo} " +
+                    $"(challenge={state.ArenaChallengeId}, tainted={state.ArenaTaintedActivityNo}, " +
+                    $"tierOverridden={state.ArenaTierOverridden}, zoneOverride={EffectiveZoneOverride(state)}, " +
+                    $"fluctuation={FluctuationFactor(state):0.###}).");
                 return;
+            }
 
             ChallengeAreaTable? challenge = Challenges.Value.SingleOrDefault(row => row.ChallengeId == state.ArenaChallengeId);
             if (challenge is null)
@@ -1350,9 +1373,15 @@ namespace AscNet.GameServer.Handlers
             foreach (int areaId in activeAreas)
             {
                 if (!AreaStages.Value.TryGetValue(areaId, out AreaStageTable? areaStage)
-                    || !Marks.Value.TryGetValue(areaStage.MarkId, out MarkTable? mark)
-                    || HasActiveScoreModifier(state, areaStage.MarkId))
+                    || !Marks.Value.TryGetValue(areaStage.MarkId, out MarkTable? mark))
                     return;
+                if (HasActiveScoreModifier(state, areaStage.MarkId))
+                {
+                    session.log.Warn(
+                        $"War Zone P2P republish suppressed for activity {state.ArenaActivityNo} " +
+                        $"(active score modifier on mark={areaStage.MarkId}, challenge={state.ArenaChallengeId}).");
+                    return;
+                }
                 int areaPoint = state.ArenaAreaMaxPoints?.GetValueOrDefault(areaId) ?? 0;
                 expectedPoint += Math.Clamp(areaPoint, 0, mark.MaxPoint);
             }

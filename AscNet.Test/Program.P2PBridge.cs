@@ -1477,10 +1477,9 @@ internal partial class Program
             while (harness.TryReadAvailablePacket("drain before live PPC tier revert check", out _)) { }
             InvokeRegisteredRequestHandler(nameof(BossSingleRankInfoRequest), harness.Session, 77_320, new BossSingleRankInfoRequest { SectionId = 0 });
             bool sawLiveBossPush = false;
-            for (int i = 0; i < 16; i++)
+            for (int i = 0; i < 16 && !sawLiveBossPush; i++)
             {
-                if (!harness.TryReadAvailablePacket("read live PPC tier revert packets", out Packet pkt))
-                    break;
+                Packet pkt = harness.ReadPacket("read live PPC tier revert packets");
                 if (pkt.Type == Packet.ContentType.Push)
                 {
                     Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(pkt.Content);
@@ -1492,6 +1491,7 @@ internal partial class Program
                     }
                 }
             }
+            while (harness.TryReadAvailablePacket("drain after live PPC tier revert check", out _)) { }
             AssertEqual(true, sawLiveBossPush, "live PPC handler pushes NotifyFubenBossSingleData on tier reversion");
             AssertEqual(2, ppcState.BossClaimedRewardIds.Count, "PPC tier reversion preserves BossClaimedRewardIds to prevent duplicate weekly rewards");
             AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "PPC tier reversion keeps normal taint so offline stamina/attempt resets cannot farm P2P PPC");
@@ -1533,8 +1533,9 @@ internal partial class Program
             ArenaModule.OnPlayerLevelChanged(harness.Session);
             AssertEqual(eliteChal.ChallengeId, ppcState.ArenaChallengeId, "leveling up to Lv 120 immediately aligns unscored Elite bracket to Lv 80-120");
             bool sawBracketPush = false;
-            for (int i = 0; i < 8 && harness.TryReadAvailablePacket("read OnPlayerLevelChanged push", out Packet lvPkt); i++)
+            for (int i = 0; i < 8 && !sawBracketPush; i++)
             {
+                Packet lvPkt = harness.ReadPacket("read OnPlayerLevelChanged push");
                 if (lvPkt.Type == Packet.ContentType.Push)
                 {
                     Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(lvPkt.Content);
@@ -1546,6 +1547,7 @@ internal partial class Program
                     }
                 }
             }
+            while (harness.TryReadAvailablePacket("drain after OnPlayerLevelChanged push", out _)) { }
             AssertEqual(true, sawBracketPush, "OnPlayerLevelChanged pushes NotifyArenaActivity when bracket changes");
 
             // 5i-2: Existing Lv 120 account stuck in Challenge 10 with a legitimate score migrates cleanly to Challenge 12,
@@ -1854,10 +1856,434 @@ internal partial class Program
             AssertEqual(backupLow.ChallengeId, noIgnoreScored.ChallengeId, "scored Backup Lv 1-54 leveling to Lv 55 never migrates into Ignore=1 Ch 2");
             localPlayer.PlayerData.Level = 120;
 
-            P2PBridge.SetConnectedForTests(false);
+            // 5l. Pain Cage upward level-bracket sync (Basic 5 -> Advanced 7 on Lv 1->120) must NOT taint clean P2P cycles,
+            //     must update immediately via BossModule.OnPlayerLevelChanged, and must still taint unearned/downgraded tiers.
+            // 5l-1: Unscored Lv 1 Basic (5) -> Lv 120 via BossModule.OnPlayerLevelChanged moves to Advanced (7) with 0 taint.
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossCleanLevelType = 0;
+            ppcState.BossCleanActivityNo = 0;
+            ppcState.BossCleanMaxScore = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossTotalScore = 0;
+            ppcState.BossCurrentTotalScore = 0;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossResetStageIds.Clear();
+            ppcState.BossCharacterPoints.Clear();
+            ppcState.BossChallengeHistory.Clear();
+            ppcState.BossClaimedRewardIds.Clear();
+            ppcState.BossChallengeCount = 0;
+            ppcState.BossAutoFightCount = 0;
+            // OnPlayerLevelChanged must be a safe no-op when BossActivityNo == 0 (pre-login / synthetic sessions).
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(0, ppcState.BossActivityNo, "BossModule.OnPlayerLevelChanged no-ops when BossActivityNo == 0");
+
+            NotifyFubenBossSingleData lv1BossInit = (NotifyFubenBossSingleData)buildBossLogin.Invoke(null, [localPlayer, (long?)null])!;
+            AssertEqual(5, lv1BossInit.FubenBossSingleData.LevelType, "Lv 1 account initializes into Basic PPC (5)");
+            localPlayer.PlayerData.Level = 120;
+            while (harness.TryReadAvailablePacket("drain before BossModule.OnPlayerLevelChanged", out _)) { }
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(7, ppcState.BossLevelType, "leveling up to Lv 120 immediately aligns Basic PPC (5) to Advanced PPC (7)");
+            AssertEqual(0, ppcState.BossNormalTaintedActivityNo, "unscored upward PPC level-bracket sync does NOT taint Normal PPC");
+            AssertEqual(0, ppcState.BossChallengeTaintedActivityNo, "unscored upward PPC level-bracket sync does NOT taint Intensive PPC");
+            bool sawBossLevelPush = false;
+            for (int i = 0; i < 12 && !sawBossLevelPush; i++)
+            {
+                Packet bossLvPkt = harness.ReadPacket("read BossModule.OnPlayerLevelChanged push");
+                if (bossLvPkt.Type == Packet.ContentType.Push)
+                {
+                    Packet.Push push = MessagePack.MessagePackSerializer.Deserialize<Packet.Push>(bossLvPkt.Content);
+                    if (push.Name == nameof(NotifyFubenBossSingleData))
+                    {
+                        NotifyFubenBossSingleData pushedBoss = MessagePack.MessagePackSerializer.Deserialize<NotifyFubenBossSingleData>(push.Content);
+                        AssertEqual(7, pushedBoss.FubenBossSingleData.LevelType, "BossModule.OnPlayerLevelChanged pushes LevelType=7");
+                        sawBossLevelPush = true;
+                    }
+                }
+            }
+            while (harness.TryReadAvailablePacket("drain after BossModule.OnPlayerLevelChanged push", out _)) { }
+            AssertEqual(true, sawBossLevelPush, "BossModule.OnPlayerLevelChanged pushes NotifyFubenBossSingleData on bracket change");
+
+            // 5l-2: Cleanly scored Basic (5) player leveling up to Lv 120 clears Basic records, carries over claimed score-reward slots,
+            //       moves to Advanced (7) untainted, publishes new Advanced score to P2P, and ranks #1 in BossSingleGetRankRequest.
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossClaimedRewardIds.Clear();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            var allBossScoreRewards = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.fuben.bosssingle.BossSingleScoreRewardTable>()
+                .OrderBy(r => r.Score).ThenBy(r => r.Id).ToList();
+            var grade5RewardGroup = grades.Single(g => g.LevelType == 5).RewardGroupId;
+            var grade7RewardGroup = grades.Single(g => g.LevelType == 7).RewardGroupId;
+            int basicFirstRewardId = allBossScoreRewards.First(r => r.LevelType == 5 && r.RewardGroupId == grade5RewardGroup).Id;
+            int advFirstRewardId = allBossScoreRewards.First(r => r.LevelType == 7 && r.RewardGroupId == grade7RewardGroup).Id;
+            ppcState.BossClaimedRewardIds.Add(basicFirstRewardId);
+            int basicSectionId = ppcState.BossList[0];
+            int basicStageId = allBossSections.First(s => s.SectionId == basicSectionId && s.AfreshId == grade8.AfreshId).StageId[0];
+            ppcState.BossStageRecords.Add(new AscNet.Common.Database.BossSingleStageRecordState
+            {
+                StageId = basicStageId,
+                Score = 382_460,
+                MaxScore = 382_460,
+                Characters = [ownedCharId],
+                MaxCharacters = [ownedCharId]
+            });
+            ppcState.BossTotalScore = 382_460;
+            ppcState.BossCurrentTotalScore = 382_460;
+            localPlayer.PlayerData.Level = 120;
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(7, ppcState.BossLevelType, "scored Basic (5) leveling to Lv 120 moves to Advanced (7)");
+            AssertEqual(0, ppcState.BossTotalScore, "Basic (5) scores are cleared when moving to Advanced (7)");
+            AssertEqual(0, ppcState.BossNormalTaintedActivityNo, "clean Basic (5) -> Advanced (7) upward migration stays untainted");
+            AssertEqual(0, ppcState.BossChallengeTaintedActivityNo, "clean Basic (5) -> Advanced (7) upward migration keeps Intensive untainted");
+            AssertEqual(true, ppcState.BossClaimedRewardIds.Contains(advFirstRewardId),
+                "Basic (5) -> Advanced (7) migration carries over claimed score-reward slot to prevent duplicate weekly Skull farming");
+
+            int advSectionId = ppcState.BossList[0];
+            int advStageId = allBossSections.First(s => s.SectionId == advSectionId && s.AfreshId == grade8.AfreshId).StageId[0];
+            ppcState.BossStageRecords.Add(new AscNet.Common.Database.BossSingleStageRecordState
+            {
+                StageId = advStageId,
+                Score = 383_020,
+                MaxScore = 383_020,
+                Characters = [ownedCharId],
+                MaxCharacters = [ownedCharId]
+            });
+            ppcState.BossTotalScore = 383_020;
+            ppcState.BossCurrentTotalScore = 383_020;
+            ppcState.BossLastScoreTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            bool publishedAdvTotal = false;
+            bool publishedAdvSection = false;
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out string advPubCmd))
+            {
+                if (advPubCmd.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal)
+                    && advPubCmd.Contains("\"bracket\":7", StringComparison.Ordinal)
+                    && advPubCmd.Contains("\"score\":383020", StringComparison.Ordinal))
+                {
+                    if (advPubCmd.Contains("\"sub_key\":0", StringComparison.Ordinal))
+                        publishedAdvTotal = true;
+                    if (advPubCmd.Contains($"\"sub_key\":{advSectionId}", StringComparison.Ordinal))
+                        publishedAdvSection = true;
+                }
+            }
+            AssertEqual(true, publishedAdvTotal && publishedAdvSection,
+                "post-migration Advanced PPC score publishes both total and section boards to P2P");
+            while (harness.TryReadAvailablePacket("drain before Advanced PPC rank check", out _)) { }
+            InvokeRegisteredRequestHandler(nameof(BossSingleGetRankRequest), harness.Session, 77_340,
+                new BossSingleGetRankRequest { Level = 7, SectionId = advSectionId });
+            BossSingleGetRankResponse advRankResp = ReadResponsePayload<BossSingleGetRankResponse>(
+                harness, 77_340, nameof(BossSingleGetRankResponse), "post-migration Advanced PPC rank", maxPacketsToRead: 8);
+            AssertEqual(1, advRankResp.RankNum, "post-migration Advanced PPC player ranks #1 instead of N/A");
+            AssertEqual(383_020, advRankResp.Score, "post-migration Advanced PPC response includes player score");
+
+            // 5l-3: Previously offline-tainted Basic (5) player leveling up to Lv 120 preserves pre-existing taint.
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            ppcState.BossNormalTaintedActivityNo = activityNo;
+            localPlayer.PlayerData.Level = 120;
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(7, ppcState.BossLevelType, "tainted Basic (5) leveling to Lv 120 moves to Advanced (7)");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "upward PPC bracket sync preserves pre-existing offline taint");
+
+            // 5l-4: Retroactive unearned Ultimate (8), legacy AfreshId=0 rows (LevelType=1/2), veteran offline level-down smurfing
+            //       (BossOldLevelType=7 -> Basic 5 -> Lv 120), and downward Lv 120 -> Lv 50 reversion all still taint on P2P.
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossLevelType = 8;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions[8] = bossSectionRows.Select(s => s.SectionId).ToList();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(7, ppcState.BossLevelType, "unearned retroactive Ultimate (8) reverts to Advanced (7)");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "unearned retroactive Ultimate (8) reversion still taints Normal PPC");
+            AssertEqual(activityNo, ppcState.BossChallengeTaintedActivityNo, "unearned retroactive Ultimate (8) reversion still taints Intensive PPC");
+
+            // Legacy AfreshId=0 LevelType=1 (MaxPlayerLevel=54) at Lv 120 must NOT bypass taint via upward sync.
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 1;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 1;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(7, ppcState.BossLevelType, "legacy AfreshId=0 LevelType=1 reverts to Advanced (7)");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "legacy AfreshId=0 LevelType=1 reversion still taints Normal PPC");
+
+            // Veteran account (BossOldLevelType=7) that dropped to Lv 54 before rollover to enter Basic (5) and then levels back to 120 MUST taint.
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 5;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            localPlayer.PlayerData.Level = 120;
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(7, ppcState.BossLevelType, "veteran BossOldLevelType=7 smurfing Basic (5) reverts to Advanced (7)");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "veteran offline level-down smurfing Basic (5) -> Advanced (7) still taints Normal PPC");
+
+            ppcState.BossLevelType = 7;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            localPlayer.PlayerData.Level = 50;
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(5, ppcState.BossLevelType, "downward Lv 120 -> Lv 50 in Advanced (7) reverts to Basic (5)");
+            AssertEqual(activityNo, ppcState.BossNormalTaintedActivityNo, "downward PPC level reversion still taints Normal PPC");
+            localPlayer.PlayerData.Level = 120;
+
+            // 5l-5: Offline Intensive overrides are cleared when BossTierOverridden reverts on P2P return,
+            //       offline tier-hop (/ppc tier 8 -> claim -> /ppc tier 7) still carries over claimed rewards,
+            //       and PublishCurrentScoresIfEligible clears PendingBossSingleScore even at score 0 and defers during active fights.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossLevelType = 7;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossListOptions = new();
+            ppcState.BossClaimedRewardIds.Clear();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            BossModule.SetTierFromCommand(harness.Session, 8);
+            while (harness.TryReadAvailablePacket("drain after offline /ppc tier 8", out _)) { }
+            int ultFirstRewardId = allBossScoreRewards.First(r => r.LevelType == 8 && r.RewardGroupId == grade8.RewardGroupId).Id;
+            ppcState.BossClaimedRewardIds.Add(ultFirstRewardId);
+            // Hop back to Advanced (7) offline before returning to P2P so BossLevelType == 7 and BossTotalScore == 0.
+            BossModule.SetTierFromCommand(harness.Session, 7);
+            while (harness.TryReadAvailablePacket("drain after offline /ppc tier 7 hop", out _)) { }
+            AssertEqual(true, ppcState.BossClaimedRewardIds.Contains(advFirstRewardId),
+                "offline /ppc tier 8 -> /ppc tier 7 carries over claimed score-reward slot");
+            ppcState.BossClaimedRewardIds.Remove(advFirstRewardId);
+            ppcState.BossChallengeSelectedSection = 9999;
+            ppcState.BossChallengeSelectedFeatureGroup = 99;
+            harness.Session.PendingBossSingleScore = new AscNet.GameServer.Game.BossSinglePendingScore { StageId = advStageId, StageType = 1, IsWin = true };
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            while (harness.TryReadAvailablePacket("drain after PublishCurrentScoresIfEligible tier revert", out _)) { }
+            AssertEqual(7, ppcState.BossLevelType, "PublishCurrentScoresIfEligible reverts BossTierOverridden on P2P return");
+            AssertEqual(0, ppcState.BossChallengeSelectedSection, "P2P tier reversion clears offline BossChallengeSelectedSection override");
+            AssertEqual(0, ppcState.BossChallengeSelectedFeatureGroup, "P2P tier reversion clears offline BossChallengeSelectedFeatureGroup override");
+            AssertEqual(true, harness.Session.PendingBossSingleScore is null,
+                "score-0 BossTierOverridden reversion clears PendingBossSingleScore");
+            AssertEqual(true, ppcState.BossClaimedRewardIds.Contains(advFirstRewardId),
+                "P2P tier reversion carries over claimed Ultimate score-reward slot even after offline tier hop");
+
+            // Extra invalid option in BossListOptions with valid active Advanced (7) prunes extra option AND still publishes valid score.
+            ppcState.BossActivityNo = activityNo;
+            ppcState.BossOldLevelType = 7;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossLevelType = 7;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            ppcState.BossListOptions[8] = bossSectionRows.Select(s => s.SectionId).ToList();
+            int prunedAdvSectionId = ppcState.BossList[0];
+            int prunedAdvStageId = allBossSections.First(s => s.SectionId == prunedAdvSectionId && s.AfreshId == grade8.AfreshId).StageId[0];
+            ppcState.BossStageRecords =
+            [
+                new AscNet.Common.Database.BossSingleStageRecordState
+                {
+                    StageId = prunedAdvStageId,
+                    Score = 350_000,
+                    MaxScore = 350_000,
+                    Characters = [ownedCharId],
+                    MaxCharacters = [ownedCharId]
+                }
+            ];
+            ppcState.BossTotalScore = 350_000;
+            ppcState.BossCurrentTotalScore = 350_000;
+            ppcState.BossLastScoreTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            while (P2PBridge.TryDequeueOutboundCommandForTests(out _)) { }
+            BossModule.PublishCurrentScoresIfEligible(harness.Session);
+            while (harness.TryReadAvailablePacket("drain after extraOptions prune republish", out _)) { }
+            AssertEqual(false, ppcState.BossListOptions.ContainsKey(8), "PublishCurrentScoresIfEligible prunes unearned Ultimate (8) option");
+            AssertEqual(true, P2PBridge.TryDequeueOutboundCommandForTests(out string prunedPubCmd)
+                && prunedPubCmd.Contains($"\"board\":\"ppc:{activityNo}\"", StringComparison.Ordinal)
+                && prunedPubCmd.Contains("\"bracket\":7", StringComparison.Ordinal)
+                && prunedPubCmd.Contains("\"score\":350000", StringComparison.Ordinal),
+                "pruning extra BossListOptions without changing active Advanced (7) still publishes valid score");
+
+            // Mid-Boss-Single-fight guard: both OnPlayerLevelChanged and PublishCurrentScoresIfEligible defer while a PPC fight is active.
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            int midBossSectionId = ppcState.BossList[0];
+            int midBossStageId = allBossSections.First(s => s.SectionId == midBossSectionId && s.AfreshId == grade8.AfreshId).StageId[0];
+            harness.Session.fight = new AscNet.GameServer.Game.Fight(
+                new PreFightRequest
+                {
+                    PreFightData = new PreFightRequest.PreFightRequestPreFightData
+                    {
+                        StageId = checked((uint)midBossStageId),
+                        BossSingleStageType = 1,
+                        CardIds = [checked((uint)ownedCharId)]
+                    }
+                },
+                fightId: 1);
+            try
+            {
+                localPlayer.PlayerData.Level = 120;
+                BossModule.OnPlayerLevelChanged(harness.Session);
+                AssertEqual(5, ppcState.BossLevelType, "BossModule.OnPlayerLevelChanged defers while a Boss Single fight is active");
+                BossModule.PublishCurrentScoresIfEligible(harness.Session);
+                AssertEqual(5, ppcState.BossLevelType, "BossModule.PublishCurrentScoresIfEligible defers while a Boss Single fight is active");
+            }
+            finally
+            {
+                harness.Session.fight = null;
+            }
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            while (harness.TryReadAvailablePacket("drain after post-fight BossModule.OnPlayerLevelChanged", out _)) { }
+            AssertEqual(7, ppcState.BossLevelType, "BossModule.OnPlayerLevelChanged aligns once Boss Single fight completes");
+
+            // 5l-6: Offline unscored Lv 1 Basic (5) -> Lv 120 aligns to Advanced (7), while offline scored Basic (5) stays in Basic (5).
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "0");
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossResetStageIds.Clear();
+            ppcState.BossCharacterPoints.Clear();
+            ppcState.BossChallengeHistory.Clear();
+            ppcState.BossChallengeCount = 0;
+            ppcState.BossAutoFightCount = 0;
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(5, ppcState.BossLevelType, "offline Lv 1 starts in Basic PPC (5)");
+            localPlayer.PlayerData.Level = 120;
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            while (harness.TryReadAvailablePacket("drain after offline unscored BossModule.OnPlayerLevelChanged", out _)) { }
+            AssertEqual(7, ppcState.BossLevelType, "offline unscored Lv 1 -> Lv 120 aligns Basic PPC (5) to Advanced PPC (7)");
+
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            ppcState.BossStageRecords.Add(new AscNet.Common.Database.BossSingleStageRecordState
+            {
+                StageId = midBossStageId,
+                Score = 100_000,
+                MaxScore = 100_000,
+                Characters = [ownedCharId],
+                MaxCharacters = [ownedCharId]
+            });
+            ppcState.BossTotalScore = 100_000;
+            ppcState.BossCurrentTotalScore = 100_000;
+            localPlayer.PlayerData.Level = 120;
+            BossModule.OnPlayerLevelChanged(harness.Session);
+            AssertEqual(5, ppcState.BossLevelType, "offline scored Basic (5) stays in Basic (5) on Lv 1 -> Lv 120");
+
+            // 5l-7: Fresh ArenaActivityNo == 0 initialization clears stale ContributeScore, ArenaTierOverridden, and ArenaClean* fields.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            ppcState.ArenaActivityNo = 0;
+            ppcState.ArenaContributeScore = 100;
+            ppcState.ArenaTierOverridden = true;
+            ppcState.ArenaCleanLevel = legendChal.ArenaLv;
+            ppcState.ArenaCleanContributeScore = 100;
+            ppcState.ArenaCleanProtectedScore = 2;
+            ppcState.ArenaCleanTierSuspended = true;
+            (_, NotifyArenaActivity freshArenaInit) = ArenaModule.ReconcileLogin(harness.Session);
+            AssertEqual(eliteChal.ChallengeId, freshArenaInit.ChallengeId, "fresh ArenaActivityNo==0 initializes to initial Elite bracket");
+            AssertEqual(0, ppcState.ArenaContributeScore, "fresh ArenaActivityNo==0 clears stale ArenaContributeScore");
+            AssertEqual(false, ppcState.ArenaTierOverridden, "fresh ArenaActivityNo==0 clears stale ArenaTierOverridden");
+            AssertEqual(eliteChal.ArenaLv, ppcState.ArenaCleanLevel, "fresh ArenaActivityNo==0 resets ArenaCleanLevel");
+            AssertEqual(0, ppcState.ArenaCleanContributeScore, "fresh ArenaActivityNo==0 resets ArenaCleanContributeScore");
+            AssertEqual(false, ppcState.ArenaCleanTierSuspended, "fresh ArenaActivityNo==0 clears ArenaCleanTierSuspended");
+
+            // 5l-8: Weekly rollover after Lv 1 Basic (5) clear -> Lv 120 preserves W1 BossHistory and BossOldLevelType=5,
+            //       then cleanly opens W2 in Advanced (7) with 0 taint.
+            Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", "1");
+            localPlayer.PlayerData.Level = 1;
+            ppcState.BossActivityNo = 0;
+            ppcState.BossOldLevelType = 0;
+            ppcState.BossCleanOldLevelType = 0;
+            ppcState.BossLevelType = 0;
+            ppcState.BossMaxScore = 0;
+            ppcState.BossTierOverridden = false;
+            ppcState.BossNormalTaintedActivityNo = 0;
+            ppcState.BossChallengeTaintedActivityNo = 0;
+            ppcState.BossListOptions = new();
+            ppcState.BossList = [];
+            ppcState.BossStageRecords.Clear();
+            ppcState.BossHistory.Clear();
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            int rolloverBasicSectionId = ppcState.BossList[0];
+            int rolloverBasicStageId = allBossSections.First(s => s.SectionId == rolloverBasicSectionId && s.AfreshId == grade8.AfreshId).StageId[0];
+            ppcState.BossStageRecords.Add(new AscNet.Common.Database.BossSingleStageRecordState
+            {
+                StageId = rolloverBasicStageId,
+                Score = 450_000,
+                MaxScore = 450_000,
+                Characters = [ownedCharId],
+                MaxCharacters = [ownedCharId]
+            });
+            ppcState.BossTotalScore = 450_000;
+            ppcState.BossCurrentTotalScore = 450_000;
+            ppcState.BossActivityNo = activityNo - 1;
+            localPlayer.PlayerData.Level = 120;
+            _ = buildBossLogin.Invoke(null, [localPlayer, (long?)null]);
+            AssertEqual(activityNo, ppcState.BossActivityNo, "rollover after Lv 1->120 advances BossActivityNo");
+            AssertEqual(5, ppcState.BossOldLevelType, "rollover preserves genuine prior-week Basic (5) BossOldLevelType");
+            AssertEqual(true, ppcState.BossHistory.Any(h => h.StageId == rolloverBasicStageId && h.Score == 450_000),
+                "rollover archives prior-week Basic (5) records before switching to Advanced (7)");
+            AssertEqual(7, ppcState.BossLevelType, "rollover opens new week in Advanced (7) for Lv 120");
+            AssertEqual(0, ppcState.BossNormalTaintedActivityNo, "rollover Lv 1->120 stays untainted");
         }
         finally
         {
+            P2PBridge.SetConnectedForTests(false);
             Environment.SetEnvironmentVariable("ASCNET_P2P_ENABLED", origP2PEnv);
             ArenaLocalScoreSettings.PathOverride = origScoreSettingsPath;
             try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }

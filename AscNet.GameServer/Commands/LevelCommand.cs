@@ -34,6 +34,7 @@ namespace AscNet.GameServer.Commands
                 session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
                 ArenaModule.OnPlayerLevelChanged(session);
+                BossModule.OnPlayerLevelChanged(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
             }
             else if (playerLevels.Any(x => x.Level == level))
@@ -70,6 +71,7 @@ namespace AscNet.GameServer.Commands
                 session.character.Save();
                 MentorModule.OnPlayerLevelChanged(session);
                 ArenaModule.OnPlayerLevelChanged(session);
+                BossModule.OnPlayerLevelChanged(session);
                 P2P.P2PBridge.SyncLocalProfile(session);
             }
             else
