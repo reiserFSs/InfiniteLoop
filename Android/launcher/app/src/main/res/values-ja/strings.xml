@@ -591,4 +591,6 @@
     <string name="mod_progress_phase">現在の処理：%1$s</string>
     <string name="mod_language">言語・翻訳</string>
     <string name="mod_language_desc">ゲームを別の言語で遊べます。公式の訳があればそれを使い、残りは自動翻訳します。</string>
+    <string name="whats_new_title">Infinite Loop Android %1$s の更新内容</string>
+    <string name="whats_new_fallback">Infinite Loop Android %1$s にアップデートしました。</string>
 </resources>

@@ -98,6 +98,9 @@ namespace AscNet.SDKServer.Controllers
                     "task" => OfflinePlayerRest.MissionName(id),
                     "room" => OfflinePlayerRest.RoomName(id),
                     "player" => PlayerName(id),
+                    "relinkItem" => OfflineRelink.ItemName(id),
+                    "relinkEquip" => OfflineRelink.EquipName(id),
+                    "relinkStage" => OfflineRelink.StageName(id),
                     _ => null,
                 };
                 if (other is not null)

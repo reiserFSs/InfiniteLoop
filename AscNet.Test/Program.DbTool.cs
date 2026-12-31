@@ -48,6 +48,7 @@ namespace AscNet.Test
                     (nameof(ValidateDbToolContent), () => ValidateDbToolContent()),
                     (nameof(ValidateDbToolModesA), () => ValidateDbToolModesA()),
                     (nameof(ValidateDbToolModesB), () => ValidateDbToolModesB()),
+                    (nameof(ValidateDbToolRelink), () => ValidateDbToolRelink()),
                     (nameof(ValidateDbToolReview), () => ValidateDbToolReview(scratch)),
                     (nameof(ValidateDbToolConveniences), () => ValidateDbToolConveniences(scratch)),
                     (nameof(ValidateDbToolAuditB), () => ValidateDbToolAuditB()),

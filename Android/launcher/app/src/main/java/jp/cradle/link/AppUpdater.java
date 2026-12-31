@@ -96,6 +96,21 @@ final class AppUpdater {
         return build;
     }
 
+    static String fetchReleaseNotes(String repository, String version) throws IOException, JSONException {
+        if (!UpdateChecker.validRepository(repository)
+                || UpdateChecker.versionOfTag(UpdateChecker.TAG_PREFIX + version) == null) return null;
+        String url = "https://api.github.com/repos/" + repository + "/releases/tags/" + UpdateChecker.TAG_PREFIX + version;
+        byte[] data;
+        try {
+            data = read(url, MAX_SUMS_BYTES);
+        } catch (Retry.HttpStatus error) {
+            if (error.code == HttpURLConnection.HTTP_NOT_FOUND) return null;
+            throw error;
+        }
+        JSONObject release = new JSONObject(new String(data, StandardCharsets.UTF_8));
+        return WhatsNew.formatNotes(release.optString("body", ""), version);
+    }
+
     private static List<UpdateChecker.ReleaseInfo> parse(String json) throws JSONException {
         JSONArray array = new JSONArray(json);
         List<UpdateChecker.ReleaseInfo> releases = new ArrayList<>();

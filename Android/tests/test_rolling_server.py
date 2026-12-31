@@ -216,9 +216,9 @@ class RollingPublishTests(unittest.TestCase):
         self.publish(1)
         self.assertEqual(publisher.TITLE, self.title)
         self.assertEqual(publisher.NOTES, self.notes)
-        for words in ("サーバーのみ", "always the latest"):
+        for words in ("Server only", "always the latest"):
             self.assertIn(words, self.title)
-        for words in ("これはアプリではありません", "This is not the app", "android-v", "Infinite-Loop.apk"):
+        for words in ("This is not the app", "android-v", "Infinite-Loop.apk"):
             self.assertIn(words, self.notes)
         self.calls.clear()
         self.publish(2)

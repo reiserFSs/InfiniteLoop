@@ -6846,22 +6846,36 @@ namespace AscNet.Test
             AssertEqual(0, reconnectResponse.Code, "ReconnectResponse valid token Code");
             AssertEqual(reconnectToken, reconnectResponse.ReconnectToken, "ReconnectResponse valid token ReconnectToken");
 
+            bool sawBossSingleSnapshot = false;
+            for (int reconcilePacketIndex = 0; reconcilePacketIndex < 16 && !sawBossSingleSnapshot; reconcilePacketIndex++)
+            {
+                Packet reconcilePacket = harness.ReadPacket($"ReconnectRequest reconcile push {reconcilePacketIndex + 1}");
+                if (reconcilePacket.Type != Packet.ContentType.Push)
+                    throw new InvalidDataException($"ReconnectRequest reconcile push {reconcilePacketIndex + 1}: expected Push, got {reconcilePacket.Type}.");
+                Packet.Push reconcilePush = MessagePackSerializer.Deserialize<Packet.Push>(reconcilePacket.Content);
+                if (reconcilePush.Name == nameof(NotifyFubenBossSingleData))
+                    sawBossSingleSnapshot = true;
+            }
+            if (!sawBossSingleSnapshot)
+                throw new InvalidDataException("ReconnectRequest: expected NotifyFubenBossSingleData reconcile push before ReconnectAck.");
+            while (harness.TryReadAvailablePacket("ReconnectRequest trailing push", out _)) { }
+
             harness.SendClientPush("ReconnectAck", []);
 
-            if (harness.TryReadAvailablePacket("ReconnectAck client push follow-up packet", out Packet followUpPacket)
-                && followUpPacket.Type == Packet.ContentType.Push)
+            string[] forbiddenStartupReplayPushes =
+            [
+                nameof(NotifyLogin),
+                nameof(NotifyPayInfo),
+                "NotifyPassportBaseInfo",
+                nameof(NotifyItemDataList),
+                nameof(NotifyStageData),
+                nameof(NotifyCharacterDataList)
+            ];
+            while (harness.TryReadAvailablePacket("ReconnectAck client push follow-up packet", out Packet followUpPacket))
             {
+                if (followUpPacket.Type != Packet.ContentType.Push)
+                    continue;
                 Packet.Push followUpPush = MessagePackSerializer.Deserialize<Packet.Push>(followUpPacket.Content);
-                string[] forbiddenStartupReplayPushes =
-                [
-                    nameof(NotifyLogin),
-                    nameof(NotifyPayInfo),
-                    "NotifyPassportBaseInfo",
-                    nameof(NotifyItemDataList),
-                    nameof(NotifyStageData),
-                    nameof(NotifyCharacterDataList)
-                ];
-
                 if (forbiddenStartupReplayPushes.Contains(followUpPush.Name))
                     throw new InvalidDataException($"ReconnectAck client push follow-up packet: expected no startup replay push, observed {followUpPush.Name}.");
             }

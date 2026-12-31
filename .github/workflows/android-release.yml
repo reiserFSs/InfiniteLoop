@@ -469,7 +469,17 @@ jobs:
           PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
           set -euo pipefail
-          notes="${NOTES:-Infinite Loop for Android $VERSION}"
+          notes="$NOTES"
+          if [ -z "${notes//[[:space:]]/}" ]; then
+            prev_tag="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false and .tag_name != "android-server-latest" and (.tag_name | startswith("android-v"))) | .tag_name' 2>/dev/null | head -n 1 || true)"
+            if [ -n "$prev_tag" ]; then
+              commits="$(gh api "repos/$GITHUB_REPOSITORY/compare/${prev_tag}...${GITHUB_SHA}" --jq '[.commits[].commit.message | split("\n")[0] | select((startswith("Merge ") or startswith("release(android): bump ")) | not)] | .[0:30] | map("- " + .) | join("\n")' 2>/dev/null || true)"
+              if [ -n "${commits//[[:space:]]/}" ]; then
+                notes="$commits"
+              fi
+            fi
+          fi
+          notes="${notes:-Infinite Loop for Android $VERSION}"
           extra=()
           if [ "$PRERELEASE" = "true" ]; then extra+=(--prerelease); fi
           gh release create "android-v$VERSION" dist/Infinite-Loop.apk dist/SHA256SUMS dist/Infinite-Loop-Android.zip \

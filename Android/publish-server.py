@@ -17,17 +17,8 @@ PART = re.compile(r"server-part-([0-9a-f]{64})\.tar\.gz")
 SOURCE = re.compile(r"[0-9a-f]{64}")
 # What the release page says. It is the server on its own, rebuilt from main, that installed apps update their server from;
 # people install the app from the android-vX.Y.Z release instead.
-TITLE = "サーバーのみ（常に最新）/ Server only (always the latest)"
+TITLE = "Server only (always the latest)"
 NOTES = """\
-**これはアプリではありません。** Infinite Loop のサーバー本体だけを置いている場所です。
-
-- main のサーバーが変わるたびに自動で作り直され、いつも最新の 1 つだけが置かれています。
-- アプリは「サーバーを更新」で、ここから最新のサーバーを取ってきます（変わった部分だけをダウンロードします）。
-- アプリを入れる・更新するときは、`android-v` で始まるリリースの Infinite-Loop.apk を使ってください。ここのファイルを手で使う必要はありません。
-- サーバーに関係しない変更では作り直されません。
-
----
-
 **This is not the app.** It holds only the Infinite Loop server.
 
 - It is rebuilt automatically whenever the server on main changes, and only the newest build is kept here.
