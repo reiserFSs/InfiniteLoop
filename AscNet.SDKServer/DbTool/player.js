@@ -16,6 +16,10 @@
     }
     return cache.get(uid);
   }
+  function bagItems(p) {
+    const currencyIds = new Set(p.currencies.map(x => x.id));
+    return p.items.filter(x => x.count > 0 && !currencyIds.has(x.id));
+  }
   const equipCache = new Map(); // uid -> Promise<equips>
   function playerEquips(uid) {
     if (!equipCache.has(uid)) {
@@ -32,15 +36,15 @@
   function forget(uid) { cache.delete(uid); equipCache.delete(uid); extras.delete(uid); forgetHooks.forEach(fn => fn(uid)); }
 
   /** Posts a change for the player, reloads their data and redraws the screen in place. */
-  async function write(uid, path, body, button, message) {
+  async function write(uid, path, body, button, message, refresh = A.render) {
     write.lastError = null;
     return busy(button, async () => {
       try {
         const data = await api('POST', path, Object.assign({ uid: Number(uid) }, body));
         forget(uid);
-        await player(uid);
+        const updated = await player(uid);
         toast(typeof message === 'function' ? message(data.result) : message || t('saved'));
-        A.render();
+        refresh(updated);
         return data.result === undefined ? true : data.result;
       } catch (e) {
         write.lastError = e;
@@ -150,15 +154,16 @@
         game ? null : el('p', { class: 'note' }, t('noGameData')),
         ...hubSections(uid, p, {
           edit: [
-            row({ lead: 'box', title: t('items'), end: count(p.items.length, 'unitKinds'), chevron: true, onclick: go('items') }),
+            row({ lead: 'id', title: t('profileAndMoney'), meta: t('profileMeta'), chevron: true, onclick: go('profile') }),
             row({ lead: 'person', title: t('characters'), end: count(p.characters.length, 'unitPeople'), chevron: true, onclick: go('chars') }),
-            row({ lead: 'sword', title: t('equips'), end: count(p.equipCount, 'unitPieces'), chevron: true, onclick: go('equips') }),
-            row({ lead: 'mail', title: t('mail'), end: count(mails ? mails.length : null, 'unitLetters'), chevron: true, onclick: go('mail') }),
+            row({ lead: 'sword', title: t('hubEquips'), end: count(p.equipCount, 'unitPieces'), chevron: true, onclick: go('equips') }),
+            ...(game ? [row({ lead: 'cub', title: t('ch.cubs'), meta: t('ch.cubListMeta'), chevron: true, onclick: go('cubs') })] : []),
+            row({ lead: 'sparkle', title: t('looks'), meta: t('looksMeta'), chevron: true, onclick: go('looks') }),
+            row({ lead: 'box', title: t('items'), end: count(bagItems(p).length, 'unitKinds'), chevron: true, onclick: go('items') }),
           ],
           progress: [
-            row({ lead: 'sparkle', title: t('looks'), meta: t('looksMeta'), chevron: true, onclick: go('looks') }),
+            row({ lead: 'mail', title: t('mail'), end: count(mails ? mails.length : null, 'unitLetters'), chevron: true, onclick: go('mail') }),
             row({ lead: 'flag', title: t('stages'), end: cleared != null ? count(cleared, 'unitClears') : null, chevron: true, onclick: go('stages') }),
-            row({ lead: 'id', title: t('profileAndMoney'), meta: t('profileMeta'), chevron: true, onclick: go('profile') }),
           ],
         }),
         section(t('hubAdvanced'), list([
@@ -171,6 +176,18 @@
   });
 
   // ---- a count editor used by items and currencies ----
+  function removeItem(uid, item, button) {
+    return confirm({ title: t('removeItemTitle', item.name), body: t('undoable'), ok: t('remove'), danger: true })
+      .then(ok => ok ? write(uid, '/player/item/remove', { id: item.id }, button) : undefined);
+  }
+
+  function countActions(setCount, item, removable, remove) {
+    const max = { label: t('setToMax'), icon: 'plus', run: () => setCount(item, item.max) };
+    return removable
+      ? [[max], [{ label: t('remove'), icon: 'trash', danger: true, run: () => remove(item) }]]
+      : [[max, { label: t('setToZero'), icon: 'minus', run: () => setCount(item, 0) }]];
+  }
+
   function countSheet(uid, item, { removable }) {
     const st = A.stepper(item.count, { min: 0, max: item.max, label: t('count') });
     const save = el('button', { class: 'btn primary', type: 'button' }, t('save'));
@@ -178,6 +195,7 @@
     const s = sheet({
       title: item.name, sub: `ID ${item.id}`,
       body: el('div', { class: 'form' },
+        item.description?.trim() ? el('p', { class: 'count-sheet-description' }, item.description) : null,
         el('label', { class: 'field' }, el('span', {}, t('count')), st.node, el('small', {}, t('limitIs', fmt(item.max)))),
         el('div', { class: 'chips' },
           el('button', { class: 'chip', type: 'button', onclick: () => st.set(item.max) }, t('toLimit')),
@@ -190,33 +208,51 @@
       if (await write(uid, '/player/item', { id: item.id, count: n }, save) !== undefined) s.close();
     });
     if (remove) remove.addEventListener('click', async () => {
-      if (!await confirm({ title: t('removeItemTitle', item.name), body: t('undoable'), ok: t('remove'), danger: true })) return;
-      if (await write(uid, '/player/item/remove', { id: item.id }, remove) !== undefined) s.close();
+      if (await removeItem(uid, item, remove) !== undefined) s.close();
     });
   }
 
   // ---- items ----
+  function inventoryTable(items, edit, options = {}) {
+    const columns = [
+      { label: t('name'), value: x => x.name, sortable: true,
+        render: x => {
+          const button = el('button', { class: 'inventory-table-name', type: 'button', onclick: () => edit(x) }, x.name);
+          return options.hideSort ? button : A.hoverTooltip(button, x.name, { onlyWhenClipped: true });
+        } },
+      { label: t('count'), value: x => x.count, sortable: true, render: x => el('span', { class: 'num' }, fmt(x.count),
+        el('small', { class: 'inventory-table-limit' }, `(${t('limitIs', fmt(x.max))})`)) },
+    ];
+    if (!options.hideSort) columns.unshift({ label: 'ID', value: x => x.id, sortable: true, render: x => el('span', { class: 'num' }, x.id) });
+    const table = A.dataTable(columns, items, { ...options, onClick: edit });
+    table.classList.add('inventory-table', options.hideSort ? 'currency-table' : 'owned-items-table');
+    return table;
+  }
   const LIMIT = 80;
-  const itemsView = new Map(); // uid -> { limit, query }
+  const itemsView = new Map(); // uid -> { limit, query, sort }
   A.route('/p/:uid/items', async ({ uid }, seq) => {
     A.screen(seq, { title: t('items'), back: `/p/${uid}`, body: skeleton(8) });
     const p = await player(uid);
+    const owned = bagItems(p);
     // how far the list was opened survives redrawing after a save
-    if (!itemsView.has(uid)) itemsView.set(uid, { limit: LIMIT, query: '' });
+    if (!itemsView.has(uid)) itemsView.set(uid, { limit: LIMIT, query: '', sort: { index: 0, descending: false } });
     const v = itemsView.get(uid);
     let query = '';
-    const search = A.searchField(t('filterOwned'), q => { if (q !== v.query) { v.query = q; v.limit = LIMIT; } query = q; draw(); });
+    const search = A.searchField(t('filterOwnedItems'), q => { if (q !== v.query) { v.query = q; v.limit = LIMIT; } query = q; draw(); });
     const holder = el('div');
+    const setCount = A.once((item, count) => {
+      if (count !== item.count) return write(uid, '/player/item', { id: item.id, count });
+    });
     function draw() {
-      const items = p.items.filter(x => A.matches(query, x));
+      const items = owned.filter(x => A.matches(query, x));
       if (!p.hasInventory) { holder.fill(empty(t('noGameDataTitle'), t('noGameData'))); return; }
       if (!items.length) { holder.fill(query ? empty(t('noMatch'), t('noOwnedMatch')) : empty(t('noItemsTitle'), t('noItemsText'))); return; }
       holder.fill(
         el('h2', { class: 'label' }, t('ownedCount', fmt(items.length))),
-        list(items.slice(0, v.limit).map(x => row({
-          title: x.name, meta: `ID ${x.id} · ${t('limitIs', fmt(x.max))}`, end: el('span', { class: 'value' }, fmt(x.count)),
-          onclick: () => countSheet(uid, x, { removable: true }),
-        }))),
+        inventoryTable(items, x => countSheet(uid, x, { removable: true }), {
+          sort: v.sort, limit: v.limit, onSort: sort => { v.sort = sort; },
+          contextActions: item => countActions(setCount, item, true, x => removeItem(uid, x)),
+        }),
         items.length > v.limit ? el('button', { class: 'more', type: 'button', onclick: () => { v.limit += 200; draw(); } }, t('showMore', fmt(items.length - v.limit))) : null);
     }
     draw();
@@ -363,20 +399,49 @@
   A.describeGrant = describe;
 
   // ---- characters ----
+  const characterSort = new Map();
+  const evolutionRanks = ['—', 'B', 'A', 'S', 'SS', 'SSS', 'SSS+'];
+  const evolutionColors = ['', 'green', 'blue', 'purple', 'gold', 'orange', 'red'];
+  const promoteColors = ['', 'green', 'blue', 'purple', 'orange', 'red'];
+  const awakenColors = ['', 'muted', 'blue', 'purple', 'orange', 'red'];
+  const promoteThresholds = [2, 4, 7, 10, 14];
+  const awakenTier = c => Math.min(5, Math.max(0, c.liberateLv));
+  const evolutionStar = c => c.quality >= 1 && c.quality < 6 ? Math.max(0, c.star ?? 0) : 0;
+  const progression = (text, tone) => el('span', { class: 'progression-tone', 'data-tone': tone }, text);
   A.route('/p/:uid/chars', async ({ uid }, seq) => {
     A.screen(seq, { title: t('characters'), back: `/p/${uid}`, body: skeleton(8) });
     const p = await player(uid);
     const holder = el('div');
+    const openCharacter = c => A.go(`/p/${uid}/c/${c.id}`);
+    const columns = [
+      { label: 'Id', value: c => c.id, sortable: true, render: (_, id) => el('span', { class: 'num' }, id) },
+      { label: t('name'), value: A.nameOf, sortable: true, render: (c, name) =>
+        el('button', { type: 'button', class: 'character-table-name', onclick: () => openCharacter(c) }, icon('person'), name) },
+      { label: t('evolution'), value: c => `${c.quality} ${evolutionStar(c)}`, sortable: true, render: c => {
+        const rank = evolutionRanks[c.quality];
+        const star = evolutionStar(c);
+        return progression(rank ? rank + (star || '') : '—', evolutionColors[c.quality]);
+      } },
+      { label: t('level'), value: c => c.level, sortable: true, render: (_, level) => el('span', { class: 'num' }, fmt(level)) },
+      { label: t('promote'), value: c => c.grade, sortable: true, render: c =>
+        progression(c.gradeName || '—', promoteColors[promoteThresholds.filter(min => c.grade >= min).length]) },
+      { label: t('awaken'), value: awakenTier, sortable: true, render: c => {
+        const tier = awakenTier(c);
+        return progression(t('awakenStages')[Math.max(1, tier) - 1], awakenColors[tier]);
+      } },
+    ];
     let query = '';
     const search = A.searchField(t('filterOwned'), q => { query = q; draw(); });
     function draw() {
       if (!p.hasCharacters) { holder.fill(empty(t('noGameDataTitle'), t('noGameData'))); return; }
       const chars = p.characters.filter(c => A.matches(query, c));
       if (!chars.length) { holder.fill(query ? empty(t('noMatch'), t('noOwnedMatch')) : empty(t('noCharsTitle'), t('noCharsText'))); return; }
-      holder.fill(el('h2', { class: 'label' }, t('ownedPeople', fmt(chars.length))), list(chars.map(c => row({
-        title: A.nameOf(c), meta: t('charMeta', c.level, c.maxLevel, c.quality, c.grade),
-        end: c.level >= c.maxLevel ? el('span', { class: 'tag good' }, t('maxed')) : null, chevron: true, onclick: () => A.go(`/p/${uid}/c/${c.id}`),
-      }))));
+      const table = A.dataTable(columns, chars, {
+        onClick: openCharacter, sort: characterSort.get(uid), onSort: sort => characterSort.set(uid, sort),
+        contextActions: c => [[{ label: t('maxOne'), icon: 'bolt', run: () => write(uid, '/player/character/max', { id: c.id }, null, outcome) }]],
+      });
+      table.classList.add('character-table');
+      holder.fill(el('h2', { class: 'label' }, t('ownedPeople', fmt(chars.length))), table);
     }
     draw();
     A.screen(seq, {
@@ -511,6 +576,18 @@
     A.guard(() => Object.keys(changes()).length > 0); // leaving with typed changes asks first
     [name, sign, level.input, honor.input].forEach(i => i.addEventListener('input', refresh));
     save.addEventListener('click', () => { const body = changes(); if (Object.keys(body).length) write(uid, '/player/profile', body, save); });
+    const currencies = p.hasInventory ? el('div') : null;
+    const setCount = A.once((item, count) => {
+      if (count !== item.count) return write(uid, '/player/item', { id: item.id, count }, null, null, updated => {
+        if (currencies.isConnected) drawCurrencies(updated.currencies);
+      });
+    });
+    function drawCurrencies(items) {
+      currencies.fill(inventoryTable(items, c => countSheet(uid, c, { removable: false }), {
+        hideSort: true, contextActions: item => countActions(setCount, item, false),
+      }));
+    }
+    if (currencies) drawCurrencies(p.currencies);
     A.screen(seq, {
       title: t('profileAndMoney'), subtitle: pr.name, back: `/p/${uid}`,
       body: [
@@ -520,10 +597,7 @@
           el('label', { class: 'field' }, el('span', {}, t('level')), level.node, el('small', {}, t('limitIs', fmt(pr.maxLevel)))),
           el('label', { class: 'field' }, el('span', {}, t('honorLevel')), honor.node, el('small', {}, t('limitIs', fmt(pr.maxHonorLevel)))),
           el('div', { class: 'meta' }, t('created', unixTime(pr.createTime)), ' · ', t('lastLogin', unixTime(pr.lastLoginTime))))),
-        p.hasInventory ? section(t('currencies'), list(p.currencies.map(c => row({
-          lead: 'coin', title: c.name, meta: t('limitIs', fmt(c.max)), end: el('span', { class: 'value' }, fmt(c.count)),
-          onclick: () => countSheet(uid, c, { removable: false }),
-        })))) : null,
+        currencies ? section(t('currencies'), currencies) : null,
       ],
       bar: save,
     });

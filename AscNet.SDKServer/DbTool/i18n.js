@@ -18,7 +18,7 @@
     gameOnline: n => `ゲームに ${n} 人が接続中のため、変更できません。ゲームを閉じてから操作してください。`,
     showMore: n => `さらに表示（残り ${n} 件）`, narrowDown: '多すぎるため途中までです。名前を足して絞り込んでください。',
     noMatch: '見つかりません', noMatchText: '名前か UID を変えて探してください。', noOwnedMatch: '持っているものの中には見つかりません。',
-    limitIs: n => `上限 ${n}`, heldIs: n => `所持 ${n}`, count: '個数', toLimit: '上限まで', owned: '所持', cannotUnlock: '解放できません', maxed: '最大',
+    limitIs: n => `上限 ${n}`, heldIs: n => `所持 ${n}`, count: '個数', toLimit: '上限まで', setToMax: '上限にする', setToZero: '0 にする', owned: '所持', cannotUnlock: '解放できません', maxed: '最大',
     outcome: n => n ? `${n} 件を変更しました。変更履歴から元に戻せます。` : 'すでに最大のため、変更はありませんでした。',
     unitKinds: n => `${n} 種類`, unitPeople: n => `${n} 人`, unitPieces: n => `${n} 個`, unitLetters: n => `${n} 通`, unitClears: n => `${n} クリア`,
 
@@ -27,7 +27,7 @@
     notInGame: 'まだゲームに入っていません', accountName: n => `アカウント ${n}`, lastLogin: d => `最終ログイン ${d}`, created: d => `作成 ${d}`,
     level: 'レベル', honorLevel: '栄誉レベル', rawData: 'このプレイヤーの生データを見る',
     noGameDataTitle: 'まだゲームに入っていません', noPlayerYet: 'このアカウントは一度もゲームに入っていないので、編集できるデータがまだありません。一度ゲームに入るとここで編集できます。', noGameData: 'このプレイヤーは一度もゲームに入っていないため、所持品やキャラのデータがまだありません。',
-    hubEdit: '編集する', hubProgress: '進み具合・見た目', hubAdvanced: '詳しい操作',
+    hubEdit: '編集する', hubProgress: 'メール・進み具合', hubAdvanced: '詳しい操作', hubEquips: '装備',
     items: '所持品', characters: 'キャラ', equips: '装備', mail: 'メール', looks: '見た目・コレクション', looksMeta: 'メダル、称号、アイコン、家具、コーデ',
     stages: 'ステージ', profileAndMoney: 'プロフィール・通貨', profileMeta: '名前、ひとこと、レベル、通貨',
     allData: 'すべてのデータ', allDataMeta: '保存されている項目を1つずつ変える', deleteAccount: 'アカウントを削除',
@@ -35,6 +35,7 @@
 
     // items
     filterOwned: '持っているものを探す', ownedCount: n => `所持 ${n} 件`, noItemsTitle: 'アイテムがありません', noItemsText: '「アイテムを入れる」から追加できます。',
+    filterOwnedItems: 'ID・名前で検索',
     removeItemTitle: n => `「${n}」を所持品から取り除きますか？`,
     itemsAll: '全アイテムを上限まで', itemsAllMeta: 'すべてのアイテムを上限の数にします', itemsAllOk: '上限まで増やす',
     confirmItemsAll: 'すべてのアイテムを上限の数まで増やします。上限を超えている数は減らしません。変更履歴から元に戻せます。',
@@ -53,6 +54,7 @@
     // characters and equipment
     ownedPeople: n => `所持 ${n} 人`, noCharsTitle: 'キャラがいません', noCharsText: '「キャラを追加」から追加できます。',
     charMeta: (lv, max, q, g) => `Lv ${lv}/${max} · ランク ${q} · 階級 ${g}`, quality: 'ランク', grade: '階級', breakthrough: '突破',
+    evolution: '進化', promote: '昇進', awaken: '覚醒', awakenStages: ['未解放', '初級', '上級', '究極', '無限'],
     maxOne: '最大まで強化', addCharacter: 'キャラを追加', addEquip: '装備を追加', addedOne: n => `「${n}」を追加しました。`,
     searchCharacters: 'キャラ名か ID を入力', searchEquips: '装備名か ID を入力',
     charsAdd: '全キャラを追加', charsAddMeta: 'まだいないキャラを全員追加します', charsAddOk: '全員追加する',
@@ -221,7 +223,7 @@
     gameOnline: n => `${n} game connection(s) open, so nothing can change. Close the game first.`,
     showMore: n => `Show more (${n} left)`, narrowDown: 'Too many to show; add to the name to narrow it down.',
     noMatch: 'Nothing found', noMatchText: 'Try another name or UID.', noOwnedMatch: 'Nothing owned matches.',
-    limitIs: n => `Limit ${n}`, heldIs: n => `Owned ${n}`, count: 'Count', toLimit: 'Up to the limit', owned: 'Owned', cannotUnlock: 'Cannot unlock', maxed: 'Max',
+    limitIs: n => `Limit ${n}`, heldIs: n => `Owned ${n}`, count: 'Count', toLimit: 'Up to the limit', setToMax: 'Set to max', setToZero: 'Set to 0', owned: 'Owned', cannotUnlock: 'Cannot unlock', maxed: 'Max',
     outcome: n => n ? `Changed ${n}. You can undo it from History.` : 'Nothing changed (already at the maximum).',
     unitKinds: n => `${n} kinds`, unitPeople: n => `${n}`, unitPieces: n => `${n}`, unitLetters: n => `${n}`, unitClears: n => `${n} cleared`,
 
@@ -229,13 +231,14 @@
     notInGame: 'Not in the game yet', accountName: n => `account ${n}`, lastLogin: d => `last login ${d}`, created: d => `created ${d}`,
     level: 'Level', honorLevel: 'Honor level', rawData: 'Raw data of this player',
     noGameDataTitle: 'Not in the game yet', noPlayerYet: 'This account has never entered the game, so there is nothing to edit yet. It can be edited here after its first time in the game.', noGameData: 'This player has never entered the game, so there are no items or characters yet.',
-    hubEdit: 'Edit', hubProgress: 'Progress and looks', hubAdvanced: 'Advanced',
+    hubEdit: 'Edit', hubProgress: 'Mail and Progress', hubAdvanced: 'Advanced', hubEquips: 'Equipments',
     items: 'Items', characters: 'Characters', equips: 'Equipment', mail: 'Mail', looks: 'Looks and collections', looksMeta: 'Medals, titles, portraits, furniture, outfits',
     stages: 'Stages', profileAndMoney: 'Profile and currencies', profileMeta: 'Name, signature, level, currencies',
     allData: 'All data', allDataMeta: 'Change any stored field', deleteAccount: 'Delete account',
     addItems: 'Add items',
 
     filterOwned: 'Search what is owned', ownedCount: n => `${n} owned`, noItemsTitle: 'No items', noItemsText: 'Use Add items to add some.',
+    filterOwnedItems: 'Search by ID or name',
     removeItemTitle: n => `Remove "${n}" from the bag?`,
     itemsAll: 'Fill every item to its limit', itemsAllMeta: 'Every item at its limit', itemsAllOk: 'Fill to the limit',
     confirmItemsAll: 'Raise every item to its limit. Counts already above it are left alone. You can undo it from History.',
@@ -254,6 +257,7 @@
 
     ownedPeople: n => `${n} owned`, noCharsTitle: 'No characters', noCharsText: 'Use Add a character to add one.',
     charMeta: (lv, max, q, g) => `Lv ${lv}/${max} · rank ${q} · grade ${g}`, quality: 'Rank', grade: 'Grade', breakthrough: 'Breakthrough',
+    evolution: 'Evolution', promote: 'Promote', awaken: 'Awaken', awakenStages: ['Inactive', 'Elementary', 'Advanced', 'Ultimate', 'Infinitas'],
     maxOne: 'Max it out', addCharacter: 'Add a character', addEquip: 'Add equipment', addedOne: n => `Added "${n}".`,
     searchCharacters: 'Type a character name or ID', searchEquips: 'Type an equipment name or ID',
     charsAdd: 'Add every character', charsAddMeta: 'Adds everyone not owned yet', charsAddOk: 'Add everyone',

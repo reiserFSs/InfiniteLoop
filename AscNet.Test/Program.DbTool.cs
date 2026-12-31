@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 using AscNet.Common.Database.Transfer;
+using AscNet.Common.Util;
 using AscNet.GameServer;
 using AscNet.SDKServer.Controllers;
 using Microsoft.AspNetCore.Builder;
@@ -392,6 +393,12 @@ namespace AscNet.Test
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             await using WebApplication app = builder.Build();
+            app.Use(async (ctx, next) =>
+            {
+                if (ctx.Request.Headers.ContainsKey("X-Test-NonLoopback"))
+                    ctx.Connection.RemoteIpAddress = IPAddress.Parse("192.0.2.1");
+                await next(ctx);
+            });
             DbToolController.Register(app);
             await app.StartAsync();
             try
@@ -420,6 +427,7 @@ namespace AscNet.Test
                 }
                 await CheckPageCaching(anonymous, pageHtml, page);
                 await CheckPageErrorTexts(anonymous);
+                await CheckDbToolLocalSession(anonymous, scratch, token);
                 AssertEqual(HttpStatusCode.Forbidden, (await anonymous.GetAsync("/dbtool/api/status")).StatusCode, "the API needs the token");
                 using (HttpClient wrong = new() { BaseAddress = new Uri(BoundAddress(app)) })
                 {
@@ -478,6 +486,67 @@ namespace AscNet.Test
             }
         }
 
+        private static async Task CheckDbToolLocalSession(HttpClient client, string scratch, string token)
+        {
+            string localOrigin = client.BaseAddress!.GetLeftPart(UriPartial.Authority);
+            async Task<HttpResponseMessage> Open(string? origin, bool sessionHeader = true, string? host = null,
+                bool nonLoopback = false, bool forwarded = false)
+            {
+                using HttpRequestMessage request = new(HttpMethod.Post, "/dbtool/session");
+                if (origin is not null) request.Headers.Add("Origin", origin);
+                if (sessionHeader) request.Headers.Add("X-DbTool-Session", "1");
+                if (nonLoopback) request.Headers.Add("X-Test-NonLoopback", "1");
+                if (forwarded) request.Headers.Add("X-Forwarded-For", "192.0.2.1");
+                request.Headers.Host = host;
+                return await client.SendAsync(request);
+            }
+
+            using HttpResponseMessage accepted = await Open(localOrigin);
+            AssertEqual(HttpStatusCode.OK, accepted.StatusCode, "a direct same-origin local POST signs in automatically");
+            AssertEqual(true, accepted.Headers.CacheControl?.NoStore == true, "the local token response is not cached");
+            AssertEqual(false, accepted.Headers.Contains("Access-Control-Allow-Origin"), "the local token response has no CORS header");
+            AssertEqual(true, JsonNode.Parse(await accepted.Content.ReadAsStringAsync())?["token"]?.GetValue<string>() == token,
+                "the local session hands off the current server token");
+
+            async Task CheckRefused(Task<HttpResponseMessage> response, string reason, HttpStatusCode expected = HttpStatusCode.Forbidden)
+            {
+                using HttpResponseMessage refused = await response;
+                AssertEqual(expected, refused.StatusCode, reason);
+                AssertEqual("", await refused.Content.ReadAsStringAsync(), "refusal has no response body");
+            }
+            await CheckRefused(Open(null), "a missing Origin is refused");
+            await CheckRefused(Open(localOrigin, sessionHeader: false), "a missing session header is refused");
+            await CheckRefused(Open("https://127.0.0.1"), "a different origin is refused even on the same host");
+            await CheckRefused(Open("http://other.example", host: "other.example"), "a different Host is refused");
+            await CheckRefused(Open(localOrigin, nonLoopback: true), "a non-loopback peer is refused even with local headers");
+            await CheckRefused(Open(localOrigin, forwarded: true), "a forwarded connection is refused");
+
+            string? publicMode = Environment.GetEnvironmentVariable(PublicHostingPolicy.PublicModeEnv);
+            try
+            {
+                Environment.SetEnvironmentVariable(PublicHostingPolicy.PublicModeEnv, "1");
+                await CheckRefused(Open(localOrigin), "public mode hides the local session endpoint", HttpStatusCode.NotFound);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(PublicHostingPolicy.PublicModeEnv, publicMode);
+            }
+
+            string path = Path.Combine(scratch, DbToolAccess.TokenFileName);
+            byte[] original = await File.ReadAllBytesAsync(path);
+            try
+            {
+                File.Delete(path);
+                await CheckRefused(Open(localOrigin), "a missing token file leaves manual sign-in available");
+                await File.WriteAllTextAsync(path, $"{(token[0] == '0' ? '1' : '0')}{token[1..]}\n0\n");
+                await CheckRefused(Open(localOrigin), "a stale token file is refused");
+            }
+            finally
+            {
+                await File.WriteAllBytesAsync(path, original);
+            }
+        }
+
         /// <summary>The player page: names from the tables, one player's data, and edits through the server's own helpers.</summary>
         private static async Task ValidateDbPlayerEditor()
         {
@@ -514,8 +583,21 @@ namespace AscNet.Test
                 AssertEqual(true, page["profile"]!["maxLevel"]!.GetValue<long>() >= 80, "and the highest level the game has");
                 AssertEqual(100L, page["currencies"]!.AsArray().First(x => x!["id"]!.GetValue<int>() == AscNet.Common.Database.Inventory.Coin)!["count"]!.GetValue<long>(),
                     "currencies show the balance");
+                int[] descriptionIds = [AscNet.Common.Database.Inventory.Coin, AscNet.Common.Database.Inventory.ActionPoint];
+                var descriptionRows = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>()
+                    .Where(row => descriptionIds.Contains(row.Id)).GroupBy(row => row.Id).ToDictionary(g => g.Key, g => g.First());
+                foreach (int id in descriptionIds)
+                {
+                    JsonNode currency = page["currencies"]!.AsArray().First(x => x!["id"]!.GetValue<int>() == id)!;
+                    AssertEqual(descriptionRows[id].Description, currency["description"]?.GetValue<string>(), $"currency {id} uses its Item description");
+                    AssertEqual(AscNet.Common.Database.Inventory.GetMaxCount(descriptionRows[id]), currency["max"]!.GetValue<long>(), $"currency {id} shows its effective cap");
+                }
                 AssertEqual(coin["name"]!.GetValue<string>(), page["items"]![0]!["name"]!.GetValue<string>(), "bag items carry their names");
-                AssertEqual(HttpStatusCode.BadRequest, (await client.GetAsync("/dbtool/api/player?uid=1")).StatusCode, "an unknown player is refused");
+                long missingUid = uid + 1;
+                var players = db.GetCollection<BsonDocument>("players");
+                while (players.Find(new BsonDocument("player_data._id", missingUid)).Any()) missingUid++;
+                AssertEqual(HttpStatusCode.BadRequest, (await client.GetAsync($"/dbtool/api/player?uid={missingUid}")).StatusCode,
+                    "an unknown player is refused");
 
                 // Profile.
                 await Ok("/dbtool/api/player/profile", new JsonObject { ["name"] = "  テスト  ", ["level"] = 10, ["sign"] = "hi" }, "the profile is changed");
@@ -546,6 +628,10 @@ namespace AscNet.Test
                 int material = items.Select(x => x!).First(x => x["id"]!.GetValue<int>() > 100 && !x["coating"]!.GetValue<bool>()
                     && AscNet.Common.Database.Inventory.IsValidClientItemId(x["id"]!.GetValue<int>()))["id"]!.GetValue<int>();
                 await Ok("/dbtool/api/player/item", new JsonObject { ["id"] = material, ["count"] = 3 }, "a new item is added");
+                var materialRow = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.item.ItemTable>().First(row => row.Id == material);
+                JsonNode updated = (await Get($"/dbtool/api/player?uid={uid}&equips=0"))["player"]!;
+                JsonNode ownedItem = updated["items"]!.AsArray().First(x => x!["id"]!.GetValue<int>() == material)!;
+                AssertEqual(materialRow.Description, ownedItem["description"]?.GetValue<string>(), "bag items use their Item descriptions");
                 await Ok("/dbtool/api/player/item/remove", new JsonObject { ["id"] = material }, "an item is removed");
                 AssertEqual(false, Stacks().Any(x => x["_id"].ToInt32() == material), "the removed item is gone from the bag");
                 await Refused("/dbtool/api/player/item/remove", new JsonObject { ["id"] = material }, "not-owned", "removing it twice is refused");
@@ -560,6 +646,20 @@ namespace AscNet.Test
                 await Refused("/dbtool/api/player/character", new JsonObject { ["id"] = characterId }, "already-owned", "the same character twice is refused");
                 await Refused("/dbtool/api/player/character", new JsonObject { ["id"] = 1 }, "bad-character", "an unknown character is refused");
                 JsonNode ownedView = (await Get($"/dbtool/api/player?uid={uid}"))["player"]!["characters"]![0]!;
+                var gradeRows = AscNet.Common.Util.TableReaderV2.Parse<AscNet.Table.V2.share.character.grade.CharacterGradeTable>();
+                int originalGrade = ownedView["grade"]!.GetValue<int>();
+                AssertEqual(gradeRows.FirstOrDefault(x => x.CharacterId == characterId && x.Grade == originalGrade)?.GradeName,
+                    ownedView["gradeName"]?.GetValue<string>(), "the character list labels the current promotion");
+                var nextGrade = gradeRows.First(x => x.CharacterId == characterId && x.Grade != originalGrade);
+                var characterFilter = new BsonDocument { ["uid"] = uid, ["characters._id"] = characterId };
+                var characterCollection = db.GetCollection<BsonDocument>("characters");
+                characterCollection.UpdateOne(characterFilter, new BsonDocument("$set", new BsonDocument
+                    { ["characters.$.Star"] = 6L, ["characters.$.Grade"] = (long)nextGrade.Grade }));
+                JsonNode progressed = (await Get($"/dbtool/api/player?uid={uid}&equips=0"))["player"]!["characters"]![0]!;
+                AssertEqual(6, progressed["star"]!.GetValue<int>(), "the character list shows the stored evolution star");
+                AssertEqual(nextGrade.GradeName, progressed["gradeName"]?.GetValue<string>(), "the promotion label follows the stored grade");
+                characterCollection.UpdateOne(characterFilter, new BsonDocument("$set", new BsonDocument
+                    { ["characters.$.Star"] = (long)ownedView["star"]!.GetValue<int>(), ["characters.$.Grade"] = (long)originalGrade }));
                 int maxLevel = ownedView["maxLevel"]!.GetValue<int>();
                 await Ok("/dbtool/api/player/character/set", new JsonObject { ["id"] = characterId, ["level"] = maxLevel }, "the level is raised to the cap");
                 AssertEqual((long)maxLevel, Raw("characters")["characters"].AsBsonArray.First(x => x["_id"].ToInt64() == characterId)["Level"].ToInt64(), "the level is saved");

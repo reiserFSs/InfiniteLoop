@@ -52,6 +52,9 @@ namespace AscNet.Test
                 AssertEqual(true, items.Any(x => x!["kind"]!.GetValue<string>() == "weapon") && items.Any(x => x!["kind"]!.GetValue<string>() == "memory"),
                     "weapons and memories are both listed");
                 AssertEqual(true, list["wearers"]!.AsArray().Count > 0, "the characters who wear something are listed for the filter");
+                JsonNode pistol = items.First(x => x!["templateId"]!.GetValue<uint>() == 2013001)!;
+                AssertEqual("Dual Guns", pistol["weaponType"]?.GetValue<string>(), "weapon category comes from the equipment table");
+                AssertEqual(Character.ResolveEquipTemplate(2013001)!.Star, pistol["star"]!.GetValue<int>(), "the list exposes the actual display stars");
 
                 uint[] loose = items.Where(x => x!["characterId"]!.GetValue<int>() == 0 && x["kind"]!.GetValue<string>() == "memory"
                         && !x["inTeam"]!.GetValue<bool>())
@@ -83,11 +86,16 @@ namespace AscNet.Test
 
                 // ---- bulk max, remove and dismantle ----
                 await Ok("/gear/max", new JsonObject { ["ids"] = Ids(loose[2], loose[3]) }, "two pieces are maxed");
+                JsonArray maxedRows = (await Get($"/dbtool/api/gear?uid={uid}"))["gear"]!["items"]!.AsArray();
                 foreach (EquipData equip in Saved().Equips.Where(e => e.Id == loose[2] || e.Id == loose[3]))
                 {
                     int top = AscNet.GameServer.Game.PlayerBuild.MaxBreakthrough(equip.TemplateId);
                     AssertEqual(top, equip.Breakthrough, "the breakthrough is the highest");
                     AssertEqual(Character.ResolveEquipBreakThrough(equip.TemplateId, top)!.LevelLimit, equip.Level, "the level is its limit");
+                    JsonNode maxed = maxedRows.First(x => x!["id"]!.GetValue<uint>() == equip.Id)!;
+                    int cumulative = equip.Level + Enumerable.Range(0, top).Sum(stage => Character.ResolveEquipBreakThrough(equip.TemplateId, stage)!.LevelLimit);
+                    AssertEqual(cumulative, maxed["enhancementLevel"]!.GetValue<int>(), "the list includes completed breakthrough levels");
+                    AssertEqual<string?>(null, maxed["weaponType"]?.GetValue<string>(), "memories have no weapon category");
                 }
                 await Ok("/gear/remove", new JsonObject { ["ids"] = Ids(loose[4]) }, "an unworn piece is removed");
                 AssertEqual(false, Saved().Equips.Any(e => e.Id == loose[4]), "it is gone");

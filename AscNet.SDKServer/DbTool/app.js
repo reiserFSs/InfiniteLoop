@@ -68,6 +68,186 @@
     return node;
   }
   const $ = s => document.querySelector(s);
+
+  let tooltip, tooltipTarget, tooltipTimer;
+  function hideTooltip() {
+    clearTimeout(tooltipTimer);
+    tooltipTarget = null;
+    if (tooltip) tooltip.hidden = true;
+  }
+  function hoverTooltip(target, text, { onlyWhenClipped = false } = {}) {
+    if (!text) return target;
+    const schedule = () => {
+      hideTooltip();
+      tooltipTarget = target;
+      tooltipTimer = setTimeout(() => {
+        const clipped = target.scrollWidth > target.clientWidth || target.scrollHeight > target.clientHeight;
+        if (!target.isConnected || (onlyWhenClipped && !clipped)) {
+          hideTooltip();
+          return;
+        }
+        if (!tooltip) {
+          tooltip = el('div', { class: 'hover-tooltip', role: 'tooltip' });
+          document.body.append(tooltip);
+        }
+        tooltip.textContent = text;
+        tooltip.hidden = false;
+        const anchor = target.getBoundingClientRect();
+        const { width, height } = tooltip.getBoundingClientRect();
+        const { clientWidth, clientHeight } = document.documentElement;
+        const left = anchor.left + (anchor.width - width) / 2;
+        const top = anchor.bottom + 8 + height <= clientHeight - 12 ? anchor.bottom + 8 : anchor.top - height - 8;
+        tooltip.style.left = `${Math.max(12, Math.min(left, clientWidth - width - 12))}px`;
+        tooltip.style.top = `${Math.max(12, Math.min(top, clientHeight - height - 12))}px`;
+      }, 500);
+    };
+    const dismiss = () => { if (tooltipTarget === target) hideTooltip(); };
+    target.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') schedule(); });
+    target.addEventListener('pointerleave', dismiss);
+    target.addEventListener('focus', schedule);
+    target.addEventListener('blur', dismiss);
+    return target;
+  }
+  addEventListener('scroll', hideTooltip, true);
+  addEventListener('resize', hideTooltip);
+  addEventListener('pointerdown', hideTooltip, true);
+  addEventListener('keydown', e => { if (e.key === 'Escape') hideTooltip(); });
+
+  let openContextMenu;
+  function closeContextMenu(restoreFocus = false) {
+    if (!openContextMenu) return;
+    const { node, trigger } = openContextMenu;
+    openContextMenu = null;
+    node.remove();
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
+  }
+
+  /** Opens ordered groups of actions, with separators between groups that have visible actions. */
+  function contextMenu(event, groups, anchor = event.currentTarget) {
+    closeContextMenu();
+    const visible = (groups || []).map(group => group.filter(item => item && !item.hidden)).filter(group => group.length);
+    if (!visible.length || event.defaultPrevented) return;
+    event.preventDefault();
+    const trigger = event.target.closest('button, a[href], [tabindex]') || anchor.querySelector('button');
+    const node = el('div', { class: 'context-menu', role: 'menu', 'aria-label': t('moreActions') });
+    const items = [];
+    for (const group of visible) {
+      if (items.length) node.append(el('div', { class: 'context-menu-divider', role: 'separator' }));
+      for (const item of group) {
+        const button = el('button', { type: 'button', role: 'menuitem', tabindex: -1,
+          'aria-disabled': item.disabled ? 'true' : null, class: item.danger ? 'danger' : null,
+          onclick: () => {
+            if (item.disabled || openContextMenu?.node !== node) return;
+            closeContextMenu(true);
+            if (anchor.isConnected) item.run();
+          },
+        }, item.icon ? icon(item.icon) : null, item.label);
+        items.push(button);
+        node.append(button);
+      }
+    }
+    node.addEventListener('contextmenu', e => e.preventDefault());
+    node.addEventListener('keydown', e => {
+      const index = items.indexOf(document.activeElement);
+      if (e.key === 'Tab') { closeContextMenu(true); return; }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeContextMenu(true);
+        return;
+      }
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+        : e.key === 'ArrowDown' ? (index + 1) % items.length
+        : e.key === 'ArrowUp' ? (index + items.length - 1) % items.length : -1;
+      if (next < 0) return;
+      e.preventDefault();
+      items[next].focus();
+    });
+    hideTooltip();
+    document.body.append(node);
+    openContextMenu = { node, trigger };
+    const { width, height } = node.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const keyboard = event.type === 'keydown';
+    const rect = keyboard && (trigger || anchor).getBoundingClientRect();
+    node.style.left = `${Math.max(8, Math.min(keyboard ? rect.left : event.clientX, clientWidth - width - 8))}px`;
+    node.style.top = `${Math.max(8, Math.min(keyboard ? rect.bottom : event.clientY, clientHeight - height - 8))}px`;
+    items[0].focus({ preventScroll: true });
+  }
+  addEventListener('pointerdown', e => { if (!openContextMenu?.node.contains(e.target)) closeContextMenu(); }, true);
+  addEventListener('focusin', e => { if (!openContextMenu?.node.contains(e.target)) closeContextMenu(); });
+  addEventListener('scroll', e => { if (e.target !== openContextMenu?.node) closeContextMenu(); }, true);
+  addEventListener('resize', () => closeContextMenu());
+  addEventListener('popstate', () => closeContextMenu());
+
+  function dataTable(columns, rows, { onClick, onRightClick, contextActions, hideSort = false, sort, onSort, limit = rows.length } = {}) {
+    const isControl = e => e.target.closest('button, a[href], input, select, textarea, label, summary, [contenteditable], [role="button"], [role="link"]');
+    const entries = rows.map(row => ({ row }));
+    const rowNode = ({ row }) => el('tr', {
+      onclick: onClick && (e => {
+        if (e.button === 0 && !e.defaultPrevented && !isControl(e)) onClick(row, e);
+      }),
+      oncontextmenu: contextActions ? (e => contextMenu(e, contextActions(row))) : onRightClick && (e => {
+        if (e.defaultPrevented || isControl(e)) return;
+        e.preventDefault();
+        onRightClick(row, e);
+      }),
+      onkeydown: contextActions && (e => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) contextMenu(e, contextActions(row));
+      }),
+    }, columns.map(column => {
+      const value = column.value?.(row);
+      return el('td', {}, column.render ? column.render(row, value) : value);
+    }));
+    const body = el('tbody');
+    let collator;
+    const headers = columns.map((column, index) => {
+      const header = el('th', { scope: 'col' }, column.label);
+      if (!hideSort && column.sortable) {
+        const arrow = el('span', { class: 'data-table-arrow', 'aria-hidden': 'true' }, '↕');
+        header.replaceChildren(el('button', { type: 'button', onclick: () => {
+          sort = { index, descending: sort?.index === index && !sort.descending };
+          drawRows();
+          onSort?.(sort);
+        } }, column.label, arrow));
+      }
+      return header;
+    });
+    function drawRows() {
+      closeContextMenu();
+      hideTooltip();
+      const column = !hideSort && columns[sort?.index];
+      let visible = entries;
+      if (column?.sortable) {
+        collator ??= new Intl.Collator(T.locale, { sensitivity: 'base', numeric: true });
+        const sorted = entries.map(entry => ({ entry, key: column.value(entry.row) }));
+        sorted.sort(({ key: a }, { key: b }) => {
+          if (a == null) return b == null ? 0 : 1;
+          if (b == null) return -1;
+          const aNumber = typeof a === 'number', bNumber = typeof b === 'number';
+          const order = aNumber && bNumber ? a - b : aNumber !== bNumber
+            ? (aNumber ? -1 : 1) * (column.textFirst ? -1 : 1) : collator.compare(a, b);
+          return sort.descending ? -order : order;
+        });
+        visible = sorted.map(x => x.entry);
+      }
+      headers.forEach((header, index) => {
+        const arrow = header.querySelector('.data-table-arrow');
+        if (!arrow) return;
+        if (sort?.index === index) {
+          header.setAttribute('aria-sort', sort.descending ? 'descending' : 'ascending');
+          arrow.textContent = sort.descending ? '↓' : '↑';
+        } else {
+          header.removeAttribute('aria-sort');
+          arrow.textContent = '↕';
+        }
+      });
+      body.replaceChildren(...visible.slice(0, limit).map(entry => entry.node ??= rowNode(entry)));
+    }
+    drawRows();
+    return el('div', { class: 'data-table-scroll' },
+      el('table', { class: 'data-table' }, el('thead', {}, el('tr', {}, headers)), body));
+  }
+
   /** Earned stars out of three, drawn as icons (filled when earned). */
   function stars(n, label) {
     const box = document.createElement('span');
@@ -103,17 +283,22 @@
   // A refusal's detail in the page's language (notes.js), when the server sent its kind.
   const A_describe = d => (d && window.App && window.App.describeError ? window.App.describeError(d) : null);
   class ApiError extends Error { constructor(code, message) { super(message); this.code = code; } }
+  let checkingLogin = false;
   async function api(method, path, body, raw) {
+    const requestToken = token;
     let response;
     try {
       response = await fetch('api' + path, {
-        method, headers: Object.assign({ Authorization: 'Bearer ' + token }, body && !raw ? { 'Content-Type': 'application/json' } : {}),
+        method, headers: Object.assign({ Authorization: 'Bearer ' + requestToken }, body && !raw ? { 'Content-Type': 'application/json' } : {}),
         body: raw ? body : body ? JSON.stringify(body) : undefined,
       });
     } catch (e) {
       throw new ApiError('network', t('errors.network'));
     }
-    if (response.status === 403) { showLogin(); throw new ApiError('forbidden', t('errors.forbidden')); }
+    if (response.status === 403) {
+      if (!checkingLogin && requestToken === token) showLogin();
+      throw new ApiError('forbidden', t('errors.forbidden'));
+    }
     if ((path.startsWith('/export') || path.startsWith('/player/export')) && response.ok) return response;
     // A write the server journaled names its change group; the toast that reports it can offer to undo it.
     if (method !== 'GET') {
@@ -276,7 +461,7 @@
     input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => oninput(input.value.trim()), opts.delay ?? 120); });
     return { node: el('div', { class: 'field-search' }, icon('search'), input), input };
   }
-  function stepper(value, { min = 0, max: maxStart = 999999999, label }) {
+  function stepper(value, { min = 0, max: maxStart = 999999999, label, repeat = true }) {
     let max = maxStart;
     const input = el('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]*', value: String(value), 'aria-label': label, class: 'num' });
     const clamp = n => Math.min(max, Math.max(min, n));
@@ -292,14 +477,44 @@
       if (n == null) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
     });
     input.addEventListener('blur', () => { if (parse() == null || String(parse()) !== input.value.trim()) { input.value = String(read()); input.removeAttribute('aria-invalid'); } });
-    const node = el('div', { class: 'stepper' },
-      el('button', { class: 'iconbtn', type: 'button', 'aria-label': t('decrease'), onclick: () => set(read() - 1) }, icon('minus')),
-      input,
-      el('button', { class: 'iconbtn', type: 'button', 'aria-label': t('increase'), onclick: () => set(read() + 1) }, icon('plus')));
+    function stepButton(delta, name, glyph) {
+      let pointer, timer, repeated = false;
+      const button = el('button', { class: repeat ? 'iconbtn repeat-step' : 'iconbtn', type: 'button', 'aria-label': t(name), onclick: e => {
+        if (!repeated || e.detail === 0) set(read() + delta);
+      } }, icon(glyph));
+      if (!repeat) return button;
+      const stop = e => {
+        if (e.pointerId !== pointer) return;
+        clearTimeout(timer);
+        pointer = undefined;
+      };
+      button.addEventListener('pointerdown', e => {
+        if (!e.isPrimary || e.button !== 0 || pointer !== undefined) return;
+        pointer = e.pointerId;
+        repeated = false;
+        button.setPointerCapture(pointer);
+        const dialog = button.closest('dialog');
+        const tick = () => {
+          if (pointer === undefined || !button.isConnected || (dialog && !dialog.open)) return;
+          repeated = true;
+          const current = read();
+          const next = clamp(current + delta);
+          if (next === current) return;
+          set(next);
+          if (next !== min && next !== max) timer = setTimeout(tick, 100);
+        };
+        timer = setTimeout(tick, 400);
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, stop);
+      button.addEventListener('contextmenu', e => e.preventDefault());
+      return button;
+    }
+    const node = el('div', { class: 'stepper' }, stepButton(-1, 'decrease', 'minus'), input, stepButton(1, 'increase', 'plus'));
     // The cap can follow another choice (a lower breakthrough lowers the level cap); the number follows it down.
     const setMax = n => { max = n; last = clamp(last); const now = parse(); if (now != null) input.value = String(now); };
     return { node, input, read, set, setMax };
   }
+
   /**
    * A breakthrough choice and a level stepper that stay consistent: picking a breakthrough moves the level cap (and its
    * "limit" text) to that step's cap and lowers the level if it is above. `caps[i]` is the cap at `steps[i]`.
@@ -381,6 +596,7 @@
   const gone = new Set();
   const markGone = uid => gone.add(String(uid));
   async function render() {
+    closeContextMenu();
     if (!token) { showLogin(); return; }
     const goneMatch = /^\/p\/([^/]+)/.exec(pathNow());
     if (goneMatch && gone.has(decodeURIComponent(goneMatch[1]))) { history.replaceState({ depth: depth() }, '', '#/players'); }
@@ -443,6 +659,7 @@
   const NAV = [['players', 'players', '/players'], ['history', 'history', '/history'], ['backups', 'archive', '/backups'], ['settings', 'settings', '/settings']];
   function screen(seq, { title, subtitle, back: backTo, actions, menu: menuItems, nav, body, bar, keepScroll }) {
     if (seq !== undefined && seq !== renderSeq) return false;
+    hideTooltip();
     const appbar = $('#appbar');
     const kids = [];
     if (backTo) kids.push(el('button', { class: 'iconbtn', type: 'button', 'aria-label': t('back'), onclick: () => back(typeof backTo === 'string' ? backTo : undefined) }, icon('back')));
@@ -498,6 +715,23 @@
     if (!sheets.length && !dirty() && !typing && /^\/p\//.test(current.path) && pathNow() === current.path) render();
   }
 
+  let triedLocalSession = false;
+  async function openLocalSession() {
+    if (triedLocalSession) return false;
+    triedLocalSession = true;
+    try {
+      const response = await fetch('session', { method: 'POST', mode: 'same-origin', redirect: 'error', headers: { 'X-DbTool-Session': '1' } });
+      if (!response.ok) return false;
+      const result = await response.json();
+      if (typeof result.token !== 'string' || !/^[0-9a-f]{64}$/.test(result.token)) return false;
+      sessionStorage.setItem('dbtool-token', result.token);
+      token = result.token;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function showLogin() {
     // The status poll can land here again: keep the form (and what is typed in it) when it is already up.
     if ($('#screen form.login')) return;
@@ -510,6 +744,7 @@
       e.preventDefault();
       const typed = input.value.trim();
       if (!/^[0-9a-f]{64}$/i.test(typed)) { error.textContent = t('tokenInvalid'); error.hidden = false; input.setAttribute('aria-invalid', 'true'); input.focus(); return; }
+      triedLocalSession = true;
       token = typed;
       sessionStorage.setItem('dbtool-token', token);
       $('#screen').replaceChildren();
@@ -536,25 +771,36 @@
   window.App = {
     T, t, el, icon, $, fmt, bytes, dateTime, unixTime, api, takeEarly, toast, fail, busy, sheet, closeSheets, confirm, row, list, section, empty, skeleton,
     searchField, stepper, linkLevelCap, segmented, chips, menu, stars, route, go, back, render, screen, setBar, refreshStatus, status: () => status, catalog, nameOf, matches,
-    current, guard, leave, dirty, once, markGone,
+    current, guard, leave, dirty, once, markGone, dataTable, contextMenu, hoverTooltip,
   };
 
   async function start() {
-    if (!token) { showLogin(); return; }
+    if (!token && !await openLocalSession()) { showLogin(); return; }
     if (pathNow() === '/players') {
       const players = api('GET', '/players');
       players.catch(() => {}); // a failure is shown by the status check, or by the screen when it takes this answer
       early.set('/players', players);
     }
+    checkingLogin = true;
     try { await refreshStatus(); } catch (e) {
       early.clear();
       // Only a refused token asks for a new one; an unreachable or failing server keeps the token and offers a retry.
-      if (e.code !== 'forbidden') {
+      if (e.code === 'forbidden') {
+        token = '';
+        sessionStorage.removeItem('dbtool-token');
+        if (await openLocalSession()) {
+          checkingLogin = false;
+          return start();
+        }
+        showLogin();
+      } else {
         $('#nav').hidden = true; $('#actionbar').hidden = true;
         $('#appbar').replaceChildren(el('div', { class: 'titles' }, el('h1', {}, t('appTitle'))));
         $('#screen').fill(empty(t('errorTitle'), e.message, el('button', { class: 'btn', type: 'button', onclick: () => start() }, t('retry'))));
       }
       return;
+    } finally {
+      checkingLogin = false;
     }
     if (!location.hash.startsWith('#/')) history.replaceState({ depth: 0 }, '', '#/players');
     render();

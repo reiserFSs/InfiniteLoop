@@ -49,6 +49,7 @@ namespace AscNet.SDKServer.Controllers
                 CharacterEditor.ChooseOverrunSuit(Uid(body), Id(body, "equipId"), RequiredInt(body, "suitId"))));
 
             Api(app, "POST", "/partner", (ctx) => PlayerWrite(ctx, body => CharacterEditor.AddPartner(Uid(body), RequiredInt(body, "templateId"))));
+            Api(app, "POST", "/partner/remove", (ctx) => PlayerWrite(ctx, body => CharacterEditor.RemovePartner(Uid(body), RequiredInt(body, "partnerId"))));
             Api(app, "POST", "/partner/set", (ctx) => PlayerWrite(ctx, body =>
                 CharacterEditor.SetPartner(Uid(body), RequiredInt(body, "partnerId"), OptionalInt(body, "level"), OptionalInt(body, "breakthrough"),
                     OptionalInt(body, "quality"))));

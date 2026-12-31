@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using AscNet.Common.MsgPack;
 using AscNet.Common.Util;
 using AscNet.Table.V2.share.character;
@@ -18,10 +19,14 @@ namespace AscNet.Common.Database.Transfer
     public sealed record ProfileView(long Uid, string? Name, long Level, long MaxLevel, long HonorLevel, long MaxHonorLevel, string? Sign,
         long CreateTime, long LastLoginTime);
 
-    public sealed record ItemView(int Id, string Name, int Type, int Quality, long Count, long Max, bool Coating);
+    public sealed record ItemView(int Id, string Name, int Type, int Quality, long Count, long Max, bool Coating)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Description { get; init; }
+    }
 
     public sealed record CharacterView(uint Id, string Name, string? Detail, int Level, int MaxLevel, int Quality, IReadOnlyList<int> Qualities,
-        int Grade, IReadOnlyList<int> Grades, int LiberateLv);
+        int Grade, IReadOnlyList<int> Grades, int LiberateLv, int Star, string? GradeName);
 
     public sealed record EquipView(uint Id, uint TemplateId, string Name, int Type, int Site, int Quality, int Level, int MaxLevel,
         int Breakthrough, IReadOnlyList<int> Breakthroughs, int CharacterId, string? Wearer, bool Locked)
@@ -70,6 +75,10 @@ namespace AscNet.Common.Database.Transfer
         private static readonly Lazy<Dictionary<int, int[]>> GradesByCharacter = new(() =>
             TableReaderV2.Parse<CharacterGradeTable>().GroupBy(x => x.CharacterId)
                 .ToDictionary(g => g.Key, g => g.Select(x => x.Grade).Distinct().Order().ToArray()));
+
+        private static readonly Lazy<Dictionary<(int CharacterId, int Grade), string>> GradeNames = new(() =>
+            TableReaderV2.Parse<CharacterGradeTable>().GroupBy(x => (x.CharacterId, x.Grade))
+                .ToDictionary(g => g.Key, g => g.First().GradeName));
 
         private static readonly Lazy<Dictionary<int, int[]>> BreakthroughsByEquip = new(() =>
             TableReaderV2.Parse<EquipBreakThroughTable>().GroupBy(x => x.EquipId)
@@ -158,9 +167,11 @@ namespace AscNet.Common.Database.Transfer
             {
                 Items.Value.TryGetValue(id, out ItemTable? row);
                 return new ItemView(id, row is null ? "#" + id : Text(row.Name, id), row?.ItemType ?? 0, row?.Quality ?? 0, count,
-                    Inventory.GetMaxCount(row), row is not null && IsCoating(row));
+                    Inventory.GetMaxCount(row), row is not null && IsCoating(row))
+                    { Description = row?.Description };
             }
-            List<ItemView> currencies = CurrencyIds.Where(Items.Value.ContainsKey).Select(id => View(id, counts.GetValueOrDefault(id))).ToList();
+            List<ItemView> currencies = CurrencyIds.Where(Items.Value.ContainsKey)
+                .Select(id => View(id, counts.GetValueOrDefault(id))).ToList();
             List<ItemView> items = counts.OrderBy(x => x.Key).Select(x => View(x.Key, x.Value)).ToList();
 
             BsonDocument? characters = Db.GetCollection<BsonDocument>("characters").Find(new BsonDocument("uid", uid)).FirstOrDefault();
@@ -170,9 +181,11 @@ namespace AscNet.Common.Database.Transfer
                 {
                     int id = (int)IdOf(c);
                     Characters.Value.TryGetValue(id, out CharacterTable? row);
+                    int grade = (int)Long(c, "Grade");
                     owned.Add(new CharacterView((uint)id, row is null ? "#" + id : Text(row.Name, id), row?.TradeName, (int)Long(c, "Level"),
                         CharacterMaxLevel(id), (int)Long(c, "Quality"), QualitiesByCharacter.Value.GetValueOrDefault(id) ?? [],
-                        (int)Long(c, "Grade"), GradesByCharacter.Value.GetValueOrDefault(id) ?? [], (int)Long(c, "LiberateLv")));
+                        grade, GradesByCharacter.Value.GetValueOrDefault(id) ?? [], (int)Long(c, "LiberateLv"), (int)Long(c, "Star"),
+                        GradeNames.Value.GetValueOrDefault((id, grade))));
                 }
             List<EquipView> equips = new();
             int equipCount = characters?.GetValue("equips", BsonNull.Value) is BsonArray all ? all.OfType<BsonDocument>().Count() : 0;

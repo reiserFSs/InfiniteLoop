@@ -182,6 +182,98 @@ button.row:active, a.row:active { background: var(--raised); }
 .row.selected { background: var(--brand-tint); }
 .count { font-variant-numeric: tabular-nums; }
 
+/* ---- data table ---- */
+.data-table-scroll { min-width: 0; overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--radius); }
+.data-table { width: 100%; border-collapse: collapse; background: var(--band); }
+.data-table > thead > tr > th, .data-table > tbody > tr > td {
+  padding: 10px 12px; text-align: start; border-bottom: 1px solid var(--rule);
+}
+.data-table > tbody > tr > td { padding-block: 16px; }
+.data-table > thead > tr > th { background: var(--ground); color: var(--sub); font-size: 14px; white-space: nowrap; }
+.data-table > tbody > tr:last-child > td { border-bottom: 0; }
+.data-table > tbody > tr:nth-child(even) { background: var(--raised); }
+.data-table > tbody > tr:hover {
+  background: var(--brand-tint);
+  background: color-mix(in srgb, var(--band) 78%, var(--brand-ink));
+}
+.data-table > thead > tr > th:has(> button) { padding: 0; }
+.data-table > thead > tr > th > button {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--touch);
+  padding: 0 12px; border: 0; background: transparent; font: inherit; text-align: start;
+}
+.data-table > thead > tr > th > button:focus-visible { outline-offset: -3px; }
+.data-table > thead > tr > th[aria-sort] .data-table-arrow { color: var(--brand-ink); }
+
+.character-table .data-table { min-width: 620px; }
+@media (width < 40rem) {
+  .character-table .data-table { min-width: 0; }
+  .character-table :is(th, td):is(:first-child, :nth-child(5), :nth-child(6)) { display: none; }
+}
+.character-table tbody tr, .cub-table tbody tr { cursor: pointer; }
+.character-table-name, .gear-table-name, .cub-table-name { padding: 0; border: 0; background: transparent; text-align: start; }
+.progression-tone { font-weight: 700; }
+.progression-tone[data-tone="muted"] { color: var(--sub); }
+.progression-tone[data-tone="green"] { color: light-dark(#16a34a, #86efac); }
+.progression-tone[data-tone="blue"] { color: light-dark(#2563eb, #93c5fd); }
+.progression-tone[data-tone="purple"] { color: light-dark(#7c3aed, #c4b5fd); }
+.progression-tone[data-tone="gold"] { color: light-dark(#ca8a04, #fde68a); }
+.progression-tone[data-tone="orange"] { color: light-dark(#ea580c, #fdba74); }
+.progression-tone[data-tone="red"] { color: light-dark(#dc2626, #fda4af); }
+
+.gear-table .data-table, .cub-table .data-table { min-width: 620px; }
+.gear-table tbody tr { cursor: pointer; }
+.gear-table tbody tr:has([aria-pressed="true"]):not(:hover) { background: var(--brand-tint); }
+.gear-name-cell, .gear-table-name, .gear-table-wearer, .character-table-name, .cub-table-name { display: flex; align-items: center; gap: 6px; }
+:is(.gear-table-name, .gear-table-wearer, .character-table-name, .cub-table-name) > .icon { width: 18px; height: 18px; color: var(--sub); }
+.gear-name-cell { flex-wrap: wrap; }
+.gear-stars { white-space: nowrap; }
+@media (width < 40rem) {
+  :is(.gear-table, .cub-table) .data-table { min-width: 0; }
+  .gear-table :is(th, td):is(:first-child, :nth-child(3), :nth-child(5)) { display: none; }
+  .cub-table :is(th, td):is(:first-child, :last-child) { display: none; }
+  :is(.gear-table, .cub-table) :is(th, td) { padding-inline: 6px; }
+  :is(.gear-table, .cub-table) th > button { padding-inline: 6px; }
+  .gear-stars { font-size: 13px; }
+}
+
+.hover-tooltip {
+  position: fixed; z-index: 60; pointer-events: none; width: max-content; max-width: min(380px, calc(100vw - 24px));
+  padding: 8px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--raised);
+  color: var(--ink); box-shadow: var(--shadow); font-size: 14px; white-space: pre-wrap;
+}
+.inventory-table .data-table { table-layout: fixed; }
+.owned-items-table th:first-child { width: 6rem; }
+.inventory-table th:last-child { width: 10.5rem; }
+.inventory-table th:last-child, .inventory-table td:last-child { text-align: end; white-space: nowrap; }
+.inventory-table th:last-child > button { justify-content: end; }
+.inventory-table tbody tr { cursor: pointer; }
+.context-menu {
+  position: fixed; z-index: 61; display: grid; gap: 2px; min-width: min(10rem, calc(100vw - 16px));
+  max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto;
+  padding: 4px; border: 1px solid var(--rule); border-radius: 10px; background: var(--band); box-shadow: var(--shadow);
+}
+.context-menu button {
+  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 10px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--ink); text-align: start;
+}
+.context-menu button.danger { color: var(--bad); }
+.context-menu button:hover, .context-menu button:focus-visible { background: var(--raised); }
+.context-menu button[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.context-menu .icon { width: 16px; height: 16px; }
+.context-menu-divider { border-top: 1px solid var(--rule); margin: 2px 4px; }
+
+.inventory-table-name { padding: 0; border: 0; background: transparent; text-align: start; }
+.owned-items-table .inventory-table-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.owned-items-table .inventory-table-name { max-width: 100%; }
+.inventory-table-limit { display: block; color: var(--sub); font-size: 12px; }
+.count-sheet-description { margin: 0; white-space: pre-wrap; }
+@media (width < 40rem) {
+  .owned-items-table th:first-child { width: 5rem; }
+  .inventory-table th:last-child { width: 9rem; }
+}
+
 .tag { display: inline-flex; align-items: center; min-height: 22px; padding: 0 8px; border-radius: 11px; font-size: 12px; font-weight: 600; background: var(--raised); color: var(--sub); white-space: nowrap; }
 .tag.good { background: var(--good-tint); color: var(--good); }
 .tag.warn { background: var(--warn-tint); color: var(--warn); }
@@ -237,6 +329,7 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .stepper { display: grid; grid-template-columns: var(--touch) 1fr var(--touch); gap: 8px; align-items: center; }
 .stepper input { text-align: center; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .stepper .iconbtn { border: 1px solid var(--rule); background: var(--raised); }
+.stepper .repeat-step { touch-action: none; user-select: none; -webkit-touch-callout: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip {
   min-height: 48px; min-width: 48px; padding: 0 16px; border-radius: 24px; border: 1px solid var(--rule); background: transparent;

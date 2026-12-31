@@ -63,7 +63,7 @@ public static class CharacterEditor
 
     public sealed record PartnerView(int Id, int TemplateId, string Name, int Level, int LevelLimit, int Breakthrough,
         IReadOnlyList<int> Breakthroughs, int Quality, IReadOnlyList<int> Qualities, int CharacterId, string? Carrier,
-        IReadOnlyList<PartnerSkillView> Skills)
+        IReadOnlyList<PartnerSkillView> Skills, int Star, int EnhancementLevel, bool Locked, bool InTeam)
     {
         /// <summary>The level cap at each of <see cref="Breakthroughs"/> (same order).</summary>
         public IReadOnlyList<int> LevelCaps => Breakthroughs.Select(step => PartnerBuild.BreakThrough(TemplateId, step)?.LevelLimit ?? 1).ToList();
@@ -251,14 +251,21 @@ public static class CharacterEditor
 
     static PartnerView Partner(Session session, PartnerData partner)
     {
-        List<int> breakthroughs = PartnerBuild.BreakThroughs(partner.TemplateId).Select(row => row.BreakTimes).ToList();
+        List<PartnerBreakThroughTable> breakthroughs = PartnerBuild.BreakThroughs(partner.TemplateId);
+        List<PartnerQualityTable> qualities = PartnerBuild.Qualities(partner.TemplateId);
+        int star = partner.Quality < 6 ? qualities.Find(row => row.Quality == partner.Quality)?.StarCostChipCount
+            .Where(cost => cost > 0).Select((cost, index) => cost <= partner.StarSchedule ? index + 1 : 0).DefaultIfEmpty().Max() ?? 0 : 0;
+        int enhancement = Math.Max(0, partner.Level) + breakthroughs.Where(row => row.BreakTimes < partner.BreakThrough).Sum(row => row.LevelLimit);
         return new PartnerView(partner.Id, partner.TemplateId, PartnerBuild.Name(partner.TemplateId), partner.Level,
-            PartnerBuild.BreakThrough(partner.TemplateId, partner.BreakThrough)?.LevelLimit ?? partner.Level, partner.BreakThrough,
-            breakthroughs, partner.Quality, PartnerBuild.Qualities(partner.TemplateId).Select(row => row.Quality).ToList(),
+            breakthroughs.Find(row => row.BreakTimes == partner.BreakThrough)?.LevelLimit ?? partner.Level, partner.BreakThrough,
+            breakthroughs.Select(row => row.BreakTimes).ToList(), partner.Quality, qualities.Select(row => row.Quality).ToList(),
             partner.CharacterId, partner.CharacterId > 0 ? CharacterName((uint)partner.CharacterId) : null,
             (partner.SkillList ?? []).Select(skill => new PartnerSkillView(skill.Id, skill.Type, PartnerSkillName(skill.Id, skill.Level),
-                skill.Level, PartnerBuild.SkillMax(skill.Id), skill.IsWear)).ToList());
+                skill.Level, PartnerBuild.SkillMax(skill.Id), skill.IsWear)).ToList(), star, enhancement, partner.IsLock, PartnerInTeam(session, partner.Id));
     }
+
+    static bool PartnerInTeam(Session session, int id) => session.player.TeamPrefabs?.Any(prefab =>
+        prefab?.PartnerData?.Values.Any(data => data?.PartnerId == id) == true) == true;
 
     /// <summary>Equipment the character can wear in the slot: wearable templates, not already worn there by this character.</summary>
     public static IReadOnlyList<GearCandidate> Candidates(long uid, uint characterId, int site) => OfflinePlayerBuild.Read(uid, session =>
@@ -481,6 +488,17 @@ public static class CharacterEditor
                 throw new EditRejected("bad-partner", $"There is no CUB {templateId}.");
             PartnerBuild.Add(session, templateId);
             PartnerModule.SyncArchive(session);
+        });
+
+    public static OfflinePlayerBuild.Outcome RemovePartner(long uid, int partnerId) =>
+        Change(uid, $"CUB #{partnerId} removed", session =>
+        {
+            PartnerData partner = OwnedPartner(session, partnerId);
+            if (partner.CharacterId != 0 || partner.IsLock || PartnerInTeam(session, partnerId))
+                throw new EditRejected("not-allowed", $"CUB #{partnerId} is worn, locked or in a saved team.");
+            if (session.player.PendingPartnerDecompose is not null)
+                throw new EditRejected("not-allowed", "A CUB dismantling operation is still pending.");
+            session.character.Partners!.Remove(partner);
         });
 
     public static OfflinePlayerBuild.Outcome SetPartner(long uid, int partnerId, int? level, int? breakthrough, int? quality) =>
