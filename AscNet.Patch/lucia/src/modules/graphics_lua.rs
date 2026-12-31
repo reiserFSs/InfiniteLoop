@@ -151,9 +151,10 @@ thread_local! {
     static LOCAL: RefCell<Local> = RefCell::new(Local::default());
 }
 
-/// Owns the `XLuaEngine.Update` detour; keep it alive as long as the worker runs (dropping unhooks).
+/// Owns the `XLuaEngine.Update` and `LuaEnv.Dispose(bool)` detours; keep alive while the worker runs (dropping unhooks).
 pub(super) struct LuaBridge {
     _hook: Interceptor,
+    _dispose_hook: Option<Interceptor>,
 }
 
 impl LuaBridge {
@@ -198,7 +199,29 @@ impl LuaBridge {
         let mut hook = Interceptor::new();
         hook.attach(at, on_update)?;
         ok("Lua bridge", &format!("XLuaEngine.Update at 0x{at:X} runs queued chunks through LuaEnv.DoString on the main thread"));
-        Ok(Self { _hook: hook })
+        // Detach C# delegates (e.g. camera helper's XLuaBehaviour callbacks) before LuaEnv.Dispose(true) runs on reload.
+        let dispose_hook = match find_dispose(il, lua_env, class_methods, method_name)
+            .and_then(|method| code(method, "LuaEnv.Dispose(bool)"))
+        {
+            Ok(dispose_at) => {
+                let mut dhook = Interceptor::new();
+                match dhook.attach(dispose_at, on_lua_env_dispose) {
+                    Ok(()) => {
+                        ok("Lua bridge", &format!("LuaEnv.Dispose(bool) at 0x{dispose_at:X} tears down helper callbacks before reload"));
+                        Some(dhook)
+                    }
+                    Err(err) => {
+                        crate::diag::log(&format!("WARN Lua bridge: LuaEnv.Dispose(bool) hook skipped: {err:#}"));
+                        None
+                    }
+                }
+            }
+            Err(err) => {
+                crate::diag::log(&format!("WARN Lua bridge: LuaEnv.Dispose(bool) lookup skipped: {err:#}"));
+                None
+            }
+        };
+        Ok(Self { _hook: hook, _dispose_hook: dispose_hook })
     }
 
     /// Queues `source` to run on the main thread under `chunk_name`; a chunk still queued or waiting under the same
@@ -247,6 +270,58 @@ unsafe fn find_do_string(il: &Il2cpp, class: *mut c_void, methods: ClassMethods,
     }
 }
 
+unsafe fn find_dispose(il: &Il2cpp, class: *mut c_void, methods: ClassMethods, name: MethodName) -> Result<*mut c_void> {
+    let mut iterator = null_mut();
+    loop {
+        let method = methods(class, &mut iterator);
+        if method.is_null() {
+            bail!("`LuaEnv.Dispose(bool)` not found in this build")
+        }
+        if c_string(name(method)).as_deref() == Some("Dispose")
+            && (il.param_count)(method) == 1
+            && il.type_name_of((il.param)(method, 0)) == "System.Boolean"
+        {
+            return Ok(method);
+        }
+    }
+}
+
+static LAST_SEEN_ENV: AtomicUsize = AtomicUsize::new(0);
+static LAST_TORN_DOWN_ENV: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "win64" fn on_lua_env_dispose(regs: *mut Registers, _: usize) {
+    // Only explicit Dispose(true) on the main thread (never GC finalizer Dispose(false)).
+    if regs.is_null() || ((*regs).rdx & 0xff) == 0 {
+        return;
+    }
+    let Some(ctx) = CTX.get() else { return };
+    let env = (*regs).rcx as *mut c_void;
+    if env.is_null() {
+        return;
+    }
+    let mut active_env = null_mut::<c_void>();
+    (ctx.il.static_get)(ctx.env_field, (&mut active_env as *mut *mut c_void).cast());
+    if env != active_env && env as usize != LAST_SEEN_ENV.load(Relaxed) {
+        return;
+    }
+    if LAST_TORN_DOWN_ENV.swap(env as usize, Relaxed) == env as usize {
+        return;
+    }
+    LOCAL.with(|local| {
+        if let Ok(mut local) = local.try_borrow_mut() {
+            let job = Job {
+                name: "ascnet-camera-teardown".into(),
+                source: "local b = rawget(_G, '__lucia_camera'); if b and b.teardown then pcall(b.teardown) end".into(),
+                due: Instant::now(),
+                console_seq: None,
+                console_line: None,
+            };
+            let _ = run(ctx, env, &job);
+            local.waiting.clear();
+        }
+    });
+}
+
 /// Set by the worker; the next `XLuaEngine.Update` on the main thread installs the overlay (see `graphics.rs`).
 static START_OVERLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -289,13 +364,16 @@ unsafe fn tick(ctx: &Ctx, local: &mut Local) {
             INBOX_LEN.store(0, Relaxed);
         }
     }
-    if local.jobs.is_empty() {
-        return;
-    }
     let mut env = null_mut::<c_void>();
-    (ctx.il.static_get)(ctx.env_field, (&mut env as *mut *mut c_void).cast());
-    if env.is_null() {
-        return; // the Lua engine has not created its environment yet; chunks wait
+    if local.frame % SCREEN_EVERY == 1 || !local.jobs.is_empty() || LAST_TORN_DOWN_ENV.load(Relaxed) != 0 {
+        (ctx.il.static_get)(ctx.env_field, (&mut env as *mut *mut c_void).cast());
+        if !env.is_null() {
+            LAST_SEEN_ENV.store(env as usize, Relaxed);
+            LAST_TORN_DOWN_ENV.store(0, Relaxed);
+        }
+    }
+    if local.jobs.is_empty() || env.is_null() {
+        return; // idle or the Lua engine has not created its environment yet; chunks wait
     }
     let now = Instant::now();
     let mut index = 0;

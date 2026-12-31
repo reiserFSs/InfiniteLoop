@@ -1,5 +1,5 @@
 //! Fight-only, per-write tangent FOV scaling; the worker owns both detours.
-use std::{ffi::c_void, ptr::null_mut, sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed}};
+use std::{ffi::c_void, ptr::null_mut, sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed}};
 
 use anyhow::{anyhow, bail, Result};
 use ilhook::x64::Registers;
@@ -12,6 +12,11 @@ static FACTOR: AtomicU32 = AtomicU32::new(PASSTHROUGH);
 static CAMERAS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 static GAME_FOV: [AtomicU32; 2] = [AtomicU32::new(PASSTHROUGH), AtomicU32::new(PASSTHROUGH)];
 static HITS: AtomicU32 = AtomicU32::new(0);
+static FREE_CAM_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_free_cam_active(active: bool) {
+    FREE_CAM_ACTIVE.store(active, Relaxed);
+}
 
 type FieldOffset = unsafe extern "system" fn(*mut c_void) -> usize;
 
@@ -27,7 +32,7 @@ fn camera_slot(camera: usize) -> Option<usize> {
 }
 
 unsafe extern "win64" fn on_fov(regs: *mut Registers, _: usize) {
-    if QUITTING.load(Relaxed) {
+    if QUITTING.load(Relaxed) || FREE_CAM_ACTIVE.load(Relaxed) {
         return;
     }
     let Some(slot) = camera_slot((*regs).rcx as usize) else { return };
@@ -49,7 +54,7 @@ unsafe extern "win64" fn on_from_camera(regs: *mut Registers, original: usize, _
     let output = (*regs).rcx as usize;
     let camera = (*regs).rdx as usize;
     let result = call(output, camera, (*regs).r8 as usize);
-    if !QUITTING.load(Relaxed) && !f32::from_bits(FACTOR.load(Relaxed)).is_nan() {
+    if !QUITTING.load(Relaxed) && !FREE_CAM_ACTIVE.load(Relaxed) && !f32::from_bits(FACTOR.load(Relaxed)).is_nan() {
         if let Some(slot) = camera_slot(camera) {
             let value = f32::from_bits(GAME_FOV[slot].load(Relaxed));
             if value.is_finite() && output != 0 {
@@ -192,7 +197,7 @@ impl FightFov {
         }
         FACTOR.store(want.map_or(PASSTHROUGH, f32::to_bits), Relaxed);
         let hits = HITS.load(Relaxed);
-        if want.is_some() && live && hits == self.last_hits {
+        if want.is_some() && live && !FREE_CAM_ACTIVE.load(Relaxed) && hits == self.last_hits {
             self.quiet_ticks = self.quiet_ticks.saturating_add(1);
             if self.quiet_ticks >= 6 {
                 errors.push(("fightfov".into(), "fight camera is live but no FOV setter writes were observed for three seconds".into()));

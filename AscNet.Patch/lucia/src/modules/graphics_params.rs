@@ -22,15 +22,20 @@
 /// - `uiscale = 0.85`: scale UI content relative to the game's own canvas scale (0.5-1.5).
 /// - `renderscale = 2.0`: internal render scale in every scene (0.25-4.0).
 /// - `cnvnvoices = on`: unmute story VN scenes listed in MovieVoiceMuteList when CN voice is selected (default off).
-/// - `<Setting>.<Field> = value`: override one field of a render-pipeline quality setting object, e.g.
-///   `ShadowSetting.CascadeSize = 4096`. Names are the game's own (case-sensitive) and are checked in-game;
-///   the value is typed there too (bool, number, enum name or number, comma list for arrays).
+/// - `fpshud = on`: show a compact FPS and frame-time counter (default off).
+/// - `freecamspeed = 8`: free-camera movement speed in world units/second (0.5-100.0, default 8).
+/// - `<Setting>.<Field> = value`: override one field of a render-pipeline quality setting object, `RuntimeData`
+///   (scalar fields on `RenderPipelineQualityRuntimeData`), or `XQualitySettings` (`XQualityManager.Instance.XQualitySettings`),
+///   e.g. `ShadowSetting.CascadeSize = 4096` or `XQualitySettings.UseHdr = on`. Names are the game's own (case-sensitive)
+///   and are checked in-game; the value is typed there too (bool, number, enum name or number, comma list for arrays).
 pub(crate) const CONFIG_FILE: &str = "ascnet-graphics.ini";
 pub(crate) const RENDER_SCALE_RANGE: (f32, f32) = (0.25, 4.0);
 pub(crate) const UI_FOV_RANGE: (f32, f32) = (0.5, 2.0);
 pub(crate) const FIGHT_FOV_RANGE: (f32, f32) = (0.5, 2.0);
 pub(crate) const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.5);
 pub(crate) const DPS_SCALE_RANGE: (f32, f32) = (0.75, 2.0);
+pub(crate) const FREE_CAM_SPEED_RANGE: (f32, f32) = (0.5, 100.0);
+pub(crate) const DEFAULT_FREE_CAM_SPEED: f32 = 8.0;
 
 use super::graphics_live::Desired;
 
@@ -60,6 +65,8 @@ pub(crate) struct Config {
     pub ui_scale: Option<f32>,
     pub render_scale: Option<f32>,
     pub cn_vn_voices: bool,
+    pub fps_hud: bool,
+    pub free_cam_speed: f32,
     /// In file order; a repeated key keeps its first position and takes the last value.
     pub overrides: Vec<Override>,
     pub problems: Vec<String>,
@@ -85,6 +92,8 @@ impl Default for Config {
             ui_scale: None,
             render_scale: None,
             cn_vn_voices: false,
+            fps_hud: false,
+            free_cam_speed: DEFAULT_FREE_CAM_SPEED,
             overrides: Vec::new(),
             problems: Vec::new(),
         }
@@ -93,7 +102,7 @@ impl Default for Config {
 
 impl From<Config> for Desired {
     fn from(config: Config) -> Self {
-        Desired { render_scale: config.render_scale, overrides: config.overrides, dump: config.dump, overlay: config.overlay, dps_meter: config.dps_meter, dps_corner: config.dps_corner, dps_details: config.dps_details, dps_scale: config.dps_scale, dps_hide_outside: config.dps_hide_outside, dps_compact: config.dps_compact, fps: config.fps, nofade: config.nofade, ultrawide: config.ultrawide, ui16x9: config.ui16x9, ui_fov: config.ui_fov, fight_fov: config.fight_fov, ui_scale: config.ui_scale, cn_vn_voices: config.cn_vn_voices }
+        Desired { render_scale: config.render_scale, overrides: config.overrides, dump: config.dump, overlay: config.overlay, dps_meter: config.dps_meter, dps_corner: config.dps_corner, dps_details: config.dps_details, dps_scale: config.dps_scale, dps_hide_outside: config.dps_hide_outside, dps_compact: config.dps_compact, fps: config.fps, nofade: config.nofade, ultrawide: config.ultrawide, ui16x9: config.ui16x9, ui_fov: config.ui_fov, fight_fov: config.fight_fov, ui_scale: config.ui_scale, cn_vn_voices: config.cn_vn_voices, fps_hud: config.fps_hud, free_cam_speed: config.free_cam_speed }
     }
 }
 
@@ -141,6 +150,12 @@ pub(crate) fn render(desired: &Desired) -> String {
     }
     if desired.cn_vn_voices {
         text.push_str("cnvnvoices = on\n");
+    }
+    if desired.fps_hud {
+        text.push_str("fpshud = on\n");
+    }
+    if (desired.free_cam_speed - DEFAULT_FREE_CAM_SPEED).abs() > f32::EPSILON {
+        text.push_str(&format!("freecamspeed = {}\n", desired.free_cam_speed));
     }
     for o in &desired.overrides {
         text.push_str(&format!("{}.{} = {}\n", o.setting, o.field, o.value));
@@ -207,6 +222,15 @@ impl Config {
                     Some(on) => config.cn_vn_voices = on,
                     None => config.problems.push(format!("line {number}: `cnvnvoices` must be 1/0, true/false or on/off, got `{value}`")),
                 },
+                "fpshud" => match flag(value) {
+                    Some(on) => config.fps_hud = on,
+                    None => config.problems.push(format!("line {number}: `fpshud` must be 1/0, true/false or on/off, got `{value}`")),
+                },
+                "freecamspeed" => match value.parse::<f32>().ok().filter(|s| s.is_finite() && (FREE_CAM_SPEED_RANGE.0..=FREE_CAM_SPEED_RANGE.1).contains(s)) {
+                    Some(speed) => config.free_cam_speed = speed,
+                    None => config.problems.push(format!(
+                        "line {number}: `freecamspeed` must be a number from {} to {}, got `{value}`", FREE_CAM_SPEED_RANGE.0, FREE_CAM_SPEED_RANGE.1)),
+                },
                 "ultrawide" => match flag(value) {
                     Some(on) => config.ultrawide = on,
                     None => config.problems.push(format!("line {number}: `ultrawide` must be 1/0, true/false or on/off, got `{value}`")),
@@ -243,7 +267,7 @@ impl Config {
                         }
                     }
                     Some(_) if value.is_empty() => config.problems.push(format!("line {number}: `{key}` has no value")),
-                    _ => config.problems.push(format!("line {number}: unknown key `{key}` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)")),
+                    _ => config.problems.push(format!("line {number}: unknown key `{key}` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices, fpshud, freecamspeed or Setting.Field)")),
                 },
             }
         }
@@ -361,10 +385,10 @@ mod tests {
         assert_eq!(config.problems, [
             "line 1: `dump` must be 1/0, true/false or on/off, got `yes`",
             "line 2: expected `key = value`, got `renderscale 2`",
-            "line 3: unknown key `shadows` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)",
-            "line 4: unknown key `A.B.C` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)",
+            "line 3: unknown key `shadows` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices, fpshud, freecamspeed or Setting.Field)",
+            "line 4: unknown key `A.B.C` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices, fpshud, freecamspeed or Setting.Field)",
             "line 5: `ShadowSetting.CascadeSize` has no value",
-            "line 6: unknown key `9a.b` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices or Setting.Field)",
+            "line 6: unknown key `9a.b` (expected dump, overlay, dpsmeter, dpscorner, dpsdetails, dpsscale, dpshideoutside, dpscompact, renderscale, fps, nofade, ultrawide, ui16x9, uifov, fightfov, uiscale, cnvnvoices, fpshud, freecamspeed or Setting.Field)",
         ]);
     }
 
@@ -519,6 +543,8 @@ mod tests {
             fight_fov: Some(1.25),
             ui_scale: Some(0.85),
             cn_vn_voices: true,
+            fps_hud: true,
+            free_cam_speed: 24.5,
         };
         let config = Config::parse(&render(&desired));
         assert!(config.problems.is_empty());
@@ -575,5 +601,23 @@ mod tests {
         let config = Config::parse("dpscorner = bottomleft\ndpscorner = top\ndpsscale = 1.5\ndpsscale = NaN\ndpsdetails = on\ndpsdetails = maybe");
         assert_eq!((config.dps_corner, config.dps_scale, config.dps_details), (3, 1.5, true));
         assert_eq!(config.problems.len(), 3);
+    }
+
+    #[test]
+    fn fps_hud_and_free_cam_speed_parse_and_round_trip() {
+        let defaults = Desired::default();
+        assert!(!defaults.fps_hud);
+        assert_eq!(defaults.free_cam_speed, DEFAULT_FREE_CAM_SPEED);
+        assert!(!render(&defaults).contains("fpshud"));
+        assert!(!render(&defaults).contains("freecamspeed"));
+
+        let cfg = Config::parse("FpsHud = on\nFreeCamSpeed = 16.5");
+        assert!(cfg.problems.is_empty() && cfg.fps_hud && cfg.free_cam_speed == 16.5);
+        let desired = Desired::from(cfg);
+        assert_eq!(Desired::from(Config::parse(&render(&desired))), desired);
+
+        let bad = Config::parse("fpshud = maybe\nfreecamspeed = 0.1\nfreecamspeed = 101\nfreecamspeed = NaN");
+        assert_eq!(bad.problems.len(), 4);
+        assert!(!bad.fps_hud && bad.free_cam_speed == DEFAULT_FREE_CAM_SPEED);
     }
 }

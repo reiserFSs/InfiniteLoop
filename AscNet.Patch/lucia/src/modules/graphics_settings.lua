@@ -18,8 +18,11 @@ local Object = Unity.Object
 local instances = setmetatable({}, {__mode = "k"})
 local controls = {
     {"renderscale", "Render scale", 1}, {"fps", "FPS limit", 60},
-    {"nofade", "No camera fade"}, {"ultrawide", "Ultrawide fullscreen"}, {"ui16x9", "UI in centred 16:9"},
+    {"nofade", "No camera fade"}, {"hdr", "HDR (XQualitySettings.UseHdr)"}, {"fpshud", "FPS counter"},
+    {"ultrawide", "Ultrawide fullscreen"}, {"ui16x9", "UI in centred 16:9"},
     {"uifov", "Wider UI-scene FOV", 1.3}, {"fightfov", "Fight camera FOV", 1}, {"uiscale", "UI scale", 1},
+    {"hidehud", "Hide HUD (Ctrl+Shift+H)"}, {"freecam", "Free camera (Ctrl+Shift+C)"},
+    {"freezetime", "Freeze time (Ctrl+Shift+P)"}, {"freecamspeed", "Free camera speed", 8},
     {"dpsmeter", "DPS meter"}, {"dpscompact", "DPS meter window"},
     {"dpscorner", "Meter corner", 0, true}, {"dpsscale", "Meter size", 1},
     {"dpsdetails", "Show skills and details"}, {"dpshideoutside", "Hide meter outside fights"},
@@ -157,7 +160,7 @@ local function build(ui, panel)
         entry.toggle.group = nil
         entry.toggle.onValueChanged:AddListener(guarded(ui, function(on)
             if panel.updating then return end
-            if key == "dpsscale" then entry.custom = on end
+            if key == "dpsscale" or key == "freecamspeed" then entry.custom = on end
             box.pending[key] = on and (entry.slider and wire(key, entry.value) or true) or false
             panel.Refresh()
         end))
@@ -197,22 +200,33 @@ local function newPanel(ui)
         if not panel.container then return end
         panel.updating = true
         for _, entry in ipairs(panel.rows) do
+            local desiredVal = box.state.desired[entry.key]
             local value = box.pending[entry.key]
-            if value == nil then value = box.state.desired[entry.key] end
+            if value == nil then value = desiredVal end
             if entry.key == "dpscorner" and type(value) == "string" then
                 for index, corner in ipairs(corners) do
                     if value == corner then value = index - 1; break end
                 end
             end
-            local on = entry.alwaysOn or (value ~= false and value ~= nil and (entry.key ~= "dpsscale" or value ~= 1))
-            if entry.key == "dpsscale" and entry.custom ~= nil then on = entry.custom end
+            -- Clear local toggle override whenever desired changes externally (overlay slider, Ctrl+Scroll, Reset all).
+            if (entry.key == "dpsscale" or entry.key == "freecamspeed") and entry.lastDesired ~= nil and desiredVal ~= entry.lastDesired then
+                entry.custom = nil
+            end
+            entry.lastDesired = desiredVal
+            local isDefaulted = (entry.key == "dpsscale" and value == 1) or (entry.key == "freecamspeed" and math.abs((tonumber(value) or 8) - 8) < 0.001)
+            local on = entry.alwaysOn or (value ~= false and value ~= nil and not isDefaulted)
+            if (entry.key == "dpsscale" or entry.key == "freecamspeed") and entry.custom ~= nil then on = entry.custom end
             entry.toggle.isOn = on
             if entry.slider then
-                if type(value) == "number" then entry.value = value end
+                if type(value) == "number" then
+                    entry.value = value
+                elseif value == false and (entry.key == "dpsscale" or entry.key == "freecamspeed") then
+                    entry.value = entry.default
+                end
                 entry.value = math.max(entry.min, math.min(entry.max, entry.value or entry.default))
                 entry.slider.value = entry.value
                 entry.slider.interactable = on
-                entry.valueLabel.text = (entry.alwaysOn and entry.title .. ": " or "") .. format(entry.key, entry.value) .. (on and "" or (entry.key == "dpsscale" and " (default)" or " (game default)"))
+                entry.valueLabel.text = (entry.alwaysOn and entry.title .. ": " or "") .. format(entry.key, entry.value) .. (on and "" or ((entry.key == "dpsscale" or entry.key == "freecamspeed") and " (default)" or " (game default)"))
             end
             entry.label.text = entry.title
         end

@@ -1,11 +1,21 @@
 //! Settings-tab transport: only the main-thread bridge touches Lua; desired state stays in Rust.
-use super::{graphics_live::{Desired, Live}, graphics_lua::LuaBridge, graphics_params::{self, Config}};
+use super::{
+    graphics_live::{Desired, Live, SessionControls},
+    graphics_lua::LuaBridge,
+    graphics_params::{self, Config, Override, DEFAULT_FREE_CAM_SPEED},
+    graphics_tweaks::QUALITY_SETTINGS_GROUP,
+};
 use std::fmt::Write;
 
 const BOOTSTRAP: &str = "ascnet-settings-bootstrap";
 const POLL: &str = "ascnet-settings-state";
-const KEYS: [&str; 17] = ["renderscale", "fps", "nofade", "ultrawide", "ui16x9", "uifov", "fightfov", "uiscale", "dpsmeter", "dpscorner", "dpsdetails", "dpsscale", "dpshideoutside", "dpscompact", "cnvnvoices", "dump", "overlay"];
-const MAX_PENDING: usize = 1024;
+const KEYS: [&str; 23] = [
+    "renderscale", "fps", "nofade", "hdr", "fpshud", "ultrawide", "ui16x9", "uifov", "fightfov", "uiscale",
+    "hidehud", "freecam", "freezetime", "freecamspeed",
+    "dpsmeter", "dpscorner", "dpsdetails", "dpsscale", "dpshideoutside", "dpscompact",
+    "cnvnvoices", "dump", "overlay",
+];
+const MAX_PENDING: usize = 2048;
 const INIT: &str = "local b=rawget(_G,'__lucia_settings'); if type(b)~='table' then b={state={},pending={},seq=0}; rawset(_G,'__lucia_settings',b) end; ";
 
 #[derive(Default)]
@@ -48,8 +58,9 @@ impl Settings {
                 let (pending, logs) = text.split_once("\n!logs\n").unwrap_or((&text, ""));
                 let (changed, errors, save) = {
                     let mut live = super::live();
-                    let (changed, errors) = apply_pending(&mut live.desired, pending);
-                    let save = changed.then(|| graphics_params::render(&live.desired));
+                    let Live { desired, session, catalogue, .. } = &mut *live;
+                    let (changed, errors) = apply_pending(desired, session, catalogue, pending);
+                    let save = changed.then(|| graphics_params::render(desired));
                     (changed, errors, save)
                 };
                 if let Some(text) = save { self.message = super::graphics_overlay::save_ini(&text); }
@@ -107,13 +118,35 @@ fn optional<T: std::fmt::Display>(value: Option<T>) -> String {
     value.map_or_else(|| "false".into(), |value| value.to_string())
 }
 
+fn live_hdr_state(desired: &Desired, catalogue: &[super::graphics_live::SettingInfo]) -> bool {
+    if let Some(o) = desired.overrides.iter().find(|o| o.setting == QUALITY_SETTINGS_GROUP && o.field == "UseHdr") {
+        return matches!(o.value.to_ascii_lowercase().as_str(), "on" | "1" | "true");
+    }
+    catalogue
+        .iter()
+        .find(|s| s.name == QUALITY_SETTINGS_GROUP)
+        .and_then(|s| s.fields.iter().find(|f| f.name == "UseHdr"))
+        .is_some_and(|f| matches!(f.value.to_ascii_lowercase().as_str(), "on" | "1" | "true"))
+}
+
+fn live_hdr_game_default(catalogue: &[super::graphics_live::SettingInfo]) -> Option<bool> {
+    let field = catalogue
+        .iter()
+        .find(|s| s.name == QUALITY_SETTINGS_GROUP)
+        .and_then(|s| s.fields.iter().find(|f| f.name == "UseHdr"))?;
+    let raw = field.game_value.as_deref().unwrap_or(field.value.as_str());
+    parse_bool(raw)
+}
+
 fn encode_state(live: &Live, message: &str) -> String {
     let d = &live.desired;
+    let sc = &live.session;
     let s = &live.status;
+    let hdr = live_hdr_state(d, &live.catalogue);
     let corner = ["topright", "topleft", "bottomright", "bottomleft"].get(usize::from(d.dps_corner)).copied().unwrap_or("topright");
-    let mut out = format!("{INIT}b.state={{desired={{renderscale={},fps={},nofade={},ultrawide={},ui16x9={},uifov={},fightfov={},uiscale={},dpsmeter={},dpscorner={},dpsdetails={},dpsscale={},dpshideoutside={},dpscompact={},cnvnvoices={},dump={},overlay={}}},", optional(d.render_scale), optional(d.fps), d.nofade, d.ultrawide, d.ui16x9, optional(d.ui_fov), optional(d.fight_fov), optional(d.ui_scale), d.dps_meter, quote(corner), d.dps_details, d.dps_scale, d.dps_hide_outside, d.dps_compact, d.cn_vn_voices, d.dump, d.overlay);
+    let mut out = format!("{INIT}b.state={{desired={{renderscale={},fps={},nofade={},hdr={},fpshud={},ultrawide={},ui16x9={},uifov={},fightfov={},uiscale={},hidehud={},freecam={},freezetime={},freecamspeed={},dpsmeter={},dpscorner={},dpsdetails={},dpsscale={},dpshideoutside={},dpscompact={},cnvnvoices={},dump={},overlay={}}},", optional(d.render_scale), optional(d.fps), d.nofade, hdr, d.fps_hud, d.ultrawide, d.ui16x9, optional(d.ui_fov), optional(d.fight_fov), optional(d.ui_scale), sc.hide_hud, sc.free_cam, sc.freeze_time, d.free_cam_speed, d.dps_meter, quote(corner), d.dps_details, d.dps_scale, d.dps_hide_outside, d.dps_compact, d.cn_vn_voices, d.dump, d.overlay);
     out.push_str("ranges={");
-    for (key, (min, max)) in [("renderscale", graphics_params::RENDER_SCALE_RANGE), ("uifov", graphics_params::UI_FOV_RANGE), ("fightfov", graphics_params::FIGHT_FOV_RANGE), ("uiscale", graphics_params::UI_SCALE_RANGE), ("dpsscale", graphics_params::DPS_SCALE_RANGE), ("dpscorner", (0.0, 3.0))] {
+    for (key, (min, max)) in [("renderscale", graphics_params::RENDER_SCALE_RANGE), ("uifov", graphics_params::UI_FOV_RANGE), ("fightfov", graphics_params::FIGHT_FOV_RANGE), ("uiscale", graphics_params::UI_SCALE_RANGE), ("freecamspeed", graphics_params::FREE_CAM_SPEED_RANGE), ("dpsscale", graphics_params::DPS_SCALE_RANGE), ("dpscorner", (0.0, 3.0))] {
         let _ = write!(out, "{key}={{{min},{max}}},");
     }
     let (width, height) = s.screen.map_or((None, None), |(w,h)| (Some(w), Some(h)));
@@ -125,9 +158,23 @@ fn encode_state(live: &Live, message: &str) -> String {
     out
 }
 
-fn apply_pending(desired: &mut Desired, text: &str) -> (bool, Vec<String>) {
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "on" | "1" => Some(true),
+        "false" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn apply_pending(
+    desired: &mut Desired,
+    session: &mut SessionControls,
+    catalogue: &[super::graphics_live::SettingInfo],
+    text: &str,
+) -> (bool, Vec<String>) {
     if text.len() > MAX_PENDING { return (false, vec!["Settings request exceeds limit".into()]); }
     let before = desired.clone();
+    let mut session_changed = false;
     let mut errors = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if index >= KEYS.len() { errors.push("Too many settings changes".into()); break; }
@@ -136,18 +183,69 @@ fn apply_pending(desired: &mut Desired, text: &str) -> (bool, Vec<String>) {
             errors.push(format!("Invalid settings key/value: {key}"));
             continue;
         }
+        match key {
+            "hdr" => {
+                let Some(on) = parse_bool(value) else {
+                    errors.push(format!("`hdr` must be true/false, got `{value}`"));
+                    continue;
+                };
+                if live_hdr_game_default(catalogue) == Some(on) {
+                    // Matches the game's own default: drop override so the ini stays clean.
+                    desired.overrides.retain(|o| !(o.setting == QUALITY_SETTINGS_GROUP && o.field == "UseHdr"));
+                } else {
+                    let wanted = if on { "on" } else { "off" };
+                    match desired.overrides.iter_mut().find(|o| o.setting == QUALITY_SETTINGS_GROUP && o.field == "UseHdr") {
+                        Some(existing) => existing.value = wanted.into(),
+                        None => desired.overrides.push(Override { setting: QUALITY_SETTINGS_GROUP.into(), field: "UseHdr".into(), value: wanted.into() }),
+                    }
+                }
+                continue;
+            }
+            "hidehud" | "freecam" | "freezetime" => {
+                let Some(on) = parse_bool(value) else {
+                    errors.push(format!("`{key}` must be true/false, got `{value}`"));
+                    continue;
+                };
+                match key {
+                    "hidehud" if session.hide_hud != on => { session.hide_hud = on; session_changed = true; }
+                    "freecam" if session.free_cam != on => { session.free_cam = on; session_changed = true; }
+                    "freezetime" if session.freeze_time != on => { session.freeze_time = on; session_changed = true; }
+                    _ => {}
+                }
+                continue;
+            }
+            _ => {}
+        }
         let clear = value == "false" && matches!(key, "renderscale" | "fps" | "uifov" | "fightfov" | "uiscale");
-        let parsed = Config::parse(if clear { "" } else if key == "dpsscale" && value == "false" { "dpsscale=1" } else { line });
+        let default_line;
+        let to_parse = if clear {
+            ""
+        } else if key == "dpsscale" && value == "false" {
+            "dpsscale=1"
+        } else if key == "freecamspeed" && value == "false" {
+            default_line = format!("freecamspeed={DEFAULT_FREE_CAM_SPEED}");
+            &default_line
+        } else {
+            line
+        };
+        let parsed = Config::parse(to_parse);
         if !parsed.problems.is_empty() { errors.extend(parsed.problems); continue; }
         match key {
             "renderscale" => desired.render_scale = parsed.render_scale,
             "fps" => desired.fps = parsed.fps,
+            "nofade" => desired.nofade = parsed.nofade,
+            "fpshud" => desired.fps_hud = parsed.fps_hud,
+            "freecamspeed" => {
+                if (desired.free_cam_speed - parsed.free_cam_speed).abs() > f32::EPSILON {
+                    desired.free_cam_speed = parsed.free_cam_speed;
+                    session_changed = true;
+                }
+            }
+            "ultrawide" => desired.ultrawide = parsed.ultrawide,
+            "ui16x9" => desired.ui16x9 = parsed.ui16x9,
             "uifov" => desired.ui_fov = parsed.ui_fov,
             "fightfov" => desired.fight_fov = parsed.fight_fov,
             "uiscale" => desired.ui_scale = parsed.ui_scale,
-            "nofade" => desired.nofade = parsed.nofade,
-            "ultrawide" => desired.ultrawide = parsed.ultrawide,
-            "ui16x9" => desired.ui16x9 = parsed.ui16x9,
             "dpsmeter" => desired.dps_meter = parsed.dps_meter,
             "dpscorner" => desired.dps_corner = parsed.dps_corner,
             "dpsdetails" => desired.dps_details = parsed.dps_details,
@@ -159,6 +257,9 @@ fn apply_pending(desired: &mut Desired, text: &str) -> (bool, Vec<String>) {
             "overlay" => desired.overlay = parsed.overlay,
             _ => {}
         }
+    }
+    if session_changed {
+        session.revision = session.revision.wrapping_add(1);
     }
     (*desired != before, errors)
 }
@@ -178,24 +279,24 @@ mod tests {
         assert!(state.contains("key=\"fps\",message=\"not ready\""));
         assert_eq!(quote("\"\\\n"), "\"\\\"\\\\\\010\"");
         assert!(!state.contains('雪'));
-        let (changed, errors) = apply_pending(&mut live.desired, "fps=240\nrenderscale=4\nui16x9=true");
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "fps=240\nrenderscale=4\nui16x9=true");
         assert!(changed && errors.is_empty());
         assert_eq!(live.desired.fps, Some(240));
         assert_eq!(live.desired.render_scale, Some(4.0));
         assert!(live.desired.ui16x9);
         let before = live.desired.clone();
-        let (changed, errors) = apply_pending(&mut live.desired, "fps=0\nrenderscale=4.1\nuifov=NaN\nunknown=true\nShadow.X=2\nnofade=true;bad");
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "fps=0\nrenderscale=4.1\nuifov=NaN\nunknown=true\nShadow.X=2\nnofade=true;bad");
         assert!(!changed && errors.len() == 6);
         assert_eq!(before, live.desired);
-        assert!(!apply_pending(&mut live.desired, &"x".repeat(MAX_PENDING + 1)).0);
-        assert!(apply_pending(&mut live.desired, "fps=false\nrenderscale=false").0);
+        assert!(!apply_pending(&mut live.desired, &mut live.session, &live.catalogue, &"x".repeat(MAX_PENDING + 1)).0);
+        assert!(apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "fps=false\nrenderscale=false").0);
         assert_eq!(live.desired.fps, None);
         assert_eq!(live.desired.render_scale, None);
-        assert!(!apply_pending(&mut live.desired, "").0);
+        assert!(!apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "").0);
         let roundtrip: Desired = Config::parse(&graphics_params::render(&live.desired)).into();
         assert_eq!(roundtrip, live.desired);
         let too_many = "nofade=false\n".repeat(KEYS.len() + 1);
-        assert_eq!(apply_pending(&mut live.desired, &too_many).1, vec!["Too many settings changes"]);
+        assert_eq!(apply_pending(&mut live.desired, &mut live.session, &live.catalogue, &too_many).1, vec!["Too many settings changes"]);
     }
 
     #[test]
@@ -204,25 +305,59 @@ mod tests {
         let state = encode_state(&live, "");
         assert!(state.contains("dpscorner=\"topright\",dpsdetails=false,dpsscale=1,dpshideoutside=false,dpscompact=true"));
         for (corner, index) in [("topright", 0), ("topleft", 1), ("bottomright", 2), ("bottomleft", 3)] {
-            let (_, errors) = apply_pending(&mut live.desired, &format!("dpscorner={corner}"));
+            let (_, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, &format!("dpscorner={corner}"));
             assert!(errors.is_empty());
             assert_eq!(live.desired.dps_corner, index);
         }
-        let (changed, errors) = apply_pending(&mut live.desired, "dpsscale=1.25\ndpsdetails=true\ndpshideoutside=true\ndpscompact=false\ncnvnvoices=true");
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "dpsscale=1.25\ndpsdetails=true\ndpshideoutside=true\ndpscompact=false\ncnvnvoices=true");
         assert!(changed && errors.is_empty());
         assert_eq!(live.desired.dps_scale, 1.25);
         assert!(live.desired.dps_details && live.desired.dps_hide_outside && live.desired.cn_vn_voices);
         assert!(!live.desired.dps_compact);
         let before = live.desired.clone();
-        let (changed, errors) = apply_pending(&mut live.desired, "dpscorner=3\ndpsscale=NaN\ndpsscale=0\ndpsdetails=maybe\ndpshideoutside=maybe\ndpscompact=maybe");
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "dpscorner=3\ndpsscale=NaN\ndpsscale=0\ndpsdetails=maybe\ndpshideoutside=maybe\ndpscompact=maybe");
         assert!(!changed && errors.len() == 6);
         assert_eq!(live.desired, before);
-        let (changed, errors) = apply_pending(&mut live.desired, "dpsscale=false\ndpscorner=topright\ndpsdetails=false\ndpshideoutside=false\ndpscompact=true");
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "dpsscale=false\ndpscorner=topright\ndpsdetails=false\ndpshideoutside=false\ndpscompact=true");
         assert!(changed && errors.is_empty());
         assert_eq!(live.desired.dps_scale, 1.0);
         assert_eq!(live.desired.dps_corner, 0);
         assert!(!live.desired.dps_details && !live.desired.dps_hide_outside);
         assert!(live.desired.dps_compact);
         assert_eq!(Desired::from(Config::parse(&graphics_params::render(&live.desired))), live.desired);
+    }
+
+    #[test]
+    fn hdr_fps_hud_and_session_camera_controls() {
+        use super::super::graphics_live::{FieldInfo, FieldKind, SettingInfo};
+        let mut live = Live::default();
+        // Simulate stock PC where game default is UseHdr = on.
+        live.catalogue.push(SettingInfo {
+            name: QUALITY_SETTINGS_GROUP.into(),
+            fields: vec![FieldInfo { name: "UseHdr".into(), kind: FieldKind::Bool, value: "on".into(), game_value: None }],
+        });
+        assert!(live_hdr_state(&live.desired, &live.catalogue));
+
+        // Session-only toggles bump revision without marking persisted ini dirty.
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "hidehud=true\nfreecam=true\nfreezetime=true");
+        assert!(!changed && errors.is_empty());
+        assert!(live.session.hide_hud && live.session.free_cam && live.session.freeze_time);
+        assert_eq!(live.session.revision, 1);
+
+        // Turning HDR off writes explicit XQualitySettings.UseHdr = off; speed edit also bumps session.revision.
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "hdr=false\nfpshud=true\nfreecamspeed=20");
+        assert!(changed && errors.is_empty());
+        assert!(!live_hdr_state(&live.desired, &live.catalogue) && live.desired.fps_hud && live.desired.free_cam_speed == 20.0);
+        assert_eq!(live.session.revision, 2);
+        let ini = graphics_params::render(&live.desired);
+        assert!(ini.contains("XQualitySettings.UseHdr = off\n") && ini.contains("fpshud = on\n") && ini.contains("freecamspeed = 20\n"));
+        assert!(!ini.contains("hidehud") && !ini.contains("freecam =") && !ini.contains("freezetime"));
+
+        // Turning HDR back on matches game default ("on") -> removes the override cleanly.
+        let (changed, errors) = apply_pending(&mut live.desired, &mut live.session, &live.catalogue, "hdr=true\nfreecamspeed=false");
+        assert!(changed && errors.is_empty());
+        assert!(live_hdr_state(&live.desired, &live.catalogue));
+        assert!(live.desired.overrides.is_empty() && live.desired.free_cam_speed == DEFAULT_FREE_CAM_SPEED);
+        assert_eq!(live.session.revision, 3);
     }
 }

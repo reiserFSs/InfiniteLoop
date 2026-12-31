@@ -38,6 +38,10 @@ pub(crate) struct Desired {
     pub ui_scale: Option<f32>,
     /// `cnvnvoices = on`: unmute story VN scenes listed in MovieVoiceMuteList when CN voice is selected.
     pub cn_vn_voices: bool,
+    /// `fpshud = on`: show compact FPS / frame-time counter in the overlay.
+    pub fps_hud: bool,
+    /// `freecamspeed = <n>`: free-camera fly speed in world units/second (default 8.0).
+    pub free_cam_speed: f32,
 }
 
 impl Default for Desired {
@@ -61,6 +65,8 @@ impl Default for Desired {
             fight_fov: None,
             ui_scale: None,
             cn_vn_voices: false,
+            fps_hud: false,
+            free_cam_speed: 8.0,
         }
     }
 }
@@ -113,9 +119,24 @@ pub(crate) struct Status {
     pub fullscreen: Option<bool>,
 }
 
+/// Session-only camera/HUD controls: never persisted to `ascnet-graphics.ini` so a player cannot lock themselves
+/// into a hidden HUD, frozen clock, or detached camera across restarts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SessionControls {
+    pub hide_hud: bool,
+    pub free_cam: bool,
+    pub freeze_time: bool,
+    /// Monotonic counter bumped by the overlay "Reset pose" button.
+    pub free_cam_reset: u64,
+    /// Monotonic generation bumped whenever Rust (overlay / Settings tab) edits a session toggle, so the Lua
+    /// bridge knows whether Rust or an in-game hotkey changed most recently.
+    pub revision: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Live {
     pub desired: Desired,
+    pub session: SessionControls,
     /// Empty until IL2CPP and `GetRuntimeData()` are ready; refreshed by the worker every tick.
     pub catalogue: Vec<SettingInfo>,
     pub status: Status,

@@ -297,24 +297,42 @@ fn key_of(spec: &Override) -> String {
     format!("{}.{}", spec.setting, spec.field)
 }
 
+/// Synthetic `<Setting>` names for scalar fields directly on `RenderPipelineQualityRuntimeData`
+/// (e.g. `EnableAntiAliasing`) and for `XQualityManager.Instance.XQualitySettings` (e.g. `UseHdr`).
+pub(super) const RUNTIME_DATA_GROUP: &str = "RuntimeData";
+pub(super) const QUALITY_SETTINGS_GROUP: &str = "XQualitySettings";
+
 impl Overrides {
     /// The game's own value of `key` while it is overridden, in ini syntax.
     pub(super) fn game_value(&self, key: &str) -> Option<String> {
         self.0.iter().find(|e| e.key == key).and_then(|e| e.game_ini.clone())
     }
 
-    /// One pass over the pipeline's runtime quality data (`RenderPipelineDefaultQualityData`): restore removed overrides, then rewrite every
-    /// desired field that differs. Problems are appended to `errors` under the override key.
-    pub(super) unsafe fn apply(&mut self, walker: &Walker, data: *mut c_void, desired: &[Override], scene: &dyn Fn() -> String, errors: &mut Vec<(String, String)>) {
+    /// One pass over the pipeline's runtime quality data (`RenderPipelineDefaultQualityData`) and
+    /// `XQualityManager.Instance.XQualitySettings`: restore removed overrides, then rewrite every desired field
+    /// that differs. Returns `true` when any `XQualitySettings.*` field changed (so the caller can refresh
+    /// `XQualityManager.Instance:UpdateCurrentQualitySetting()` on the main thread).
+    pub(super) unsafe fn apply(
+        &mut self,
+        walker: &Walker,
+        data: *mut c_void,
+        quality_settings: *mut c_void,
+        desired: &[Override],
+        scene: &dyn Fn() -> String,
+        errors: &mut Vec<(String, String)>,
+    ) -> bool {
+        let mut quality_changed = false;
         let mut index = 0;
         while index < self.0.len() {
             if desired.iter().any(|o| key_of(o) == self.0[index].key) {
                 index += 1;
                 continue;
             }
-            match restore_one(walker, data, &self.0[index]) {
-                Ok(false) => index += 1,
-                Ok(true) => {
+            let is_quality = self.0[index].spec.setting == QUALITY_SETTINGS_GROUP;
+            match restore_one(walker, data, quality_settings, &self.0[index]) {
+                Ok(RestoreState::Pending) => index += 1,
+                Ok(RestoreState::Done { wrote }) => {
+                    quality_changed |= is_quality && wrote;
                     self.0.remove(index);
                 }
                 Err(problem) => {
@@ -339,16 +357,25 @@ impl Overrides {
                 entry.error = None;
             }
             if entry.error.is_none() {
-                if let Err(problem) = apply_one(walker, data, entry, scene) {
-                    failed(&format!("graphics override {key}"), &format!("{problem}; ignored until its value changes"));
-                    entry.error = Some(problem);
+                match apply_one(walker, data, quality_settings, entry, scene) {
+                    Ok(wrote) => quality_changed |= spec.setting == QUALITY_SETTINGS_GROUP && wrote,
+                    Err(problem) => {
+                        failed(&format!("graphics override {key}"), &format!("{problem}; ignored until its value changes"));
+                        entry.error = Some(problem);
+                    }
                 }
             }
             if let Some(problem) = &entry.error {
                 errors.push((key, problem.clone()));
             }
         }
+        quality_changed
     }
+}
+
+enum RestoreState {
+    Pending,
+    Done { wrote: bool },
 }
 
 /// Instance field `name` of `class`, or the names it does have.
@@ -541,33 +568,100 @@ unsafe fn kind_of(walker: &Walker, ty: *mut c_void) -> FieldKind {
     }
 }
 
-/// Every setting object held by a class-typed field of the runtime data, with all its instance fields.
-pub(super) unsafe fn catalogue(walker: &Walker, data: *mut c_void, overrides: &Overrides) -> Vec<SettingInfo> {
-    let data_class = (walker.rf.object_class)(data);
+/// Every setting object held by a class-typed field of the runtime data, scalar fields directly on the runtime data
+/// (`RuntimeData`), and `XQualityManager.Instance.XQualitySettings` (`XQualitySettings`).
+pub(super) unsafe fn catalogue(
+    walker: &Walker,
+    data: *mut c_void,
+    quality_settings: *mut c_void,
+    overrides: &Overrides,
+) -> Vec<SettingInfo> {
     let mut settings = Vec::new();
-    for (name, setting_field) in instance_fields(walker, data_class) {
-        if (walker.rf.type_type)((walker.il.field_type)(setting_field)) != T_CLASS {
-            continue;
+    if !data.is_null() {
+        let data_class = (walker.rf.object_class)(data);
+        let mut scalar_fields = Vec::new();
+        let mut sub_settings = Vec::new();
+        for (name, setting_field) in instance_fields(walker, data_class) {
+            let ty = (walker.il.field_type)(setting_field);
+            let offset = (walker.rf.field_offset)(setting_field);
+            if (walker.rf.type_type)(ty) != T_CLASS {
+                let kind = kind_of(walker, ty);
+                if kind != FieldKind::ReadOnly {
+                    let at = data.cast::<u8>().add(offset);
+                    scalar_fields.push(FieldInfo {
+                        game_value: overrides.game_value(&format!("{RUNTIME_DATA_GROUP}.{name}")),
+                        name,
+                        kind,
+                        value: ini_value(walker, ty, at),
+                    });
+                }
+                continue;
+            }
+            let setting = data.cast::<u8>().add(offset).cast::<*mut c_void>().read_unaligned();
+            if setting.is_null() {
+                continue;
+            }
+            let class = (walker.rf.object_class)(setting);
+            let fields = instance_fields(walker, class).into_iter().map(|(field_name, f)| {
+                let ty = (walker.il.field_type)(f);
+                let at = setting.cast::<u8>().add((walker.rf.field_offset)(f));
+                FieldInfo { game_value: overrides.game_value(&format!("{name}.{field_name}")), name: field_name, kind: kind_of(walker, ty), value: ini_value(walker, ty, at) }
+            }).collect();
+            sub_settings.push(SettingInfo { name, fields });
         }
-        let setting = data.cast::<u8>().add((walker.rf.field_offset)(setting_field)).cast::<*mut c_void>().read_unaligned();
-        if setting.is_null() {
-            continue;
+        if !scalar_fields.is_empty() {
+            settings.push(SettingInfo { name: RUNTIME_DATA_GROUP.into(), fields: scalar_fields });
         }
-        let class = (walker.rf.object_class)(setting);
+        settings.extend(sub_settings);
+    }
+    if !quality_settings.is_null() {
+        let class = (walker.rf.object_class)(quality_settings);
         let fields = instance_fields(walker, class).into_iter().map(|(field_name, f)| {
             let ty = (walker.il.field_type)(f);
-            let at = setting.cast::<u8>().add((walker.rf.field_offset)(f));
-            FieldInfo { game_value: overrides.game_value(&format!("{name}.{field_name}")), name: field_name, kind: kind_of(walker, ty), value: ini_value(walker, ty, at) }
+            let at = quality_settings.cast::<u8>().add((walker.rf.field_offset)(f));
+            FieldInfo {
+                game_value: overrides.game_value(&format!("{QUALITY_SETTINGS_GROUP}.{field_name}")),
+                name: field_name,
+                kind: kind_of(walker, ty),
+                value: ini_value(walker, ty, at),
+            }
         }).collect();
-        settings.push(SettingInfo { name, fields });
+        settings.push(SettingInfo { name: QUALITY_SETTINGS_GROUP.into(), fields });
     }
     settings
 }
 
-/// Type and address of `<setting>.<field>`; `None` while the setting object is not built yet.
-unsafe fn locate(walker: &Walker, data: *mut c_void, spec: &Override) -> Result<Option<(*mut c_void, *mut u8)>, String> {
+/// Type and address of `<setting>.<field>`; `None` while the target object is not built yet.
+unsafe fn locate(
+    walker: &Walker,
+    data: *mut c_void,
+    quality_settings: *mut c_void,
+    spec: &Override,
+) -> Result<Option<(*mut c_void, *mut u8)>, String> {
+    if spec.setting == QUALITY_SETTINGS_GROUP {
+        if quality_settings.is_null() {
+            return Ok(None);
+        }
+        let class = (walker.rf.object_class)(quality_settings);
+        let target = field(walker, class, &spec.field)?;
+        return Ok(Some(((walker.il.field_type)(target), quality_settings.cast::<u8>().add((walker.rf.field_offset)(target)))));
+    }
+    if data.is_null() {
+        return Ok(None);
+    }
     let data_class = (walker.rf.object_class)(data);
+    if spec.setting == RUNTIME_DATA_GROUP {
+        let target = field(walker, data_class, &spec.field)?;
+        let ty = (walker.il.field_type)(target);
+        if (walker.rf.type_type)(ty) == T_CLASS {
+            return Err(format!("`{RUNTIME_DATA_GROUP}.{}` is a nested setting object; reference it as `{}.<Field>`", spec.field, spec.field));
+        }
+        return Ok(Some((ty, data.cast::<u8>().add((walker.rf.field_offset)(target)))));
+    }
     let setting_field = field(walker, data_class, &spec.setting)?;
+    if (walker.rf.type_type)((walker.il.field_type)(setting_field)) != T_CLASS {
+        return Err(format!("`{}` is a scalar field on `{RUNTIME_DATA_GROUP}`; reference it as `{RUNTIME_DATA_GROUP}.{}`", spec.setting, spec.setting));
+    }
     let setting = data.cast::<u8>().add((walker.rf.field_offset)(setting_field)).cast::<*mut c_void>().read_unaligned();
     if setting.is_null() {
         return Ok(None);
@@ -577,30 +671,30 @@ unsafe fn locate(walker: &Walker, data: *mut c_void, spec: &Override) -> Result<
     Ok(Some(((walker.il.field_type)(target), setting.cast::<u8>().add((walker.rf.field_offset)(target)))))
 }
 
-/// Writes the recorded game value back; `Ok(true)` when the entry can be forgotten.
-unsafe fn restore_one(walker: &Walker, data: *mut c_void, entry: &Entry) -> Result<bool, String> {
-    let Some(game) = &entry.game_ini else { return Ok(true) };
-    let Some((ty, at)) = locate(walker, data, &entry.spec)? else { return Ok(false) };
-    write(walker, at, &parse(walker, ty, game)?)?;
+/// Writes the recorded game value back; `Done` when the entry can be forgotten.
+unsafe fn restore_one(walker: &Walker, data: *mut c_void, quality_settings: *mut c_void, entry: &Entry) -> Result<RestoreState, String> {
+    let Some(game) = &entry.game_ini else { return Ok(RestoreState::Done { wrote: false }) };
+    let Some((ty, at)) = locate(walker, data, quality_settings, &entry.spec)? else { return Ok(RestoreState::Pending) };
+    let wrote = write(walker, at, &parse(walker, ty, game)?)?;
     ok(&format!("graphics override {}", entry.key), &format!("removed, restored {game}"));
-    Ok(true)
+    Ok(RestoreState::Done { wrote })
 }
 
-unsafe fn apply_one(walker: &Walker, data: *mut c_void, entry: &mut Entry, scene: &dyn Fn() -> String) -> Result<(), String> {
-    let Some((ty, at)) = locate(walker, data, &entry.spec)? else { return Ok(()) }; // not built yet; retried next tick
+unsafe fn apply_one(walker: &Walker, data: *mut c_void, quality_settings: *mut c_void, entry: &mut Entry, scene: &dyn Fn() -> String) -> Result<bool, String> {
+    let Some((ty, at)) = locate(walker, data, quality_settings, &entry.spec)? else { return Ok(false) }; // not built yet; retried next tick
     if entry.desired.is_none() {
         let desired = parse(walker, ty, &entry.spec.value)?;
         check_divisor(&entry.spec.field, &desired)?;
         entry.desired = Some(desired);
     }
     let (before, before_ini) = (text(walker, ty, at), ini_value(walker, ty, at));
-    let Some(desired) = &entry.desired else { return Ok(()) };
+    let Some(desired) = &entry.desired else { return Ok(false) };
     if !write(walker, at, desired)? {
         if entry.game_ini.is_none() && !before_ini.is_empty() {
             entry.game_ini = Some(before_ini.clone());
         }
         entry.written = Some(before_ini);
-        return Ok(());
+        return Ok(false);
     }
     let after = text(walker, ty, at);
     if entry.written.as_deref() == Some(before_ini.as_str()) {
@@ -616,5 +710,5 @@ unsafe fn apply_one(walker: &Walker, data: *mut c_void, entry: &mut Entry, scene
         entry.game_ini = Some(before_ini);
     }
     entry.written = Some(ini_value(walker, ty, at));
-    Ok(())
+    Ok(true)
 }

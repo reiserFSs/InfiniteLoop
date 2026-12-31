@@ -25,6 +25,8 @@ mod graphics_fight_fov;
 mod graphics_dps;
 #[path = "graphics_dps_hits.rs"]
 mod graphics_dps_hits;
+#[path = "graphics_camera.rs"]
+mod graphics_camera;
 #[path = "graphics_lua.rs"]
 mod graphics_lua;
 #[path = "graphics_live.rs"]
@@ -149,6 +151,12 @@ pub fn spawn_if_enabled() {
     }
     if config.dps_meter {
         requested.push("dpsmeter = on".into());
+    }
+    if config.fps_hud {
+        requested.push("fpshud = on".into());
+    }
+    if (config.free_cam_speed - graphics_params::DEFAULT_FREE_CAM_SPEED).abs() > f32::EPSILON {
+        requested.push(format!("freecamspeed = {}", config.free_cam_speed));
     }
     if config.overlay {
         requested.push("overlay = on".into());
@@ -495,6 +503,38 @@ unsafe fn runtime_data(walker: &Walker, assets: Option<*mut c_void>, offset: &mu
     offset.map_or(null_mut(), |offset| asset.cast::<u8>().add(offset).cast::<*mut c_void>().read_unaligned())
 }
 
+/// Reads `XQualityManager.Instance.XQualitySettings` directly from managed memory (no Unity calls).
+/// Caches `(Instance static field, XQualitySettings instance offset)`; `Some(None)` means lookup failed.
+unsafe fn quality_settings_obj(
+    walker: &Walker,
+    manager: Option<*mut c_void>,
+    cache: &mut Option<Option<(*mut c_void, usize)>>,
+) -> *mut c_void {
+    let Some(manager) = manager else { return null_mut() };
+    let resolved = *cache.get_or_insert_with(|| {
+        let inst_field = (walker.il.class_field)(manager, c"Instance".as_ptr());
+        let settings_field = (walker.il.class_field)(manager, c"XQualitySettings".as_ptr());
+        let valid = !inst_field.is_null()
+            && !settings_field.is_null()
+            && (walker.il.field_flags)(inst_field) & FLAG_STATIC != 0
+            && (walker.il.field_flags)(settings_field) & FLAG_STATIC == 0
+            && walker.il.type_name_of((walker.il.field_type)(settings_field)).ends_with("XQualitySettings");
+        if valid {
+            Some((inst_field, (walker.rf.field_offset)(settings_field)))
+        } else {
+            failed("lookup XQualityManager.Instance.XQualitySettings", "fields missing or layout changed; XQualitySettings overrides are skipped");
+            None
+        }
+    });
+    let Some((inst_field, offset)) = resolved else { return null_mut() };
+    let mut instance: *mut c_void = null_mut();
+    (walker.il.static_get)(inst_field, (&mut instance as *mut *mut c_void).cast());
+    if instance.is_null() {
+        return null_mut();
+    }
+    instance.cast::<u8>().add(offset).cast::<*mut c_void>().read_unaligned()
+}
+
 /// Detaches from IL2CPP, logs once, then sleeps forever. Never returns, so the detours stay installed: the game may
 /// still call the detoured functions while it tears down. Without the detach, `il2cpp_shutdown` waits for this
 /// attached thread forever and the game hangs on exit.
@@ -537,6 +577,7 @@ unsafe fn run() -> Result<()> {
     let mut ui_fov = UiFov::default();
     let mut ui_scale = UiScale::default();
     let mut dps_meter = DpsMeter::default();
+    let mut camera_ctrl = graphics_camera::CameraController::default();
     let mut settings = graphics_settings::Settings::default();
     let mut damage_hook = graphics_dps_hits::DamageHook::default();
     let mut overlay_started = false;
@@ -554,6 +595,7 @@ unsafe fn run() -> Result<()> {
     let mut walker = Walker { il: &il, rf, values: BTreeMap::new() };
     let mut render_scale = RenderScale::default();
     let mut data_offset = None;
+    let mut quality_fields = None;
     let mut overrides = Overrides::default();
     let mut previous: Option<BTreeMap<String, String>> = None;
     let mut tick = 0u64;
@@ -562,13 +604,20 @@ unsafe fn run() -> Result<()> {
         if quitting() {
             park(&il);
         }
+        let mut errors = Vec::new();
+        // Receive Lua hotkey/camera state before Settings so same-tick hotkey toggles merge before Settings bumps revision.
+        {
+            let mut live = live();
+            let Live { desired, session, .. } = &mut *live;
+            camera_ctrl.receive(&bridge, session, desired, &mut errors);
+        }
         settings.receive(&bridge);
         notice.update(&bridge);
-        let (desired, dps_reset) = {
+        let (desired, session, dps_reset) = {
             let live = live();
-            (live.desired.clone(), live.dps_reset)
+            (live.desired.clone(), live.session.clone(), live.dps_reset)
         };
-        if !overlay_started && (desired.overlay || desired.dps_meter) {
+        if !overlay_started && (desired.overlay || desired.dps_meter || desired.fps_hud) {
             // Installing through the bridge avoids Wine's dummy-window destroy stall on this worker.
             match &bridge {
                 Ok(_) => graphics_lua::start_overlay_on_main_thread(),
@@ -578,9 +627,11 @@ unsafe fn run() -> Result<()> {
         }
         let scene = || scene_name(&il, roots.active_scene);
         let runtime_data = runtime_data(&walker, roots.urp_assets, &mut data_offset);
-        let mut errors = Vec::new();
-        if !runtime_data.is_null() {
-            overrides.apply(&walker, runtime_data, &desired.overrides, &scene, &mut errors);
+        let quality_settings = quality_settings_obj(&walker, roots.quality_manager, &mut quality_fields);
+        if !runtime_data.is_null() || !quality_settings.is_null() {
+            if overrides.apply(&walker, runtime_data, quality_settings, &desired.overrides, &scene, &mut errors) {
+                camera_ctrl.refresh_quality_settings(&bridge);
+            }
         }
         if quitting() {
             park(&il);
@@ -592,14 +643,20 @@ unsafe fn run() -> Result<()> {
         let (target_frame_rate, vsync_count) = fps.update(&il, desired.fps, &mut errors);
         nofade.update(&il, desired.nofade, &mut errors);
         avg_voice_unmute.update(desired.cn_vn_voices);
+        graphics_fight_fov::set_free_cam_active(session.free_cam);
         fight_fov.update(&il, &assemblies, desired.fight_fov, &mut errors);
         ultrawide.update(&bridge, desired.ultrawide, &mut errors);
         ui_scale.update(&bridge, desired.ui_scale, &mut errors);
         ui_fit.update(&bridge, desired.ui16x9, desired.ui_scale, &mut errors);
         ui_fov.update(&bridge, desired.ui_fov, &mut errors);
+        camera_ctrl.publish(&bridge, &session, desired.free_cam_speed);
         damage_hook.update(&il, &assemblies, desired.dps_meter);
         let dps = dps_meter.update(&bridge, desired.dps_meter, dps_reset, &mut errors);
-        let catalogue = if runtime_data.is_null() { Vec::new() } else { graphics_tweaks::catalogue(&walker, runtime_data, &overrides) };
+        let catalogue = if runtime_data.is_null() && quality_settings.is_null() {
+            Vec::new()
+        } else {
+            graphics_tweaks::catalogue(&walker, runtime_data, quality_settings, &overrides)
+        };
         if quitting() {
             park(&il);
         }

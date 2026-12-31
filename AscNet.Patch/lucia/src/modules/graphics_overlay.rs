@@ -7,10 +7,11 @@ use hudhook::imgui::{Condition, Io, Key, ProgressBar, StyleColor, TreeNodeFlags,
 use hudhook::windows::Win32::Foundation::HINSTANCE;
 use hudhook::{Hudhook, ImguiRenderLoop, MessageFilter};
 
-use super::graphics_live::{Desired, FieldInfo, FieldKind, Live, Status, LIVE};
+use super::graphics_camera;
+use super::graphics_live::{Desired, FieldInfo, FieldKind, Live, SessionControls, Status, LIVE};
 use super::graphics_dps::DpsSnapshot;
 use super::graphics_lua;
-use super::graphics_params::{render, Override, CONFIG_FILE, DPS_SCALE_RANGE, FIGHT_FOV_RANGE, RENDER_SCALE_RANGE, UI_FOV_RANGE, UI_SCALE_RANGE};
+use super::graphics_params::{render, Override, CONFIG_FILE, DEFAULT_FREE_CAM_SPEED, DPS_SCALE_RANGE, FIGHT_FOV_RANGE, FREE_CAM_SPEED_RANGE, RENDER_SCALE_RANGE, UI_FOV_RANGE, UI_SCALE_RANGE};
 use super::il2cpp;
 
 const RED: [f32; 4] = [1.0, 0.35, 0.35, 1.0];
@@ -62,10 +63,13 @@ impl ImguiRenderLoop for Overlay {
             self.visible = false;
         }
         self.draw_compact_dps(ui);
+        self.draw_fps_hud(ui);
         if !self.visible {
+            graphics_camera::set_overlay_visible(false);
             self.release_after_hide(was_visible);
             return;
         }
+        graphics_camera::set_overlay_visible(true);
         let mut save = None;
         let mut open = true;
         ui.window("AscNet graphics")
@@ -77,6 +81,7 @@ impl ImguiRenderLoop for Overlay {
             });
         self.visible = open;
         if !self.visible {
+            graphics_camera::set_overlay_visible(false);
             self.release_after_hide(true);
         }
         if let Some(text) = save {
@@ -105,8 +110,9 @@ impl Overlay {
 
     /// Returns the ini text when "Save" was pressed; the file write happens outside the `LIVE` lock.
     fn draw(&mut self, ui: &Ui, live: &mut Live) -> Option<String> {
-        let Live { desired, catalogue, status, dps, dps_reset } = live;
+        let Live { desired, session, catalogue, status, dps, dps_reset } = live;
         self.draw_dps_controls(ui, desired, dps.as_ref(), dps_reset);
+        draw_camera_hud(ui, desired, session, status);
         if catalogue.is_empty() {
             self.draw_console(ui);
             ui.text("waiting for the game…");
@@ -149,6 +155,15 @@ impl Overlay {
             desired.dps_scale = 1.0;
             desired.dps_hide_outside = false;
             desired.dps_compact = true;
+            desired.fps_hud = false;
+            let speed_changed = (desired.free_cam_speed - DEFAULT_FREE_CAM_SPEED).abs() > f32::EPSILON;
+            desired.free_cam_speed = DEFAULT_FREE_CAM_SPEED;
+            if session.hide_hud || session.free_cam || session.freeze_time || speed_changed {
+                session.hide_hud = false;
+                session.free_cam = false;
+                session.freeze_time = false;
+                session.revision = session.revision.wrapping_add(1);
+            }
         }
         if !self.save_result.is_empty() {
             ui.text_wrapped(&self.save_result);
@@ -226,6 +241,29 @@ impl Overlay {
                 } else {
                     ui.text("DPS: waiting for sample…");
                 }
+            });
+    }
+
+    fn draw_fps_hud(&self, ui: &Ui) {
+        let (enabled, dps_top_left) = {
+            let live = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            (live.desired.fps_hud, live.desired.dps_meter && live.desired.dps_compact && live.desired.dps_corner == 1)
+        };
+        if !enabled {
+            return;
+        }
+        let io = ui.io();
+        let fps = io.framerate;
+        let ms = if fps > 0.01 { 1000.0 / fps } else { io.delta_time * 1000.0 };
+        // Default top-left; shift to bottom-left if the compact DPS meter occupies top-left.
+        let pos = if dps_top_left { [12.0, io.display_size[1] - 12.0] } else { [12.0, 12.0] };
+        let pivot = if dps_top_left { [0.0, 1.0] } else { [0.0, 0.0] };
+        ui.window("FPS##fps_hud")
+            .position(pos, Condition::Always)
+            .position_pivot(pivot)
+            .flags(WindowFlags::NO_INPUTS | WindowFlags::NO_DECORATION | WindowFlags::ALWAYS_AUTO_RESIZE | WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_FOCUS_ON_APPEARING | WindowFlags::NO_NAV)
+            .build(|| {
+                ui.text(format!("{fps:.0} FPS ({ms:.1} ms)"));
             });
     }
 
@@ -507,11 +545,37 @@ fn draw_display(ui: &Ui, desired: &mut Desired, status: &Status) {
     if let Some(scale) = desired.ui_scale.as_mut() {
         ui.slider("UI scale factor", UI_SCALE_RANGE.0, UI_SCALE_RANGE.1, scale);
     }
-    for key in ["ultrawide", "ui16x9", "uifov", "fightfov", "uiscale", "console"] {
+    for key in ["ultrawide", "ui16x9", "uifov", "fightfov", "uiscale", "console", "XQualitySettings"] {
         if let Some((_, message)) = status.errors.iter().find(|(k, _)| k == key) {
             ui.text_colored(RED, message);
         }
     }
+}
+
+fn draw_camera_hud(ui: &Ui, desired: &mut Desired, session: &mut SessionControls, status: &Status) {
+    if !ui.collapsing_header("Camera & HUD", TreeNodeFlags::empty()) {
+        return;
+    }
+    ui.checkbox("FPS counter", &mut desired.fps_hud);
+    let mut changed = false;
+    changed |= ui.checkbox("Hide HUD (Ctrl+Shift+H)", &mut session.hide_hud);
+    changed |= ui.checkbox("Free camera (Ctrl+Shift+C)", &mut session.free_cam);
+    changed |= ui.checkbox("Freeze time (Ctrl+Shift+P)", &mut session.freeze_time);
+    if changed {
+        session.revision = session.revision.wrapping_add(1);
+    }
+    if ui.slider("Free camera speed", FREE_CAM_SPEED_RANGE.0, FREE_CAM_SPEED_RANGE.1, &mut desired.free_cam_speed) {
+        desired.free_cam_speed = desired.free_cam_speed.clamp(FREE_CAM_SPEED_RANGE.0, FREE_CAM_SPEED_RANGE.1);
+        session.revision = session.revision.wrapping_add(1);
+    }
+    if session.free_cam && ui.button("Reset pose") {
+        session.free_cam_reset = session.free_cam_reset.wrapping_add(1);
+    }
+    ui.text_wrapped("Session-only toggles are not saved to ascnet-graphics.ini. Free camera: WASD/QE/Space/C move, RMB look, Scroll FOV, Ctrl+Scroll speed, Shift fast, Alt slow, Z/X roll, R level, Backspace reset.");
+    if let Some((_, message)) = status.errors.iter().find(|(k, _)| k == "camera") {
+        ui.text_colored(RED, message);
+    }
+    ui.separator();
 }
 
 fn draw_render_scale(ui: &Ui, desired: &mut Desired, fallback: Option<f32>) {
